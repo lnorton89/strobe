@@ -1686,7 +1686,12 @@ impl Running {
         self.step_thumbnails();
         self.poll_generate();
         if now >= self.next_output {
-            if self.output_visible {
+            // A minimised output gets no `RedrawRequested`, so while a headset
+            // paces the loop its frames run from here as if it were hidden
+            // (D577); otherwise the headset would stall.
+            let size = self.stack.output.window().inner_size();
+            let unpaintable = size.width == 0 || size.height == 0;
+            if self.output_visible && !(unpaintable && self.vr_paces()) {
                 self.stack.output.window().request_redraw();
                 self.next_output = now + OUTPUT_PERIOD;
             } else {
@@ -1697,8 +1702,7 @@ impl Running {
                 self.next_output = (self.next_output + hidden_period(self.stack.perf.budget_ms()))
                     .max(Instant::now());
                 // A running headset paces the frame itself, in xrWaitFrame (D577).
-                #[cfg(feature = "vr")]
-                if self.vr.as_ref().is_some_and(crate::vr::Vr::paces) {
+                if self.vr_paces() {
                     self.next_output = Instant::now();
                 }
                 if self.rebuild.is_some() {
@@ -5348,6 +5352,13 @@ impl Running {
         let shown = surface == Surface::Output;
         let size = self.stack.output.window().inner_size();
         if size.width == 0 || size.height == 0 {
+            // A minimised output: the scene holds its last frame, but a
+            // headset that paces the loop still gets one, so it keeps
+            // tracking the head and blocks in xrWaitFrame (D577).
+            #[cfg(feature = "vr")]
+            if self.vr_paces() && self.make_current(surface) {
+                self.vr_frame(false);
+            }
             return;
         }
         if self.faults.lose_context_due(self.output_frames) {
@@ -5630,6 +5641,18 @@ impl Running {
     /// (D577): the same picture the senders get, black while the show is
     /// blacked out or nothing plays. While the headset paces the loop the
     /// output window's vsync is off, so two clocks do not block one frame.
+    /// Whether a headset paces the frame loop (D577).
+    #[cfg(feature = "vr")]
+    fn vr_paces(&self) -> bool {
+        self.vr.as_ref().is_some_and(crate::vr::Vr::paces)
+    }
+
+    /// Whether a headset paces the frame loop: never, in a build without VR.
+    #[cfg(not(feature = "vr"))]
+    fn vr_paces(&self) -> bool {
+        false
+    }
+
     #[cfg(feature = "vr")]
     fn vr_frame(&mut self, composited: bool) {
         let Some(vr) = self.vr.as_mut() else {
@@ -5652,6 +5675,8 @@ impl Running {
             .session
             .as_ref()
             .filter(|_| !composited && vr.immersive());
+        // The eyes get the output's look too: master, colour, mirrors.
+        let meta = live.map(|session| MetaValues::read(&session.meta));
         let changed = vr.frame(
             &mut stack.vr,
             stack.gfx.gl(),
@@ -5660,21 +5685,30 @@ impl Running {
                 flat: picture,
                 black: self.blackout || idle,
                 live,
+                meta,
             },
             &mut self.audio,
             Instant::now(),
         );
         if changed {
             let paced = vr.paces();
+            // Off while the headset paces; afterwards, back to what the
+            // context had, which is off where the driver refused it.
+            let vsync = if paced {
+                vr.remember_vsync(stack.perf.vsync());
+                false
+            } else {
+                vr.take_vsync().unwrap_or(true)
+            };
             log::info!(
                 "VR: the headset {} the frame loop; output vsync {}",
                 if paced { "paces" } else { "no longer paces" },
-                if paced { "off" } else { "on" }
+                if vsync { "on" } else { "off" }
             );
-            if let Err(error) = stack.gfx.set_vsync(&stack.output, !paced) {
+            if let Err(error) = stack.gfx.set_vsync(&stack.output, vsync) {
                 log::warn!("output vsync: {error}");
             }
-            stack.perf.set_vsync(!paced);
+            stack.perf.set_vsync(vsync);
         }
     }
 

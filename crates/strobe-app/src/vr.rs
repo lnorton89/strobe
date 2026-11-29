@@ -31,8 +31,14 @@
 //! - **Opening** happens on the render thread with the context current,
 //!   after the program is compiled. A headset that is not there yet (SteamVR
 //!   not started, the headset asleep) is tried again every [`RETRY`], so
-//!   starting SteamVR after Strobe works; the first failure is reported, the
-//!   rest only logged.
+//!   starting SteamVR after Strobe works. The first failure of an outage is
+//!   reported and the rest only logged. Once the runtime ends a session
+//!   (SteamVR closed, the headset lost), VR stays off: opening again would
+//!   start SteamVR again behind the operator's back.
+//! - **The output's look.** Immersive eyes go through a post stage each, so
+//!   master, colour and mirrors reach the headset as they reach every other
+//!   output. A minimised output window still gets headset frames, the scene
+//!   holding its last frame.
 //! - **Pacing.** `xrWaitFrame` blocks until the headset's next display slot,
 //!   so while the session runs the headset sets the frame rate.
 //!   [`Vr::paces`] tells the app, which then turns the output window's vsync
@@ -49,11 +55,12 @@ use crate::cli::Cli;
 use crate::session::Session;
 use std::time::{Duration, Instant};
 use strobe_diag::failure::{self, Failure, Subsystem};
-use strobe_gfx::ScenePlayer;
 use strobe_gfx::caps::Caps;
 use strobe_gfx::gl::xr::{Frame, Step, XrOutput};
 use strobe_gfx::gl::{Gl, Texture};
 use strobe_gfx::vr::{Mode, Placement, Shape, Surround};
+use strobe_gfx::{Post, ScenePlayer};
+use strobe_scene::meta::MetaValues;
 
 /// How long after a failed open the headset is tried again.
 const RETRY: Duration = Duration::from_secs(10);
@@ -69,6 +76,9 @@ struct Eyes {
     session: u64,
     /// One player per eye; empty when the scene does not ask for rays.
     players: Vec<ScenePlayer>,
+    /// One post stage per eye, so the eyes get the output's look (master,
+    /// colour, mirrors) like every other output (D180); idle at neutral.
+    posts: Vec<Post>,
 }
 
 /// The VR pieces bound to one GL context: the eye program, compiled once,
@@ -107,6 +117,8 @@ pub(crate) struct Picture<'a> {
     /// The live scene, when immersive mode may draw it per eye: one is
     /// playing and no transition is mixing it with another.
     pub(crate) live: Option<&'a Session>,
+    /// The live scene's meta controls, for the eyes' post stages.
+    pub(crate) meta: Option<MetaValues>,
 }
 
 /// What `--vr` asked for, and what has happened since.
@@ -117,10 +129,16 @@ pub(crate) struct Vr {
     scale: f32,
     /// When an open last failed, so it is not tried every frame.
     failed_at: Option<Instant>,
-    /// Whether a failure has been reported; later ones are only logged.
+    /// Whether this outage has been reported; until the next open succeeds,
+    /// later failures are only logged.
     reported: bool,
+    /// The runtime ended the session (SteamVR closed, the headset lost).
+    /// VR stays off from then on: opening again would start SteamVR again.
+    ended: bool,
     /// The session runs and paces the frame loop.
     pacing: bool,
+    /// The output's vsync before the headset took over pacing.
+    vsync_before: Option<bool>,
 }
 
 impl Vr {
@@ -162,8 +180,20 @@ impl Vr {
             scale,
             failed_at: None,
             reported: false,
+            ended: false,
             pacing: false,
+            vsync_before: None,
         })
+    }
+
+    /// Notes the output's vsync as the headset takes over pacing.
+    pub(crate) fn remember_vsync(&mut self, vsync: bool) {
+        self.vsync_before = Some(vsync);
+    }
+
+    /// The output's vsync from before the headset paced, once.
+    pub(crate) fn take_vsync(&mut self) -> Option<bool> {
+        self.vsync_before.take()
     }
 
     /// Whether immersive mode was asked for, so the app hands the live scene
@@ -176,6 +206,8 @@ impl Vr {
     pub(crate) fn context_changed(&mut self) {
         self.failed_at = None;
         self.pacing = false;
+        // The new context starts with its own vsync.
+        self.vsync_before = None;
     }
 
     /// Whether the headset paces the frame loop now.
@@ -197,12 +229,17 @@ impl Vr {
     ) -> bool {
         let before = self.pacing;
         if gpu.output.is_none()
+            && !self.ended
             && self
                 .failed_at
                 .is_none_or(|at| now.duration_since(at) >= RETRY)
         {
             match open(gpu, gl, caps) {
-                Ok(()) => self.failed_at = None,
+                Ok(()) => {
+                    self.failed_at = None;
+                    // A new outage is said again.
+                    self.reported = false;
+                }
                 Err(error) => self.failed(&error, now),
             }
         }
@@ -217,9 +254,11 @@ impl Vr {
             eyes,
             surround,
         } = gpu;
-        let players = match (live, eyes.as_mut()) {
-            (Some(live), Some(eyes)) if eyes.session == live.id() => eyes.players.as_mut_slice(),
-            _ => &mut [],
+        let (players, posts): (&mut [ScenePlayer], &mut [Post]) = match (live, eyes.as_mut()) {
+            (Some(live), Some(eyes)) if eyes.session == live.id() => {
+                (eyes.players.as_mut_slice(), eyes.posts.as_mut_slice())
+            }
+            _ => (&mut [], &mut []),
         };
         if let (Some(xr), Some(surround)) = (output.as_mut(), surround.as_ref()) {
             let result = xr.frame(|step, index, eye, size| {
@@ -230,7 +269,19 @@ impl Vr {
                         live.render_view(player, audio);
                     }
                     (Step::Present, Some(player), _) => {
-                        surround.present(player.output_texture(), size);
+                        let raw = player.output_texture();
+                        let shown = match (picture.meta.as_ref(), posts.get_mut(index)) {
+                            (Some(values), Some(post)) => match post.apply(raw, values) {
+                                Ok(true) => post.output_texture(),
+                                Ok(false) => raw,
+                                Err(error) => {
+                                    log::debug!("VR: an eye's post stage failed: {error}");
+                                    raw
+                                }
+                            },
+                            _ => raw,
+                        };
+                        surround.present(shown, size);
                     }
                     (Step::Present, None, _) => {
                         surround.draw(picture.flat, eye, size, &placement, picture.black);
@@ -240,12 +291,14 @@ impl Vr {
             });
             match result {
                 Ok(Frame::Ended) => {
+                    // Not opened again: making an instance would start SteamVR
+                    // again after the operator closed it.
                     log::info!(
-                        "VR: the runtime ended the session; trying again in {} s",
-                        RETRY.as_secs()
+                        "VR: the runtime ended the session (SteamVR closed, or the headset was \
+                         lost); VR stays off until Strobe is restarted"
                     );
                     *output = None;
-                    self.failed_at = Some(now);
+                    self.ended = true;
                 }
                 Ok(Frame::Idle | Frame::Hidden | Frame::Shown) => {}
                 Err(error) => {
@@ -332,9 +385,20 @@ fn prepare_eyes(eyes: &mut Option<Eyes>, live: &Session, gl: &Gl, caps: &Caps, s
             started.elapsed().as_millis()
         );
     }
+    // A post stage per eye; if one will not build, the eyes go without the
+    // output's look rather than without the scene.
+    let posts = players
+        .iter()
+        .map(|_| Post::new(gl, caps, size))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|error| {
+            log::warn!("VR: the eyes' post stage would not build: {error}");
+            Vec::new()
+        });
     *eyes = Some(Eyes {
         session: live.id(),
         players,
+        posts,
     });
 }
 

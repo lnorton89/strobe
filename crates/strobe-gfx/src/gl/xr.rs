@@ -370,28 +370,20 @@ impl XrOutput {
                 .map_err(|e| said("handing back an eye's image", e))?;
         }
         self.gl.bind_framebuffer(None);
-        let projections: Vec<xr::CompositionLayerProjectionView<'_, xr::OpenGL>> = self
-            .eyes
-            .iter()
-            .zip(&views)
-            .map(|(chain, view)| {
-                xr::CompositionLayerProjectionView::new()
-                    .pose(view.pose)
-                    .fov(view.fov)
-                    .sub_image(
-                        xr::SwapchainSubImage::new()
-                            .swapchain(&chain.swapchain)
-                            .image_array_index(0)
-                            .image_rect(xr::Rect2Di {
-                                offset: xr::Offset2Di { x: 0, y: 0 },
-                                extent: xr::Extent2Di {
-                                    width: chain.size[0],
-                                    height: chain.size[1],
-                                },
-                            }),
-                    )
-            })
-            .collect();
+        // Two eyes, checked at open: a fixed array, so the frame allocates
+        // nothing of ours (`locate_views` itself returns the crate's `Vec`).
+        let (Some(left), Some(right), Some(left_view), Some(right_view)) = (
+            self.eyes.first(),
+            self.eyes.get(1),
+            views.first(),
+            views.get(1),
+        ) else {
+            self.stream
+                .end(time, self.blend, &[])
+                .map_err(|e| said("ending an empty frame", e))?;
+            return Ok(Frame::Hidden);
+        };
+        let projections = [projection(left, left_view), projection(right, right_view)];
         let layer = xr::CompositionLayerProjection::new()
             .space(&self.space)
             .views(&projections);
@@ -400,6 +392,29 @@ impl XrOutput {
             .map_err(|e| said("ending the frame", e))?;
         Ok(Frame::Shown)
     }
+}
+
+/// One eye's view in the frame's projection layer: where it was and its
+/// whole image.
+fn projection<'a>(
+    chain: &'a EyeChain,
+    view: &xr::View,
+) -> xr::CompositionLayerProjectionView<'a, xr::OpenGL> {
+    xr::CompositionLayerProjectionView::new()
+        .pose(view.pose)
+        .fov(view.fov)
+        .sub_image(
+            xr::SwapchainSubImage::new()
+                .swapchain(&chain.swapchain)
+                .image_array_index(0)
+                .image_rect(xr::Rect2Di {
+                    offset: xr::Offset2Di { x: 0, y: 0 },
+                    extent: xr::Extent2Di {
+                        width: chain.size[0],
+                        height: chain.size[1],
+                    },
+                }),
+        )
 }
 
 /// The eye OpenXR located, as [`crate::vr`] draws it.

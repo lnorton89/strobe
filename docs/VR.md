@@ -157,7 +157,8 @@ Strobe can start before SteamVR: it tries the headset again every
 - **Sitting or standing.** Neon Horizon's floor is 1.6 m below your eyes,
   which suits standing. Sitting, set its `floor_depth` control to about
   1.1 in the control window.
-- **Blackout** blacks the headset too.
+- **Blackout** blacks the headset too, and the output's look (master,
+  colour, invert, mirrors) reaches it in every mode.
 - **The output window** can stay hidden. While the headset is drawing, it
   sets the frame rate, and the output window's vsync is turned off so the
   two do not fight. The log says so.
@@ -190,7 +191,7 @@ window's console.
 | `the OpenXR runtime has no OpenGL support` | Another runtime is the OpenXR runtime (Oculus, WMR): step 2, part 3. |
 | `VR needs native OpenGL` | Start with `--gl native`. |
 | `... does not ask for the eye's rays; it shows on the screen` | That scene is not written for immersive mode: it shows on the curved screen instead. |
-| `VR: the runtime ended the session` | SteamVR closed or lost the headset. Strobe tries again every 10 s. |
+| `VR: the runtime ended the session` | SteamVR closed or lost the headset. VR stays off so Strobe does not start SteamVR again behind your back: restart Strobe to reconnect. |
 | The headset shows SteamVR's grey room | Strobe is not drawing: check the log for one of the above. |
 | A stall when a scene changes | Expected in immersive mode: the scene's two eyes compile then. |
 

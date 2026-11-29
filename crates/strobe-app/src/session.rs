@@ -285,6 +285,9 @@ pub struct Session {
     /// [`Self::render_view`].
     last_mouse: Mouse,
     last_date: [f32; 4],
+    /// The folder as it was read for this session, for a headset's eye
+    /// players, so they match the bank and player they copy (D578).
+    folder: SceneFolder,
 }
 
 impl Session {
@@ -400,7 +403,7 @@ impl Session {
         if let Some(run) = script.as_mut() {
             run.seal_uniforms(player.extras().iter().map(|(name, _)| name.as_str()));
         }
-        let script_source = script.as_ref().and(scene.script);
+        let script_source = script.as_ref().and(scene.script.clone());
         let mut session = Self {
             name: name.to_string(),
             dir: dir.to_path_buf(),
@@ -419,6 +422,7 @@ impl Session {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             last_mouse: Mouse::default(),
             last_date: [0.0; 4],
+            folder: scene,
         };
         session.send_script_uniforms();
         let (presets, problems) = preset::load_all(dir);
@@ -767,15 +771,18 @@ impl Session {
     /// Another player of this scene at `size`, declaring the same script
     /// uniforms, for a headset eye in VR's immersive mode (D578); `None`
     /// when the scene never asks for the eye's rays, so it stays flat. The
-    /// folder is read again and the passes compiled again: two eyes need
-    /// two sets of targets.
+    /// passes are compiled again, from the texts this session loaded: two
+    /// eyes need two sets of targets.
     pub fn view_player(
         &self,
         gl: &Gl,
         caps: &Caps,
         size: [i32; 2],
     ) -> Result<Option<ScenePlayer>, LoadError> {
-        let scene = SceneFolder::load(&self.dir)?;
+        // The folder as this session loaded it, not as the disk has it now:
+        // the eyes must declare the same controls and passes as the bank and
+        // player they are fed from.
+        let scene = &self.folder;
         let asks = std::iter::once(&scene.shader)
             .chain(&scene.pass_shaders)
             .any(|text| strobe_gfx::vr::asks_for_rays(text));
@@ -785,7 +792,7 @@ impl Session {
         let player = ScenePlayer::with_extras(
             gl,
             caps,
-            &scene,
+            scene,
             size,
             Options::default(),
             self.player.extras(),
