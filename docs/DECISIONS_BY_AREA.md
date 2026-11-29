@@ -203,7 +203,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-49 decision(s).
+50 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -254,6 +254,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
 - [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D578](decisions/D578.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
 
 ## strobe-io
 

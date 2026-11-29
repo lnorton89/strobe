@@ -272,6 +272,33 @@ fn only_the_names_a_pass_uses_are_in_its_shim() -> Result<()> {
 }
 
 #[test]
+fn a_main_vr_runs_in_a_headset_and_main_image_everywhere_else() -> Result<()> {
+    let code = format!(
+        "{MAIN}\nvoid mainVR(out vec4 c, in vec2 p, in vec3 ro, in vec3 rd) {{ c = vec4(rd, 1.0); }}\n"
+    );
+    let converted = convert(&shader(json!([image(&code)]))?, &Options::default())?;
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains("if (strobe_VrActive())")
+            && main.contains(
+                "mainVR(strobe_color, strobe_fragCoord, strobe_VrOrigin(), strobe_VrDir());"
+            )
+            && main.contains("mainImage(strobe_color, strobe_fragCoord);"),
+        "both entry points, chosen by the headset (D578):\n{main}"
+    );
+    assert!(
+        strobe_gfx::vr::asks_for_rays(main),
+        "so immersive mode draws it per eye"
+    );
+    let plain = convert(&shader(json!([image(MAIN)]))?, &Options::default())?;
+    assert!(
+        !text(&plain, "main.glsl")?.contains("strobe_VrActive"),
+        "a shader without mainVR keeps the plain entry point"
+    );
+    Ok(())
+}
+
+#[test]
 fn author_declarations_of_assembler_names_are_aliased_away() -> Result<()> {
     let converted = import("common_image")?;
     let main = text(&converted, "main.glsl")?;

@@ -201,6 +201,13 @@ pub fn fragment(request: &Request<'_>) -> String {
     // Strobe's own additions, behind the reserved `strobe_` prefix: the
     // Shadertoy audio texture (512x2, spectrum then waveform) and `iDate`.
     out.push_str("uniform sampler2D strobe_ShadertoyAudio;\nuniform vec4 strobe_Date;\n");
+    // The eye a headset draws in VR's immersive mode (D578): its position
+    // (`w` is 1 while a headset draws), its orientation, and the tangents of
+    // its view's edges. With no headset the player sets a plain forward
+    // camera, so a scene written for VR also plays on a screen.
+    out.push_str(
+        "uniform vec4 strobe_VrEye;\nuniform mat3 strobe_VrBasis;\nuniform vec4 strobe_VrTan;\n",
+    );
     for name in SCALARS {
         let _ = writeln!(out, "uniform float {name};");
     }
@@ -241,6 +248,13 @@ pub fn fragment(request: &Request<'_>) -> String {
     out.push_str(
         "const float PI = 3.14159265359;\n\
          vec2 _xy = vec2(0.0);\nvec2 _uv = vec2(0.0);\nvec2 _uvc = vec2(0.0);\n\
+         bool strobe_VrActive() { return strobe_VrEye.w > 0.5; }\n\
+         vec3 strobe_VrOrigin() { return strobe_VrEye.xyz; }\n\
+         vec3 strobe_VrDir() {\n\
+         \x20   vec2 f = gl_FragCoord.xy / RENDERSIZE;\n\
+         \x20   return normalize(strobe_VrBasis * vec3(mix(strobe_VrTan.x, strobe_VrTan.y, f.x), \
+         mix(strobe_VrTan.z, strobe_VrTan.w, f.y), -1.0));\n\
+         }\n\
          out vec4 strobe_FragColor;\n\
          #define texture2D texture\n\
          #define texture2DLod textureLod\n\

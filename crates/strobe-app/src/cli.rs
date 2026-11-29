@@ -159,12 +159,18 @@ pub struct Cli {
     #[arg(long, value_name = "WxH", value_parser = parse_share_size)]
     pub share_size: Option<ShareSize>,
     /// Experimental: show the output in a VR headset through OpenXR (SteamVR),
-    /// hung on a `screen`, a `dome` or a `sphere` (D577). Only in a build made
-    /// with `--features vr`; needs Khronos's openxr_loader.dll beside the
-    /// executable. For this run only.
+    /// hung on a `screen`, a `dome` or a `sphere` (D577), or `immersive`:
+    /// a scene written for VR drawn around you, per eye (D578). Only in a
+    /// build made with `--features vr`; needs Khronos's openxr_loader.dll
+    /// beside the executable. For this run only.
     #[cfg(feature = "vr")]
-    #[arg(long, value_name = "SHAPE", value_parser = parse_vr_shape)]
-    pub vr: Option<strobe_gfx::vr::Shape>,
+    #[arg(long, value_name = "MODE", value_parser = parse_vr_mode)]
+    pub vr: Option<strobe_gfx::vr::Mode>,
+    /// Immersive mode's eye size against what the runtime recommends
+    /// (default 0.8; lower for a heavy scene, D578).
+    #[cfg(feature = "vr")]
+    #[arg(long, value_name = "SCALE", requires = "vr")]
+    pub vr_scale: Option<f32>,
     /// The VR surface's distance in metres: the screen's radius, or the
     /// dome's or sphere's (D577).
     #[cfg(feature = "vr")]
@@ -482,11 +488,11 @@ fn parse_share_size(text: &str) -> Result<ShareSize, String> {
     parse_size(text).map(|(w, h)| ShareSize::Fixed(w, h))
 }
 
-/// Parses `screen`, `dome` or `sphere` (D577).
+/// Parses `screen`, `dome`, `sphere` (D577) or `immersive` (D578).
 #[cfg(feature = "vr")]
-fn parse_vr_shape(text: &str) -> Result<strobe_gfx::vr::Shape, String> {
-    strobe_gfx::vr::Shape::from_name(&text.trim().to_ascii_lowercase())
-        .ok_or_else(|| format!("`{text}` is not a VR shape: use screen, dome or sphere"))
+fn parse_vr_mode(text: &str) -> Result<strobe_gfx::vr::Mode, String> {
+    strobe_gfx::vr::Mode::from_name(&text.trim().to_ascii_lowercase())
+        .ok_or_else(|| format!("`{text}` is not a VR mode: use screen, dome, sphere or immersive"))
 }
 
 impl Cli {
@@ -559,7 +565,7 @@ mod tests {
     #[cfg(feature = "vr")]
     #[test]
     fn vr_takes_a_shape_and_its_options_need_it() -> Result<()> {
-        use strobe_gfx::vr::Shape;
+        use strobe_gfx::vr::{Mode, Shape};
         let cli = Cli::try_parse_from(["strobe"])?;
         assert!(cli.vr.is_none(), "no VR unless asked");
         let cli = Cli::try_parse_from([
@@ -571,9 +577,20 @@ mod tests {
             "--vr-lift",
             "-0.5",
         ])?;
-        assert_eq!(cli.vr, Some(Shape::Dome), "--vr names the shape");
+        assert_eq!(
+            cli.vr,
+            Some(Mode::Surface(Shape::Dome)),
+            "--vr names the shape"
+        );
         assert_eq!(cli.vr_distance, Some(12.0), "distance");
         assert_eq!(cli.vr_lift, Some(-0.5), "a negative lift parses");
+        let immersive = Cli::try_parse_from(["strobe", "--vr", "immersive", "--vr-scale", "0.6"])?;
+        assert_eq!(
+            immersive.vr,
+            Some(Mode::Immersive),
+            "or immersive mode (D578)"
+        );
+        assert_eq!(immersive.vr_scale, Some(0.6), "with its eye scale");
         assert!(
             Cli::try_parse_from(["strobe", "--vr", "cube"]).is_err(),
             "an unknown shape is refused"

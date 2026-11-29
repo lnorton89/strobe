@@ -1,0 +1,218 @@
+// Orbital Nebula (VR) — Strobe, made for VR's immersive mode (D578).
+//
+// strobe_VrOrigin() and strobe_VrDir() give each pixel's ray in metres
+// (-z ahead, +y up, the origin where your head was when the headset
+// started), one per eye. The motes are near enough for the two eyes to
+// disagree about them, which is what makes them float in front of you; the
+// planet is 35 m out and the nebula and stars at infinity, as far as they
+// should be. On a screen the rays are Strobe's forward camera, turned
+// slowly by screen_pan.
+//
+// The motes: the ray is stepped cell by cell through a 1.6 m grid (a 3D
+// DDA, at most MOTE_CELLS cells) and each cell may hold one mote. A mote's
+// glow stays inside its own cell, so no cell edge ever shows.
+
+const float MOTE_CELL = 1.6;
+const int MOTE_CELLS = 28;
+const vec3 PLANET = vec3(-15.0, 5.0, -32.0);
+const float PLANET_R = 9.0;
+
+mat3 yaw(float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return mat3(c, 0.0, -s, 0.0, 1.0, 0.0, s, 0.0, c);
+}
+
+// A cosine palette through cream, tan and rust (gas giant bands).
+vec3 bandColor(float x) {
+    vec3 phase = vec3(0.0, 0.07, 0.16) + planet_hue;
+    return vec3(0.62, 0.47, 0.34) + vec3(0.32, 0.26, 0.2) * cos(2.0 * PI * (x * 0.8 + phase));
+}
+
+vec3 starDir() {
+    return normalize(vec3(0.7, 0.35, 0.3));
+}
+
+// The nebula and the stars, at infinity: a function of direction only.
+vec3 space(vec3 rd) {
+    float breathe = 1.0 + 0.35 * syn_BassLevel * reactivity;
+    vec3 q = rd * 2.2;
+    vec3 warp = vec3(_fbm(q + vec3(0.0, 0.0, TIME * 0.01), 4.0),
+                     _fbm(q + vec3(5.2, 1.3, 2.8), 4.0),
+                     _fbm(q + vec3(1.7, 9.2, 4.1), 4.0));
+    float n = _fbm(q * 1.4 + 2.5 * warp, 5.0);
+    float m = _fbm(q * 3.1 - warp, 4.0);
+    float cloud = smoothstep(0.35, 0.85, n);
+    float wisps = smoothstep(0.5, 0.95, m) * cloud;
+    vec3 col = mix(nebula_a, nebula_b, smoothstep(0.3, 0.8, warp.x));
+    vec3 neb = col * cloud * 0.28 + mix(nebula_b, vec3(1.0, 0.85, 0.6), 0.4) * wisps * 0.35;
+    // Dark dust lanes across the bright parts.
+    neb *= 1.0 - 0.75 * smoothstep(0.55, 0.75, _fbm(q * 5.0 + warp * 3.0, 3.0));
+    vec3 c = vec3(0.004, 0.004, 0.012) + neb * nebula * breathe;
+
+    // Stars from a grid of directions on the cube, so none bunch at a pole.
+    vec3 s = rd * 120.0;
+    vec3 cell = floor(s);
+    vec3 rnd = _hash33(cell);
+    if (rnd.x > 0.93) {
+        vec3 centre = cell + 0.3 + 0.4 * rnd;
+        float d = length(s - centre - rd * dot(centre - s, rd));
+        float twinkle = 0.7 + 0.3 * sin(TIME * (1.5 + 4.0 * rnd.y) + rnd.z * 60.0);
+        float size = 0.08 + 0.12 * rnd.y;
+        vec3 tint = mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.85, 0.7), rnd.z);
+        c += tint * smoothstep(size, 0.0, d) * twinkle * (0.6 + 1.4 * rnd.z);
+    }
+    // The star that lights the planet, flaring on hits.
+    float sd = max(dot(rd, starDir()), 0.0);
+    float flare = clamp(syn_BassHits * reactivity, 0.0, 1.5);
+    c += vec3(1.0, 0.9, 0.75) * (pow(sd, 3000.0) * 6.0 + pow(sd, 90.0) * (0.25 + 0.35 * flare));
+    return c;
+}
+
+// The planet's spin axis and the ring plane's normal.
+vec3 planetAxis() {
+    return normalize(vec3(0.25, 1.0, 0.2));
+}
+
+// Ray against a sphere: the near hit, or -1.
+float sphereHit(vec3 ro, vec3 rd, vec3 c, float r) {
+    vec3 oc = ro - c;
+    float b = dot(oc, rd);
+    float h = b * b - (dot(oc, oc) - r * r);
+    if (h < 0.0) {
+        return -1.0;
+    }
+    return -b - sqrt(h);
+}
+
+vec3 planetSurface(vec3 p, vec3 rd) {
+    vec3 n = normalize(p - PLANET);
+    vec3 axis = planetAxis();
+    float lat = dot(n, axis);
+    float lon = atan(dot(n, normalize(cross(axis, vec3(0.0, 0.0, 1.0)))), dot(n, vec3(0.0, 0.0, 1.0)));
+    float turb = _fbm(vec2(lon * 2.0 + TIME * 0.02, lat * 9.0), 4.0);
+    float bands = lat * 6.0 + 0.6 * turb + 0.15 * sin(lon * 3.0 + lat * 20.0);
+    vec3 albedo = bandColor(bands);
+    // A storm, turning.
+    vec2 storm = vec2(lon - 0.6 - TIME * 0.01, (lat + 0.25) * 3.0);
+    float eye = exp(-dot(storm, storm) * 9.0);
+    albedo = mix(albedo, vec3(0.95, 0.45, 0.25), eye * 0.8);
+    float diffuse = max(dot(n, starDir()), 0.0);
+    // The rings' shadow on the planet.
+    float tRing = -dot(p - PLANET, axis) / dot(starDir(), axis);
+    vec3 onRing = p + starDir() * tRing;
+    float rr = length(onRing - PLANET);
+    float ringShadow = tRing > 0.0 ? 1.0 - 0.7 * smoothstep(11.5, 12.5, rr) * (1.0 - smoothstep(18.5, 19.5, rr)) : 1.0;
+    vec3 col = albedo * (0.03 + diffuse * 1.25 * ringShadow);
+    // Its atmosphere at the rim.
+    float rim = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
+    col += vec3(0.35, 0.55, 1.0) * rim * (0.2 + 0.8 * diffuse);
+    return col;
+}
+
+// The rings: colour and coverage where the ray crosses the ring plane.
+vec4 rings(vec3 ro, vec3 rd, out float t) {
+    vec3 axis = planetAxis();
+    float denom = dot(rd, axis);
+    t = -1.0;
+    if (abs(denom) < 1e-4) {
+        return vec4(0.0);
+    }
+    t = dot(PLANET - ro, axis) / denom;
+    if (t <= 0.0) {
+        return vec4(0.0);
+    }
+    vec3 p = ro + rd * t;
+    float r = length(p - PLANET);
+    float inside = smoothstep(11.5, 12.0, r) * (1.0 - smoothstep(19.0, 19.6, r));
+    if (inside <= 0.0) {
+        return vec4(0.0);
+    }
+    float fr = fwidth(r) + 1e-4;
+    float grooves = 0.7 + 0.3 * sin(r * 9.0 + 2.0 * sin(r * 2.3));
+    float gap = 1.0 - (1.0 - smoothstep(15.4 - fr, 15.4 + fr, r)) * smoothstep(14.9 - fr, 14.9 + fr, r);
+    float density = inside * gap * mix(grooves, 0.55, smoothstep(0.3, 1.0, fr * 4.0));
+    // The planet's shadow across the rings.
+    vec3 toStar = starDir();
+    float shadow = sphereHit(p, toStar, PLANET, PLANET_R) > 0.0 ? 0.08 : 1.0;
+    vec3 col = bandColor(r * 0.1 + 0.3) * (0.25 + 0.9 * shadow) * (0.85 + 0.6 * syn_MidLevel * reactivity);
+    return vec4(col, density * 0.85);
+}
+
+// The motes: glow summed along the ray through the grid.
+vec3 motesAlong(vec3 ro, vec3 rd, float limit) {
+    if (motes <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 drifting = vec3(0.13, -0.22, 0.09) * TIME * drift;
+    vec3 pos = (ro + drifting) / MOTE_CELL;
+    vec3 cell = floor(pos);
+    vec3 stepDir = sign(rd);
+    vec3 delta = abs(1.0 / max(abs(rd), vec3(1e-5)));
+    vec3 tMax = (stepDir * (cell - pos) + stepDir * 0.5 + 0.5) * delta;
+    vec3 glow = vec3(0.0);
+    float sparkle = 1.0 + 1.5 * syn_HighLevel * reactivity;
+    float swell = 1.0 + 0.6 * syn_BassHits * reactivity;
+    for (int i = 0; i < MOTE_CELLS; i++) {
+        vec3 rnd = _hash33(cell + 17.0);
+        if (rnd.x < motes * 0.7) {
+            vec3 centre = cell + 0.3 + 0.4 * _hash33(cell + 91.0);
+            float along = dot(centre - pos, rd);
+            float far = along * MOTE_CELL;
+            if (along > 0.0 && far < limit) {
+                float d = length(pos + rd * along - centre);
+                // Never smaller than a pixel, so far motes do not shimmer.
+                float core = max(0.02 * mote_size * swell, far * 0.0016 / MOTE_CELL);
+                float energy = (0.02 * mote_size / core) * (0.02 * mote_size / core);
+                float shape = exp(-d * d / (core * core)) * energy + 0.09 * pow(max(1.0 - d / 0.28, 0.0), 3.0);
+                vec3 tint = mix(nebula_a, nebula_b, rnd.y) + 0.35;
+                float twinkle = 0.6 + 0.4 * sin(TIME * (2.0 + 5.0 * rnd.z) + rnd.y * 30.0);
+                // Nearer than 30 cm is inside your head: fade it.
+                float near = smoothstep(0.15, 0.45, far);
+                glow += tint * shape * twinkle * sparkle * near * exp(-far * 0.035);
+            }
+        }
+        if (tMax.x < tMax.y && tMax.x < tMax.z) {
+            cell.x += stepDir.x;
+            tMax.x += delta.x;
+        } else if (tMax.y < tMax.z) {
+            cell.y += stepDir.y;
+            tMax.y += delta.y;
+        } else {
+            cell.z += stepDir.z;
+            tMax.z += delta.z;
+        }
+    }
+    return glow;
+}
+
+vec4 renderMain() {
+    vec3 ro = strobe_VrOrigin();
+    vec3 rd = strobe_VrDir();
+    if (!strobe_VrActive()) {
+        rd = yaw(sin(TIME * 0.05 * screen_pan) * 0.9 + 0.25) * rd;
+    }
+    vec3 col = space(rd);
+    float limit = 1e5;
+    float tPlanet = sphereHit(ro, rd, PLANET, PLANET_R);
+    float tRing;
+    vec4 ring = rings(ro, rd, tRing);
+    if (tPlanet > 0.0) {
+        col = planetSurface(ro + rd * tPlanet, rd);
+        limit = tPlanet;
+    } else {
+        // A faint halo of atmosphere around the disc.
+        vec3 oc = PLANET - ro;
+        float miss = length(oc - rd * dot(oc, rd)) - PLANET_R;
+        if (dot(oc, rd) > 0.0) {
+            col += vec3(0.3, 0.5, 1.0) * 0.25 * exp(-max(miss, 0.0) * 1.2);
+        }
+    }
+    if (tRing > 0.0 && (tPlanet < 0.0 || tRing < tPlanet)) {
+        col = mix(col, ring.rgb, ring.a);
+    }
+    col += motesAlong(ro, rd, limit);
+    col = col / (1.0 + col * 0.6);
+    col = pow(col, vec3(0.9));
+    return vec4(col, 1.0);
+}

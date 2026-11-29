@@ -441,12 +441,24 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
     } else {
         "strobe_color"
     };
+    // A shader with Shadertoy's VR entry point runs it while a headset
+    // draws the eye in immersive mode, and `mainImage` everywhere else, as
+    // Shadertoy does (D578). The ray is the assembler's, in metres.
+    let entry = if image && used("mainVR") {
+        "if (strobe_VrActive()) {\n\
+         \x20       mainVR(strobe_color, strobe_fragCoord, strobe_VrOrigin(), strobe_VrDir());\n\
+         \x20   } else {\n\
+         \x20       mainImage(strobe_color, strobe_fragCoord);\n\
+         \x20   }"
+    } else {
+        "mainImage(strobe_color, strobe_fragCoord);"
+    };
     let _ = write!(
         out,
         "vec4 renderMain() {{\n\
          \x20   vec4 strobe_color = vec4(0.0, 0.0, 0.0, 1.0);\n\
          \x20   strobe_begin();\n\
-         \x20   mainImage(strobe_color, strobe_fragCoord);\n\
+         \x20   {entry}\n\
          \x20   return strobe_end({result});\n}}\n"
     );
     Generated {

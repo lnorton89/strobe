@@ -127,6 +127,52 @@ impl Default for Placement {
     }
 }
 
+/// Half the vertical view of [`Eye::screen_camera`]: 30°, so 60° high.
+const SCREEN_HALF_HEIGHT: f32 = std::f32::consts::FRAC_PI_6;
+
+/// What `--vr` asks for (D577, D578).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// The flat picture hung on a surface.
+    Surface(Shape),
+    /// A scene that asks for the eye's rays is drawn per eye, around the
+    /// viewer; any other scene, and a playlist, fall back to the screen.
+    Immersive,
+}
+
+impl Mode {
+    /// The word for it on the command line and in the log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Surface(shape) => shape.name(),
+            Self::Immersive => "immersive",
+        }
+    }
+
+    /// The mode named `word`, as [`Self::name`] writes it.
+    pub fn from_name(word: &str) -> Option<Self> {
+        if word == "immersive" {
+            return Some(Self::Immersive);
+        }
+        Shape::from_name(word).map(Self::Surface)
+    }
+
+    /// The surface the flat picture hangs on: the shape itself, or the
+    /// screen for immersive mode's fallback.
+    pub fn shape(self) -> Shape {
+        match self {
+            Self::Surface(shape) => shape,
+            Self::Immersive => Shape::Screen,
+        }
+    }
+}
+
+/// Whether a scene's shader asks for the headset eye's rays, so immersive
+/// mode draws it per eye (D578). `text` is a pass's GLSL.
+pub fn asks_for_rays(text: &str) -> bool {
+    text.contains("strobe_VrDir") || text.contains("strobe_VrOrigin")
+}
+
 /// One eye as the runtime reports it for a frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Eye {
@@ -150,6 +196,18 @@ impl Eye {
             position,
             orientation,
             tangents: [left.tan(), right.tan(), down.tan(), up.tan()],
+        }
+    }
+
+    /// The camera a scene written for VR sees on a screen (D578): at the
+    /// origin, looking down `-z`, 60° high and as wide as `size`'s aspect.
+    pub fn screen_camera(size: [i32; 2]) -> Self {
+        let up = SCREEN_HALF_HEIGHT.tan();
+        let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
+        Self {
+            position: [0.0; 3],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            tangents: [-up * aspect, up * aspect, -up, up],
         }
     }
 
@@ -396,7 +454,33 @@ impl Surround {
         }
         gl.draw_fullscreen_triangle();
     }
+
+    /// Fills the framebuffer the caller has bound, `view` pixels in size,
+    /// with `picture` as it is, scaled: an eye that immersive mode already
+    /// rendered for itself (D578).
+    pub fn present(&self, picture: &Texture, view: [i32; 2]) {
+        let gl = &self.gl;
+        let [width, height] = [view[0].max(1), view[1].max(1)];
+        gl.plain_state();
+        gl.bind_vertex_array(&self.vao);
+        gl.viewport(width, height);
+        gl.use_program(&self.program);
+        gl.bind_unit(0, picture);
+        if let Some(loc) = &self.at.view {
+            gl.uniform_vec2(loc, [width as f32, height as f32]);
+        }
+        if let Some(loc) = &self.at.shape {
+            gl.uniform_vec4(loc, [FLAT, 1.0, 0.0, 1.0]);
+        }
+        if let Some(loc) = &self.at.extra {
+            gl.uniform_vec2(loc, [0.0, 0.0]);
+        }
+        gl.draw_fullscreen_triangle();
+    }
 }
+
+/// The shader's code for [`Surround::present`]'s straight copy.
+const FLAT: f32 = 3.0;
 
 /// The fragment shader: [`surface_uv`] per pixel.
 fn fragment_source(dialect: Dialect) -> String {
@@ -418,7 +502,9 @@ fn fragment_source(dialect: Dialect) -> String {
          \x20   float r = u_shape.y;\n\
          \x20   float aspect = max(u_shape.w, 1e-6);\n\
          \x20   vec2 uv = vec2(-1.0);\n\
-         \x20   if (u_shape.x < 0.5) {{\n\
+         \x20   if (u_shape.x > 2.5) {{\n\
+         \x20       uv = f;\n\
+         \x20   }} else if (u_shape.x < 0.5) {{\n\
          \x20       float a = dot(d.xz, d.xz);\n\
          \x20       float b = dot(o.xz, d.xz);\n\
          \x20       float c = dot(o.xz, o.xz) - r * r;\n\
@@ -605,5 +691,46 @@ mod tests {
             assert_eq!(Shape::from_name(shape.name()), Some(shape), "{shape:?}");
         }
         assert_eq!(Shape::from_name("cube"), None, "unknown");
+    }
+
+    #[test]
+    fn modes_name_a_shape_or_immersive_and_immersive_falls_back_to_the_screen() {
+        for mode in [
+            Mode::Surface(Shape::Dome),
+            Mode::Surface(Shape::Sphere),
+            Mode::Immersive,
+        ] {
+            assert_eq!(Mode::from_name(mode.name()), Some(mode), "{mode:?}");
+        }
+        assert_eq!(Mode::Immersive.shape(), Shape::Screen, "the fallback");
+    }
+
+    #[test]
+    fn a_scene_asks_for_rays_by_calling_the_ray_functions() {
+        assert!(asks_for_rays("vec3 rd = strobe_VrDir();"), "the direction");
+        assert!(asks_for_rays("vec3 ro = strobe_VrOrigin();"), "the origin");
+        assert!(
+            !asks_for_rays("vec3 rd = normalize(vec3(_uvc, -1.0));"),
+            "a flat scene"
+        );
+    }
+
+    #[test]
+    fn the_screen_camera_looks_ahead_with_the_pictures_aspect() {
+        let eye = Eye::screen_camera([1920, 1080]);
+        let middle = eye.ray([0.5, 0.5]);
+        assert!(
+            middle[0].abs() < 1.0e-6 && (middle[2] + 1.0).abs() < 1.0e-6,
+            "ahead: {middle:?}"
+        );
+        let [left, right, down, up] = eye.tangents;
+        assert!(
+            (up - 30.0_f32.to_radians().tan()).abs() < 1.0e-6 && (down + up).abs() < 1.0e-6,
+            "60° high: {up} {down}"
+        );
+        assert!(
+            ((right - left) / (up - down) - 1920.0 / 1080.0).abs() < 1.0e-4,
+            "as wide as the picture"
+        );
     }
 }

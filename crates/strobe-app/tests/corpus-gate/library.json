@@ -74,6 +74,18 @@
     "17-blacklight-carpet": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "18-vr-neon-horizon": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
+    "19-vr-orbital-nebula": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
+    "20-vr-gyroid-temple": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [

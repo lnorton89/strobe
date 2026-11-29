@@ -51,6 +51,15 @@ const RGBA8: u32 = 0x8058;
 /// The headset's view configuration: two eyes.
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 
+/// Which half of an eye's turn [`XrOutput::frame`] is calling for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Before the eye's image is taken: render anything the eye needs.
+    Render,
+    /// The eye's framebuffer is bound: fill it.
+    Present,
+}
+
 /// What a frame came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Frame {
@@ -238,6 +247,11 @@ impl XrOutput {
         })
     }
 
+    /// The size of each eye's image, as the runtime recommends it.
+    pub fn eye_size(&self) -> [i32; 2] {
+        self.eyes.first().map_or([1, 1], |eye| eye.size)
+    }
+
     /// The headset, the runtime and the size each eye is drawn at.
     pub fn summary(&self) -> &str {
         &self.summary
@@ -297,11 +311,16 @@ impl XrOutput {
         }
     }
 
-    /// One headset frame: waits for its display slot, then calls `draw`
-    /// once per eye with that eye's index, where it is and its image's size,
-    /// the eye's framebuffer bound. The default framebuffer is bound again
-    /// afterwards.
-    pub fn frame(&mut self, mut draw: impl FnMut(usize, &Eye, [i32; 2])) -> Result<Frame, String> {
+    /// One headset frame: waits for its display slot, then for each eye calls
+    /// `draw` twice with the eye's index, where it is and its image's size:
+    /// [`Step::Render`] first, with nothing bound, for an eye that renders a
+    /// picture of its own (immersive mode, D578), then [`Step::Present`] with
+    /// the eye's framebuffer bound, to fill it. The default framebuffer is
+    /// bound again afterwards.
+    pub fn frame(
+        &mut self,
+        mut draw: impl FnMut(Step, usize, &Eye, [i32; 2]),
+    ) -> Result<Frame, String> {
         self.poll()?;
         if self.ended {
             return Ok(Frame::Ended);
@@ -328,6 +347,8 @@ impl XrOutput {
             .locate_views(STEREO, time, &self.space)
             .map_err(|e| said("finding the eyes", e))?;
         for (index, (chain, view)) in self.eyes.iter_mut().zip(&views).enumerate() {
+            let eye = eye_of(view);
+            draw(Step::Render, index, &eye, chain.size);
             let image = chain
                 .swapchain
                 .acquire_image()
@@ -341,7 +362,7 @@ impl XrOutput {
                 .and_then(|image| chain.fbos.get(image))
             {
                 self.gl.bind_framebuffer(Some(fbo));
-                draw(index, &eye_of(view), chain.size);
+                draw(Step::Present, index, &eye, chain.size);
             }
             chain
                 .swapchain

@@ -124,3 +124,70 @@ fn a_blacked_out_eye_sees_only_black() -> Result<()> {
     }
     Ok(())
 }
+
+/// A scene that shows whether a headset draws it (red) and where its
+/// middle pixel's ray points across (green, 0.5 straight ahead).
+const RAY_SCENE: &str = "vec4 renderMain() {\n\
+    \x20   return vec4(strobe_VrActive() ? 1.0 : 0.0, strobe_VrDir().x * 0.5 + 0.5, 0.0, 1.0);\n\
+    }\n";
+
+/// The middle pixel of [`RAY_SCENE`] drawn for `view`.
+fn ray_scene_middle(api: Api, view: Option<Eye>) -> Result<Option<[u8; 4]>> {
+    let Some(headless) = context(api)? else {
+        return Ok(None);
+    };
+    let gl = headless.gl();
+    let caps = Caps::from_info(gl.info());
+    let scene = strobe_scene::SceneFolder {
+        dir: std::path::PathBuf::from("."),
+        def: strobe_scene::scene::SceneDef::parse("{}", "test")?,
+        shader: RAY_SCENE.to_string(),
+        pass_shaders: Vec::new(),
+        script: None,
+    };
+    let controls = strobe_scene::control::ControlBank::new(scene.def.controls.clone())?;
+    let audio = vec![0.0; strobe_scene::audio::SCALARS.len()];
+    let mut player =
+        strobe_gfx::ScenePlayer::new(gl, &caps, &scene, [16, 16], strobe_gfx::Options::default())?;
+    player.set_view(view);
+    player.render(&strobe_gfx::FrameInputs {
+        time: 0.0,
+        frame: 0,
+        mouse: strobe_gfx::Mouse::default(),
+        audio: &audio,
+        controls: &controls,
+        transitions: &[],
+    });
+    if let Some(code) = gl.error() {
+        return Err(anyhow!("GL error 0x{code:x}"));
+    }
+    pixel(&player.read_output(), [8, 8]).map(Some)
+}
+
+#[test]
+fn a_scene_sees_the_screen_camera_until_a_headset_eye_is_set() -> Result<()> {
+    for api in [Api::DesktopCore33, Api::Gles30] {
+        let Some(screen) = ray_scene_middle(api, None)? else {
+            continue;
+        };
+        assert!(
+            screen[0] == 0 && screen[1].abs_diff(128) <= 6,
+            "{api:?}: no headset, the forward camera looks ahead: {screen:?}"
+        );
+        // An eye turned a quarter left: its middle ray is -x.
+        let half = std::f32::consts::FRAC_PI_4;
+        let left = Eye {
+            position: [0.0; 3],
+            orientation: [0.0, half.sin(), 0.0, half.cos()],
+            tangents: [-1.0, 1.0, -1.0, 1.0],
+        };
+        let Some(eye) = ray_scene_middle(api, Some(left))? else {
+            continue;
+        };
+        assert!(
+            eye[0] == 255 && eye[1] <= 6,
+            "{api:?}: a headset eye, looking left: {eye:?}"
+        );
+    }
+    Ok(())
+}

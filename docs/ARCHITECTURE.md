@@ -175,7 +175,11 @@ Within the GL module:
   timing, with the show's picture (strobe-app's `vr` feature, `--vr`),
   and while its session runs `xrWaitFrame` paces the loop and the output
   window's vsync is off. `strobe_gfx::vr` draws each eye and is always
-  built.
+  built. In immersive mode (D578), a scene that calls the preamble's
+  `strobe_VrOrigin()`/`strobe_VrDir()` is also rendered by two more
+  players, one per eye, held in the VR stack and rebuilt when
+  `Session::id` changes. `Session::render_view` feeds them the live
+  scene's inputs for the frame without advancing anything.
 
 `Gl` is `!Send`. A GL call is only defined on the thread where the
 context is current, so the type system keeps `Gl` on that thread.

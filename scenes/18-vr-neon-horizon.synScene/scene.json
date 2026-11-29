@@ -1,0 +1,19 @@
+{
+  "TITLE": "Neon Horizon (VR)",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "Made for VR's immersive mode (D578): you stand on an endless neon grid under a striped sun, ringed by 64 spectrum bars six metres away. Everything is solved analytically, with no ray marching, so it stays sharp at a headset's 90 Hz. The grid flows with the bass, the bars follow the spectrum, the sun and the sky flash on hits. On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "CONTROLS": [
+    { "NAME": "flow", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 4.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "motion" },
+    { "NAME": "screen_pan", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.25, "PARAMS": 0.05, "UI_GROUP": "motion" },
+    { "NAME": "floor_depth", "TYPE": "slider smooth", "MIN": 0.8, "MAX": 3.0, "DEFAULT": 1.6, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "ring_radius", "TYPE": "slider smooth", "MIN": 2.0, "MAX": 15.0, "DEFAULT": 6.0, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "bar_height", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "grid_color", "TYPE": "color smooth", "DEF_COLOR": [1.0, 0.18, 0.85], "UI_GROUP": "color" },
+    { "NAME": "sky_color", "TYPE": "color smooth", "DEF_COLOR": [0.32, 0.05, 0.42], "UI_GROUP": "color" },
+    { "NAME": "glow", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "color" },
+    { "NAME": "reactivity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "audio" }
+  ],
+  "TAGS": ["3d", "vr", "immersive", "synthwave", "audio-reactive", "light"]
+}

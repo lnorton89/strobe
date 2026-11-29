@@ -172,6 +172,8 @@ struct Compiled {
     time: Loc,
     framecount: Loc,
     date: Loc,
+    /// `strobe_VrEye`, `strobe_VrBasis` and `strobe_VrTan` (D578).
+    vr: [Loc; 3],
     passindex: Loc,
     mouse: [Loc; 4],
     media_type: Loc,
@@ -245,6 +247,9 @@ pub struct ScenePlayer {
     /// What `strobe_Date` holds, when the host has set it; otherwise the
     /// player reads the wall clock (UTC) each frame.
     date: Option<[f32; 4]>,
+    /// The headset eye this player draws for in VR's immersive mode (D578),
+    /// or `None` for the plain forward camera.
+    view: Option<crate::vr::Eye>,
     /// Uniforms a script creates, declared in every pass program.
     extras: Vec<(String, ExtraType)>,
     /// This frame's values for `extras`, in the same order.
@@ -564,6 +569,7 @@ impl ScenePlayer {
             problems,
             audio,
             date: None,
+            view: None,
             extras: extras.to_vec(),
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
@@ -836,6 +842,36 @@ impl ScenePlayer {
     /// this every frame; tests call it to render deterministic frames.
     pub fn set_date(&mut self, date: [f32; 4]) {
         self.date = Some(date);
+    }
+
+    /// Sets the headset eye this player draws for (D578): `strobe_VrOrigin`
+    /// and `strobe_VrDir` give its rays and `strobe_VrActive` is true. `None`
+    /// (the default) is a forward camera at the origin, 60° high, so a scene
+    /// written for VR also plays on a screen.
+    pub fn set_view(&mut self, view: Option<crate::vr::Eye>) {
+        self.view = view;
+    }
+
+    /// The VR eye uniforms for a pass `size` pixels big.
+    fn set_view_uniforms(&self, gl: &Gl, program: &Compiled, size: [i32; 2]) {
+        let [eye, basis, tangents] = &program.vr;
+        if eye.is_none() && basis.is_none() && tangents.is_none() {
+            return;
+        }
+        let view = self
+            .view
+            .unwrap_or_else(|| crate::vr::Eye::screen_camera(size));
+        if let Some(loc) = eye {
+            let [x, y, z] = view.position;
+            let active = if self.view.is_some() { 1.0 } else { 0.0 };
+            gl.uniform_vec4(loc, [x, y, z, active]);
+        }
+        if let Some(loc) = basis {
+            gl.uniform_mat3(loc, &view.basis());
+        }
+        if let Some(loc) = tangents {
+            gl.uniform_vec4(loc, view.tangents);
+        }
     }
 
     /// The resolution the final pass renders at, which is what
@@ -1326,6 +1362,7 @@ impl ScenePlayer {
         if let Some(loc) = &program.date {
             gl.uniform_vec4(loc, self.date.unwrap_or_else(wall_clock_date));
         }
+        self.set_view_uniforms(gl, program, size);
         if let Some(loc) = &program.passindex {
             gl.uniform_i32(loc, index as i32);
         }
@@ -1741,6 +1778,11 @@ fn finish_program(
         time: loc("TIME"),
         framecount: loc("FRAMECOUNT"),
         date: loc("strobe_Date"),
+        vr: [
+            loc("strobe_VrEye"),
+            loc("strobe_VrBasis"),
+            loc("strobe_VrTan"),
+        ],
         passindex: loc("PASSINDEX"),
         mouse: [loc("_mouse"), loc("_click"), loc("_muv"), loc("_muvc")],
         media_type: loc("syn_MediaType"),

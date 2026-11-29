@@ -5646,12 +5646,22 @@ impl Running {
         } else {
             stack.post.output_texture()
         };
+        // Immersive mode draws the live scene per eye, but not a transition's
+        // mix of two (D578).
+        let live = stack
+            .session
+            .as_ref()
+            .filter(|_| !composited && vr.immersive());
         let changed = vr.frame(
             &mut stack.vr,
             stack.gfx.gl(),
             stack.gfx.caps(),
-            picture,
-            self.blackout || idle,
+            crate::vr::Picture {
+                flat: picture,
+                black: self.blackout || idle,
+                live,
+            },
+            &mut self.audio,
             Instant::now(),
         );
         if changed {
