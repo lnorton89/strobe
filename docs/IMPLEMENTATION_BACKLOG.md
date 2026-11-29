@@ -427,24 +427,29 @@
   - The T480's frame time with a 720p feed showing, against none.
 
 ### M-08 VR output (experimental)
-- **Status:** **In progress: screen, dome and sphere (D577) and immersive mode with three demo scenes (D578) built behind the off-by-default `vr` feature, 2026-11-29; never seen in a headset.** Only in a build made with `--features vr`; no release carries it. Setup for a Vive Pro: [VR.md](VR.md).
+- **Status:** **In progress: screen, dome and sphere (D577), immersive mode with five demo scenes (D578), and controllers that steer any scene without looking (D579), all behind the off-by-default `vr` feature, 2026-11-29; never seen in a headset.** Only in a build made with `--features vr`; no release carries it. Setup for a Vive Pro: [VR.md](VR.md).
   - **Built:**
-    - `strobe_gfx::gl::xr`: OpenXR through the `openxr` crate. The loader is found at run time, the session runs on the current WGL context, and each eye has a swapchain wrapped in our framebuffers. The frame loop waits, locates the eyes, calls back per eye to render and then present, and submits one projection layer.
-    - `strobe_gfx::vr`: one full-screen pass per eye that casts the eye's rays onto a cylindrical screen, a tilted fisheye dome or a mirrored sphere, plus a straight copy for an eye that rendered itself.
-    - Immersive mode (D578): every scene's preamble has `strobe_VrOrigin()`, `strobe_VrDir()` and `strobe_VrActive()`, a forward camera on a screen. A scene that calls them is rendered by two more players, one per eye with its own targets, fed the live scene's inputs. A Shadertoy shader with `mainVR` imports with both entry points.
-    - Three original immersive scenes: 18 Neon Horizon, 19 Orbital Nebula and 20 Gyroid Temple.
-    - In the app: `--vr screen|dome|sphere|immersive` with `--vr-scale`, `--vr-distance`, `--vr-arc`, `--vr-tilt` and `--vr-lift`. It shows the show's picture (after the post stage, black in blackout). While the session runs, the headset paces the loop and the output's vsync is off. A failure is reported once and retried every 10 s.
+    - `strobe_gfx::gl::xr`: OpenXR through the `openxr` crate. The loader is found at run time and the session runs on the current WGL context. Each eye has a swapchain wrapped in our framebuffers. Controller actions are bound for the Vive wand, Index and Touch, with haptics, and the view recentres on Strobe's own origin.
+    - `strobe_gfx::vr`: one full-screen pass per eye that casts the eye's rays onto a cylindrical screen, a tilted fisheye dome or a mirrored sphere, or copies an eye that rendered itself. A floating label is overlaid in the same pass (`vr_label`: a built-in 5x7 font, uploaded only on change).
+    - Immersive mode (D578): every scene's preamble has `strobe_VrOrigin()`, `strobe_VrDir()` and `strobe_VrActive()`, a forward camera on a screen. A scene that calls them is rendered by two more players, one per eye with its own targets and post stage, fed the live scene's inputs. A Shadertoy shader with `mainVR` imports with both entry points.
+    - Controllers (D579, `strobe_app::vr_remote`):
+      - The right hand steps through the scene's or the output's settings and changes them with trackpad swipes, clicks and a push-to-max trigger.
+      - The left hand steps scenes, recentres and peeks at the selection.
+      - Haptic ticks and knocks report each change, and a label names it.
+    - Five original immersive scenes, each with a dozen or more settings: 18 Neon Horizon, 19 Orbital Nebula, 20 Gyroid Temple, 21 Laser Hall and 22 Aurora Fjord.
+    - In the app: `--vr screen|dome|sphere|immersive` with `--vr-scale`, `--vr-distance`, `--vr-arc`, `--vr-tilt` and `--vr-lift`. While a session runs the headset paces the loop, the output's vsync is off, and a minimised output still gets headset frames. A failure is reported once per outage and retried every 10 s, but a session the runtime ends is not reopened.
   - **Verified:**
     - The build and clippy, with and without the feature.
-    - The geometry tests, and the surround shader and the per-eye uniforms on headless GL in both dialects (`tests/vr.rs`).
+    - The geometry, recentre, label and remote unit tests.
+    - The surround shader, the label overlay and the per-eye uniforms on headless GL in both dialects (`tests/vr.rs`).
     - The `mainVR` import (`tests/convert.rs`).
-    - The three scenes compile and render in both dialects on the RTX 4080 (`strobe-forge check`, 0.3 to 0.9 ms at 1080p) and pass the corpus.
+    - The five scenes compile and render in both dialects on the RTX 4080 (`strobe-forge check`, 0.3 to 1.1 ms at 1080p) and pass the corpus.
     - A run with `--vr` on a machine with no OpenXR runtime, which reports the missing loader once while the show plays on.
 - **Work:**
-  1. Run it on the Vive Pro under SteamVR, following [VR.md](VR.md): each mode and demo scene, head movement and the stereo depth, recentring, taking the headset off and putting it back, closing SteamVR mid-show, scene changes in immersive mode, and the frame rate with the output window shown and hidden.
+  1. Run it on the Vive Pro under SteamVR, following [VR.md](VR.md): each mode and demo scene, head movement and the stereo depth, the controllers (bindings, swipe rate, haptic strengths, the label's place), recentring, taking the headset off and putting it back, closing SteamVR mid-show, scene changes in immersive mode, and the frame rate with the output window shown and hidden.
   2. Compile an immersive scene's eyes beside its own asynchronous load (D555), so going live does not stall the headset. Mirror `syn_Media` to the eye players.
-  3. Then, if the experiment is kept: a Settings page in place of the flags, controller input (recentre, change mode), and the loader pinned in `scripts/native-deps.json` if it ever ships.
-- **Acceptance:** 90 Hz without reprojection on the Vive Pro at its recommended size, for a mid-weight library scene in screen mode and for Neon Horizon in immersive mode. Each failure said once. A 30-minute session with flat memory.
+  3. Then, if the experiment is kept: a Settings page in place of the flags, controller bindings the operator can change, and the loader pinned in `scripts/native-deps.json` if it ever ships.
+- **Acceptance:** 90 Hz without reprojection on the Vive Pro at its recommended size, for a mid-weight library scene in screen mode and for Neon Horizon in immersive mode. Every setting of a VR scene reachable and changeable by feel from the controllers. Each failure said once. A 30-minute session with flat memory.
 - **Dependencies:** the Vive Pro, SteamVR and Khronos's `openxr_loader.dll`.
 
 ## Epic L — LAN remote and PWA

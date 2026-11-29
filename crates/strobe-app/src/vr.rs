@@ -53,12 +53,14 @@
 use crate::audio::AudioInput;
 use crate::cli::Cli;
 use crate::session::Session;
+use crate::vr_remote::Remote;
 use std::time::{Duration, Instant};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::caps::Caps;
 use strobe_gfx::gl::xr::{Frame, Step, XrOutput};
 use strobe_gfx::gl::{Gl, Texture};
-use strobe_gfx::vr::{Mode, Placement, Shape, Surround};
+use strobe_gfx::vr::{Mode, Origin, Overlay, Placement, Shape, Surround};
+use strobe_gfx::vr_label::Label;
 use strobe_gfx::{Post, ScenePlayer};
 use strobe_scene::meta::MetaValues;
 
@@ -69,6 +71,10 @@ const RETRY: Duration = Duration::from_secs(10);
 /// `--vr-scale` says otherwise. SteamVR's recommendation already follows
 /// its own resolution slider, which on a fast GPU is well above the panel.
 const DEFAULT_SCALE: f32 = 0.8;
+
+/// How far ahead the controllers' label hangs, and how wide it is, in metres.
+const LABEL_DISTANCE: f32 = 1.3;
+const LABEL_WIDTH: f32 = 0.62;
 
 /// Immersive mode's per-eye copies of the live scene.
 struct Eyes {
@@ -89,6 +95,8 @@ struct Eyes {
 pub(crate) struct VrGpu {
     output: Option<XrOutput>,
     eyes: Option<Eyes>,
+    /// The label the controllers write to (D579), made on first use.
+    label: Option<Label>,
     surround: Option<Surround>,
 }
 
@@ -100,9 +108,11 @@ impl VrGpu {
         let Self {
             output,
             eyes,
+            label,
             surround,
         } = self;
         drop(eyes);
+        drop(label);
         drop(surround);
         std::mem::forget(output);
     }
@@ -139,6 +149,10 @@ pub(crate) struct Vr {
     pacing: bool,
     /// The output's vsync before the headset took over pacing.
     vsync_before: Option<bool>,
+    /// The controllers as a remote for the scene's settings (D579).
+    remote: Remote,
+    /// Where the head looked when the label last changed: it hangs there.
+    anchor: Option<Origin>,
 }
 
 impl Vr {
@@ -183,7 +197,55 @@ impl Vr {
             ended: false,
             pacing: false,
             vsync_before: None,
+            remote: Remote::default(),
+            anchor: None,
         })
+    }
+
+    /// One frame of the controllers against the playing scene (D579), after
+    /// the headset frame that read them: settings changed, the view
+    /// recentred, vibrations sent, the label drawn again if its words
+    /// changed. Returns how many scenes to step the library, if any.
+    pub(crate) fn steer(
+        &mut self,
+        gpu: &mut VrGpu,
+        gl: &Gl,
+        live: Option<&mut Session>,
+        now: Instant,
+    ) -> Option<isize> {
+        let xr = gpu.output.as_mut().filter(|xr| xr.running())?;
+        let live = live.map(|session| {
+            let id = session.id();
+            (
+                id,
+                session.title.as_str(),
+                &mut session.controls,
+                &mut session.meta,
+            )
+        });
+        let out = self.remote.update(xr.hands(), live, now);
+        if out.recentre {
+            xr.recentre();
+            log::info!("VR: recentred on the head");
+        }
+        for pulse in out.pulses.into_iter().flatten() {
+            xr.pulse(pulse.hand, pulse.strength, pulse.seconds);
+        }
+        if out.label_changed {
+            self.anchor = xr.head();
+            if gpu.label.is_none() {
+                match Label::new(gl) {
+                    Ok(label) => gpu.label = Some(label),
+                    Err(error) => log::warn!("VR: the controllers' label would not build: {error}"),
+                }
+            }
+            if let (Some((text, _)), Some(label)) = (self.remote.label(now), gpu.label.as_mut())
+                && let Err(error) = label.show(&text.title, &text.detail, text.fill)
+            {
+                log::debug!("VR: the label would not upload: {error}");
+            }
+        }
+        out.step_scene
     }
 
     /// Notes the output's vsync as the headset takes over pacing.
@@ -252,8 +314,21 @@ impl Vr {
         let VrGpu {
             output,
             eyes,
+            label,
             surround,
         } = gpu;
+        // The controllers' label, where the head looked when it last changed.
+        let overlay = match (self.remote.label(now), label.as_ref(), self.anchor) {
+            (Some((_, alpha)), Some(label), Some(anchor)) => Some(Overlay::ahead_of(
+                label.texture(),
+                &anchor,
+                LABEL_DISTANCE,
+                LABEL_WIDTH,
+                alpha,
+            )),
+            _ => None,
+        };
+        let overlay = overlay.as_ref();
         let (players, posts): (&mut [ScenePlayer], &mut [Post]) = match (live, eyes.as_mut()) {
             (Some(live), Some(eyes)) if eyes.session == live.id() => {
                 (eyes.players.as_mut_slice(), eyes.posts.as_mut_slice())
@@ -281,10 +356,10 @@ impl Vr {
                             },
                             _ => raw,
                         };
-                        surround.present(shown, size);
+                        surround.present(shown, eye, size, overlay);
                     }
                     (Step::Present, None, _) => {
-                        surround.draw(picture.flat, eye, size, &placement, picture.black);
+                        surround.draw(picture.flat, eye, size, &placement, picture.black, overlay);
                     }
                     (Step::Render, _, _) => {}
                 }

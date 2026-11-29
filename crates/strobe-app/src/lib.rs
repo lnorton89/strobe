@@ -115,4 +115,6 @@ pub mod ui;
 pub mod venue;
 #[cfg(feature = "vr")]
 mod vr;
+#[cfg(feature = "vr")]
+mod vr_remote;
 pub mod workspace;

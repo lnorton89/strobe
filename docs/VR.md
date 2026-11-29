@@ -25,15 +25,29 @@ and what is left is backlog M-08 in
 | `sphere` | The picture all round you, mirrored behind so there is no seam | every scene |
 | `immersive` | A scene written for VR drawn around you, once per eye, from where each eye is | scenes that ask for VR rays; anything else falls back to `screen` |
 
-The library has three scenes made for immersive mode:
+The library has five scenes made for immersive mode. Each has a dozen or
+more settings, all of which the controllers can change (see
+[Controllers](#controllers)):
 
 - **18 Neon Horizon (VR):** a neon grid floor, a striped sun over
-  mountains, and a ring of 64 spectrum bars around you. Light: it holds
-  90 Hz easily.
+  mountains, and a ring of 64 spectrum bars around you. Grid size, sun,
+  mountains, stars, colours and reflections are all settings. Light: it
+  holds 90 Hz easily.
 - **19 Orbital Nebula (VR):** drifting motes of light within reach, a
-  ringed gas giant, a nebula and stars. Light.
-- **20 Gyroid Temple (VR):** a hollow chamber in an endless lattice with
-  rings of light on the beat. Ray-marched: the heavy one.
+  ringed gas giant, a nebula and stars. The planet's size, distance, spin
+  and rings are settings. Light.
+- **20 Gyroid Temple (VR):** a hollow chamber in an endless lattice, with
+  rings of light on the beat. The lattice can be a gyroid, Schwarz P or
+  diamond surface. Ray-marched: the heavy one.
+- **21 Laser Hall (VR):** a ring of laser emitters around you, with beams
+  that fan, close into a tunnel, cross and scan through haze, and burn
+  spots into the floor. Light.
+- **22 Aurora Fjord (VR):** still water under a sky-wide aurora, ringed by
+  snowy mountains, with the aurora reflected in the ripples. Look up.
+  Medium.
+
+None of them flash or strobe: a strobe that fills a headset is a seizure
+risk.
 
 On a screen (the output window, the preview, Spout, NDI) they play through
 a forward camera that drifts slowly round, so they work in a normal show
@@ -152,16 +166,52 @@ Strobe can start before SteamVR: it tries the headset again every
 - **Where things are.** Strobe uses OpenXR's local space: the origin is
   where your head was when the headset started drawing, `-z` straight
   ahead, `+y` up, in metres. If the scene is facing the wrong way or sits
-  off to one side, recentre with SteamVR's **Reset View** (in the SteamVR
-  dashboard, from the headset's system button).
-- **Sitting or standing.** Neon Horizon's floor is 1.6 m below your eyes,
-  which suits standing. Sitting, set its `floor_depth` control to about
-  1.1 in the control window.
+  off to one side, squeeze the **left grip** to recentre: wherever you
+  stand and face becomes the middle.
+- **Sitting or standing.** The scenes' floors are 1.6 m below your eyes,
+  which suits standing. Sitting, recentre while seated, or lower the
+  scene's `floor_depth` (or `water_depth`) setting to about 1.1 with the
+  controllers.
 - **Blackout** blacks the headset too, and the output's look (master,
   colour, invert, mirrors) reaches it in every mode.
 - **The output window** can stay hidden. While the headset is drawing, it
   sets the frame rate, and the output window's vsync is turned off so the
   two do not fight. The log says so.
+
+## Controllers
+
+The controllers change the playing scene's settings while you watch, so
+you never need the control window (D579). Every change buzzes the hand
+that made it, and a label floats in front of you for a couple of seconds
+with the setting's name, its place in the list (`3/16`) and its value.
+
+**Right controller: the settings**
+
+| Do this | And |
+|---|---|
+| Click the trackpad's **left or right** edge | Step to the previous or next setting (a click in your hand) |
+| **Swipe** up or down on the trackpad | Change the setting: a slider moves (a tick every 5% of its range, a knock at its ends and at its default), an XY pad follows your thumb, a colour turns through its hues, a list steps through its choices |
+| Click the trackpad's **top or bottom** edge | One step: a tenth of a slider, the next or previous choice in a list, a colour's hue a twelfth round |
+| Click the trackpad's **middle** | Flip a toggle, fire a button, or put anything else back to its default |
+| Pull the **trigger** | Push a slider towards its top, as far as you pull; let go and it springs back. On a toggle or button, it presses it |
+| Press **menu** | Switch between the scene's settings and the output's (master, brightness, hue, invert, mirrors), marked `OUT` on the label |
+
+**Left controller: the show**
+
+| Do this | And |
+|---|---|
+| Click the trackpad's **left or right** edge | The previous or next scene |
+| Squeeze the **grip** | Recentre: where you stand and face becomes the middle |
+| Hold the **trigger** | Show the selected setting without changing it |
+
+The Index and Touch controllers work the same way, with the thumbstick in
+place of the trackpad and **B** as menu. On the Vive wand the trackpad
+click is a press on the pad; where you press decides left, right, top,
+bottom or middle.
+
+The controllers work in every mode, not only immersive, and on every
+scene. Scenes made for VR keep all their settings within reach. While
+SteamVR's dashboard is open the controllers go to it, not to Strobe.
 
 ## 7. Frame rate
 
@@ -193,6 +243,8 @@ window's console.
 | `... does not ask for the eye's rays; it shows on the screen` | That scene is not written for immersive mode: it shows on the curved screen instead. |
 | `VR: the runtime ended the session` | SteamVR closed or lost the headset. VR stays off so Strobe does not start SteamVR again behind your back: restart Strobe to reconnect. |
 | The headset shows SteamVR's grey room | Strobe is not drawing: check the log for one of the above. |
+| `VR: controller bindings for ... not taken` | That controller family is not known to the runtime; the others still work. |
+| The controllers do nothing | SteamVR's dashboard is open (close it), or the log says `VR: no controller input`. SteamVR > Settings > Controllers > Manage Controller Bindings shows Strobe's bindings. |
 | A stall when a scene changes | Expected in immersive mode: the scene's two eyes compile then. |
 
 ## Writing a scene for immersive mode

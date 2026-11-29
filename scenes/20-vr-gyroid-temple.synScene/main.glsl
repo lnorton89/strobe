@@ -38,6 +38,22 @@ float gyroid(vec3 p, float scale) {
     return dot(sin(q), cos(q.zxy)) / scale;
 }
 
+// The lattice's surface: a gyroid, Schwarz's P surface or the diamond
+// surface, by the `structure` control. All three are triply periodic and
+// split space into two connected halves, so there is always a way through.
+float surface(vec3 p, float scale) {
+    vec3 q = p * scale;
+    if (structure < 0.5) {
+        return dot(sin(q), cos(q.zxy)) / scale;
+    }
+    if (structure < 1.5) {
+        return (cos(q.x) + cos(q.y) + cos(q.z)) * 0.6 / scale;
+    }
+    vec3 s = sin(q);
+    vec3 c = cos(q);
+    return (s.x * s.y * s.z + s.x * c.y * c.z + c.x * s.y * c.z + c.x * c.y * s.z) / scale;
+}
+
 float wallThickness() {
     return thickness * (1.0 + 0.45 * syn_BassLevel * reactivity);
 }
@@ -45,7 +61,7 @@ float wallThickness() {
 // Distance to the walls, a little under-estimated so the march is safe.
 float map(vec3 p, mat3 turnM) {
     vec3 q = turnM * p;
-    float g = abs(gyroid(q, lattice)) - wallThickness();
+    float g = abs(surface(q, lattice)) - wallThickness();
     // A second, finer gyroid etched into the first.
     g += 0.035 * gyroid(q + 1.7, lattice * 3.1);
     // Near you the walls thin away to nothing, so the chamber has rounded
@@ -89,7 +105,7 @@ vec3 shade(vec3 ro, vec3 rd) {
     // The ring of light: out from the origin once a beat.
     float beat = fract(syn_BeatTime);
     float ringRadius = chamber + beat * 14.0;
-    float ringPower = (1.0 - beat) * (0.35 + 1.2 * clamp(syn_BassHits * reactivity, 0.0, 1.5));
+    float ringPower = (1.0 - beat) * (0.35 + 1.2 * clamp(syn_BassHits * reactivity, 0.0, 1.5)) * ring_power;
 
     vec3 col;
     if (hit) {
@@ -97,7 +113,7 @@ vec3 shade(vec3 ro, vec3 rd) {
         vec3 n = normalAt(p, turnM);
         vec3 q = turnM * p;
         float facing = max(dot(n, -rd), 0.0);
-        vec3 film = iridescent(facing * 0.9 + 0.12 * length(p) + 0.05 * syn_MidTime);
+        vec3 film = iridescent(facing * 0.9 + 0.12 * length(p) + (0.05 * syn_MidTime + 0.02 * TIME) * color_speed);
         // Light from where you stand, falling off, plus a cool fill.
         vec3 toEye = normalize(ro - p);
         float key = max(dot(n, toEye), 0.0) / (1.0 + 0.07 * t * t);
@@ -105,18 +121,18 @@ vec3 shade(vec3 ro, vec3 rd) {
         float occlusion = 1.0 - steps / float(STEPS);
         float spec = pow(facing, 48.0) / (1.0 + 0.08 * t * t);
         col = film * (0.03 + 0.95 * key) * occlusion * occlusion + vec3(0.012, 0.025, 0.045) * fill;
-        col += vec3(1.0, 0.95, 0.9) * spec * 0.6 * occlusion;
+        col += vec3(1.0, 0.95, 0.9) * spec * 0.6 * glint * occlusion;
         // Rim light catches every edge.
         col += film * pow(1.0 - facing, 4.0) * 0.3;
         // Veins: where a second field crosses zero on the surface.
         float vein = abs(dot(cos(q * lattice * 2.0), sin(q.yzx * lattice * 2.0)));
         float fv = fwidth(vein) + 1e-3;
         float line = 1.0 - smoothstep(0.0, 0.06 + fv, vein);
-        float pulse = 0.55 + 0.45 * sin(length(p) * 1.5 - TIME * 2.0 - syn_BassTime * 2.0);
+        float pulse = 0.55 + 0.45 * sin(length(p) * 1.5 - (TIME * 2.0 + syn_BassTime * 2.0) * vein_speed);
         col += iridescent(0.15 + length(p) * 0.03) * line * pulse * veins * (0.8 + 1.2 * syn_HighLevel * reactivity);
         // The beat's ring, lighting the walls it passes.
-        float shell = exp(-abs(length(p) - ringRadius) * 3.0);
-        col += iridescent(0.8 + beat * 0.3) * shell * ringPower * 1.6;
+        float shell = exp(-abs(length(p) - ringRadius) * 1.6);
+        col += iridescent(0.8 + beat * 0.3) * shell * ringPower * 2.4;
         // Into the fog with distance.
         float haze = 1.0 - exp(-t * t * 0.0025 * (0.2 + 2.0 * fog));
         col = mix(col, fogColor, haze);

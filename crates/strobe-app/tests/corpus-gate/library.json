@@ -86,6 +86,14 @@
     "20-vr-gyroid-temple": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "21-vr-laser-hall": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
+    "22-vr-aurora-fjord": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [

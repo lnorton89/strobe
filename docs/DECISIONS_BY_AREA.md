@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-51 decision(s).
+52 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -84,6 +84,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D568](decisions/D568.md): cargo-deny ignores RUSTSEC-2026-0543, `chrono` unmaintained, until its two calls move
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D579](decisions/D579.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
 ## strobe-audio
 
@@ -203,7 +204,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-50 decision(s).
+51 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -255,6 +256,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
 - [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D578](decisions/D578.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
+- [D579](decisions/D579.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
 ## strobe-io
 

@@ -45,6 +45,7 @@ pub mod share;
 pub mod skip;
 pub mod timing;
 pub mod vr;
+pub mod vr_label;
 
 pub use assets::{AssetProblem, MediaRequest};
 pub use caps::{Caps, FloatPrecision};

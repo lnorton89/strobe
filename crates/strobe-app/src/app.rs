@@ -5710,6 +5710,22 @@ impl Running {
             }
             stack.perf.set_vsync(vsync);
         }
+        // The controllers steer the playing scene (D579). A scene step goes
+        // through the same action as the transport's buttons.
+        let step = vr.steer(
+            &mut stack.vr,
+            stack.gfx.gl(),
+            stack.session.as_mut(),
+            Instant::now(),
+        );
+        if let Some(delta) = step {
+            let mut actions = vec![if delta > 0 {
+                Action::NextScene
+            } else {
+                Action::PrevScene
+            }];
+            self.apply(&mut actions);
+        }
     }
 
     /// Opens or closes senders after Settings or a flag changed one, and

@@ -14,8 +14,11 @@
 
 const float MOTE_CELL = 1.6;
 const int MOTE_CELLS = 28;
-const vec3 PLANET = vec3(-15.0, 5.0, -32.0);
-const float PLANET_R = 9.0;
+
+// The planet: out ahead and to the left, planet_distance metres away.
+vec3 planetCentre() {
+    return normalize(vec3(-15.0, 5.0, -32.0)) * planet_distance;
+}
 
 mat3 yaw(float a) {
     float c = cos(a);
@@ -54,7 +57,7 @@ vec3 space(vec3 rd) {
     vec3 s = rd * 120.0;
     vec3 cell = floor(s);
     vec3 rnd = _hash33(cell);
-    if (rnd.x > 0.93) {
+    if (rnd.x > 1.0 - 0.14 * stars) {
         vec3 centre = cell + 0.3 + 0.4 * rnd;
         float d = length(s - centre - rd * dot(centre - s, rd));
         float twinkle = 0.7 + 0.3 * sin(TIME * (1.5 + 4.0 * rnd.y) + rnd.z * 60.0);
@@ -86,23 +89,23 @@ float sphereHit(vec3 ro, vec3 rd, vec3 c, float r) {
 }
 
 vec3 planetSurface(vec3 p, vec3 rd) {
-    vec3 n = normalize(p - PLANET);
+    vec3 n = normalize(p - planetCentre());
     vec3 axis = planetAxis();
     float lat = dot(n, axis);
     float lon = atan(dot(n, normalize(cross(axis, vec3(0.0, 0.0, 1.0)))), dot(n, vec3(0.0, 0.0, 1.0)));
-    float turb = _fbm(vec2(lon * 2.0 + TIME * 0.02, lat * 9.0), 4.0);
+    float turb = _fbm(vec2(lon * 2.0 + TIME * 0.02 * spin, lat * 9.0), 4.0);
     float bands = lat * 6.0 + 0.6 * turb + 0.15 * sin(lon * 3.0 + lat * 20.0);
     vec3 albedo = bandColor(bands);
     // A storm, turning.
-    vec2 storm = vec2(lon - 0.6 - TIME * 0.01, (lat + 0.25) * 3.0);
+    vec2 storm = vec2(lon - 0.6 - TIME * 0.01 * spin, (lat + 0.25) * 3.0);
     float eye = exp(-dot(storm, storm) * 9.0);
     albedo = mix(albedo, vec3(0.95, 0.45, 0.25), eye * 0.8);
     float diffuse = max(dot(n, starDir()), 0.0);
     // The rings' shadow on the planet.
-    float tRing = -dot(p - PLANET, axis) / dot(starDir(), axis);
+    float tRing = -dot(p - planetCentre(), axis) / dot(starDir(), axis);
     vec3 onRing = p + starDir() * tRing;
-    float rr = length(onRing - PLANET);
-    float ringShadow = tRing > 0.0 ? 1.0 - 0.7 * smoothstep(11.5, 12.5, rr) * (1.0 - smoothstep(18.5, 19.5, rr)) : 1.0;
+    float rr = length(onRing - planetCentre()) * (9.0 / planet_size);
+    float ringShadow = tRing > 0.0 && rings > 0.5 ? 1.0 - 0.7 * smoothstep(11.5, 12.5, rr) * (1.0 - smoothstep(18.5, 19.5, rr)) : 1.0;
     vec3 col = albedo * (0.03 + diffuse * 1.25 * ringShadow);
     // Its atmosphere at the rim.
     float rim = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
@@ -111,19 +114,19 @@ vec3 planetSurface(vec3 p, vec3 rd) {
 }
 
 // The rings: colour and coverage where the ray crosses the ring plane.
-vec4 rings(vec3 ro, vec3 rd, out float t) {
+vec4 ringLayer(vec3 ro, vec3 rd, out float t) {
     vec3 axis = planetAxis();
     float denom = dot(rd, axis);
     t = -1.0;
     if (abs(denom) < 1e-4) {
         return vec4(0.0);
     }
-    t = dot(PLANET - ro, axis) / denom;
+    t = dot(planetCentre() - ro, axis) / denom;
     if (t <= 0.0) {
         return vec4(0.0);
     }
     vec3 p = ro + rd * t;
-    float r = length(p - PLANET);
+    float r = length(p - planetCentre()) * (9.0 / planet_size);
     float inside = smoothstep(11.5, 12.0, r) * (1.0 - smoothstep(19.0, 19.6, r));
     if (inside <= 0.0) {
         return vec4(0.0);
@@ -134,7 +137,7 @@ vec4 rings(vec3 ro, vec3 rd, out float t) {
     float density = inside * gap * mix(grooves, 0.55, smoothstep(0.3, 1.0, fr * 4.0));
     // The planet's shadow across the rings.
     vec3 toStar = starDir();
-    float shadow = sphereHit(p, toStar, PLANET, PLANET_R) > 0.0 ? 0.08 : 1.0;
+    float shadow = sphereHit(p, toStar, planetCentre(), planet_size) > 0.0 ? 0.08 : 1.0;
     vec3 col = bandColor(r * 0.1 + 0.3) * (0.25 + 0.9 * shadow) * (0.85 + 0.6 * syn_MidLevel * reactivity);
     return vec4(col, density * 0.85);
 }
@@ -194,21 +197,21 @@ vec4 renderMain() {
     }
     vec3 col = space(rd);
     float limit = 1e5;
-    float tPlanet = sphereHit(ro, rd, PLANET, PLANET_R);
+    float tPlanet = sphereHit(ro, rd, planetCentre(), planet_size);
     float tRing;
-    vec4 ring = rings(ro, rd, tRing);
+    vec4 ring = ringLayer(ro, rd, tRing);
     if (tPlanet > 0.0) {
         col = planetSurface(ro + rd * tPlanet, rd);
         limit = tPlanet;
     } else {
         // A faint halo of atmosphere around the disc.
-        vec3 oc = PLANET - ro;
-        float miss = length(oc - rd * dot(oc, rd)) - PLANET_R;
+        vec3 oc = planetCentre() - ro;
+        float miss = length(oc - rd * dot(oc, rd)) - planet_size;
         if (dot(oc, rd) > 0.0) {
             col += vec3(0.3, 0.5, 1.0) * 0.25 * exp(-max(miss, 0.0) * 1.2);
         }
     }
-    if (tRing > 0.0 && (tPlanet < 0.0 || tRing < tPlanet)) {
+    if (rings > 0.5 && tRing > 0.0 && (tPlanet < 0.0 || tRing < tPlanet)) {
         col = mix(col, ring.rgb, ring.a);
     }
     col += motesAlong(ro, rd, limit);

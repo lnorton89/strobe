@@ -37,7 +37,7 @@
 //! crate's safe API.
 
 use super::{Framebuffer, Gl};
-use crate::vr::Eye;
+use crate::vr::{Eye, Origin};
 use openxr as xr;
 use std::num::NonZeroU32;
 
@@ -93,6 +93,7 @@ struct EyeChain {
 /// loader last.
 pub struct XrOutput {
     eyes: Vec<EyeChain>,
+    input: Option<Input>,
     space: xr::Space,
     stream: xr::FrameStream<xr::OpenGL>,
     waiter: xr::FrameWaiter,
@@ -103,8 +104,192 @@ pub struct XrOutput {
     events: xr::EventDataBuffer,
     running: bool,
     ended: bool,
+    /// Both controllers as the last frame read them.
+    hands: [Hand; 2],
+    /// Where the viewer last recentred, if they have (D579).
+    origin: Option<Origin>,
+    /// The head this frame, after the recentre: between the eyes.
+    head: Option<Origin>,
     gl: Gl,
     summary: String,
+}
+
+/// One controller's buttons and axes, as the last frame read them (D579).
+/// Index 0 of [`XrOutput::hands`] is the left hand, 1 the right.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Hand {
+    /// A controller is bound and tracked for this hand.
+    pub active: bool,
+    /// The trigger, 0 to 1.
+    pub trigger: f32,
+    /// The trackpad (or thumbstick), -1 to 1 each way, `+y` up.
+    pub pad: [f32; 2],
+    /// A thumb rests on the trackpad.
+    pub pad_touch: bool,
+    /// The trackpad is clicked down.
+    pub pad_click: bool,
+    /// The grip is squeezed.
+    pub grip: bool,
+    /// The menu button is down.
+    pub menu: bool,
+}
+
+/// The controllers' actions, bound for the Vive wand, the Index controller
+/// and Oculus Touch.
+struct Input {
+    trigger: xr::Action<f32>,
+    pad: xr::Action<xr::Vector2f>,
+    pad_touch: xr::Action<bool>,
+    pad_click: xr::Action<bool>,
+    grip: xr::Action<bool>,
+    menu: xr::Action<bool>,
+    haptic: xr::Action<xr::Haptic>,
+    /// `/user/hand/left` and `/user/hand/right`.
+    hands: [xr::Path; 2],
+    set: xr::ActionSet,
+}
+
+/// Each supported controller: its interaction profile, and its inputs for
+/// trigger, pad, pad touch, pad click, grip, and the menu on the left and
+/// on the right hand.
+const PROFILES: [(&str, [&str; 7]); 3] = [
+    (
+        "/interaction_profiles/htc/vive_controller",
+        [
+            "input/trigger/value",
+            "input/trackpad",
+            "input/trackpad/touch",
+            "input/trackpad/click",
+            "input/squeeze/click",
+            "input/menu/click",
+            "input/menu/click",
+        ],
+    ),
+    (
+        "/interaction_profiles/valve/index_controller",
+        [
+            "input/trigger/value",
+            "input/thumbstick",
+            "input/thumbstick/touch",
+            "input/thumbstick/click",
+            "input/squeeze/value",
+            "input/b/click",
+            "input/b/click",
+        ],
+    ),
+    (
+        "/interaction_profiles/oculus/touch_controller",
+        [
+            "input/trigger/value",
+            "input/thumbstick",
+            "input/thumbstick/touch",
+            "input/thumbstick/click",
+            "input/squeeze/value",
+            "input/menu/click",
+            "input/b/click",
+        ],
+    ),
+];
+
+impl Input {
+    /// The action set and its actions, with bindings suggested for every
+    /// profile in [`PROFILES`] the runtime knows. A profile it refuses is
+    /// skipped with a line in the log.
+    fn new(instance: &xr::Instance) -> Result<Self, String> {
+        let path = |text: &str| {
+            instance
+                .string_to_path(text)
+                .map_err(|e| said(&format!("naming {text}"), e))
+        };
+        let hands = [path("/user/hand/left")?, path("/user/hand/right")?];
+        let set = instance
+            .create_action_set("strobe", "Strobe", 0)
+            .map_err(|e| said("making the controller actions", e))?;
+        let make = |e| said("making a controller action", e);
+        let trigger = set
+            .create_action("trigger", "Trigger", &hands)
+            .map_err(make)?;
+        let pad = set.create_action("pad", "Trackpad", &hands).map_err(make)?;
+        let pad_touch = set
+            .create_action("pad_touch", "Trackpad touch", &hands)
+            .map_err(make)?;
+        let pad_click = set
+            .create_action("pad_click", "Trackpad click", &hands)
+            .map_err(make)?;
+        let grip = set.create_action("grip", "Grip", &hands).map_err(make)?;
+        let menu = set.create_action("menu", "Menu", &hands).map_err(make)?;
+        let haptic = set
+            .create_action("haptic", "Vibration", &hands)
+            .map_err(make)?;
+        let input = Self {
+            trigger,
+            pad,
+            pad_touch,
+            pad_click,
+            grip,
+            menu,
+            haptic,
+            hands,
+            set,
+        };
+        for (profile, inputs) in PROFILES {
+            if let Err(error) = input.suggest(instance, profile, inputs) {
+                log::info!("VR: controller bindings for {profile} not taken: {error}");
+            }
+        }
+        Ok(input)
+    }
+
+    /// Suggests this set's bindings for one controller profile.
+    fn suggest(
+        &self,
+        instance: &xr::Instance,
+        profile: &str,
+        [trigger, pad, touch, click, grip, menu_left, menu_right]: [&str; 7],
+    ) -> Result<(), String> {
+        let path = |text: String| {
+            instance
+                .string_to_path(&text)
+                .map_err(|e| said(&format!("naming {text}"), e))
+        };
+        let mut bindings = Vec::with_capacity(14);
+        for (side, menu) in [("left", menu_left), ("right", menu_right)] {
+            let at = |input: &str| path(format!("/user/hand/{side}/{input}"));
+            bindings.push(xr::Binding::new(&self.trigger, at(trigger)?));
+            bindings.push(xr::Binding::new(&self.pad, at(pad)?));
+            bindings.push(xr::Binding::new(&self.pad_touch, at(touch)?));
+            bindings.push(xr::Binding::new(&self.pad_click, at(click)?));
+            bindings.push(xr::Binding::new(&self.grip, at(grip)?));
+            bindings.push(xr::Binding::new(&self.menu, at(menu)?));
+            bindings.push(xr::Binding::new(&self.haptic, at("output/haptic")?));
+        }
+        instance
+            .suggest_interaction_profile_bindings(path(profile.to_string())?, &bindings)
+            .map_err(|e| said("suggesting bindings", e))
+    }
+
+    /// Reads both hands after a sync.
+    fn read(&self, session: &xr::Session<xr::OpenGL>) -> Result<[Hand; 2], xr::sys::Result> {
+        let mut hands = [Hand::default(); 2];
+        for (hand, path) in hands.iter_mut().zip(self.hands) {
+            let trigger = self.trigger.state(session, path)?;
+            let pad = self.pad.state(session, path)?;
+            let touch = self.pad_touch.state(session, path)?;
+            let click = self.pad_click.state(session, path)?;
+            let grip = self.grip.state(session, path)?;
+            let menu = self.menu.state(session, path)?;
+            *hand = Hand {
+                active: trigger.is_active || pad.is_active || click.is_active,
+                trigger: trigger.current_state,
+                pad: [pad.current_state.x, pad.current_state.y],
+                pad_touch: touch.current_state,
+                pad_click: click.current_state,
+                grip: grip.current_state,
+                menu: menu.current_state,
+            };
+        }
+        Ok(hands)
+    }
 }
 
 impl std::fmt::Debug for XrOutput {
@@ -203,7 +388,22 @@ impl XrOutput {
         if dc.is_null() || glrc.is_null() {
             return Err("no WGL context is current, so OpenXR has none to use".to_string());
         }
+        // The controllers' actions and bindings come before the session;
+        // without them VR still shows, it only cannot be steered (D579).
+        let input = Input::new(&instance)
+            .map_err(|error| log::warn!("VR: no controller input: {error}"))
+            .ok();
         let (session, waiter, stream) = create_session(&instance, system, dc, glrc)?;
+        let input = input.and_then(|input| match session.attach_action_sets(&[&input.set]) {
+            Ok(()) => Some(input),
+            Err(error) => {
+                log::warn!(
+                    "VR: no controller input: {}",
+                    said("attaching the actions", error)
+                );
+                None
+            }
+        });
         let space = session
             .create_reference_space(xr::ReferenceSpaceType::LOCAL, xr::Posef::IDENTITY)
             .map_err(|e| said("making the local space", e))?;
@@ -232,6 +432,7 @@ impl XrOutput {
         );
         Ok(Self {
             eyes,
+            input,
             space,
             stream,
             waiter,
@@ -242,9 +443,88 @@ impl XrOutput {
             events: xr::EventDataBuffer::new(),
             running: false,
             ended: false,
+            hands: [Hand::default(); 2],
+            origin: None,
+            head: None,
             gl: gl.clone(),
             summary,
         })
+    }
+
+    /// Both controllers as the last frame read them: left, then right. Both
+    /// read as idle while the app is not focused (SteamVR's dashboard is up).
+    pub fn hands(&self) -> [Hand; 2] {
+        self.hands
+    }
+
+    /// The head, after any recentre, as of the last frame drawn.
+    pub fn head(&self) -> Option<Origin> {
+        self.head
+    }
+
+    /// Makes where the head is now, and the way it faces, the space's origin
+    /// and `-z` from the next frame on (D579). The floor stays level: only
+    /// the turn about the vertical is taken.
+    pub fn recentre(&mut self) {
+        if let Some(head) = self.raw_head() {
+            self.origin = Some(head);
+        }
+    }
+
+    /// Syncs the controller actions and reads both hands; idle hands when
+    /// there is no input or the sync fails.
+    fn sync_hands(&self) -> [Hand; 2] {
+        let Some(input) = self.input.as_ref() else {
+            return [Hand::default(); 2];
+        };
+        let synced = self
+            .session
+            .sync_actions(&[xr::ActiveActionSet::new(&input.set)])
+            .and_then(|()| input.read(&self.session));
+        synced.unwrap_or_else(|error| {
+            log::debug!("VR: {}", said("reading the controllers", error));
+            [Hand::default(); 2]
+        })
+    }
+
+    /// The head as the runtime last located it, before any recentre.
+    fn raw_head(&self) -> Option<Origin> {
+        let head = self.head?;
+        // `head` is relative to the current origin: undo that.
+        let Some(origin) = self.origin else {
+            return Some(head);
+        };
+        let (sin, cos) = origin.yaw.sin_cos();
+        let [x, y, z] = head.position;
+        Some(Origin {
+            position: [
+                origin.position[0] + cos * x + sin * z,
+                origin.position[1] + y,
+                origin.position[2] - sin * x + cos * z,
+            ],
+            yaw: origin.yaw + head.yaw,
+        })
+    }
+
+    /// A short vibration on hand `hand` (0 left, 1 right): `strength` 0 to
+    /// 1, for `seconds`. Nothing happens without controller input.
+    pub fn pulse(&self, hand: usize, strength: f32, seconds: f32) {
+        let Some(input) = self.input.as_ref() else {
+            return;
+        };
+        let Some(path) = input.hands.get(hand) else {
+            return;
+        };
+        let vibration = xr::HapticVibration::new()
+            .amplitude(strength.clamp(0.0, 1.0))
+            .duration(xr::Duration::from_nanos((seconds.max(0.0) * 1.0e9) as i64))
+            .frequency(xr::FREQUENCY_UNSPECIFIED);
+        if let Err(error) = input
+            .haptic
+            .apply_feedback(&self.session, *path, &vibration)
+        {
+            log::debug!("VR: {}", said("vibrating a controller", error));
+        }
     }
 
     /// The size of each eye's image, as the runtime recommends it.
@@ -326,8 +606,10 @@ impl XrOutput {
             return Ok(Frame::Ended);
         }
         if !self.running {
+            self.hands = [Hand::default(); 2];
             return Ok(Frame::Idle);
         }
+        self.hands = self.sync_hands();
         let state = self
             .waiter
             .wait()
@@ -346,8 +628,19 @@ impl XrOutput {
             .session
             .locate_views(STEREO, time, &self.space)
             .map_err(|e| said("finding the eyes", e))?;
-        for (index, (chain, view)) in self.eyes.iter_mut().zip(&views).enumerate() {
+        // The eyes as drawn: relative to where the viewer last recentred.
+        let origin = self.origin;
+        let place = |view: &xr::View| {
             let eye = eye_of(view);
+            origin.map_or(eye, |origin| eye.relative_to(&origin))
+        };
+        if let (Some(left), Some(right)) = (views.first(), views.get(1)) {
+            let (left, right) = (place(left), place(right));
+            let between = [0, 1, 2].map(|i| 0.5 * (left.position[i] + right.position[i]));
+            self.head = Some(Origin::of_head(between, left.orientation));
+        }
+        for (index, (chain, view)) in self.eyes.iter_mut().zip(&views).enumerate() {
+            let eye = place(view);
             draw(Step::Render, index, &eye, chain.size);
             let image = chain
                 .swapchain

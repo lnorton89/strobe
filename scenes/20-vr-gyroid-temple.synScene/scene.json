@@ -3,16 +3,21 @@
   "IMAGE_PATH": "thumbnail.png",
   "CREDIT": "Strobe",
   "LICENSE": "MIT",
-  "DESCRIPTION": "Made for VR's immersive mode (D578): you stand in a hollow chamber inside an endless lattice of gyroid surfaces, iridescent and slowly turning, with veins of light running through them. Each bass hit sends a ring of light out from where you stand through the whole lattice. Ray-marched, so it is the heavy one of the VR demos: lower --vr-scale if the headset drops frames. On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "DESCRIPTION": "Made for VR's immersive mode (D578): you stand in a hollow chamber inside an endless lattice of gyroid surfaces, iridescent and slowly turning, with veins of light running through them. Each bass hit sends a ring of light out from where you stand through the whole lattice. Its lattice can be a gyroid, Schwarz P or diamond surface, and every control can be changed from the VR controllers (D579). Ray-marched, so it is the heavy one of the VR demos: lower --vr-scale if the headset drops frames. On a screen it plays through Strobe's forward camera, drifting slowly round.",
   "CONTROLS": [
     { "NAME": "turn", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "motion" },
     { "NAME": "screen_pan", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.3, "PARAMS": 0.05, "UI_GROUP": "motion" },
     { "NAME": "chamber", "TYPE": "slider smooth", "MIN": 1.0, "MAX": 6.0, "DEFAULT": 2.6, "PARAMS": 0.05, "UI_GROUP": "space" },
     { "NAME": "lattice", "TYPE": "slider smooth", "MIN": 0.8, "MAX": 3.5, "DEFAULT": 1.9, "PARAMS": 0.05, "UI_GROUP": "space" },
     { "NAME": "thickness", "TYPE": "slider smooth", "MIN": 0.02, "MAX": 0.3, "DEFAULT": 0.07, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "structure", "TYPE": "dropdown", "LABELS": ["gyroid", "schwarz p", "diamond"], "VALUES": [0, 1, 2], "DEFAULT": 0, "UI_GROUP": "space" },
     { "NAME": "tint", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.12, "PARAMS": 0.05, "UI_GROUP": "color" },
     { "NAME": "veins", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "color" },
     { "NAME": "fog", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.45, "PARAMS": 0.05, "UI_GROUP": "color" },
+    { "NAME": "color_speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "color" },
+    { "NAME": "glint", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "color" },
+    { "NAME": "vein_speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "motion" },
+    { "NAME": "ring_power", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "audio" },
     { "NAME": "reactivity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "audio" }
   ],
   "TAGS": ["3d", "vr", "immersive", "raymarching", "audio-reactive", "heavy"]

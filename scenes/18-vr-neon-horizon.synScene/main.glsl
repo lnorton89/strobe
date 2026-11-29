@@ -17,7 +17,7 @@
 #endif
 
 const float BARS = 64.0;
-const float CELL = 1.0;
+
 const vec3 UP = vec3(0.0, 1.0, 0.0);
 
 // A turn about +y by `a` radians.
@@ -37,7 +37,7 @@ float ridge(float azimuth) {
     float h = 0.5 * _fbm(vec2(a, 3.7), 4.0) + 0.5 * _fbm(vec2(a * 2.3, 9.1), 3.0);
     // Lower straight ahead, so the sun stands clear of them.
     float valley = 0.35 + 0.65 * smoothstep(0.15, 0.9, abs(sin(azimuth * 0.5)));
-    return (0.012 + 0.11 * h * h) * valley;
+    return (0.012 + 0.11 * h * h) * valley * mountains;
 }
 
 vec3 skyColor(vec3 rd, float flash) {
@@ -51,7 +51,7 @@ vec3 skyColor(vec3 rd, float flash) {
     vec2 sph = vec2(atan(rd.x, -rd.z), asin(clamp(rd.y, -1.0, 1.0))) * 70.0;
     vec2 cell = floor(sph);
     vec3 rnd = _hash32(cell);
-    if (rnd.z > 0.965) {
+    if (rnd.z > 1.0 - 0.16 * stars) {
         vec2 f = fract(sph) - 0.25 - 0.5 * rnd.xy;
         float twinkle = 0.65 + 0.35 * sin(TIME * (2.0 + 3.0 * rnd.x) + rnd.y * 40.0);
         float star = smoothstep(0.16, 0.0, length(f)) * twinkle;
@@ -64,14 +64,14 @@ vec3 skyColor(vec3 rd, float flash) {
     vec3 sup = normalize(cross(right, s));
     float facing = dot(rd, s);
     if (facing > 0.0) {
-        float radius = 0.21 * (1.0 + 0.05 * syn_BassLevel * reactivity);
+        float radius = sun_size * (1.0 + 0.05 * syn_BassLevel * reactivity);
         vec2 sp = vec2(dot(rd, right), dot(rd, sup)) / radius;
         float d = length(sp);
         float aa = fwidth(d) + 1e-4;
         float disc = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, d);
         float band = fract(sp.y * 5.0 - TIME * 0.35);
         float gap = clamp(0.12 - sp.y * 0.65, 0.0, 0.75);
-        float cut = sp.y < 0.25 ? smoothstep(gap - 0.04, gap + 0.04, band) : 1.0;
+        float cut = sp.y < 0.25 && sun_bands > 0.5 ? smoothstep(gap - 0.04, gap + 0.04, band) : 1.0;
         vec3 sunCol = mix(vec3(1.0, 0.18, 0.55), vec3(1.0, 0.92, 0.35), clamp(sp.y * 0.5 + 0.5, 0.0, 1.0));
         c = mix(c, sunCol * (1.3 + 0.6 * flash), disc * cut);
         c += sunCol * 0.45 * exp(-max(d - 1.0, 0.0) * 2.5) * (1.0 - disc * cut) * glow;
@@ -120,7 +120,7 @@ vec4 bars(vec3 ro, vec3 rd, float floorY, out float t) {
     float fy = fwidth(y) + 1e-4;
     float along = (1.0 - smoothstep(height - fy, height + fy, y)) * smoothstep(-fy, fy, y);
     float cover = across * along;
-    vec3 col = mix(vec3(0.1, 0.95, 1.0), grid_color, 1.0 - k);
+    vec3 col = mix(bar_color, grid_color, 1.0 - k);
     // Lit segments, like an LED strip, and a hot cap.
     float segment = 0.55 + 0.45 * smoothstep(0.1, 0.3, abs(fract(y * 6.0) - 0.5));
     float cap = smoothstep(height - 0.12, height, y);
@@ -141,7 +141,7 @@ vec3 shade(vec3 ro, vec3 rd) {
     if (floorT > 0.0) {
         vec3 p = ro + rd * floorT;
         float travel = flow * (TIME * 1.2 + syn_BassTime * 1.5 * reactivity);
-        vec2 g = (p.xz + vec2(0.0, travel)) / CELL;
+        vec2 g = (p.xz + vec2(0.0, travel)) / cell_size;
         vec2 fw = fwidth(g) + 1e-5;
         vec2 d = abs(fract(g - 0.5) - 0.5);
         const float w = 0.025;
@@ -155,11 +155,11 @@ vec3 shade(vec3 ro, vec3 rd) {
         // A wet sheen: the sun and the sky in the floor.
         vec3 r = reflect(rd, UP);
         float fresnel = 0.04 + 0.6 * pow(1.0 - abs(rd.y), 5.0);
-        vec3 sheen = skyColor(r, flash) * fresnel * 0.5;
+        vec3 sheen = skyColor(r, flash) * fresnel * reflections;
         // The bars in the floor, under the near ones.
         float reflT;
         vec4 mirrored = bars(p, r, floorY, reflT);
-        sheen += mirrored.rgb * mirrored.a * 0.35;
+        sheen += mirrored.rgb * mirrored.a * 0.7 * reflections;
         col = vec3(0.012, 0.004, 0.025) + lines + sheen;
         // Haze towards the horizon.
         float haze = 1.0 - exp(-floorT * 0.025);

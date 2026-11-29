@@ -62,6 +62,7 @@ fn view(api: Api, black: bool) -> Result<Option<Vec<u8>>> {
         [VIEW, VIEW],
         &Placement::of(Shape::Screen),
         black,
+        None,
     );
     gl.bind_framebuffer(None);
     if let Some(code) = gl.error() {
@@ -188,6 +189,69 @@ fn a_scene_sees_the_screen_camera_until_a_headset_eye_is_set() -> Result<()> {
             eye[0] == 255 && eye[1] <= 6,
             "{api:?}: a headset eye, looking left: {eye:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_label_hangs_where_it_is_placed_over_a_blacked_out_eye() -> Result<()> {
+    for api in [Api::DesktopCore33, Api::Gles30] {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let picture = gl
+            .texture_2d(
+                1,
+                1,
+                Format::Rgba8,
+                Sampling::LINEAR_CLAMP,
+                Some(&[0, 0, 255, 255]),
+            )
+            .map_err(|e| anyhow!(e))?;
+        let red = gl
+            .texture_2d(
+                1,
+                1,
+                Format::Rgba8,
+                Sampling::LINEAR_CLAMP,
+                Some(&[255, 0, 0, 255]),
+            )
+            .map_err(|e| anyhow!(e))?;
+        let target = gl
+            .texture_2d(VIEW, VIEW, Format::Rgba8, Sampling::LINEAR_CLAMP, None)
+            .map_err(|e| anyhow!(e))?;
+        let fbo = gl.framebuffer(&target).map_err(|e| anyhow!(e))?;
+        let surround = Surround::new(gl, &caps).map_err(|e| anyhow!(e))?;
+        let eye = Eye {
+            position: [0.0; 3],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            tangents: [-1.0, 1.0, -1.0, 1.0],
+        };
+        // A 0.6 m square 1 m ahead: it covers the middle 30% of a 90° view.
+        let label = strobe_gfx::vr::Overlay {
+            texture: &red,
+            centre: [0.0, 0.0, -1.0],
+            right: [0.3, 0.0, 0.0],
+            up: [0.0, 0.3, 0.0],
+            alpha: 1.0,
+        };
+        gl.bind_framebuffer(Some(&fbo));
+        surround.draw(
+            &picture,
+            &eye,
+            [VIEW, VIEW],
+            &Placement::of(Shape::Screen),
+            true,
+            Some(&label),
+        );
+        gl.bind_framebuffer(None);
+        let pixels = gl.read_rgba8(&fbo, VIEW, VIEW);
+        let middle = pixel(&pixels, [VIEW / 2, VIEW / 2])?;
+        let corner = pixel(&pixels, [1, 1])?;
+        assert_eq!(middle, [255, 0, 0, 255], "{api:?}: the label in the middle");
+        assert_eq!(corner, [0, 0, 0, 255], "{api:?}: blacked out around it");
     }
     Ok(())
 }

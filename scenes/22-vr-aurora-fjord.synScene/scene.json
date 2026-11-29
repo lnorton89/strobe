@@ -1,0 +1,23 @@
+{
+  "TITLE": "Aurora Fjord (VR)",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "Made for VR's immersive mode (D578): you stand on the still water of a fjord at night, ringed by snow-capped mountains, under a sky-wide aurora whose curtains ripple and fold overhead and shine back from the water. The aurora is marched through height layers above you, so its curtains have real depth when you look up. The mids move the curtains and brighten them, the bass ripples the water, hits push the colour up the curtain. Every control can be changed from the VR controllers (D579). On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "CONTROLS": [
+    { "NAME": "intensity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.5, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "aurora" },
+    { "NAME": "aurora_speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "aurora" },
+    { "NAME": "aurora_height", "TYPE": "slider smooth", "MIN": 30.0, "MAX": 150.0, "DEFAULT": 60.0, "PARAMS": 0.05, "UI_GROUP": "aurora" },
+    { "NAME": "aurora_width", "TYPE": "slider smooth", "MIN": 0.3, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "aurora" },
+    { "NAME": "curtains", "TYPE": "dropdown", "LABELS": ["1", "2", "3"], "VALUES": [1, 2, 3], "DEFAULT": 1, "UI_GROUP": "aurora" },
+    { "NAME": "color_low", "TYPE": "color smooth", "DEF_COLOR": [0.1, 1.0, 0.45], "UI_GROUP": "color" },
+    { "NAME": "color_high", "TYPE": "color smooth", "DEF_COLOR": [0.65, 0.2, 1.0], "UI_GROUP": "color" },
+    { "NAME": "ripples", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 0.6, "PARAMS": 0.05, "UI_GROUP": "water" },
+    { "NAME": "water_depth", "TYPE": "slider smooth", "MIN": 0.8, "MAX": 3.0, "DEFAULT": 1.6, "PARAMS": 0.05, "UI_GROUP": "water" },
+    { "NAME": "mountains", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "land" },
+    { "NAME": "stars", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.6, "PARAMS": 0.05, "UI_GROUP": "land" },
+    { "NAME": "screen_pan", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.3, "PARAMS": 0.05, "UI_GROUP": "land" },
+    { "NAME": "reactivity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "audio" }
+  ],
+  "TAGS": ["3d", "vr", "immersive", "nature", "night", "audio-reactive", "calm"]
+}

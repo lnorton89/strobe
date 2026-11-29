@@ -3,7 +3,7 @@
   "IMAGE_PATH": "thumbnail.png",
   "CREDIT": "Strobe",
   "LICENSE": "MIT",
-  "DESCRIPTION": "Made for VR's immersive mode (D578): you float in a cloud of drifting motes of light, close enough to reach for, in front of a ringed gas giant, a domain-warped nebula and the stars. The motes are found by stepping the eye's ray through a grid of cells, so each one sits at its true depth in each eye. The bass breathes the nebula, the highs spark the motes, hits flare the star. On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "DESCRIPTION": "Made for VR's immersive mode (D578): you float in a cloud of drifting motes of light, close enough to reach for, in front of a ringed gas giant, a domain-warped nebula and the stars. The motes are found by stepping the eye's ray through a grid of cells, so each one sits at its true depth in each eye. The bass breathes the nebula, the highs spark the motes, hits flare the star. Every control can be changed from the VR controllers (D579). On a screen it plays through Strobe's forward camera, drifting slowly round.",
   "CONTROLS": [
     { "NAME": "drift", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "motion" },
     { "NAME": "screen_pan", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.3, "PARAMS": 0.05, "UI_GROUP": "motion" },
@@ -12,7 +12,12 @@
     { "NAME": "nebula", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "space" },
     { "NAME": "nebula_a", "TYPE": "color smooth", "DEF_COLOR": [0.15, 0.35, 1.0], "UI_GROUP": "color" },
     { "NAME": "nebula_b", "TYPE": "color smooth", "DEF_COLOR": [1.0, 0.25, 0.55], "UI_GROUP": "color" },
-    { "NAME": "planet_hue", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.08, "PARAMS": 0.05, "UI_GROUP": "color" },
+    { "NAME": "planet_size", "TYPE": "slider smooth", "MIN": 4.0, "MAX": 16.0, "DEFAULT": 9.0, "PARAMS": 0.05, "UI_GROUP": "planet" },
+    { "NAME": "planet_distance", "TYPE": "slider smooth", "MIN": 18.0, "MAX": 90.0, "DEFAULT": 35.0, "PARAMS": 0.05, "UI_GROUP": "planet" },
+    { "NAME": "spin", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 4.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "planet" },
+    { "NAME": "rings", "TYPE": "toggle", "DEFAULT": 1.0, "UI_GROUP": "planet" },
+    { "NAME": "planet_hue", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.08, "PARAMS": 0.05, "UI_GROUP": "planet" },
+    { "NAME": "stars", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "PARAMS": 0.05, "UI_GROUP": "space" },
     { "NAME": "reactivity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "audio" }
   ],
   "TAGS": ["3d", "vr", "immersive", "space", "audio-reactive", "dark"]

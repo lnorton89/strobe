@@ -358,6 +358,115 @@ struct Locations {
     eye: Option<glow::UniformLocation>,
     shape: Option<glow::UniformLocation>,
     extra: Option<glow::UniformLocation>,
+    label_centre: Option<glow::UniformLocation>,
+    label_right: Option<glow::UniformLocation>,
+    label_up: Option<glow::UniformLocation>,
+}
+
+/// A label hung in the headset's space (D579): a texture on a flat
+/// rectangle, faded by `alpha`. `right` and `up` are half the rectangle's
+/// width and height, as vectors in metres.
+#[derive(Debug, Clone, Copy)]
+pub struct Overlay<'a> {
+    /// What the rectangle shows.
+    pub texture: &'a Texture,
+    /// Its middle.
+    pub centre: [f32; 3],
+    /// Half its width, pointing right.
+    pub right: [f32; 3],
+    /// Half its height, pointing up.
+    pub up: [f32; 3],
+    /// 0 (gone) to 1.
+    pub alpha: f32,
+}
+
+impl<'a> Overlay<'a> {
+    /// A label `width` metres wide, of `aspect` (width over height), hung
+    /// `distance` metres ahead of where `head` looks and a little below its
+    /// eye line, upright and facing it.
+    pub fn ahead_of(
+        texture: &'a Texture,
+        head: &Origin,
+        distance: f32,
+        width: f32,
+        alpha: f32,
+    ) -> Self {
+        let aspect = texture.width().max(1) as f32 / texture.height().max(1) as f32;
+        let (sin, cos) = head.yaw.sin_cos();
+        // The head's yaw turns -z (ahead) to (-sin, 0, -cos), +x to (cos, 0, -sin).
+        let ahead = [-sin, 0.0, -cos];
+        let right = [cos, 0.0, -sin];
+        let half = width * 0.5;
+        let [x, y, z] = head.position;
+        Self {
+            texture,
+            centre: [
+                x + ahead[0] * distance,
+                y - 0.22 * distance,
+                z + ahead[2] * distance,
+            ],
+            right: right.map(|v| v * half),
+            up: [0.0, half / aspect, 0.0],
+            alpha,
+        }
+    }
+}
+
+/// Where the viewer stood and faced when they last recentred (D579): only
+/// the turn about the vertical counts, so the floor stays level.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Origin {
+    /// The position, in metres.
+    pub position: [f32; 3],
+    /// The turn about `+y`, radians: 0 faces `-z`, positive turns left.
+    pub yaw: f32,
+}
+
+impl Origin {
+    /// The origin of a head at `position` facing as `orientation` (a unit
+    /// quaternion `[x, y, z, w]`) does.
+    pub fn of_head(position: [f32; 3], orientation: [f32; 4]) -> Self {
+        let eye = Eye {
+            position,
+            orientation,
+            tangents: [-1.0, 1.0, -1.0, 1.0],
+        };
+        let m = eye.basis();
+        // The third column is +z; ahead is its negation.
+        let ahead = [-m[6], -m[7], -m[8]];
+        Self {
+            position,
+            yaw: (-ahead[0]).atan2(-ahead[2]),
+        }
+    }
+}
+
+impl Eye {
+    /// This eye as seen from `origin`: moved and turned so that the origin's
+    /// place and facing become the space's origin and `-z`.
+    pub fn relative_to(&self, origin: &Origin) -> Self {
+        let (sin, cos) = (-origin.yaw).sin_cos();
+        let p = [
+            self.position[0] - origin.position[0],
+            self.position[1] - origin.position[1],
+            self.position[2] - origin.position[2],
+        ];
+        let position = [cos * p[0] + sin * p[2], p[1], -sin * p[0] + cos * p[2]];
+        // Rotate by -yaw about +y, then the eye's own orientation.
+        let (hs, hc) = (-origin.yaw * 0.5).sin_cos();
+        let [x, y, z, w] = self.orientation;
+        let orientation = [
+            hc * x + hs * z,
+            hc * y + hs * w,
+            hc * z - hs * x,
+            hc * w - hs * y,
+        ];
+        Self {
+            position,
+            orientation,
+            tangents: self.tangents,
+        }
+    }
 }
 
 /// The program that draws an eye's view of the picture. Built once per
@@ -386,6 +495,9 @@ impl Surround {
         if let Some(loc) = gl.uniform_location(&program, "u_src") {
             gl.uniform_i32(&loc, 0);
         }
+        if let Some(loc) = gl.uniform_location(&program, "u_label") {
+            gl.uniform_i32(&loc, 1);
+        }
         let at = Locations {
             view: gl.uniform_location(&program, "u_view"),
             tangents: gl.uniform_location(&program, "u_tan"),
@@ -393,6 +505,9 @@ impl Surround {
             eye: gl.uniform_location(&program, "u_eye"),
             shape: gl.uniform_location(&program, "u_shape"),
             extra: gl.uniform_location(&program, "u_extra"),
+            label_centre: gl.uniform_location(&program, "u_label_c"),
+            label_right: gl.uniform_location(&program, "u_label_r"),
+            label_up: gl.uniform_location(&program, "u_label_u"),
         };
         let vao = gl.vertex_array()?;
         Ok(Self {
@@ -403,17 +518,9 @@ impl Surround {
         })
     }
 
-    /// Draws `eye`'s view of `picture` on `placement`'s surface into the
-    /// framebuffer the caller has bound, `view` pixels in size. `black`
-    /// draws the surface black: the show is blacked out.
-    pub fn draw(
-        &self,
-        picture: &Texture,
-        eye: &Eye,
-        view: [i32; 2],
-        placement: &Placement,
-        black: bool,
-    ) {
+    /// The state and uniforms every draw shares: the eye, the view and the
+    /// label.
+    fn begin(&self, picture: &Texture, eye: &Eye, view: [i32; 2], overlay: Option<&Overlay<'_>>) {
         let gl = &self.gl;
         let [width, height] = [view[0].max(1), view[1].max(1)];
         gl.plain_state();
@@ -433,6 +540,37 @@ impl Surround {
         if let Some(loc) = &self.at.eye {
             gl.uniform_vec3(loc, eye.position);
         }
+        let alpha = overlay.map_or(0.0, |label| label.alpha.clamp(0.0, 1.0));
+        if let Some(label) = overlay.filter(|_| alpha > 0.0) {
+            gl.bind_unit(1, label.texture);
+            if let Some(loc) = &self.at.label_right {
+                gl.uniform_vec3(loc, label.right);
+            }
+            if let Some(loc) = &self.at.label_up {
+                gl.uniform_vec3(loc, label.up);
+            }
+        }
+        if let Some(loc) = &self.at.label_centre {
+            let [x, y, z] = overlay.map_or([0.0; 3], |label| label.centre);
+            gl.uniform_vec4(loc, [x, y, z, alpha]);
+        }
+    }
+
+    /// Draws `eye`'s view of `picture` on `placement`'s surface into the
+    /// framebuffer the caller has bound, `view` pixels in size, with
+    /// `overlay` over it. `black` draws the surface black: the show is
+    /// blacked out (the label still shows).
+    pub fn draw(
+        &self,
+        picture: &Texture,
+        eye: &Eye,
+        view: [i32; 2],
+        placement: &Placement,
+        black: bool,
+        overlay: Option<&Overlay<'_>>,
+    ) {
+        let gl = &self.gl;
+        self.begin(picture, eye, view, overlay);
         let aspect = picture.width().max(1) as f32 / picture.height().max(1) as f32;
         let angle = match placement.shape {
             Shape::Screen => placement.arc_degrees,
@@ -457,18 +595,16 @@ impl Surround {
 
     /// Fills the framebuffer the caller has bound, `view` pixels in size,
     /// with `picture` as it is, scaled: an eye that immersive mode already
-    /// rendered for itself (D578).
-    pub fn present(&self, picture: &Texture, view: [i32; 2]) {
+    /// rendered for itself (D578), with `overlay` over it as `eye` sees it.
+    pub fn present(
+        &self,
+        picture: &Texture,
+        eye: &Eye,
+        view: [i32; 2],
+        overlay: Option<&Overlay<'_>>,
+    ) {
         let gl = &self.gl;
-        let [width, height] = [view[0].max(1), view[1].max(1)];
-        gl.plain_state();
-        gl.bind_vertex_array(&self.vao);
-        gl.viewport(width, height);
-        gl.use_program(&self.program);
-        gl.bind_unit(0, picture);
-        if let Some(loc) = &self.at.view {
-            gl.uniform_vec2(loc, [width as f32, height as f32]);
-        }
+        self.begin(picture, eye, view, overlay);
         if let Some(loc) = &self.at.shape {
             gl.uniform_vec4(loc, [FLAT, 1.0, 0.0, 1.0]);
         }
@@ -493,6 +629,10 @@ fn fragment_source(dialect: Dialect) -> String {
          uniform vec3 u_eye;\n\
          uniform vec4 u_shape;\n\
          uniform vec2 u_extra;\n\
+         uniform sampler2D u_label;\n\
+         uniform vec4 u_label_c;\n\
+         uniform vec3 u_label_r;\n\
+         uniform vec3 u_label_u;\n\
          out vec4 frag;\n\
          const float PI = 3.14159265;\n\
          void main() {{\n\
@@ -542,7 +682,21 @@ fn fragment_source(dialect: Dialect) -> String {
          \x20   }}\n\
          \x20   bool hit = all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));\n\
          \x20   vec3 c = hit ? texture(u_src, uv).rgb : vec3(0.0);\n\
-         \x20   frag = vec4(u_extra.y > 0.5 ? vec3(0.0) : c, 1.0);\n\
+         \x20   if (u_extra.y > 0.5) c = vec3(0.0);\n\
+         \x20   if (u_label_c.w > 0.0) {{\n\
+         \x20       vec3 n = cross(u_label_r, u_label_u);\n\
+         \x20       float dn = dot(d, n);\n\
+         \x20       if (abs(dn) > 1e-6) {{\n\
+         \x20           float t = dot(u_label_c.xyz - o, n) / dn;\n\
+         \x20           vec3 q = o + t * d - u_label_c.xyz;\n\
+         \x20           vec2 l = vec2(dot(q, u_label_r) / dot(u_label_r, u_label_r), dot(q, u_label_u) / dot(u_label_u, u_label_u));\n\
+         \x20           if (t > 0.0 && abs(l.x) <= 1.0 && abs(l.y) <= 1.0) {{\n\
+         \x20               vec4 s = texture(u_label, l * 0.5 + 0.5);\n\
+         \x20               c = mix(c, s.rgb, s.a * u_label_c.w);\n\
+         \x20           }}\n\
+         \x20       }}\n\
+         \x20   }}\n\
+         \x20   frag = vec4(c, 1.0);\n\
          }}\n",
         dialect.version_line(),
         dialect.precision()
@@ -712,6 +866,55 @@ mod tests {
         assert!(
             !asks_for_rays("vec3 rd = normalize(vec3(_uvc, -1.0));"),
             "a flat scene"
+        );
+    }
+
+    #[test]
+    fn recentring_on_a_head_turned_left_makes_its_view_ahead() {
+        let half = FRAC_PI_4;
+        let turned = [0.0, half.sin(), 0.0, half.cos()];
+        let origin = Origin::of_head([1.0, 0.2, -0.5], turned);
+        assert!(
+            (origin.yaw - std::f32::consts::FRAC_PI_2).abs() < 1.0e-5,
+            "a quarter turn left: {}",
+            origin.yaw
+        );
+        let eye = Eye {
+            position: [1.0, 0.2, -0.5],
+            orientation: turned,
+            tangents: [-1.0, 1.0, -1.0, 1.0],
+        };
+        let moved = eye.relative_to(&origin);
+        let ray = moved.ray([0.5, 0.5]);
+        assert!(
+            ray[0].abs() < 1.0e-5 && (ray[2] + 1.0).abs() < 1.0e-5,
+            "now looks down -z: {ray:?}"
+        );
+        assert!(
+            moved.position.iter().all(|v| v.abs() < 1.0e-5),
+            "and stands at the origin: {:?}",
+            moved.position
+        );
+    }
+
+    #[test]
+    fn after_recentring_a_step_forward_is_a_step_down_minus_z() {
+        let half = FRAC_PI_4;
+        let origin = Origin {
+            position: [0.0; 3],
+            yaw: std::f32::consts::FRAC_PI_2,
+        };
+        // Facing -x, a step forward is a step to -x in the room.
+        let eye = Eye {
+            position: [-1.0, 0.0, 0.0],
+            orientation: [0.0, half.sin(), 0.0, half.cos()],
+            tangents: [-1.0, 1.0, -1.0, 1.0],
+        };
+        let moved = eye.relative_to(&origin);
+        assert!(
+            (moved.position[2] + 1.0).abs() < 1.0e-5 && moved.position[0].abs() < 1.0e-5,
+            "one metre ahead: {:?}",
+            moved.position
         );
     }
 
