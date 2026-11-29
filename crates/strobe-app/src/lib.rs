@@ -113,4 +113,6 @@ pub mod thumbnails;
 pub mod trusted;
 pub mod ui;
 pub mod venue;
+#[cfg(feature = "vr")]
+mod vr;
 pub mod workspace;

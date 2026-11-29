@@ -167,6 +167,15 @@ Within the GL module:
   anything else draws, with the state put back, because AMD's WGL driver
   drops draws into large targets until a context has drawn into a small
   one (D311). It holds no `unsafe`.
+- `gl/xr.rs`, only with strobe-gfx's off-by-default `xr` feature, is
+  experimental VR output through OpenXR (D577). It has four `unsafe`
+  leaves: the run-time loader, the current WGL device context and context,
+  and the session made on them. Each eye's swapchain image gets one of our
+  `Framebuffer`s. The app calls it from `scene_frame` after the frame's
+  timing, with the show's picture (strobe-app's `vr` feature, `--vr`),
+  and while its session runs `xrWaitFrame` paces the loop and the output
+  window's vsync is off. `strobe_gfx::vr` draws each eye and is always
+  built.
 
 `Gl` is `!Send`. A GL call is only defined on the thread where the
 context is current, so the type system keeps `Gl` on that thread.

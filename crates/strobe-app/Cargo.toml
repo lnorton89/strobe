@@ -57,6 +57,12 @@ toml.workspace = true
 winit.workspace = true
 rfd.workspace = true
 
+[features]
+default = []
+# Experimental VR output through OpenXR (D577): `--vr screen|dome|sphere`. Only
+# for a build made with `--features vr`; a release never turns it on.
+vr = ["strobe-gfx/xr"]
+
 [build-dependencies]
 embed-resource.workspace = true
 

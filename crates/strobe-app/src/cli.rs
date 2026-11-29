@@ -158,6 +158,36 @@ pub struct Cli {
     /// `picture` to follow the picture's own (D573). For this run only.
     #[arg(long, value_name = "WxH", value_parser = parse_share_size)]
     pub share_size: Option<ShareSize>,
+    /// Experimental: show the output in a VR headset through OpenXR (SteamVR),
+    /// hung on a `screen`, a `dome` or a `sphere` (D577). Only in a build made
+    /// with `--features vr`; needs Khronos's openxr_loader.dll beside the
+    /// executable. For this run only.
+    #[cfg(feature = "vr")]
+    #[arg(long, value_name = "SHAPE", value_parser = parse_vr_shape)]
+    pub vr: Option<strobe_gfx::vr::Shape>,
+    /// The VR surface's distance in metres: the screen's radius, or the
+    /// dome's or sphere's (D577).
+    #[cfg(feature = "vr")]
+    #[arg(long, value_name = "METRES", requires = "vr")]
+    pub vr_distance: Option<f32>,
+    /// The VR screen's width, as the degrees of the circle round you it
+    /// covers (D577).
+    #[cfg(feature = "vr")]
+    #[arg(long, value_name = "DEGREES", requires = "vr")]
+    pub vr_arc: Option<f32>,
+    /// How far the VR dome leans forward, in degrees (D577).
+    #[cfg(feature = "vr")]
+    #[arg(long, value_name = "DEGREES", requires = "vr")]
+    pub vr_tilt: Option<f32>,
+    /// The VR screen's centre above eye level, in metres (D577).
+    #[cfg(feature = "vr")]
+    #[arg(
+        long,
+        value_name = "METRES",
+        requires = "vr",
+        allow_hyphen_values = true
+    )]
+    pub vr_lift: Option<f32>,
     /// Put the output fullscreen at launch: on `--output-monitor` if given,
     /// else on the monitor the output window opens on. For a venue
     /// autostart, where nobody is there to press F11.
@@ -452,6 +482,13 @@ fn parse_share_size(text: &str) -> Result<ShareSize, String> {
     parse_size(text).map(|(w, h)| ShareSize::Fixed(w, h))
 }
 
+/// Parses `screen`, `dome` or `sphere` (D577).
+#[cfg(feature = "vr")]
+fn parse_vr_shape(text: &str) -> Result<strobe_gfx::vr::Shape, String> {
+    strobe_gfx::vr::Shape::from_name(&text.trim().to_ascii_lowercase())
+        .ok_or_else(|| format!("`{text}` is not a VR shape: use screen, dome or sphere"))
+}
+
 impl Cli {
     /// The kind of live source to list and exit, if one was asked for
     /// (`--list-cameras`, `--list-spout`, `--list-ndi`; the first wins).
@@ -515,6 +552,35 @@ mod tests {
             cli.ndi.as_deref(),
             Some("Strobe Out"),
             "--ndi names the sender"
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "vr")]
+    #[test]
+    fn vr_takes_a_shape_and_its_options_need_it() -> Result<()> {
+        use strobe_gfx::vr::Shape;
+        let cli = Cli::try_parse_from(["strobe"])?;
+        assert!(cli.vr.is_none(), "no VR unless asked");
+        let cli = Cli::try_parse_from([
+            "strobe",
+            "--vr",
+            "Dome",
+            "--vr-distance",
+            "12",
+            "--vr-lift",
+            "-0.5",
+        ])?;
+        assert_eq!(cli.vr, Some(Shape::Dome), "--vr names the shape");
+        assert_eq!(cli.vr_distance, Some(12.0), "distance");
+        assert_eq!(cli.vr_lift, Some(-0.5), "a negative lift parses");
+        assert!(
+            Cli::try_parse_from(["strobe", "--vr", "cube"]).is_err(),
+            "an unknown shape is refused"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe", "--vr-arc", "120"]).is_err(),
+            "an option without --vr is refused"
         );
         Ok(())
     }

@@ -43,6 +43,16 @@ which backend proved a claim.
 
 ### In flight
 
+- **Experimental VR output, built only on request (2026-11-29, D577, M-08).**
+  `cargo build -p strobe-app --features vr` adds `--vr screen|dome|sphere`.
+  The show's picture hangs in a headset through OpenXR (SteamVR's OpenGL
+  binding, on the app's own WGL context). Each eye is one ray-cast pass
+  onto a curved screen, a tilted fisheye dome or a mirrored sphere
+  (`strobe_gfx::vr`), and the headset paces the loop while its session
+  runs. No release carries it. Its geometry and shader are tested
+  headless, and a run with no OpenXR runtime fails once and plays on.
+  **Not yet seen in a headset.** Immersive mode (the scene rendered per eye,
+  Shadertoy's `mainVR`) is next in M-08.
 - **Spout's library ships in the release zip (2026-11-27, D576, v0.5.1).**
   v0.5.0's Spout output and input asked people to install Spout, whose
   installer does not provide the library, so Spout did not work for the

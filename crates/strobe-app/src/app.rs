@@ -431,6 +431,10 @@ struct Stack {
     /// The share stage and the Spout sender (D573): bound to this context,
     /// so they sit before it and go with it.
     share: crate::output::GpuShare,
+    /// The experimental VR output's program and session (D577): bound to
+    /// this context, so they sit before it and go with it.
+    #[cfg(feature = "vr")]
+    vr: crate::vr::VrGpu,
     /// Owns GL timer queries, so it sits before the context in drop order.
     perf: Performance,
     ui: UiHost,
@@ -526,6 +530,8 @@ impl Stack {
             compositor,
             post,
             share: crate::output::GpuShare::default(),
+            #[cfg(feature = "vr")]
+            vr: crate::vr::VrGpu::default(),
             perf,
             ui,
             control,
@@ -560,6 +566,8 @@ impl Stack {
             compositor,
             post,
             share,
+            #[cfg(feature = "vr")]
+            vr,
             mut perf,
             mut ui,
             control,
@@ -584,6 +592,8 @@ impl Stack {
             drop(compositor);
             drop(post);
             share.abandon();
+            #[cfg(feature = "vr")]
+            vr.abandon();
             drop(perf);
             ui.abandon();
         } else {
@@ -595,6 +605,8 @@ impl Stack {
             drop(compositor);
             drop(post);
             drop(share);
+            #[cfg(feature = "vr")]
+            drop(vr);
             perf.release();
             drop(perf);
             ui.destroy();
@@ -869,6 +881,9 @@ struct Running {
     picker: crate::picker::Picker,
     /// The Spout and NDI senders this run has open (D570).
     share: crate::output::Sharing,
+    /// The experimental VR output `--vr` asked for (D577).
+    #[cfg(feature = "vr")]
+    vr: Option<crate::vr::Vr>,
     desktop_capture: crate::desktop::Capture,
     desktop_input: crate::desktop::HostInput,
     desktop_events: Vec<strobe_remote::desktop::Input>,
@@ -1091,6 +1106,8 @@ impl Running {
             lan_scan: LanScan::default(),
             picker: crate::picker::Picker::default(),
             share: crate::output::Sharing::new(),
+            #[cfg(feature = "vr")]
+            vr: crate::vr::Vr::from_cli(cli),
             desktop_capture: crate::desktop::Capture::default(),
             desktop_input: crate::desktop::HostInput::default(),
             desktop_events: Vec::with_capacity(129),
@@ -1575,6 +1592,11 @@ impl Running {
         running.ui_state.thumbs.forget_textures();
         // The Spout sender went with the old context (D573).
         running.share.context_changed();
+        // So did the VR session (D577).
+        #[cfg(feature = "vr")]
+        if let Some(vr) = running.vr.as_mut() {
+            vr.context_changed();
+        }
         running.stack.perf.resume_scale(carried.scale);
         running.refresh_monitors(event_loop);
         if let Some((source, playlist, point)) = reload {
@@ -1674,6 +1696,11 @@ impl Running {
                 self.scene_frame(Surface::Control);
                 self.next_output = (self.next_output + hidden_period(self.stack.perf.budget_ms()))
                     .max(Instant::now());
+                // A running headset paces the frame itself, in xrWaitFrame (D577).
+                #[cfg(feature = "vr")]
+                if self.vr.as_ref().is_some_and(crate::vr::Vr::paces) {
+                    self.next_output = Instant::now();
+                }
                 if self.rebuild.is_some() {
                     return Instant::now();
                 }
@@ -5507,6 +5534,9 @@ impl Running {
             }
         }
         self.stats.finish(started.elapsed());
+        // After the frame's timing: the headset's wait is not the frame's cost.
+        #[cfg(feature = "vr")]
+        self.vr_frame(composited);
         if self.check_reset(started, surface) {
             return;
         }
@@ -5593,6 +5623,48 @@ impl Running {
         );
         if changed {
             self.copy_sharing_lines();
+        }
+    }
+
+    /// Draws this frame's picture in the headset when `--vr` asked for it
+    /// (D577): the same picture the senders get, black while the show is
+    /// blacked out or nothing plays. While the headset paces the loop the
+    /// output window's vsync is off, so two clocks do not block one frame.
+    #[cfg(feature = "vr")]
+    fn vr_frame(&mut self, composited: bool) {
+        let Some(vr) = self.vr.as_mut() else {
+            return;
+        };
+        let stack = &mut self.stack;
+        let idle = !composited && stack.session.is_none();
+        let picture = if self.posted && !idle {
+            stack.post.output_texture()
+        } else if composited {
+            stack.compositor.output_texture()
+        } else if let Some(session) = stack.session.as_ref() {
+            session.player.output_texture()
+        } else {
+            stack.post.output_texture()
+        };
+        let changed = vr.frame(
+            &mut stack.vr,
+            stack.gfx.gl(),
+            stack.gfx.caps(),
+            picture,
+            self.blackout || idle,
+            Instant::now(),
+        );
+        if changed {
+            let paced = vr.paces();
+            log::info!(
+                "VR: the headset {} the frame loop; output vsync {}",
+                if paced { "paces" } else { "no longer paces" },
+                if paced { "off" } else { "on" }
+            );
+            if let Err(error) = stack.gfx.set_vsync(&stack.output, !paced) {
+                log::warn!("output vsync: {error}");
+            }
+            stack.perf.set_vsync(!paced);
         }
     }
 

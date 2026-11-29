@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-50 decision(s).
+51 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -83,6 +83,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D567](decisions/D567.md): a desktop controller can watch the host's frame timing live, one sample a second, without the picture stream
 - [D568](decisions/D568.md): cargo-deny ignores RUSTSEC-2026-0543, `chrono` unmaintained, until its two calls move
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
+- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## strobe-audio
 
@@ -202,7 +203,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-48 decision(s).
+49 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -252,6 +253,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D573](decisions/D573.md): Sharing works the way VJ tools do: saved, sized, blacked out, UYVY on the GPU, idle with no receivers
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
+- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## strobe-io
 
@@ -422,7 +424,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## xtask
 
-32 decision(s).
+33 decision(s).
 
 - [D50](decisions/D50.md): repository tooling is an `xtask` crate, not examples or scripts
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
@@ -456,10 +458,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D569](decisions/D569.md): the site's `npm ci` skips `onnxruntime-node`'s CUDA download
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
+- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## CI and releases
 
-24 decision(s).
+25 decision(s).
 
 - [D52](decisions/D52.md): release flow is draft, build, attest, undraft
 - [D53](decisions/D53.md): PDBs are published separately, and the release build must override `strip`
@@ -485,6 +488,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D549](decisions/D549.md): master's history was rewritten so the owner is its only author, and the docs name the rewritten commits
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D561](decisions/D561.md): Claude Code reviews PRs on the owner's Max plan, with the job's own token
+- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## Not tied to one crate
 
