@@ -113,7 +113,7 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-msm
 # Sharing the output (D570, M-06). libloading finds a Spout library at
 # runtime, so no import library and no C++ shim is needed; NDI's own runtime is
 # loaded by grafton-ndi, which needs no SDK at build time.
-libloading = "0.8"
+libloading = "0.9"
 grafton-ndi = { version = "3.0", default-features = false }
 # Decoding the desktop remote's JPEG frames (D275). Already in the tree
 # through ureq, so it adds no crate.
