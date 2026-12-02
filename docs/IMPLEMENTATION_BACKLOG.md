@@ -2,7 +2,7 @@
 
 **Purpose:** one evidence-based register of every known unfinished or not-yet-verified project area. This is the implementation companion to ROADMAP.md, STATUS_AUDIT.md, PLAN.md, UI_IMPLEMENTATION_PLAN.md, GFX_API_RESEARCH.md, and REMOTE_CONTROL_PWA_RESEARCH.md. It consolidates their open work; it does not re-label untested work as complete.
 
-**Last reconciled:** 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
+**Last reconciled:** 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
 
 ## How to use this register
 
@@ -42,7 +42,7 @@
 - **Acceptance:** explain the step with evidence or file a narrowly scoped follow-up bug; no unexplained monotonic growth over the full soak.
 
 ### R-03 Packaged release smoke test
-- **Status:** Run on the T480 (Tasks 21 and 22). The one bug it found, the library path depending on the working directory, is fixed and verified on the packaged build. `release.yml` has since built, attested and published v0.2.0 from its tag (its checksum, attestation and contents checked, 2026-10-26). **The downloaded v0.2.0 archive ran on the T480 (Task 50, 2026-10-27):** both checksums match, both attestations verify (with negative controls), 60 files with all four ANGLE DLLs, and outside the checkout it opens, renders a scene (`--screenshot`) and exits 0 on native and on ANGLE-D3D11, its data all under `%LOCALAPPDATA%\strobe` with nothing pointing into the checkout. It found that `--diagnose` never exited in an optimised build, fixed in lnorton89/strobe#41. **`cargo xtask rc` passed on the T480 (2026-11-04, D544):** a fat-LTO candidate of 9f016fb built there, all 11 package checks (the import check found no `VCRUNTIME140.dll`), native and ANGLE-D3D11 600 frames each with their renderer recorded, in `evidence.json`. Left: a person's eye on the picture, a real click on close, F11 and 150% DPI, and the audio, import-listener and script checks of the work list.
+- **Status:** Run on the T480 (Tasks 21 and 22). The one bug it found, the library path depending on the working directory, is fixed and verified on the packaged build. `release.yml` has since built, attested and published v0.2.0 from its tag (its checksum, attestation and contents checked, 2026-10-26). **The downloaded v0.2.0 archive ran on the T480 (Task 50, 2026-10-27):** both checksums match, both attestations verify (with negative controls), 60 files with all four ANGLE DLLs, and outside the checkout it opens, renders a scene (`--screenshot`) and exits 0 on native and on ANGLE-D3D11, its data all under `%LOCALAPPDATA%\strobe` with nothing pointing into the checkout. It found that `--diagnose` never exited in an optimised build, fixed in lnorton89/strobe#41. **`cargo xtask rc` passed on the T480 (2026-11-04, D544):** a fat-LTO candidate of 9f016fb built there, all 11 package checks (the import check found no `VCRUNTIME140.dll`), native and ANGLE-D3D11 600 frames each with their renderer recorded, in `evidence.json`. **v0.5.0's own archives passed `cargo xtask rc` on LIGHTNING (2026-11-27, `hardware/AMD.md`)**: 11 of 11 package checks, native and ANGLE-D3D11, the crash symbolicated, `lose-context@60`; v0.4.0 and v0.5.1 were published through the same gate (D548). Left: a person's eye on the picture, a real click on close, F11 and 150% DPI, and the audio, import-listener and script checks of the work list.
 - **Work:** build the release archive from a clean checkout; install/run outside the development tree; test first-run data directories, audio, import listener, scripts, diagnostics, native GL and ANGLE; confirm clean shutdown and upgrade/relaunch behaviour.
 - **Acceptance:** attach exact commands, archive hash, OS/GPU/driver, logs and screenshots to hardware/T480.md; test does not depend on Cargo or developer-only DLLs.
 
@@ -109,9 +109,9 @@
 - **Acceptance:** a clean packaged run on the T480 logs none of the first three, and the title reads "Strobe" on both backends (read with EnumWindows or a screenshot, not `MainWindowTitle`).
 
 ### R-10 Move off `chrono`
-- **Status:** Open. RUSTSEC-2026-0543 lists `chrono` as unmaintained, and `deny.toml` ignores it with its reason until this is done (D568). Two calls use it: `strobe_app::localtime::system_offset_seconds` (the UTC offset for `strobe_Date`) and `strobe_projector::audit` (a local `%Y-%m-%dT%H:%M:%S%z` timestamp).
-- **Work:** choose the replacement. `jiff` reads the local zone on Windows, macOS and Linux, but would be a new dependency. `time` is already in the lock file, but cannot read the local offset once threads run on Linux. Move both calls, drop `chrono` from the workspace, remove the `deny.toml` entry, and regenerate `THIRD_PARTY.md`.
-- **Acceptance:** `cargo deny check advisories` passes with no `chrono` entry. `localtime`'s tests and the projector's audit line read the same as before on Windows and Linux.
+- **Status:** Done (D566, 2026-11-21; the leftover ignore removed 2026-12-01). Both calls go through `jiff`: `strobe_app::localtime::system_offset_seconds` reads `TimeZone::system()`, and `strobe_projector::audit` formats the same `%Y-%m-%dT%H:%M:%S%z` line. `chrono` is gone from the lock file. D568's `deny.toml` ignore, written on a branch that crossed D566, outlived the move and is removed, so `cargo deny check advisories` passes with no `chrono` entry.
+- **Work:** none left.
+- **Acceptance:** `cargo deny check advisories` passes with no `chrono` entry (done). `localtime`'s tests and the projector's audit tests pass.
 
 ## Epic U — Performer UI and app workflows
 
@@ -376,6 +376,7 @@
     - A status line shows names, size, NDI receivers and rate. Each sender's failure is said once on its own row.
     - NDI's licence lines and links are beside the choice and in About.
     - A clean feed: a second Spout sender with the picture before the post stage, never blacked out, under its own name (D574, `--spout-clean`).
+    - Spout's library ships in the release zip (D576, v0.5.1): `SpoutLibrary.dll` 2.007.018 pinned in `scripts/native-deps.json` like ANGLE, packaged with its licence, and checked by the package lane through `--diagnose`, so Spout needs nothing installed.
     - `strobe-bench --share` times every path. On the RX 580 at 1080p the NDI path costs the frame 0.54 ms of CPU, against the first cut's 5.8 ms (45 ms worst), and is paced without a drop.
   - **Verified:**
     - The GPU packing matches the BT.709 reference byte for byte in both dialects on Mesa (`render.rs`).
@@ -646,6 +647,7 @@
   - nextest everywhere or nowhere, decided from a few weeks of the Windows job's JUnit times against the other jobs' `cargo test` (D535); master's JUnit history starts on 2026-11-04, and the samples so far overlap `cargo test`'s (D545);
   - coverage of the capture worker's reopen loop, the capture device and the MIDI ports, which need a device (R-01, P-04); the protocol gaps the coverage read found are tests now (D544);
   - the decisions index stays lexical (D539): a decision is listed under a crate only if it writes that crate's name.
+  - v0.5.0's own archives passed `cargo xtask rc` on LIGHTNING behind the approval gate (2026-11-27, `hardware/AMD.md`), as v0.3.0's had (D548); fullscreen, audio replug and a playlist play-through were not part of that run.
 - **Work:** fullscreen and audio replug by hand at a show machine; decide nextest from its JUnit times; cover the device paths when R-01 and P-04 bring hardware tests.
 - **Acceptance:** the T480's record cites an `evidence.json` whose verdict is `pass` (done, 2026-11-04). A decision records the LTO, nextest and sccache outcomes with their numbers (LTO and sccache done, D545: fat LTO kept, sccache dropped). The ruleset requires `ci-ok` and nothing else (done, 2026-11-04: after the stack merged, `ci-ok` passed on master at #87's merge (b3c1398) and the master ruleset's eight named checks were replaced by it).
 
