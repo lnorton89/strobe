@@ -28,8 +28,9 @@
 //!   spacing, so the pace drifts, and a control slowed after running fast
 //!   stops moving at all.
 //! - **bang** outputs `MAX` for exactly one frame per press, then `MIN`;
-//!   presses between frames are counted, never lost. `bang smooth` runs an
-//!   attack/decay envelope; `bang counter` adds one per press.
+//!   presses between frames are counted, never lost. `bang smooth` jumps
+//!   to `MAX` on the frame that takes a press and decays at the smoothing
+//!   step after (D700); `bang counter` adds one per press.
 //!
 //! Nothing here allocates per frame; [`ControlBank::tick`] walks two
 //! fixed-size vectors.
@@ -50,8 +51,6 @@ struct State {
     presses: u32,
     /// Bang counter total.
     count: f32,
-    /// `bang smooth`: still rising toward the peak.
-    attacking: bool,
     /// `traveler`: the rate, easing toward the target.
     rate: Values,
     /// `speed` and `traveler`: the integral, of which `output` is the
@@ -421,7 +420,6 @@ fn initial_state(def: &ControlDef) -> State {
         output,
         presses: 0,
         count: 0.0,
-        attacking: false,
         rate: def.default,
         integral: [0.0; MAX_DIMENSIONS],
         glide: None,
@@ -433,10 +431,6 @@ fn dropdown_value(def: &ControlDef, index: f32) -> f32 {
     let i = index.round().max(0.0) as usize;
     def.values.get(i).copied().unwrap_or(0.0)
 }
-
-/// The least a `bang smooth` attack rises per sixtieth of a second, so a
-/// flash is quick whatever the control's `PARAMS`.
-const ATTACK_FLOOR: f32 = 0.25;
 
 /// The smoothing step for this frame: `PARAMS` per sixtieth of a second.
 fn alpha(params: f32, dt: f32) -> f32 {
@@ -513,24 +507,18 @@ fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32) {
             state.presses = 0;
         }
         ControlKind::Bang(Bang::Smooth) => {
-            if state.presses > 0 {
-                state.attacking = true;
+            // The frame that takes a press shows the peak, and every frame
+            // after falls by the smoothing step, as Synesthesia 1.25.4 draws
+            // it (D700). The envelope runs in normalised units and is
+            // mapped to the range on the way out, so an inverted range
+            // still rises.
+            let t = if state.presses > 0 {
                 state.presses = 0;
-            }
-            // The envelope runs in normalised units and is mapped to the
-            // range on the way out, so an inverted range still rises. The
-            // attack rises at least a quarter of the way per sixtieth of a
-            // second, frame-rate independent like every other step.
-            let mut t = def.normalize(0, state.output[0]);
-            if state.attacking {
-                t += (1.0 - t) * a.max(alpha(ATTACK_FLOOR, dt));
-                if t > 0.98 {
-                    t = 1.0;
-                    state.attacking = false;
-                }
+                1.0
             } else {
-                t -= t * a;
-            }
+                let t = def.normalize(0, state.output[0]);
+                t - t * a
+            };
             state.output[0] = def.denormalize(0, t);
         }
         ControlKind::Bang(Bang::Counter) => {
@@ -958,43 +946,29 @@ mod tests {
         Ok(())
     }
 
-    /// Wall-clock seconds a `bang smooth` press takes to reach its peak at
-    /// `fps`.
-    fn seconds_to_peak(fps: f32) -> Result<f32> {
-        let mut b = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth" }"#])?;
-        b.press(0);
-        let dt = 1.0 / fps;
-        let mut elapsed = 0.0;
-        for _ in 0..1000 {
-            b.tick(dt);
-            elapsed += dt;
-            if out(&b, 0) >= 1.0 {
-                return Ok(elapsed);
-            }
-        }
-        Ok(f32::INFINITY)
-    }
-
     #[test]
-    fn a_smooth_bangs_attack_takes_the_same_wall_time_at_any_frame_rate() -> Result<()> {
-        // The attack's floor was 0.25 per frame, not per sixtieth of a
-        // second: at 30 fps a flash rose half as fast, and a paused tick
-        // (dt 0) still moved it.
-        let (sixty, thirty) = (seconds_to_peak(60.0)?, seconds_to_peak(30.0)?);
-        assert!(
-            (sixty - thirty).abs() <= 1.0 / 30.0 + 1e-4,
-            "the peak at 60 fps ({sixty} s) and at 30 fps ({thirty} s) should agree to a frame"
-        );
-        let mut b = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth" }"#])?;
+    fn a_smooth_bang_peaks_on_the_pressed_frame_and_decays_as_synesthesia_does() -> Result<()> {
+        // Measured on the T480 (D700): a press shows 1.0 on the next frame,
+        // then PARAMS 0.3 reads 0.70, 0.48, 0.34, 0.24 a sixtieth apart.
+        let mut b = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth", "PARAMS": 0.3 }"#])?;
         b.press(0);
-        b.tick(0.0);
-        assert_eq!(out(&b, 0), 0.0, "no time passed, so nothing rose");
         b.tick(1.0 / 60.0);
-        assert!(
-            (out(&b, 0) - 0.25).abs() < 1e-5,
-            "at 60 fps the first frame still rises by a quarter: {}",
-            out(&b, 0)
-        );
+        assert_eq!(out(&b, 0), 1.0, "the pressed frame is the peak");
+        for (frame, measured) in [0.702_f32, 0.482, 0.341, 0.239].iter().enumerate() {
+            b.tick(1.0 / 60.0);
+            assert!(
+                (out(&b, 0) - measured).abs() < 0.015,
+                "frame {} after the peak: {} against Synesthesia's {measured}",
+                frame + 1,
+                out(&b, 0)
+            );
+        }
+        let mut paused = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth" }"#])?;
+        paused.press(0);
+        paused.tick(0.0);
+        assert_eq!(out(&paused, 0), 1.0, "a paused frame still shows the press");
+        paused.tick(0.0);
+        assert_eq!(out(&paused, 0), 1.0, "and holds it while no time passes");
         Ok(())
     }
 }
