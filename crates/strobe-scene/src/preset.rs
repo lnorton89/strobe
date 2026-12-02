@@ -710,6 +710,26 @@ mod tests {
     }
 
     #[test]
+    fn an_old_preset_value_that_is_not_one_number_is_reported_not_invented() -> Result<()> {
+        // `[]` became contrast 0, a grey picture, and 1e39 (read as an
+        // infinite f32) a gamma of 0; both now reach apply as written,
+        // which reports them and leaves the controls alone.
+        let old = r#"{ "name": "old", "meta": { "contrast": [], "gamma": 1e39 } }"#;
+        let preset = Preset::from_text(old)?;
+        let mut scene = scene_bank()?;
+        let mut meta = crate::meta::bank()?;
+        let problems = preset.apply(&mut scene, &mut meta);
+        assert_eq!(problems.len(), 2, "both are reported: {problems:?}");
+        meta.tick(1.0);
+        let values = crate::meta::MetaValues::read(&meta);
+        assert!(
+            (values.contrast - 1.0).abs() < 1.0e-4 && (values.gamma - 1.0).abs() < 1.0e-4,
+            "contrast and gamma stay neutral: {values:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_preset_written_now_is_not_converted_again() -> Result<()> {
         let scene = scene_bank()?;
         let mut meta = crate::meta::bank()?;

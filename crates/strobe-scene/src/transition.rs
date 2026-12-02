@@ -22,10 +22,11 @@
 //! for one) and [`Transitions::step`] once a frame; [`Transitions::values`]
 //! is in [`SceneDef::transition_uniforms`] order, ready for the renderer.
 //!
-//! **A change always changes something.** A hard transition never picks the
-//! entry it is on, and a family never crossfades to the member that is
-//! already on, so a song change is never invisible by chance. SSF says
-//! "randomly chooses a new value"; whether it may repeat is Q33.
+//! **A change always changes something.** A hard transition always picks an
+//! entry whose value differs from the one it shows (D660), and a family
+//! never crossfades to the member that is already on, so a song change is
+//! never invisible by chance. SSF says "randomly chooses a new value"
+//! (R15); whether Synesthesia itself may repeat is Q33.
 //!
 //! **A crossfade that is interrupted carries on from where it is.** Every
 //! member moves toward its target (1 for the new member, 0 for the rest) at
@@ -115,18 +116,19 @@ impl Transitions {
     }
 
     /// Whether a song change can change anything: some hard transition has
-    /// two entries, or some family two members.
+    /// two different values, or some family two members.
     pub fn can_change(&self) -> bool {
-        self.hard.iter().any(|h| h.values.len() > 1) || self.smooth.iter().any(|s| s.len > 1)
+        self.hard
+            .iter()
+            .any(|h| h.values.iter().any(|v| h.values.first() != Some(v)))
+            || self.smooth.iter().any(|s| s.len > 1)
     }
 
-    /// A song change: every hard transition jumps to another entry and every
+    /// A song change: every hard transition jumps to another value and every
     /// family starts crossfading to another member.
     pub fn fire(&mut self) {
         for index in 0..self.hard.len() {
-            let len = self.hard[index].values.len();
-            let current = self.hard[index].current;
-            let next = self.other_than(current, len);
+            let next = self.another_value(index);
             let hard = &mut self.hard[index];
             hard.current = next;
             if let (Some(value), Some(slot)) = (
@@ -161,6 +163,31 @@ impl Transitions {
                 *value += (target - *value).clamp(-reach, reach);
             }
         }
+    }
+
+    /// A random entry of hard transition `index` whose value differs from
+    /// the one it shows, each such entry equally likely (so a value listed
+    /// twice is twice as likely); the entry it is on when every entry holds
+    /// the same value.
+    fn another_value(&mut self, index: usize) -> usize {
+        let Some(hard) = self.hard.get(index) else {
+            return 0;
+        };
+        let shown = hard.values.get(hard.current).copied();
+        let others = hard.values.iter().filter(|v| Some(**v) != shown).count();
+        if others == 0 {
+            return hard.current;
+        }
+        let draw = (self.next_u64() % others as u64) as usize;
+        let Some(hard) = self.hard.get(index) else {
+            return 0;
+        };
+        hard.values
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| Some(**v) != shown)
+            .nth(draw)
+            .map_or(hard.current, |(entry, _)| entry)
     }
 
     /// A random index in `0..len` other than `current`; `current` itself
@@ -235,21 +262,48 @@ mod tests {
     }
 
     #[test]
-    fn a_value_listed_twice_still_changes_entry() -> Result<()> {
+    fn a_value_listed_twice_never_makes_a_change_invisible() -> Result<()> {
+        // From the first `1` the draw used to be between the other two
+        // entries, one of them the same `1`: a song change that showed
+        // nothing, one time in two.
         let def = scene(r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [1, 1, -1]} ] }"#)?;
-        let mut transitions = Transitions::new(&def, 3);
-        let mut ones = 0;
-        for _ in 0..300 {
-            transitions.fire();
-            if transitions.values()[0] == 1.0 {
-                ones += 1;
+        for seed in 0..20 {
+            let mut transitions = Transitions::new(&def, seed);
+            for _ in 0..50 {
+                let before = transitions.values()[0];
+                transitions.fire();
+                assert_ne!(
+                    transitions.values()[0],
+                    before,
+                    "seed {seed}: a change always shows"
+                );
             }
         }
-        // From entry 0 or 1 the draw is between the other two (one `1`, one
-        // `-1`); from entry 2 it is between the two `1`s. Both values come up.
+        let same = scene(r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [3, 3]} ] }"#)?;
         assert!(
-            (100..300).contains(&ones),
-            "the doubled value is likelier but not certain: {ones} of 300"
+            !Transitions::new(&same, 1).can_change(),
+            "one value listed twice has nothing to change to"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_listed_twice_is_twice_as_likely() -> Result<()> {
+        // From `2`, the other values are `1`, `1` and `3`.
+        let def = scene(r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [2, 1, 1, 3]} ] }"#)?;
+        let (mut ones, mut threes) = (0, 0);
+        for seed in 0..600 {
+            let mut transitions = Transitions::new(&def, seed);
+            transitions.fire();
+            match transitions.values()[0] {
+                1.0 => ones += 1,
+                3.0 => threes += 1,
+                other => return Err(anyhow::anyhow!("{other} is not another value")),
+            }
+        }
+        assert!(
+            (300..500).contains(&ones) && (100..300).contains(&threes),
+            "about two `1`s for each `3`: {ones} and {threes}"
         );
         Ok(())
     }
