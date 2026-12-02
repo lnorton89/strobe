@@ -3,7 +3,7 @@
 // Tab line 1 is file line 19 for Image.
 vec2 strobe_fragCoord = vec2(0.0);
 vec3 strobe_iResolution = vec3(RENDERSIZE, 1.0);
-vec4 strobe_gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+vec4 strobe_gl_FragColor = vec4(-65504.0);
 void strobe_begin() {
     strobe_fragCoord = (gl_FragCoord.xy - 0.5 * RENDERSIZE) / st_zoom + 0.5 * RENDERSIZE;
 }
@@ -29,5 +29,5 @@ vec4 renderMain() {
     vec4 strobe_color = vec4(0.0, 0.0, 0.0, 1.0);
     strobe_begin();
     mainImage(strobe_color, strobe_fragCoord);
-    return strobe_end(strobe_gl_FragColor);
+    return strobe_end(strobe_gl_FragColor.x == -65504.0 ? strobe_color : strobe_gl_FragColor);
 }

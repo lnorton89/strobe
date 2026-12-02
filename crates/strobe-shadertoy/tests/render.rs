@@ -965,3 +965,37 @@ fn a_shadertoy_uniform_the_author_redefines_as_a_macro_still_works() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn gl_fragcolor_in_code_that_never_runs_does_not_blacken_the_pass() -> Result<()> {
+    // Any mention of gl_FragColor made renderMain return the legacy
+    // variable, which stayed black when only `mainImage`'s output was
+    // written: here the mention sits in an `#if 0` block.
+    let code = "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0, 0.0, 0.0, 1.0); }\n\
+                #if 0\n\
+                void legacy() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n\
+                #endif\n";
+    let (_, scene) = import_text(&inline(code), "dead-gl-fragcolor")?;
+    for api in BOTH {
+        let Some(frame) = render(api, &scene, 1, Options::default(), |_, _| Ok(()))? else {
+            continue;
+        };
+        let [r, g, _, _] = frame.center();
+        assert!(
+            r == 255 && g == 0,
+            "{api:?}: mainImage's red must show; got ({r}, {g})"
+        );
+    }
+    // A legacy shader that writes gl_FragColor itself still shows it.
+    let (_, scene) = import("legacy")?;
+    for api in BOTH {
+        let Some(frame) = render(api, &scene, 12, Options::default(), |_, _| Ok(()))? else {
+            continue;
+        };
+        assert!(
+            frame.lit_fraction() > 0.9,
+            "{api:?}: the legacy fixture still draws"
+        );
+    }
+    Ok(())
+}

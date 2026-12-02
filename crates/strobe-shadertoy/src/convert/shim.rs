@@ -195,6 +195,9 @@ impl Parts {
     }
 }
 
+/// What the legacy `gl_FragColor` holds until the shader writes it.
+const LEGACY_UNSET: &str = "-65504.0";
+
 /// Lines in the file header.
 const HEADER_LINES: u32 = 3;
 
@@ -335,10 +338,16 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
             );
         }
     }
+    // The legacy output starts at a value no shader writes (the most
+    // negative half float, so it survives mediump), and `renderMain` uses
+    // `mainImage`'s output while it is still there: a mention of
+    // `gl_FragColor` in code that never runs (an `#if 0` block, an unused
+    // helper) must not turn the pass black.
     if pass.legacy_frag_color {
-        parts
-            .decls
-            .push_str("vec4 strobe_gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);\n");
+        let _ = writeln!(
+            parts.decls,
+            "vec4 strobe_gl_FragColor = vec4({LEGACY_UNSET});"
+        );
     }
 
     // Names the author declares that the assembler already did.
@@ -462,9 +471,9 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
     out.push_str(&code);
     let _ = writeln!(out, "{}", super::ENTRY_MARKER);
     let result = if pass.legacy_frag_color {
-        "strobe_gl_FragColor"
+        format!("strobe_gl_FragColor.x == {LEGACY_UNSET} ? strobe_color : strobe_gl_FragColor")
     } else {
-        "strobe_color"
+        "strobe_color".to_owned()
     };
     let _ = write!(
         out,
