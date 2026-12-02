@@ -1,0 +1,8 @@
+{
+  "TITLE": "Probe: dropdown mismatch",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "A dropdown with three LABELS and two VALUES (Q32). The screen is a grey of value / 4: 0.25 for 1, 0.5 for 2; magenta for anything else.",
+  "CONTROLS": [
+    { "NAME": "pick", "TYPE": "dropdown", "LABELS": ["one", "two", "three"], "VALUES": [1, 2], "DEFAULT": 0 }
+  ]
+}
