@@ -1,8 +1,9 @@
 // ============================================================================
 // Module:       properties (integration test)
-// Description:  Property tests for show control's wire input: any UDP
-//               datagram decodes as OSC or is refused, and any bytes parse
-//               as a MIDI message or are ignored, without a panic.
+// Description:  Property tests for show control's outside input: any UDP
+//               datagram decodes as OSC or is refused, any bytes parse as a
+//               MIDI message or are ignored, and any show-control file text
+//               loads what it can, all without a panic.
 //
 // Dependencies: anyhow, proptest; strobe-io
 // ============================================================================
@@ -18,7 +19,7 @@
 use anyhow::{Result, anyhow};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
-use strobe_io::{message, osc};
+use strobe_io::{ShowControl, message, osc};
 
 /// Where shrunk failures are kept, relative to this crate.
 const REGRESSIONS: &str = "tests/properties.proptest-regressions";
@@ -80,6 +81,71 @@ fn any_bytes_parse_as_midi_or_are_ignored() -> Result<()> {
     check(2048, prop::collection::vec(any::<u8>(), 0..8), |bytes| {
         // Some or None are both fine; no panic is the property.
         let _ = message::parse(&bytes);
+        Ok(())
+    })
+}
+
+/// Text shaped like a show-control file: the real file with bytes changed,
+/// JSON pieces with the file's keys in any order, and arbitrary text.
+fn show_control_text() -> impl Strategy<Value = String> {
+    let saved = ShowControl::default().to_text().unwrap_or_default();
+    let piece = prop_oneof![
+        Just("{".to_string()),
+        Just("}".to_string()),
+        Just("[".to_string()),
+        Just("]".to_string()),
+        Just(",".to_string()),
+        Just("\"version\": 99".to_string()),
+        Just("\"osc\": {\"enabled\": true, \"port\": 70000}".to_string()),
+        Just("\"midi\": {}".to_string()),
+        Just("\"mappings\": [{\"target\": {}}]".to_string()),
+        Just("\"macros\": [{\"name\": \"\", \"range\": [1e308, -1e308]}]".to_string()),
+        Just("\"favs\": [null, 3, \"x\"]".to_string()),
+        Just("\"hotkeys\": {\"\": \"\"}".to_string()),
+        Just("-1e999".to_string()),
+        "[ -~]{0,16}",
+    ];
+    let mutated = (
+        Just(saved.clone()),
+        prop::collection::vec((any::<usize>(), any::<u8>()), 0..6),
+    )
+        .prop_map(|(text, edits)| {
+            let mut bytes = text.into_bytes();
+            for (at, byte) in edits {
+                if !bytes.is_empty() {
+                    let len = bytes.len();
+                    if let Some(slot) = bytes.get_mut(at % len) {
+                        *slot = byte;
+                    }
+                }
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+    prop_oneof![
+        Just(saved),
+        mutated,
+        prop::collection::vec(piece, 0..24).prop_map(|parts| parts.concat()),
+        any::<String>(),
+    ]
+}
+
+#[test]
+fn any_show_control_text_loads_what_it_can_and_round_trips() -> Result<()> {
+    check(1024, show_control_text(), |text| {
+        let loaded = ShowControl::from_text(&text);
+        // Whatever was kept saves and reads back as itself, with nothing
+        // to report: a load never keeps something it cannot write.
+        let saved = loaded
+            .config
+            .to_text()
+            .map_err(|e| TestCaseError::fail(format!("the kept config does not save: {e}")))?;
+        let again = ShowControl::from_text(&saved);
+        prop_assert!(
+            again.problems.is_empty(),
+            "the saved config reads back with problems: {:?}",
+            again.problems
+        );
+        prop_assert_eq!(again.config, loaded.config, "the kept config round-trips");
         Ok(())
     })
 }

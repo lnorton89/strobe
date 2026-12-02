@@ -33,6 +33,7 @@ clap.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true
