@@ -977,9 +977,34 @@ pub(super) fn define_time_scales(scan: &Scan<'_>) -> Vec<Hit> {
     found
 }
 
-/// Whether `name` is used anywhere right after a `/` or `%`.
+/// Whether `name` is used anywhere right after a `/` or `%`, in code or in
+/// another macro's body (`#define U (1.0 / T)`).
 fn macro_used_after_division(scan: &Scan<'_>, name: &str) -> bool {
-    (1..scan.len()).any(|i| scan.is_ident(i, name) && (scan.is(i - 1, "/") || scan.is(i - 1, "%")))
+    let in_code = (1..scan.len())
+        .any(|i| scan.is_ident(i, name) && (scan.is(i - 1, "/") || scan.is(i - 1, "%")));
+    in_code
+        || (0..scan.len())
+            .filter(|&d| scan.kind(d) == Some(TokKind::Directive))
+            .filter_map(|d| match glsl::split_directive(scan.t(d)) {
+                Some(("define", body)) => Some(body),
+                Some(_) | None => None,
+            })
+            .any(|body| {
+                let tokens: Vec<glsl::Token<'_>> = glsl::lex_directive_body(body)
+                    .into_iter()
+                    .filter(|t| {
+                        !matches!(
+                            t.kind,
+                            TokKind::Space | TokKind::LineComment | TokKind::BlockComment
+                        )
+                    })
+                    .collect();
+                tokens.windows(2).any(|pair| {
+                    matches!(pair, [op, ident] if matches!(op.text, "/" | "%")
+                        && ident.kind == TokKind::Ident
+                        && ident.text == name)
+                })
+            })
 }
 
 #[cfg(test)]
@@ -1402,6 +1427,13 @@ float glow(vec2 p) { float v = 0.0; for (int i = 0; i < 9; i++) { v += 0.1; } re
             found("#define T (TIME / 1e-39)\nvec4 renderMain() { return vec4(sin(T)); }\n")
                 .is_empty(),
             "a speed that is not finite"
+        );
+        assert!(
+            found(
+                "#define T TIME * 0.3\n#define U (1.0 / T)\nvec4 renderMain() { return vec4(U); }\n"
+            )
+            .is_empty(),
+            "bare and divided by inside another macro: the paste would change"
         );
     }
 
