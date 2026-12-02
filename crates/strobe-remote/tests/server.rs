@@ -1229,6 +1229,56 @@ fn an_unexpected_host_is_refused_to_stop_dns_rebinding() -> Result<()> {
 }
 
 #[test]
+fn a_host_spelled_another_way_is_not_the_bound_address() -> Result<()> {
+    // `u16::from_str` takes a `+`, and a bare rsplit takes an unbracketed
+    // v6 literal: neither is how a browser writes a Host, so neither passes.
+    let rig = rig()?;
+    let port = rig.addr().port();
+    for host in [
+        format!("127.0.0.1:+{port}"),
+        format!("127.0.0.1:{port}x"),
+        format!("::ffff:127.0.0.1:{port}"),
+    ] {
+        let response = http(
+            rig.addr(),
+            &format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        )?;
+        assert_eq!(status(&response), 421, "Host {host:?}: {response:.120}");
+    }
+    let plain = http(
+        rig.addr(),
+        &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    )?;
+    assert_eq!(status(&plain), 200, "the plain spelling still works");
+    Ok(())
+}
+
+#[test]
+fn two_content_lengths_are_a_body_and_refused() -> Result<()> {
+    // One copy was refused when not 0; two copies slipped past because
+    // `header` finds none when a name is repeated, and their body then
+    // reached the WebSocket reader as if it were frames.
+    let rig = rig()?;
+    let host = format!("127.0.0.1:{}", rig.addr().port());
+    for lengths in [
+        "Content-Length: 5\r\nContent-Length: 5\r\n",
+        "Content-Length: 0\r\nContent-Length: 5\r\n",
+    ] {
+        let response = http(
+            rig.addr(),
+            &format!("GET / HTTP/1.1\r\nHost: {host}\r\n{lengths}\r\nhello"),
+        )?;
+        assert_eq!(status(&response), 400, "{lengths:?}: {response:.120}");
+    }
+    let zero = http(
+        rig.addr(),
+        &format!("GET / HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"),
+    )?;
+    assert_eq!(status(&zero), 200, "a zero length is still fine");
+    Ok(())
+}
+
+#[test]
 fn an_https_proxy_on_this_computer_is_accepted_by_its_name_only() -> Result<()> {
     // The proxy's name, from loopback (the test connects from 127.0.0.1,
     // as a proxy on this computer does): the page is served with a wss:

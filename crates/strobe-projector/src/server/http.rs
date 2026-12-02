@@ -86,6 +86,7 @@ pub fn decode(text: &str) -> String {
             b'%' => {
                 let escaped = bytes
                     .get(at + 1..at + 3)
+                    .filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))
                     .and_then(|hex| std::str::from_utf8(hex).ok())
                     .and_then(|hex| u8::from_str_radix(hex, 16).ok());
                 if let Some(value) = escaped {
@@ -354,6 +355,12 @@ mod tests {
         let long = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "a".repeat(MAX_HEAD));
         assert!(head(&long).is_err(), "too large");
         assert_eq!(decode("%zz%4"), "%zz%4", "bad escapes kept");
+        // `u8::from_str_radix` takes a leading `+`, which is not a hex digit.
+        assert_eq!(
+            decode("%+1"),
+            "% 1",
+            "a sign is not an escape: % kept, + a space"
+        );
     }
 
     #[test]

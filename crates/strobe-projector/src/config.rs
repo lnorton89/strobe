@@ -390,6 +390,9 @@ pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
     Some(mac)
 }
 
+/// The shortest prefix whose hosts a scan lists (a /16 is 65,534 of them).
+pub const MIN_SCAN_PREFIX: u8 = 16;
+
 /// An IPv4 network such as `192.168.50.0/24`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Subnet {
@@ -419,8 +422,19 @@ impl Subnet {
         u32::from(ip) & mask(self.prefix) == u32::from(self.network)
     }
 
+    /// Whether a scan may list every host of this network: at most
+    /// 2^(32 - [`MIN_SCAN_PREFIX`]) addresses.
+    pub const fn scannable(self) -> bool {
+        self.prefix >= MIN_SCAN_PREFIX
+    }
+
     /// The host addresses (no network or broadcast address, below /31).
+    /// Empty for a network too large to scan ([`Subnet::scannable`]): a
+    /// `/0` would otherwise ask for 16 GB.
     pub fn hosts(self) -> Vec<Ipv4Addr> {
+        if !self.scannable() {
+            return Vec::new();
+        }
         let first = u32::from(self.network);
         let size = 1_u64 << (32 - u32::from(self.prefix));
         let (skip_ends, count) = if self.prefix >= 31 {
@@ -533,6 +547,14 @@ mod tests {
             "last"
         );
         assert_eq!(Subnet::parse("1.2.3.4/33"), None, "prefix too long");
+        let huge = Subnet::parse("0.0.0.0/0").ok_or_else(|| anyhow::anyhow!("/0"))?;
+        assert!(!huge.scannable(), "a /0 is not scanned");
+        assert!(
+            huge.hosts().is_empty(),
+            "and lists no hosts instead of 16 GB"
+        );
+        let big = Subnet::parse("10.1.0.0/16").ok_or_else(|| anyhow::anyhow!("/16"))?;
+        assert_eq!(big.hosts().len(), 65_534, "a /16 still scans");
         Ok(())
     }
 

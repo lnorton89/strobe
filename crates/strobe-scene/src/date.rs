@@ -22,11 +22,26 @@
 /// Seconds in a day.
 const DAY: f64 = 86_400.0;
 
+/// The latest time of day kept: an `f32` rounds anything closer to
+/// midnight up to a whole day, which would read as tomorrow's start.
+const LAST_SECOND: f64 = 86_399.99;
+
+/// The largest instant read as a date, far inside `i64` days and past any
+/// clock.
+const MAX_SECONDS: f64 = 1.0e18;
+
 /// `[year, month 0..=11, day 1..=31, seconds since midnight]` for an
 /// instant `seconds` after 1970-01-01 00:00:00 in the caller's time zone.
 pub fn from_unix_seconds(seconds: f64) -> [f32; 4] {
+    // Beyond `MAX_SECONDS` the calendar means nothing and the day count
+    // would overflow; NaN and infinity read as the epoch too.
+    let seconds = if seconds.is_finite() && seconds.abs() < MAX_SECONDS {
+        seconds
+    } else {
+        0.0
+    };
     let days = (seconds / DAY).floor();
-    let in_day = seconds - days * DAY;
+    let in_day = (seconds - days * DAY).min(LAST_SECOND);
     let (year, month, day) = civil_from_days(days as i64);
     [year as f32, (month - 1) as f32, day as f32, in_day as f32]
 }
@@ -73,6 +88,32 @@ mod tests {
             from_unix_seconds(1_791_504_000.0),
             [2026.0, 9.0, 9.0, 0.0],
             "a day in the present"
+        );
+    }
+
+    #[test]
+    fn a_non_finite_or_absurd_instant_reads_as_the_epoch() {
+        for seconds in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1.0e300,
+            -1.0e300,
+        ] {
+            assert_eq!(
+                from_unix_seconds(seconds),
+                [1970.0, 0.0, 1.0, 0.0],
+                "{seconds} must not overflow the calendar arithmetic"
+            );
+        }
+    }
+
+    #[test]
+    fn the_seconds_of_a_day_stay_below_a_full_day() {
+        let [_, _, _, seconds] = from_unix_seconds(-1.0e-20);
+        assert!(
+            seconds < 86_400.0,
+            "got {seconds}, which is tomorrow's midnight"
         );
     }
 

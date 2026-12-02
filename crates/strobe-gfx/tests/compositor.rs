@@ -158,6 +158,44 @@ fn a_fade_through_black_goes_dark_in_the_middle() -> Result<()> {
 }
 
 #[test]
+fn a_progress_that_is_not_a_number_reaches_a_custom_transition_as_zero() -> Result<()> {
+    // `uv.x >= progress` is true everywhere at progress 0 and false
+    // everywhere at NaN, so the outgoing (red) frame shows only when the
+    // uniform was cleaned the way `weights` cleans it.
+    const GATE: &str = "vec4 transition(vec2 uv) {\n\
+        return uv.x >= progress ? getFromColor(uv) : getToColor(uv);\n\
+    }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (red, blue) = (folder("{}", RED)?, folder("{}", BLUE)?);
+        let mut a = ScenePlayer::new(gl, &caps, &red, SIZE, Options::default())?;
+        let mut b = ScenePlayer::new(gl, &caps, &blue, SIZE, Options::default())?;
+        render(&mut a, &red, 1)?;
+        render(&mut b, &blue, 1)?;
+        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
+        let gate = compositor.add_custom(GATE)?;
+        for progress in [f32::NAN, f32::NEG_INFINITY, -3.0] {
+            compositor.render(
+                a.output_texture(),
+                b.output_texture(),
+                Blend::Custom(gate),
+                progress,
+            );
+            let px = pixel(&compositor.read_output(), SIZE, 16, 9)?;
+            assert!(
+                near(px[0], 255) && near(px[2], 0),
+                "{api:?}: progress {progress} should read as 0 and show the outgoing frame, got {px:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_custom_transition_is_compiled_once_and_mixes_by_its_own_rule() -> Result<()> {
     // A wipe: the incoming scene is revealed from the left as progress grows.
     const WIPE: &str = "vec4 transition(vec2 uv) {\n\

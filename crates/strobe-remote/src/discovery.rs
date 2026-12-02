@@ -56,6 +56,9 @@ pub const FORGET_AFTER: Duration = Duration::from_secs(6);
 /// The longest name an answer may carry, in bytes.
 pub const MAX_NAME: usize = 63;
 
+/// The most hosts a scanner lists at once.
+pub const MAX_FOUND: usize = 64;
+
 /// Answers a responder sends in any one second, to anyone.
 pub const REPLIES_PER_SECOND: u32 = 20;
 
@@ -409,11 +412,32 @@ fn scan(
             seen: Instant::now(),
         };
         let mut found = found.lock().unwrap_or_else(PoisonError::into_inner);
-        match found.iter_mut().find(|f| f.id == entry.id) {
-            Some(known) => *known = entry,
-            None => found.push(entry),
-        }
+        remember(&mut found, entry);
     }
+}
+
+/// Lists `entry` among `found`, replacing the earlier answer of the same
+/// id. Refused (`false`) when it came from outside the local network, which
+/// a spoofed datagram can: a controller is only ever pointed at a private,
+/// link-local or loopback address (D252). A new id past [`MAX_FOUND`] is
+/// refused too, after dropping hosts not heard from within
+/// [`FORGET_AFTER`], so a flood of made-up ids from one machine cannot grow
+/// the list, or the time spent searching it, without bound.
+fn remember(found: &mut Vec<Found>, entry: Found) -> bool {
+    if !answers(entry.addr.ip()) {
+        return false;
+    }
+    if let Some(known) = found.iter_mut().find(|f| f.id == entry.id) {
+        *known = entry;
+        return true;
+    }
+    let now = entry.seen;
+    found.retain(|f| now.saturating_duration_since(f.seen) < FORGET_AFTER);
+    if found.len() >= MAX_FOUND {
+        return false;
+    }
+    found.push(entry);
+    true
 }
 
 #[cfg(test)]
@@ -452,6 +476,49 @@ mod tests {
         assert!(answers(IpAddr::from([127, 0, 0, 1])), "loopback");
         assert!(answers(IpAddr::from([169, 254, 3, 4])), "link-local");
         assert!(!answers(IpAddr::from([8, 8, 8, 8])), "public");
+    }
+
+    fn heard(id: &str, ip: [u8; 4], at: Instant) -> Found {
+        Found {
+            id: id.to_string(),
+            name: "STAGE-PC".to_string(),
+            addr: SocketAddr::from((ip, 47812)),
+            desktop: false,
+            seen: at,
+        }
+    }
+
+    #[test]
+    fn the_list_of_hosts_found_is_bounded_and_local() {
+        let now = Instant::now();
+        let mut found = Vec::new();
+        assert!(
+            !remember(&mut found, heard("far", [8, 8, 8, 8], now)),
+            "a public address is not a host on this network"
+        );
+        assert!(found.is_empty(), "and is not listed");
+        for n in 0..MAX_FOUND {
+            assert!(
+                remember(&mut found, heard(&format!("h{n}"), [192, 168, 1, 5], now)),
+                "host {n} fits"
+            );
+        }
+        assert!(
+            !remember(&mut found, heard("one-too-many", [192, 168, 1, 6], now)),
+            "a new id past the bound is refused"
+        );
+        assert_eq!(found.len(), MAX_FOUND, "the list stopped growing");
+        assert!(
+            remember(&mut found, heard("h0", [192, 168, 1, 9], now)),
+            "a host already listed may update its answer"
+        );
+        assert_eq!(found.len(), MAX_FOUND, "an update adds nothing");
+        let later = now + FORGET_AFTER + Duration::from_secs(1);
+        assert!(
+            remember(&mut found, heard("fresh", [192, 168, 1, 7], later)),
+            "stale hosts make room"
+        );
+        assert_eq!(found.len(), 1, "only the fresh host is left");
     }
 
     #[test]

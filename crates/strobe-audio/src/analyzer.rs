@@ -525,7 +525,18 @@ impl Analyzer {
         let hops = self.consume_hops();
         if hops == 0 {
             self.starved += dt;
-            self.quiet_for += dt;
+            // Hops already count their own audio time into `quiet_for`; a
+            // call that finds no hop only adds its `dt` once the input has
+            // really stalled (catching up the stalled time so far), or a
+            // fast caller would count the same silence twice.
+            if self.starved > STARVE_AFTER {
+                let counted = if self.starved - dt > STARVE_AFTER {
+                    dt
+                } else {
+                    self.starved
+                };
+                self.quiet_for += counted;
+            }
         } else {
             self.starved = 0.0;
         }

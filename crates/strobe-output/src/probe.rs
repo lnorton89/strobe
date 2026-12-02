@@ -9,7 +9,8 @@
 //! Finding the optional runtime before it is needed.
 //!
 //! Neither sender needs a build-time SDK (D570): NDI loads its runtime at
-//! runtime, and Spout's `SpoutLibrary.dll` is found by the loader. That makes
+//! runtime, and Spout's `SpoutLibrary.dll` is found beside the program or on
+//! `PATH` (the release ships it, D576). That makes
 //! both features free to compile, and it moves the bad news to the moment a
 //! person turns one on. These two probes turn that news into a sentence
 //! before a sender is created: "NDI output needs the NDI 6 runtime; install
