@@ -1380,6 +1380,9 @@ impl Controller {
             return;
         };
         if !ready {
+            // No pointer events are read while paused, so a press held on a
+            // row is let go of here rather than waiting for a release.
+            self.local_drag = false;
             dimmed_image(ui, texture.id(), size);
             card(
                 ui.ctx(),
@@ -1434,21 +1437,7 @@ impl Controller {
             if matches!(event, Event::MouseWheel { .. }) && !response.hovered() {
                 continue;
             }
-            // A row drawn here keeps its own pointer: a press on it and
-            // everything until the release stay on this computer (D515).
-            if let Event::PointerButton { pos, pressed, .. } = &event {
-                if *pressed && on_row(*pos) {
-                    self.local_drag = true;
-                    continue;
-                }
-                if !*pressed && self.local_drag {
-                    self.local_drag = false;
-                    continue;
-                }
-            }
-            if let Event::PointerMoved(pos) = &event
-                && (self.local_drag || on_row(*pos))
-            {
+            if stays_here(&mut self.local_drag, &event, on_row) {
                 continue;
             }
             for input in outgoing(&event, response.rect, focused) {
@@ -1456,6 +1445,27 @@ impl Controller {
             }
         }
     }
+}
+
+/// Whether pointer `event` stays on this computer rather than going to the
+/// host. A row drawn here keeps its own pointer: a press on it and
+/// everything until the release stay here (D515). `local_drag` says a press
+/// on a row is held.
+fn stays_here(local_drag: &mut bool, event: &Event, on_row: impl Fn(Pos2) -> bool) -> bool {
+    if let Event::PointerButton { pos, pressed, .. } = event {
+        if *pressed {
+            // Every press decides afresh: a release lost while frames were
+            // paused must not leave the next press's release swallowed here
+            // and the host's button held down.
+            *local_drag = on_row(*pos);
+            return *local_drag;
+        }
+        if *local_drag {
+            *local_drag = false;
+            return true;
+        }
+    }
+    matches!(event, Event::PointerMoved(pos) if *local_drag || on_row(*pos))
 }
 
 /// The largest rectangle of the host window's aspect that fits `available`.
@@ -4598,5 +4608,43 @@ mod tests {
             "header dimensions checked before decode"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_missed_release_on_a_row_does_not_hold_the_hosts_button() {
+        // A press on a row drawn here, then frames stop (the host compiles a
+        // scene) and the release is never seen. The next press, on the
+        // picture, goes to the host, and so must its release, or the host
+        // holds its button down and every move drags its sliders.
+        let row = egui::Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(100.0, 20.0));
+        let on_row = |pos: Pos2| row.contains(pos);
+        let button = |x: f32, y: f32, pressed: bool| Event::PointerButton {
+            pos: Pos2::new(x, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut local = false;
+        assert!(
+            stays_here(&mut local, &button(10.0, 10.0, true), on_row),
+            "the row keeps its press"
+        );
+        // ... the release is lost while no frames arrive ...
+        assert!(
+            !stays_here(&mut local, &button(300.0, 200.0, true), on_row),
+            "a press on the picture goes to the host"
+        );
+        assert!(
+            !stays_here(
+                &mut local,
+                &Event::PointerMoved(Pos2::new(310.0, 200.0)),
+                on_row
+            ),
+            "and so does the drag after it"
+        );
+        assert!(
+            !stays_here(&mut local, &button(310.0, 200.0, false), on_row),
+            "and its release, so the host lets go"
+        );
     }
 }

@@ -282,7 +282,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-playlist
 
-11 decision(s).
+12 decision(s).
 
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
 - [D74](decisions/D74.md): playlist randomness is our own SplitMix64
@@ -295,6 +295,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D434](decisions/D434.md): a warm-up the show no longer needs is parked at once
 - [D438](decisions/D438.md): an atomic write syncs its temporary file before the rename
 - [D539](decisions/D539.md): property tests over untrusted input, weekly machete and coverage, and the decisions indexed by crate
+- [D670](decisions/D670.md): an edit to a playlist that has ended leaves it ended
 
 ## strobe-projector
 

@@ -689,7 +689,7 @@ mod tests {
         let frame = input.frame_at(0.5);
         assert!(
             frame.shadertoy.is_empty(),
-            "no stale or silent analyser bytes ({} left), so the player              resamples the moving synthetic spectrum",
+            "no stale or silent analyser bytes ({} left), so the player resamples the moving synthetic spectrum",
             frame.shadertoy.len()
         );
         assert!(

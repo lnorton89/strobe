@@ -69,18 +69,22 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     let read_only = model.editor.read_only;
     let failure = model.failure.map(|f| (f.scene, f.summary));
     let Some(doc) = model.editor.doc.as_deref_mut() else {
-        widgets::empty_state(
+        // The button goes in the empty state, which takes the rest of the
+        // pane: drawn after it, it was below the pane and clipped (D488).
+        widgets::empty_state_with(
             ui,
             theme,
             Icon::Editor,
             "Nothing open",
             "Load a scene, then open it here to edit its shader, scene.json and script.",
+            |ui| {
+                if playing_dir.is_some()
+                    && widgets::primary_button(ui, theme, "Open the playing scene").clicked()
+                {
+                    actions.push(Action::OpenEditor(None));
+                }
+            },
         );
-        if playing_dir.is_some()
-            && widgets::primary_button(ui, theme, "Open the playing scene").clicked()
-        {
-            actions.push(Action::OpenEditor(None));
-        }
         return;
     };
 
@@ -324,8 +328,10 @@ fn colour(theme: &Palette, token: Token) -> egui::Color32 {
     })
 }
 
-/// `text` coloured as GLSL, reusing the last result when the text is the
-/// same.
+/// `text` coloured as GLSL, reusing the last result when the text, the
+/// font and the theme's colours are the same. The job bakes in both, so a
+/// theme or density change keyed on the text alone kept the old colours and
+/// size until the next keystroke.
 fn highlighted(
     ui: &Ui,
     theme: &Palette,
@@ -333,15 +339,27 @@ fn highlighted(
     cache: &mut Option<(u64, LayoutJob)>,
 ) -> LayoutJob {
     use std::hash::{Hash, Hasher};
+    const TOKENS: [Token; 6] = [
+        Token::Plain,
+        Token::Comment,
+        Token::Keyword,
+        Token::Number,
+        Token::Directive,
+        Token::Builtin,
+    ];
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
+    font.hash(&mut hasher);
+    for token in TOKENS {
+        colour(theme, token).hash(&mut hasher);
+    }
     let key = hasher.finish();
     if let Some((cached, job)) = cache.as_ref()
         && *cached == key
     {
         return job.clone();
     }
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut job = LayoutJob::default();
     for (start, end, token) in editor::highlight(text) {
         job.append(
@@ -352,4 +370,48 @@ fn highlighted(
     }
     *cache = Some((key, job.clone()));
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::testing;
+
+    /// The colour of the first section of a highlighted job.
+    fn first_colour(
+        theme: &Palette,
+        text: &str,
+        cache: &mut Option<(u64, LayoutJob)>,
+    ) -> egui::Color32 {
+        let ctx = egui::Context::default();
+        let mut colour = egui::Color32::TRANSPARENT;
+        testing::run(
+            &ctx,
+            testing::input(egui::vec2(200.0, 100.0), Vec::new()),
+            |ui| {
+                let job = highlighted(ui, theme, text, cache);
+                if let Some(section) = job.sections.first() {
+                    colour = section.format.color;
+                }
+            },
+        );
+        colour
+    }
+
+    #[test]
+    fn a_theme_change_recolours_the_code_without_an_edit() {
+        let dark = (*theme::palette()).clone();
+        let mut light = dark.clone();
+        light.text_faint = crate::color::Rgb::new(10, 20, 30);
+        let mut cache = None;
+        let text = "// a comment\nvoid main() {}";
+        let before = first_colour(&dark, text, &mut cache);
+        let after = first_colour(&light, text, &mut cache);
+        assert_ne!(before, after, "the comment takes the new theme's colour");
+        assert_eq!(
+            after,
+            theme::rgb(light.text_faint),
+            "the new theme's comment colour"
+        );
+    }
 }

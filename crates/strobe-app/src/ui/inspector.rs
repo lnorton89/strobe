@@ -569,12 +569,12 @@ fn transitions_row(ui: &mut Ui, theme: &Palette, actions: &mut Vec<Action>) {
                 .color(theme::rgb(theme.text)),
         )
         .on_hover_text(
-            "The scene's transitions: some numbers jump to another of their values and              some colours crossfade when Strobe hears the next track start",
+            "The scene's transitions: some numbers jump to another of their values and some colours crossfade when Strobe hears the next track start",
         );
         if ui
             .small_button("New song")
             .on_hover_text(
-                "Change the look now, as a new song would. A playlist cue that waits for a                  new song ends too.",
+                "Change the look now, as a new song would. A playlist cue that waits for a new song ends too.",
             )
             .clicked()
         {

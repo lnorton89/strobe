@@ -57,7 +57,7 @@ use crate::workspace::Pane;
 use egui::Ui;
 use strobe_io::engine::Armed;
 use strobe_io::target::{Resolution, State};
-use strobe_io::{ButtonMode, Curve, Macro, Mapping, OscSettings, Source, Takeover, Target};
+use strobe_io::{ButtonMode, Curve, Mapping, OscSettings, Source, Takeover, Target};
 use strobe_scene::control::{ControlBank, ControlKind};
 
 /// Activity lines drawn (the log keeps more).
@@ -78,15 +78,6 @@ pub fn state_look(theme: &Palette, state: State) -> (Icon, Rgb) {
         State::Disabled => (Icon::Close, theme.text_faint),
         State::Learning => (Icon::Refresh, theme.accent),
         State::Conflict => (Icon::Warning, theme.warning),
-    }
-}
-
-/// A chip that says a state in words and an icon.
-pub fn state_chip(ui: &mut Ui, theme: &Palette, resolution: &Resolution) {
-    let (icon, colour) = state_look(theme, resolution.state);
-    let response = widgets::status_chip(ui, icon, resolution.state.label(), colour);
-    if !resolution.reason.is_empty() {
-        response.on_hover_text(&resolution.reason);
     }
 }
 
@@ -251,12 +242,10 @@ fn osc_group(
         }
         changed |= group.toggle(row, &mut settings.enabled).changed();
         group.row(Row::new("Port"), |ui| {
-            let edit = form::field(ui, theme, &mut map.port_text, "9000", SHORT_FIELD);
-            if !edit.has_focus() {
-                map.port_text = settings.port.to_string();
-            }
-            if edit.lost_focus()
-                && let Ok(port) = map.port_text.trim().parse::<u16>()
+            let saved = settings.port.to_string();
+            if let Some(typed) =
+                committed_field(ui, theme, &mut map.port_text, &saved, "9000", SHORT_FIELD)
+                && let Ok(port) = typed.parse::<u16>()
                 && port != settings.port
             {
                 settings.port = port;
@@ -337,28 +326,59 @@ fn feedback_rows(
         Row::new("Feedback address").description("Where feedback goes: a host and its port."),
         |ui| {
             // Right to left: the port first, then the colon, then the host.
-            let port = form::field(ui, theme, &mut map.feedback_port_text, "9001", SHORT_FIELD);
-            if !port.has_focus() {
-                map.feedback_port_text = settings.feedback_port.to_string();
-            }
-            if port.lost_focus()
-                && let Ok(number) = map.feedback_port_text.trim().parse::<u16>()
+            let saved = settings.feedback_port.to_string();
+            if let Some(typed) = committed_field(
+                ui,
+                theme,
+                &mut map.feedback_port_text,
+                &saved,
+                "9001",
+                SHORT_FIELD,
+            ) && let Ok(number) = typed.parse::<u16>()
                 && number != settings.feedback_port
             {
                 settings.feedback_port = number;
                 *changed = true;
             }
             ui.label(egui::RichText::new(":").color(theme::rgb(theme.text_muted)));
-            let host = form::field(ui, theme, &mut map.feedback_host_text, "127.0.0.1", FIELD);
-            if !host.has_focus() {
-                map.feedback_host_text.clone_from(&settings.feedback_host);
-            }
-            if host.lost_focus() && map.feedback_host_text.trim() != settings.feedback_host {
-                settings.feedback_host = map.feedback_host_text.trim().to_string();
+            if let Some(typed) = committed_field(
+                ui,
+                theme,
+                &mut map.feedback_host_text,
+                &settings.feedback_host,
+                "127.0.0.1",
+                FIELD,
+            ) {
+                settings.feedback_host = typed;
                 *changed = true;
             }
         },
     );
+}
+
+/// A one-line field editing the setting `saved`: while it has focus it
+/// holds what is typed, and otherwise it shows `saved`. Returns what was
+/// typed, trimmed, on the frame focus leaves it (Enter or a click away),
+/// when that differs from `saved`.
+fn committed_field(
+    ui: &mut Ui,
+    theme: &Palette,
+    text: &mut String,
+    saved: &str,
+    hint: &str,
+    width: f32,
+) -> Option<String> {
+    let edit = form::field(ui, theme, text, hint, width);
+    // What was typed is read before the field goes back to the setting: on
+    // the frame focus leaves, `has_focus` is already false, and resetting
+    // first threw the edit away (the port snapped back and nothing was sent).
+    let typed = text.trim();
+    let committed = (edit.lost_focus() && typed != saved).then(|| typed.to_string());
+    if !edit.has_focus() && text != saved {
+        text.clear();
+        text.push_str(saved);
+    }
+    committed
 }
 
 fn midi_group(ui: &mut Ui, theme: &Palette, remote: &Remote, actions: &mut Vec<Action>) {
@@ -1492,7 +1512,62 @@ fn default_macro_name(target: &Target) -> String {
     }
 }
 
-/// A macro with a default name, for tests and the add form.
-pub fn macro_for(target: Target) -> Macro {
-    Macro::new(&default_macro_name(&target), target)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::testing;
+    use anyhow::Result;
+
+    #[test]
+    fn a_port_typed_into_a_settings_field_is_committed_when_it_loses_focus() -> Result<()> {
+        let ctx = egui::Context::default();
+        let theme = theme::palette();
+        let size = egui::vec2(400.0, 200.0);
+        let mut text = String::new();
+        let mut committed = Vec::new();
+        let field = egui::pos2(20.0, 12.0);
+        let away = egui::pos2(300.0, 150.0);
+        let click = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = vec![
+            vec![egui::Event::PointerMoved(field)],
+            vec![click(field, true)],
+            vec![click(field, false)],
+            // Select what is there and type over it.
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            vec![egui::Event::Text("9100".to_string())],
+            vec![egui::Event::PointerMoved(away)],
+            vec![click(away, true)],
+            vec![click(away, false)],
+            Vec::new(),
+        ];
+        for events in frames {
+            testing::run(&ctx, testing::input(size, events), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if let Some(typed) =
+                        committed_field(ui, &theme, &mut text, "9000", "9000", 80.0)
+                    {
+                        committed.push(typed);
+                    }
+                });
+            });
+        }
+        assert_eq!(
+            committed,
+            vec!["9100".to_string()],
+            "the new port is handed on once, not reset to the saved one first"
+        );
+        assert_eq!(text, "9000", "unfocused, the field shows the saved setting");
+        Ok(())
+    }
 }
