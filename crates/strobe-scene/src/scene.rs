@@ -189,13 +189,14 @@ pub struct SmoothTransition {
     pub first: usize,
     /// How many uniforms the family has, at least one.
     pub len: usize,
-    /// The crossfade's length in seconds, `0` for a cut.
+    /// The family's `DURATION` in seconds, `0` for a cut; the fade's time
+    /// constant is this times [`crate::transition::TAU_PER_DURATION`].
     pub duration: f32,
 }
 
-/// A family's crossfade when `DURATION` is left out. SSF documents no
-/// default; three seconds is its own example's (Q33, D489).
-pub const SMOOTH_DEFAULT_DURATION: f32 = 3.0;
+/// The `DURATION` a family takes when it gives none: the one whose fade has
+/// Synesthesia's measured time constant without one, 0.207 s (D701).
+pub const SMOOTH_DEFAULT_DURATION: f32 = 0.207 / crate::transition::TAU_PER_DURATION;
 
 /// A validated scene.
 #[derive(Debug, Clone, PartialEq)]
@@ -334,7 +335,7 @@ impl SceneDef {
                     first: transition_uniforms.len(),
                     len: smooth.uniforms.len(),
                     // A negative length is a cut; a missing or unreadable
-                    // one is SSF's example's.
+                    // one fades as Synesthesia's does without one.
                     duration: smooth
                         .duration
                         .filter(|d| d.is_finite())
