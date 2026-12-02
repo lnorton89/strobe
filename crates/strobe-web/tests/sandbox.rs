@@ -243,6 +243,121 @@ fn the_audio_sources_move_the_scalars() -> Result<()> {
     Ok(())
 }
 
+/// Draws the Shadertoy audio texture across the picture: its spectrum row
+/// in red and its waveform row in green, one column per pixel.
+const SHADERTOY_AUDIO: &str = "vec4 renderMain() {
+    float x = gl_FragCoord.x / RENDERSIZE.x;
+    return vec4(texture(strobe_ShadertoyAudio, vec2(x, 0.25)).r,
+                texture(strobe_ShadertoyAudio, vec2(x, 0.75)).r, 0.0, 1.0);
+}";
+
+/// A 110 Hz tone at half scale, a second of it at 48 kHz.
+fn tone() -> Vec<f32> {
+    (0..48_000)
+        .map(|i| (i as f32 * 110.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+        .collect()
+}
+
+#[test]
+fn silence_draws_shadertoys_silent_texture() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let mut sandbox = Sandbox::new(headless.gl().clone(), SIZE, 48_000);
+    sandbox.set_audio_source(AudioSource::Silent);
+    sandbox
+        .load(
+            "toy-audio",
+            files(&[("main.glsl", SHADERTOY_AUDIO), ("scene.json", "{}")]),
+            no_assets,
+            Vec::new(),
+        )
+        .map_err(|e| anyhow!(e))?;
+    draw(&mut sandbox, 0);
+    let pixels = sandbox.read_output();
+    assert!(!pixels.is_empty(), "the scene drew");
+    for texel in pixels.as_chunks::<4>().0 {
+        let [red, green, _, _] = *texel;
+        assert_eq!(red, 0, "a silent spectrum is 0, as on Shadertoy");
+        assert_eq!(
+            green, 128,
+            "a silent waveform sits at its middle, 128, as on Shadertoy"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn live_audio_gives_shadertoy_scenes_the_analysers_own_bytes() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl().clone();
+    let texts = [("main.glsl", SHADERTOY_AUDIO), ("scene.json", "{}")];
+    let mut sandbox = Sandbox::new(gl.clone(), SIZE, 48_000);
+    sandbox.set_audio_source(AudioSource::Live);
+    sandbox
+        .load("toy-audio", files(&texts), no_assets, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+
+    // The app's path: the same analyser fed the same samples at the same
+    // rate, its bytes uploaded as the app's session uploads them.
+    let mut analyzer = strobe_audio::analyzer::Analyzer::new(48_000);
+    let samples = tone();
+    let frames = samples.chunks(800).take(30).collect::<Vec<_>>();
+    let mut heard = None;
+    for (frame, chunk) in frames.iter().enumerate() {
+        sandbox.push_samples(chunk);
+        draw(&mut sandbox, frame as u64);
+        analyzer.push(chunk);
+        heard = Some(analyzer.analyze(1.0 / 60.0).clone());
+    }
+    let page = sandbox.read_output();
+    let heard = heard.ok_or_else(|| anyhow!("the tone has frames"))?;
+
+    let dir = std::env::temp_dir().join(format!("strobe-web-toy-audio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    for (name, text) in texts {
+        std::fs::write(dir.join(name), text)?;
+    }
+    let folder = strobe_scene::load::SceneFolder::load(&dir);
+    std::fs::remove_dir_all(&dir)?;
+    let folder = folder?;
+    let caps = Caps::from_info(gl.info());
+    let mut player =
+        strobe_gfx::ScenePlayer::new(&gl, &caps, &folder, SIZE, strobe_gfx::Options::default())
+            .map_err(|e| anyhow!("{e}"))?;
+    let controls = strobe_scene::control::ControlBank::new(folder.def.controls.clone())?;
+    let mut app_draw = |shadertoy: Option<&[u8]>| {
+        player.upload_audio(&strobe_gfx::AudioTextures {
+            spectrum: &heard.spectrum,
+            level_trail: &heard.level_trail,
+            shadertoy,
+        });
+        player.render(&strobe_gfx::FrameInputs {
+            time: 0.0,
+            frame: 0,
+            mouse: strobe_gfx::Mouse::default(),
+            audio: &heard.scalars,
+            controls: &controls,
+            transitions: &[],
+        });
+        player.read_output()
+    };
+    let app = app_draw(Some(&heard.shadertoy));
+    let resampled = app_draw(None);
+
+    assert_eq!(
+        page, app,
+        "the page draws the analyser's bytes as the app does"
+    );
+    assert_ne!(
+        page, resampled,
+        "and not the spectrum's unsmoothed resample, which reads otherwise for a tone"
+    );
+    Ok(())
+}
+
 // ---- parity with the app (D554) ------------------------------------------
 
 /// The corpus gate's fixture scenes, which the app's own tests play.

@@ -449,6 +449,13 @@ impl AudioInput {
                     &mut self.frame.level_trail,
                     self.trail_seconds,
                 );
+                // The browser-matched Shadertoy bytes come from the
+                // analyser alone. Left as they were, a fallback from live
+                // capture would freeze them at the last live frame while
+                // every other input moved; empty, the player resamples
+                // them from the synthetic spectrum above. `clear` keeps
+                // the buffer, and the next live snapshot refills it.
+                self.frame.shadertoy.clear();
                 if let Some(ambient) = &self.ambient {
                     ambient.calm(time, &mut self.frame);
                 }
@@ -671,6 +678,23 @@ mod tests {
             input.label().contains("synthetic"),
             "label: {}",
             input.label()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_audio_leaves_the_shadertoy_texture_to_its_spectrum() -> Result<()> {
+        let mut input = AudioInput::new(false);
+        input.frame.shadertoy.fill(200);
+        let frame = input.frame_at(0.5);
+        assert!(
+            frame.shadertoy.is_empty(),
+            "no stale or silent analyser bytes ({} left), so the player              resamples the moving synthetic spectrum",
+            frame.shadertoy.len()
+        );
+        assert!(
+            frame.spectrum.iter().any(|texel| texel[0] > 0.0),
+            "the spectrum it is resampled from moves"
         );
         Ok(())
     }
