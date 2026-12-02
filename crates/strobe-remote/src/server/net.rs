@@ -166,14 +166,26 @@ fn split_host(host: &str) -> Option<(&str, u16)> {
         let (name, after) = rest.split_once(']')?;
         let port = match after {
             "" => 80,
-            other => other.strip_prefix(':')?.parse().ok()?,
+            other => port_of(other.strip_prefix(':')?)?,
         };
         return Some((name, port));
     }
     match host.rsplit_once(':') {
-        Some((name, port)) => Some((name, port.parse().ok()?)),
+        // An IPv6 literal must be bracketed: `::1:47812` is not a Host.
+        Some((name, port)) if !name.contains(':') => Some((name, port_of(port)?)),
+        Some(_) => None,
         None => Some((host, 80)),
     }
+}
+
+/// A port as a Host header spells it: ASCII digits only. `u16::from_str`
+/// also takes a leading `+`, which no browser sends and which would let two
+/// spellings of one port both pass.
+fn port_of(text: &str) -> Option<u16> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// The address to show for `bound`: itself, or for every interface the LAN
@@ -263,6 +275,29 @@ mod tests {
             "localhost on loopback"
         );
         assert!(host_matches("LOCALHOST:47812", loopback), "any case");
+        Ok(())
+    }
+
+    #[test]
+    fn a_host_port_is_digits_and_an_unbracketed_v6_is_not_a_host() -> Result<()> {
+        let lan: SocketAddr = "192.168.1.20:47812".parse()?;
+        assert!(
+            !host_matches("192.168.1.20:+47812", lan),
+            "a signed port is a second spelling of the port"
+        );
+        assert!(!host_matches("192.168.1.20:", lan), "an empty port");
+        let v6: SocketAddr = "[fe80::1]:47812".parse()?;
+        assert!(host_matches("[fe80::1]:47812", v6), "the bracketed form");
+        assert!(
+            !host_matches("fe80::1:47812", v6),
+            "v6 without brackets is not a Host, whatever its last group is"
+        );
+        assert!(
+            !host_matches("[fe80::1]:+47812", v6),
+            "a signed port after a bracketed literal"
+        );
+        let local: SocketAddr = "[::1]:47812".parse()?;
+        assert!(!host_is_local("::1:47812", local), "unbracketed, local");
         Ok(())
     }
 
