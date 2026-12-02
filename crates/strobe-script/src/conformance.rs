@@ -407,6 +407,28 @@ fn syn_prime_bang_is_defined_and_never_fires() -> Result<()> {
 }
 
 #[test]
+fn synesthesias_other_audio_globals_are_defined() -> Result<()> {
+    // Synesthesia 1.25.4 defines both (D703); `audio_indicators` reads
+    // `inputs.syn_InputLevel`.
+    let script = r#"
+        function update(dt) {
+            setUniform("level", inputs.syn_InputLevel);
+            setUniform("expo", syn_BassExpoCurve);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    let audio = audio_with("syn_Level", 0.4)?;
+    let out = rig.step_with(&ScriptInputs {
+        audio: &audio,
+        ..ScriptInputs::default()
+    });
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    expect_uniform(&out, "level", ExtraType::Float, &[0.4])?;
+    expect_uniform(&out, "expo", ExtraType::Float, &[0.0])?;
+    Ok(())
+}
+
+#[test]
 fn set_control_writes_raw_values_and_lands_in_the_same_frame() -> Result<()> {
     let script = r#"
         function update(dt) {
