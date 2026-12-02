@@ -4,7 +4,8 @@
 //               through: a conversation of text and image parts in, the
 //               model's text out.
 //
-// Dependencies: anyhow; crate::anthropic (behind the `llm` feature)
+// Dependencies: anyhow, clap; crate::{anthropic, openai, google} (behind the
+//               `llm` feature)
 // ============================================================================
 
 //! The model boundary (`docs/LLM_SHADER_CREATION.md`, "Provider-neutral
@@ -17,9 +18,12 @@
 //! here knows a provider's wire format. No tools are offered: the reply is
 //! text and [`crate::reply`] parses it.
 //!
-//! One real implementation exists, the Anthropic Messages API
-//! ([`crate::anthropic`], behind the default `llm` feature); the tests use a
-//! fake with canned replies, so no test needs a key or the network.
+//! Three real implementations exist, behind the default `llm` feature: the
+//! Anthropic Messages API ([`crate::anthropic`]), OpenAI's Chat Completions
+//! ([`crate::openai`]) and Google's `generateContent` ([`crate::google`]),
+//! picked by [`Provider`] (D600). The tests use a fake with canned replies
+//! and each provider's request and response shapes with canned bodies, so
+//! no test needs a key or the network.
 
 use anyhow::Result;
 
@@ -48,20 +52,63 @@ pub(crate) trait Author {
     fn send(&mut self, turn: Vec<Part>) -> Result<String>;
 }
 
-/// The model `make` uses unless `--model` says otherwise.
-pub(crate) const DEFAULT_MODEL: &str = "claude-opus-5-5";
+/// Who answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Provider {
+    /// Claude, the Messages API (`ANTHROPIC_API_KEY`).
+    Anthropic,
+    /// GPT, the Chat Completions API (`OPENAI_API_KEY`).
+    Openai,
+    /// Gemini, `generateContent` (`GEMINI_API_KEY` or `GOOGLE_API_KEY`).
+    Google,
+}
 
-/// The Anthropic author for `model`, its key from `ANTHROPIC_API_KEY`.
+impl Provider {
+    /// The model used unless `--model` says otherwise.
+    pub(crate) const fn default_model(self) -> &'static str {
+        match self {
+            Self::Anthropic => "claude-opus-5-5",
+            Self::Openai => "gpt-5",
+            Self::Google => "gemini-2.5-pro",
+        }
+    }
+}
+
+/// The author for `provider` and `model` (the provider's default when
+/// `None`), its key from the provider's environment variable.
 #[cfg(feature = "llm")]
-pub(crate) fn from_env(model: &str) -> Result<Box<dyn Author>> {
-    Ok(Box::new(crate::anthropic::Anthropic::from_env(model)?))
+pub(crate) fn from_env(provider: Provider, model: Option<&str>) -> Result<Box<dyn Author>> {
+    let model = model.unwrap_or(provider.default_model());
+    Ok(match provider {
+        Provider::Anthropic => Box::new(crate::anthropic::Anthropic::from_env(model)?),
+        Provider::Openai => Box::new(crate::openai::OpenAi::from_env(model)?),
+        Provider::Google => Box::new(crate::google::Google::from_env(model)?),
+    })
 }
 
 /// Without the `llm` feature there is no HTTP client, so no author.
 #[cfg(not(feature = "llm"))]
-pub(crate) fn from_env(model: &str) -> Result<Box<dyn Author>> {
+pub(crate) fn from_env(provider: Provider, model: Option<&str>) -> Result<Box<dyn Author>> {
+    let model = model.unwrap_or(provider.default_model());
     Err(anyhow::anyhow!(
         "strobe-forge was built without the `llm` feature, so `make` cannot reach {model}; \
          build it with default features"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::ensure;
+
+    #[test]
+    fn every_provider_has_a_default_model() -> Result<()> {
+        for provider in [Provider::Anthropic, Provider::Openai, Provider::Google] {
+            ensure!(
+                !provider.default_model().is_empty(),
+                "{provider:?} has no default model"
+            );
+        }
+        Ok(())
+    }
 }

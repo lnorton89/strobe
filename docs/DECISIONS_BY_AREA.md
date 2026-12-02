@@ -196,9 +196,10 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-forge
 
-1 decision(s).
+2 decision(s).
 
 - [D562](decisions/D562.md): Scenes from a photo are made by one written pipeline: a project skill, the strobe-forge checker and its LLM loop
+- [D600](decisions/D600.md): `strobe-forge make` talks to OpenAI and Google as well as Anthropic, through one transport and one trait
 
 ## strobe-gfx
 
