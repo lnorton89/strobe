@@ -202,6 +202,13 @@ fn loop_name(scan: &Scan<'_>, found: &Loop) -> String {
     }
 }
 
+/// Whether `speed`, a time multiplier, can be a slider: finite, and small
+/// enough that its range (up to twice it) and the scene's JSON stay
+/// finite. The same bound as [`scale_value_ok`]'s.
+fn speed_ok(speed: f32) -> bool {
+    speed.is_finite() && speed.abs() < 1e5
+}
+
 /// The hit for a literal loop bound.
 pub(super) fn loop_hit(scan: &Scan<'_>, found: &Loop) -> Option<Hit> {
     let bound = found.bound;
@@ -349,6 +356,9 @@ pub(super) fn time_scales(scan: &Scan<'_>, named: &[Named]) -> Vec<(Hit, Option<
         if divided {
             f.value = 1.0 / f.value;
             f.text = format!("/{}", f.text);
+        }
+        if !speed_ok(f.value) {
+            continue;
         }
         let (start, end) = (scan.start(first), scan.end(last));
         found.push((
@@ -937,6 +947,9 @@ pub(super) fn define_time_scales(scan: &Scan<'_>) -> Vec<Hit> {
             } else {
                 value.value as f32
             };
+            if !speed_ok(value) {
+                continue;
+            }
             let name = specific(macro_name).map_or_else(
                 || "speed".to_string(),
                 |name| {
@@ -1018,6 +1031,10 @@ mod tests {
             "float a = TIME + 0.3;",
             "float a = foo.TIME * 0.3;",
             "float a = TIME * x;",
+            // Out of range: 2x the factor (the slider's max) or 1/factor is
+            // not finite, and an `inf` in scene.json fails the whole scene.
+            "float a = TIME * 2e38;",
+            "float a = TIME / 1e-39;",
         ] {
             assert!(
                 time_literals(&in_main(body)).is_empty(),
@@ -1380,6 +1397,11 @@ float glow(vec2 p) { float v = 0.0; for (int i = 0; i < 9; i++) { v += 0.1; } re
             found("#define W(TIME) (TIME * 2.0)\nvec4 renderMain() { return vec4(W(1.0)); }\n")
                 .is_empty(),
             "a parameter called TIME"
+        );
+        assert!(
+            found("#define T (TIME / 1e-39)\nvec4 renderMain() { return vec4(sin(T)); }\n")
+                .is_empty(),
+            "a speed that is not finite"
         );
     }
 
