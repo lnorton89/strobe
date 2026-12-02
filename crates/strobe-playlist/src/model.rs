@@ -247,15 +247,17 @@ impl ControlValue {
 
 /// Meta-control overrides (brightness, hue, mirror and so on).
 ///
-/// A placeholder until the meta stage exists in the renderer: names are
-/// not checked, values are carried and merged, nothing applies them yet.
+/// Names are not checked here: values are carried and merged, and the app
+/// writes them into its meta bank when the cue starts, where the output
+/// post stage draws them. They are Synesthesia's stored values, `0..1` with
+/// 0.5 neutral for the tone controls (`strobe_scene::meta`, D578).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MetaOverrides {
     /// Meta control name to value.
     pub values: BTreeMap<String, ControlValue>,
 }
 
-/// An audio event that can end a cue (Phase 7 detection feeds these).
+/// An audio event that can end a cue (the app's detectors feed these, D226 and D237).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioEventKind {
     /// A sharp rise in presence after a sustained low.

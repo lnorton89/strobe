@@ -25,7 +25,7 @@
 //! **Licence.** Only the runtime is used, loaded at run time; a machine
 //! without it is told where to get NDI Tools ([`crate::ndi::TOOLS_URL`]).
 
-use crate::receive::Received;
+use crate::receive::{CopyError, Received, copy_rows};
 use crate::sink::Problem;
 use std::time::Duration;
 
@@ -173,17 +173,22 @@ impl NdiReceiver {
             )));
         };
         let (width, height) = (frame.width(), frame.height());
-        let row = width as usize * 4;
+        let opaque = matches!(
+            format,
+            grafton_ndi::PixelFormat::Rgbx | grafton_ndi::PixelFormat::Bgrx
+        );
         let plane = frame
             .plane(0)
             .ok_or_else(|| Problem::new("the source sent a frame with no picture"))?;
-        pixels.resize(row * height as usize, 0);
-        for (index, out) in pixels.chunks_exact_mut(row).enumerate() {
-            let line = plane
-                .row(index)
-                .and_then(|line| line.get(..row))
-                .ok_or_else(|| Problem::new("the source sent a frame shorter than its size"))?;
-            out.copy_from_slice(line);
+        match copy_rows(width, height, opaque, |index| plane.row(index), pixels) {
+            Ok(()) => {}
+            // A frame with no pixels shows nothing new; the next may.
+            Err(CopyError::Empty) => return Ok(None),
+            Err(CopyError::Short) => {
+                return Err(Problem::new(
+                    "the source sent a frame shorter than its size",
+                ));
+            }
         }
         self.seen = true;
         Ok(Some(Received {

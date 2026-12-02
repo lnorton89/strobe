@@ -1,0 +1,284 @@
+// ============================================================================
+// Module:       share (integration test)
+// Description:  The share stage against a real GLSL compiler: UYVY packing
+//               (BT.709, limited range, rows top first), scaling, an odd
+//               width, blackout, the texture a Spout sender is handed, and
+//               a steady state that asks the driver nothing.
+//
+// Dependencies: anyhow; strobe-gfx (headless context, share stage, gl)
+// ============================================================================
+
+//! Share stage tests.
+//!
+//! The stage's CPU twin, `strobe_output::pixel::to_uyvy`, is tested against
+//! the BT.709 equations; this checks the shader gives the same bytes for the
+//! same colours, in both dialects. Like `render.rs`, each test opens a
+//! headless EGL context (Mesa llvmpipe on CI) and reports a skip when none
+//! exists, unless `STROBE_REQUIRE_HEADLESS_GL` is set.
+
+use anyhow::{Result, anyhow};
+use strobe_gfx::gl::{Format, Gl, Sampling, Texture};
+use strobe_gfx::share::{ShareStage, Want};
+use strobe_gfx::{Api, Caps, Headless};
+
+const BOTH: [Api; 2] = [Api::DesktopCore33, Api::Gles30];
+
+/// Frames to wait for a fenced read to arrive before giving up. The ring is
+/// three deep, so three is the least; a driver may take a few more.
+const PATIENCE: usize = 30;
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+/// BT.709 limited range for the primaries: `(Cb, Y, Cr)`, the values
+/// `strobe_output::pixel`'s tests derive from the equations.
+const RED_UYVY: [u8; 3] = [102, 63, 240];
+const GREEN_UYVY: [u8; 3] = [42, 173, 26];
+
+fn context(api: Api) -> Result<Option<Headless>> {
+    match Headless::new(api) {
+        Ok(headless) => Ok(Some(headless)),
+        Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+            strobe_gfx::skip::note(format_args!("no headless {api:?} context ({error})"));
+            Ok(None)
+        }
+        Err(error) => Err(anyhow!("headless {api:?} context required: {error}")),
+    }
+}
+
+/// A `width` x `height` texture whose rows hold `rows` in GL's order,
+/// bottom row first, each row one colour.
+fn source(gl: &Gl, width: i32, height: i32, rows: &[[u8; 4]]) -> Result<Texture> {
+    let mut data = Vec::new();
+    for row in rows.iter().take(height as usize) {
+        for _ in 0..width {
+            data.extend_from_slice(row);
+        }
+    }
+    gl.texture_2d(
+        width,
+        height,
+        Format::Rgba8,
+        Sampling::LINEAR_CLAMP,
+        Some(&data),
+    )
+    .map_err(|e| anyhow!("source texture: {e}"))
+}
+
+fn pixels_only(size: Option<[i32; 2]>, black: bool) -> Want {
+    Want {
+        size,
+        black,
+        texture: false,
+        pixels: true,
+    }
+}
+
+/// Prepares frames until a UYVY picture arrives, and returns it with its
+/// size.
+fn arrival(
+    gl: &Gl,
+    stage: &mut ShareStage,
+    picture: &Texture,
+    want: Want,
+) -> Result<(Vec<u8>, [u32; 2])> {
+    for _ in 0..PATIENCE {
+        stage
+            .prepare(picture, want)
+            .map_err(|e| anyhow!("prepare: {e}"))?;
+        gl.finish();
+        if let Some((bytes, size)) = stage.take_pixels() {
+            return Ok((bytes.to_vec(), size));
+        }
+    }
+    Err(anyhow!("no picture arrived in {PATIENCE} frames"))
+}
+
+fn near(actual: u8, expected: u8) -> bool {
+    actual.abs_diff(expected) <= 2
+}
+
+/// One UYVY pair: `[Cb, Y0, Cr, Y1]` for a flat colour.
+fn pair([cb, y, cr]: [u8; 3]) -> [u8; 4] {
+    [cb, y, cr, y]
+}
+
+fn assert_pair(actual: &[u8], expected: [u8; 4], what: &str) {
+    assert!(
+        actual.len() == 4 && actual.iter().zip(expected).all(|(a, e)| near(*a, e)),
+        "{what}: expected {expected:?}, got {actual:?}"
+    );
+}
+
+#[test]
+fn pixels_arrive_as_uyvy_with_the_top_row_first() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        // GL's first row is the bottom: green below, red above.
+        let picture = source(gl, 2, 2, &[GREEN, RED])?;
+        let (bytes, size) = arrival(gl, &mut stage, &picture, pixels_only(None, false))?;
+        assert_eq!(size, [2, 2], "{api:?}: the picture's own size");
+        assert_eq!(bytes.len(), 8, "{api:?}: a UYVY pair a row, two rows");
+        assert_pair(&bytes[..4], pair(RED_UYVY), &format!("{api:?} top row"));
+        assert_pair(
+            &bytes[4..],
+            pair(GREEN_UYVY),
+            &format!("{api:?} bottom row"),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_chosen_size_scales_the_picture_and_an_odd_width_drops_a_column() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let picture = source(gl, 2, 2, &[RED, RED])?;
+
+        let (bytes, size) = arrival(gl, &mut stage, &picture, pixels_only(Some([8, 4]), false))?;
+        assert_eq!(size, [8, 4], "{api:?}: the size asked for");
+        assert_eq!(bytes.len(), 8 * 4 * 2, "{api:?}: two bytes a pixel");
+        for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            assert_pair(chunk, pair(RED_UYVY), &format!("{api:?} pair {index}"));
+        }
+
+        let (bytes, size) = arrival(gl, &mut stage, &picture, pixels_only(Some([7, 4]), false))?;
+        assert_eq!(size, [6, 4], "{api:?}: UYVY pairs need an even width");
+        assert_eq!(bytes.len(), 6 * 4 * 2, "{api:?}: and the bytes agree");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_blackout_packs_black_whatever_the_picture() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let picture = source(gl, 2, 2, &[RED, RED])?;
+        let (bytes, _) = arrival(gl, &mut stage, &picture, pixels_only(None, true))?;
+        for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            assert_pair(chunk, [128, 16, 128, 16], &format!("{api:?} pair {index}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_texture_is_the_pictures_own_unless_it_must_change() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let picture = source(gl, 4, 2, &[BLACK, BLACK])?;
+        let own = picture.share();
+        let texture = |size, black| Want {
+            size,
+            black,
+            texture: true,
+            pixels: false,
+        };
+
+        let shared = stage
+            .prepare(&picture, texture(None, false))
+            .map_err(|e| anyhow!("{e}"))?;
+        assert_eq!(shared, Some(own), "{api:?}: nothing drawn at its own size");
+        let same = stage
+            .prepare(&picture, texture(Some([4, 2]), false))
+            .map_err(|e| anyhow!("{e}"))?;
+        assert_eq!(
+            same,
+            Some(own),
+            "{api:?}: a sender asking for that size too"
+        );
+
+        let scaled = stage
+            .prepare(&picture, texture(Some([8, 4]), false))
+            .map_err(|e| anyhow!("{e}"))?
+            .ok_or_else(|| anyhow!("{api:?}: a scaled texture was asked for"))?;
+        assert_ne!(scaled.id, own.id, "{api:?}: the stage's own target");
+        assert_eq!(
+            (scaled.width, scaled.height),
+            (8, 4),
+            "{api:?}: at the size asked for"
+        );
+
+        let blacked = stage
+            .prepare(&picture, texture(None, true))
+            .map_err(|e| anyhow!("{e}"))?
+            .ok_or_else(|| anyhow!("{api:?}: a blackout texture was asked for"))?;
+        assert_ne!(blacked.id, own.id, "{api:?}: black is not the picture");
+        assert_eq!(
+            (blacked.width, blacked.height),
+            (4, 2),
+            "{api:?}: at the picture's size"
+        );
+
+        let nothing = stage
+            .prepare(
+                &picture,
+                Want {
+                    size: None,
+                    black: false,
+                    texture: false,
+                    pixels: false,
+                },
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        assert_eq!(nothing, None, "{api:?}: no sender, no work");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_picture_is_taken_once_and_steady_state_asks_the_driver_nothing() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let picture = source(gl, 2, 2, &[RED, RED])?;
+        let want = pixels_only(None, false);
+        arrival(gl, &mut stage, &picture, want)?;
+        assert!(stage.take_pixels().is_none(), "{api:?}: taken once");
+
+        let queries = gl.state_queries();
+        let objects = gl.live_objects();
+        for _ in 0..10 {
+            stage.prepare(&picture, want).map_err(|e| anyhow!("{e}"))?;
+        }
+        assert_eq!(
+            gl.state_queries(),
+            queries,
+            "{api:?}: preparing a frame must not query the driver (D497)"
+        );
+        assert_eq!(
+            gl.live_objects(),
+            objects,
+            "{api:?}: and must not allocate once the size is known"
+        );
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}

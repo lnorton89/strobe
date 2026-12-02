@@ -74,24 +74,27 @@ Open work for this crate is tracked in
 IDs given here; a gap with no ID is by design, with its decision named.
 
 - The Spout sender shares the renderer's texture with nothing read back,
-  calling the installed `SpoutLibrary.dll`'s vtable (D572, D573): it needs a
-  **64-bit** Spout library (the `Spout-SDK-binaries` asset of the Spout 2.007
-  release, or a 64-bit application's copy; a 32-bit one, such as the copy
-  inside Synesthesia, is refused by name) and it needs Windows (backlog
-  M-06). Verified on the development machine: a live sender at a fixed
-  1280x720 listed by an independent receiver-side probe, and gone from the
-  list after a clean exit.
+  calling `SpoutLibrary.dll`'s vtable (D572, D573). The release ships the
+  library beside `strobe.exe`, pinned like ANGLE (D576), and a build finds
+  it there or on `PATH`. It needs a **64-bit** Spout library (a 32-bit one,
+  such as the copy inside Synesthesia, is refused by name) and it needs
+  Windows (backlog M-06). Verified on the development machine: a live
+  sender at a fixed 1280x720 listed by an independent receiver-side probe,
+  a receiver built on Spout's own SDK reading the picture, OBS showing it,
+  and gone from the list after a clean exit.
 - The NDI sender is built with the app; it needs the NDI 6 runtime at run
-  time and has not sent a frame, because no x64 runtime is installed on the
-  machine this was built on (backlog M-06). Without one it says where to get
-  it, verified.
-- No receiver application has been attached: Spout was verified as
-  publishing, not as seen on another program's screen (backlog M-06).
+  time and says where to get it when there is none. It is verified end to
+  end on the development machine with NDI 6 Tools installed (an independent
+  receiver took 56 fps of the right picture, and OBS with DistroAV showed
+  it); Resolume, TouchDesigner and MadMapper as receivers, a second machine
+  over the network and a 30-minute stream are not (backlog M-06).
 - The cost of sharing (the scaled draw, the UYVY pack and its asynchronous
-  readback) is unmeasured on real hardware; it is the number backlog M-06's
-  acceptance test wants (backlog M-06).
-- One sender of each kind, carrying the final picture: a second, clean feed
-  is later work (backlog M-06).
+  readback) is measured on the RX 580 (`strobe-bench --share`) and not on
+  the T480, which is the number backlog M-06's acceptance test wants
+  (backlog M-06).
+- Two Spout senders at most, the picture and a clean feed before the post
+  stage (D574); more senders, or a clean NDI stream, are later work
+  (backlog M-06).
 - Spout input is verified end to end on the development machine (Strobe to
   Strobe, upright and exact, lost and back), and so is NDI input with NDI 6
   Tools installed, and from OBS (DistroAV) as a third-party NDI sender; no

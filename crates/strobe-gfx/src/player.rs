@@ -172,6 +172,7 @@ struct Compiled {
     time: Loc,
     framecount: Loc,
     date: Loc,
+    fit_or_fill: Loc,
     passindex: Loc,
     mouse: [Loc; 4],
     media_type: Loc,
@@ -245,6 +246,9 @@ pub struct ScenePlayer {
     /// What `strobe_Date` holds, when the host has set it; otherwise the
     /// player reads the wall clock (UTC) each frame.
     date: Option<[f32; 4]>,
+    /// The Fit or Fill meta control (`_Fit_or_Fill`): fill (cover) unless
+    /// the host says fit (D578).
+    fill: bool,
     /// Uniforms a script creates, declared in every pass program.
     extras: Vec<(String, ExtraType)>,
     /// This frame's values for `extras`, in the same order.
@@ -564,6 +568,7 @@ impl ScenePlayer {
             problems,
             audio,
             date: None,
+            fill: true,
             extras: extras.to_vec(),
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
@@ -836,6 +841,14 @@ impl ScenePlayer {
     /// this every frame; tests call it to render deterministic frames.
     pub fn set_date(&mut self, date: [f32; 4]) {
         self.date = Some(date);
+    }
+
+    /// Sets the Fit or Fill meta control, which `_ratioFix` and the media
+    /// helpers read as `_Fit_or_Fill` (R18, D578): `true` covers the frame
+    /// with a picture (Synesthesia's usual setting, and the default here),
+    /// `false` fits it inside, letterboxed.
+    pub fn set_fill(&mut self, fill: bool) {
+        self.fill = fill;
     }
 
     /// The resolution the final pass renders at, which is what
@@ -1326,6 +1339,9 @@ impl ScenePlayer {
         if let Some(loc) = &program.date {
             gl.uniform_vec4(loc, self.date.unwrap_or_else(wall_clock_date));
         }
+        if let Some(loc) = &program.fit_or_fill {
+            gl.uniform_f32(loc, f32::from(u8::from(self.fill)));
+        }
         if let Some(loc) = &program.passindex {
             gl.uniform_i32(loc, index as i32);
         }
@@ -1741,6 +1757,7 @@ fn finish_program(
         time: loc("TIME"),
         framecount: loc("FRAMECOUNT"),
         date: loc("strobe_Date"),
+        fit_or_fill: loc("_Fit_or_Fill"),
         passindex: loc("PASSINDEX"),
         mouse: [loc("_mouse"), loc("_click"), loc("_muv"), loc("_muvc")],
         media_type: loc("syn_MediaType"),

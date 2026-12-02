@@ -354,6 +354,9 @@ fn serve_connection(mut stream: TcpStream, peer: SocketAddr, shared: &Shared) {
         || stream
             .set_read_timeout(Some(Duration::from_secs(1)))
             .is_err()
+        // A client that stops reading must not hold one of the
+        // `MAX_CONNECTIONS` slots for ever.
+        || stream.set_write_timeout(Some(HEAD_DEADLINE)).is_err()
     {
         return;
     }

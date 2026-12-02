@@ -19,13 +19,17 @@ use crate::error::Error;
 use md5::{Digest as _, Md5};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a TCP connect may take.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// How long one read may wait for the projector.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// How long a whole line may take to arrive. [`IO_TIMEOUT`] bounds each
+/// read, which a unit dripping one byte at a time never trips.
+const LINE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// The longest line a projector sends, in bytes.
 const MAX_LINE: usize = 512;
@@ -65,9 +69,21 @@ pub fn connect(host: &str, port: u16) -> Result<TcpStream, Error> {
 /// Reads one line ending in CR (not included). A stray LF either side is
 /// dropped, so a unit that ends lines with CR LF reads the same.
 pub fn read_line(stream: &mut impl Read) -> Result<String, Error> {
+    read_line_within(stream, LINE_DEADLINE)
+}
+
+/// [`read_line`] giving up when the line is not whole within `limit`.
+fn read_line_within(stream: &mut impl Read, limit: Duration) -> Result<String, Error> {
+    let started = Instant::now();
     let mut line = Vec::with_capacity(64);
     let mut byte = [0_u8; 1];
     loop {
+        if started.elapsed() > limit {
+            return Err(Error::Transport(format!(
+                "timeout waiting for the end of the response (got {:?})",
+                String::from_utf8_lossy(&line)
+            )));
+        }
         match stream.read(&mut byte) {
             Ok(0) => {
                 if line.is_empty() {
@@ -190,6 +206,31 @@ mod tests {
         let long = vec![b'x'; MAX_LINE + 2];
         assert!(read_line(&mut long.as_slice()).is_err(), "too long");
         Ok(())
+    }
+
+    /// A reader that yields one byte every few milliseconds, never a CR.
+    struct Drip;
+
+    impl Read for Drip {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(5));
+            match buf.first_mut() {
+                Some(slot) => {
+                    *slot = b'x';
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn a_unit_dripping_bytes_is_given_up_on() {
+        let result = read_line_within(&mut Drip, Duration::from_millis(100));
+        assert!(
+            matches!(&result, Err(Error::Transport(why)) if why.contains("timeout")),
+            "a slow line must time out, not run to MAX_LINE: {result:?}"
+        );
     }
 
     #[test]

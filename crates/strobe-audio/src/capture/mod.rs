@@ -307,10 +307,13 @@ impl Capture {
     pub fn nudge_bpm(&self, delta: f32) {
         if delta.is_finite() {
             let centi = (delta * 100.0).round() as i32;
-            self.shared
-                .controls
-                .nudge_centi
-                .fetch_add(centi, Ordering::AcqRel);
+            // A saturating add: a wrapping one turns two huge nudges into a
+            // small or reversed one.
+            let _ = self.shared.controls.nudge_centi.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |pending| Some(pending.saturating_add(centi)),
+            );
         }
     }
 
@@ -444,6 +447,34 @@ mod tests {
             copy.scalars.len(),
             strobe_scene::audio::SCALARS.len(),
             "snapshot_into fills a frame"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn huge_nudges_saturate_instead_of_wrapping() -> Result<()> {
+        let capture = Capture::start_resilient(CaptureConfig {
+            device: DeviceChoice::ById("no-such-device".to_owned()),
+            layout: Layout::default(),
+        })?;
+        // Stop the worker consuming the accumulator while it is checked.
+        capture.shared.stop.store(true, Ordering::Release);
+        if let Some(thread) = capture.thread.as_ref() {
+            while !thread.is_finished() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        capture
+            .shared
+            .controls
+            .nudge_centi
+            .store(0, Ordering::Release);
+        capture.nudge_bpm(1.0e9);
+        capture.nudge_bpm(1.0e9);
+        let pending = capture.shared.controls.nudge_centi.load(Ordering::Acquire);
+        assert!(
+            pending > 0,
+            "two large upward nudges stay upward, got {pending}"
         );
         Ok(())
     }

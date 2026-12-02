@@ -216,7 +216,13 @@ Scenes react to sound through the default **recording** device.
   behind; `--no-adaptive` turns it off for a run.
 - The output's look (brightness, hue, mirror, colour limits and the like)
   is under *Output (meta)* in Controls (the page or the panel's tab). It
-  carries over from scene to scene.
+  carries over from scene to scene. The controls work as Synesthesia's do:
+  each sits at its middle, 0.5, when it changes nothing, and *Fit or Fill*
+  chooses whether a picture covers the frame or fits inside it. *Transition*
+  gives a scene with song transitions a new look at once. Presets saved by
+  an older Strobe are converted as they load. A playlist's `meta` values
+  are read on the same 0 to 1 scale, so an old playlist that sets meta
+  values needs them moved: brightness 0 becomes 0.5, for example.
 - **Sharing the picture with another program.** Settings > Output > Sharing
   turns on **Spout** (Windows: Resolume, OBS with the Spout plugin,
   TouchDesigner, MadMapper, Notch and anything else that reads Spout) or **NDI** (the network: OBS,
@@ -248,13 +254,15 @@ Scenes react to sound through the default **recording** device.
   ```
 
   `--share-size picture` follows the picture.
-- **Spout needs its library.** Put a **64-bit** `SpoutLibrary.dll` beside
-  `strobe.exe` (or anywhere on the `PATH`). Use the `Spout-SDK-binaries`
+- **Spout's library ships with Strobe** (D576): the release zip carries a
+  64-bit `SpoutLibrary.dll` beside `strobe.exe`, so Spout needs nothing
+  installed. Only a source build, or a zip older than v0.5.1, needs one put
+  there by hand (or anywhere on the `PATH`): the `Spout-SDK-binaries`
   download from the Spout 2.007 release at
-  [github.com/leadedge/Spout2](https://github.com/leadedge/Spout2/releases);
-  its `MT/bin` folder needs no Visual C++ runtime. A 32-bit copy (some
-  applications ship one) cannot be loaded by the 64-bit build, and Settings
-  says so. If a receiver lists the sender but shows black, often on an Intel
+  [github.com/leadedge/Spout2](https://github.com/leadedge/Spout2/releases),
+  from its `MT/bin` folder, which needs no Visual C++ runtime. A 32-bit copy
+  (some applications ship one) cannot be loaded by the 64-bit build, and
+  Settings says so. If a receiver lists the sender but shows black, often on an Intel
   GPU, open SpoutSettings and turn on CPU sharing.
 - **NDI needs its runtime**, which NDI Tools installs, from
   [ndi.video/tools](https://ndi.video/tools/). Strobe loads it when NDI is
@@ -283,8 +291,8 @@ NDI source.
   print their names, and `--media "spout:<name>"` or `--media
   "ndi:<name>"` shows one; a cue can name one the same way. A sender that
   pauses keeps its last picture; one that closes shows black, says so
-  once, and comes back by itself when it starts again. Spout needs the
-  64-bit `SpoutLibrary.dll`, as Spout output does; NDI needs the NDI 6
+  once, and comes back by itself when it starts again. Spout uses the
+  `SpoutLibrary.dll` that ships beside `strobe.exe`, as Spout output does; NDI needs the NDI 6
   runtime from NDI Tools ([ndi.video/tools](https://ndi.video/tools/)).
   Both have been tried Strobe to Strobe, and NDI from OBS; please report
   how other apps' feeds behave.

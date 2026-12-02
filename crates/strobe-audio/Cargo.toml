@@ -12,13 +12,13 @@ default = ["capture"]
 # The live-capture half: cpal input streams, the SPSC ring, and the analysis
 # thread. Off, the crate is pure DSP and builds without a system audio library
 # (ALSA headers on Linux), which is what the offline tuning harness needs.
-capture = ["dep:cpal", "dep:rtrb", "dep:arc-swap"]
+capture = ["dep:cpal", "dep:rtrb", "dep:arc-swap", "dep:log", "dep:thiserror"]
 
 [dependencies]
 strobe-scene.workspace = true
 realfft.workspace = true
-thiserror.workspace = true
-log.workspace = true
+thiserror = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 rtrb = { workspace = true, optional = true }
 arc-swap = { workspace = true, optional = true }

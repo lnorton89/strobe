@@ -81,6 +81,30 @@ fn yes() -> bool {
     true
 }
 
+/// A range as [`MacroSet::set_range`] stores it.
+fn clean_range(range: Option<[f32; 2]>) -> Option<[f32; 2]> {
+    range.and_then(|[a, b]| {
+        let (a, b) = (a.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+        if !(a.is_finite() && b.is_finite()) {
+            return None;
+        }
+        let (mut low, mut high) = if a <= b { (a, b) } else { (b, a) };
+        if high - low < MIN_REACH {
+            high = (low + MIN_REACH).min(1.0);
+            low = high - MIN_REACH;
+        }
+        let full = low <= f32::EPSILON && high >= 1.0 - f32::EPSILON;
+        (!full).then_some([low, high])
+    })
+}
+
+/// A glide as [`MacroSet::set_glide`] stores it.
+fn clean_glide(glide: Option<f32>) -> Option<f32> {
+    glide
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .map(|seconds| seconds.min(MAX_GLIDE))
+}
+
 impl Macro {
     /// A pinned, enabled macro with no id yet (the set gives it one).
     pub fn new(name: &str, target: Target) -> Self {
@@ -239,32 +263,16 @@ impl MacroSet {
     /// and kept at least [`MIN_REACH`] apart; the full range is stored as
     /// `None`, so the file holds only real changes.
     pub fn set_range(&mut self, id: u32, range: Option<[f32; 2]>) {
-        let range = range.and_then(|[a, b]| {
-            let (a, b) = (a.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
-            if !(a.is_finite() && b.is_finite()) {
-                return None;
-            }
-            let (mut low, mut high) = if a <= b { (a, b) } else { (b, a) };
-            if high - low < MIN_REACH {
-                high = (low + MIN_REACH).min(1.0);
-                low = high - MIN_REACH;
-            }
-            let full = low <= f32::EPSILON && high >= 1.0 - f32::EPSILON;
-            (!full).then_some([low, high])
-        });
         if let Some(m) = self.get_mut(id) {
-            m.range = range;
+            m.range = clean_range(range);
         }
     }
 
     /// Sets or clears macro `id`'s glide, in seconds; zero, negative and
     /// non-finite clear it, and it is capped at [`MAX_GLIDE`].
     pub fn set_glide(&mut self, id: u32, glide: Option<f32>) {
-        let glide = glide
-            .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
-            .map(|seconds| seconds.min(MAX_GLIDE));
         if let Some(m) = self.get_mut(id) {
-            m.glide = glide;
+            m.glide = clean_glide(glide);
         }
     }
 
@@ -318,8 +326,15 @@ impl MacroSet {
 
     /// Makes ids unique and `next_id` past all of them: a file edited by
     /// hand may have left zeros, duplicates or a counter at the top of its
-    /// range.
+    /// range. It also puts every macro's range, glide and colour where the
+    /// setters would have: a hand-written `"glide": 600` or an inverted
+    /// range would otherwise reach the control as written.
     pub fn repair(&mut self) {
+        for m in &mut self.macros {
+            m.range = clean_range(m.range);
+            m.glide = clean_glide(m.glide);
+            m.color = m.color.filter(|c| *c < COLOURS);
+        }
         let mut seen = std::collections::HashSet::new();
         let mut stale = Vec::new();
         for (index, m) in self.macros.iter().enumerate() {
@@ -542,6 +557,25 @@ mod tests {
             Some(id),
             "found by target"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_hand_edited_range_glide_and_colour_are_put_right_on_repair() -> Result<()> {
+        let text = r#"{ "macros": [
+            { "id": 1, "name": "A", "target": { "kind": "control", "name": "a" },
+              "range": [0.9, 0.1], "glide": 600, "color": 40 },
+            { "id": 2, "name": "B", "target": { "kind": "control", "name": "b" },
+              "glide": -2 }
+        ], "next_id": 2 }"#;
+        let mut set: MacroSet = serde_json::from_str(text)?;
+        set.repair();
+        let a = set.get(1).ok_or_else(|| anyhow::anyhow!("macro 1"))?;
+        assert_eq!(a.range, Some([0.1, 0.9]), "range put in order");
+        assert_eq!(a.glide, Some(MAX_GLIDE), "glide capped");
+        assert_eq!(a.color, None, "colour outside the palette");
+        let b = set.get(2).ok_or_else(|| anyhow::anyhow!("macro 2"))?;
+        assert_eq!(b.glide, None, "a negative glide is none");
         Ok(())
     }
 
