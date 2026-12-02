@@ -6,7 +6,9 @@
 > and cue meta values turned out to be applied already. The scene-readable
 > uniforms were dropped after a census: one of Synesthesia's 88 installed
 > scenes reads any, and only the media group. Still open: the media group,
-> Alpha Channel, and S5 and S9 with Synesthesia running.
+> Alpha Channel. S5 and S9 are done (R20, R21, 2026-12-02): the measured
+> ranges corrected the gamma and hue curves, and `test_card` then matched
+> Synesthesia's frame within one level.
 
 Backlog [C-01](../IMPLEMENTATION_BACKLOG.md#c-01-finish-meta-controls)
 was reopened when TORNADO T25 read Synesthesia 1.25.4's meta pass from its

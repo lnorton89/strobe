@@ -702,7 +702,7 @@ never per frame.
   against SSF's documentation (TORNADO T21, Q22, D238); cube orientation is
   not documented there. The bench has no media or cube-map scene.
 - The meta controls follow Synesthesia's stage (D578, C-01): its stored
-  values (`0..1`, 0.5 neutral) through provisional curves until S5, its
+  values (`0..1`, 0.5 neutral) through its measured ranges (R20), its
   order and methods (R16), its names with Strobe's old ones as aliases, old
   presets converted on load, and Transition and Fit or Fill. About 0.1 ms at
   1080p on the RX 580 with every control on; the cost on an old Intel GPU is

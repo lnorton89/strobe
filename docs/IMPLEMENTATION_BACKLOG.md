@@ -190,8 +190,8 @@
   - old presets converted on load;
   - Transition and Fit or Fill added.
 
-  Tested on Mesa in both dialects and timed on the RX 580: about 0.1 ms at 1080p with every control on. Left:
-  - S5 (the raw ranges) and S9 (by eye), with Synesthesia running;
+  Tested on Mesa in both dialects and timed on the RX 580: about 0.1 ms at 1080p with every control on. **The ranges are measured and the picture matches** (2026-12-02): Synesthesia's UI on the T480 gave each control's raw range (R20; gamma and hue curves corrected), and `test_card` at the same settings matches its frame within one level (R21). Left:
+  - reactivity's and audio speed's ranges, which were on no panel the measuring session could reach;
   - the cost on the T480 and an HD 4000;
   - the media group and Alpha Channel.
 

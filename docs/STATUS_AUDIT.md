@@ -898,11 +898,13 @@ survives export.
   frames changed, the same in both dialects, none failing). **Not
   verified:** that the changed frames now look like Synesthesia's (S7 in
   OPEN_QUESTIONS, with Synesthesia running).
-- [ ] **Meta controls as Synesthesia applies them** (C-01, R16): built
-  (D578). Evidence so far: `post.rs` on Mesa in both dialects, with the
-  order tested, and the preset conversion tests. Left for the tick: S9, the
-  picture side by side with Synesthesia's on `test_card`, and S5's raw
-  ranges, both with Synesthesia running.
+- [x] **Meta controls as Synesthesia applies them** (C-01, R16, D578).
+  Evidence: `post.rs` on Mesa in both dialects, with the order tested; the
+  preset conversion tests; Synesthesia's raw ranges read from its UI on the
+  T480 (R20); and `test_card` with both mirrors, Limit Colors, brightness 1.5
+  and hue 1.5 matching Synesthesia's frame within one 8-bit level (R21,
+  2026-12-02). Not covered: reactivity's and audio speed's ranges, and the
+  cost on an old Intel GPU.
 
 ## P2: playlists, show control and release
 

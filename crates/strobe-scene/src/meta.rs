@@ -34,9 +34,10 @@
 //! so a preset, a script's `setControl("meta/brightness", 0.5)` and an OSC
 //! message mean what they mean there. [`curve`] turns each stored value into
 //! the number the stage uses (a brightness multiplier, a gamma exponent).
-//! Those functions are the only place the ranges live. They are provisional
-//! until Synesthesia's raw ranges are measured (S5), and when they are, only
-//! the curves change, not a stored value.
+//! Those functions are the only place the ranges live. They follow the raw
+//! ranges Synesthesia's UI shows (R20), except reactivity's and audio
+//! speed's, which are still a guess; changing a range changes only its
+//! curve, never a stored value.
 //!
 //! **Names are Synesthesia's** (`vert_mirror`, `hor_mirror`, `low_color`,
 //! `high_color`). The names Strobe used before D578 stay working as aliases
@@ -58,8 +59,8 @@ use crate::json::RawControl;
 /// script API's matching ignores case, spaces, `_` and `-`, so
 /// `meta/Vert Mirror` and `meta/vert_mirror` reach the same one. The tone
 /// controls and the gains are stored as Synesthesia stores them, `0..1`
-/// with 0.5 neutral; Low Color and High Color default to the values in all
-/// 11 of the owner's Synesthesia presets (R16).
+/// with 0.5 neutral; Low Color and High Color default to Synesthesia's own,
+/// #5E0808 and #DE800D (R20, read from its UI).
 const DEFINITIONS: &str = r#"[
     { "NAME": "master", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 1.0 },
     { "NAME": "invert", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "color" },
@@ -73,8 +74,8 @@ const DEFINITIONS: &str = r#"[
     { "NAME": "reactivity", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "audio" },
     { "NAME": "audio_speed", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "audio" },
     { "NAME": "limit_colors", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "limit colors" },
-    { "NAME": "low_color", "TYPE": "color", "DEF_COLOR": [0.37, 0.03, 0.03], "UI_GROUP": "limit colors" },
-    { "NAME": "high_color", "TYPE": "color", "DEF_COLOR": [0.87, 0.50, 0.05], "UI_GROUP": "limit colors" },
+    { "NAME": "low_color", "TYPE": "color", "DEF_COLOR": [0.3686, 0.0314, 0.0314], "UI_GROUP": "limit colors" },
+    { "NAME": "high_color", "TYPE": "color", "DEF_COLOR": [0.8706, 0.502, 0.051], "UI_GROUP": "limit colors" },
     { "NAME": "transition", "TYPE": "bang", "UI_GROUP": "scene" },
     { "NAME": "fit_or_fill", "TYPE": "toggle", "DEFAULT": 1, "UI_GROUP": "media" }
 ]"#;
@@ -121,12 +122,15 @@ const NEUTRAL_EPSILON: f32 = 1.0e-4;
 /// uses, and back.
 ///
 /// Each forward curve is monotonic and neutral at 0.5, and clamps its input
-/// to `0..1` (a non-finite input reads as 0.5). The methods past the curve
-/// are Synesthesia's (R16): contrast squared above 1, gamma stretched above
-/// 1, saturation scaled by `1 + 2.5 s abs(s)`. **The ranges are
-/// provisional** (D578): Synesthesia's raw ranges are not in its binary's
-/// text and need it running (S5). The inverses exist for presets saved
-/// before D578 ([`from_format_1`]); each clamps its answer to `0..1`.
+/// to `0..1` (a non-finite input reads as 0.5). **The ranges are
+/// Synesthesia's**, read from its UI on 2026-12-02 (R20): brightness, gamma,
+/// contrast and hue show `0..2` with 1 neutral, saturation `-1..1` with 0
+/// neutral, all linear in the stored value. The methods past that are R16's:
+/// contrast squared above 1, gamma stretched above 1, saturation scaled by
+/// `1 + 2.5 s abs(s)`, hue the displayed value minus 1 in turns. Reactivity
+/// and audio speed were not on its panels, so their gain is still Strobe's
+/// guess. The inverses exist for presets saved before D578
+/// ([`from_format_1`]); each clamps its answer to `0..1`.
 pub mod curve {
     fn unit(n: f32) -> f32 {
         if n.is_finite() {
@@ -158,10 +162,11 @@ pub mod curve {
         unit(if k > 1.0 { k.sqrt() / 2.0 } else { k / 2.0 })
     }
 
-    /// Gamma `g` (the picture is raised to `1 / g`): 0.5, 1 and 3 at 0, 0.5
-    /// and 1; above 1 stretched to `1 + 2(g - 1)`.
+    /// Gamma `g` (the picture is raised to `1 / g`): Synesthesia shows
+    /// `0..2`, so 0, 1 and 3 at 0, 0.5 and 1, stretched above 1 to
+    /// `1 + 2(g - 1)`. The stage keeps `1 / g` finite.
     pub fn gamma(n: f32) -> f32 {
-        let g = (2.0 * (unit(n) - 0.5)).exp2();
+        let g = 2.0 * unit(n);
         if g > 1.0 { 1.0 + 2.0 * (g - 1.0) } else { g }
     }
 
@@ -170,21 +175,29 @@ pub mod curve {
         if !g.is_finite() || g <= 0.0 {
             return 0.0;
         }
-        let base = if g > 1.0 { 1.0 + (g - 1.0) / 2.0 } else { g };
-        unit(base.log2() / 2.0 + 0.5)
+        let shown = if g > 1.0 { 1.0 + (g - 1.0) / 2.0 } else { g };
+        unit(shown / 2.0)
     }
 
-    /// Hue: turns added to H, half a turn either way.
+    /// Hue: turns added to H. Synesthesia shows `0..2` with 1 neutral, and
+    /// the shift is the shown value minus 1: a whole turn either way (R21 saw
+    /// 1.50 turn orange into blue, half a turn).
     pub fn hue(n: f32) -> f32 {
-        unit(n) - 0.5
+        2.0 * unit(n) - 1.0
     }
 
-    /// The stored hue for a shift of `turns`, wrapped to half a turn.
+    /// The stored hue for a shift of `turns`; a shift beyond a whole turn
+    /// either way is wrapped into it first.
     pub fn hue_inverse(turns: f32) -> f32 {
         if !turns.is_finite() {
             return 0.5;
         }
-        unit((turns + 0.5).rem_euclid(1.0))
+        let turns = if turns.abs() > 1.0 {
+            (turns + 1.0).rem_euclid(2.0) - 1.0
+        } else {
+            turns
+        };
+        unit((turns + 1.0) / 2.0)
     }
 
     /// Saturation: the factor S is scaled by, `1 + 2.5 s abs(s)` with `s`
@@ -264,7 +277,7 @@ pub struct MetaValues {
     pub gamma: f32,
     /// Scale about mid-grey.
     pub contrast: f32,
-    /// Turns added to the hue, `-0.5..0.5`.
+    /// Turns added to the hue, `-1..1`.
     pub hue: f32,
     /// The factor the HSV saturation is scaled by: `0` grey, `1` as drawn.
     pub saturation: f32,
@@ -306,8 +319,8 @@ impl Default for MetaValues {
             reactivity: 1.0,
             audio_speed: 1.0,
             limit_colors: false,
-            low_color: [0.37, 0.03, 0.03],
-            high_color: [0.87, 0.50, 0.05],
+            low_color: [0.3686, 0.0314, 0.0314],
+            high_color: [0.8706, 0.502, 0.051],
             transition: false,
             fit_or_fill: true,
         }
@@ -364,7 +377,7 @@ impl MetaValues {
             && near(self.brightness, 1.0)
             && near(self.gamma, 1.0)
             && near(self.contrast, 1.0)
-            && near(self.hue, 0.0)
+            && (near(self.hue, 0.0) || near(self.hue.abs(), 1.0))
             && near(self.saturation, 1.0)
             && !self.vert_mirror
             && !self.hor_mirror
@@ -503,6 +516,8 @@ mod tests {
         assert_eq!(curve::brightness(0.0), 0.0, "brightness 0 is black");
         assert_eq!(curve::contrast(1.0), 4.0, "contrast squares above 1");
         assert_eq!(curve::gamma(1.0), 3.0, "gamma stretches above 1");
+        assert_eq!(curve::gamma(0.25), 0.5, "gamma is linear below 1");
+        assert_eq!(curve::hue(0.75), 0.5, "a shown 1.5 is half a turn (R21)");
         assert_eq!(curve::saturation(0.0), 0.0, "saturation 0 is grey");
         assert_eq!(curve::brightness(f32::NAN), 1.0, "NaN reads as neutral");
     }
@@ -559,8 +574,8 @@ mod tests {
                 "hue",
                 0.75,
                 curve::hue,
-                -0.25,
-                "three quarters is a quarter back",
+                0.75,
+                "three quarters stays three quarters",
             ),
             ("saturation", 0.0, curve::saturation, 0.0, "grey stays grey"),
             (
@@ -603,7 +618,7 @@ mod tests {
     #[test]
     fn a_written_value_is_read_through_its_curve_and_ends_neutrality() -> Result<()> {
         let mut bank = bank()?;
-        set(&mut bank, "hue", &[0.75])?;
+        set(&mut bank, "hue", &[0.625])?;
         set(&mut bank, "hor_mirror", &[1.0])?;
         set(&mut bank, "master", &[0.5])?;
         bank.tick(1.0);
@@ -632,7 +647,7 @@ mod tests {
         let values = MetaValues::read(&incoming);
         assert_eq!(taken, 2, "master and hue");
         assert_eq!(values.master, 0.0, "a faded-out master stays out");
-        assert!(near(values.hue, 0.3), "the operator's hue carries");
+        assert!(near(values.hue, 0.6), "the operator's hue carries");
         assert_eq!(
             values.saturation,
             curve::saturation(0.2),
@@ -674,6 +689,11 @@ mod tests {
             hue: 0.5,
             ..neutral
         };
+        let whole_turn = MetaValues {
+            hue: -1.0,
+            ..neutral
+        };
+        assert!(whole_turn.post_is_neutral(), "a whole turn is no change");
         assert!(slip.post_is_neutral(), "below one 8-bit step");
         assert!(audio.post_is_neutral(), "audio gains are not pixels");
         assert!(!half_turn.post_is_neutral(), "half a turn is a change");
