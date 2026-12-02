@@ -109,9 +109,9 @@
 - **Acceptance:** a clean packaged run on the T480 logs none of the first three, and the title reads "Strobe" on both backends (read with EnumWindows or a screenshot, not `MainWindowTitle`).
 
 ### R-10 Move off `chrono`
-- **Status:** Open. RUSTSEC-2026-0543 lists `chrono` as unmaintained, and `deny.toml` ignores it with its reason until this is done (D568). Two calls use it: `strobe_app::localtime::system_offset_seconds` (the UTC offset for `strobe_Date`) and `strobe_projector::audit` (a local `%Y-%m-%dT%H:%M:%S%z` timestamp).
-- **Work:** choose the replacement. `jiff` reads the local zone on Windows, macOS and Linux, but would be a new dependency. `time` is already in the lock file, but cannot read the local offset once threads run on Linux. Move both calls, drop `chrono` from the workspace, remove the `deny.toml` entry, and regenerate `THIRD_PARTY.md`.
-- **Acceptance:** `cargo deny check advisories` passes with no `chrono` entry. `localtime`'s tests and the projector's audit line read the same as before on Windows and Linux.
+- **Status:** Done (D566, 2026-11-21; the leftover ignore removed 2026-12-01). Both calls go through `jiff`: `strobe_app::localtime::system_offset_seconds` reads `TimeZone::system()`, and `strobe_projector::audit` formats the same `%Y-%m-%dT%H:%M:%S%z` line. `chrono` is gone from the lock file. D568's `deny.toml` ignore, written on a branch that crossed D566, outlived the move and is removed, so `cargo deny check advisories` passes with no `chrono` entry.
+- **Work:** none left.
+- **Acceptance:** `cargo deny check advisories` passes with no `chrono` entry (done). `localtime`'s tests and the projector's audit tests pass.
 
 ## Epic U — Performer UI and app workflows
 
