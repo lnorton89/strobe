@@ -15,9 +15,17 @@
 //!
 //! ```json
 //! { "name": "slow", "channels": { "scene": true, "meta": true },
+//!   "meta_format": 2,
 //!   "scene": { "speed": 0.2, "tint": [0.9, 0.4, 0.1] },
-//!   "meta":  { "brightness": 0.1 } }
+//!   "meta":  { "brightness": 0.6 } }
 //! ```
+//!
+//! **Meta values are Synesthesia's since D578**: `0..1` with 0.5 neutral,
+//! under Synesthesia's names (`strobe_scene::meta`). A preset written since
+//! then says `"meta_format": 2`. One without it was saved in Strobe's old
+//! units and names, and [`Preset::from_text`] converts its meta values as
+//! it reads them ([`crate::meta::from_format_1`]). The file is not touched:
+//! it is written in the new format only when it is saved again.
 //!
 //! Capture and apply go through [`ControlBank`] (`target` and `set`), so a
 //! recalled preset is a write of targets exactly like the inspector's: a
@@ -66,6 +74,10 @@ pub const MAX_NAME: usize = 48;
 
 /// How many fav slots there are.
 pub const FAV_SLOTS: usize = 8;
+
+/// The meta-value format a preset written now carries (D578). A preset
+/// with a lower number, or none, holds Strobe's units from before D578.
+pub const META_FORMAT: u32 = 2;
 
 /// The meta control that presets never save.
 const UNSAVED_META: &str = "master";
@@ -156,6 +168,10 @@ pub struct Preset {
     /// Scene controls by declared name.
     #[serde(default)]
     pub scene: BTreeMap<String, Value>,
+    /// Which meta-value format `meta` is in: [`META_FORMAT`] for one
+    /// written since D578, 0 (absent) for one from before.
+    #[serde(default)]
+    pub meta_format: u32,
     /// Meta controls by name.
     #[serde(default)]
     pub meta: BTreeMap<String, Value>,
@@ -177,6 +193,7 @@ impl Preset {
         Self {
             name: name.to_string(),
             channels,
+            meta_format: META_FORMAT,
             scene: if channels.scene {
                 snapshot(scene, None)
             } else {
@@ -238,12 +255,39 @@ impl Preset {
     }
 
     /// Reads a preset from JSON. A leading byte-order mark, as Windows
-    /// editors write into a hand-edited preset, is skipped.
+    /// editors write into a hand-edited preset, is skipped. Meta values
+    /// saved before D578 come back converted to today's names and stored
+    /// values, and the preset then says [`META_FORMAT`].
     pub fn from_text(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(
+        let mut preset: Self = serde_json::from_str(
             text.strip_prefix(crate::load::BYTE_ORDER_MARK)
                 .unwrap_or(text),
-        )
+        )?;
+        preset.upgrade_meta();
+        Ok(preset)
+    }
+
+    /// Converts meta values from before D578, in place.
+    fn upgrade_meta(&mut self) {
+        if self.meta_format >= META_FORMAT {
+            return;
+        }
+        let old = std::mem::take(&mut self.meta);
+        for (name, value) in old {
+            let (new_name, new_value) = match value {
+                Value::One(x) => {
+                    let (n, v) = crate::meta::from_format_1(&name, &[x]);
+                    (n, Value::One(v.first().copied().unwrap_or(x)))
+                }
+                Value::Many(xs) => {
+                    let (n, v) = crate::meta::from_format_1(&name, &xs);
+                    (n, Value::Many(v))
+                }
+                Value::Other(raw) => (crate::meta::from_format_1(&name, &[]).0, Value::Other(raw)),
+            };
+            self.meta.insert(new_name, new_value);
+        }
+        self.meta_format = META_FORMAT;
     }
 }
 
@@ -633,6 +677,61 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_from_before_d578_reads_in_todays_meta_values() -> Result<()> {
+        let old = r#"{ "name": "old", "meta": {
+            "brightness": 0.0, "contrast": 2.0, "hue": 0.25,
+            "vertical_mirror": 1, "limit_low": [0.2, 0.0, 0.4] } }"#;
+        let preset = Preset::from_text(old)?;
+        assert_eq!(preset.meta_format, META_FORMAT, "converted on reading");
+        assert_eq!(
+            preset.meta.get("brightness"),
+            Some(&Value::One(0.5)),
+            "the old neutral brightness is the new neutral"
+        );
+        assert_eq!(
+            preset.meta.get("hor_mirror"),
+            Some(&Value::One(1.0)),
+            "renamed to Synesthesia's name"
+        );
+        assert_eq!(
+            preset.meta.get("low_color"),
+            Some(&Value::Many(vec![0.2, 0.0, 0.4])),
+            "a colour keeps its value"
+        );
+        let mut scene = scene_bank()?;
+        let mut meta = crate::meta::bank()?;
+        let problems = preset.apply(&mut scene, &mut meta);
+        assert!(problems.is_empty(), "every value applies: {problems:?}");
+        meta.tick(1.0);
+        let values = crate::meta::MetaValues::read(&meta);
+        assert!((values.contrast - 2.0).abs() < 1.0e-4, "contrast 2 stays 2");
+        assert!((values.hue - 0.25).abs() < 1.0e-4, "a quarter turn stays");
+        Ok(())
+    }
+
+    #[test]
+    fn a_preset_written_now_is_not_converted_again() -> Result<()> {
+        let scene = scene_bank()?;
+        let mut meta = crate::meta::bank()?;
+        let brightness = meta
+            .find("brightness")
+            .ok_or_else(|| anyhow!("brightness"))?;
+        meta.set(brightness, None, &[0.75]);
+        let text = Preset::capture("now", &scene, &meta, Channels::default()).to_text()?;
+        assert!(
+            text.contains("\"meta_format\": 2"),
+            "the format is written: {text}"
+        );
+        let read = Preset::from_text(&text)?;
+        assert_eq!(
+            read.meta.get("brightness"),
+            Some(&Value::One(0.75)),
+            "read back as written"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_hand_written_preset_saved_with_a_byte_order_mark_reads() -> Result<()> {
         let preset = Preset::from_text("\u{feff}{ \"scene\": { \"speed\": 2 } }")?;
         assert_eq!(
@@ -718,7 +817,11 @@ mod tests {
         with_meta.meta.insert("hue".into(), Value::One(0.9));
         let mut scene = scene_bank()?;
         with_meta.apply(&mut scene, &mut meta);
-        assert_eq!(value(&meta, "hue")?, vec![0.0], "meta channel off");
+        assert_eq!(
+            value(&meta, "hue")?,
+            vec![0.5],
+            "meta channel off: hue stays neutral"
+        );
         Ok(())
     }
 

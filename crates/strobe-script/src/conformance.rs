@@ -686,10 +686,11 @@ fn meta_writes_land_in_the_meta_bank_and_not_the_scene_bank() -> Result<()> {
     // write would show up on it.
     let script = r#"
         function update(dt) {
-            setControl("meta/brightness", -0.5);
+            setControl("meta/brightness", 0.25);
             setControl("Meta/Hue", 0.75);
-            setControl("gamma", 2.0, { bank: "meta" });
-            setControlNormalized("meta/Vertical Mirror", 1);
+            setControl("gamma", 0.8, { bank: "meta" });
+            setControlNormalized("meta/Vert Mirror", 1);
+            setControl("meta/Vertical Mirror", 1);
         }
     "#;
     let brightness = r#"{ "NAME": "brightness", "TYPE": "slider" }"#;
@@ -697,13 +698,14 @@ fn meta_writes_land_in_the_meta_bank_and_not_the_scene_bank() -> Result<()> {
     let out = rig.step();
     assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
     assert!(out.console.is_empty(), "no complaints: {:?}", out.console);
-    assert_eq!(rig.meta_target("brightness")?, -0.5, "meta/ prefix");
+    assert_eq!(rig.meta_target("brightness")?, 0.25, "meta/ prefix");
     assert_eq!(rig.meta_target("hue")?, 0.75, "prefix is case-insensitive");
-    assert_eq!(rig.meta_target("gamma")?, 2.0, "bank: \"meta\" option");
+    assert_eq!(rig.meta_target("gamma")?, 0.8, "bank: \"meta\" option");
+    assert_eq!(rig.meta_target("vert_mirror")?, 1.0, "spacing-insensitive");
     assert_eq!(
-        rig.meta_target("vertical_mirror")?,
+        rig.meta_target("hor_mirror")?,
         1.0,
-        "spacing-insensitive"
+        "a name from before D578 still reaches its control"
     );
     assert_eq!(
         rig.target("brightness", 1)?,
@@ -726,7 +728,7 @@ fn meta_writes_are_clamped_and_snapped_like_any_control() -> Result<()> {
     rig.step();
     assert_eq!(rig.meta_target("brightness")?, 1.0, "clamped to the range");
     assert_eq!(rig.meta_target("invert")?, 1.0, "a toggle snaps to MAX");
-    assert_eq!(rig.meta_target("gamma")?, 0.2, "normalised 0 is MIN");
+    assert_eq!(rig.meta_target("gamma")?, 0.0, "normalised 0 is MIN");
     Ok(())
 }
 
@@ -751,9 +753,9 @@ fn meta_values_ease_and_persist_across_frames() -> Result<()> {
 fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
     let script = r#"
         function setup() {
-            setControl("meta/brightness", 0.5);
-            setControl("meta/gamma", 2.5);
-            setControl("meta/contrast", 1.9);
+            setControl("meta/brightness", 0.8);
+            setControl("meta/gamma", 0.9);
+            setControl("meta/contrast", 0.7);
             setControl("meta/reactivity", 0.1);
         }
         function update(dt) {
@@ -766,21 +768,21 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
     let mut rig = Rig::new(script, &[])?;
     let frame = |rig: &mut Rig| rig.step();
     frame(&mut rig); // FRAMECOUNT 0: setup's writes land
-    assert_eq!(rig.meta_target("brightness")?, 0.5, "setup's write landed");
+    assert_eq!(rig.meta_target("brightness")?, 0.8, "setup's write landed");
     frame(&mut rig);
-    assert_eq!(rig.meta_target("brightness")?, 0.0, "defaultControl");
+    assert_eq!(rig.meta_target("brightness")?, 0.5, "defaultControl");
     assert_eq!(
         rig.meta_target("gamma")?,
-        2.5,
+        0.9,
         "only the named control moved"
     );
     frame(&mut rig);
     assert_eq!(
         rig.meta_target("gamma")?,
-        1.0,
+        0.5,
         "defaultGroup reaches the group"
     );
-    assert_eq!(rig.meta_target("contrast")?, 1.0, "...every member of it");
+    assert_eq!(rig.meta_target("contrast")?, 0.5, "...every member of it");
     assert_eq!(
         rig.meta_target("reactivity")?,
         0.1,
@@ -789,7 +791,7 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
     frame(&mut rig);
     let random = rig.meta_target("reactivity")?;
     assert!(
-        (0.0..=2.0).contains(&random) && (random - 0.1).abs() > 1e-6,
+        (0.0..=1.0).contains(&random) && (random - 0.1).abs() > 1e-6,
         "randomizeControl picked a new value in range: {random}"
     );
     let last = frame(&mut rig);
@@ -798,7 +800,7 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
         "randomizeGroup(\"meta/mirror\") resolved: {:?}",
         last.console
     );
-    let mirror = rig.meta_target("vertical_mirror")?;
+    let mirror = rig.meta_target("hor_mirror")?;
     assert!(
         mirror == 0.0 || mirror == 1.0,
         "a toggle stays at an end: {mirror}"

@@ -115,6 +115,23 @@ impl ControlBank {
         })
     }
 
+    /// Lets [`Self::find`] reach the control called `target` by `alias`
+    /// too, after the exact and normalised names. The meta bank uses it to
+    /// keep names it has renamed working for scripts, mappings and presets
+    /// (D578). Returns `false`, changing nothing, when `target` is not a
+    /// control or `alias` already finds one.
+    pub fn alias(&mut self, alias: &str, target: &str) -> bool {
+        let Some(&index) = self.by_exact.get(target) else {
+            return false;
+        };
+        let key = crate::names::normalize(alias);
+        if self.by_exact.contains_key(alias) || self.by_name.contains_key(&key) {
+            return false;
+        }
+        self.by_name.insert(key, index);
+        true
+    }
+
     /// The definitions, in declaration order.
     pub fn defs(&self) -> &[ControlDef] {
         &self.defs

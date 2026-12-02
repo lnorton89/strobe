@@ -201,6 +201,10 @@ pub fn fragment(request: &Request<'_>) -> String {
     // Strobe's own additions, behind the reserved `strobe_` prefix: the
     // Shadertoy audio texture (512x2, spectrum then waveform) and `iDate`.
     out.push_str("uniform sampler2D strobe_ShadertoyAudio;\nuniform vec4 strobe_Date;\n");
+    // Synesthesia's Fit or Fill meta control, under its own name since a
+    // scene can read it (R16): 1 covers the frame with a picture, 0 fits it
+    // inside (D578). `_ratioFix` reads it.
+    out.push_str("uniform float _Fit_or_Fill;\n");
     for name in SCALARS {
         let _ = writeln!(out, "uniform float {name};");
     }
@@ -581,6 +585,7 @@ mod tests {
             "uniform sampler1D syn_Spectrum;",
             "uniform sampler2D strobe_ShadertoyAudio;",
             "uniform vec4 strobe_Date;",
+            "uniform float _Fit_or_Fill;",
         ] {
             assert!(src.contains(decl), "missing `{decl}`");
         }

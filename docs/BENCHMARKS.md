@@ -65,6 +65,23 @@ GPUs.
 
 ## Results
 
+### 2026-12-01: the meta stage after D578, RX 580 (LIGHTNING)
+
+`strobe-bench --context window --gl native|angle --size 1920x1080 --post`,
+the post stage on a still gradient, 1000 frames a row with one `glFinish`,
+the faster of two runs. Before is master at a370be3 with the same bench
+mode; after is D578's stage (HSV, Synesthesia's order).
+
+| Row | Native before | Native after | ANGLE-D3D11 before | ANGLE-D3D11 after |
+|---|---:|---:|---:|---:|
+| Neutral (skipped) | 0 | 0 | 0 | 0 |
+| Invert alone | 0.061 ms | 0.060-0.071 ms | 0.072 ms | 0.117 ms |
+| Every pixel control | 0.059 ms | 0.103 ms | 0.064 ms | 0.119 ms |
+
+Still a small fraction of a frame on this GPU. ANGLE pays for the HSV code
+even when its branch is skipped, probably compiled flat by D3D. The number
+that matters is an old Intel GPU's, not yet measured (C-01).
+
 ### 2026-11-26: sharing the picture (Spout and NDI), RX 580 (LIGHTNING)
 
 `cargo run --release -p strobe-bench -- --share --size WxH --context window

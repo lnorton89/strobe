@@ -216,7 +216,13 @@ Scenes react to sound through the default **recording** device.
   behind; `--no-adaptive` turns it off for a run.
 - The output's look (brightness, hue, mirror, colour limits and the like)
   is under *Output (meta)* in Controls (the page or the panel's tab). It
-  carries over from scene to scene.
+  carries over from scene to scene. The controls work as Synesthesia's do:
+  each sits at its middle, 0.5, when it changes nothing, and *Fit or Fill*
+  chooses whether a picture covers the frame or fits inside it. *Transition*
+  gives a scene with song transitions a new look at once. Presets saved by
+  an older Strobe are converted as they load. A playlist's `meta` values
+  are read on the same 0 to 1 scale, so an old playlist that sets meta
+  values needs them moved: brightness 0 becomes 0.5, for example.
 - **Sharing the picture with another program.** Settings > Output > Sharing
   turns on **Spout** (Windows: Resolume, OBS with the Spout plugin,
   TouchDesigner, MadMapper, Notch and anything else that reads Spout) or **NDI** (the network: OBS,

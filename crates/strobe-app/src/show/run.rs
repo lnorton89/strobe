@@ -1086,8 +1086,9 @@ impl Show {
         for problem in resolve::apply_overrides(&mut session.controls, &cue.resolved.overrides) {
             log::warn!("playlist: cue {}: {problem}", index + 1);
         }
-        // Meta values go to the session's meta bank (D160); nothing renders
-        // from it yet, but a script or a later post stage will read them.
+        // Meta values go to the session's meta bank (D160), which the post
+        // stage draws (D180). They are Synesthesia's stored values, 0..1 with
+        // 0.5 neutral, under its names or the old ones (D578).
         for problem in resolve::apply_overrides(&mut session.meta, &cue.resolved.meta.values) {
             log::warn!("playlist: cue {} meta: {problem}", index + 1);
         }

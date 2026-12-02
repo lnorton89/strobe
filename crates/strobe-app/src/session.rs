@@ -725,6 +725,18 @@ impl Session {
             None => self.controls.tick(dt),
         }
         self.meta.tick(dt);
+        // Two meta controls act on the scene rather than the pixels: the
+        // Transition button fires its song transitions (D489), and Fit or
+        // Fill reaches `_ratioFix` (D578). Reading them allocates nothing.
+        let scene_meta = strobe_scene::meta::MetaValues::read(&self.meta);
+        if scene_meta.transition && self.transitions.can_change() {
+            self.transitions.fire();
+            log::info!(
+                "{}: the Transition meta control fired a new look",
+                self.name
+            );
+        }
+        self.player.set_fill(scene_meta.fit_or_fill);
         self.transitions.step(dt);
         self.player.set_date(date);
         self.player.upload_audio(&AudioTextures {

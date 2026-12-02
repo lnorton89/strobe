@@ -125,6 +125,12 @@ impl Names {
                 meta_groups.entry(normalize(group)).or_default().push(index);
             }
         }
+        // The meta controls' names from before D578 keep working.
+        for (old, new) in strobe_scene::meta::ALIASES {
+            if let Some(&index) = meta_controls.get(&normalize(new)) {
+                meta_controls.entry(normalize(old)).or_insert(index);
+            }
+        }
         Self {
             controls,
             control_exact,

@@ -183,7 +183,19 @@
 ## Epic C — SSF, scripting and shader compatibility
 
 ### C-01 Finish meta controls
-- **Status:** Reopened (TORNADO T25, 2026-10-26). Built before (D180, D207): the post stage, Limit Colors, meta values carrying across scenes; Alpha Channel deferred to an output that carries alpha (D248, with M-06). Synesthesia 1.25.4's own meta stage has now been read from its engine (R16 in OPEN_QUESTIONS), and Strobe's differs on almost every point:
+- **Status:** **Built to Synesthesia's stage (D578, 2026-12-01)**, approved from [research/c01-meta-stage.md](research/c01-meta-stage.md):
+  - stored values `0..1` with 0.5 neutral, through provisional curves;
+  - R16's order and methods;
+  - Synesthesia's names, with the old ones as aliases;
+  - old presets converted on load;
+  - Transition and Fit or Fill added.
+
+  Tested on Mesa in both dialects and timed on the RX 580: about 0.1 ms at 1080p with every control on. **The ranges are measured and the picture matches** (2026-12-02): Synesthesia's UI on the T480 gave each control's raw range (R20; gamma and hue curves corrected), and `test_card` at the same settings matches its frame within one level (R21). Left:
+  - reactivity's and audio speed's ranges, which were on no panel the measuring session could reach;
+  - the cost on the T480 and an HD 4000;
+  - the media group and Alpha Channel.
+
+  The history below is kept as it was. Reopened (TORNADO T25, 2026-10-26). Built before (D180, D207): the post stage, Limit Colors, meta values carrying across scenes; Alpha Channel deferred to an output that carries alpha (D248, with M-06). Synesthesia 1.25.4's own meta stage has now been read from its engine (R16 in OPEN_QUESTIONS), and Strobe's differs on almost every point:
   - **Order:** Synesthesia samples through the mirrors, then Limit Colors, invert, hue and saturation, contrast, gamma, brightness, clamp, the media overlay, master. Strobe: mirrors, brightness, contrast, gamma, hue/saturation, Limit Colors, invert, master.
   - **Methods:** brightness multiplies (Strobe adds); contrast `k` is squared above 1; gamma above 1 becomes `1 + 2(g - 1)`; hue (turns, added) and saturation (S times `1 + 2.5 s abs(s)`, neutral 0) work in HSV on the clamped colour (Strobe: a grey-axis rotation and a luma mix); Limit Colors runs black, Low, High, white over the square root of luminance (Strobe: Low to High over luma).
   - **Names and mirrors:** Synesthesia's `Vert_Mirror` shows the left half mirrored on the right and `Hor_Mirror` the top half on the bottom; Strobe calls the first horizontal and its vertical reflects bottom onto top. Its colours are `Low_Color` / `High_Color` (Strobe: `limit_low` / `limit_high`), which matters to OSC (`/controls/meta/high_color` is the manual's own example) and to scripts' `meta/` names.
@@ -191,7 +203,7 @@
   - **Ranges:** stored normalised with 0.5 neutral; the raw ranges need Synesthesia running (S5).
 
   Not changed in this pass because it changes the meaning of every saved Strobe preset and cue that holds a meta value (a stored brightness of 0 would turn black under a multiplying brightness), so it needs a migration and a decision.
-  Left: that decision and the change; the stage's cost on an HD 4000.
+  That decision is made and the change is built (D578).
 - **Work:** follow R16: reorder the post stage and change each method to Synesthesia's; rename the meta controls to Synesthesia's names (`vert_mirror`, `hor_mirror`, `low_color`, `high_color`) keeping Strobe's old names as aliases for scripts, OSC and saved presets; migrate stored values (an additive brightness `b` becomes a multiplier near `1 + b`); add Transition (with D489's transitions) and Fit or Fill (the `_ratioFix` choice, R18); then S5 and S9 in OPEN_QUESTIONS with Synesthesia running.
 - **Acceptance:** fixtures test each value and neutral no-op behaviour on GL 3.3 and GLES/ANGLE; neutral settings incur no post pass where technically possible; T480 and TORNADO GPU cost is recorded.
 

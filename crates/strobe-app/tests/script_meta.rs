@@ -80,7 +80,7 @@ fn a_script_write_to_a_meta_control_reaches_the_sessions_meta_bank() -> Result<(
         "write",
         r#"{ "CONTROLS": [ { "NAME": "brightness", "TYPE": "slider", "DEFAULT": 0.5 } ] }"#,
         "vec4 renderMain() { return vec4(brightness, 0.0, 0.0, 1.0); }",
-        "function update(dt) { setControl('meta/brightness', -0.5); setControl('meta/Hue', 0.25); }",
+        "function update(dt) { setControl('meta/brightness', 0.25); setControl('meta/Hue', 0.25); }",
     )?;
     for api in [Api::DesktopCore33, Api::Gles30] {
         let Some(headless) = context(api)? else {
@@ -94,7 +94,7 @@ fn a_script_write_to_a_meta_control_reaches_the_sessions_meta_bank() -> Result<(
         session.advance(1.0 / 60.0, &mut audio, Mouse::default(), DATE);
         assert_eq!(
             meta_output(&session, "brightness")?,
-            -0.5,
+            0.25,
             "{api:?}: meta/brightness arrived"
         );
         assert_eq!(meta_output(&session, "hue")?, 0.25, "{api:?}: meta/Hue");

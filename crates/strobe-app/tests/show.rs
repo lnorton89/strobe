@@ -598,11 +598,13 @@ fn the_operators_output_settings_carry_across_cues_under_a_cues_own_meta() -> Re
         let mut green = Cue::new(SceneRef::Library("green".to_string()));
         green.settings.transition = Some(TransitionSpec::cut());
         section.cues.push(green);
-        // The third cue sets its own hue; master still carries.
+        // The third cue sets its own hue; master still carries. Not 0.5,
+        // which is hue's neutral default since D578: a value equal to the
+        // default reads as unset and the carried one would win.
         let mut blue = Cue::new(SceneRef::Library("blue".to_string()));
         blue.settings.transition = Some(TransitionSpec::cut());
         let mut values = std::collections::BTreeMap::new();
-        values.insert("hue".to_string(), strobe_playlist::ControlValue::Float(0.5));
+        values.insert("hue".to_string(), strobe_playlist::ControlValue::Float(0.7));
         blue.settings.meta = Some(strobe_playlist::MetaOverrides { values });
         section.cues.push(blue);
         playlist.sections.push(section);
@@ -637,7 +639,7 @@ fn the_operators_output_settings_carry_across_cues_under_a_cues_own_meta() -> Re
         );
         assert_eq!(
             cue(2),
-            Some((2, 0.0, 0.5)),
+            Some((2, 0.0, 0.7)),
             "{api:?}: a cue's own meta wins, the rest carries: {seen:?}"
         );
         show.finish();
