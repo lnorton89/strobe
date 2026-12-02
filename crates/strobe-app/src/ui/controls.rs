@@ -433,6 +433,9 @@ pub fn bar(
         } else if response.clicked() {
             ui.data_mut(|d| d.insert_temp(after_id, now));
         } else if response.dragged() {
+            // A drag is not the lone click that opens the number: a tap
+            // just before it must not open the field mid-drag.
+            ui.data_mut(|d| d.remove::<f64>(after_id));
             let fine = ui.input(|i| i.modifiers.shift);
             let delta = response.drag_delta().x / rect.width() * span;
             *value += if fine { delta * 0.1 } else { delta };
@@ -1907,6 +1910,50 @@ mod tests {
         let (_, out) = run_bar(&ctx, time + 0.55, vec![enter], &mut value, 5.0);
         assert!(out.changed, "Enter reports the change");
         assert!((value - 7.25).abs() < 1e-4, "typed 7.25, got {value}");
+    }
+
+    #[test]
+    fn a_tap_then_a_quick_drag_drags_and_opens_no_field() {
+        // In a show a person taps a bar, then grabs it at once. The tap's
+        // "type a number" timer used to fire in the middle of the drag,
+        // freezing it with a text field open under the pointer.
+        let ctx = egui::Context::default();
+        let mut value = 8.0;
+        let (rect, _) = run_bar(&ctx, 0.0, Vec::new(), &mut value, 5.0);
+        let mut at = rect.center();
+        let mut time = click_bar(&ctx, 0.0, at, &mut value);
+        time += 0.15;
+        let _ = run_bar(&ctx, time, vec![press(at, true)], &mut value, 5.0);
+        for _ in 0..30 {
+            time += 0.02;
+            at.x -= rect.width() * 0.02;
+            let _ = run_bar(
+                &ctx,
+                time,
+                vec![egui::Event::PointerMoved(at)],
+                &mut value,
+                5.0,
+            );
+        }
+        let _ = run_bar(&ctx, time + 0.02, vec![press(at, false)], &mut value, 5.0);
+        assert!(
+            value < 4.0,
+            "the whole drag (six tenths of the bar, left) moved the value from 8: {value}"
+        );
+        // And no field opened: a typed character changes nothing.
+        let before = value;
+        let _ = run_bar(&ctx, time + 1.0, Vec::new(), &mut value, 5.0);
+        let _ = run_bar(
+            &ctx,
+            time + 1.1,
+            vec![egui::Event::Text("1".to_string())],
+            &mut value,
+            5.0,
+        );
+        assert!(
+            (value - before).abs() < f32::EPSILON,
+            "nothing typed into a field: {value}"
+        );
     }
 
     #[test]

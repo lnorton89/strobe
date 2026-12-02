@@ -566,11 +566,13 @@ fn control_body(
                 max,
                 default,
             );
-            if out.reset {
-                bank.set_default(index);
-            } else if out.changed {
-                bank.set(index, Some(c), &[value]);
-            }
+            write_rail(
+                bank,
+                index,
+                component,
+                out.reset,
+                out.changed.then_some(value),
+            );
         }
         (ControlKind::Toggle { .. }, _) => {
             let on = def.normalize(0, target[0]) >= 0.5;
@@ -636,6 +638,32 @@ fn target_label_capitalised(target: &Target) -> String {
     })
 }
 
+/// What a card's rail did, written to the bank: a reset puts back the
+/// default of the component the macro drives (all of a slider), a drag sets
+/// that component.
+fn write_rail(
+    bank: &mut ControlBank,
+    index: usize,
+    component: Option<usize>,
+    reset: bool,
+    value: Option<f32>,
+) {
+    let c = component.unwrap_or(0);
+    if reset {
+        // `set_default` writes every component: an xy or colour card that
+        // drives one would snap the others back too.
+        match (
+            component,
+            bank.defs().get(index).and_then(|def| def.default.get(c)),
+        ) {
+            (Some(_), Some(&default)) => bank.set(index, Some(c), &[default]),
+            (Some(_), None) | (None, _) => bank.set_default(index),
+        }
+    } else if let Some(value) = value {
+        bank.set(index, Some(c), &[value]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +688,25 @@ mod tests {
             "all there are"
         );
         assert!(pick(&bank, 0).is_empty(), "none asked for");
+        Ok(())
+    }
+
+    #[test]
+    fn resetting_a_card_on_one_colour_channel_leaves_the_others_alone() -> Result<()> {
+        let json = r#"{ "CONTROLS": [ { "NAME": "tint", "TYPE": "color", "DEFAULT": [0.2, 0.4, 0.6] } ] }"#;
+        let mut bank = ControlBank::new(SceneDef::parse(json, "t")?.controls)?;
+        bank.set(0, None, &[0.9, 0.9, 0.9]);
+        // A double-click on the rail of a card driving red.
+        write_rail(&mut bank, 0, Some(0), true, None);
+        let target = bank.target(0).copied().unwrap_or_default();
+        assert!(
+            (target[0] - 0.2).abs() < 1e-6,
+            "red is back to its default: {target:?}"
+        );
+        assert!(
+            (target[1] - 0.9).abs() < 1e-6 && (target[2] - 0.9).abs() < 1e-6,
+            "green and blue, which the card does not drive, are untouched: {target:?}"
+        );
         Ok(())
     }
 

@@ -124,6 +124,8 @@ struct Scenario {
     /// The Editor refused a Save and reload: its `scene.json` does not
     /// parse (D263).
     editor_invalid: bool,
+    /// The Editor pane is open with nothing in it, while a scene plays.
+    editor_empty: bool,
     /// Tag fields are open: the Inspector's for the playing scene, the
     /// browser's for its selected scene (the third) and the Import pane's
     /// for the scene just imported (D264).
@@ -201,6 +203,7 @@ const BASE: Scenario = Scenario {
     reveal_connect: false,
     trust_form: false,
     editor_invalid: false,
+    editor_empty: false,
     tagging: false,
     generate: false,
     browser_selected: false,
@@ -425,6 +428,18 @@ fn scenarios() -> Vec<Scenario> {
             name: "settings with a shortcut clash",
             clash: true,
             panes: &[Pane::Settings],
+            ..BASE
+        },
+        Scenario {
+            name: "editor open, nothing in it, a scene playing",
+            editor_empty: true,
+            panes: &[Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "the controls view, playlist tab, no playlist",
+            panes: CONTROLS,
+            side_tab: crate::ui::side::SideTab::Playlist,
             ..BASE
         },
         Scenario {
@@ -1210,7 +1225,9 @@ fn draw_events(
         .then(|| sample_show(&library))
         .transpose()?;
     let generated = scenario.generated.then(sample_generated);
-    let mut editor_doc = scenario.panes.contains(&Pane::Editor).then(sample_doc);
+    let mut editor_doc =
+        (scenario.panes.contains(&Pane::Editor) && !scenario.editor_empty).then(sample_doc);
+    let playing_dir = std::path::PathBuf::from("scenes/01-aurora.synScene");
     if scenario.editor_invalid
         && let Some(doc) = editor_doc.as_mut()
     {
@@ -1417,7 +1434,7 @@ fn draw_events(
             generate: generate_panel,
             editor: EditorPanel {
                 doc: editor_doc.as_mut(),
-                playing_dir: None,
+                playing_dir: scenario.editor_empty.then_some(playing_dir.as_path()),
                 read_only: scenario.on_synesthesia,
             },
             lan: LanPanel {
@@ -2609,6 +2626,42 @@ fn text_at(scenario: Scenario, size: (f32, f32), line: &str) -> Result<egui::Pos
 }
 
 #[test]
+fn an_empty_states_way_on_is_on_screen() -> Result<()> {
+    // `empty_state` takes the rest of the pane, so a button added after it
+    // was laid out below the pane and clipped away (D488).
+    let size = (1440.0, 900.0);
+    let cases = [
+        (
+            Scenario {
+                name: "editor open, nothing in it, a scene playing",
+                editor_empty: true,
+                panes: &[Pane::Editor],
+                ..BASE
+            },
+            "Open the playing scene",
+        ),
+        (
+            Scenario {
+                name: "the controls view, playlist tab, no playlist",
+                panes: CONTROLS,
+                side_tab: crate::ui::side::SideTab::Playlist,
+                ..BASE
+            },
+            "Open Playlist",
+        ),
+    ];
+    for (scenario, button) in cases {
+        let at = text_at(scenario, size, button)?;
+        assert!(
+            at.y < size.1,
+            "{}: \"{button}\" is inside the window: {at:?}",
+            scenario.name
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn each_browse_button_asks_for_its_own_dialog() -> Result<()> {
     use crate::picker::Purpose;
     use crate::ui::settings::SettingsPage;
@@ -2897,6 +2950,69 @@ fn a_controlled_host_says_its_preview_is_off_instead_of_drawing_it() -> Result<(
     assert!(
         !rows.iter().any(|line| line == "No scene playing"),
         "and does not claim nothing is playing: {rows:?}"
+    );
+    Ok(())
+}
+
+/// Words in `text` with a run of six or more spaces between them.
+fn spaced_words(text: &str) -> bool {
+    let mut run = 0;
+    let mut after_word = false;
+    for c in text.chars() {
+        if c == ' ' {
+            run += 1;
+        } else {
+            if after_word && run >= 6 {
+                return true;
+            }
+            after_word = !c.is_whitespace();
+            run = 0;
+        }
+    }
+    false
+}
+
+#[test]
+fn no_string_carries_the_indent_of_a_line_it_was_joined_from() -> Result<()> {
+    // A literal broken over two lines without a trailing `\` keeps the next
+    // line's indent: the inspector's Song tooltip had fourteen spaces in
+    // the middle of a sentence.
+    fn visit(dir: &std::path::Path, found: &mut Vec<String>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                visit(&path, found)?;
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path)?;
+                for (number, line) in text.lines().enumerate() {
+                    if line.contains("\\\"") {
+                        continue;
+                    }
+                    // The odd pieces between quotes are inside a literal.
+                    for literal in line.split('"').skip(1).step_by(2) {
+                        if spaced_words(literal) {
+                            found.push(format!("{}:{}", path.display(), number + 1));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    visit(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    )?;
+    assert!(
+        found.is_empty(),
+        "strings with a joined line's indent: {found:?}"
+    );
+    let joined = format!("and{}some", " ".repeat(14));
+    assert!(spaced_words(&joined), "the check finds one");
+    assert!(
+        !spaced_words("        indented"),
+        "an indent alone is not one"
     );
     Ok(())
 }
