@@ -19,7 +19,8 @@
 //!
 //! - **the file list**: the program, the native DLLs (ANGLE's four and
 //!   Spout's library, D576) and each bundle's licence file, the scene library (every scene in `scenes/`), README, LICENSE,
-//!   THIRD_PARTY.md and the full notices, and nothing else;
+//!   THIRD_PARTY.md and the full notices, and nothing else at the top
+//!   level (inside `scenes/` only the library's scenes are looked for);
 //! - **the native DLLs** against `scripts/native-deps.json` (D536);
 //! - **the notices** are the generated file, not an empty one;
 //! - **the version resource** on `strobe.exe` names the workspace version,
@@ -522,7 +523,7 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// `strobe.exe --diagnose` with its files kept in `diag`, its report
 /// returned. A minute is far more than it needs.
-pub(crate) fn run_diagnose(exe: &Path, diag: &Path) -> Result<String> {
+fn run_diagnose(exe: &Path, diag: &Path) -> Result<String> {
     std::fs::create_dir_all(diag)?;
     let report = diag.join("diagnose.out");
     let child = Command::new(exe)
@@ -553,25 +554,30 @@ pub(crate) fn wait(
             return Ok(status);
         }
         if started.elapsed() > limit {
-            // It is being abandoned; the error says so whether or not the
-            // kill landed.
-            let _ = child.kill();
-            // Reaps it.
-            let _ = child.wait();
+            // It is being abandoned, with whatever it started; the error
+            // says so whether or not the kill landed.
+            crate::process::kill_tree(&mut child);
             bail!("still running after {} s; stopped", limit.as_secs());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
 
-/// The `FileVersion` of a Windows executable's version resource, read by
+/// `text` as a single-quoted PowerShell string.
+pub(crate) fn ps_quote(text: &str) -> String {
+    // A single-quoted string is literal except for `'`, which is doubled:
+    // `C:\Users\O'Brien` would otherwise end the string mid-path.
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// The `ProductVersion` of a Windows executable's version resource, read by
 /// PowerShell (`.VersionInfo`), which knows the resource format.
 fn file_version(exe: &Path) -> Result<String> {
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!(
-            "(Get-Item -LiteralPath '{}').VersionInfo.ProductVersion",
-            exe.display()
+            "(Get-Item -LiteralPath {}).VersionInfo.ProductVersion",
+            ps_quote(&exe.display().to_string())
         ))
         .output()
         .context("failed to run PowerShell")?;
@@ -687,7 +693,7 @@ impl Pe {
 /// The DLLs a PE file imports directly, from its import directory (the
 /// second data directory): one `IMAGE_IMPORT_DESCRIPTOR` of 20 bytes per
 /// DLL, its name's RVA at byte 12, ended by an all-zero descriptor.
-pub(crate) fn imports(exe: &Path) -> Result<Vec<String>> {
+fn imports(exe: &Path) -> Result<Vec<String>> {
     let image = Pe::read(exe)?;
     let (rva, _) = image.directory(1)?;
     if rva == 0 {
@@ -761,7 +767,7 @@ fn is_windows_dll(name: &str) -> bool {
 /// debugger asks a symbol store for. Reads the optional header's debug data
 /// directory, maps its RVA through the section table, and finds the
 /// CodeView entry.
-pub(crate) fn codeview(exe: &Path) -> Result<([u8; 16], u32)> {
+fn codeview(exe: &Path) -> Result<([u8; 16], u32)> {
     let image = Pe::read(exe)?;
     let pe = &image.bytes;
     // The debug directory is the seventh data directory.
@@ -789,7 +795,7 @@ pub(crate) fn codeview(exe: &Path) -> Result<([u8; 16], u32)> {
 
 /// The GUID in a PDB's information stream (stream 1), read through the MSF
 /// 7.0 container: the superblock, the block map, the stream directory.
-pub(crate) fn pdb_guid(pdb: &Path) -> Result<[u8; 16]> {
+fn pdb_guid(pdb: &Path) -> Result<[u8; 16]> {
     const MAGIC: &[u8] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0";
     let file = std::fs::read(pdb)?;
     if file.get(..MAGIC.len()) != Some(MAGIC) {
@@ -836,6 +842,17 @@ pub(crate) fn pdb_guid(pdb: &Path) -> Result<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_apostrophe_in_a_path_is_quoted_for_powershell() -> Result<()> {
+        assert_eq!(ps_quote(r"C:\Temp\x.exe"), r"'C:\Temp\x.exe'", "plain");
+        assert_eq!(
+            ps_quote(r"C:\Users\O'Brien\x.exe"),
+            r"'C:\Users\O''Brien\x.exe'",
+            "a quote inside a single-quoted string is doubled"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_built_program_and_its_pdb_share_a_guid() -> Result<()> {

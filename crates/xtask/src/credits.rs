@@ -27,9 +27,9 @@
 //!   One row per crate name, without its version, so a patch bump does not
 //!   change the file and only a crate that arrives, leaves or changes
 //!   licence does.
-//! - **Shipped beside** is the ANGLE runtime the release zip carries next
-//!   to `strobe.exe`, with the Electron version read from
-//!   `scripts/native-deps.json` (D536).
+//! - **Shipped beside** is the native runtime the release zip carries next
+//!   to `strobe.exe`: ANGLE, with the Electron version read from
+//!   `scripts/native-deps.json` (D536), and Spout's library (D576).
 //!
 //! `THIRD_PARTY.md` is committed, readable on GitHub, and compiled into the
 //! app, which draws its tables on the About page. `--check` regenerates it
@@ -469,7 +469,8 @@ fn notices_text(packages: &[Package]) -> Result<String> {
          licence and source, and the licence and notice files its package carries. Identical \
          texts are printed once, at the end, and referred to by number.\n\n\
          The ANGLE, Direct3D compiler and Vulkan loader DLLs beside strobe.exe come from \
-         Electron; their notices are in LICENSES.chromium.html.\n\n\
+         Electron; their notices are in LICENSES.chromium.html. SpoutLibrary.dll comes from \
+         Spout; its licence is in LICENSE.spout.txt.\n\n\
          Strobe itself is MIT with the Commons Clause: see LICENSE.\n"
     );
     for package in packages {

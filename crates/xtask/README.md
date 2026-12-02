@@ -10,8 +10,11 @@ is built, linted and tested by the same `--workspace` commands as the rest.
 
 - **Depends on:** `clap`, `anyhow`, `serde_json` (`cargo metadata` for
   `credits`), `sha2` (the native DLLs' hashes, D536) and `resvg` (the
-  icons). It shells out to `cargo`, `rustc` and `git`, and optionally
-  `cargo-deny`.
+  icons). It shells out to `cargo`, `rustc` and `git`, and, for the lanes
+  and commands that need them, `cargo-deny`, `xvfb-run`, `actionlint`,
+  `shellcheck`, `powershell`, `npm`, `wasm-bindgen`, `tar`, `taskkill`
+  (or `ps` and `kill`, to stop a step's whole process tree at its
+  timeout), `dump_syms` and `minidump-stackwalk`.
 - **Depended on by:** nothing. It is a binary with no library API.
 - **Does not:** link against any other Strobe crate, or parse
   `strobe-bench`'s flags (they are forwarded untouched). The `xtask` alias in
@@ -85,15 +88,18 @@ Flags, from the clap definitions:
   [`docs/DEBUGGING.md`](../../docs/DEBUGGING.md).
 - `brand`: `--check`. Renders `icon-small.svg` at 16-32 px and `icon.svg`
   at 48-512 px with resvg (no fonts, so the bytes depend only on
-  `Cargo.lock`), and packs `icon.ico`. See D190 and
+  `Cargo.lock`), packs `icon.ico`, and renders the banner, the lockups, the
+  maskable icon and the social preview. See D190 and
   [`assets/brand/README.md`](../../assets/brand/README.md).
 
 Environment: `cargo xtask ci` sets `STROBE_REQUIRE_HEADLESS_GL=1` for the test
 step on Linux (unless you already set it or pass `--allow-gl-skip`), so a
 missing Mesa EGL fails loudly instead of every renderer test skipping. On Linux it
 also sets `STROBE_TEST_LAN=1` (unless you set it), so the few tests that bind
-every interface run; elsewhere they skip unless you set it, because on Windows
-that bind makes the firewall ask about each new test binary (D503). It also
+every interface run; it sets it on any CI runner too, which is why the Windows
+job runs them. On a person's Windows machine they skip unless you set it,
+because there that bind makes the firewall ask about each new test binary
+(D503). It also
 honours `CARGO` and `RUSTC` if set.
 
 `clippy no-midi` is `cargo clippy -p strobe-io --no-default-features
@@ -101,12 +107,15 @@ honours `CARGO` and `RUSTC` if set.
 feature, which `--all-features` never builds. It runs on Linux only and is
 skipped, with that reason, elsewhere.
 
-Some steps skip with a stated reason and the command that enables them: the
-Windows clippy when the `x86_64-pc-windows-msvc` standard library is not
-installed (`rustup target add x86_64-pc-windows-msvc`; `rust-toolchain.toml`
-lists the target) or the host is already that target, and `cargo-deny` when it
-is not installed (`cargo install cargo-deny --locked`). The Windows step
-excludes `strobe-script` and `strobe-app` (D63).
+Some steps report `MISSING` with the command that enables them, which makes
+the run "partial" and fails it under `--strict`: the Windows clippy when the
+`x86_64-pc-windows-msvc` standard library is not installed (`rustup target add
+x86_64-pc-windows-msvc`; `rust-toolchain.toml` lists the target), and
+`cargo-deny` when it is not installed (`cargo install cargo-deny --locked`).
+The Windows step is `n/a` on a host that is already that target. It excludes
+`strobe-script` and `strobe-app` (D63), and `strobe-shadertoy` and
+`strobe-forge`, which a second step checks without their TLS features (D110).
+A step that runs past its timeout is stopped with everything it started.
 
 `CHANGELOG.md` is generated: never edit it by hand. The release order is in
 [`CONTRIBUTING.md`](../../CONTRIBUTING.md): bump the version, write the

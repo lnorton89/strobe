@@ -38,14 +38,14 @@ cargo xtask credits [--check]                             # THIRD_PARTY.md (Abou
 cargo xtask decisions [--check]                           # docs/DECISIONS_BY_AREA.md, the decisions by crate (D539)
 cargo xtask rc --zip <zip> --symbols <symbols.zip>        # release-candidate harness on a real Windows machine (D537)
 cargo run --profile release-fast -p strobe-app            # optimised and incremental: iterate with this, not --release (D487)
-cargo test --workspace                                    # everything
+cargo test --workspace --all-features                     # everything
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 cargo clippy -p strobe-io --no-default-features --all-targets -- -D warnings   # Linux; the build with MIDI off
 cargo clippy -p strobe-forge --no-default-features --all-targets -- -D warnings  # the forge without its LLM client
-cargo clippy -p strobe-web --target wasm32-unknown-unknown -- -D warnings      # Linux; the browser engine (D544)
-cargo clippy --workspace --exclude strobe-script --exclude strobe-app --exclude strobe-shadertoy --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
-cargo clippy -p strobe-shadertoy --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+cargo clippy -p strobe-web -p strobe-gfx --no-default-features --target wasm32-unknown-unknown -- -D warnings   # Linux; the browser engine (D544, D552)
+cargo clippy --workspace --exclude strobe-script --exclude strobe-app --exclude strobe-shadertoy --exclude strobe-forge --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
+cargo clippy -p strobe-shadertoy -p strobe-forge --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 cargo run --release -p strobe-bench -- --size 1280x720     # benchmark + frames
 ```
 
@@ -53,9 +53,10 @@ All of these are clean on the branch, and CI enforces them. A warning is
 a build failure. CI's jobs run `cargo --locked xtask ci --strict <lanes>`,
 so `cargo xtask ci` runs the same commands: the lanes `fmt`, `lint`
 (actionlint and shellcheck on Linux, PSScriptAnalyzer on Windows, D541),
-`check` (clippy; on Linux also `strobe-io`, `strobe-audio` and
-`strobe-shadertoy` without their default features, `strobe-web` for
-wasm32, rustdoc and the Windows cross-check), `test`, `deny`, `generated`
+`check` (clippy; on Linux also `strobe-io`, `strobe-audio`,
+`strobe-shadertoy` and `strobe-forge` without their default features,
+`strobe-web` and `strobe-gfx` for wasm32, rustdoc and the Windows
+cross-check), `test`, `deny`, `generated`
 (changelog, brand, credits, decisions), `render` (Linux: Xvfb, the scene
 library and the corpus gate, D534), `build` (Windows: the optimised
 binaries), `package` (Windows: the release zip, unpacked and checked,
@@ -75,9 +76,9 @@ edited by hand. Releases follow the order in `CONTRIBUTING.md`: write the
 section with `--release` first, tag after, never move a tag.
 
 The Windows cross-check excludes `strobe-script`, and `strobe-app` with
-it because the app depends on the script crate. `strobe-shadertoy` is checked
-separately without its `net` feature, whose TLS (`ring`) also compiles C
-for MSVC (D110); `cargo xtask ci` runs both steps. QuickJS is C, and
+it because the app depends on the script crate. `strobe-shadertoy` and `strobe-forge` are
+checked separately without their `net` and `llm` features, whose TLS
+(`ring`) also compiles C for MSVC (D110); `cargo xtask ci` runs both steps. QuickJS is C, and
 compiling it for MSVC needs the Windows SDK, so only a real Windows build
 checks those two for Windows: CI's `windows` job, or the T480. The app has
 no `#[cfg(windows)]` code of its own (its Windows branches are `cfg!`
