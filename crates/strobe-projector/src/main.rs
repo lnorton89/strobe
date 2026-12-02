@@ -194,6 +194,12 @@ fn run(cli: &Cli, config_path: &std::path::Path) -> Result<bool, Failure> {
             let subnet = Subnet::parse(&text).ok_or_else(|| {
                 Failure::Usage(format!("'{text}' is not a network like 192.168.50.0/24"))
             })?;
+            if !subnet.scannable() {
+                return Err(Failure::Usage(format!(
+                    "'{text}' is too large to scan; use a /{} or smaller network",
+                    config::MIN_SCAN_PREFIX
+                )));
+            }
             Ok(run_discover(&config, subnet))
         }
         Command::Serve => {

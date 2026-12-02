@@ -67,6 +67,9 @@ struct State {
     dark_after_on: Duration,
     violation: bool,
     power_commands: u32,
+    /// The unit switches itself on once this many `POWR ?` reads have
+    /// been answered (someone pressed its remote's button).
+    on_after_reads: Option<u32>,
 }
 
 /// A PJLink Class 1 projector on loopback.
@@ -87,6 +90,7 @@ impl FakePjLink {
             dark_after_on: Duration::ZERO,
             violation: false,
             power_commands: 0,
+            on_after_reads: None,
         }));
         let shared = Arc::clone(&state);
         thread::spawn(move || {
@@ -149,7 +153,17 @@ fn answer_pjlink(stream: TcpStream, state: &Mutex<State>) {
     let head = command.get(..6).unwrap_or(command);
     let argument = command.get(7..).unwrap_or_default();
     let reply = match (head, argument) {
-        ("%1POWR", "?") => s.power.to_string(),
+        ("%1POWR", "?") => {
+            match s.on_after_reads {
+                Some(0) => {
+                    s.power = '1';
+                    s.on_after_reads = None;
+                }
+                Some(left) => s.on_after_reads = Some(left - 1),
+                None => {}
+            }
+            s.power.to_string()
+        }
         ("%1POWR", on_off) => {
             s.power_commands += 1;
             if s.err3_left > 0 {
@@ -306,6 +320,21 @@ fn already_on_sends_nothing() -> Result<()> {
     assert!(!result.sent, "{result:?}");
     assert_eq!(result.previous, "on", "{result:?}");
     assert_eq!(fake.with(|s| s.power_commands), 0, "no POWR sent");
+    Ok(())
+}
+
+#[test]
+fn a_unit_that_came_on_by_itself_is_not_reported_as_commanded() -> Result<()> {
+    let fake = FakePjLink::start()?;
+    // The first read says off; the pre-check read just before sending says on.
+    fake.with(|s| s.on_after_reads = Some(1));
+    let result = fake.unit(PASSWORD).set_power(true, false)?;
+    assert_eq!(result.previous, "off", "{result:?}");
+    assert_eq!(fake.with(|s| s.power_commands), 0, "no POWR set was sent");
+    assert!(
+        !result.sent,
+        "nothing was sent, so it must not say so: {result:?}"
+    );
     Ok(())
 }
 
