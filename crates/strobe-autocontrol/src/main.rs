@@ -189,7 +189,11 @@ fn parse_size(text: &str) -> Result<[i32; 2]> {
     let (w, h) = text
         .split_once(['x', 'X'])
         .ok_or_else(|| anyhow!("size must be WIDTHxHEIGHT, got {text}"))?;
-    Ok([w.trim().parse()?, h.trim().parse()?])
+    let size: [i32; 2] = [w.trim().parse()?, h.trim().parse()?];
+    if size.iter().any(|side| *side < 1) {
+        bail!("size must be at least 1x1 pixels, got {text}");
+    }
+    Ok(size)
 }
 
 fn main() -> Result<()> {
@@ -316,4 +320,19 @@ fn main() -> Result<()> {
         println!("wrote {}", path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_two_positive_numbers() -> Result<()> {
+        anyhow::ensure!(parse_size("160x90")? == [160, 90], "WIDTHxHEIGHT");
+        anyhow::ensure!(parse_size(" 64 X 36 ")? == [64, 36], "case and spaces");
+        for bad in ["0x90", "160x0", "-4x90", "160", "axb", "0x0"] {
+            anyhow::ensure!(parse_size(bad).is_err(), "{bad:?} was accepted");
+        }
+        Ok(())
+    }
 }
