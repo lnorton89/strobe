@@ -357,7 +357,7 @@
 - **Acceptance:** decision recorded before adding aliases; tests cover every supported address and invalid payloads.
 
 ### P-09 Audio clocks that carry on across a microphone drop
-- **Status:** Open. Decided by the owner (D701, R29): the synthetic fallback runs on one run-wide clock.
+- **Status:** Built (2026-12-02), decided by the owner (D701, R29). `AudioInput` reads the synthetic track at its own run clock, advanced once a frame by the app's heard time, and `carry_clocks` keeps the six band clocks and the two beat clocks continuous across every switch of source, beat clocks by whole beats. `every_clock_carries_on_across_live_to_synthetic_to_live_an_hour_in` checks it. Not covered: the `syn_BPMSin`/`Tri` family follows the new source's beat phase, and the downbeat is the analyser's; a real device unplugged mid-show (R-01) is still to be seen.
 - **Work:** move the synthetic track onto one run-wide clock instead of each scene's, then build D393's offsets in `AudioInput`: each clock continues from the value last shown, the beat clocks move by a whole number of beats (rounded up), and the downbeat offset by that number mod 4.
 - **Acceptance:** a test switches live to synthetic to live an hour in and checks every clock moves less than a frame's step across each switch, the beat offset is whole, and the bars do not move.
 
