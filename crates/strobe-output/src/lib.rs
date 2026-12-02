@@ -33,7 +33,7 @@
 //! app can tell a person what to install instead of surfacing an SDK error
 //! mid-show. Neither output needs an SDK at build time (D570): the NDI
 //! runtime is loaded when an output is turned on, and Spout's library is
-//! found by the loader, so this crate compiles everywhere and does nothing
+//! found beside the program or on `PATH`, so this crate compiles everywhere and does nothing
 //! until asked.
 //!
 //! The two senders are [`SpoutSender`] (Windows, the GL texture through the

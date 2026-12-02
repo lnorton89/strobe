@@ -149,11 +149,12 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-capture
 
-3 decision(s).
+4 decision(s).
 
 - [D528](decisions/D528.md): a webcam is a media choice, `camera:<name>`, captured by `strobe-capture`
 - [D570](decisions/D570.md): NDI and Spout output leave through one seam, NDI over a readback and Spout over the texture
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
+- [D610](decisions/D610.md): A source's picture with no pixels is refused, NDI's RGBX is made opaque, and Spout's buffer is sized on every read
 
 ## strobe-conventions
 
