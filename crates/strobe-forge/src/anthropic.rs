@@ -158,6 +158,16 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<(Value, String)> 
                 .join("")
         })
         .unwrap_or_default();
+    if text.trim().is_empty() {
+        // Kept, the empty turn would make the next request a 400.
+        let reason = value
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("unstated");
+        return Err(anyhow!(
+            "the model answered with no text (stop_reason {reason})"
+        ));
+    }
     Ok((blocks, text))
 }
 
@@ -281,6 +291,21 @@ mod tests {
             r#"{"content":[{"type":"text","text":"<file"}],"stop_reason":"max_tokens"}"#,
         );
         ensure!(cut.is_err(), "a cut-off answer is not used");
+        // An answer with no text cannot be replayed (the API refuses an
+        // assistant turn with empty content), so it is an error and the
+        // user turn is taken back.
+        for empty in [
+            r#"{"content":[],"stop_reason":"end_turn"}"#,
+            r#"{"content":[{"type":"thinking","thinking":"hm","signature":"s"}],"stop_reason":"end_turn"}"#,
+        ] {
+            let got = read_response(200, empty);
+            ensure!(
+                got.as_ref()
+                    .err()
+                    .is_some_and(|e| e.to_string().contains("no text")),
+                "{empty}: an empty answer is not used: {got:?}"
+            );
+        }
         Ok(())
     }
 }

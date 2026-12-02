@@ -107,7 +107,10 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
         .and_then(Value::as_str)
         .filter(|refusal| !refusal.is_empty())
     {
-        return Err(anyhow!("the model declined (refusal): {refusal}"));
+        return Err(anyhow!(
+            "the model declined (refusal): {}",
+            http::bounded(refusal)
+        ));
     }
     match choice.get("finish_reason").and_then(Value::as_str) {
         Some("length") => {
@@ -122,11 +125,21 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
         }
         Some(_) | None => {}
     }
-    Ok(choice
+    let text = choice
         .pointer("/message/content")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned())
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        // Kept, the empty turn would be replayed as the assistant's answer.
+        return Err(anyhow!(
+            "the model answered with no text (finish_reason {})",
+            choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .unwrap_or("unstated")
+        ));
+    }
+    Ok(text.to_owned())
 }
 
 impl Author for OpenAi {
@@ -233,6 +246,11 @@ mod tests {
                 "content filter",
             ),
             (200, r#"{"choices":[]}"#, "no choices"),
+            (
+                200,
+                r#"{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}"#,
+                "no text",
+            ),
             (502, "<html>bad gateway</html>", "not JSON"),
         ];
         for (status, text, expected) in cases {
