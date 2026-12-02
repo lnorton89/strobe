@@ -195,7 +195,7 @@ pub struct SmoothTransition {
 }
 
 /// The `DURATION` a family takes when it gives none: the one whose fade has
-/// Synesthesia's measured time constant without one, 0.207 s (D701).
+/// Synesthesia's measured time constant without one, 0.207 s (D703).
 pub const SMOOTH_DEFAULT_DURATION: f32 = 0.207 / crate::transition::TAU_PER_DURATION;
 
 /// A validated scene.

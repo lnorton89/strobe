@@ -22,7 +22,7 @@
 //! for one) and [`Transitions::step`] once a frame; [`Transitions::values`]
 //! is in [`SceneDef::transition_uniforms`] order, ready for the renderer.
 //!
-//! **As Synesthesia 1.25.4 does it** (measured on the T480, D701):
+//! **As Synesthesia 1.25.4 does it** (measured on the T480, D703):
 //!
 //! - A hard transition draws from **all** its entries, the one it shows
 //!   included, so a song change can leave it where it is (Synesthesia took
@@ -44,7 +44,7 @@
 use crate::scene::SceneDef;
 
 /// A family's fade time constant per second of `DURATION`: Synesthesia's
-/// fade at `DURATION` 1 is `1 - exp(-t / 0.427)` (D701).
+/// fade at `DURATION` 1 is `1 - exp(-t / 0.427)` (D703).
 pub const TAU_PER_DURATION: f32 = 0.427;
 
 /// How close a fading member must come to its target to land on it, so a
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_hard_transition_draws_from_every_entry_and_may_stay_put() -> Result<()> {
-        // Synesthesia took 0.1 on three presses running (D701).
+        // Synesthesia took 0.1 on three presses running (D703).
         let mut transitions = Transitions::new(&scene(GLITCH)?, 1);
         let (mut seen, mut stayed) = (Vec::new(), 0);
         for _ in 0..300 {
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn a_family_fades_as_synesthesias_frames_do() -> Result<()> {
-        // Samples of the T480's capture `transitions-press-03` (D701): the
+        // Samples of the T480's capture `transitions-press-03` (D703): the
         // incoming member, in seconds after the press.
         let one = r#"{ "SMOOTH_TRANSITIONS": [ {"UNIFORMS": ["a", "b"], "DURATION": 1} ] }"#;
         let none = r#"{ "SMOOTH_TRANSITIONS": [ {"UNIFORMS": ["a", "b"]} ] }"#;

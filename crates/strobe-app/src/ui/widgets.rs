@@ -840,20 +840,6 @@ pub fn section_rule(ui: &mut Ui, theme: &Palette) {
     );
 }
 
-/// A section heading: the type scale's heading step, in the primary text
-/// colour. It was 10.5 pt muted capitals, smaller and fainter than the
-/// labels under it, so nothing on a page outranked anything else (UI
-/// review S1).
-pub fn section(ui: &mut Ui, theme: &Palette, title: &str) {
-    ui.add_space(SPACE_SM);
-    ui.label(
-        egui::RichText::new(title)
-            .font(theme::heading_font())
-            .color(theme::rgb(theme.text)),
-    );
-    ui.add_space(SPACE_XS);
-}
-
 /// A labelled fraction bar: GPU time against its budget, say.
 pub fn meter(ui: &mut Ui, theme: &Palette, fraction: f32, fill: Rgb, width: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());

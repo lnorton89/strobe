@@ -408,7 +408,7 @@ fn syn_prime_bang_is_defined_and_never_fires() -> Result<()> {
 
 #[test]
 fn synesthesias_other_audio_globals_are_defined() -> Result<()> {
-    // Synesthesia 1.25.4 defines both (D703); `audio_indicators` reads
+    // Synesthesia 1.25.4 defines both (D705); `audio_indicators` reads
     // `inputs.syn_InputLevel`.
     let script = r#"
         function update(dt) {

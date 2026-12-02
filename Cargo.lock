@@ -3664,6 +3664,7 @@ dependencies = [
  "jiff",
  "log",
  "md-5",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",

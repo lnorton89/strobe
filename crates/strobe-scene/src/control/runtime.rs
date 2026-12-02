@@ -30,7 +30,7 @@
 //! - **bang** outputs `MAX` for exactly one frame per press, then `MIN`;
 //!   presses between frames are counted, never lost. `bang smooth` jumps
 //!   to `MAX` on the frame that takes a press and decays at the smoothing
-//!   step after (D700); `bang counter` adds one per press.
+//!   step after (D702); `bang counter` adds one per press.
 //!
 //! Nothing here allocates per frame; [`ControlBank::tick`] walks two
 //! fixed-size vectors.
@@ -509,7 +509,7 @@ fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32) {
         ControlKind::Bang(Bang::Smooth) => {
             // The frame that takes a press shows the peak, and every frame
             // after falls by the smoothing step, as Synesthesia 1.25.4 draws
-            // it (D700). The envelope runs in normalised units and is
+            // it (D702). The envelope runs in normalised units and is
             // mapped to the range on the way out, so an inverted range
             // still rises.
             let t = if state.presses > 0 {
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn a_smooth_bang_peaks_on_the_pressed_frame_and_decays_as_synesthesia_does() -> Result<()> {
-        // Measured on the T480 (D700): a press shows 1.0 on the next frame,
+        // Measured on the T480 (D702): a press shows 1.0 on the next frame,
         // then PARAMS 0.3 reads 0.70, 0.48, 0.34, 0.24 a sixtieth apart.
         let mut b = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth", "PARAMS": 0.3 }"#])?;
         b.press(0);

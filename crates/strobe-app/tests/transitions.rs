@@ -101,7 +101,7 @@ fn a_new_song_jumps_hard_transitions_and_crossfades_smooth_ones() -> Result<()> 
 
         assert!(session.song_change(), "{api:?}: something changes");
         // 30 frames of 1/60 s into a `DURATION` 1 fade, whose time constant
-        // is 0.427 s (D701): b is at 1 - exp(-0.5 / 0.427), 0.69.
+        // is 0.427 s (D703): b is at 1 - exp(-0.5 / 0.427), 0.69.
         for _ in 0..30 {
             session.advance(DT, &mut audio, Mouse::default(), DATE);
         }

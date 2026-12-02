@@ -80,7 +80,7 @@ impl ControlDef {
         // DEFAULT (7 in 65 on TORNADO, D193). With no TYPE, two default
         // components make an xy pad (D193), and anything else a slider: one
         // with three, as Synesthesia 1.25.4 makes it, a slider from the
-        // first number (D702; four assumed the same).
+        // first number (D704; four assumed the same).
         let untyped = raw.ty.trim().is_empty();
         let ty = if untyped {
             match raw.default.as_ref().map(|d| d.to_vec().len()) {
@@ -286,7 +286,7 @@ fn components(
 ///
 /// When there are more labels than values, every label is an option and
 /// the labels past the end of `VALUES` send its last value, as
-/// Synesthesia 1.25.4 does (D702). When there are more values than labels,
+/// Synesthesia 1.25.4 does (D704). When there are more values than labels,
 /// the options stop at the last label (D412; Synesthesia not yet seen).
 /// Either way the scene keeps playing and the mismatch is logged.
 fn dropdown_options(name: &str, raw: &RawControl) -> Result<(Vec<String>, Vec<f32>), SceneError> {
@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn a_dropdown_with_more_labels_than_values_sends_the_last_value_past_the_end() -> Result<()> {
         // Synesthesia lists one, two, three for VALUES [1, 2], and three
-        // sends 2 (D702).
+        // sends 2 (D704).
         let def = control(
             r#"{ "NAME": "m", "TYPE": "dropdown", "LABELS": ["a", "b", "c"], "VALUES": [5, 7] }"#,
         )?;
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn an_untyped_control_with_three_or_four_default_components_is_a_slider() -> Result<()> {
         // Synesthesia shows one slider "tint" at 0.20 for [0.2, 0.4, 0.6],
-        // and the shader sees 0.2 (D702).
+        // and the shader sees 0.2 (D704).
         for default in ["[0.2, 0.4, 0.6]", "[0.2, 0.4, 0.6, 1.0]"] {
             let def = control(&format!(r#"{{ "NAME": "tint", "DEFAULT": {default} }}"#))?;
             assert!(

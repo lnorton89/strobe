@@ -85,7 +85,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 - [D620](decisions/D620.md): the editor's atomic save cleans up after a failed rename, and backup names cannot climb out
-- [D701](decisions/D701.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
 
 ## strobe-audio
 
@@ -283,7 +283,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-playlist
 
-11 decision(s).
+12 decision(s).
 
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
 - [D74](decisions/D74.md): playlist randomness is our own SplitMix64
@@ -296,6 +296,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D434](decisions/D434.md): a warm-up the show no longer needs is parked at once
 - [D438](decisions/D438.md): an atomic write syncs its temporary file before the rename
 - [D539](decisions/D539.md): property tests over untrusted input, weekly machete and coverage, and the decisions indexed by crate
+- [D670](decisions/D670.md): an edit to a playlist that has ended leaves it ended
 
 ## strobe-projector
 
@@ -367,9 +368,9 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D578](decisions/D578.md): the meta stage follows Synesthesia: stored values, order, methods and names, with old presets converted on load
 - [D660](decisions/D660.md): a hard transition picks another value, not just another entry
-- [D700](decisions/D700.md): `bang smooth` peaks on the pressed frame and decays at the smoothing step
-- [D701](decisions/D701.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
-- [D702](decisions/D702.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
+- [D702](decisions/D702.md): `bang smooth` peaks on the pressed frame and decays at the smoothing step
+- [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D704](decisions/D704.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
 
 ## strobe-script
 
@@ -391,7 +392,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D554](decisions/D554.md): the sandbox's scene is its files: pictures added, includes resolved, the picture read back, presets as files
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D680](decisions/D680.md): the script host bounds what it keeps outside the engine, and finds names as the bank does
-- [D703](decisions/D703.md): scripts see `syn_InputLevel` and `syn_BassExpoCurve`, as Synesthesia's do
+- [D705](decisions/D705.md): scripts see `syn_InputLevel` and `syn_BassExpoCurve`, as Synesthesia's do
 
 ## strobe-shadertoy
 
@@ -505,7 +506,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-233 decision(s).
+234 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -740,3 +741,4 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D566](decisions/D566.md): local time comes from jiff, not chrono
 - [D572](decisions/D572.md): The Spout sender calls the 2.007 library's vtable, not mangled exports
 - [D574](decisions/D574.md): A second Spout sender carries a clean feed, before the post stage and never blacked out
+- [D701](decisions/D701.md): the owner's answers to Q20, Q30 and Q31: blackout stays as it is, imports may read a host `iTime`, and synthetic audio runs on one clock

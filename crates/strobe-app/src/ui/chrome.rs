@@ -47,7 +47,7 @@
 
 use super::icon as icons;
 use super::model::{Action, Model};
-use super::theme::{self, PAD, SPACE_MD, SPACE_SM, SPACE_XS, TITLE_BAR_HEIGHT};
+use super::theme::{self, SPACE_SM, SPACE_XS, TITLE_BAR_HEIGHT};
 use super::widgets;
 use crate::icon::Icon;
 use crate::palette::Palette;
@@ -963,12 +963,6 @@ fn rail_entry(
         model.ui.panes.open(pane);
     }
 }
-
-/// The inset the work surface keeps from the window edge.
-pub const SURFACE_PAD: f32 = PAD;
-
-/// The gap between the surface's rows.
-pub const ROW_GAP: f32 = SPACE_MD;
 
 #[cfg(test)]
 mod tests {

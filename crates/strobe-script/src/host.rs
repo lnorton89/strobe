@@ -363,7 +363,7 @@ impl Globals {
         // minute of music on the T480), so it never fires here: a script
         // that tests it keeps running instead of throwing. Synesthesia also
         // defines `syn_BassExpoCurve` (0 but for loud peaks) and
-        // `syn_InputLevel`, written each frame (D703).
+        // `syn_InputLevel`, written each frame (D705).
         globals.set("syn_PrimeBang", 0.0_f64)?;
         globals.set("syn_BassExpoCurve", 0.0_f64)?;
         globals.set("syn_InputLevel", 0.0_f64)?;
@@ -407,7 +407,7 @@ impl Globals {
                 // Synesthesia's input level (0.02 to 0.43 over room music,
                 // peaks past 1) has no measured match here; the overall
                 // level stands in, so a script that reads it follows the
-                // music instead of reading NaN (D703, Q25).
+                // music instead of reading NaN (D705, Q25).
                 globals.set("syn_InputLevel", f64::from(value))?;
             }
         }

@@ -469,14 +469,18 @@ fn tab_bar(
 /// The Playlist tab: the loaded show's cues, and the way to the LIST view.
 fn playlist_tab(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     let Some(show) = model.playlist.show else {
-        widgets::empty_state(
+        let mut open = false;
+        widgets::empty_state_with(
             ui,
             theme,
             Icon::Playlist,
             "No playlist loaded",
             "Open Playlist to load a file or generate a show. Without one, Next and Previous step through the library.",
+            |ui| {
+                open = widgets::button(ui, theme, Some(Icon::Playlist), "Open Playlist").clicked();
+            },
         );
-        if widgets::button(ui, theme, Some(Icon::Playlist), "Open Playlist").clicked() {
+        if open {
             model.ui.panes.open(Pane::Playlist);
         }
         return;
