@@ -210,8 +210,10 @@ pub enum Source {
 }
 
 impl Source {
-    /// The source and signal an input event amounts to, or `None` for an
-    /// OSC message with nothing a control could use (only strings, say).
+    /// The source and signal an input event amounts to. `None` is for an
+    /// event with nothing a control could use; none the decoders deliver is
+    /// such (an OSC message with only strings is dropped by
+    /// [`crate::osc::decode`]), so in practice this is always `Some`.
     pub fn of(event: &InputEvent) -> Option<(Self, Signal)> {
         match event {
             InputEvent::Midi { device, message } => {
