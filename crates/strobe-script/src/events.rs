@@ -21,11 +21,15 @@
 //! current one: `onChange` and the edge handlers do not fire just because
 //! the scene started, while `whileOn` and `whileOff` do fire on frame one
 //! if the input is already in that state.
+//!
+//! Values are compared as `f64`, the type a script's numbers have: an
+//! `f32` stops counting by ones at 2^24, so `onChange("FRAMECOUNT", …)`
+//! would miss every other frame after about 77 hours at 60 fps.
 
 use std::rc::Rc;
 
 /// The value at and above which an input counts as on.
-pub(crate) fn is_on(value: f32) -> bool {
+pub(crate) fn is_on(value: f64) -> bool {
     value >= 0.5
 }
 
@@ -46,7 +50,7 @@ pub(crate) enum EventKind {
 
 impl EventKind {
     /// Whether the transition `previous` to `current` triggers this kind.
-    pub(crate) fn fires(self, previous: f32, current: f32) -> bool {
+    pub(crate) fn fires(self, previous: f64, current: f64) -> bool {
         match self {
             // NaN != NaN, so a NaN input would "change" every frame.
             Self::Change => previous != current && !(previous.is_nan() && current.is_nan()),
@@ -82,7 +86,7 @@ pub(crate) struct Handler {
     /// The global function to call.
     pub(crate) callback: Rc<str>,
     /// The input's value last frame; `None` before the first frame.
-    previous: Option<f32>,
+    previous: Option<f64>,
 }
 
 impl Handler {
@@ -104,7 +108,7 @@ impl Handler {
 
     /// Feeds this frame's value. Returns the previous value to pass to the
     /// callback when it should be called.
-    pub(crate) fn step(&mut self, current: f32) -> Option<f32> {
+    pub(crate) fn step(&mut self, current: f64) -> Option<f64> {
         let previous = self.previous.unwrap_or(current);
         self.previous = Some(current);
         self.kind.fires(previous, current).then_some(previous)
@@ -149,9 +153,9 @@ mod tests {
 
     #[test]
     fn nan_is_not_a_perpetual_change() {
-        assert!(!EventKind::Change.fires(f32::NAN, f32::NAN), "NaN to NaN");
+        assert!(!EventKind::Change.fires(f64::NAN, f64::NAN), "NaN to NaN");
         assert!(
-            EventKind::Change.fires(0.0, f32::NAN),
+            EventKind::Change.fires(0.0, f64::NAN),
             "a real change to NaN"
         );
     }

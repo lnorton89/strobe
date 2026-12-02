@@ -191,6 +191,9 @@ impl ControlBank {
                         def.min[slot]
                     }
                 }
+                // NaN selects the first option, as a slider clamps it to
+                // its low end; kept, it would show and save as NaN.
+                ControlKind::Dropdown { .. } if value.is_nan() => 0.0,
                 ControlKind::Dropdown { .. } => value.round().clamp(0.0, def.max[slot]),
                 ControlKind::Slider(_)
                 | ControlKind::Knob(_)
@@ -431,6 +434,10 @@ fn dropdown_value(def: &ControlDef, index: f32) -> f32 {
     def.values.get(i).copied().unwrap_or(0.0)
 }
 
+/// The least a `bang smooth` attack rises per sixtieth of a second, so a
+/// flash is quick whatever the control's `PARAMS`.
+const ATTACK_FLOOR: f32 = 0.25;
+
 /// The smoothing step for this frame: `PARAMS` per sixtieth of a second.
 fn alpha(params: f32, dt: f32) -> f32 {
     1.0 - (1.0 - params.clamp(0.0, 1.0)).powf(dt * 60.0)
@@ -511,10 +518,12 @@ fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32) {
                 state.presses = 0;
             }
             // The envelope runs in normalised units and is mapped to the
-            // range on the way out, so an inverted range still rises.
+            // range on the way out, so an inverted range still rises. The
+            // attack rises at least a quarter of the way per sixtieth of a
+            // second, frame-rate independent like every other step.
             let mut t = def.normalize(0, state.output[0]);
             if state.attacking {
-                t += (1.0 - t) * a.max(0.25);
+                t += (1.0 - t) * a.max(alpha(ATTACK_FLOOR, dt));
                 if t > 0.98 {
                     t = 1.0;
                     state.attacking = false;
@@ -924,6 +933,67 @@ mod tests {
             b.output(0).map(|v| v[0]),
             Some(0.25),
             "a plain write snaps again: the glide is over"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_dropdown_write_that_is_not_a_number_selects_the_first_option() -> Result<()> {
+        // A slider clamps NaN to its low end; a dropdown kept NaN as its
+        // target, which the UI showed and a preset saved as `null`.
+        let mut b = bank(&[
+            r#"{ "NAME": "d", "TYPE": "dropdown", "LABELS": ["a","b","c"], "VALUES": [5, 6, 7], "DEFAULT": 2 }"#,
+        ])?;
+        b.set(0, None, &[f32::NAN]);
+        assert_eq!(
+            b.target(0).map(|v| v[0]),
+            Some(0.0),
+            "NaN selects the first option"
+        );
+        b.set(0, None, &[2.0]);
+        b.set_normalized(0, None, &[f32::NAN]);
+        assert_eq!(b.target(0).map(|v| v[0]), Some(0.0), "a normalised NaN too");
+        b.tick(0.0);
+        assert_eq!(out(&b, 0), 5.0, "and the shader sees its value");
+        Ok(())
+    }
+
+    /// Wall-clock seconds a `bang smooth` press takes to reach its peak at
+    /// `fps`.
+    fn seconds_to_peak(fps: f32) -> Result<f32> {
+        let mut b = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth" }"#])?;
+        b.press(0);
+        let dt = 1.0 / fps;
+        let mut elapsed = 0.0;
+        for _ in 0..1000 {
+            b.tick(dt);
+            elapsed += dt;
+            if out(&b, 0) >= 1.0 {
+                return Ok(elapsed);
+            }
+        }
+        Ok(f32::INFINITY)
+    }
+
+    #[test]
+    fn a_smooth_bangs_attack_takes_the_same_wall_time_at_any_frame_rate() -> Result<()> {
+        // The attack's floor was 0.25 per frame, not per sixtieth of a
+        // second: at 30 fps a flash rose half as fast, and a paused tick
+        // (dt 0) still moved it.
+        let (sixty, thirty) = (seconds_to_peak(60.0)?, seconds_to_peak(30.0)?);
+        assert!(
+            (sixty - thirty).abs() <= 1.0 / 30.0 + 1e-4,
+            "the peak at 60 fps ({sixty} s) and at 30 fps ({thirty} s) should agree to a frame"
+        );
+        let mut b = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth" }"#])?;
+        b.press(0);
+        b.tick(0.0);
+        assert_eq!(out(&b, 0), 0.0, "no time passed, so nothing rose");
+        b.tick(1.0 / 60.0);
+        assert!(
+            (out(&b, 0) - 0.25).abs() < 1e-5,
+            "at 60 fps the first frame still rises by a quarter: {}",
+            out(&b, 0)
         );
         Ok(())
     }

@@ -53,7 +53,7 @@ use crate::events::Source;
 use crate::inputs::{FINAL_PASS_BYTES, ScriptInputs};
 use crate::natives::{callbacks, display, install, stage_uniform};
 use crate::output::{ConsoleLevel, FrameOutput, ScriptStatus};
-use crate::shared::{Command, Shared, Target};
+use crate::shared::{Command, Shared, Target, clip};
 use rquickjs::context::EvalOptions;
 use rquickjs::{Context, Ctx, Exception, Function, Object, Persistent, Runtime, Value};
 use std::cell::{Cell, RefCell};
@@ -439,18 +439,20 @@ fn pick<'a>(
     }
 }
 
-/// What a handler of `source` sees this frame.
-fn source_value(source: Source, inputs: &ScriptInputs<'_>, controls: &ControlBank) -> f32 {
-    match source {
+/// What a handler of `source` sees this frame, as the `f64` the script
+/// is handed: `FRAMECOUNT` stays exact past 2^24 frames.
+fn source_value(source: Source, inputs: &ScriptInputs<'_>, controls: &ControlBank) -> f64 {
+    let value = match source {
         Source::Audio(index) => inputs
             .audio
             .get(index)
             .copied()
             .unwrap_or_else(|| SCALARS.get(index).map_or(0.0, |name| silent_value(name))),
         Source::Time => inputs.time,
-        Source::FrameCount => inputs.frame_count as f32,
+        Source::FrameCount => return inputs.frame_count as f64,
         Source::Control(index) => controls.output(index).map_or(0.0, |output| output[0]),
-    }
+    };
+    f64::from(value)
 }
 
 /// Whether a legacy `uniforms` entry is the script's own state rather than
@@ -668,6 +670,13 @@ impl ScriptHost {
         self.last_fault.as_deref()
     }
 
+    /// Control writes queued and not yet applied: `setup()`'s, before the
+    /// first frame applies them.
+    #[cfg(test)]
+    pub(crate) fn queued_commands(&self) -> usize {
+        self.shared.state.borrow().commands.len()
+    }
+
     /// Whether three faults in a row have switched the script off.
     pub fn is_disabled(&self) -> bool {
         self.disabled
@@ -801,7 +810,7 @@ impl ScriptHost {
             }
             if let Some(function) = function.as_function() {
                 function
-                    .call::<_, ()>((f64::from(value), f64::from(previous)))
+                    .call::<_, ()>((value, previous))
                     .map_err(|error| describe(ctx, error))?;
             }
         }
@@ -847,7 +856,9 @@ impl ScriptHost {
         // frame never disables the script, and would otherwise be thirty
         // lines a second. The status still reports every faulted frame.
         state.log_once(ConsoleLevel::Error, &format!("{SCRIPT_NAME}: {message}"));
-        self.last_fault = Some(message.to_string());
+        let mut kept = message.to_string();
+        clip(&mut kept);
+        self.last_fault = Some(kept);
         if self.consecutive_faults >= MAX_CONSECUTIVE_FAULTS {
             self.disabled = true;
             state.log(

@@ -237,14 +237,23 @@ pub mod curve {
 /// brightness `b` becomes the multiplier `1 + b`, and HSV saturation and
 /// Limit Colors' ramp are close rather than exact. Master, the toggles and
 /// the colours keep their values; old names map through [`ALIASES`]. A name
-/// this does not know is returned as it came.
+/// this does not know is returned as it came, and so are values that are
+/// not exactly one finite number (none, several, an infinity): converted,
+/// they would become a real setting that applying the preset never
+/// questions; left as they came, applying reports them and skips the control.
 pub fn from_format_1(name: &str, values: &[f32]) -> (String, Vec<f32>) {
     let key = crate::names::normalize(name);
     let renamed = ALIASES
         .iter()
         .find(|(old, _)| crate::names::normalize(old) == key)
         .map_or_else(|| name.to_string(), |(_, new)| (*new).to_string());
-    let first = values.first().copied().unwrap_or(0.0);
+    let [first] = values else {
+        return (renamed, values.to_vec());
+    };
+    let first = *first;
+    if !first.is_finite() {
+        return (renamed, values.to_vec());
+    }
     let converted = match key.as_str() {
         "brightness" => Some(curve::brightness_inverse(1.0 + first)),
         "contrast" => Some(curve::contrast_inverse(first)),
@@ -735,5 +744,30 @@ mod tests {
         assert_eq!(output("invert")?, 0.0, "not inverted");
         assert_eq!(output("gamma")?, 0.5, "gamma stored at its middle");
         Ok(())
+    }
+
+    #[test]
+    fn an_old_value_that_is_not_one_finite_number_is_left_for_the_preset_to_report() {
+        // An empty list became contrast 0 (a grey picture) and reactivity 0,
+        // an infinite gamma became gamma 0, and extra components went
+        // unreported: the conversion invented values apply would refuse.
+        for (name, values) in [
+            ("contrast", vec![]),
+            ("reactivity", vec![]),
+            ("gamma", vec![f32::INFINITY]),
+            ("saturation", vec![f32::NEG_INFINITY]),
+            ("brightness", vec![0.25, 0.5]),
+        ] {
+            let (renamed, converted) = from_format_1(name, &values);
+            assert_eq!(renamed, name, "{name}: the name is kept");
+            assert!(
+                converted.len() == values.len()
+                    && converted
+                        .iter()
+                        .zip(&values)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{name}: {values:?} comes back as it came, not {converted:?}"
+            );
+        }
     }
 }

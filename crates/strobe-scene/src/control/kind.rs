@@ -102,8 +102,8 @@ impl ControlKind {
         };
         let mode = || match (smooth, speed, traveler) {
             (false, false, true) => Ok(Mode::Traveler),
-            (_, true, true) => Err(invalid("traveler")),
-            (true, _, true) | (true, true, false) => Err(invalid("speed")),
+            (_, true, true) | (true, false, true) => Err(invalid("traveler")),
+            (true, true, false) => Err(invalid("speed")),
             (false, true, false) => Ok(Mode::Speed),
             (true, false, false) => Ok(Mode::Smooth),
             (false, false, false) => Ok(Mode::Plain),
@@ -310,6 +310,21 @@ mod tests {
             ControlKind::parse("c", "dropdown")?.glsl_type(),
             "float",
             "dropdown"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn smooth_with_traveler_names_the_modifiers_it_has() -> Result<()> {
+        // `slider smooth traveler` was refused for a `speed` it does not
+        // have.
+        let error = ControlKind::parse("t", "slider smooth traveler")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("`traveler`") && !error.contains("speed"),
+            "the message names what was written: {error}"
         );
         Ok(())
     }

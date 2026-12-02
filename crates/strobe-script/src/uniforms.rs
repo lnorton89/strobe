@@ -39,11 +39,23 @@
 //! bound name the script has not set yet (a restarted script that declares it
 //! only later) is resolved when its slot is created, which is the only time
 //! binding costs anything after the seal.
+//!
+//! ## The cap
+//!
+//! A store holds at most [`MAX_SCRIPT_UNIFORMS`] names. Before the seal
+//! nothing else limits them, and each is a slot here and a declaration in
+//! every pass; past the cap a new name is [`SetOutcome::Full`] (D680).
 
 use crate::output::ScriptUniform;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use strobe_scene::assemble::ExtraType;
+
+/// Most uniforms one script may publish: GL 3.3's guaranteed fragment
+/// uniform storage, 1024 components, as floats. A shader with more cannot
+/// link on every driver Strobe targets, and the cap keeps a loop that makes
+/// a name per iteration from growing the store without end (D680).
+pub(crate) const MAX_SCRIPT_UNIFORMS: usize = 1024;
 
 /// One uniform.
 #[derive(Debug)]
@@ -67,6 +79,9 @@ pub(crate) enum SetOutcome {
     /// The store is sealed and this name was not declared before the seal;
     /// nothing was stored.
     Refused,
+    /// This name is new and the store already holds
+    /// [`MAX_SCRIPT_UNIFORMS`]; nothing was stored.
+    Full,
 }
 
 /// Every uniform a script has published.
@@ -119,6 +134,7 @@ impl UniformStore {
         }
         let position = match self.index.get(name) {
             Some(&position) => position,
+            None if self.slots.len() >= MAX_SCRIPT_UNIFORMS => return SetOutcome::Full,
             None => {
                 let name: Arc<str> = Arc::from(name);
                 let position = self.slots.len();
@@ -374,6 +390,30 @@ mod tests {
             store.set("half", &[1.0]),
             SetOutcome::Refused,
             "the shaders were compiled without it"
+        );
+    }
+
+    #[test]
+    fn a_full_store_refuses_new_names_and_keeps_updating_its_own() {
+        let mut store = UniformStore::default();
+        for index in 0..MAX_SCRIPT_UNIFORMS {
+            store.set(&format!("u{index}"), &[1.0]);
+        }
+        assert_eq!(
+            store.set("one_more", &[1.0]),
+            SetOutcome::Full,
+            "past the cap a new name is refused"
+        );
+        assert_eq!(
+            store.set("u0", &[2.0]),
+            SetOutcome::Stored,
+            "a name it holds still updates"
+        );
+        store.commit();
+        assert_eq!(
+            store.snapshot().len(),
+            MAX_SCRIPT_UNIFORMS,
+            "no slot past the cap"
         );
     }
 

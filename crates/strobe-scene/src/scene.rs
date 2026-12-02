@@ -636,7 +636,8 @@ fn is_literal(raw: Option<&RawSize>) -> bool {
 /// refused anything below one pixel or not finite.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "a pass dimension is a few thousand pixels at most"
+    reason = "the cast saturates, so a huge size is i32::MAX, never wrapped; the \
+              renderer refuses a fixed pass past GL_MAX_TEXTURE_SIZE (D410)"
 )]
 fn fixed_pixels(pixels: f32) -> i32 {
     (pixels.round() as i32).max(1)

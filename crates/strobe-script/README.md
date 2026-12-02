@@ -91,9 +91,14 @@ the CI `windows` job and the T480 check it on Windows.
   runs out, D321). A frame runs under a deadline (4 ms); `while (true) {}` is
   interrupted and the last good uniforms stay in force. Three faulted frames
   in a row disable the script until the host is rebuilt, which a reload does.
+  What the host keeps outside the engine's heap is bounded too (D680): a
+  console line is clipped at 4 KiB, at most 16,384 control writes are queued
+  a frame, and a script publishes at most 1,024 uniforms.
 - **Two kinds of error.** A malformed call (a non-number, five components, a
   uniform named `TIME`) throws a JavaScript `TypeError`; a name that matches
-  nothing logs one console error and carries on.
+  nothing logs one console line and carries on: a warning for a control,
+  group or input the scene lacks (D193), an error for a callback that was
+  never defined.
 - **Script uniforms are compiled in at load, and only then** (D62, D161):
   the app runs the script's first frame before building the player, so
   `setUniform` names from `setup()` or the first `update` are declared in
@@ -103,7 +108,9 @@ the CI `windows` job and the T480 check it on Windows.
 - **Meta controls** (D160): `setControl("meta/brightness", v)` (or
   `{ bank: "meta" }`) and the randomize/default/group calls are queued like
   any control write and applied to the meta bank passed to `frame`, with the
-  same clamping and toggle rules. Unknown meta names are one console error.
+  same clamping and toggle rules. Values are the stored `0..1` ones, 0.5
+  neutral (D578), and the names from before D578 are aliases. Unknown meta
+  names are one console warning.
   Scripts cannot read meta values (R16: Synesthesia documents writes only).
 - **Promise callbacks** (D322): `then` callbacks and the rest of an `async`
   function after an `await` run at the end of the frame that queued them,
@@ -111,8 +118,10 @@ the CI `windows` job and the T480 check it on Windows.
 - **Event threshold**: "on" is `value >= 0.5`. A handler takes the current
   value as its previous one on frame one, so edge handlers do not fire just
   because the scene started.
-- **Name matching** is `strobe_scene::names::normalize`: case-insensitive,
-  ignoring `_`, `-` and spaces.
+- **Name matching** is `ControlBank::find`'s: the exact name first, then
+  `strobe_scene::names::normalize` (case-insensitive, ignoring `_`, `-` and
+  spaces), which reaches the first of two names equal once normalised
+  (D196, D680).
 - The shipped `11-script-orbits` drives its picture through `setControl`,
   because the bench runs no scripts (D62).
 
@@ -132,8 +141,9 @@ IDs given here; a gap with no ID is by design, with its decision named.
   The grid size is a Strobe choice (Q14).
 - `meta/` writes are applied to the meta bank (D160), and the output post
   stage renders from it (D180): master, invert, brightness, gamma, contrast,
-  hue, saturation and the mirrors change the picture. How each matches
-  Synesthesia's is known (R16) and differs; see C-01.
+  hue, saturation and the mirrors change the picture. Since D578 it follows
+  Synesthesia's order, methods, names and stored values; the reactivity and
+  audio-speed ranges are still unmeasured (C-01).
 - `_click` is left, right, middle held, the same reading `strobe-gfx` gets;
   a real Synesthesia script tests `_click.x > 0.5` for the left button (R12).
 - The conformance tests are written per documented API surface; Q14 in

@@ -21,17 +21,19 @@
 //! where a number is required, five components, a uniform named `TIME`)
 //! throws a JavaScript `TypeError`, so the script's author gets a line
 //! number and a script that expects it can catch it. A *name that matches
-//! nothing* (a control that was renamed, a callback that was never
-//! defined) logs one console error and carries on, because scripts are
+//! nothing* logs one console line and carries on, because scripts are
 //! shared between scene variants and a missing control should not take the
 //! whole script down; "one" matters because the call may sit in `update`
-//! and run sixty times a second.
+//! and run sixty times a second. A control, group or input the scene lacks
+//! is a warning (D193: template scripts name controls their scene does not
+//! have); a callback that was never defined is an error, since nothing
+//! will ever run.
 
 use crate::events::{EventKind, Handler};
 use crate::inputs::{FINAL_PASS_BYTES, FINAL_PASS_HEIGHT, FINAL_PASS_WIDTH};
 use crate::output::ConsoleLevel;
-use crate::shared::{Command, Shared, Target};
-use crate::uniforms::SetOutcome;
+use crate::shared::{Command, Shared, Target, find};
+use crate::uniforms::{MAX_SCRIPT_UNIFORMS, SetOutcome};
 use rquickjs::function::{Opt, Rest};
 use rquickjs::object::Property;
 use rquickjs::{Coerced, Ctx, Exception, FromJs, Function, Object, Result, Value};
@@ -225,7 +227,10 @@ fn read_options<'js>(ctx: &Ctx<'js>, value: Option<&Value<'js>>) -> Result<Optio
         return Ok(Options::default());
     };
     let dimension = match object.get::<_, Option<f64>>("dimension")? {
-        Some(d) if d.is_finite() && d >= 0.0 => Some(d as usize),
+        // No control has more than three components, and the bank ignores
+        // a dimension past its own; capping it here keeps the bank's
+        // `dimension + offset` from overflowing on `1e300`.
+        Some(d) if d.is_finite() && d >= 0.0 => Some(d.min(MAX_CONTROL_COMPONENTS as f64) as usize),
         Some(_) => {
             return Err(Exception::throw_type(
                 ctx,
@@ -262,22 +267,41 @@ fn split_meta(name: &str) -> (bool, &str) {
     }
 }
 
+/// The name tables for one bank.
+struct Tables<'a> {
+    /// Exact control names.
+    exact: &'a HashMap<String, usize>,
+    /// Normalised control names.
+    controls: &'a HashMap<String, usize>,
+    /// Normalised group names.
+    groups: &'a HashMap<String, Vec<usize>>,
+    /// Where a write is queued.
+    target: Target,
+}
+
+impl Tables<'_> {
+    /// The control `name` reaches: exact first, then normalised.
+    fn control(&self, name: &str) -> Option<usize> {
+        find(self.exact, self.controls, name)
+    }
+}
+
 /// The name tables and queue target for `bank`.
-fn tables(
-    shared: &Shared,
-    bank: Bank,
-) -> (
-    &HashMap<String, usize>,
-    &HashMap<String, Vec<usize>>,
-    Target,
-) {
+fn tables(shared: &Shared, bank: Bank) -> Tables<'_> {
+    let names = &shared.names;
     match bank {
-        Bank::Scene => (&shared.names.controls, &shared.names.groups, Target::Scene),
-        Bank::Meta => (
-            &shared.names.meta_controls,
-            &shared.names.meta_groups,
-            Target::Meta,
-        ),
+        Bank::Scene => Tables {
+            exact: &names.control_exact,
+            controls: &names.controls,
+            groups: &names.groups,
+            target: Target::Scene,
+        },
+        Bank::Meta => Tables {
+            exact: &names.meta_exact,
+            controls: &names.meta_controls,
+            groups: &names.meta_groups,
+            target: Target::Meta,
+        },
     }
 }
 
@@ -311,15 +335,15 @@ fn control_write<'js>(
         true,
     )?;
     let mut state = shared.state.borrow_mut();
-    let (controls, _, target) = tables(shared, bank);
-    match controls.get(&normalize(bare)) {
-        Some(&index) => {
+    let tables = tables(shared, bank);
+    match tables.control(bare) {
+        Some(index) => {
             let mut values = [0.0_f32; MAX_CONTROL_COMPONENTS];
             for (slot, source) in values.iter_mut().zip(components.slice()) {
                 *slot = *source;
             }
-            state.commands.push(Command::Set {
-                target,
+            state.queue(Command::Set {
+                target: tables.target,
                 index,
                 dimension: options.dimension,
                 values,
@@ -346,12 +370,12 @@ enum Operation {
 fn control_operation(shared: &Shared, function: &str, name: &str, operation: Operation) {
     let (prefixed, bare) = split_meta(name);
     let bank = if prefixed { Bank::Meta } else { Bank::Scene };
-    let (controls, _, target) = tables(shared, bank);
+    let tables = tables(shared, bank);
     let mut state = shared.state.borrow_mut();
-    match controls.get(&normalize(bare)) {
-        Some(&index) => state.commands.push(match operation {
-            Operation::Randomize => Command::Randomize(target, index),
-            Operation::Default => Command::Default(target, index),
+    match tables.control(bare) {
+        Some(index) => state.queue(match operation {
+            Operation::Randomize => Command::Randomize(tables.target, index),
+            Operation::Default => Command::Default(tables.target, index),
         }),
         None => state.log_once(
             ConsoleLevel::Warn,
@@ -364,14 +388,14 @@ fn control_operation(shared: &Shared, function: &str, name: &str, operation: Ope
 fn group_operation(shared: &Shared, function: &str, name: &str, operation: Operation) {
     let (prefixed, bare) = split_meta(name);
     let bank = if prefixed { Bank::Meta } else { Bank::Scene };
-    let (_, groups, target) = tables(shared, bank);
+    let tables = tables(shared, bank);
     let mut state = shared.state.borrow_mut();
-    match groups.get(&normalize(bare)) {
+    match tables.groups.get(&normalize(bare)) {
         Some(members) => {
             for &index in members {
-                state.commands.push(match operation {
-                    Operation::Randomize => Command::Randomize(target, index),
-                    Operation::Default => Command::Default(target, index),
+                state.queue(match operation {
+                    Operation::Randomize => Command::Randomize(tables.target, index),
+                    Operation::Default => Command::Default(tables.target, index),
                 });
             }
         }
@@ -399,7 +423,7 @@ fn register_handler<'js>(
     target: &str,
     callback: &Value<'js>,
 ) -> Result<()> {
-    let Some(&source) = shared.names.sources.get(&normalize(target)) else {
+    let Some(source) = shared.names.source(target) else {
         shared.state.borrow_mut().log_once(
             ConsoleLevel::Warn,
             &format!("{function}: no input named `{target}`"),
@@ -538,7 +562,10 @@ pub(crate) fn stage_uniform<'js>(
     name: &str,
     components: &[Value<'js>],
 ) -> Result<()> {
-    if !is_glsl_identifier(name) || is_reserved(name) || shared.names.control_exact.contains(name) {
+    if !is_glsl_identifier(name)
+        || is_reserved(name)
+        || shared.names.control_exact.contains_key(name)
+    {
         return Err(Exception::throw_type(
             ctx,
             &format!(
@@ -557,6 +584,13 @@ pub(crate) fn stage_uniform<'js>(
                 "setUniform: `{name}` was first set as a {} and keeps that type; a different \
                  number of components was padded or truncated",
                 ty.glsl()
+            ),
+        ),
+        SetOutcome::Full => state.log_once(
+            ConsoleLevel::Error,
+            &format!(
+                "setUniform: a script may publish at most {MAX_SCRIPT_UNIFORMS} uniforms; any \
+                 further name is ignored"
             ),
         ),
         SetOutcome::Refused => state.log_once(
