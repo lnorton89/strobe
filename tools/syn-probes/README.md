@@ -51,9 +51,18 @@ no scripts, so it reports `probe_inputs` as failed, C-05).
 
 ## The T480 run
 
-1. Copy the six `.synScene` folders into Synesthesia's user scene folder.
-   Note whether OSC input is on and its port (Settings); turning it on is a
-   settings change, so ask the owner first, and fall back to clicks without it.
+1. **Needs a signed-in, licensed Synesthesia.** The T480's trial (1.25.4,
+   2026-12-02) lists user scenes with a padlock and plays none of them, and
+   its Settings have no OSC section. Synesthesia finds user scenes only in a
+   folder added under Settings > Scene Folders (copies in
+   `%LOCALAPPDATA%\Synesthesia\Scenes` never appeared; there is no import),
+   which is a settings change: ask the owner, and remove the folder after.
+   With a folder added, all six probes listed, so each `scene.json` parsed,
+   `probe_unknown_keys` and `probe_untyped_vec3` included. Note whether OSC
+   input is on and its port; turning it on is a settings change too, so ask
+   first, and fall back to clicks without it. The Transition meta control
+   needs Settings > Legacy Features > the transition button
+   (`ENABLE_TRANSITION_BUTTON`).
 2. **Envelopes.** Open `probe_envelopes`. Click `bang_a` once, wait two
    seconds, turn on freeze, capture, read (8 rows). Freeze off. The same for
    `bang_b`. Then drag `slide` from 0 to its right end in one quick move (or
