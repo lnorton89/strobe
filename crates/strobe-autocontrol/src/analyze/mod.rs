@@ -236,7 +236,8 @@ fn named_hit(named: &consts::Named) -> Option<Hit> {
         return None;
     }
     let loop_count = named.loop_bound;
-    if loop_count && !(4.0..=4096.0).contains(&named.value) {
+    // A count is a whole number (see `expr::loop_hit`).
+    if loop_count && (!(4.0..=4096.0).contains(&named.value) || named.value.fract() != 0.0) {
         return None;
     }
     let name = readable(&named.name);
@@ -497,6 +498,28 @@ vec4 renderMain() {
             "quality group"
         );
         assert_eq!(analysis.candidates[0].value_type, ValueType::Int, "an int");
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_bound_that_is_not_a_whole_number_is_not_a_count() -> Result<()> {
+        let code = "\
+#define REACH 10.5
+vec4 renderMain() {
+    float a = 0.0;
+    for (float t = 0.0; t < REACH; t += 0.5) { a += 0.01; }
+    return vec4(a);
+}
+";
+        let analysis = analyse_one(code)?;
+        assert!(
+            analysis
+                .candidates
+                .iter()
+                .all(|c| !matches!(c.value_type, ValueType::Count | ValueType::Int)),
+            "REACH is not a count of iterations: {:?}",
+            summary(&analysis)
+        );
         Ok(())
     }
 

@@ -209,7 +209,9 @@ pub(super) fn loop_hit(scan: &Scan<'_>, found: &Loop) -> Option<Hit> {
         return None;
     }
     let num = parse_number(scan.t(bound))?;
-    if !(4.0..=4096.0).contains(&num.value) {
+    // A count is a whole number: `floor(n + 0.5)` would move a bound like
+    // `6.2832` at its default, changing the picture the control starts at.
+    if !(4.0..=4096.0).contains(&num.value) || num.value.fract() != 0.0 {
         return None;
     }
     let (start, end) = (scan.start(bound), scan.end(bound));
@@ -1066,6 +1068,10 @@ mod tests {
             "for (int i = 0; i < n; i++) { x += 1.0; }",
             "for (int i = 64; i > 0; i--) { x += 1.0; }",
             "for (int i = 0; j < 64; i++) { x += 1.0; }",
+            // Not a count: rounding the bound changes the loop at its
+            // default (6.2832 becomes 6.0, a gap in the ring).
+            "for (float a = 0.0; a < 6.2832; a += 0.1) { x += a; }",
+            "for (float d = 0.0; d < 10.5; d += 0.5) { x += d; }",
         ] {
             let code = in_main(body);
             let scan = Scan::new("f.glsl", &code);
