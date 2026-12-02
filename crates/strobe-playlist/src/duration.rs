@@ -378,6 +378,10 @@ fn parse_units(text: &str, lower: &str, base: usize) -> Result<DurationSpec, Dur
         if !is_decimal(number) {
             return Err(fail(start, SHAPE));
         }
+        // A space may sit between a number and its unit: `3 m`.
+        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
+            pos += 1;
+        }
         let unit_start = pos;
         while bytes.get(pos).is_some_and(u8::is_ascii_alphabetic) {
             pos += 1;
@@ -426,6 +430,18 @@ fn finish_seconds(text: &str, base: usize, seconds: f64) -> Result<DurationSpec,
 mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
+
+    #[test]
+    fn a_space_between_a_number_and_its_unit_is_allowed() -> Result<()> {
+        assert_eq!(secs("3 m")?, 180.0, "a space before the unit");
+        assert_eq!(secs("1h 30 m")?, 5400.0, "spaces between and inside parts");
+        assert_eq!(secs("90 s")?, 90.0, "seconds");
+        assert!(
+            DurationSpec::parse("3 4m").is_err(),
+            "two numbers in a row are still refused"
+        );
+        Ok(())
+    }
 
     fn secs(text: &str) -> Result<f64> {
         match DurationSpec::parse(text)? {
