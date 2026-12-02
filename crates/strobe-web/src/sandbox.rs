@@ -6,7 +6,7 @@
 //
 // Dependencies: strobe-gfx (player), strobe-scene (scene, controls,
 //               presets, synthetic audio), strobe-audio (analyser),
-//               serde_json
+//               strobe-autocontrol (Generate controls), serde_json
 // ============================================================================
 
 //! The sandbox engine.
@@ -103,6 +103,8 @@ struct Audio {
     source: AudioSource,
     analyzer: Analyzer,
     scalars: Vec<f32>,
+    /// [`silent_scalars`], made once: silence is copied in each frame.
+    silent: Vec<f32>,
     spectrum: Vec<[f32; 4]>,
     level_trail: Vec<[f32; 4]>,
     /// The analyser's Shadertoy texture bytes while live, empty otherwise
@@ -126,6 +128,7 @@ impl Audio {
             source: AudioSource::Synthetic,
             analyzer: Analyzer::new(sample_rate),
             scalars: silent_scalars(),
+            silent: silent_scalars(),
             spectrum: vec![SILENT_TEXEL; SPECTRUM_TEXELS],
             level_trail: vec![[0.0; 4]; TRAIL_TEXELS],
             shadertoy: Vec::new(),
@@ -153,7 +156,8 @@ impl Audio {
                 self.shadertoy.clone_from(&frame.shadertoy);
             }
             AudioSource::Silent => {
-                self.scalars = silent_scalars();
+                // In place: a frame path does not allocate.
+                self.scalars.clone_from(&self.silent);
                 self.spectrum.fill(SILENT_TEXEL);
                 self.level_trail.fill([0.0; 4]);
                 self.shadertoy.clear();
@@ -179,7 +183,10 @@ pub struct FrameRequest {
     pub dt: f32,
     /// Frames since the scene started.
     pub frame: u64,
-    /// The mouse, already in render pixels with the origin bottom-left.
+    /// The mouse in canvas pixels with the origin bottom-left (`muv` and
+    /// `muvc` are recomputed): [`Sandbox::frame`] maps it into the picture
+    /// through [`canvas_mouse`], which differs from the canvas for a scene
+    /// that pins its size (D280).
     pub mouse: Mouse,
     /// The wall clock, for `strobe_Date`.
     pub unix_seconds: f64,
@@ -189,7 +196,10 @@ pub struct FrameRequest {
 pub struct Sandbox {
     gl: Gl,
     caps: Caps,
+    /// The canvas, which the picture is presented into.
     size: [i32; 2],
+    /// The largest render side: the driver's texture limit, at most 8192.
+    limit: i32,
     scene: Option<Loaded>,
     audio: Audio,
     /// A Generate controls in progress. Dropping it cancels it.
@@ -212,11 +222,14 @@ fn generate_options() -> GenerateOptions {
 impl Sandbox {
     /// A sandbox drawing into `gl`'s default framebuffer at `size` pixels.
     pub fn new(gl: Gl, size: [i32; 2], sample_rate: u32) -> Self {
+        const MAX: i32 = 8192;
         let caps = Caps::from_info(gl.info());
+        let limit = caps.info.max_texture_size.clamp(1, MAX);
         Self {
             gl,
             caps,
             size: clamp_size(size),
+            limit,
             scene: None,
             audio: Audio::new(sample_rate),
             generating: None,
@@ -261,7 +274,7 @@ impl Sandbox {
             &self.gl,
             &self.caps,
             &scene,
-            self.size,
+            fit_size(self.size, self.limit),
             Options::default(),
             &extras,
         )
@@ -292,9 +305,10 @@ impl Sandbox {
     }
 
     /// What the loaded scene names that is not here, as a JSON array of
-    /// lines: an `IMAGES` picture the page has not added, a cube map or
-    /// `MEDIA`, which the browser does not load. `[]` when nothing is
-    /// missing or with no scene.
+    /// lines: an `IMAGES` picture, cube face or still `MEDIA` picture the
+    /// page has not added or that would not decode, and a `MEDIA` folder,
+    /// which the browser does not play. `[]` when nothing is missing or
+    /// with no scene.
     pub fn notes_json(&self) -> String {
         let notes = self.scene.as_ref().map_or(&[][..], |scene| &scene.notes);
         json!(notes).to_string()
@@ -339,8 +353,8 @@ impl Sandbox {
 
     /// Applies a preset's text to the scene's controls as targets, as the
     /// app does (a smoothed control eases to it). Returns what could not be
-    /// applied, one line each. Its meta channel is ignored: the sandbox has
-    /// no meta controls.
+    /// applied, one line each. Its meta and media channels are ignored: the
+    /// sandbox has no meta controls and no media picker.
     pub fn apply_preset(&mut self, text: &str) -> Result<Vec<String>, String> {
         let mut preset = Preset::from_text(text).map_err(|e| format!("preset: {e}"))?;
         preset.channels.meta = false;
@@ -595,7 +609,7 @@ impl Sandbox {
         if let Some(scene) = &mut self.scene {
             scene
                 .player
-                .resize_keeping(size)
+                .resize_keeping(fit_size(size, self.limit))
                 .map_err(|e| e.to_string())?;
         }
         self.size = size;
@@ -629,10 +643,11 @@ impl Sandbox {
             level_trail: &self.audio.level_trail,
             shadertoy: Some(&self.audio.shadertoy),
         });
+        let mouse = canvas_mouse(request.mouse, self.size, scene.player.render_size());
         scene.player.render(&FrameInputs {
             time: request.time,
             frame: request.frame,
-            mouse: request.mouse,
+            mouse,
             audio: &self.audio.scalars,
             controls: &scene.controls,
             transitions: &scene.transitions,
@@ -640,8 +655,9 @@ impl Sandbox {
         scene.player.present(self.size);
     }
 
-    /// The finished frame as RGBA8, top row first: the page's thumbnail
-    /// and the tests' look at the picture. Empty with no scene.
+    /// The finished frame as RGBA8, top row first: the native tests' look at
+    /// the picture (the page takes its thumbnails from the canvas). Empty
+    /// with no scene.
     pub fn read_output(&self) -> Vec<u8> {
         self.scene
             .as_ref()
@@ -652,7 +668,9 @@ impl Sandbox {
     pub fn render_size(&self) -> [i32; 2] {
         self.scene
             .as_ref()
-            .map_or(self.size, |scene| scene.player.render_size())
+            .map_or(fit_size(self.size, self.limit), |scene| {
+                scene.player.render_size()
+            })
     }
 }
 
@@ -674,9 +692,10 @@ fn progress_json(job: &Job) -> String {
 }
 
 /// A path's file name: the page keeps no folders, so a picture a scene
-/// names by `images/sky.png` is found as `sky.png` too.
+/// names by `images/sky.png` (or `images\sky.png`, as a scene written on
+/// Windows may) is found as `sky.png` too.
 fn base_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Uploads each picture the scene names that the page holds, found by the
@@ -779,8 +798,91 @@ pub fn extra_type(dims: usize) -> Option<ExtraType> {
     }
 }
 
-/// A canvas size the player accepts: at least one pixel, at most 8192.
+/// A canvas size: at least one pixel each way.
 fn clamp_size(size: [i32; 2]) -> [i32; 2] {
-    const MAX: i32 = 8192;
-    size.map(|n| n.clamp(1, MAX))
+    size.map(|n| n.max(1))
+}
+
+/// `size` as a render size the driver can allocate: each side `1..=limit`,
+/// scaled down whole so the picture keeps its shape (`present` letterboxes
+/// it into the canvas). WebGL 2 promises only 2048 and many GPUs 4096; a
+/// fullscreen canvas on a wide screen is more.
+pub fn fit_size(size: [i32; 2], limit: i32) -> [i32; 2] {
+    let [w, h] = clamp_size(size);
+    let limit = limit.max(1);
+    let longest = w.max(h);
+    if longest <= limit {
+        return [w, h];
+    }
+    let scale = f64::from(limit) / f64::from(longest);
+    [w, h].map(|n| ((f64::from(n) * scale).round() as i32).clamp(1, limit))
+}
+
+/// The script uniforms the worker reported, `[[name, dims], ...]`, as the
+/// player declares them.
+pub fn parse_extras(json: &str) -> Result<Vec<(String, ExtraType)>, String> {
+    // Refused, not skipped: `set_script_uniforms` takes four floats per
+    // uniform in this order, so a dropped one would shift every later one.
+    serde_json::from_str::<Vec<(String, usize)>>(json)
+        .map_err(|e| format!("script uniforms: {e}"))?
+        .into_iter()
+        .map(|(name, dims)| match extra_type(dims) {
+            Some(ty) => Ok((name, ty)),
+            None => Err(format!(
+                "script uniform `{name}` has {dims} components; 1 to 4 are allowed"
+            )),
+        })
+        .collect()
+}
+
+/// The page's pointer, in canvas pixels with the origin bottom-left, in
+/// the render pixels of a picture `present` letterboxes into the canvas.
+pub fn canvas_mouse(mouse: Mouse, canvas: [i32; 2], render: [i32; 2]) -> Mouse {
+    // As the app's `mouse::to_render` does for the window, and as
+    // `ScenePlayer::present` draws: scaled to fit, centred.
+    let (cw, ch) = (canvas[0].max(1) as f32, canvas[1].max(1) as f32);
+    let (w, h) = (render[0].max(1) as f32, render[1].max(1) as f32);
+    let scale = (cw / w).min(ch / h);
+    let (left, bottom) = ((cw - w * scale) / 2.0, (ch - h * scale) / 2.0);
+    let to_render = |x: f32, y: f32| {
+        [
+            ((x - left) / scale).clamp(0.0, w),
+            ((y - bottom) / scale).clamp(0.0, h),
+        ]
+    };
+    let [x, y] = to_render(mouse.mouse[0], mouse.mouse[1]);
+    // The click's sign says whether a button is held; zero is no click yet.
+    let [cx, cy] = if mouse.mouse[2] == 0.0 && mouse.mouse[3] == 0.0 {
+        [0.0, 0.0]
+    } else {
+        let sign = if mouse.mouse[2] < 0.0 || mouse.mouse[3] < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        to_render(mouse.mouse[2].abs(), mouse.mouse[3].abs()).map(|v| v * sign)
+    };
+    Mouse {
+        mouse: [x, y, cx, cy],
+        click: mouse.click,
+        muv: [x / w, y / h],
+        muvc: [(x - 0.5 * w) / h, (y - 0.5 * h) / h],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_found_by_its_file_name_whichever_separator() -> anyhow::Result<()> {
+        assert_eq!(base_name("sky.png"), "sky.png", "a bare name");
+        assert_eq!(base_name("images/sky.png"), "sky.png", "a folder, slash");
+        assert_eq!(
+            base_name(r"images\sky.png"),
+            "sky.png",
+            "a folder written on Windows"
+        );
+        Ok(())
+    }
 }

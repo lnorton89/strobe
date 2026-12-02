@@ -3,7 +3,8 @@
 // Description:  The wasm-bindgen surface the /play page calls: a canvas's
 //               WebGL2 context wrapped as a Sandbox.
 //
-// Dependencies: wasm-bindgen, js-sys, web-sys; crate::sandbox
+// Dependencies: wasm-bindgen, js-sys, web-sys, serde_json, log;
+//               strobe-gfx, strobe-scene; crate::sandbox
 // ============================================================================
 
 //! The JavaScript API.
@@ -13,7 +14,7 @@
 //! come back as `Err(string)`, which wasm-bindgen throws as a JavaScript
 //! exception the page catches and shows in the editor.
 
-use crate::sandbox::{AudioSource, FrameRequest, Sandbox, extra_type};
+use crate::sandbox::{AudioSource, FrameRequest, Sandbox, parse_extras};
 use strobe_gfx::Mouse;
 use strobe_gfx::gl::Gl;
 use wasm_bindgen::JsCast;
@@ -120,12 +121,7 @@ impl Engine {
         assets: JsValue,
         extras: &str,
     ) -> Result<String, String> {
-        let extras: Vec<(String, strobe_scene::assemble::ExtraType)> =
-            serde_json::from_str::<Vec<(String, usize)>>(extras)
-                .map_err(|e| format!("script uniforms: {e}"))?
-                .into_iter()
-                .filter_map(|(name, dims)| extra_type(dims).map(|ty| (name, ty)))
-                .collect();
+        let extras = parse_extras(extras)?;
         let file = |name: &str| file_text(&files, name);
         let asset = |name: &str| asset_bytes(&assets, name);
         self.sandbox.load(title, file, asset, extras)
@@ -178,8 +174,9 @@ impl Engine {
             .generate_apply(title, |name| file_text(&files, name), choices)
     }
 
-    /// What the scene names that is not here (a picture not added, a cube
-    /// map), as a JSON array of lines.
+    /// What the scene names that is not here (a picture, cube face or
+    /// `MEDIA` still not added or not decodable, a `MEDIA` folder), as a
+    /// JSON array of lines.
     #[wasm_bindgen(js_name = notesJson)]
     pub fn notes_json(&self) -> String {
         self.sandbox.notes_json()
@@ -233,7 +230,10 @@ impl Engine {
         self.sandbox.control_outputs_json()
     }
 
-    /// The script uniforms the scene was built with, as JSON.
+    /// The script uniforms the scene was built with, as JSON. Declared in
+    /// the page's `engine.ts` but not called there today; kept for the
+    /// page's debugging and checked by the native tests through
+    /// `Sandbox::extras_json`.
     #[wasm_bindgen(js_name = extrasJson)]
     pub fn extras_json(&self) -> String {
         self.sandbox.extras_json()
@@ -310,11 +310,12 @@ impl Engine {
     }
 
     /// Draws one frame. `mouse` is `[x, y, click x, click y, left, right,
-    /// middle]` in render pixels from the bottom left, the click position
-    /// negated while no button is held, as `_mouse` wants it.
+    /// middle]` in canvas pixels from the bottom left, the click position
+    /// negated while no button is held, as `_mouse` wants it; the sandbox
+    /// maps it into the picture.
     #[expect(
         clippy::too_many_arguments,
-        reason = "a flat call keeps the per-frame crossing allocation-free"
+        reason = "flat numbers cross the JS boundary without building an object each frame"
     )]
     pub fn frame(
         &mut self,
