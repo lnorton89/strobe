@@ -22,7 +22,12 @@
 //!   edit keep their values ([`ControlBank::carry_unchanged_from`]).
 //! - **Audio has three sources.** The synthetic 120 BPM track the bench
 //!   uses, live samples the page pushes from the microphone or a file
-//!   through the same [`Analyzer`] the app runs, or silence.
+//!   through the same [`Analyzer`] the app runs, or silence. Live audio
+//!   gives Shadertoy scenes the analyser's browser-matched bytes, as the
+//!   app's capture does; the other two leave that texture to the player,
+//!   which resamples it from the spectrum, as the app does without a
+//!   device. Silence is the app's silent frame: a flat spectrum and the
+//!   waveform at its middle.
 //! - **Scripts run in the page.** QuickJS is C and does not build for
 //!   `wasm32-unknown-unknown`, so `script.js` runs in a Web Worker behind a
 //!   shim of the script API (D524). The engine's part is the uniforms the
@@ -100,7 +105,14 @@ struct Audio {
     scalars: Vec<f32>,
     spectrum: Vec<[f32; 4]>,
     level_trail: Vec<[f32; 4]>,
+    /// The analyser's Shadertoy texture bytes while live, empty otherwise
+    /// (the player then resamples `spectrum`).
+    shadertoy: Vec<u8>,
 }
+
+/// A silent spectrum texel: no level in any channel and the waveform
+/// channel at its middle, as `strobe_audio`'s silent frame holds it.
+const SILENT_TEXEL: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 
 /// The texture widths and trail length the bench uses for the synthetic
 /// track; the analyser's default layout matches them (D269).
@@ -114,8 +126,9 @@ impl Audio {
             source: AudioSource::Synthetic,
             analyzer: Analyzer::new(sample_rate),
             scalars: silent_scalars(),
-            spectrum: vec![[0.0; 4]; SPECTRUM_TEXELS],
+            spectrum: vec![SILENT_TEXEL; SPECTRUM_TEXELS],
             level_trail: vec![[0.0; 4]; TRAIL_TEXELS],
+            shadertoy: Vec::new(),
         }
     }
 
@@ -130,17 +143,20 @@ impl Audio {
                     &mut self.level_trail,
                     TRAIL_SECONDS,
                 );
+                self.shadertoy.clear();
             }
             AudioSource::Live => {
                 let frame = self.analyzer.analyze(dt);
                 self.scalars.clone_from(&frame.scalars);
                 self.spectrum.clone_from(&frame.spectrum);
                 self.level_trail.clone_from(&frame.level_trail);
+                self.shadertoy.clone_from(&frame.shadertoy);
             }
             AudioSource::Silent => {
                 self.scalars = silent_scalars();
-                self.spectrum.fill([0.0; 4]);
+                self.spectrum.fill(SILENT_TEXEL);
                 self.level_trail.fill([0.0; 4]);
+                self.shadertoy.clear();
             }
         }
     }
@@ -611,7 +627,7 @@ impl Sandbox {
         scene.player.upload_audio(&AudioTextures {
             spectrum: &self.audio.spectrum,
             level_trail: &self.audio.level_trail,
-            shadertoy: None,
+            shadertoy: Some(&self.audio.shadertoy),
         });
         scene.player.render(&FrameInputs {
             time: request.time,
