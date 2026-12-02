@@ -42,7 +42,7 @@ pub fn set_member(json: &str, key: &str, value: &str) -> Result<String, WriteErr
     let prefix = json.len() - body.len();
     let members = scan::members(body).ok_or(WriteError::NotAnObject)?;
     let mut out = String::with_capacity(json.len() + value.len() + 16);
-    if let Some(found) = members.members.iter().find(|m| m.key == key) {
+    if let Some(found) = members.members.iter().rev().find(|m| m.key == key) {
         out.push_str(json.get(..prefix + found.value.start).unwrap_or_default());
         out.push_str(value);
         out.push_str(json.get(prefix + found.value.end..).unwrap_or_default());
@@ -206,6 +206,21 @@ mod scan {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_repeated_key_is_set_where_a_reader_looks() -> Result<()> {
+        // serde_json keeps the last of two equal keys, so that is the one
+        // that must change, or the write would not show on reading back.
+        let text = r#"{"TAGS": ["a"], "TAGS": ["b"]}"#;
+        let written = set_member(text, "TAGS", r#"["c"]"#)?;
+        let value: Value = serde_json::from_str(&written)?;
+        assert_eq!(
+            value.get("TAGS"),
+            Some(&serde_json::json!(["c"])),
+            "read back after writing: {written}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_member_is_replaced_in_place_or_added_last() -> Result<()> {
