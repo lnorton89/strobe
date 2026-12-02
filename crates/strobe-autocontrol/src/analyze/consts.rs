@@ -459,7 +459,11 @@ fn examine_uses(scan: &Scan<'_>, named: &Named) -> (usize, bool) {
         // define's name token is inside the directive token and is never
         // visited, so every hit here is a real use.
         uses += 1;
-        let global = scan.brace_depth(i) == 0 && scan.paren_depth(i) == 0;
+        // Anything outside a function body: a global initialiser, inside a
+        // call or not (`float g = sqrt(S);`), or a parameter list, where
+        // the name can only be a parameter's own (`float f(float K)`),
+        // which a pasted `(k)` would break.
+        let global = scan.brace_depth(i) == 0;
         let array_size = (i > 0 && scan.is(i - 1, "[")) || scan.is(i + 1, "]");
         let case_label = i > 0 && scan.is_ident(i - 1, "case");
         let in_const = scan.is_ident(scan.statement_start(i), "const");
@@ -561,6 +565,14 @@ mod tests {
             ("#define N 4\n#if N > 2\n#endif\n", "preprocessor condition"),
             ("#define S 3.0\nconst float T = S * 2.0;\n", "another const"),
             ("#define S 3.0\nfloat g = S;\n", "global initialiser"),
+            (
+                "#define S 3.0\nfloat g = sqrt(S);\n",
+                "global initialiser, inside a call",
+            ),
+            (
+                "const float K = 1.5;\nfloat f(float K) { return K * 2.0; }\nvoid main() { float a = f(K); }\n",
+                "a parameter of the same name",
+            ),
             ("#define S 3.0\n#define S 4.0\n", "defined twice"),
             ("#define S 3.0\n#undef S\n", "undefined"),
         ] {
