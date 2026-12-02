@@ -21,7 +21,8 @@
 //! The rows:
 //!
 //! 1. Spout at the picture's size: the picture's own texture, no draw.
-//! 2. Spout at a fixed 1920x1080: one scaled draw.
+//! 2. Spout at a fixed size other than the picture's (1280x720, or
+//!    1920x1080 when `--size` is 1280x720): one scaled draw.
 //! 3. Blackout: one clear.
 //! 4. NDI: the UYVY pack and its asynchronous readback, with the frames
 //!    until the first picture arrives.

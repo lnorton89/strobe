@@ -76,7 +76,8 @@ use strobe_scene::control::ControlBank;
 #[derive(Parser, Debug)]
 #[command(
     name = "strobe-bench",
-    about = "Render and time every scene in a library"
+    about = "Render and time every scene in a library",
+    group = clap::ArgGroup::new("mode").multiple(false)
 )]
 struct Cli {
     /// Folder of scene folders.
@@ -85,8 +86,8 @@ struct Cli {
     /// Render resolution, WIDTHxHEIGHT.
     #[arg(long, default_value = "640x360")]
     size: String,
-    /// Timed frames per scene.
-    #[arg(long, default_value_t = 60)]
+    /// Timed frames per scene, at least one.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
     frames: u32,
     /// Untimed frames first, so feedback scenes have history.
     #[arg(long, default_value_t = 90)]
@@ -149,24 +150,24 @@ struct Cli {
     /// Check the `textureFinalPass` readback on this context (latency,
     /// cost, busy GPU, resize, lost context) instead of benchmarking the
     /// library; writes `readback.md` (C-04).
-    #[arg(long)]
+    #[arg(long, group = "mode")]
     readback: bool,
     /// Time preparing a `--size` picture for Spout and NDI (the share
     /// stage's scaled draw, blackout, the UYVY pack and its asynchronous
     /// readback) against the first cut's synchronous readback, instead of
     /// benchmarking the library; writes `share.md` (M-06, D573).
-    #[arg(long)]
+    #[arg(long, group = "mode")]
     share: bool,
     /// Time the output post stage, the meta controls, at `--size`: skipped
     /// at neutral, invert alone, and every pixel control at once, instead
     /// of benchmarking the library; writes `post.md` (C-01).
-    #[arg(long)]
+    #[arg(long, group = "mode")]
     post: bool,
     /// Probe the driver at a ladder of sizes (plus `--size`) instead of
     /// benchmarking: does it clear, draw into and read back a target, and
     /// what viewport does it keep. Writes `probe.md`. For a machine whose
     /// frames come out black (D296).
-    #[arg(long)]
+    #[arg(long, group = "mode")]
     probe: bool,
 }
 
@@ -244,6 +245,8 @@ struct Row {
     p95_ms: f64,
     max_ms: f64,
     image: Option<image::RgbaImage>,
+    /// The scene's own frame, before any `--meta`, had a lit pixel.
+    drew: bool,
     error: Option<String>,
 }
 
@@ -342,10 +345,14 @@ fn run(
         };
     }
     if cli.post {
-        let report = post::run(gl, caps, context, size)?;
+        let (report, passed) = post::run(gl, caps, context, size)?;
         println!("{report}");
         std::fs::write(cli.out.join("post.md"), &report)?;
-        return Ok(());
+        return if passed {
+            Ok(())
+        } else {
+            Err(anyhow!("the post stage raised a GL error; see post.md"))
+        };
     }
     if cli.share {
         let (report, passed) = share::run(gl, caps, context, size)?;
@@ -369,6 +376,7 @@ fn run(
     }
     let mut rows = Vec::new();
     let mut sweep: Vec<(String, Vec<Option<f64>>)> = Vec::new();
+    let mut scale_failures: Vec<String> = Vec::new();
     for dir in strobe_scene::load::scan(&cli.library)? {
         let name = strobe_scene::load::folder_title(&dir);
         if cli
@@ -383,6 +391,10 @@ fn run(
             let mut means = vec![row.error.is_none().then_some(row.mean_ms)];
             for &scale in &scales[1..] {
                 let at = bench_scene(gl, caps, &dir, &name, scaled(size, scale), options, cli);
+                if let Some(error) = &at.error {
+                    println!("{name:<28} FAILED at scale {scale}: {error}");
+                    scale_failures.push(format!("{name} at scale {scale}"));
+                }
                 means.push(at.error.is_none().then_some(at.mean_ms));
             }
             sweep.push((name.clone(), means));
@@ -398,11 +410,18 @@ fn run(
                 1000.0 / row.mean_ms.max(0.001)
             ),
         }
+        let mut row = row;
         if let Some(image) = &row.image {
             if is_black(image) {
                 println!("{name:<28} warning: the frame is all black");
             }
-            image.save(cli.out.join(format!("{name}.png")))?;
+            // A frame that cannot be saved fails its scene, not the run
+            // before the report is written.
+            let path = cli.out.join(format!("{name}.png"));
+            if let Err(error) = image.save(&path) {
+                println!("{name:<28} FAILED: saving {}: {error}", path.display());
+                row.error = Some(format!("saving {}: {error}", path.display()));
+            }
         }
         rows.push(row);
     }
@@ -421,17 +440,32 @@ fn run(
     // Every frame and the report are written first, so a failing run still
     // leaves its evidence; then the exit status says it failed, which is
     // what lets CI's bench step catch a scene that no longer compiles (D56).
-    let failed: Vec<&str> = rows
+    verdict(&rows, &scale_failures)
+}
+
+/// The run's exit status from its rows and the failures at the sweep's
+/// other scales.
+fn verdict(rows: &[Row], scale_failures: &[String]) -> Result<()> {
+    if rows.is_empty() {
+        return Err(anyhow!(
+            "no scene was benchmarked: `--library` holds no scene folder, or \
+             `--filter` matched none"
+        ));
+    }
+    let mut failed: Vec<&str> = rows
         .iter()
         .filter(|row| row.error.is_some())
         .map(|row| row.name.as_str())
         .collect();
+    failed.extend(scale_failures.iter().map(String::as_str));
     // A context that draws nothing still times: on the projector mini-PC,
     // a hidden window in a Windows service's session 0 gave all-black
     // frames at a tenth of the real frame time, and the run looked fine.
-    // Every frame black means no number in the report is real.
-    let images: Vec<&image::RgbaImage> = rows.iter().filter_map(|row| row.image.as_ref()).collect();
-    if !images.is_empty() && images.iter().all(|image| is_black(image)) {
+    // Every frame black means no number in the report is real. The
+    // scene's own frame decides, not the saved one: `--meta master=0`
+    // darkens every PNG of a context that drew.
+    let rendered: Vec<&Row> = rows.iter().filter(|row| row.error.is_none()).collect();
+    if !rendered.is_empty() && rendered.iter().all(|row| !row.drew) {
         return Err(anyhow!(
             "every frame is all black, so the context drew nothing and the \
              timings are not real (a window in a session nobody sees, such as \
@@ -446,7 +480,7 @@ fn run(
         Err(anyhow!(
             "{} of {} scenes failed: {}",
             failed.len(),
-            rows.len(),
+            rows.len() + scale_failures.len(),
             failed.join(", ")
         ))
     }
@@ -462,21 +496,21 @@ fn is_black(image: &image::RgbaImage) -> bool {
 /// `--scales`: fractions of the size, each in `0.05..=1` (a scale above 1
 /// is a bigger `--size`).
 fn parse_scales(text: &str) -> Result<Vec<f32>> {
-    let scales = text
-        .split(',')
+    // `split` yields at least one part, and an empty one fails to parse,
+    // so the result is never empty.
+    text.split(',')
         .map(|part| {
-            let scale: f32 = part.trim().parse()?;
+            let scale: f32 = part
+                .trim()
+                .parse()
+                .map_err(|e| anyhow!("--scales: `{}` is not a scale: {e}", part.trim()))?;
             if (0.05..=1.0).contains(&scale) {
                 Ok(scale)
             } else {
                 Err(anyhow!("a scale must be between 0.05 and 1, got {scale}"))
             }
         })
-        .collect::<Result<Vec<_>>>()?;
-    if scales.is_empty() {
-        return Err(anyhow!("--scales needs at least one scale"));
-    }
-    Ok(scales)
+        .collect()
 }
 
 /// `size` times `scale`, each edge at least one pixel.
@@ -485,7 +519,7 @@ fn scaled(size: [i32; 2], scale: f32) -> [i32; 2] {
 }
 
 /// The render-scale sweep as a Markdown table: each scene's mean frame
-/// time at each scale, and what the smallest saves against the first.
+/// time at each scale, and what the last scale saves against the first.
 fn sweep_table(sweep: &[(String, Vec<Option<f64>>)], scales: &[f32], size: [i32; 2]) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -526,11 +560,26 @@ fn sweep_table(sweep: &[(String, Vec<Option<f64>>)], scales: &[f32], size: [i32;
     out
 }
 
+/// `WIDTHxHEIGHT`, each edge `1..=16384`: GL's guaranteed texture size on
+/// any machine this targets is far below that, and the gradient `--post`
+/// and `--share` build is `w * h * 4` bytes before the driver is asked.
 fn parse_size(text: &str) -> Result<[i32; 2]> {
+    const LARGEST: i32 = 16384;
     let (w, h) = text
         .split_once(['x', 'X'])
-        .ok_or_else(|| anyhow!("size must be WIDTHxHEIGHT, got {text}"))?;
-    Ok([w.trim().parse()?, h.trim().parse()?])
+        .ok_or_else(|| anyhow!("a size must be WIDTHxHEIGHT, got `{text}`"))?;
+    let edge = |part: &str| -> Result<i32> {
+        let value: i32 = part
+            .trim()
+            .parse()
+            .map_err(|e| anyhow!("size `{text}`: `{}`: {e}", part.trim()))?;
+        if (1..=LARGEST).contains(&value) {
+            Ok(value)
+        } else {
+            Err(anyhow!("size `{text}`: each edge must be 1 to {LARGEST}"))
+        }
+    };
+    Ok([edge(w)?, edge(h)?])
 }
 
 /// The player's finished frame drawn through the meta stage with the
@@ -569,6 +618,10 @@ fn bench_scene(
     options: Options,
     cli: &Cli,
 ) -> Row {
+    // Start clean: an earlier scene that failed part-way (a refused
+    // allocation before an incomplete framebuffer) returns before its own
+    // check and leaves its error flag for this one to read.
+    gl.clear_errors();
     let script = dir.join("script.js").is_file();
     let failed = |error: String| Row {
         name: name.to_string(),
@@ -579,6 +632,7 @@ fn bench_scene(
         p95_ms: 0.0,
         max_ms: 0.0,
         image: None,
+        drew: false,
         error: Some(error),
     };
     let scene = match SceneFolder::load(dir) {
@@ -631,7 +685,7 @@ fn bench_scene(
     let mut level_trail = vec![[0.0_f32; 4]; TRAIL_TEXELS];
     let dt = 1.0 / 60.0;
     let mut times = Vec::with_capacity(cli.frames as usize);
-    for frame in 0..u64::from(cli.warmup + cli.frames) {
+    for frame in 0..frame_count(cli.warmup, cli.frames) {
         let time = cli.start + frame as f32 * dt;
         strobe_scene::synthetic::fill(time, &mut audio);
         strobe_scene::synthetic::fill_textures(
@@ -661,26 +715,29 @@ fn bench_scene(
         }
     }
     if let Some(code) = gl.error() {
+        // The first is reported; the rest are cleared so they are not the
+        // next scene's.
+        gl.clear_errors();
         return failed(format!("GL error 0x{code:x}"));
     }
 
     // A scene that pins its final pass (D280) renders at its own size.
     let [width, height] = player.render_size();
+    let own = player.read_output();
+    let drew = own.as_chunks::<4>().0.iter().any(|px| px[..3] != [0, 0, 0]);
     let pixels = match &cli.meta {
-        None => player.read_output(),
+        None => own,
         Some(spec) => match meta_frame(gl, caps, &player, spec) {
             Ok(pixels) => pixels,
             Err(error) => return failed(format!("--meta: {error}")),
         },
     };
-    let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels);
+    let Some(image) = image::RgbaImage::from_raw(width as u32, height as u32, pixels) else {
+        return failed(format!("the frame read back is not {width}x{height}"));
+    };
     times.sort_by(f64::total_cmp);
     let mean_ms = times.iter().sum::<f64>() / times.len().max(1) as f64;
-    let p95_ms = times
-        .get(((times.len() as f64) * 0.95) as usize)
-        .or(times.last())
-        .copied()
-        .unwrap_or(0.0);
+    let p95_ms = p95(&times);
     Row {
         name: name.to_string(),
         script,
@@ -689,9 +746,24 @@ fn bench_scene(
         mean_ms,
         p95_ms,
         max_ms: times.last().copied().unwrap_or(0.0),
-        image,
+        drew,
+        image: Some(image),
         error: None,
     }
+}
+
+/// The 95th percentile of `sorted` (ascending), or 0 when it is empty.
+fn p95(sorted: &[f64]) -> f64 {
+    // Nearest rank: the smallest sample with 95% of them at or below it.
+    // `floor(n * 0.95)` as an index is one rank too high, and the maximum
+    // whenever there are fewer than 20 samples, as in CI's 10-frame run.
+    let rank = ((sorted.len() as f64) * 0.95).ceil() as usize;
+    sorted.get(rank.saturating_sub(1)).copied().unwrap_or(0.0)
+}
+
+/// How many frames a scene renders: the warm-up and the timed ones.
+fn frame_count(warmup: u32, frames: u32) -> u64 {
+    u64::from(warmup) + u64::from(frames)
 }
 
 /// Thumbnails of every rendered scene in a grid, five across.
@@ -816,6 +888,171 @@ mod tests {
         let mut one = black.clone();
         one.put_pixel(3, 3, image::Rgba([0, 0, 1, 255]));
         assert!(!is_black(&one), "one lit pixel is not black");
+        Ok(())
+    }
+
+    fn row(name: &str, error: Option<&str>, image: [u8; 3], drew: bool) -> Row {
+        Row {
+            name: name.to_string(),
+            script: false,
+            compile_ms: 1.0,
+            blocked_ms: 1.0,
+            mean_ms: 1.0,
+            p95_ms: 1.0,
+            max_ms: 1.0,
+            image: error.is_none().then(|| {
+                image::RgbaImage::from_pixel(2, 2, image::Rgba([image[0], image[1], image[2], 255]))
+            }),
+            drew,
+            error: error.map(str::to_string),
+        }
+    }
+
+    /// A headless context, or `None` (after saying so) when none exists here.
+    pub(crate) fn headless() -> Result<Option<strobe_gfx::Headless>> {
+        match strobe_gfx::Headless::new(Api::DesktopCore33) {
+            Ok(headless) => Ok(Some(headless)),
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                Ok(None)
+            }
+            Err(error) => Err(anyhow!("headless context required: {error}")),
+        }
+    }
+
+    #[test]
+    fn an_error_an_earlier_scene_left_does_not_fail_the_next() -> Result<()> {
+        let Some(headless) = headless()? else {
+            return Ok(());
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
+        let Some(dir) = strobe_scene::load::scan(&library)?.into_iter().next() else {
+            return Err(anyhow!("no scene in {}", library.display()));
+        };
+        let cli = Cli::try_parse_from(["strobe-bench", "--frames", "1", "--warmup", "0"])?;
+        // GL_INVALID_VALUE, as a scene that failed in `finish` after a
+        // refused allocation leaves behind.
+        gl.viewport(-1, -1);
+        let row = bench_scene(gl, &caps, &dir, "next", [32, 18], Options::default(), &cli);
+        assert!(row.error.is_none(), "a good scene passes: {:?}", row.error);
+        Ok(())
+    }
+
+    #[test]
+    fn p95_is_the_nearest_rank_not_the_maximum() -> Result<()> {
+        let twenty: Vec<f64> = (1..=20).map(f64::from).collect();
+        assert!(
+            (p95(&twenty) - 19.0).abs() < 1e-9,
+            "p95 of 1..=20 is 19, got {}",
+            p95(&twenty)
+        );
+        let hundred: Vec<f64> = (1..=100).map(f64::from).collect();
+        assert!(
+            (p95(&hundred) - 95.0).abs() < 1e-9,
+            "p95 of 1..=100 is 95, got {}",
+            p95(&hundred)
+        );
+        assert!(
+            (p95(&[7.0]) - 7.0).abs() < 1e-9,
+            "one sample is its own p95"
+        );
+        assert!(p95(&[]).abs() < 1e-9, "no samples is zero");
+        Ok(())
+    }
+
+    #[test]
+    fn the_frame_count_does_not_overflow() -> Result<()> {
+        assert_eq!(
+            frame_count(u32::MAX, 2),
+            u64::from(u32::MAX) + 2,
+            "warm-up plus frames is summed in u64"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_at_another_scale_fails_the_run() -> Result<()> {
+        let rows = [row("a", None, [9, 9, 9], true)];
+        assert!(verdict(&rows, &[]).is_ok(), "a clean run passes");
+        let failures = ["a at 0.5: GL error 0x505".to_string()];
+        let Err(error) = verdict(&rows, &failures) else {
+            return Err(anyhow!(
+                "a scene that fails at a sweep scale must fail the run"
+            ));
+        };
+        assert!(
+            error.to_string().contains("a at 0.5"),
+            "names the scale: {error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_that_benchmarks_no_scene_fails() -> Result<()> {
+        assert!(
+            verdict(&[], &[]).is_err(),
+            "no scene matched, so nothing was measured"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn meta_that_darkens_the_saved_frame_is_not_a_dead_context() -> Result<()> {
+        // `--meta master=0`: the PNG is black, the scene drew.
+        let rows = [row("a", None, [0, 0, 0], true)];
+        assert!(verdict(&rows, &[]).is_ok(), "the scene's own frame was lit");
+        let dead = [row("a", None, [0, 0, 0], false)];
+        assert!(
+            verdict(&dead, &[]).is_err(),
+            "a scene frame that is black still fails"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_size_must_be_two_positive_edges() -> Result<()> {
+        assert_eq!(parse_size("640x360")?, [640, 360], "plain");
+        assert_eq!(parse_size(" 64 X 36 ")?, [64, 36], "spaces and capital X");
+        for bad in ["0x0", "640x-360", "1280x", "x720", "100000x100000", "640"] {
+            let Err(error) = parse_size(bad) else {
+                return Err(anyhow!("{bad} must be refused"));
+            };
+            assert!(
+                error.to_string().contains(bad),
+                "the error names `{bad}`: {error}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_scale_says_which_part() -> Result<()> {
+        assert_eq!(parse_scales("1, 0.5")?, vec![1.0, 0.5], "two scales");
+        for bad in ["1,,0.5", "0", "1.5", "NaN", "-1", "half"] {
+            let Err(error) = parse_scales(bad) else {
+                return Err(anyhow!("{bad} must be refused"));
+            };
+            assert!(error.to_string().contains("scale"), "`{bad}`: {error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zero_frames_and_two_modes_are_refused() -> Result<()> {
+        assert!(
+            Cli::try_parse_from(["strobe-bench", "--frames", "0"]).is_err(),
+            "zero timed frames would report made-up numbers"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe-bench", "--probe", "--readback"]).is_err(),
+            "two modes at once would run only the first"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe-bench", "--readback"]).is_ok(),
+            "one mode is fine"
+        );
         Ok(())
     }
 }
