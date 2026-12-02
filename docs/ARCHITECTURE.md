@@ -260,7 +260,7 @@ threads only ever hand values *to* it.
         reads textureFinalPass from the readback of two frames ago
                                                                   (strobe-script)
      d. ControlBank::tick(dt), for the scene's bank and the meta bank, and
-        Transitions::step(dt): a smooth transition's crossfade (strobe-scene)
+        Transitions::step(dt): a smooth transition's exponential fade (D701) (strobe-scene)
      e. ScenePlayer::upload_audio: spectrum and level-trail texels
      f. ScenePlayer::set_script_uniforms is called with step c's values
      g. ScenePlayer::render(&FrameInputs): every pass, then, only for a
