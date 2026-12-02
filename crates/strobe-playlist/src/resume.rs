@@ -89,7 +89,7 @@ struct Raw {
     section: u32,
     cue: u32,
     #[serde(default)]
-    pass: u32,
+    pass: u64,
     #[serde(default)]
     offset: f64,
 }
@@ -125,7 +125,7 @@ impl ResumePoint {
             identity,
             section: raw.section as usize,
             cue: raw.cue as usize,
-            pass: u64::from(raw.pass),
+            pass: raw.pass,
             offset: raw.offset,
         })
     }
@@ -217,6 +217,20 @@ mod tests {
             pass: 2,
             offset: 37.5,
         }
+    }
+
+    #[test]
+    fn a_pass_past_u32_round_trips() -> Result<()> {
+        let point = ResumePoint {
+            identity: 0x1d0b_8b7d_3c5a_6f21,
+            section: 0,
+            cue: 0,
+            pass: u64::from(u32::MAX) + 7,
+            offset: 0.0,
+        };
+        let back = ResumePoint::from_toml(&point.to_toml())?;
+        assert_eq!(back.pass, point.pass, "the pass written is the pass read");
+        Ok(())
     }
 
     #[test]
