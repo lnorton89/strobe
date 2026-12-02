@@ -939,3 +939,29 @@ fn a_global_initialised_from_a_channel_array_sees_its_value() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_shadertoy_uniform_the_author_redefines_as_a_macro_still_works() -> Result<()> {
+    // On Shadertoy `iTime` is a real uniform, so `#define iTime (iTime*0.5)`
+    // is legal and common (slow the whole shader down). The shim's own
+    // `#define iTime strobe_iTime` made it a macro redefinition, which does
+    // not compile.
+    let code = "#define iTime (iTime * 0.5)\n\
+                #define iResolution (iResolution * 1.0)\n\
+                void mainImage(out vec4 c, in vec2 p) {\n\
+                \x20   c = vec4(iTime, p.x / iResolution.x, 0.0, 1.0);\n\
+                }";
+    let (_, scene) = import_text(&inline(code), "uniform-macro")?;
+    for api in BOTH {
+        // 31 frames: the last has TIME 0.5, so the slowed iTime is 0.25.
+        let Some(frame) = render(api, &scene, 31, full_precision(), |_, _| Ok(()))? else {
+            continue;
+        };
+        let [r, g, _, _] = frame.center();
+        assert!(
+            near(r, 64) && near(g, 128),
+            "{api:?}: iTime 0.25 -> 64, x fraction 0.5 -> 128; got ({r}, {g})"
+        );
+    }
+    Ok(())
+}
