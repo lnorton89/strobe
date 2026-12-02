@@ -11,8 +11,9 @@
 //!
 //! The model answers with two tagged blocks, `<file name="main.glsl">` and
 //! `<file name="scene.json">`, each exactly once. Short prose around them
-//! is allowed and ignored. Everything else is refused with a message the
-//! next turn hands back to the model:
+//! is allowed and ignored, and so is one Markdown fence wrapping a block's
+//! body. Everything else is refused with a message the next turn hands
+//! back to the model:
 //!
 //! - any other file, `script.js` included (the generated scene has no
 //!   script: the model's code runs only as a shader, `docs/LLM_SHADER_CREATION.md`);
@@ -73,7 +74,7 @@ pub(crate) fn parse(text: &str) -> Result<Candidate, String> {
         let Some(body_end) = body_start.find(CLOSE) else {
             return Err(format!("the block for {name} has no </file>"));
         };
-        let body = body_start[..body_end].trim_matches(['\r', '\n']).to_owned();
+        let body = unfence(body_start[..body_end].trim_matches(['\r', '\n'])).to_owned();
         let slot = match name {
             "main.glsl" => &mut glsl,
             "scene.json" => &mut json,
@@ -104,6 +105,23 @@ pub(crate) fn parse(text: &str) -> Result<Candidate, String> {
     }
     validate_json(&json)?;
     Ok(Candidate { glsl, json })
+}
+
+/// `body` without one Markdown fence around it: a first line of three
+/// backticks (and an optional language) and a last line of three backticks.
+/// Anything else is returned as it is.
+fn unfence(body: &str) -> &str {
+    let Some((first, inner)) = body.split_once('\n') else {
+        return body;
+    };
+    if !first.trim_end().starts_with("```") {
+        return body;
+    }
+    let inner = inner.trim_end_matches(['\r', '\n', ' ', '\t']);
+    match inner.strip_suffix("```") {
+        Some(inner) => inner.trim_end_matches(['\r', '\n']),
+        None => body,
+    }
 }
 
 /// Checks `scene.json`'s keys and that the scene format accepts it.
@@ -148,6 +166,22 @@ mod tests {
             "json: {}",
             got.json
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_markdown_fence_inside_a_block_is_dropped() -> Result<()> {
+        // Models often wrap code in a fence out of habit; each one would
+        // otherwise cost a paid repair ("```glsl" does not compile).
+        let plain = parse(&fixture::reply(fixture::GLSL)).map_err(|e| anyhow!(e))?;
+        let fenced = format!(
+            "<file name=\"main.glsl\">\r\n```glsl\r\n{}```\r\n</file>\n<file name=\"scene.json\">\n```json\n{}\n```\n</file>",
+            fixture::GLSL,
+            plain.json
+        );
+        let got = parse(&fenced).map_err(|e| anyhow!(e))?;
+        ensure!(got.glsl.trim() == plain.glsl.trim(), "glsl: {:?}", got.glsl);
+        ensure!(got.json.trim() == plain.json.trim(), "json: {:?}", got.json);
         Ok(())
     }
 
