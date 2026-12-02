@@ -152,6 +152,19 @@ pub fn problems(relative: &str, text: &str) -> Vec<String> {
         (Some(_), Ok(_)) | (None, Ok(_)) => {}
     }
 
+    // The banner is followed by one blank line, then the `//!` docs.
+    let after = close + 2;
+    if lines.get(after).is_some_and(|line| !line.is_empty()) {
+        found.push(format!("{relative}: no blank line after the header"));
+    } else if !lines
+        .get(after + 1)
+        .is_some_and(|line| line.starts_with("//!"))
+    {
+        found.push(format!(
+            "{relative}: the header is not followed by a blank line and `//!` docs"
+        ));
+    }
+
     found
 }
 
@@ -297,5 +310,47 @@ mod tests {
             Some("strobe_scene::pass".to_string()),
             "a field must not swallow the field below it"
         );
+    }
+
+    #[test]
+    fn the_header_is_followed_by_a_blank_line_and_module_docs() {
+        let banner = format!(
+            "{RULE}
+// Module:       x (integration test)
+// Description:  d
+// Dependencies: none
+{RULE}
+"
+        );
+        let good = format!(
+            "{banner}
+//! Docs.
+"
+        );
+        assert!(
+            problems("crates/a/tests/x.rs", &good).is_empty(),
+            "got {:?}",
+            problems("crates/a/tests/x.rs", &good)
+        );
+        for bad in [
+            format!(
+                "{banner}//! Docs.
+"
+            ),
+            format!(
+                "{banner}
+use std::fs;
+"
+            ),
+            format!(
+                "{banner}
+"
+            ),
+        ] {
+            assert!(
+                !problems("crates/a/tests/x.rs", &bad).is_empty(),
+                "{bad:?} should be reported"
+            );
+        }
     }
 }

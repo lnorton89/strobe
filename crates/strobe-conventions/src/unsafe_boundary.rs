@@ -16,7 +16,7 @@
 //! and nothing else, under a `// SAFETY:` comment. Nothing outside them
 //! contains the word, and no test does.
 //!
-//! There are three places (four files and a folder): `crates/strobe-gfx/src/gl/`, where every GL call
+//! There are four places, a folder and three files: `crates/strobe-gfx/src/gl/`, where every GL call
 //! and context creation lives; the single file
 //! `crates/strobe-diag/src/native.rs`, which holds the unsafe call that
 //! installs the native crash handler (decision D41) and Windows' power
@@ -63,8 +63,29 @@ fn is_boundary(line: &str) -> bool {
     let code = line.split("//").next().unwrap_or_default();
     code.contains(&format!("{keyword} {{"))
         || code.contains(&format!("{keyword} fn "))
+        || code.contains(&format!("{keyword}{{"))
         || code.contains(&format!("{keyword} impl "))
+        || code.contains(&format!("{keyword} trait "))
         || code.contains(&format!("{keyword} extern "))
+}
+
+/// Whether a line declares an `unsafe fn` that is `pub`, `pub(crate)`,
+/// `pub(super)` or `pub(in ..)`: any of them lets the operation escape its
+/// leaf wrapper.
+fn is_public_unsafe_fn(line: &str) -> bool {
+    let keyword = ["un", "safe"].concat();
+    let code = line.split("//").next().unwrap_or_default();
+    let Some((before, _)) = code.split_once(&format!("{keyword} fn ")) else {
+        return false;
+    };
+    let before = before.trim_end();
+    let before = before.strip_suffix("const").map_or(before, str::trim_end);
+    let before = before.strip_suffix("async").map_or(before, str::trim_end);
+    before.ends_with("pub")
+        || before.rsplit_once("pub(").is_some_and(|(_, tail)| {
+            tail.strip_suffix(')')
+                .is_some_and(|inner| !inner.contains(')'))
+        })
 }
 
 /// Every boundary violation in one file.
@@ -73,7 +94,6 @@ pub fn violations(relative: &str, text: &str) -> Vec<String> {
     if relative.starts_with(SELF) {
         return failures;
     }
-    let keyword = ["un", "safe"].concat();
     let lines: Vec<&str> = text.lines().collect();
     let test_start = lines.iter().position(|line| line.trim() == "mod tests {");
     let mut per_function: HashMap<usize, usize> = HashMap::new();
@@ -92,7 +112,7 @@ pub fn violations(relative: &str, text: &str) -> Vec<String> {
         if relative.contains("/tests/") || test_start.is_some_and(|start| index > start) {
             failures.push(format!("{location}: test code must use safe wrappers"));
         }
-        if line.contains(&format!("pub {keyword} fn")) {
+        if is_public_unsafe_fn(line) {
             failures.push(format!("{location}: public unsafe APIs are forbidden"));
         }
         if let Some(function) = enclosing_function(&lines, index) {
@@ -231,6 +251,59 @@ mod tests {
                 .iter()
                 .any(|problem| problem.contains("public unsafe")),
             "got {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_restricted_public_unsafe_function_and_an_unsafe_trait_are_reported() {
+        let keyword = ["un", "safe"].concat();
+        for text in [
+            format!(
+                "pub(crate) {keyword} fn raw() {{}}
+"
+            ),
+            format!(
+                "pub(super) {keyword} fn raw() {{}}
+"
+            ),
+            format!(
+                "pub(in crate::gl) const {keyword} fn raw() {{}}
+"
+            ),
+        ] {
+            let found = violations("crates/strobe-gfx/src/gl/raw.rs", &text);
+            assert!(
+                found
+                    .iter()
+                    .any(|problem| problem.contains("public unsafe")),
+                "{text:?} gave {found:?}"
+            );
+        }
+        let text = format!(
+            "{keyword} trait Raw {{}}
+"
+        );
+        assert!(
+            !violations("crates/strobe-scene/src/load.rs", &text).is_empty(),
+            "an unsafe trait outside the boundary is reported"
+        );
+        let text = format!(
+            "fn leaf() {{
+    {keyword}{{ call() }}
+}}
+"
+        );
+        assert!(
+            !violations("crates/strobe-scene/src/load.rs", &text).is_empty(),
+            "an unsafe block without a space is reported"
+        );
+        let text = format!(
+            "{keyword} fn private() {{}}
+"
+        );
+        assert!(
+            violations("crates/strobe-gfx/src/gl/raw.rs", &text).is_empty(),
+            "a private unsafe fn is not public"
         );
     }
 }

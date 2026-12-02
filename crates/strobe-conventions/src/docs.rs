@@ -302,6 +302,27 @@ pub fn problems(
     found
 }
 
+/// Every decision a Rust source's comments cite that [`DECISIONS`] does not
+/// define: the text after a `//` on each line, so `///` and `//!` count and
+/// code does not (CLAUDE.md: a cited `D<n>` must have its file).
+pub fn source_problems(relative: &str, text: &str, defined: &BTreeSet<u32>) -> Vec<String> {
+    let mut found = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let Some((_, comment)) = line.split_once("//") else {
+            continue;
+        };
+        for decision in cited_decisions(comment) {
+            if !defined.contains(&decision) {
+                found.push(format!(
+                    "{relative}:{}: cites D{decision}, which {DECISIONS} does not define",
+                    index + 1
+                ));
+            }
+        }
+    }
+    found
+}
+
 /// `path` relative to the directory `dir` (both root-relative), with `.`
 /// and `..` folded; `None` for a path that climbs out of the root. A path
 /// starting with `/` is taken from the root, as GitHub does.
@@ -464,5 +485,40 @@ mod tests {
             found.iter().any(|problem| problem.contains("GONE.md")),
             "got {found:?}"
         );
+    }
+
+    #[test]
+    fn a_comment_citing_an_undefined_decision_is_reported() {
+        let defined: BTreeSet<u32> = [7].into_iter().collect();
+        let text = "let d1 = 1;
+// see D7 and D8
+let x = 2; /// D9
+";
+        let found = source_problems("crates/a/src/x.rs", text, &defined);
+        assert_eq!(found.len(), 2, "D8 and D9 are undefined: {found:?}");
+        assert!(
+            found.iter().all(|problem| !problem.contains("D7")),
+            "D7 is defined: {found:?}"
+        );
+    }
+
+    #[test]
+    fn every_decision_a_rust_comment_cites_exists() -> Result<()> {
+        let root = workspace_root()?;
+        let defined = decision_numbers(&root)?;
+        let problems: Vec<String> = crate::sources::workspace_sources()?
+            .iter()
+            .flat_map(|source| source_problems(&source.relative, &source.text, &defined))
+            .collect();
+        assert!(
+            problems.is_empty(),
+            "comments cite decisions that have no file:
+{}",
+            problems.join(
+                "
+"
+            )
+        );
+        Ok(())
     }
 }
