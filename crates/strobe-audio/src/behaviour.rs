@@ -761,3 +761,30 @@ fn even_kicks_report_no_downbeat_at_any_tempo() {
         );
     }
 }
+
+#[test]
+fn silence_is_timed_in_audio_time_not_twice() -> Result<()> {
+    // A caller that analyses more often than a hop of samples arrives (240
+    // calls a second at 48 kHz: 200 samples a call, a hop every 2.56 calls)
+    // makes many calls with no new hop. Those used to add their `dt` to the
+    // quiet time on top of the hops' own, so 2.2 s of silence counted as
+    // about 3.5 s and the music was declared stopped before SILENCE_HOLD
+    // (2.5 s) had passed.
+    let mut analyzer = Analyzer::new(RATE);
+    offline::run(
+        &mut analyzer,
+        &fixtures::tone(200.0, 0.5, 8.0, RATE),
+        240.0,
+        |_, _| {},
+    );
+    let before = get(analyzer.frame(), "syn_FadeInOut")?;
+    assert!(before > 0.9, "the fade is up after 8 s of music: {before}");
+    let silence = vec![0.0_f32; (2.2 * RATE as f32) as usize];
+    offline::run(&mut analyzer, &silence, 240.0, |_, _| {});
+    let after = get(analyzer.frame(), "syn_FadeInOut")?;
+    assert!(
+        after >= before - 0.005,
+        "2.2 s of silence is inside the 2.5 s hold: fade went {before} -> {after}"
+    );
+    Ok(())
+}

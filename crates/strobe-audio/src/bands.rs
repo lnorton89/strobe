@@ -11,7 +11,8 @@
 //! The edges are our choice (Synesthesia does not publish its own); they
 //! follow the design plan: Bass 20-150 Hz, Mid 150 Hz-2 kHz, MidHigh
 //! 2-6 kHz, High 6-16 kHz. A bin belongs to the band whose range contains
-//! its centre frequency, so adjacent bands never share or drop a bin.
+//! its centre frequency, so adjacent bands never share or drop a bin. A band
+//! that lies wholly above Nyquist (a rate under 12 kHz) is empty and reads 0.
 //!
 //! Energy is reported as the band's RMS amplitude. Magnitudes arrive scaled
 //! so a full-scale sine reads 1.0 at its peak bin; a Hann window spreads a
@@ -91,8 +92,14 @@ impl BandLayout {
         let top = fft_len / 2;
         let range_of = |band: Band| {
             let (low, high) = band.edges();
-            let start = ((low / bin_hz).ceil() as usize).clamp(1, top.saturating_sub(1).max(1));
-            let end = ((high / bin_hz).ceil() as usize).clamp(start + 1, top + 1);
+            // A band wholly above Nyquist (a low sample rate) is empty and
+            // sits past the last bin; it must not borrow a bin from the band
+            // below.
+            let start = ((low / bin_hz).ceil() as usize).clamp(1, top + 1);
+            let mut end = ((high / bin_hz).ceil() as usize).clamp(start, top + 1);
+            if end == start && start <= top {
+                end = start + 1;
+            }
             start..end
         };
         Self {
@@ -156,6 +163,29 @@ mod tests {
                 );
                 assert!(range.end > range.start, "{band:?} has at least one bin");
                 previous_end = range.end;
+            }
+        }
+    }
+
+    #[test]
+    fn low_sample_rates_never_share_a_bin_between_bands() {
+        // The analyser accepts rates down to 8 kHz, where the top bands lie
+        // above Nyquist: they must come out empty, not piled on the last bin.
+        for rate in [8_000.0, 11_025.0, 12_000.0, 16_000.0] {
+            let layout = BandLayout::new(rate, 2048);
+            let mut previous_end = 0;
+            for band in Band::ALL {
+                let range = layout.range(band);
+                assert!(
+                    range.start >= previous_end,
+                    "{band:?} starts at {} inside the band below (ends {previous_end}) at {rate} Hz",
+                    range.start
+                );
+                assert!(
+                    range.end <= 1025,
+                    "{band:?} reaches past the last bin at {rate} Hz"
+                );
+                previous_end = previous_end.max(range.end);
             }
         }
     }

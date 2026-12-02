@@ -1,6 +1,6 @@
 [package]
 name = "strobe-projector"
-description = "Projector power over the network: PJLink Class 1 with a Panasonic NTCONTROL fallback, the token-protected web page, and the `strobe-projector` CLI and headless service."
+description = "Projector power over the network: PJLink Class 1 with a Panasonic NTCONTROL fallback, the password-protected web page, and the `strobe-projector` CLI and headless service."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

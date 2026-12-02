@@ -403,6 +403,9 @@ impl Unit {
         }
         let mut sent = false;
         if state != target {
+            // Whether the closure below sent a power command: the unit may
+            // have reached the target by itself since the first read.
+            let mut commanded = false;
             self.with_retry("POWR set", deadline, || {
                 // Re-check right before sending: never command a unit that
                 // started a transition since the first read.
@@ -415,10 +418,11 @@ impl Unit {
                 }
                 if now != target {
                     self.call(Call::SetPower(on))?;
+                    commanded = true;
                 }
                 Ok(())
             })?;
-            sent = true;
+            sent = commanded;
         }
         let mut result = PowerResult {
             unit: self.key.clone(),
