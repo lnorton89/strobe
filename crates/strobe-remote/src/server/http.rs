@@ -390,4 +390,64 @@ mod tests {
         assert!(text.ends_with("\r\n\r\nno"), "{text}");
         Ok(())
     }
+
+    #[test]
+    fn any_bytes_on_the_socket_parse_as_a_bounded_head_or_an_error() -> Result<()> {
+        // A property test (D539): a stranger on the LAN can send any bytes
+        // as a request head. Real head pieces, spliced at random, and raw
+        // noise must give a head within the limits or an error, and a head
+        // that names a body anywhere must say it has one.
+        use proptest::prelude::*;
+        use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
+        let piece = prop_oneof![
+            Just(b"GET / HTTP/1.1\r\n".to_vec()),
+            Just(b"POST /pair HTTP/1.1\r\n".to_vec()),
+            Just(b"Host: 10.0.0.2:47812\r\n".to_vec()),
+            Just(b"Host: 10.0.0.2:4x\r\n".to_vec()),
+            Just(b"Content-Length: 0\r\n".to_vec()),
+            Just(b"Content-Length: 5\r\n".to_vec()),
+            Just(b"Transfer-Encoding: chunked\r\n".to_vec()),
+            Just(b"Upgrade: websocket\r\n".to_vec()),
+            Just(b"X: y\r\n".to_vec()),
+            Just(b"\r\n".to_vec()),
+            Just(b"\r\n\r\n".to_vec()),
+            Just(b"\n".to_vec()),
+            Just(b":\r\n".to_vec()),
+            Just(vec![0xff, 0xfe]),
+            Just(vec![b'a'; 2000]),
+            prop::collection::vec(any::<u8>(), 0..40),
+        ];
+        let bytes = prop::collection::vec(piece, 0..80).prop_map(|parts| parts.concat());
+        let mut runner = TestRunner::new(Config {
+            cases: 2048,
+            failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+                "src/server/http.proptest-regressions",
+            ))),
+            ..Config::default()
+        });
+        runner
+            .run(&bytes, |bytes| {
+                let parsed = read_head(
+                    &mut bytes.as_slice(),
+                    Instant::now() + Duration::from_secs(5),
+                );
+                if let Ok(head) = parsed {
+                    prop_assert!(
+                        head.headers.len() <= MAX_HEADERS,
+                        "{} headers",
+                        head.headers.len()
+                    );
+                    let names_a_body = head.headers.iter().any(|(name, value)| {
+                        name == "transfer-encoding" || (name == "content-length" && value != "0")
+                    });
+                    prop_assert_eq!(
+                        head.has_body(),
+                        names_a_body,
+                        "has_body agrees with the headers"
+                    );
+                }
+                Ok(())
+            })
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
 }
