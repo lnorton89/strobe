@@ -135,6 +135,14 @@ struct Cli {
     /// Only scenes whose folder name contains this.
     #[arg(long)]
     filter: Option<String>,
+    /// Meta control values to draw each saved frame through, as
+    /// `name=value` pairs separated by commas, with a colour as three
+    /// values joined by `:` (`hue=0.75,vert_mirror=1,low_color=1:0:0`). The
+    /// values are the stored ones, `0..1` (D578). Only the saved PNG goes
+    /// through the meta stage; the timings stay the scene's own. For
+    /// comparing a scene's look with Synesthesia's (S9).
+    #[arg(long)]
+    meta: Option<String>,
     /// Output folder.
     #[arg(long, default_value = "target/bench")]
     out: PathBuf,
@@ -525,6 +533,33 @@ fn parse_size(text: &str) -> Result<[i32; 2]> {
     Ok([w.trim().parse()?, h.trim().parse()?])
 }
 
+/// The player's finished frame drawn through the meta stage with the
+/// values `spec` names (see `--meta`), top row first.
+fn meta_frame(gl: &Gl, caps: &Caps, player: &ScenePlayer, spec: &str) -> Result<Vec<u8>> {
+    let mut bank = strobe_scene::meta::bank()?;
+    for pair in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| anyhow!("`{pair}` is not name=value"))?;
+        let values = value
+            .split(':')
+            .map(|v| v.trim().parse::<f32>())
+            .collect::<Result<Vec<f32>, _>>()
+            .map_err(|e| anyhow!("`{pair}`: {e}"))?;
+        let index = bank
+            .find(name.trim())
+            .ok_or_else(|| anyhow!("no meta control `{name}`"))?;
+        bank.set(index, None, &values);
+    }
+    bank.tick(1.0);
+    let values = strobe_scene::meta::MetaValues::read(&bank);
+    let mut post = strobe_gfx::Post::new(gl, caps, player.render_size())
+        .map_err(|e| anyhow!("post stage: {e}"))?;
+    post.render(player.output_texture(), &values)
+        .map_err(|e| anyhow!("post stage: {e}"))?;
+    Ok(post.read_output())
+}
+
 fn bench_scene(
     gl: &Gl,
     caps: &Caps,
@@ -629,9 +664,15 @@ fn bench_scene(
         return failed(format!("GL error 0x{code:x}"));
     }
 
-    let pixels = player.read_output();
     // A scene that pins its final pass (D280) renders at its own size.
     let [width, height] = player.render_size();
+    let pixels = match &cli.meta {
+        None => player.read_output(),
+        Some(spec) => match meta_frame(gl, caps, &player, spec) {
+            Ok(pixels) => pixels,
+            Err(error) => return failed(format!("--meta: {error}")),
+        },
+    };
     let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels);
     times.sort_by(f64::total_cmp);
     let mean_ms = times.iter().sum::<f64>() / times.len().max(1) as f64;
