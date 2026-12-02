@@ -105,7 +105,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-autocontrol
 
-11 decision(s).
+12 decision(s).
 
 - [D123](decisions/D123.md): auto-generated controls are their own crate, `strobe-autocontrol`
 - [D140](decisions/D140.md): the offscreen context runner lives in strobe-gfx, and auto-controls use it
@@ -118,6 +118,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D415](decisions/D415.md): `iChannelTime` and `iChannelResolution` are array constructors, so a global sees them
 - [D485](decisions/D485.md): `--gl angle-*` chooses ANGLE's backend, and checks it got it
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
 
 ## strobe-bench
 
@@ -160,7 +161,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-conventions
 
-11 decision(s).
+12 decision(s).
 
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
 - [D54](decisions/D54.md): actions pinned by SHA, permissions declared, both enforced by a test
@@ -173,6 +174,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D555](decisions/D555.md): a hand-loaded scene compiles in the background where the driver can, and the output plays on meanwhile
 - [D571](decisions/D571.md): The Spout sender calls the installed library's C++ ABI
+- [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
 
 ## strobe-diag
 
