@@ -1938,3 +1938,43 @@ fn transition_kinds_are_read_from_the_timeline_not_the_events() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn the_playing_cue_that_fails_is_reported_skipped_once() -> Result<()> {
+    // In a loop the scan for somewhere to go wraps round to the failed cue
+    // itself; it must not be reported a second time.
+    let mut looping = clock_for(&show(&[5.0, 5.0], TransitionSpec::cut(), LoopMode::Loop));
+    looping.tick(0.0, &BeatInfo::SILENT);
+    looping.mark_failed(0);
+    looping.drain_events().for_each(drop);
+    looping.mark_failed(1);
+    let events = looping.drain_events().collect::<Vec<_>>();
+    let reports_of_1 = events
+        .iter()
+        .filter(|event| matches!(event, ClockEvent::CueSkipped { index: 1, .. }))
+        .count();
+    assert_eq!(reports_of_1, 1, "cue 1 reported once: {events:?}");
+    assert_eq!(
+        events.last(),
+        Some(&ClockEvent::PlaylistEnded),
+        "and the playlist ends: {events:?}"
+    );
+
+    let mut single = clock_for(&show(&[5.0], TransitionSpec::cut(), LoopMode::Loop));
+    single.tick(0.0, &BeatInfo::SILENT);
+    single.drain_events().for_each(drop);
+    single.mark_failed(0);
+    let events = single.drain_events().collect::<Vec<_>>();
+    assert_eq!(
+        events,
+        vec![
+            ClockEvent::CueSkipped {
+                index: 0,
+                reason: SkipReason::SceneFailed
+            },
+            ClockEvent::PlaylistEnded
+        ],
+        "a one-cue loop whose cue fails"
+    );
+    Ok(())
+}

@@ -255,7 +255,7 @@ pub struct MetaOverrides {
     pub values: BTreeMap<String, ControlValue>,
 }
 
-/// An audio event that can end a cue (Phase 7 detection feeds these).
+/// An audio event that can end a cue (the app's detectors feed these, D226 and D237).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioEventKind {
     /// A sharp rise in presence after a sustained low.
