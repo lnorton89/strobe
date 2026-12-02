@@ -368,7 +368,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-script
 
-15 decision(s).
+16 decision(s).
 
 - [D62](decisions/D62.md): script uniforms are compiled in at load, from the script's first frame
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
@@ -385,6 +385,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D414](decisions/D414.md): an event callback may be a `let`/`const` function or the function itself
 - [D554](decisions/D554.md): the sandbox's scene is its files: pictures added, includes resolved, the picture read back, presets as files
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D680](decisions/D680.md): the script host bounds what it keeps outside the engine, and finds names as the bank does
 
 ## strobe-shadertoy
 
