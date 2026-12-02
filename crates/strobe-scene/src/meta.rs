@@ -10,13 +10,17 @@
 //! Meta controls.
 //!
 //! In Synesthesia the meta controls sit beside a scene's own controls and
-//! apply to the whole output rather than to one scene: master level,
-//! invert, brightness, gamma, contrast, hue, saturation, vertical and
-//! horizontal mirror, reactivity, audio speed and Limit Colors (a toggle
-//! and two colours; `docs/PLAN.md` §1.6). Alpha Channel waits for an output
-//! that carries alpha (D207). A
-//! script reaches them by a `meta/` prefix or `bank: "meta"` on
-//! `setControl` and its relatives.
+//! apply to the whole output rather than to one scene. Strobe has the ones
+//! that act on pixels, audio or the scene: master, brightness, gamma,
+//! contrast, hue, saturation, invert, the two mirrors, Limit Colors with its
+//! Low Color and High Color, reactivity, audio speed, Transition (a button
+//! that fires the scene's song transitions, D489) and Fit or Fill (whether a
+//! picture covers the frame or fits inside it, R18). Synesthesia's set, order and
+//! methods are read from its engine (R16 in OPEN_QUESTIONS); Strobe follows
+//! them (C-01, D578). Alpha Channel and the media group wait for an output
+//! that carries alpha and for M-04's overlay. A script reaches the meta
+//! controls by a `meta/` prefix or `bank: "meta"` on `setControl` and its
+//! relatives.
 //!
 //! Strobe models them as a second [`ControlBank`] built from definitions
 //! that go through the same validation as a scene's `CONTROLS`
@@ -25,13 +29,24 @@
 //! are then the one implementation, and a script write to a meta control
 //! travels the same queued-command path as a write to a scene control.
 //!
+//! **Stored values are Synesthesia's** (D578). The tone controls and the
+//! two audio gains hold `0..1` with 0.5 neutral, as Synesthesia stores them,
+//! so a preset, a script's `setControl("meta/brightness", 0.5)` and an OSC
+//! message mean what they mean there. [`curve`] turns each stored value into
+//! the number the stage uses (a brightness multiplier, a gamma exponent).
+//! Those functions are the only place the ranges live. They are provisional
+//! until Synesthesia's raw ranges are measured (S5), and when they are, only
+//! the curves change, not a stored value.
+//!
+//! **Names are Synesthesia's** (`vert_mirror`, `hor_mirror`, `low_color`,
+//! `high_color`). The names Strobe used before D578 stay working as aliases
+//! ([`ControlBank::alias`]), and a preset saved before D578 is converted as
+//! it loads ([`from_format_1`]).
+//!
 //! **Who reads them.** [`MetaValues::read`] snapshots the bank into a plain
 //! `Copy` struct each frame without allocating. The renderer's output post
-//! stage (`strobe_gfx::post`, D180) applies master, invert, brightness,
-//! gamma, contrast, hue, saturation, Limit Colors and the two mirrors; the audio path
-//! applies reactivity and audio speed (D184). See D160 and D180. The ranges
-//! below are Strobe's choice; Synesthesia's own set, order and methods are
-//! now known (R16 in OPEN_QUESTIONS) and differ, which C-01 is to follow.
+//! stage (`strobe_gfx::post`, D180) applies everything but the audio gains,
+//! which the audio path applies (D184).
 
 use crate::control::{ControlBank, ControlDef};
 use crate::error::SceneError;
@@ -39,27 +54,42 @@ use crate::json::RawControl;
 
 /// The meta controls, as `scene.json`-style control objects.
 ///
-/// Names are the Synesthesia UI labels with spaces turned into `_`; the
+/// Names are Synesthesia's UI labels with spaces turned into `_`; the
 /// script API's matching ignores case, spaces, `_` and `-`, so
-/// `meta/Vertical Mirror` and `meta/vertical_mirror` reach the same one.
-/// Ranges and defaults are Strobe's: neutral at the default (a master of 1,
-/// brightness 0, gamma, contrast and saturation 1, no hue shift).
+/// `meta/Vert Mirror` and `meta/vert_mirror` reach the same one. The tone
+/// controls and the gains are stored as Synesthesia stores them, `0..1`
+/// with 0.5 neutral; Low Color and High Color default to the values in all
+/// 11 of the owner's Synesthesia presets (R16).
 const DEFINITIONS: &str = r#"[
     { "NAME": "master", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 1.0 },
     { "NAME": "invert", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "color" },
-    { "NAME": "brightness", "TYPE": "slider", "MIN": -1.0, "MAX": 1.0, "DEFAULT": 0.0, "UI_GROUP": "color" },
-    { "NAME": "gamma", "TYPE": "slider", "MIN": 0.2, "MAX": 3.0, "DEFAULT": 1.0, "UI_GROUP": "color" },
-    { "NAME": "contrast", "TYPE": "slider", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "color" },
-    { "NAME": "hue", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.0, "UI_GROUP": "color" },
-    { "NAME": "saturation", "TYPE": "slider", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "color" },
-    { "NAME": "vertical_mirror", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "mirror" },
-    { "NAME": "horizontal_mirror", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "mirror" },
-    { "NAME": "reactivity", "TYPE": "slider", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "audio" },
-    { "NAME": "audio_speed", "TYPE": "slider", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "audio" },
+    { "NAME": "brightness", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "color" },
+    { "NAME": "gamma", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "color" },
+    { "NAME": "contrast", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "color" },
+    { "NAME": "hue", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "color" },
+    { "NAME": "saturation", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "color" },
+    { "NAME": "vert_mirror", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "mirror" },
+    { "NAME": "hor_mirror", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "mirror" },
+    { "NAME": "reactivity", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "audio" },
+    { "NAME": "audio_speed", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "UI_GROUP": "audio" },
     { "NAME": "limit_colors", "TYPE": "toggle", "DEFAULT": 0, "UI_GROUP": "limit colors" },
-    { "NAME": "limit_low", "TYPE": "color", "DEF_COLOR": [0.0, 0.0, 0.0], "UI_GROUP": "limit colors" },
-    { "NAME": "limit_high", "TYPE": "color", "DEF_COLOR": [1.0, 1.0, 1.0], "UI_GROUP": "limit colors" }
+    { "NAME": "low_color", "TYPE": "color", "DEF_COLOR": [0.37, 0.03, 0.03], "UI_GROUP": "limit colors" },
+    { "NAME": "high_color", "TYPE": "color", "DEF_COLOR": [0.87, 0.50, 0.05], "UI_GROUP": "limit colors" },
+    { "NAME": "transition", "TYPE": "bang", "UI_GROUP": "scene" },
+    { "NAME": "fit_or_fill", "TYPE": "toggle", "DEFAULT": 1, "UI_GROUP": "media" }
 ]"#;
+
+/// Names the meta controls had before D578, and the control each now
+/// reaches. Strobe's `horizontal_mirror` drew what Synesthesia's
+/// `Vert_Mirror` draws (the left half on the right); its `vertical_mirror`
+/// is now Synesthesia's `Hor_Mirror`, which keeps the top half where
+/// Strobe's kept the bottom (decision 3 in `docs/research/c01-meta-stage.md`).
+pub const ALIASES: [(&str, &str); 4] = [
+    ("horizontal_mirror", "vert_mirror"),
+    ("vertical_mirror", "hor_mirror"),
+    ("limit_low", "low_color"),
+    ("limit_high", "high_color"),
+];
 
 /// Positions in [`DEFINITIONS`], which is a fixed list; a test pins each to
 /// its name so reading by index is safe and needs no per-frame name lookup.
@@ -71,13 +101,15 @@ mod slot {
     pub(super) const CONTRAST: usize = 4;
     pub(super) const HUE: usize = 5;
     pub(super) const SATURATION: usize = 6;
-    pub(super) const VERTICAL_MIRROR: usize = 7;
-    pub(super) const HORIZONTAL_MIRROR: usize = 8;
+    pub(super) const VERT_MIRROR: usize = 7;
+    pub(super) const HOR_MIRROR: usize = 8;
     pub(super) const REACTIVITY: usize = 9;
     pub(super) const AUDIO_SPEED: usize = 10;
     pub(super) const LIMIT_COLORS: usize = 11;
-    pub(super) const LIMIT_LOW: usize = 12;
-    pub(super) const LIMIT_HIGH: usize = 13;
+    pub(super) const LOW_COLOR: usize = 12;
+    pub(super) const HIGH_COLOR: usize = 13;
+    pub(super) const TRANSITION: usize = 14;
+    pub(super) const FIT_OR_FILL: usize = 15;
 }
 
 /// How far from its neutral value a number may be and still count as
@@ -85,41 +117,178 @@ mod slot {
 /// default by hand skips the post stage.
 const NEUTRAL_EPSILON: f32 = 1.0e-4;
 
-/// The meta controls' current values, as plain numbers.
+/// From a stored meta value (`0..1`, 0.5 neutral) to the number the stage
+/// uses, and back.
+///
+/// Each forward curve is monotonic and neutral at 0.5, and clamps its input
+/// to `0..1` (a non-finite input reads as 0.5). The methods past the curve
+/// are Synesthesia's (R16): contrast squared above 1, gamma stretched above
+/// 1, saturation scaled by `1 + 2.5 s abs(s)`. **The ranges are
+/// provisional** (D578): Synesthesia's raw ranges are not in its binary's
+/// text and need it running (S5). The inverses exist for presets saved
+/// before D578 ([`from_format_1`]); each clamps its answer to `0..1`.
+pub mod curve {
+    fn unit(n: f32) -> f32 {
+        if n.is_finite() {
+            n.clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    }
+
+    /// Brightness: a multiplier, black at 0, 1 at 0.5, doubled at 1.
+    pub fn brightness(n: f32) -> f32 {
+        2.0 * unit(n)
+    }
+
+    /// The stored brightness for multiplier `m`.
+    pub fn brightness_inverse(m: f32) -> f32 {
+        unit(m / 2.0)
+    }
+
+    /// Contrast `k`: 0, 1 and 4 at 0, 0.5 and 1; squared above 1.
+    pub fn contrast(n: f32) -> f32 {
+        let k = 2.0 * unit(n);
+        if k > 1.0 { k * k } else { k }
+    }
+
+    /// The stored contrast for `k`.
+    pub fn contrast_inverse(k: f32) -> f32 {
+        let k = k.max(0.0);
+        unit(if k > 1.0 { k.sqrt() / 2.0 } else { k / 2.0 })
+    }
+
+    /// Gamma `g` (the picture is raised to `1 / g`): 0.5, 1 and 3 at 0, 0.5
+    /// and 1; above 1 stretched to `1 + 2(g - 1)`.
+    pub fn gamma(n: f32) -> f32 {
+        let g = (2.0 * (unit(n) - 0.5)).exp2();
+        if g > 1.0 { 1.0 + 2.0 * (g - 1.0) } else { g }
+    }
+
+    /// The stored gamma for `g`.
+    pub fn gamma_inverse(g: f32) -> f32 {
+        if !g.is_finite() || g <= 0.0 {
+            return 0.0;
+        }
+        let base = if g > 1.0 { 1.0 + (g - 1.0) / 2.0 } else { g };
+        unit(base.log2() / 2.0 + 0.5)
+    }
+
+    /// Hue: turns added to H, half a turn either way.
+    pub fn hue(n: f32) -> f32 {
+        unit(n) - 0.5
+    }
+
+    /// The stored hue for a shift of `turns`, wrapped to half a turn.
+    pub fn hue_inverse(turns: f32) -> f32 {
+        if !turns.is_finite() {
+            return 0.5;
+        }
+        unit((turns + 0.5).rem_euclid(1.0))
+    }
+
+    /// Saturation: the factor S is scaled by, `1 + 2.5 s abs(s)` with `s`
+    /// from -1 to 1, clamped at 0. As drawn at 0.5 and 3.5 times at 1; the
+    /// factor reaches 0 at `s = -sqrt(0.4)`, a stored 0.18, and everything
+    /// below that is grey, as R16's formula gives.
+    pub fn saturation(n: f32) -> f32 {
+        let s = 2.0 * unit(n) - 1.0;
+        (1.0 + 2.5 * s * s.abs()).max(0.0)
+    }
+
+    /// The stored saturation for factor `f`.
+    pub fn saturation_inverse(f: f32) -> f32 {
+        let d = f.max(0.0) - 1.0;
+        let s = d.signum() * (d.abs() / 2.5).sqrt();
+        unit((s + 1.0) / 2.0)
+    }
+
+    /// Reactivity and audio speed: a gain, 0 at 0, 1 at 0.5, 2 at 1.
+    pub fn gain(n: f32) -> f32 {
+        2.0 * unit(n)
+    }
+
+    /// The stored value for `gain`.
+    pub fn gain_inverse(gain: f32) -> f32 {
+        unit(gain / 2.0)
+    }
+}
+
+/// A meta value as a preset saved before D578 held it, in Strobe's old
+/// units and under its old name, turned into today's name and stored value.
+///
+/// Before D578 brightness was added (`-1..1`), contrast and saturation ran
+/// `0..2` with 1 neutral, gamma `0.2..3`, hue `0..1` turns, and reactivity
+/// and audio speed `0..2`. Each goes through its curve's inverse, so the
+/// picture stays as close as Synesthesia's methods allow: an added
+/// brightness `b` becomes the multiplier `1 + b`, and HSV saturation and
+/// Limit Colors' ramp are close rather than exact. Master, the toggles and
+/// the colours keep their values; old names map through [`ALIASES`]. A name
+/// this does not know is returned as it came.
+pub fn from_format_1(name: &str, values: &[f32]) -> (String, Vec<f32>) {
+    let key = crate::names::normalize(name);
+    let renamed = ALIASES
+        .iter()
+        .find(|(old, _)| crate::names::normalize(old) == key)
+        .map_or_else(|| name.to_string(), |(_, new)| (*new).to_string());
+    let first = values.first().copied().unwrap_or(0.0);
+    let converted = match key.as_str() {
+        "brightness" => Some(curve::brightness_inverse(1.0 + first)),
+        "contrast" => Some(curve::contrast_inverse(first)),
+        "gamma" => Some(curve::gamma_inverse(first)),
+        "hue" => Some(curve::hue_inverse(first)),
+        "saturation" => Some(curve::saturation_inverse(first)),
+        "reactivity" | "audiospeed" => Some(curve::gain_inverse(first)),
+        _ => None,
+    };
+    match converted {
+        Some(value) => (renamed, vec![value]),
+        None => (renamed, values.to_vec()),
+    }
+}
+
+/// The meta controls' current values, as the numbers the stage uses.
 ///
 /// `Default` is neutral: nothing the post stage would change. Toggles are
-/// `bool`; `hue` is a turn (`0..1`, so `1.0` is back where it started).
+/// `bool`. These are the curves' outputs ([`curve`]), not the stored
+/// `0..1` values.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MetaValues {
     /// Output level: `1` full, `0` black.
     pub master: f32,
     /// Photographic negative.
     pub invert: bool,
-    /// Added to every channel before contrast and gamma, `-1..1`.
+    /// Multiplies every channel, after gamma.
     pub brightness: f32,
     /// Display gamma: the picture is raised to `1 / gamma`.
     pub gamma: f32,
-    /// Scale about mid-grey, `0..2`.
+    /// Scale about mid-grey.
     pub contrast: f32,
-    /// Hue rotation in turns.
+    /// Turns added to the hue, `-0.5..0.5`.
     pub hue: f32,
-    /// `0` grey, `1` as drawn, `2` doubled.
+    /// The factor the HSV saturation is scaled by: `0` grey, `1` as drawn.
     pub saturation: f32,
-    /// Mirror top to bottom: the lower half is reflected onto the upper.
-    pub vertical_mirror: bool,
-    /// Mirror left to right: the left half is reflected onto the right.
-    pub horizontal_mirror: bool,
+    /// Synesthesia's Vert Mirror: the left half, mirrored on the right.
+    pub vert_mirror: bool,
+    /// Synesthesia's Hor Mirror: the top half, mirrored on the bottom.
+    pub hor_mirror: bool,
     /// Gain on audio levels and hits (applied by the audio path).
     pub reactivity: f32,
     /// Gain on audio clocks (applied by the audio path).
     pub audio_speed: f32,
-    /// Remap the picture's luma onto a gradient from `limit_low` to
-    /// `limit_high` (Synesthesia's "Limit Colors", a two-colour remap).
+    /// Map the picture onto black, Low Color, High Color and white by the
+    /// square root of its luminance (Synesthesia's Limit Colors).
     pub limit_colors: bool,
-    /// The colour luma 0 becomes.
-    pub limit_low: [f32; 3],
-    /// The colour luma 1 becomes.
-    pub limit_high: [f32; 3],
+    /// The ramp's second stop.
+    pub low_color: [f32; 3],
+    /// The ramp's third stop.
+    pub high_color: [f32; 3],
+    /// The Transition button was pressed this tick: the host fires the
+    /// scene's song transitions (D489).
+    pub transition: bool,
+    /// Fit or Fill: `true` covers the frame with a picture, `false` fits it
+    /// inside (`_Fit_or_Fill`, read by `_ratioFix`).
+    pub fit_or_fill: bool,
 }
 
 impl Default for MetaValues {
@@ -127,33 +296,36 @@ impl Default for MetaValues {
         Self {
             master: 1.0,
             invert: false,
-            brightness: 0.0,
+            brightness: 1.0,
             gamma: 1.0,
             contrast: 1.0,
             hue: 0.0,
             saturation: 1.0,
-            vertical_mirror: false,
-            horizontal_mirror: false,
+            vert_mirror: false,
+            hor_mirror: false,
             reactivity: 1.0,
             audio_speed: 1.0,
             limit_colors: false,
-            limit_low: [0.0; 3],
-            limit_high: [1.0; 3],
+            low_color: [0.37, 0.03, 0.03],
+            high_color: [0.87, 0.50, 0.05],
+            transition: false,
+            fit_or_fill: true,
         }
     }
 }
 
 impl MetaValues {
-    /// Reads the current (smoothed) output of a bank made by [`bank`].
-    /// Allocates nothing. A bank of any other shape reads as neutral.
+    /// Reads the current (smoothed) output of a bank made by [`bank`],
+    /// through the curves. Allocates nothing. A bank of any other shape
+    /// reads as neutral.
     pub fn read(bank: &ControlBank) -> Self {
-        let value = |index: usize, fallback: f32| {
+        let stored = |index: usize, fallback: f32| {
             bank.output(index)
                 .map(|values| values[0])
                 .filter(|v| v.is_finite())
                 .unwrap_or(fallback)
         };
-        let flag = |index: usize| value(index, 0.0) >= 0.5;
+        let flag = |index: usize| stored(index, 0.0) >= 0.5;
         let colour = |index: usize, fallback: [f32; 3]| {
             bank.output(index)
                 .and_then(|values| values.get(..3))
@@ -163,36 +335,39 @@ impl MetaValues {
         };
         let neutral = Self::default();
         Self {
-            master: value(slot::MASTER, neutral.master),
+            master: stored(slot::MASTER, neutral.master),
             invert: flag(slot::INVERT),
-            brightness: value(slot::BRIGHTNESS, neutral.brightness),
-            gamma: value(slot::GAMMA, neutral.gamma),
-            contrast: value(slot::CONTRAST, neutral.contrast),
-            hue: value(slot::HUE, neutral.hue),
-            saturation: value(slot::SATURATION, neutral.saturation),
-            vertical_mirror: flag(slot::VERTICAL_MIRROR),
-            horizontal_mirror: flag(slot::HORIZONTAL_MIRROR),
-            reactivity: value(slot::REACTIVITY, neutral.reactivity),
-            audio_speed: value(slot::AUDIO_SPEED, neutral.audio_speed),
+            brightness: curve::brightness(stored(slot::BRIGHTNESS, 0.5)),
+            gamma: curve::gamma(stored(slot::GAMMA, 0.5)),
+            contrast: curve::contrast(stored(slot::CONTRAST, 0.5)),
+            hue: curve::hue(stored(slot::HUE, 0.5)),
+            saturation: curve::saturation(stored(slot::SATURATION, 0.5)),
+            vert_mirror: flag(slot::VERT_MIRROR),
+            hor_mirror: flag(slot::HOR_MIRROR),
+            reactivity: curve::gain(stored(slot::REACTIVITY, 0.5)),
+            audio_speed: curve::gain(stored(slot::AUDIO_SPEED, 0.5)),
             limit_colors: flag(slot::LIMIT_COLORS),
-            limit_low: colour(slot::LIMIT_LOW, neutral.limit_low),
-            limit_high: colour(slot::LIMIT_HIGH, neutral.limit_high),
+            low_color: colour(slot::LOW_COLOR, neutral.low_color),
+            high_color: colour(slot::HIGH_COLOR, neutral.high_color),
+            transition: flag(slot::TRANSITION),
+            fit_or_fill: stored(slot::FIT_OR_FILL, 1.0) >= 0.5,
         }
     }
 
     /// Whether the output post stage would leave the picture untouched.
-    /// Reactivity and audio speed do not count: they are not pixels.
+    /// Reactivity, audio speed, Transition and Fit or Fill do not count: the
+    /// stage does not draw them.
     pub fn post_is_neutral(&self) -> bool {
         let near = |a: f32, b: f32| (a - b).abs() <= NEUTRAL_EPSILON;
         near(self.master, 1.0)
             && !self.invert
-            && near(self.brightness, 0.0)
+            && near(self.brightness, 1.0)
             && near(self.gamma, 1.0)
             && near(self.contrast, 1.0)
-            && (near(self.hue, 0.0) || near(self.hue, 1.0))
+            && near(self.hue, 0.0)
             && near(self.saturation, 1.0)
-            && !self.vertical_mirror
-            && !self.horizontal_mirror
+            && !self.vert_mirror
+            && !self.hor_mirror
             && !self.limit_colors
     }
 }
@@ -203,9 +378,14 @@ pub fn controls() -> Result<Vec<ControlDef>, SceneError> {
     raw.iter().map(ControlDef::from_raw).collect()
 }
 
-/// A bank of the meta controls, each at its default.
+/// A bank of the meta controls, each at its default, that also answers to
+/// the names used before D578 ([`ALIASES`]).
 pub fn bank() -> Result<ControlBank, SceneError> {
-    ControlBank::new(controls()?)
+    let mut bank = ControlBank::new(controls()?)?;
+    for (old, new) in ALIASES {
+        bank.alias(old, new);
+    }
+    Ok(bank)
 }
 
 #[cfg(test)]
@@ -213,18 +393,47 @@ mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
 
+    fn set(bank: &mut ControlBank, name: &str, values: &[f32]) -> Result<()> {
+        let index = bank.find(name).ok_or_else(|| anyhow!("no `{name}`"))?;
+        bank.set(index, None, values);
+        Ok(())
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1.0e-4
+    }
+
+    /// A stored value to the stage's number, or back.
+    type Curve = fn(f32) -> f32;
+
     #[test]
     fn the_definitions_validate_and_names_are_distinct() -> Result<()> {
         let bank = bank()?;
-        assert_eq!(bank.defs().len(), 14, "the documented set");
+        assert_eq!(bank.defs().len(), 16, "the documented set");
         for name in [
             "Master",
-            "Vertical Mirror",
-            "horizontal-mirror",
+            "Vert Mirror",
+            "hor-mirror",
             "AUDIO_SPEED",
+            "High Color",
         ] {
             assert!(bank.find(name).is_some(), "`{name}` should match");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_names_used_before_d578_still_find_their_controls() -> Result<()> {
+        let bank = bank()?;
+        for (old, new) in ALIASES {
+            assert!(bank.find(old).is_some(), "`{old}` is found");
+            assert_eq!(bank.find(old), bank.find(new), "`{old}` reaches `{new}`");
+        }
+        assert_eq!(
+            bank.find("Vertical Mirror"),
+            bank.find("hor_mirror"),
+            "an old name matches loosely too"
+        );
         Ok(())
     }
 
@@ -239,13 +448,15 @@ mod tests {
             (slot::CONTRAST, "contrast"),
             (slot::HUE, "hue"),
             (slot::SATURATION, "saturation"),
-            (slot::VERTICAL_MIRROR, "vertical_mirror"),
-            (slot::HORIZONTAL_MIRROR, "horizontal_mirror"),
+            (slot::VERT_MIRROR, "vert_mirror"),
+            (slot::HOR_MIRROR, "hor_mirror"),
             (slot::REACTIVITY, "reactivity"),
             (slot::AUDIO_SPEED, "audio_speed"),
             (slot::LIMIT_COLORS, "limit_colors"),
-            (slot::LIMIT_LOW, "limit_low"),
-            (slot::LIMIT_HIGH, "limit_high"),
+            (slot::LOW_COLOR, "low_color"),
+            (slot::HIGH_COLOR, "high_color"),
+            (slot::TRANSITION, "transition"),
+            (slot::FIT_OR_FILL, "fit_or_fill"),
         ] {
             assert_eq!(bank.find(name), Some(slot), "`{name}` sits at slot {slot}");
         }
@@ -268,17 +479,138 @@ mod tests {
     }
 
     #[test]
-    fn a_written_value_is_read_back_and_ends_neutrality() -> Result<()> {
-        let mut bank = bank()?;
-        for (name, value) in [("hue", 0.25), ("vertical_mirror", 1.0), ("master", 0.5)] {
-            let index = bank.find(name).ok_or_else(|| anyhow!("no `{name}`"))?;
-            bank.set(index, None, &[value]);
+    fn every_curve_is_neutral_at_half_and_rises() {
+        let curves: [(&str, Curve, f32); 6] = [
+            ("brightness", curve::brightness, 1.0),
+            ("contrast", curve::contrast, 1.0),
+            ("gamma", curve::gamma, 1.0),
+            ("hue", curve::hue, 0.0),
+            ("saturation", curve::saturation, 1.0),
+            ("gain", curve::gain, 1.0),
+        ];
+        for (name, f, neutral) in curves {
+            assert_eq!(f(0.5), neutral, "{name} is neutral at 0.5");
+            let samples: Vec<f32> = (0..=20).map(|i| f(i as f32 / 20.0)).collect();
+            // Saturation is flat (grey) below a stored 0.18; the rest rise
+            // strictly.
+            assert!(
+                samples
+                    .windows(2)
+                    .all(|w| w[1] > w[0] || (w[1] == 0.0 && w[0] == 0.0)),
+                "{name} rises: {samples:?}"
+            );
         }
+        assert_eq!(curve::brightness(0.0), 0.0, "brightness 0 is black");
+        assert_eq!(curve::contrast(1.0), 4.0, "contrast squares above 1");
+        assert_eq!(curve::gamma(1.0), 3.0, "gamma stretches above 1");
+        assert_eq!(curve::saturation(0.0), 0.0, "saturation 0 is grey");
+        assert_eq!(curve::brightness(f32::NAN), 1.0, "NaN reads as neutral");
+    }
+
+    #[test]
+    fn every_inverse_undoes_its_curve() {
+        let pairs: [(&str, Curve, Curve); 6] = [
+            ("brightness", curve::brightness, curve::brightness_inverse),
+            ("contrast", curve::contrast, curve::contrast_inverse),
+            ("gamma", curve::gamma, curve::gamma_inverse),
+            ("hue", curve::hue, curve::hue_inverse),
+            ("saturation", curve::saturation, curve::saturation_inverse),
+            ("gain", curve::gain, curve::gain_inverse),
+        ];
+        for (name, forward, inverse) in pairs {
+            // From 0.2 up, past saturation's grey stretch.
+            for i in 4..20 {
+                let n = i as f32 / 20.0;
+                let back = inverse(forward(n));
+                assert!(near(back, n), "{name}: {n} came back as {back}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_preset_value_becomes_todays_name_and_stored_value() {
+        let convert = |name: &str, value: f32| from_format_1(name, &[value]);
+        let first = |name: &str, value: f32| convert(name, value).1.first().copied();
+
+        assert_eq!(
+            convert("brightness", 0.0),
+            ("brightness".to_string(), vec![0.5]),
+            "the old neutral is the new neutral"
+        );
+        let checks: [(&str, f32, Curve, f32, &str); 9] = [
+            (
+                "brightness",
+                0.5,
+                curve::brightness,
+                1.5,
+                "an added half is 1.5x",
+            ),
+            (
+                "contrast",
+                1.0,
+                curve::contrast,
+                1.0,
+                "contrast 1 is neutral",
+            ),
+            ("contrast", 2.0, curve::contrast, 2.0, "contrast 2 stays 2"),
+            ("gamma", 2.0, curve::gamma, 2.0, "gamma 2 stays 2"),
+            ("hue", 0.25, curve::hue, 0.25, "a quarter turn stays"),
+            (
+                "hue",
+                0.75,
+                curve::hue,
+                -0.25,
+                "three quarters is a quarter back",
+            ),
+            ("saturation", 0.0, curve::saturation, 0.0, "grey stays grey"),
+            (
+                "saturation",
+                1.5,
+                curve::saturation,
+                1.5,
+                "the factor is kept",
+            ),
+            (
+                "audio_speed",
+                2.0,
+                curve::gain,
+                2.0,
+                "twice as fast is the top",
+            ),
+        ];
+        for (name, old, forward, expected, why) in checks {
+            let stored = first(name, old).unwrap_or(f32::NAN);
+            let effect = forward(stored);
+            assert!(near(effect, expected), "{name} {old}: {why}, got {effect}");
+        }
+        assert_eq!(
+            from_format_1("limit_low", &[0.2, 0.0, 0.4]),
+            ("low_color".to_string(), vec![0.2, 0.0, 0.4]),
+            "renamed, and a colour keeps its value"
+        );
+        assert_eq!(
+            convert("Horizontal Mirror", 1.0).0,
+            "vert_mirror",
+            "the same picture, Synesthesia's name"
+        );
+        assert_eq!(
+            convert("master", 0.25),
+            ("master".to_string(), vec![0.25]),
+            "master is unchanged"
+        );
+    }
+
+    #[test]
+    fn a_written_value_is_read_through_its_curve_and_ends_neutrality() -> Result<()> {
+        let mut bank = bank()?;
+        set(&mut bank, "hue", &[0.75])?;
+        set(&mut bank, "hor_mirror", &[1.0])?;
+        set(&mut bank, "master", &[0.5])?;
         bank.tick(1.0);
         let values = MetaValues::read(&bank);
-        assert_eq!(values.hue, 0.25, "hue");
-        assert!(values.vertical_mirror, "mirror toggled on");
-        assert!(!values.horizontal_mirror, "the other mirror is untouched");
+        assert_eq!(values.hue, 0.25, "a quarter turn");
+        assert!(values.hor_mirror, "mirror toggled on");
+        assert!(!values.vert_mirror, "the other mirror is untouched");
         assert_eq!(values.master, 0.5, "master");
         assert!(!values.post_is_neutral(), "something changed");
         Ok(())
@@ -287,62 +619,48 @@ mod tests {
     #[test]
     fn a_new_bank_carries_what_it_has_not_set_itself() -> Result<()> {
         let mut live = bank()?;
-        let set = |bank: &mut ControlBank, name: &str, value: f32| -> Result<()> {
-            let index = bank.find(name).ok_or_else(|| anyhow!("no `{name}`"))?;
-            bank.set(index, None, &[value]);
-            Ok(())
-        };
-        set(&mut live, "master", 0.0)?;
-        set(&mut live, "hue", 0.3)?;
-        set(&mut live, "saturation", 1.5)?;
+        set(&mut live, "master", &[0.0])?;
+        set(&mut live, "hue", &[0.8])?;
+        set(&mut live, "saturation", &[0.9])?;
         live.tick(1.0);
 
         let mut incoming = bank()?;
         // The incoming scene's preset or cue asked for its own saturation.
-        set(&mut incoming, "saturation", 0.5)?;
+        set(&mut incoming, "saturation", &[0.2])?;
         let taken = incoming.carry_unchanged_from(&live);
         incoming.tick(1.0 / 60.0);
         let values = MetaValues::read(&incoming);
         assert_eq!(taken, 2, "master and hue");
         assert_eq!(values.master, 0.0, "a faded-out master stays out");
+        assert!(near(values.hue, 0.3), "the operator's hue carries");
         assert_eq!(
-            values.hue, 0.3,
-            "the operator's hue carries, already smoothed"
+            values.saturation,
+            curve::saturation(0.2),
+            "what the new scene set wins"
         );
-        assert_eq!(values.saturation, 0.5, "what the new scene set wins");
         Ok(())
     }
 
     #[test]
     fn limit_colors_reads_its_two_colours_and_only_counts_when_on() -> Result<()> {
         let mut bank = bank()?;
-        let low = bank
-            .find("Limit Low")
-            .ok_or_else(|| anyhow!("no limit_low"))?;
-        bank.set(low, None, &[0.2, 0.0, 0.4]);
+        set(&mut bank, "Low Color", &[0.2, 0.0, 0.4])?;
         bank.tick(1.0);
         let values = MetaValues::read(&bank);
-        assert_eq!(values.limit_low, [0.2, 0.0, 0.4], "the colour is read");
+        assert_eq!(values.low_color, [0.2, 0.0, 0.4], "the colour is read");
         assert!(
             values.post_is_neutral(),
             "a colour alone changes nothing while the toggle is off"
         );
-        let on = bank
-            .find("limit colors")
-            .ok_or_else(|| anyhow!("no toggle"))?;
-        bank.set(on, None, &[1.0]);
+        set(&mut bank, "limit colors", &[1.0])?;
         bank.tick(1.0);
         assert!(!MetaValues::read(&bank).post_is_neutral(), "on is a change");
         Ok(())
     }
 
     #[test]
-    fn a_whole_turn_of_hue_and_a_tiny_slip_are_neutral() {
+    fn a_tiny_slip_and_the_audio_gains_are_neutral() {
         let neutral = MetaValues::default();
-        let turn = MetaValues {
-            hue: 1.0,
-            ..neutral
-        };
         let slip = MetaValues {
             gamma: 1.00001,
             ..neutral
@@ -352,9 +670,33 @@ mod tests {
             audio_speed: 0.0,
             ..neutral
         };
-        assert!(turn.post_is_neutral(), "a full turn is no rotation");
+        let half_turn = MetaValues {
+            hue: 0.5,
+            ..neutral
+        };
         assert!(slip.post_is_neutral(), "below one 8-bit step");
         assert!(audio.post_is_neutral(), "audio gains are not pixels");
+        assert!(!half_turn.post_is_neutral(), "half a turn is a change");
+    }
+
+    #[test]
+    fn the_transition_button_reads_pressed_for_one_tick_and_fill_is_the_default() -> Result<()> {
+        let mut bank = bank()?;
+        assert!(MetaValues::read(&bank).fit_or_fill, "fill by default");
+        let transition = bank
+            .find("Transition")
+            .ok_or_else(|| anyhow!("transition"))?;
+        bank.press(transition);
+        bank.tick(1.0 / 60.0);
+        let pressed = MetaValues::read(&bank);
+        assert!(pressed.transition, "pressed on the tick after the press");
+        assert!(pressed.post_is_neutral(), "a button press draws nothing");
+        bank.tick(1.0 / 60.0);
+        assert!(!MetaValues::read(&bank).transition, "and only that tick");
+        set(&mut bank, "Fit or Fill", &[0.0])?;
+        bank.tick(1.0);
+        assert!(!MetaValues::read(&bank).fit_or_fill, "fit");
+        Ok(())
     }
 
     #[test]
@@ -365,9 +707,13 @@ mod tests {
             Ok(bank.output(index).map_or(f32::NAN, |values| values[0]))
         };
         assert_eq!(output("master")?, 1.0, "master is fully open");
-        assert_eq!(output("brightness")?, 0.0, "no brightness shift");
+        assert_eq!(
+            output("brightness")?,
+            0.5,
+            "brightness stored at its middle"
+        );
         assert_eq!(output("invert")?, 0.0, "not inverted");
-        assert_eq!(output("gamma")?, 1.0, "neutral gamma");
+        assert_eq!(output("gamma")?, 0.5, "gamma stored at its middle");
         Ok(())
     }
 }

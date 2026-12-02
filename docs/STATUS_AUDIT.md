@@ -898,9 +898,11 @@ survives export.
   frames changed, the same in both dialects, none failing). **Not
   verified:** that the changed frames now look like Synesthesia's (S7 in
   OPEN_QUESTIONS, with Synesthesia running).
-- [ ] **Meta controls as Synesthesia applies them** (C-01, R16): its order,
-  methods and names are known and differ from Strobe's; the change waits
-  for a decision on migrating saved meta values.
+- [ ] **Meta controls as Synesthesia applies them** (C-01, R16): built
+  (D578). Evidence so far: `post.rs` on Mesa in both dialects, with the
+  order tested, and the preset conversion tests. Left for the tick: S9, the
+  picture side by side with Synesthesia's on `test_card`, and S5's raw
+  ranges, both with Synesthesia running.
 
 ## P2: playlists, show control and release
 

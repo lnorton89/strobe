@@ -52,6 +52,7 @@
 //! llvmpipe: absolute numbers are CPU rasterisation, but the *ranking* of
 //! scenes and the effect of a renderer change hold.
 
+mod post;
 mod probe;
 mod readback;
 mod share;
@@ -148,6 +149,11 @@ struct Cli {
     /// benchmarking the library; writes `share.md` (M-06, D573).
     #[arg(long)]
     share: bool,
+    /// Time the output post stage, the meta controls, at `--size`: skipped
+    /// at neutral, invert alone, and every pixel control at once, instead
+    /// of benchmarking the library; writes `post.md` (C-01).
+    #[arg(long)]
+    post: bool,
     /// Probe the driver at a ladder of sizes (plus `--size`) instead of
     /// benchmarking: does it clear, draw into and read back a target, and
     /// what viewport does it keep. Writes `probe.md`. For a machine whose
@@ -326,6 +332,12 @@ fn run(
                 "the driver dropped work at some size; see probe.md"
             ))
         };
+    }
+    if cli.post {
+        let report = post::run(gl, caps, context, size)?;
+        println!("{report}");
+        std::fs::write(cli.out.join("post.md"), &report)?;
+        return Ok(());
     }
     if cli.share {
         let (report, passed) = share::run(gl, caps, context, size)?;

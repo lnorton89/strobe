@@ -321,10 +321,10 @@ vec2 _correctImageCoords(ivec2 size, vec2 uv) { return _correctImageCoords(vec2(
 // The one-argument form real scenes call is for this pixel (TORNADO T5).
 vec2 _correctImageCoords(vec2 size) { return _correctImageCoords(size, _uv); }
 vec2 _correctImageCoords(ivec2 size) { return _correctImageCoords(vec2(size), _uv); }
-// Given the frame-to-image size ratios per axis, the one to divide both by
-// so the image covers the frame: Synesthesia's with its Fit or Fill media
-// control on, its usual setting (R18).
-float _ratioFix(float widthRatio, float heightRatio) { return max(widthRatio, heightRatio); }
+// Given the frame-to-image size ratios per axis, the one to divide both by:
+// the larger covers the frame (Fit or Fill on, Synesthesia's usual setting),
+// the smaller fits the image inside it (R18, D578).
+float _ratioFix(float widthRatio, float heightRatio) { return _Fit_or_Fill > 0.5 ? max(widthRatio, heightRatio) : min(widthRatio, heightRatio); }
 vec2 _correctMediaCoords(vec2 uv) { return _correctImageCoords(vec2(textureSize(syn_Media, 0)), uv); }
 vec2 _correctMediaCoords() { return _correctMediaCoords(_uv); }
 

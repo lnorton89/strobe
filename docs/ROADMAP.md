@@ -701,11 +701,12 @@ never per frame.
   `MEDIA` and `CUBEMAPS` shapes and `syn_MediaType`'s values are checked
   against SSF's documentation (TORNADO T21, Q22, D238); cube orientation is
   not documented there. The bench has no media or cube-map scene.
-- The meta controls change the picture (the post stage, D180) but the stage's
-  cost on an old Intel GPU is unmeasured, and `Alpha Channel` waits for an
-  output that carries alpha (D207). Synesthesia's own order and methods
-  are now known (R16, read from its engine on TORNADO, T25) and differ from
-  Strobe's on almost every point; C-01 is reopened to follow them.
+- The meta controls follow Synesthesia's stage (D578, C-01): its stored
+  values (`0..1`, 0.5 neutral) through provisional curves until S5, its
+  order and methods (R16), its names with Strobe's old ones as aliases, old
+  presets converted on load, and Transition and Fit or Fill. About 0.1 ms at
+  1080p on the RX 580 with every control on; the cost on an old Intel GPU is
+  unmeasured, and `Alpha Channel` and the media group wait (D207).
   `textureFinalPass` is two frames late, on llvmpipe and on the T480's
   native and ANGLE contexts (D162, D245); what a real script expects of it
   is Q14.
