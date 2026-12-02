@@ -38,9 +38,11 @@ pub(crate) fn kill_tree(child: &mut Child) {
         if !below.is_empty() {
             let mut kill = Command::new("kill");
             kill.arg("-KILL").args(below.iter().map(u32::to_string));
+            // A process that already exited cannot be killed, which is fine.
             let _ = kill.stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
     }
+    // Fails only when the child has already exited, as wanted.
     let _ = child.kill();
     // Reaps it; the caller reports the timeout either way.
     let _ = child.wait();

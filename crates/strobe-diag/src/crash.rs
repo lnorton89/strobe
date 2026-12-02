@@ -351,6 +351,7 @@ fn write_trouble(dir: &Path, message: &str) {
             .open(dir.join(MONITOR_LOG))?;
         writeln!(file, "{} {message}", crate::clock::Utc::now().iso())
     });
+    // Nowhere else to say it: the stderr copy above was the other try.
     written.ok();
 }
 
