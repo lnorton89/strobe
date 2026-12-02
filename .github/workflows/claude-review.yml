@@ -22,9 +22,12 @@ jobs:
   review:
     name: review
     # Forks get no secrets on `pull_request`, and drafts aren't ready.
+    # Dependabot's PRs are skipped: claude-code-action refuses bot actors,
+    # and a lockfile bump is checked by CI, not by a review.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      !github.event.pull_request.draft &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
