@@ -219,7 +219,8 @@ pub(crate) fn gate(set: &FrameSet<'_>) -> GateResult {
     let spread = ((luma.squared / n - f64::from(mean).powi(2)).max(0.0)).sqrt() as f32;
 
     // The most any frame differs from the first, since a loop can end where
-    // it began.
+    // it began. Each pixel counts its largest channel change, so motion in
+    // red and blue alone (a hue cycle with green held) is still motion.
     let mut change = 0.0_f32;
     if let Some(first) = set.frames.first() {
         let pixels = (first.len() / 4).max(1) as f32;
@@ -229,7 +230,13 @@ pub(crate) fn gate(set: &FrameSet<'_>) -> GateResult {
                 .0
                 .iter()
                 .zip(data.as_chunks::<4>().0)
-                .map(|(a, b)| u64::from(a[1].abs_diff(b[1])))
+                .map(|(a, b)| {
+                    u64::from(
+                        a[0].abs_diff(b[0])
+                            .max(a[1].abs_diff(b[1]))
+                            .max(a[2].abs_diff(b[2])),
+                    )
+                })
                 .sum();
             change = change.max(sum as f32 / 255.0 / pixels);
         }
@@ -313,6 +320,29 @@ mod tests {
         });
         ensure!(got.flashing, "expected flashing: {got:?}");
         ensure!(!got.hard_pass(), "flashing is a hard failure");
+        Ok(())
+    }
+
+    #[test]
+    fn motion_in_red_and_blue_alone_is_not_frozen() -> Result<()> {
+        // A hue cycle with green held at zero: it moves, and is not black.
+        let frames: Vec<Vec<u8>> = (0..30)
+            .map(|i| {
+                let colour = if i % 2 == 0 {
+                    [200, 0, 50, 255]
+                } else {
+                    [50, 0, 200, 255]
+                };
+                colour.repeat(16 * 12)
+            })
+            .collect();
+        let got = gate(&FrameSet {
+            width: 16,
+            height: 12,
+            rate: 30.0,
+            frames: &frames,
+        });
+        ensure!(!got.frozen, "red and blue changing is motion: {got:?}");
         Ok(())
     }
 

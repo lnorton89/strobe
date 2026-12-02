@@ -121,12 +121,18 @@ export function gate(set: FrameSet): GateResult {
   if (blown / Math.max(1, count) > 0.5) problems.push("blown out");
 
   // The most any frame differs from the first, since a loop can end where it began.
+  // Each pixel counts its largest channel change, so motion in red and blue alone
+  // (a hue cycle with green held) is still motion. Kept in step with strobe-forge (D562).
   let change = 0;
   const first = set.frames[0];
   if (first) {
     for (const data of set.frames) {
       let sum = 0;
-      for (let i = 0; i < first.length; i += 4) sum += Math.abs((first[i + 1] ?? 0) - (data[i + 1] ?? 0)) / 255;
+      for (let i = 0; i < first.length; i += 4) {
+        let most = 0;
+        for (let c = 0; c < 3; c++) most = Math.max(most, Math.abs((first[i + c] ?? 0) - (data[i + c] ?? 0)));
+        sum += most / 255;
+      }
       change = Math.max(change, sum / (first.length / 4));
     }
     if (set.frames.length > 1 && change < 0.0008) problems.push("does not move");
