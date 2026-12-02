@@ -198,7 +198,7 @@ pub enum Command {
     SkipSection,
     /// Flip blackout.
     ToggleBlackout,
-    /// An audio event happened (Phase 7 detection).
+    /// An audio event happened (the app's detectors, D226 and D237).
     AudioEvent(AudioEventKind),
 }
 
@@ -1011,6 +1011,11 @@ impl PlaylistClock {
                 Direction::Backward => self.candidate_backward(from, self.pass, k),
             };
             let Some(step) = step else { break };
+            // A loop's scan wraps round to the cue it started from. That cue
+            // is failed only when `mark_failed` just reported it.
+            if step.index == from {
+                continue;
+            }
             let in_scope = away_from.is_none_or(|section| self.section_of(step.index) != section);
             if in_scope && self.is_failed(step.index) {
                 self.emit(ClockEvent::CueSkipped {
