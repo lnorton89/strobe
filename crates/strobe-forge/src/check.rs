@@ -829,8 +829,11 @@ fn summarise(batches: &[Vec<f64>]) -> Summary {
         .map_or(0, |(i, _)| i);
     let mut sorted = batches.get(best).cloned().unwrap_or_default();
     sorted.sort_by(f64::total_cmp);
+    // Nearest rank: the smallest time that 95% of the samples are at or
+    // under (the 19th of 20, not the 20th).
+    let rank = (sorted.len() as f64 * 0.95).ceil() as usize;
     let p95_ms = sorted
-        .get((sorted.len() as f64 * 0.95) as usize)
+        .get(rank.saturating_sub(1))
         .or(sorted.last())
         .copied()
         .unwrap_or(0.0);
@@ -1200,6 +1203,21 @@ mod tests {
             busy.unsteady && busy.mean_ms == 2.0,
             "a busy batch: {busy:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn p95_is_the_nearest_rank_not_the_slowest_of_twenty() -> Result<()> {
+        let times: Vec<f64> = (1..=20).map(f64::from).collect();
+        let got = summarise(&[times]);
+        ensure!(
+            got.p95_ms == 19.0,
+            "95% of twenty samples are at or under the 19th: {got:?}"
+        );
+        let one = summarise(&[vec![3.0]]);
+        ensure!(one.p95_ms == 3.0, "a single sample is its own p95: {one:?}");
+        let none = summarise(&[Vec::new()]);
+        ensure!(none.p95_ms == 0.0, "no samples read zero: {none:?}");
         Ok(())
     }
 

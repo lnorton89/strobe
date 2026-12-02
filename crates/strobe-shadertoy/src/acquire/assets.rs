@@ -188,10 +188,9 @@ fn check(bytes: &[u8]) -> Result<(), String> {
         return Err("the response was empty".to_string());
     }
     let head = bytes.get(..bytes.len().min(64)).unwrap_or_default();
-    let lowered: Vec<u8> = head.iter().map(u8::to_ascii_lowercase).collect();
-    let text = String::from_utf8_lossy(&lowered);
-    let text = text.trim_start();
-    if text.starts_with("<!doctype") || text.starts_with("<html") || text.starts_with('<') {
+    // No image format starts with `<`; a challenge page (`<!doctype`,
+    // `<html`, an XML error) always does.
+    if head.trim_ascii_start().starts_with(b"<") {
         return Err("the response is a web page, not an image (a bot check?)".to_string());
     }
     Ok(())
