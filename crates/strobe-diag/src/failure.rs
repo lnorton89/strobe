@@ -4,7 +4,7 @@
 //               path, phase, root error and recovery action, logged in one
 //               greppable shape and kept in a bounded ring for the UI.
 //
-// Dependencies: log; strobe_diag::context (via reports)
+// Dependencies: log
 // ============================================================================
 
 //! Actionable failures.
@@ -264,10 +264,6 @@ mod tests {
     use super::*;
     use anyhow::Result;
 
-    /// The tests that fill the shared list take turns, so one cannot evict
-    /// what another is checking.
-    static SERIAL: Mutex<()> = Mutex::new(());
-
     #[test]
     fn a_failure_renders_in_the_documented_shape() -> Result<()> {
         let failure = Failure::new(Subsystem::Shader, "link")
@@ -318,7 +314,7 @@ mod tests {
 
     #[test]
     fn reported_failures_are_kept_in_order_and_bounded() -> Result<()> {
-        let _turn = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = crate::test_turns::failures();
         for index in 0..(KEPT + 5) {
             report(Failure::new(Subsystem::Script, "eval").message(format!("boom {index}")));
         }
@@ -335,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_failure_that_keeps_coming_back_does_not_push_the_others_out() -> Result<()> {
-        let _turn = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = crate::test_turns::failures();
         report(
             Failure::new(Subsystem::Shader, "link")
                 .scene("flood-test-cathedral")

@@ -40,9 +40,11 @@ where
     // in a compromised context, where calling non-async-signal-safe
     // functions or taking locks the crashed thread holds can deadlock or
     // misbehave. Its sole caller, `crash::start_monitor`, passes a closure
-    // that takes no lock without `try_lock`, performs no blocking I/O
-    // except writes to an already-connected local socket and a log flush
-    // that is bounded by a timeout, and never unwinds. The function itself
+    // that takes no lock without `try_lock`, does its I/O on an
+    // already-connected local socket (one `ping` waits for the monitor's
+    // reply) plus a log flush bounded by a timeout, and never unwinds. It
+    // does allocate, so a crash inside the allocator can stall it: that is
+    // a lost report, not memory unsafety (see `crash::on_crash`). The function itself
     // has no other preconditions: the closure is `Send + Sync + 'static`
     // by its bounds, so it may be called from any thread for the life of
     // the process.

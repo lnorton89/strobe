@@ -26,7 +26,8 @@
 //! - [`diag`]: the `--diagnose` report.
 //!
 //! [`init`] wires up the first four in the right order. The only unsafe
-//! code is one call in [`native`].
+//! code is in [`native`]: the crash handler's callback, and on Windows the
+//! power request.
 //!
 //! ## Integration, in order
 //!
@@ -70,6 +71,29 @@ mod rotate;
 pub mod system;
 
 pub use panic_hook::install_panic_hook;
+
+/// Locks the tests of this crate share across modules, so one test cannot
+/// pull process-wide state from under another running in parallel.
+#[cfg(test)]
+pub(crate) mod test_turns {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// The process's one panic hook: a test that swaps it must not run
+    /// while another installs ours, or the restore drops ours for good.
+    static PANIC_HOOK: Mutex<()> = Mutex::new(());
+
+    /// The shared list of recent failures: a test that floods it must not
+    /// evict what another is looking for.
+    static FAILURES: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn panic_hook() -> MutexGuard<'static, ()> {
+        PANIC_HOOK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn failures() -> MutexGuard<'static, ()> {
+        FAILURES.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 use std::path::PathBuf;
 

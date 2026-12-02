@@ -53,9 +53,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Records kept in the in-memory ring.
 pub const RING_LINES: usize = 2000;
@@ -106,6 +106,31 @@ enum Message {
     /// A line for the file only, never mirrored to stderr.
     FileLine(Arc<str>),
     Flush(SyncSender<()>),
+}
+
+/// Asks the writer behind `sink` to flush and waits up to `timeout` for it.
+fn request_flush(sink: &SyncSender<Message>, timeout: Duration) -> bool {
+    const RETRY: Duration = Duration::from_millis(2);
+    let deadline = Instant::now() + timeout;
+    let (ack_tx, ack_rx) = sync_channel(1);
+    // A full queue is the log storm before a crash, or the burst before a
+    // clean exit: the writer is behind, so wait for room until the
+    // deadline rather than give up with thousands of lines unwritten.
+    let mut message = Message::Flush(ack_tx);
+    loop {
+        match sink.try_send(message) {
+            Ok(()) => break,
+            Err(TrySendError::Full(back)) if Instant::now() < deadline => {
+                message = back;
+                std::thread::sleep(RETRY);
+            }
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => return false,
+        }
+    }
+    match ack_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(()) => true,
+        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => false,
+    }
 }
 
 /// The `log::Log` implementation. Use [`init`] to install the global one;
@@ -183,11 +208,6 @@ impl Logger {
         self.path.as_deref()
     }
 
-    /// The filter in force.
-    pub fn filter(&self) -> &Filter {
-        &self.filter
-    }
-
     /// The newest `count` records, oldest first.
     pub fn recent(&self, count: usize) -> Vec<String> {
         let ring = self.ring.lock().unwrap_or_else(PoisonError::into_inner);
@@ -217,14 +237,7 @@ impl Logger {
         let Some(sink) = &self.sink else {
             return true;
         };
-        let (ack_tx, ack_rx) = sync_channel(1);
-        if sink.try_send(Message::Flush(ack_tx)).is_err() {
-            return false;
-        }
-        match ack_rx.recv_timeout(timeout) {
-            Ok(()) => true,
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => false,
-        }
+        request_flush(sink, timeout)
     }
 
     /// Records pushed since the logger started, including those the ring
@@ -347,7 +360,10 @@ fn open_session_file(dir: &Path) -> std::io::Result<(File, PathBuf)> {
 /// many were deleted. Age is the file's modification time, not the timestamp
 /// in its name: after a clock reset (a dead CMOS battery, no NTP) the newest
 /// logs carry the oldest-looking names, and name order would delete them
-/// first (D397). Deletion failures (a log still open elsewhere) are skipped.
+/// first (D397). Deletion failures are skipped. A log another Strobe process
+/// still has open is not protected: Linux and Windows (Rust opens files
+/// with `FILE_SHARE_DELETE`) both let it be deleted, so it is the count,
+/// [`KEEP_LOGS`], that keeps a recent session's log.
 pub fn prune_old_logs(dir: &Path, keep: usize) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
@@ -552,6 +568,31 @@ pub fn flush(timeout: Duration) -> bool {
 mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
+
+    #[test]
+    fn a_flush_waits_for_room_in_a_full_queue() -> Result<()> {
+        let (sink, lines) = sync_channel(1);
+        sink.try_send(Message::Line(Arc::from("queued")))?;
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            // The writer catches up: the queued line, then the flush.
+            for message in lines.iter() {
+                match message {
+                    Message::Flush(ack) => {
+                        let _ = ack.send(());
+                        return;
+                    }
+                    Message::Line(_) | Message::FileLine(_) => {}
+                }
+            }
+        });
+        let flushed = request_flush(&sink, Duration::from_secs(5));
+        // Closing the queue ends the stand-in writer whatever happened.
+        drop(sink);
+        let _ = writer.join();
+        assert!(flushed, "a full queue is a reason to wait, not to give up");
+        Ok(())
+    }
 
     fn scratch(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("strobe-diag-test-{}-{name}", std::process::id()))

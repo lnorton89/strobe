@@ -81,8 +81,9 @@ pub fn is_unattended() -> bool {
 }
 
 /// Runs the notifier, if any and if someone is watching. A notifier that
-/// panics must not take the crash path down with it, so the call is
-/// isolated.
+/// panics is caught here only in a build that unwinds and outside a panic
+/// hook: under `panic = "abort"` (every release build) or inside the panic
+/// hook, a panicking notifier aborts the process, so it must not panic.
 pub(crate) fn notify(notice: &CrashNotice) {
     if is_unattended() {
         return;
