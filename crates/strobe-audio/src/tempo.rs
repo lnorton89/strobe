@@ -233,6 +233,9 @@ impl TapTempo {
     /// Registers a tap at `now` seconds. With two or more taps in a row,
     /// returns the tempo they imply.
     pub(crate) fn tap(&mut self, now: f64) -> Option<f32> {
+        if !now.is_finite() {
+            return None;
+        }
         let restart = self
             .taps
             .last()
@@ -483,6 +486,19 @@ mod tests {
         assert!((bpm - 120.0).abs() < 0.01, "0.5 s apart is 120 BPM: {bpm}");
         let bpm = taps.tap(11.0).unwrap_or(0.0);
         assert!((bpm - 120.0).abs() < 0.01, "still 120 BPM: {bpm}");
+    }
+
+    #[test]
+    fn a_non_finite_tap_time_is_ignored() {
+        let mut taps = TapTempo::default();
+        taps.tap(1.0);
+        assert_eq!(taps.tap(f64::NAN), None, "NaN is not a time");
+        assert_eq!(taps.tap(f64::INFINITY), None, "nor is infinity");
+        let bpm = taps.tap(1.5).unwrap_or(0.0);
+        assert!(
+            (bpm - 120.0).abs() < 0.01,
+            "the bad taps left the count alone: {bpm}"
+        );
     }
 
     #[test]

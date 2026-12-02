@@ -266,6 +266,11 @@ impl Engine {
             return Outcome::Ignored;
         }
         self.learn = None;
+        if matches!(&armed, Armed::Relearn(i) if *i >= self.mappings.len()) {
+            // The row was deleted while learn waited: there is nothing to
+            // rebind, and "learned" would name a mapping that is not there.
+            return Outcome::Ignored;
+        }
         let except = match &armed {
             Armed::Relearn(i) => Some(*i),
             Armed::New(_) => None,
@@ -1671,6 +1676,22 @@ mod tests {
             ),
             "new source"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn relearning_a_row_that_was_deleted_meanwhile_learns_nothing() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(21, Target::control("speed"));
+        rig.engine.arm_relearn(0);
+        rig.engine.mappings.clear();
+        assert_eq!(
+            rig.cc(30, 10),
+            Outcome::Ignored,
+            "no row to give the source to"
+        );
+        assert!(rig.engine.mappings.is_empty(), "nothing was bound");
+        assert!(rig.engine.armed().is_none(), "learn is over");
         Ok(())
     }
 

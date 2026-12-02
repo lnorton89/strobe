@@ -20,8 +20,13 @@ use std::time::{Duration, Instant};
 /// address and port exactly as dialled. Trusted pairing (D288) binds its
 /// proof to this string, so a controller must use this function rather than
 /// rebuild it.
+///
+/// An IPv6 zone (`fe80::1%3`) names an interface on this computer and is
+/// not part of a `Host`: the host would parse it as no address at all and
+/// refuse the connection (421), so it is left off here, though the socket
+/// still dials with it.
 pub fn host_header(address: SocketAddr) -> String {
-    address.to_string()
+    SocketAddr::new(address.ip(), address.port()).to_string()
 }
 
 /// One native controller connection. No automatic reconnection or replay:
@@ -174,6 +179,25 @@ pub fn encode_image(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use anyhow::{Context as _, Result};
+
+    #[test]
+    fn a_zone_on_a_link_local_address_stays_off_the_host_header() -> Result<()> {
+        let zoned = SocketAddr::V6(std::net::SocketAddrV6::new("fe80::1".parse()?, 47812, 0, 3));
+        assert!(
+            zoned.to_string().contains('%'),
+            "the zone is in the address"
+        );
+        assert_eq!(
+            host_header(zoned),
+            "[fe80::1]:47812",
+            "and not in the Host, which names no interface"
+        );
+        assert!(
+            crate::server::net::host_is_local(&host_header(zoned), zoned),
+            "the host judges that header to be its own address"
+        );
+        Ok(())
+    }
 
     #[test]
     fn the_host_header_sent_is_exactly_the_address_dialled() -> Result<()> {

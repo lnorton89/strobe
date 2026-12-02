@@ -29,8 +29,10 @@
 //!   chosen private address, serving one embedded page and one WebSocket on
 //!   threads of its own.
 //!
-//! This is a plain-HTTP LAN remote for trusted networks. It is not an
-//! installable PWA: that waits on a TLS decision (backlog L-07).
+//! This is a plain-HTTP LAN remote for trusted networks. The page is an
+//! installable web app (D517), but a phone's browser runs its worker and
+//! offers the install only in a secure context, which means the operator's
+//! HTTPS proxy (D258); real phones are still to be tested (backlog L-07).
 
 pub mod bridge;
 pub mod client;

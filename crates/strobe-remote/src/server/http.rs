@@ -70,6 +70,18 @@ impl Head {
             .any(|item| item.trim().eq_ignore_ascii_case(token))
     }
 
+    /// Whether the request may carry a body: any `Transfer-Encoding`, or a
+    /// `Content-Length` other than 0 in any of the headers sent. Checking
+    /// every copy matters: a request with two lengths has no single one for
+    /// [`Head::header`] to return, and must not pass as bodiless.
+    pub(super) fn has_body(&self) -> bool {
+        self.has("transfer-encoding")
+            || self
+                .headers
+                .iter()
+                .any(|(name, value)| name == "content-length" && value != "0")
+    }
+
     /// The path without query or fragment.
     pub(super) fn path(&self) -> &str {
         self.target.split(['?', '#']).next().unwrap_or_default()
@@ -289,6 +301,35 @@ mod tests {
         assert!(parsed.lists("connection", "upgrade"), "a listed token");
         assert!(!parsed.lists("connection", "close"), "an absent one");
         assert_eq!(parsed.leftover, b"Z", "bytes after the head");
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_is_found_in_any_copy_of_the_length_header() -> Result<()> {
+        let bodiless = |text: &str| -> Result<bool> {
+            Ok(!head(text).map_err(|e| anyhow::anyhow!("{e:?}"))?.has_body())
+        };
+        assert!(bodiless("GET / HTTP/1.1\r\nHost: x\r\n\r\n")?, "no length");
+        assert!(
+            bodiless("GET / HTTP/1.1\r\nContent-Length: 0\r\n\r\n")?,
+            "a zero length"
+        );
+        assert!(
+            !bodiless("GET / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")?,
+            "a length"
+        );
+        assert!(
+            !bodiless("GET / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello")?,
+            "two copies of a length"
+        );
+        assert!(
+            !bodiless("GET / HTTP/1.1\r\nContent-Length: 0\r\nContent-Length: 5\r\n\r\nhello")?,
+            "a zero and a length"
+        );
+        assert!(
+            !bodiless("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")?,
+            "chunked"
+        );
         Ok(())
     }
 

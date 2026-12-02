@@ -39,8 +39,8 @@
 //!   (D460). Whichever side claims the command first wins; once the app has
 //!   taken it, the adapter waits for the app's real answer.
 //!
-//! No socket is opened here, or anywhere yet: the listener (L-02) and
-//! pairing (L-03) come with their own decisions.
+//! No socket is opened here: the listener ([`crate::server`], L-02) and
+//! pairing ([`crate::pairing`], L-03) sit on top of this type.
 
 use crate::perf::PerfSample;
 use crate::{AudioStatus, ErrorCode, RemoteCommand, ServerMessage, valid_request_id};

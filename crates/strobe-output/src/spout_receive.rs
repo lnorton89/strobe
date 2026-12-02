@@ -215,7 +215,7 @@ mod imp {
         ReceiveImageFn, ReleaseFn, SET_RECEIVER_NAME, SizeFn, VoidFn,
     };
     use super::{Problem, Received};
-    use crate::receive::Order;
+    use crate::receive::{Order, fit_buffer};
     use libloading::Library;
     use std::ffi::{CStr, CString, c_char, c_void};
     use std::path::Path;
@@ -375,8 +375,16 @@ mod imp {
             let Some((width, height)) = self.size else {
                 return Ok(None);
             };
-            // The buffer now holds exactly the sender's size. Should the size
-            // change between the two calls, Spout writes nothing and flags it.
+            // The buffer must hold exactly the sender's size, because Spout
+            // writes that many bytes through a raw pointer. `fit` sized the
+            // buffer it was given, but the caller may hand a different one
+            // next time (a smaller spare, an empty one), so the length is
+            // checked here, on every read, and not trusted from before.
+            if fit_buffer(pixels, width, height) {
+                self.unshown = true;
+            }
+            // Should the size change between the two calls, Spout writes
+            // nothing and flags it.
             if !read_image(self.receive, object, pixels.as_mut_ptr()) {
                 self.size = None;
                 return Err(Problem::new("the sender closed (end of stream)"));

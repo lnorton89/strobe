@@ -299,6 +299,11 @@ fn backup_dir(root: &Path, name: &str, file: &str) -> PathBuf {
 
 /// A path component made of the safe characters of `text`.
 fn sanitise(text: &str) -> String {
+    // `.` and `..` are made of safe characters but name the folder itself
+    // or its parent, which would put a backup outside the backup root.
+    if matches!(text, "" | "." | "..") {
+        return "_".to_owned();
+    }
     text.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
@@ -372,7 +377,12 @@ pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    std::fs::rename(&temporary, path)
+    std::fs::rename(&temporary, path).inspect_err(|_| {
+        // A rename that fails (the file held open, a folder in its place)
+        // must not leave `.strobe-tmp` in the scene's folder; the rename's
+        // own error is the one returned.
+        let _ = std::fs::remove_file(&temporary);
+    })
 }
 
 /// The first `<file>.glsl:<line>` or `<file>.glsl:<line>:<column>` a
@@ -706,6 +716,41 @@ mod tests {
         assert!(
             !scene.join("main.glsl.strobe-tmp").exists(),
             "no temporary file left behind"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file_behind() -> Result<()> {
+        let scratch = Scratch::new("failed-save")?;
+        let target = scratch.0.join("main.glsl");
+        // A folder where the file should go makes the final rename fail.
+        std::fs::create_dir_all(&target)?;
+        assert!(
+            write_atomically(&target, "text").is_err(),
+            "the rename fails"
+        );
+        assert!(
+            !scratch.0.join("main.glsl.strobe-tmp").exists(),
+            "the temporary file was removed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_backup_never_lands_outside_the_backup_root() -> Result<()> {
+        let scratch = Scratch::new("backup-root")?;
+        let root = scratch.0.join("backups");
+        backup(&root, "..", "..", "text")?;
+        let outside = std::fs::read_dir(&scratch.0)?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path() != root)
+            .count();
+        assert_eq!(outside, 0, "nothing was written beside the backup root");
+        assert_eq!(
+            latest_backup(&root, "..", "..").as_deref(),
+            Some("text"),
+            "and it can be found again"
         );
         Ok(())
     }
