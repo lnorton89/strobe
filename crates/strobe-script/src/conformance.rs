@@ -809,12 +809,12 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
 }
 
 #[test]
-fn an_unknown_meta_name_is_one_console_error_not_a_fault() -> Result<()> {
+fn an_unknown_meta_name_is_one_console_warning_not_a_fault() -> Result<()> {
     let script = "function update() { setControl('meta/sparkle', 1); defaultGroup('meta/nope'); }";
     let mut rig = Rig::new(script, &[])?;
     let first = rig.step();
     assert_eq!(first.status, ScriptStatus::Running, "not a fault");
-    let texts: Vec<&str> = first.console.iter().map(|l| l.text.as_str()).collect();
+    let texts = at_level(&first, ConsoleLevel::Warn);
     assert_eq!(
         texts,
         [
@@ -2108,5 +2108,213 @@ fn ten_thousand_set_uniform_calls_in_one_update_are_cheap() -> Result<()> {
         elapsed < Duration::from_millis(50),
         "10,000 setUniform calls took {elapsed:?}, budget 50 ms"
     );
+    Ok(())
+}
+
+#[test]
+fn ten_thousand_set_control_calls_in_one_update_are_cheap() -> Result<()> {
+    // AGENT_RESEARCH's conformance list: 10k control writes stay within
+    // budget. Every one is queued and applied, the last one winning.
+    let script = r#"
+        function update(dt) {
+            for (var i = 0; i < 10000; i++) {
+                setControl("mySlider", i % 10);
+            }
+            setControl("mySlider", 7);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[SLIDER])?;
+    rig.step();
+    let mut elapsed = Duration::MAX;
+    for _ in 0..5 {
+        let started = Instant::now();
+        let out = rig.step();
+        elapsed = elapsed.min(started.elapsed());
+        assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+        assert!(out.console.is_empty(), "no complaints: {:?}", out.console);
+    }
+    println!("10,000 setControl calls in one update (best of 5): {elapsed:?}");
+    assert_eq!(rig.target("mySlider", 1)?, vec![7.0], "the last write wins");
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "10,000 setControl calls took {elapsed:?}, budget 50 ms"
+    );
+    Ok(())
+}
+
+// ---- bounds a script cannot get past ---------------------------------------------
+
+#[test]
+fn a_huge_dimension_is_ignored_not_an_overflow() -> Result<()> {
+    // `dimension` became `usize::MAX`, and the bank's normalised write
+    // added each component's offset to it: an overflow, which a debug build
+    // turns into a panic on the render thread.
+    let script = r#"
+        function update() {
+            setControlNormalized("myColor", [1, 1], { dimension: 1e300 });
+            setControl("myColor", [1, 1], { dimension: 1e300 });
+            setUniform("alive", 1);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[COLOR])?;
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    expect_uniform(&out, "alive", ExtraType::Float, &[1.0])?;
+    assert_eq!(
+        rig.target("myColor", 3)?,
+        vec![0.1, 0.5, 0.0],
+        "a dimension the control lacks writes nothing"
+    );
+    Ok(())
+}
+
+#[test]
+fn names_equal_once_normalised_find_the_control_the_bank_finds() -> Result<()> {
+    // D196: a real scene has both `in_or_out` and `inOrOut`. The exact name
+    // wins, and a spelling that only matches once normalised reaches the
+    // first, as `ControlBank::find` does for mappings and presets.
+    let controls = [
+        r#"{ "NAME": "in_or_out", "TYPE": "slider" }"#,
+        r#"{ "NAME": "inOrOut", "TYPE": "slider" }"#,
+    ];
+    let script = r#"
+        var seen = 0;
+        function moved() { seen++; }
+        function setup() { onChange("in_or_out", "moved"); }
+        function update() {
+            if (FRAMECOUNT === 0) { setControl("in_or_out", 0.75); setControl("inOrOut", 0.25); }
+            if (FRAMECOUNT === 2) { setControl("In Or Out", 0.5); }
+            setUniform("seen", seen);
+        }
+    "#;
+    let mut rig = Rig::new(script, &controls)?;
+    let value = |rig: &Rig, index: usize| -> Result<f32> {
+        rig.bank
+            .target(index)
+            .map(|values| values[0])
+            .ok_or_else(|| anyhow!("no control {index}"))
+    };
+    rig.step();
+    assert_eq!(
+        (value(&rig, 0)?, value(&rig, 1)?),
+        (0.75, 0.25),
+        "each exact name reaches its own control"
+    );
+    let out = rig.step();
+    expect_uniform(&out, "seen", ExtraType::Float, &[1.0])?;
+    rig.step();
+    assert_eq!(
+        (value(&rig, 0)?, value(&rig, 1)?),
+        (0.5, 0.25),
+        "a normalised spelling reaches the first, as the bank's own lookup does"
+    );
+    Ok(())
+}
+
+#[test]
+fn on_change_of_framecount_fires_every_frame_past_f32_precision() -> Result<()> {
+    // FRAMECOUNT is kept integral until the script sees it; an `f32` stops
+    // counting by ones at 2^24 frames (about 77 hours at 60 fps), so a
+    // handler that compared `f32`s missed every other frame from there.
+    let script = r#"
+        var fired = 0;
+        var wrong = 0;
+        function tick(value, previous) { fired++; if (value - previous !== 1) wrong++; }
+        function setup() { onChange("FRAMECOUNT", "tick"); }
+        function update() { setUniform("counts", fired, wrong); }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    rig.frame = 16_777_215;
+    rig.step();
+    rig.step();
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    expect_uniform(&out, "counts", ExtraType::Vec2, &[2.0, 0.0])?;
+    Ok(())
+}
+
+#[test]
+fn a_long_console_line_is_clipped() -> Result<()> {
+    // Lines were capped in number but not in length: two hundred prints of
+    // a 30 MB string are 6 GB on the Rust side, past the engine's heap cap.
+    const LIMIT: usize = 8 * 1024;
+    let script = r#"
+        var big = "x".repeat(100000);
+        function update() {
+            print(big);
+            console.error([big]);
+            setControl(big, 1);
+            throw new Error(big);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    let out = rig.step();
+    assert_eq!(
+        out.console.len(),
+        4,
+        "every line is there: {}",
+        out.console.len()
+    );
+    for line in &out.console {
+        assert!(
+            line.text.len() < LIMIT,
+            "a {}-byte line reached the console",
+            line.text.len()
+        );
+    }
+    let fault = rig.host.last_fault().unwrap_or_default().len();
+    assert!(fault < LIMIT, "a {fault}-byte fault text was kept");
+    Ok(())
+}
+
+#[test]
+fn the_control_write_queue_is_bounded() -> Result<()> {
+    // Writes are queued until the frame ends, outside the engine's heap
+    // cap; `setup()` runs under the 250 ms load budget, long enough to queue
+    // millions of them.
+    const LIMIT: usize = 20_000;
+    let script = r#"
+        function setup() {
+            for (var i = 0; i < 100000; i++) setControl("mySlider", 1);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[SLIDER])?;
+    let queued = rig.host.queued_commands();
+    assert!(queued < LIMIT, "{queued} control writes were queued");
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    assert_eq!(
+        at_level(&out, ConsoleLevel::Warn).len(),
+        1,
+        "the dropped writes are reported once: {:?}",
+        out.console
+    );
+    assert_eq!(
+        rig.target("mySlider", 1)?,
+        vec![1.0],
+        "the kept writes land"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_number_of_script_uniforms_is_bounded() -> Result<()> {
+    // Each name is a slot on the Rust side and a declaration in every
+    // pass; before the seal nothing limited how many a script could make.
+    let script = r#"
+        function setup() {
+            for (var i = 0; i < 5000; i++) setUniform("u" + i, i);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    assert!(
+        out.uniforms.len() <= 1024,
+        "{} uniforms were declared",
+        out.uniforms.len()
+    );
+    expect_uniform(&out, "u0", ExtraType::Float, &[0.0])?;
+    assert_eq!(errors(&out).len(), 1, "one error: {:?}", out.console);
     Ok(())
 }
