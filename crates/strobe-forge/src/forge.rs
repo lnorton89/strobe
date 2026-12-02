@@ -164,6 +164,13 @@ pub(crate) fn make(
             }
         };
         let standing_passed = standing.as_ref().is_some_and(|(_, _, v)| v.passed);
+        // What happens to a rejected round: the previous scene stands, or,
+        // with none yet, there is nothing to stand.
+        let after = if standing.is_some() {
+            "so the previous scene stands; the check below is of that one."
+        } else {
+            "and there is no earlier scene to keep."
+        };
         let note = match result {
             Some((candidate, verdict))
                 if verdict.passed || (!standing_passed && verdict.compile_error.is_none()) =>
@@ -172,16 +179,14 @@ pub(crate) fn make(
                 None
             }
             Some((_, verdict)) => Some(format!(
-                "That revision {}, so the previous scene stands; the check below is of that one.",
+                "That revision {}, {after}",
                 if verdict.compile_error.is_some() {
                     "never compiled"
                 } else {
                     "fails a hard gate"
                 }
             )),
-            None => Some(
-                "No answer in that round could be used, so the previous scene stands.".to_owned(),
-            ),
+            None => Some(format!("No answer in that round could be used, {after}")),
         };
         if let Some(note) = &note {
             log.push(format!("round {round}: {note}"));
@@ -489,6 +494,12 @@ mod tests {
         ensure!(
             !out.join("main.glsl").exists(),
             "nothing written as the scene"
+        );
+        // Round 0 had no scene before it, so the log must not claim one.
+        let log = std::fs::read_to_string(out.join("forge-log.md"))?;
+        ensure!(
+            !log.contains("previous scene stands"),
+            "round 0 has no previous scene: {log}"
         );
         Ok(())
     }
