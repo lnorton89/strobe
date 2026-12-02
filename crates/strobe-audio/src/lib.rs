@@ -3,8 +3,8 @@
 // Description:  Audio analysis for Strobe: FFT bands, onsets, tempo, and the
 //               SSF audio uniforms and textures, plus live capture.
 //
-// Dependencies: realfft, thiserror, log; strobe-scene (uniform names);
-//               cpal, rtrb, arc-swap (capture feature)
+// Dependencies: realfft; strobe-scene (uniform names);
+//               cpal, rtrb, arc-swap, log, thiserror (capture feature)
 // ============================================================================
 
 //! Audio analysis.

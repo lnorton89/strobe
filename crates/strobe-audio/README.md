@@ -10,8 +10,8 @@ live capture from an audio device.
 ## Role in the workspace
 
 - **Depends on:** `strobe-scene` (only for the uniform names in
-  `strobe_scene::audio::SCALARS` and their silent values), `realfft`, `log`
-  and `thiserror`. With the `capture` feature it also uses `cpal`, `rtrb` and
+  `strobe_scene::audio::SCALARS` and their silent values), `realfft`.
+  With the `capture` feature it also uses `log`, `thiserror`, `cpal`, `rtrb` and
   `arc-swap`.
 - **Depended on by:** `strobe-app`, and `strobe-web` without `capture` (the
   analyser in the browser sandbox, D524).
@@ -25,7 +25,7 @@ live capture from an audio device.
 | Item | What |
 |---|---|
 | `Analyzer` | The pure analyser. `push(samples)`, then `analyze(dt)` returns the latest `&AudioFrame`. Also `set_reactivity`, `set_audio_speed`, `tap`, `nudge_bpm`, `clear_manual_tempo`. `FFT_LEN` is 2048 and `HOP` is 512. |
-| `AudioFrame`, `Layout` | One snapshot: `scalars` (in `SCALARS` order, `scalar(name)` looks one up), `spectrum`, `level_trail` and `shadertoy` buffers. `Layout` sizes the textures (default 256 / 256 / 512). |
+| `AudioFrame`, `Layout` | One snapshot: `scalars` (in `SCALARS` order, `scalar(name)` looks one up), `spectrum`, `level_trail` and `shadertoy` buffers. `Layout` sizes the textures (default 1024 / 256 / 512 texels for the spectrum, level trail and Shadertoy row). |
 | `Band`, `BandLayout`, `BAND_COUNT` | The four bands: Bass, Mid, MidHigh, High. |
 | `BPM_MIN`, `BPM_MAX`, `BPM_DEFAULT` | 50, 220 and 120. |
 | `AudioFrame::downbeat`, `downbeat::Downbeat` | `[offset, confidence]`: a bar starts when `syn_BeatTime` reaches `4n + offset`. Confidence 0 means no estimate (D233). Not a uniform. |
