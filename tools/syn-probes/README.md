@@ -28,7 +28,9 @@ goes), then switch it off.
 ```
 
 `read-strip.ps1` samples the centre of each cell and writes one CSV line a
-frame. The time rows (`fract(TIME)`, `fract(TIME / 16)`) give each frame's
+frame. On the T480 the strips filled only the left three quarters of the
+output (Q34), so its CSVs were read from a crop of that part: check where
+the strip ends before reading a capture. The time rows (`fract(TIME)`, `fract(TIME / 16)`) give each frame's
 time, so the curves do not depend on the frame rate. The grey 0.5 and white
 rows check that the capture is not altered (meta stage neutral, no scaling
 of levels).

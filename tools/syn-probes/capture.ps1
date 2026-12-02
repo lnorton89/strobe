@@ -22,8 +22,12 @@ public static class ProbeWin {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 '@
+# Without this, a scaled display (the T480 runs at 117%) reports a smaller
+# client area and the capture is cropped.
+[void][ProbeWin]::SetProcessDPIAware()
 $h = [ProbeWin]::FindWindow([NullString]::Value, $Title)
 if ($h -eq [IntPtr]::Zero) { throw "No window titled '$Title'" }
 $r = New-Object ProbeWin+RECT
