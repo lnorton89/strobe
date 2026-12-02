@@ -4,7 +4,7 @@
 //               `const float NAME = 0.3;`) and checks they are safe to turn
 //               into uniforms.
 //
-// Dependencies: crate::source, strobe-shadertoy (directive tokenizer)
+// Dependencies: crate::source, strobe-scene (directive tokenizer)
 // ============================================================================
 
 //! Named constants.

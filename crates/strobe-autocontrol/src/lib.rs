@@ -4,7 +4,7 @@
 //               scene, rewrites them into uniforms and keeps the ones that
 //               visibly change the image.
 //
-// Dependencies: strobe-scene, strobe-shadertoy (tokenizer), strobe-gfx (scoring)
+// Dependencies: strobe-scene (tokenizer), strobe-gfx (scoring)
 // ============================================================================
 
 //! Auto-generated controls.
@@ -22,7 +22,7 @@
 //! ```
 //!
 //! - [`mod@analyze`] is pure static analysis over the lossless tokenizer of
-//!   `strobe-shadertoy`: `#define`s and `const`s, `TIME` multipliers, loop
+//!   `strobe_scene::glsl`: `#define`s and `const`s, `TIME` multipliers, loop
 //!   bounds, `vec3` colours, coordinate scales and frequencies. It is
 //!   conservative on purpose.
 //! - [`rewrite`] turns chosen candidates into uniform references **without

@@ -3,7 +3,7 @@
 // Description:  Readable, unique, legal control names: snake_case from the
 //               source identifier, numbered when shared, never colliding.
 //
-// Dependencies: strobe-scene (names, SceneFolder), strobe-shadertoy (glsl)
+// Dependencies: strobe-scene (names, SceneFolder, glsl)
 // ============================================================================
 
 //! Control names.
