@@ -191,7 +191,7 @@
   - **Ranges:** stored normalised with 0.5 neutral; the raw ranges need Synesthesia running (S5).
 
   Not changed in this pass because it changes the meaning of every saved Strobe preset and cue that holds a meta value (a stored brightness of 0 would turn black under a multiplying brightness), so it needs a migration and a decision.
-  Left: that decision and the change; the stage's cost on an HD 4000.
+  Left: that decision and the change; the stage's cost on an HD 4000. **Proposal written (2026-12-01): [research/c01-meta-stage.md](research/c01-meta-stage.md)**: normalised storage with provisional curves until S5, Synesthesia's order, methods and names with the old names as aliases, and old presets converted on load. Waiting on the owner's five decisions there.
 - **Work:** follow R16: reorder the post stage and change each method to Synesthesia's; rename the meta controls to Synesthesia's names (`vert_mirror`, `hor_mirror`, `low_color`, `high_color`) keeping Strobe's old names as aliases for scripts, OSC and saved presets; migrate stored values (an additive brightness `b` becomes a multiplier near `1 + b`); add Transition (with D489's transitions) and Fit or Fill (the `_ratioFix` choice, R18); then S5 and S9 in OPEN_QUESTIONS with Synesthesia running.
 - **Acceptance:** fixtures test each value and neutral no-op behaviour on GL 3.3 and GLES/ANGLE; neutral settings incur no post pass where technically possible; T480 and TORNADO GPU cost is recorded.
 
