@@ -72,7 +72,7 @@ const WIDE: f32 = 1.45;
 const WIDE_SHARE: f32 = 0.6;
 
 /// A switch's track.
-const SWITCH: Vec2 = Vec2::new(36.0, 20.0);
+const SWITCH: Vec2 = Vec2::new(52.0, 32.0);
 
 /// The width of a row's control column at the density in force.
 #[must_use]
@@ -489,68 +489,20 @@ impl Group<'_> {
 /// that slides across. Flips `on` when clicked, or on Space or Enter when
 /// it has the focus.
 pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(SWITCH, Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
-    }
-    let state = *on;
-    let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, ""));
-    let t = motion::toggle(ui.ctx(), response.id, state, motion::QUICK);
-    let painter = ui.painter();
-    let radius = egui::CornerRadius::same((SWITCH.y / 2.0) as u8);
-    let off_track = widgets::hover_fill(
-        ui,
-        response.id.with("hover"),
-        response.hovered(),
-        theme.control,
-        theme.control_hover,
-    );
-    let track = if state {
-        theme::rgb(theme.accent)
-    } else {
-        off_track
-    };
-    painter.rect_filled(rect, radius, track);
-    if !state {
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, theme::rgb(theme.border_strong)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            egui::CornerRadius::same((SWITCH.y / 2.0 + 2.0) as u8),
-            Stroke::new(2.0, theme::rgb(theme.accent_hover)),
-            egui::StrokeKind::Outside,
-        );
-    }
-    let knob_radius = SWITCH.y / 2.0 - 3.0;
-    let left = rect.left() + 3.0 + knob_radius;
-    let right = rect.right() - 3.0 - knob_radius;
-    let knob = egui::pos2(left + (right - left) * t, rect.center().y);
-    let ink = if state {
-        theme.text_on_accent
-    } else {
-        theme.text_muted
-    };
-    painter.circle_filled(knob, knob_radius, theme::rgb(ink));
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    ui.add(egui_material3::MaterialSwitch::new(on).dense(true))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A single-line text field `width` wide: outlined, with room inside, and
 /// a placeholder fainter than any value so an empty field never reads as a
 /// filled one (UI review S3).
 pub fn field(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str, width: f32) -> Response {
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
     ui.add(
-        egui::TextEdit::singleline(text)
-            .hint_text(egui::RichText::new(hint).color(theme::rgb(theme.text_faint)))
-            .desired_width(width)
-            .margin(theme::margin_xy(SPACE_SM, SPACE_XS)),
+        egui_material3::MaterialInput::outlined(text)
+            .placeholder(hint)
+            .width(width),
     )
 }
 
@@ -566,12 +518,16 @@ pub fn slider(
     /// Room for the value box beside the track.
     const VALUE: f32 = 64.0;
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - VALUE).max(SPACE_LG * 3.0);
-        let mut slider = egui::Slider::new(value, range).custom_formatter(|v, _| format(v));
+        let width = (ui.available_width() - VALUE).max(SPACE_LG * 3.0);
+        let mut slider = egui_material3::MaterialSlider::new(value, range)
+            .width(width)
+            .show_value(false);
         if let Some(step) = step {
-            slider = slider.step_by(step);
+            slider = slider.step(step as f32);
         }
-        ui.add(slider)
+        let response = ui.add(slider);
+        ui.label(format(f64::from(*value)));
+        response
     })
     .inner
 }

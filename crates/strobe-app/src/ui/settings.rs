@@ -178,6 +178,9 @@ pub const NAV_BESIDE: f32 = 620.0;
 /// The width of the category list.
 const NAV_WIDTH: f32 = 200.0;
 
+/// The widest a dropdown in a settings row grows.
+const SELECT_WIDTH: f32 = 220.0;
+
 // Row titles. Each is drawn on its page and listed in `INDEX`, from one
 // constant, so a search result always names a row that exists.
 const OUTPUT_WINDOW: &str = "Output window";
@@ -522,19 +525,14 @@ fn search_field(ui: &mut Ui, theme: &Palette, query: &mut String) {
 
 /// The narrow layout's page picker.
 fn page_picker(ui: &mut Ui, settings: &mut SettingsUi) {
-    egui::ComboBox::from_id_salt("settings-page")
-        .selected_text(settings.page.title())
-        .show_ui(ui, |ui| {
-            for page in SettingsPage::ALL {
-                if ui
-                    .selectable_label(settings.page == page, page.title())
-                    .clicked()
-                {
-                    settings.page = page;
-                    settings.query.clear();
-                }
-            }
-        });
+    let options: Vec<(SettingsPage, &str)> = SettingsPage::ALL
+        .into_iter()
+        .map(|page| (page, page.title()))
+        .collect();
+    let width = ui.available_width();
+    if widgets::select(ui, "settings-page", &mut settings.page, &options, width).changed() {
+        settings.query.clear();
+    }
 }
 
 /// The category list, or with a query, the rows it matches.
@@ -887,18 +885,16 @@ fn sharing(
                  readback.",
             ),
             |ui| {
-                egui::ComboBox::from_id_salt("ndi-fps")
-                    .selected_text(rate_label(state.live.ndi_fps))
-                    .show_ui(ui, |ui| {
-                        for rate in NDI_RATES {
-                            if ui
-                                .selectable_label(state.live.ndi_fps == rate, rate_label(rate))
-                                .clicked()
-                            {
-                                chosen = Some(SharingEdit::NdiFps(rate));
-                            }
-                        }
-                    });
+                let labels = NDI_RATES.map(rate_label);
+                let options: Vec<(u32, &str)> = NDI_RATES
+                    .into_iter()
+                    .zip(labels.iter().map(String::as_str))
+                    .collect();
+                let mut rate = state.live.ndi_fps;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(ui, "ndi-fps", &mut rate, &options, width).changed() {
+                    chosen = Some(SharingEdit::NdiFps(rate));
+                }
             },
         );
         group.row(
@@ -907,20 +903,20 @@ fn sharing(
                  the render scale, or a fixed size that stays put whatever the scene renders at.",
             ),
             |ui| {
-                egui::ComboBox::from_id_salt("share-size")
-                    .selected_text(size_label(state.live.size))
-                    .show_ui(ui, |ui| {
-                        let options =
-                            std::iter::once(None).chain(SHARE_SIZES.into_iter().map(Some));
-                        for size in options {
-                            if ui
-                                .selectable_label(state.live.size == size, size_label(size))
-                                .clicked()
-                            {
-                                chosen = Some(SharingEdit::Size(size));
-                            }
-                        }
-                    });
+                let sizes: Vec<Option<[u32; 2]>> = std::iter::once(None)
+                    .chain(SHARE_SIZES.into_iter().map(Some))
+                    .collect();
+                let labels: Vec<String> = sizes.iter().map(|size| size_label(*size)).collect();
+                let options: Vec<(Option<[u32; 2]>, &str)> = sizes
+                    .iter()
+                    .copied()
+                    .zip(labels.iter().map(String::as_str))
+                    .collect();
+                let mut size = state.live.size;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(ui, "share-size", &mut size, &options, width).changed() {
+                    chosen = Some(SharingEdit::Size(size));
+                }
             },
         );
         group.row(
@@ -984,25 +980,31 @@ fn prerender(
 
 /// The output-monitor combo box.
 pub fn monitor_picker(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
-    let current = model
-        .output_monitor
-        .and_then(|index| model.monitors.get(index))
-        .map_or("Output monitor", String::as_str);
-    egui::ComboBox::from_id_salt("output-monitor")
-        .selected_text(current)
-        .show_ui(ui, |ui| {
-            if model.monitors.is_empty() {
-                ui.label("No monitors reported");
-            }
-            for (index, label) in model.monitors.iter().enumerate() {
-                if ui
-                    .selectable_label(model.output_monitor == Some(index), label)
-                    .clicked()
-                {
-                    actions.push(Action::MoveToMonitor(index));
-                }
-            }
-        });
+    if model.monitors.is_empty() {
+        ui.label("No monitors reported");
+        return;
+    }
+    let options: Vec<(usize, &str)> = model
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(index, label)| (index, label.as_str()))
+        .collect();
+    // No monitor chosen yet says so; picking one moves the output there.
+    let mut chosen = model.output_monitor.unwrap_or(usize::MAX);
+    let width = ui.available_width().min(SELECT_WIDTH);
+    if widgets::select_with_placeholder(
+        ui,
+        "output-monitor",
+        &mut chosen,
+        &options,
+        width,
+        "Not chosen",
+    )
+    .changed()
+    {
+        actions.push(Action::MoveToMonitor(chosen));
+    }
 }
 
 fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
@@ -1019,30 +1021,37 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         if !problems.is_empty() {
             row = row.note(&problems, theme.warning);
         }
-        let current = model.ui.palette().name.clone();
         let mut chosen = None;
         group.row(row, |ui| {
-            egui::ComboBox::from_id_salt("theme")
-                .width(ui.available_width().min(200.0))
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for palette in model.ui.catalog().themes() {
-                        let label = format!(
-                            "{}{}",
-                            palette.name,
-                            match palette.mode {
-                                crate::palette::Mode::Dark => "",
-                                crate::palette::Mode::Light => " (light)",
-                            }
-                        );
-                        if ui
-                            .selectable_label(palette.id == model.ui.theme_id(), label)
-                            .clicked()
-                        {
-                            chosen = Some(palette.id.clone());
+            let labels: Vec<String> = model
+                .ui
+                .catalog()
+                .themes()
+                .iter()
+                .map(|palette| {
+                    format!(
+                        "{}{}",
+                        palette.name,
+                        match palette.mode {
+                            crate::palette::Mode::Dark => "",
+                            crate::palette::Mode::Light => " (light)",
                         }
-                    }
-                });
+                    )
+                })
+                .collect();
+            let options: Vec<(String, &str)> = model
+                .ui
+                .catalog()
+                .themes()
+                .iter()
+                .map(|palette| palette.id.clone())
+                .zip(labels.iter().map(String::as_str))
+                .collect();
+            let mut id = model.ui.theme_id().to_owned();
+            let width = ui.available_width().min(200.0);
+            if widgets::select(ui, "theme", &mut id, &options, width).changed() {
+                chosen = Some(id);
+            }
         });
         if let Some(id) = chosen {
             model.ui.set_theme(&id);
@@ -1055,14 +1064,14 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
                  tighter rows.",
             ),
             |ui| {
-                // Right to left: the last is added first.
-                for density in theme::Density::ALL.into_iter().rev() {
-                    if ui
-                        .selectable_label(current == density, density.label())
-                        .clicked()
-                    {
-                        picked = Some(density);
-                    }
+                let options: Vec<(theme::Density, &str)> = theme::Density::ALL
+                    .into_iter()
+                    .map(|density| (density, density.label()))
+                    .collect();
+                let mut density = current;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(ui, "density", &mut density, &options, width).changed() {
+                    picked = Some(density);
                 }
             },
         );

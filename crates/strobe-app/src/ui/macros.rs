@@ -431,19 +431,19 @@ fn cell(
         body(ui, theme, &flat, reach, view, width, actions);
     });
     response.context_menu(|ui| {
-        if ui.button("Learn a MIDI or OSC source").clicked() {
+        if widgets::menu_item(ui, None, "Learn a MIDI or OSC source", true).clicked() {
             chosen = Some(Intent::Learn);
             ui.close();
         }
-        if ui.button("Move earlier").clicked() {
+        if widgets::menu_item(ui, None, "Move earlier", true).clicked() {
             chosen = Some(Intent::Earlier);
             ui.close();
         }
-        if ui.button("Move later").clicked() {
+        if widgets::menu_item(ui, None, "Move later", true).clicked() {
             chosen = Some(Intent::Later);
             ui.close();
         }
-        if ui.button("Unpin").clicked() {
+        if widgets::menu_item(ui, None, "Unpin", true).clicked() {
             chosen = Some(Intent::Unpin);
             ui.close();
         }
@@ -590,17 +590,24 @@ fn control_body(
         (ControlKind::Dropdown { .. }, _) => {
             let selected =
                 (target[0].round().max(0.0) as usize).min(def.labels.len().saturating_sub(1));
-            let current = def.labels.get(selected).cloned().unwrap_or_default();
-            egui::ComboBox::from_id_salt(("macro-dropdown", index))
-                .width(width - 4.0)
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for (option, label) in def.labels.iter().enumerate() {
-                        if ui.selectable_label(option == selected, label).clicked() {
-                            bank.set(index, Some(0), &[option as f32]);
-                        }
-                    }
-                });
+            let options: Vec<(usize, &str)> = def
+                .labels
+                .iter()
+                .enumerate()
+                .map(|(option, label)| (option, label.as_str()))
+                .collect();
+            let mut chosen = selected;
+            if widgets::select(
+                ui,
+                ("macro-dropdown", index),
+                &mut chosen,
+                &options,
+                width - 4.0,
+            )
+            .changed()
+            {
+                bank.set(index, Some(0), &[chosen as f32]);
+            }
         }
         (ControlKind::Color { .. }, None) => {
             let mut rgb = target;

@@ -786,7 +786,7 @@ fn pin_menu(response: &Response, def: &ControlDef, pins: &mut Option<&mut Extras
         } else {
             ("Pin as a macro", true)
         };
-        if ui.button(label).clicked() {
+        if widgets::menu_item(ui, None, label, true).clicked() {
             pins.chosen = Some((def.name.clone(), pin));
             ui.close();
         }
@@ -917,9 +917,13 @@ fn row_menu(
 ) -> bool {
     let mut reset = false;
     response.context_menu(|ui| {
-        if ui
-            .add_enabled(modified, egui::Button::new("Reset to the default"))
-            .clicked()
+        if widgets::menu_item(
+            ui,
+            Some(crate::icon::Icon::Reset),
+            "Reset to the default",
+            modified,
+        )
+        .clicked()
         {
             reset = true;
             ui.close();
@@ -931,7 +935,7 @@ fn row_menu(
             } else {
                 ("Pin as a macro", true)
             };
-            if ui.button(label).clicked() {
+            if widgets::menu_item(ui, None, label, true).clicked() {
                 pins.chosen = Some((def.name.clone(), pin));
                 ui.close();
             }
@@ -1515,25 +1519,22 @@ fn dropdown_row(
             row
         }
         None => {
-            let current = def.labels.get(selected).cloned().unwrap_or_default();
             let width = (ui.available_width() * 0.5).clamp(80.0, 200.0);
             let row = property_row(ui, theme, &name, scale, width, mark.as_deref());
             let slot = right_slot(row.rect, Vec2::new(width, height - 4.0));
+            let options: Vec<(usize, &str)> = def
+                .labels
+                .iter()
+                .enumerate()
+                .map(|(option, label)| (option, label.as_str()))
+                .collect();
+            let mut choice = selected;
             let picked = ui.put(slot, |ui: &mut Ui| {
-                // No taller than the row, at the compact density too.
-                ui.spacing_mut().interact_size.y = slot.height();
-                egui::ComboBox::from_id_salt(("dropdown", index))
-                    .width(width)
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        for (option, label) in def.labels.iter().enumerate() {
-                            if ui.selectable_label(option == selected, label).clicked() {
-                                bank.set(index, Some(0), &[option as f32]);
-                            }
-                        }
-                    })
-                    .response
+                widgets::select(ui, ("dropdown", index), &mut choice, &options, width)
             });
+            if picked.changed() {
+                bank.set(index, Some(0), &[choice as f32]);
+            }
             describe(picked, def);
             row
         }

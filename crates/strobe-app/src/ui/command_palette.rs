@@ -211,10 +211,11 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
                     // runs off the screen (U-09).
                     ui.set_width(CARD_WIDTH.min(screen.width() - 2.0 * CARD_MARGIN).max(0.0));
                     let field = ui.add(
-                        egui::TextEdit::singleline(&mut state.query)
-                            .id(egui::Id::unique("palette-query"))
-                            .hint_text("Type a command, pane, scene or preset")
-                            .desired_width(f32::INFINITY),
+                        egui_material3::MaterialInput::outlined(&mut state.query)
+                            .id_salt("palette-query")
+                            .placeholder("Type a command, pane, scene or preset")
+                            .leading_icon("search")
+                            .fill_width(true),
                     );
                     if just_opened {
                         field.request_focus();
@@ -322,7 +323,7 @@ fn rows(
         if active || response.hovered() {
             let fill = if active { theme.selection } else { theme.hover };
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::rgb(fill));
+                .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), theme::rgb(fill));
         }
         let text = if item.unavailable.is_some() {
             theme.text_faint

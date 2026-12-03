@@ -55,6 +55,7 @@ use crate::palette::Palette;
 use crate::remote::{Evaluated, OscState, Remote};
 use crate::workspace::Pane;
 use egui::Ui;
+use egui_material3::MaterialNumberField;
 use strobe_io::engine::Armed;
 use strobe_io::target::{Resolution, State};
 use strobe_io::{ButtonMode, Curve, Mapping, OscSettings, Source, Takeover, Target};
@@ -65,6 +66,12 @@ const ACTIVITY_LINES: usize = 8;
 
 /// The width of a short field: a port, a cue number.
 const SHORT_FIELD: f32 = 80.0;
+
+/// The width of a number field in a settings row.
+const NUMBER_FIELD: f32 = 84.0;
+
+/// The width of a select in a settings row.
+const SELECT: f32 = 160.0;
 
 /// The width of a name or address field.
 const FIELD: f32 = 180.0;
@@ -804,9 +811,9 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
                 low = 0.0;
                 high = 1.0;
             }
-            ui.add(percent(&mut high));
+            percent(ui, "macro-range-high", &mut high);
             ui.label(egui::RichText::new("to").color(theme::rgb(theme.text_muted)));
-            ui.add(percent(&mut low));
+            percent(ui, "macro-range-low", &mut low);
         },
     );
     let range = Some([low, high]);
@@ -819,11 +826,13 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
         ),
         |ui| {
             ui.add(
-                egui::DragValue::new(&mut glide)
-                    .speed(0.01)
+                MaterialNumberField::new(&mut glide)
+                    .id_salt("macro-glide")
                     .range(0.0..=strobe_io::macros::MAX_GLIDE)
-                    .max_decimals(2)
-                    .suffix(" s"),
+                    .step(0.01)
+                    .decimals(2)
+                    .suffix("s")
+                    .width(NUMBER_FIELD),
             );
         },
     );
@@ -852,8 +861,7 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
                     colour = Some(index);
                 }
             }
-            if ui
-                .selectable_label(colour.is_none(), "none")
+            if widgets::text_button(ui, None, "None")
                 .on_hover_text("The theme's accent")
                 .clicked()
             {
@@ -892,20 +900,33 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
     }
 }
 
-/// A fraction edited as a percentage.
-fn percent(value: &mut f32) -> egui::DragValue<'_> {
-    egui::DragValue::new(value)
-        .range(0.0..=1.0)
-        .speed(0.005)
-        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-        .custom_parser(|text| {
-            text.trim()
-                .trim_end_matches('%')
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .map(|v| v / 100.0)
-        })
+/// A fraction edited as a percentage: the field holds whole percent and
+/// the fraction is written back only when the number changed.
+fn percent(ui: &mut Ui, id: &str, value: &mut f32) {
+    ui.add(
+        MaterialNumberField::new(value)
+            .id_salt(id)
+            .range(0.0..=1.0)
+            .step(0.01)
+            .decimals(2)
+            .formatter(|fraction| format!("{:.0}", fraction * 100.0))
+            .parser(|text| text.parse::<f64>().ok().map(|percent| percent / 100.0))
+            .suffix("%")
+            .width(NUMBER_FIELD),
+    );
+}
+
+/// A two-decimal number between `low` and `high`, for a mapping's range
+/// ends and press threshold.
+fn fraction(ui: &mut Ui, id: &str, value: &mut f32, low: f32, high: f32) {
+    ui.add(
+        MaterialNumberField::new(value)
+            .id_salt(id)
+            .range(low..=high)
+            .step(0.01)
+            .decimals(2)
+            .width(NUMBER_FIELD),
+    );
 }
 
 // ------------------------------------------------------------ mappings
@@ -1050,30 +1071,23 @@ fn mapping_options(
             Row::new("Device")
                 .description("Answer this device only, or the same message from any."),
             |ui| {
-                let current = mapping.source.device().unwrap_or("Any device").to_string();
-                egui::ComboBox::from_id_salt("mapping-device")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(mapping.source.device().is_none(), "Any device")
-                            .clicked()
-                        {
-                            mapping.source = mapping.source.for_any_device();
-                        }
-                        let own = mapping.source.device().map(str::to_string);
-                        let mut keys: Vec<String> = devices.to_vec();
-                        if let Some(own) = own
-                            && !keys.contains(&own)
-                        {
-                            keys.push(own);
-                        }
-                        for key in keys {
-                            let current = mapping.source.device() == Some(key.as_str());
-                            if ui.selectable_label(current, &key).clicked() {
-                                mapping.source = mapping.source.for_device(&key);
-                            }
-                        }
-                    });
+                // The device names, with the mapping's own when it is not
+                // among those heard now.
+                let mut keys: Vec<String> = devices.to_vec();
+                if let Some(own) = mapping.source.device()
+                    && !keys.iter().any(|key| key == own)
+                {
+                    keys.push(own.to_string());
+                }
+                let mut chosen = mapping.source.device().map(str::to_string);
+                let mut options: Vec<(Option<String>, &str)> = vec![(None, "Any device")];
+                options.extend(keys.iter().map(|key| (Some(key.clone()), key.as_str())));
+                if widgets::select(ui, "mapping-device", &mut chosen, &options, SELECT).changed() {
+                    mapping.source = match chosen {
+                        Some(device) => mapping.source.for_device(&device),
+                        None => mapping.source.for_any_device(),
+                    };
+                }
             },
         );
     }
@@ -1084,19 +1098,9 @@ fn mapping_options(
         ),
         |ui| {
             // Right to left: the high end, "to", the low end.
-            ui.add(
-                egui::DragValue::new(&mut mapping.range[1])
-                    .range(0.0..=1.0)
-                    .speed(0.005)
-                    .fixed_decimals(2),
-            );
+            fraction(ui, "mapping-range-high", &mut mapping.range[1], 0.0, 1.0);
             ui.label(egui::RichText::new("to").color(theme::rgb(theme.text_muted)));
-            ui.add(
-                egui::DragValue::new(&mut mapping.range[0])
-                    .range(0.0..=1.0)
-                    .speed(0.005)
-                    .fixed_decimals(2),
-            );
+            fraction(ui, "mapping-range-low", &mut mapping.range[0], 0.0, 1.0);
         },
     );
     group.toggle(
@@ -1106,18 +1110,9 @@ fn mapping_options(
     group.row(
         Row::new("Curve").description("How the source's travel maps onto the range."),
         |ui| {
-            egui::ComboBox::from_id_salt("mapping-curve")
-                .selected_text(mapping.curve.label())
-                .show_ui(ui, |ui| {
-                    for curve in Curve::ALL {
-                        if ui
-                            .selectable_label(mapping.curve == curve, curve.label())
-                            .clicked()
-                        {
-                            mapping.curve = curve;
-                        }
-                    }
-                });
+            let options: Vec<(Curve, &str)> =
+                Curve::ALL.into_iter().map(|c| (c, c.label())).collect();
+            widgets::select(ui, "mapping-curve", &mut mapping.curve, &options, SELECT);
         },
     );
     group.row(
@@ -1126,18 +1121,17 @@ fn mapping_options(
              Jump follows at once.",
         ),
         |ui| {
-            egui::ComboBox::from_id_salt("mapping-takeover")
-                .selected_text(mapping.takeover.label())
-                .show_ui(ui, |ui| {
-                    for mode in [Takeover::Pickup, Takeover::Jump] {
-                        if ui
-                            .selectable_label(mapping.takeover == mode, mode.label())
-                            .clicked()
-                        {
-                            mapping.takeover = mode;
-                        }
-                    }
-                });
+            let options = [
+                (Takeover::Pickup, Takeover::Pickup.label()),
+                (Takeover::Jump, Takeover::Jump.label()),
+            ];
+            widgets::select(
+                ui,
+                "mapping-takeover",
+                &mut mapping.takeover,
+                &options,
+                SELECT,
+            );
         },
     );
     group.row(
@@ -1146,18 +1140,11 @@ fn mapping_options(
              held.",
         ),
         |ui| {
-            egui::ComboBox::from_id_salt("mapping-button")
-                .selected_text(mapping.button.label())
-                .show_ui(ui, |ui| {
-                    for mode in [ButtonMode::Toggle, ButtonMode::Momentary] {
-                        if ui
-                            .selectable_label(mapping.button == mode, mode.label())
-                            .clicked()
-                        {
-                            mapping.button = mode;
-                        }
-                    }
-                });
+            let options = [
+                (ButtonMode::Toggle, ButtonMode::Toggle.label()),
+                (ButtonMode::Momentary, ButtonMode::Momentary.label()),
+            ];
+            widgets::select(ui, "mapping-button", &mut mapping.button, &options, SELECT);
         },
     );
     group.row(
@@ -1165,12 +1152,7 @@ fn mapping_options(
             "Where a fader counts as pressed when it drives a button, a command or a toggle.",
         ),
         |ui| {
-            ui.add(
-                egui::DragValue::new(&mut mapping.threshold)
-                    .range(0.05..=0.95)
-                    .speed(0.005)
-                    .fixed_decimals(2),
-            );
+            fraction(ui, "mapping-threshold", &mut mapping.threshold, 0.05, 0.95);
         },
     );
 }
@@ -1217,27 +1199,21 @@ fn add_rows(
     targets: &Targets<'_>,
 ) {
     rows.row(Row::new("Control"), |ui| {
-        egui::ComboBox::from_id_salt("add-kind")
-            .selected_text(kind_label(form.kind))
-            .show_ui(ui, |ui| {
-                for kind in [
-                    AddKind::SceneControl,
-                    AddKind::Meta,
-                    AddKind::Command,
-                    AddKind::Cue,
-                    AddKind::Fav,
-                    AddKind::Preset,
-                    AddKind::Macro,
-                ] {
-                    if ui
-                        .selectable_label(form.kind == kind, kind_label(kind))
-                        .clicked()
-                    {
-                        form.kind = kind;
-                        form.text.clear();
-                    }
-                }
-            });
+        let kinds = [
+            AddKind::SceneControl,
+            AddKind::Meta,
+            AddKind::Command,
+            AddKind::Cue,
+            AddKind::Fav,
+            AddKind::Preset,
+            AddKind::Macro,
+        ];
+        let options: Vec<(AddKind, &str)> = kinds.into_iter().map(|k| (k, kind_label(k))).collect();
+        let mut kind = form.kind;
+        if widgets::select(ui, "add-kind", &mut kind, &options, SELECT).changed() {
+            form.kind = kind;
+            form.text.clear();
+        }
     });
     let hint = match form.kind {
         AddKind::SceneControl => {
@@ -1254,74 +1230,68 @@ fn add_rows(
         AddKind::SceneControl => control_picker(ui, theme, form, targets.scene, "control name"),
         AddKind::Meta => control_picker(ui, theme, form, targets.meta, "meta control name"),
         AddKind::Command => {
-            egui::ComboBox::from_id_salt("add-command")
-                .selected_text(if form.text.is_empty() {
-                    "choose a command"
-                } else {
-                    form.text.as_str()
-                })
-                .show_ui(ui, |ui| {
-                    for command in CommandId::ALL.into_iter().filter(|c| c.mappable()) {
-                        if ui
-                            .selectable_label(form.text == command.id(), command.name())
-                            .clicked()
-                        {
-                            form.text = command.id().to_string();
-                        }
-                    }
-                });
+            let options: Vec<(String, &str)> = CommandId::ALL
+                .into_iter()
+                .filter(|c| c.mappable())
+                .map(|c| (c.id().to_string(), c.name()))
+                .collect();
+            let mut chosen = form.text.clone();
+            if widgets::select(ui, "add-command", &mut chosen, &options, FIELD).changed() {
+                form.text = chosen;
+            }
         }
         AddKind::Cue => {
             form::field(ui, theme, &mut form.text, "cue number", SHORT_FIELD);
         }
         AddKind::Fav => {
-            egui::ComboBox::from_id_salt("add-fav")
-                .selected_text(if form.text.is_empty() {
-                    "choose a slot"
-                } else {
-                    form.text.as_str()
-                })
-                .show_ui(ui, |ui| {
-                    for slot in 1..=strobe_scene::preset::FAV_SLOTS {
-                        let text = slot.to_string();
-                        if ui.selectable_label(form.text == text, &text).clicked() {
-                            form.text = text;
-                        }
-                    }
-                });
+            let slots: Vec<String> = (1..=strobe_scene::preset::FAV_SLOTS)
+                .map(|slot| slot.to_string())
+                .collect();
+            let options: Vec<(String, &str)> = slots
+                .iter()
+                .map(|slot| (slot.clone(), slot.as_str()))
+                .collect();
+            let mut chosen = form.text.clone();
+            if widgets::select(ui, "add-fav", &mut chosen, &options, SHORT_FIELD).changed() {
+                form.text = chosen;
+            }
         }
         AddKind::Preset => {
             if !targets.presets.is_empty() {
-                egui::ComboBox::from_id_salt("add-preset")
-                    .selected_text("or pick one")
-                    .show_ui(ui, |ui| {
-                        for name in targets.presets {
-                            if ui.selectable_label(form.text == *name, name).clicked() {
-                                form.text.clone_from(name);
-                            }
-                        }
-                    });
+                let options: Vec<(String, &str)> = targets
+                    .presets
+                    .iter()
+                    .map(|name| (name.clone(), name.as_str()))
+                    .collect();
+                // Picking fills the name field beside it; nothing stays chosen.
+                let mut chosen = String::new();
+                if widgets::select(ui, "add-preset", &mut chosen, &options, FIELD * 0.8).changed() {
+                    form.text = chosen;
+                }
             }
             form::field(ui, theme, &mut form.text, "preset name", FIELD * 0.8);
         }
         AddKind::Macro => {
-            egui::ComboBox::from_id_salt("add-macro")
-                .selected_text(if form.text.is_empty() {
-                    "choose a macro"
-                } else {
-                    form.text.as_str()
+            let labels: Vec<(String, String)> = remote
+                .engine
+                .macros
+                .all()
+                .iter()
+                .map(|found| {
+                    (
+                        found.id.to_string(),
+                        format!("{} (#{})", found.name, found.id),
+                    )
                 })
-                .show_ui(ui, |ui| {
-                    for found in remote.engine.macros.all() {
-                        let label = format!("{} (#{})", found.name, found.id);
-                        if ui
-                            .selectable_label(form.text == found.id.to_string(), label)
-                            .clicked()
-                        {
-                            form.text = found.id.to_string();
-                        }
-                    }
-                });
+                .collect();
+            let options: Vec<(String, &str)> = labels
+                .iter()
+                .map(|(id, label)| (id.clone(), label.as_str()))
+                .collect();
+            let mut chosen = form.text.clone();
+            if widgets::select(ui, "add-macro", &mut chosen, &options, FIELD).changed() {
+                form.text = chosen;
+            }
         }
     });
     let bank = match form.kind {
@@ -1333,13 +1303,17 @@ fn add_rows(
         rows.row(
             Row::new("Component").description("Which part of a pad or a colour the source moves."),
             |ui| {
-                // Right to left: the last component first.
+                // Right to left: the last component first. The chosen one is
+                // the filled button.
                 for component in (0..dims).rev() {
                     let name = ["x or red", "y or green", "z or blue"][component.min(2)];
-                    if ui
-                        .selectable_label(usize::from(form.component) == component, name)
-                        .clicked()
-                    {
+                    let chosen = usize::from(form.component) == component;
+                    let response = if chosen {
+                        widgets::primary_button(ui, theme, name)
+                    } else {
+                        widgets::button(ui, theme, None, name)
+                    };
+                    if response.clicked() {
                         form.component = component as u8;
                     }
                 }
@@ -1437,19 +1411,17 @@ fn control_picker(
     if let Some(bank) = bank
         && !bank.defs().is_empty()
     {
-        egui::ComboBox::from_id_salt("add-control")
-            .selected_text("or pick one")
-            .show_ui(ui, |ui| {
-                for def in bank.defs() {
-                    if ui
-                        .selectable_label(form.text == def.name, &def.name)
-                        .clicked()
-                    {
-                        form.text.clone_from(&def.name);
-                        form.component = 0;
-                    }
-                }
-            });
+        let options: Vec<(String, &str)> = bank
+            .defs()
+            .iter()
+            .map(|def| (def.name.clone(), def.name.as_str()))
+            .collect();
+        // Picking fills the name field beside it; nothing stays chosen.
+        let mut chosen = String::new();
+        if widgets::select(ui, "add-control", &mut chosen, &options, FIELD * 0.8).changed() {
+            form.text = chosen;
+            form.component = 0;
+        }
     }
     form::field(ui, theme, &mut form.text, hint, FIELD * 0.8);
 }

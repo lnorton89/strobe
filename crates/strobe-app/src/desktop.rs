@@ -1199,7 +1199,7 @@ impl Controller {
                 Stage::Reconnecting(_) => "Disconnect",
                 Stage::Live | Stage::Ended(_) => "Return to local Strobe",
             };
-            if ui.button(leave).clicked() {
+            if remote_button(ui, leave).clicked() {
                 actions.push(crate::ui::Action::DisconnectDesktop);
             }
         });
@@ -1283,10 +1283,10 @@ impl Controller {
                 };
                 let mut offer = |ui: &mut egui::Ui| {
                     if reconnect {
-                        if ui.button("Reconnect").clicked() {
+                        if remote_button(ui, "Reconnect").clicked() {
                             actions.push(crate::ui::Action::ConnectDesktop);
                         }
-                    } else if ui.button("Ask again").clicked() {
+                    } else if remote_button(ui, "Ask again").clicked() {
                         actions.push(crate::ui::Action::ConnectDesktop);
                     }
                 };
@@ -1481,6 +1481,13 @@ fn fit_image(available: Vec2, size: [u32; 2]) -> Vec2 {
 fn dimmed_image(ui: &mut egui::Ui, texture: egui::TextureId, size: [u32; 2]) {
     let fit = fit_image(ui.available_size(), size);
     ui.add(egui::Image::new((texture, fit)).tint(egui::Color32::from_gray(70)));
+}
+
+/// An outlined M3 button for the controlled-desktop view. That view has no
+/// palette of its own (the widget ignores it: the palette drives the M3
+/// roles already), so the fallback stands in.
+fn remote_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    crate::ui::widgets::button(ui, crate::palette::fallback(), None, label)
 }
 
 /// A message card in the middle of the window, over whatever is drawn

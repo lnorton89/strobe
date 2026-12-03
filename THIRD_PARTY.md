@@ -22,7 +22,7 @@ The release zip carries these next to the program. Their notices are in `LICENSE
 
 ## Crates
 
-Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 262 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
+Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 266 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
 
 | Crate | Licence | Source |
 |---|---|---|
@@ -77,6 +77,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | dpi | Apache-2.0 AND MIT | https://github.com/rust-windowing/winit |
 | ecolor | MIT OR Apache-2.0 | https://github.com/emilk/egui |
 | egui | MIT OR Apache-2.0 | https://github.com/emilk/egui |
+| egui-material3 | (MIT OR Apache-2.0) AND Apache-2.0 AND OFL-1.1 | https://github.com/nikescar/egui-material3 |
 | egui-winit | MIT OR Apache-2.0 | https://github.com/emilk/egui/tree/main/crates/egui-winit |
 | egui_glow | MIT OR Apache-2.0 | https://github.com/emilk/egui/tree/main/crates/egui_glow |
 | either | MIT OR Apache-2.0 | https://github.com/rayon-rs/either |
@@ -112,6 +113,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | harfrust | MIT | https://github.com/harfbuzz/harfrust |
 | hashbrown | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | heck | MIT OR Apache-2.0 | https://github.com/withoutboats/heck |
+| hex | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex |
 | hmac | MIT OR Apache-2.0 | https://github.com/RustCrypto/MACs |
 | http | MIT OR Apache-2.0 | https://github.com/hyperium/http |
 | httparse | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
@@ -126,6 +128,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | idna | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | idna_adapter | Apache-2.0 OR MIT | https://github.com/hsivonen/idna_adapter |
 | image | MIT OR Apache-2.0 | https://github.com/image-rs/image |
+| image-webp | MIT OR Apache-2.0 | https://github.com/image-rs/image-webp |
 | indexmap | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap |
 | is_terminal_polyfill | MIT OR Apache-2.0 | https://github.com/polyfill-rs/is_terminal_polyfill |
 | itertools | MIT OR Apache-2.0 | https://github.com/rust-itertools/itertools |
@@ -135,6 +138,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | jiff-tzdb | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jiff-tzdb-platform | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | kurbo | Apache-2.0 OR MIT | https://github.com/linebender/kurbo |
+| lazy_static | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs |
 | libc | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
 | libloading | ISC | https://github.com/nagisa/rust_libloading |
 | linebender_resource_handle | Apache-2.0 OR MIT | https://github.com/linebender/raw_resource_handle |
