@@ -77,18 +77,25 @@ impl ControlDef {
             return Err(SceneError::ReservedName(name));
         }
         // Real Synesthesia scenes have controls with only NAME, MIN, MAX and
-        // DEFAULT (7 in 65 on TORNADO, D193). With no TYPE, the default's
-        // components pick the one type with that many: two make an xy pad,
-        // three a colour (the only vec3), four a colour with alpha (dropped,
-        // as for a typed colour), and anything else a slider (D412, Q32).
-        let ty = if raw.ty.trim().is_empty() {
+        // DEFAULT (7 in 65 on TORNADO, D193). With no TYPE, two default
+        // components make an xy pad (D193), and anything else a slider: one
+        // with three, as Synesthesia 1.25.4 makes it, a slider from the
+        // first number (D704; four assumed the same).
+        let untyped = raw.ty.trim().is_empty();
+        let ty = if untyped {
             match raw.default.as_ref().map(|d| d.to_vec().len()) {
                 Some(2) => "xy",
-                Some(3 | 4) => "color",
                 Some(_) | None => "slider",
             }
         } else {
             raw.ty.as_str()
+        };
+        // The untyped slider's default is the list's first number.
+        let first_default = match raw.default.as_ref() {
+            Some(Components::Many(values)) if untyped && values.len() > 2 => {
+                values.first().copied().map(Components::One)
+            }
+            Some(_) | None => None,
         };
         let kind = ControlKind::parse(&name, ty)?;
         let dims = kind.dimensions();
@@ -117,7 +124,7 @@ impl ControlDef {
             | ControlKind::Toggle { .. }
             | ControlKind::Bang(_)
             | ControlKind::Xy(_)
-            | ControlKind::Dropdown { .. } => raw.default.as_ref(),
+            | ControlKind::Dropdown { .. } => first_default.as_ref().or(raw.default.as_ref()),
         };
         let fallback = components(&name, "MIN", None, dims, 0.0)?;
         let mut default = match default_source {
@@ -277,28 +284,36 @@ fn components(
 /// A dropdown's labels and values, each filled in from the other. An empty
 /// list counts as absent.
 ///
-/// When both are given with different lengths, the options are the ones
-/// both lists give: label `i` with value `i`, as far as the shorter list
-/// goes. Neither a value nor a label is invented, the scene keeps playing,
-/// and the mismatch is logged (D412). What Synesthesia does with such a
-/// control is not known (Q32).
+/// When there are more labels than values, every label is an option and
+/// the labels past the end of `VALUES` send its last value, as
+/// Synesthesia 1.25.4 does (D704). When there are more values than labels,
+/// the options stop at the last label (D412; Synesthesia not yet seen).
+/// Either way the scene keeps playing and the mismatch is logged.
 fn dropdown_options(name: &str, raw: &RawControl) -> Result<(Vec<String>, Vec<f32>), SceneError> {
     let labels = raw.labels.as_ref().filter(|labels| !labels.is_empty());
     let values = raw.values.as_ref().filter(|values| !values.is_empty());
     match (labels, values) {
         (Some(labels), Some(values)) => {
-            if labels.len() != values.len() {
+            if labels.len() > values.len() {
                 log::warn!(
-                    "dropdown `{name}`: {} LABELS but {} VALUES; keeping the first {} of each",
+                    "dropdown `{name}`: {} LABELS but {} VALUES; the last {} send the last value",
                     labels.len(),
                     values.len(),
-                    labels.len().min(values.len())
+                    labels.len() - values.len()
+                );
+            } else if labels.len() < values.len() {
+                log::warn!(
+                    "dropdown `{name}`: {} LABELS but {} VALUES; keeping the first {}",
+                    labels.len(),
+                    values.len(),
+                    labels.len()
                 );
             }
+            let last = values.last().copied().unwrap_or(0.0);
             Ok(labels
                 .iter()
-                .zip(values)
-                .map(|(label, value)| (label.clone(), *value))
+                .enumerate()
+                .map(|(i, label)| (label.clone(), values.get(i).copied().unwrap_or(last)))
                 .unzip())
         }
         (Some(labels), None) => Ok((
@@ -406,14 +421,19 @@ mod tests {
     }
 
     #[test]
-    fn a_dropdown_whose_labels_and_values_differ_keeps_the_options_both_give() -> Result<()> {
-        // One list longer than the other used to fail the whole scene.
+    fn a_dropdown_with_more_labels_than_values_sends_the_last_value_past_the_end() -> Result<()> {
+        // Synesthesia lists one, two, three for VALUES [1, 2], and three
+        // sends 2 (D704).
         let def = control(
             r#"{ "NAME": "m", "TYPE": "dropdown", "LABELS": ["a", "b", "c"], "VALUES": [5, 7] }"#,
         )?;
-        assert_eq!(def.labels, vec!["a", "b"], "labels paired with a value");
-        assert_eq!(def.values, vec![5.0, 7.0], "every value kept");
-        assert_eq!(def.max[0], 1.0, "the range is the two options' indices");
+        assert_eq!(def.labels, vec!["a", "b", "c"], "every label is an option");
+        assert_eq!(
+            def.values,
+            vec![5.0, 7.0, 7.0],
+            "the last label sends the last value"
+        );
+        assert_eq!(def.max[0], 2.0, "the range is the three options' indices");
         let def = control(
             r#"{ "NAME": "m", "TYPE": "dropdown", "LABELS": ["a"], "VALUES": [5, 7, 9] }"#,
         )?;
@@ -428,17 +448,21 @@ mod tests {
     }
 
     #[test]
-    fn an_untyped_control_with_three_or_four_default_components_is_a_colour() -> Result<()> {
-        // Two components make an xy pad (D193); three are a vec3, which only
-        // a colour is, and four a colour with alpha. A slider failed them.
+    fn an_untyped_control_with_three_or_four_default_components_is_a_slider() -> Result<()> {
+        // Synesthesia shows one slider "tint" at 0.20 for [0.2, 0.4, 0.6],
+        // and the shader sees 0.2 (D704).
         for default in ["[0.2, 0.4, 0.6]", "[0.2, 0.4, 0.6, 1.0]"] {
             let def = control(&format!(r#"{{ "NAME": "tint", "DEFAULT": {default} }}"#))?;
             assert!(
-                matches!(def.kind, ControlKind::Color { .. }),
+                matches!(def.kind, ControlKind::Slider(_)),
                 "{default}: {:?}",
                 def.kind
             );
-            assert_eq!(def.default, [0.2, 0.4, 0.6], "{default}: the default kept");
+            assert!(
+                (def.default[0] - 0.2).abs() < 1e-6,
+                "{default}: the first number is the default: {:?}",
+                def.default
+            );
         }
         let def = control(r#"{ "NAME": "amount", "DEFAULT": 0.5 }"#)?;
         assert!(

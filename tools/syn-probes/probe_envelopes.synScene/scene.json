@@ -1,0 +1,15 @@
+{
+  "TITLE": "Probe: envelopes",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "Records bang smooth (two PARAMS), slider smooth and a plain slider as a strip chart, one column a frame, for reading back from a capture. Rows: 0 bang_a, 1 bang_b, 2 slide, 3 step_level, 4 fract(TIME), 5 fract(TIME/16), 6 grey 0.5, 7 white.",
+  "PASSES": [
+    { "TARGET": "hist", "WIDTH": 256, "HEIGHT": 8, "FIXED_SIZE": true, "FLOAT": true, "DOUBLE_BUFFER": true, "FILTER": "nearest", "WRAP": "clamp" }
+  ],
+  "CONTROLS": [
+    { "NAME": "bang_a", "TYPE": "bang smooth", "PARAMS": 0.05 },
+    { "NAME": "bang_b", "TYPE": "bang smooth", "PARAMS": 0.3 },
+    { "NAME": "slide", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.0, "PARAMS": 0.1 },
+    { "NAME": "step_level", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.0 },
+    { "NAME": "freeze", "TYPE": "toggle", "DEFAULT": 0 }
+  ]
+}

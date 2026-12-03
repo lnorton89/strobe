@@ -146,6 +146,9 @@ IDs given here; a gap with no ID is by design, with its decision named.
   audio-speed ranges are still unmeasured (C-01).
 - `_click` is left, right, middle held, the same reading `strobe-gfx` gets;
   a real Synesthesia script tests `_click.x > 0.5` for the left button (R12).
+- `syn_PrimeBang` and `syn_BassExpoCurve` read 0, and `syn_InputLevel` is
+  the frame's `syn_Level`, an approximation (D705; what they follow is
+  Q25, backlog C-07).
 - The conformance tests are written per documented API surface; Q14 in
   [`OPEN_QUESTIONS.md`](../../docs/OPEN_QUESTIONS.md) is waiting on a real
   script that exercises `textureFinalPass` (backlog C-07).

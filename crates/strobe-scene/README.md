@@ -122,9 +122,13 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D238).
 - `HARD_TRANSITIONS` and `SMOOTH_TRANSITIONS` are declared here and their
   live values kept in `transition`, which the app changes on a song change
-  or the `new_song` command (D489). Whether Synesthesia picks values at
-  load, may repeat a value, and how long a family without `DURATION` fades
-  are not yet checked against Synesthesia (Q33, backlog C-07).
+  or the `new_song` command (D489). As Synesthesia does (D703), a hard
+  transition draws from all its values and may repeat, and a family fades
+  exponentially (0.207 s without `DURATION`). Whether the time constant
+  scales with `DURATION` is unchecked (Q33, backlog C-07).
+- `bang smooth` peaks on the pressed frame (D702). A dropdown with more
+  `LABELS` than `VALUES` sends the last value for the extras, and an untyped
+  control with three or four `DEFAULT` numbers is a slider (D704).
 - Strobe's own extensions are root keys (`PASS_SOURCES`, `SOURCE`, D90;
   `MEDIA` folders, D186; `TAGS`, D205). An `X_STROBE` block, PLAN.md's
   original idea, is ignored like any other unknown key.
@@ -133,5 +137,5 @@ IDs given here; a gap with no ID is by design, with its decision named.
   [`OPEN_QUESTIONS.md`](../../docs/OPEN_QUESTIONS.md)). The shipped scenes
   are written ES-clean.
 - Unverified against real Synesthesia: the audio texture layout (Q10),
-  the bang-smooth envelope (Q4) and the rest of
+  the rest of
   `OPEN_QUESTIONS.md` (backlog C-07).
