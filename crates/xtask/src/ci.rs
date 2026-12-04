@@ -619,11 +619,14 @@ fn check_lane(steps: &mut Vec<Step>, machine: &Machine) {
     //   the auto-controls crate uses it.
     // - strobe-forge without `llm`: `check` and the loop with no HTTP
     //   client, as the Windows cross-check builds it (D562).
+    // - strobe-output without `ndi`: a build that must not carry the NDI
+    //   dependency, whose library once failed to compile without it.
     for (name, krate) in [
         ("clippy no-midi", "strobe-io"),
         ("clippy no-capture", "strobe-audio"),
         ("clippy no-net", "strobe-shadertoy"),
         ("clippy no-llm", "strobe-forge"),
+        ("clippy no-ndi", "strobe-output"),
     ] {
         let mut alone = vec![
             "clippy",
