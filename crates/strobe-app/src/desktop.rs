@@ -3888,8 +3888,11 @@ mod tests {
         let mut second = trusted_controller(&file, server.addr());
         second.controller_id = "other-laptop-00000000".into();
         second.connect();
+        // PATIENCE, as the other desktop tests: ten seconds was not always
+        // enough on a loaded machine (seen in WSL, 2026-12-02), and `within`
+        // returns the moment the third attempt starts.
         within(
-            Duration::from_secs(10),
+            PATIENCE,
             || matches!(stage_of(&second), Stage::Reconnecting(n) if n >= 3),
         )
         .map_err(|error| {
