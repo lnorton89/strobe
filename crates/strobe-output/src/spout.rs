@@ -293,8 +293,9 @@ mod imp {
     }
 
     impl Sender {
-        /// Finds the library and takes the three calls from the object it
-        /// hands out. No sender exists until the first frame gives it a size.
+        /// Finds the library, has it build its object, and takes the ten
+        /// calls the sender makes from that object's vtable. No sender exists
+        /// until the first frame gives it a size.
         pub(super) fn open(name: &str) -> Result<Self, Problem> {
             let path = crate::probe::spout_library().ok_or_else(|| {
                 Problem::new(
@@ -465,9 +466,10 @@ mod imp {
 
     /// The library's one `SPOUTLIBRARY` object.
     fn spout_object(get_spout: GetSpoutFn) -> *mut c_void {
-        // SAFETY: `GetSpout` returns the object the library builds on first
-        // call and keeps for the process; the pointer is only ever passed
-        // back to that object's own calls.
+        // SAFETY: `GetSpout` takes no arguments and builds a new object on
+        // every call, owned by the caller until its own `Release` (slot 174)
+        // deletes it, which `Sender`'s `Drop` does once; the pointer is only
+        // ever passed back to that object's own calls.
         unsafe { get_spout() }
     }
 
@@ -489,8 +491,8 @@ mod imp {
         unsafe { std::mem::transmute_copy(&*vtable.add(slot)) }
     }
 
-    /// Creates or resizes the sender: `CreateSender(name, width, height,
-    /// format)`.
+    /// Creates the sender: `CreateSender(name, width, height, format)`. A
+    /// resize of one that exists is [`resize_sender`].
     fn make_sender(
         create: CreateSenderFn,
         object: *mut c_void,
@@ -514,8 +516,9 @@ mod imp {
         texture: (u32, u32, u32, u32),
     ) -> bool {
         let (id, target, width, height) = texture;
-        // SAFETY: `object` is the library's own, still alive because the
-        // library and the process are; the texture belongs to the renderer's
+        // SAFETY: `object` is the one `GetSpout` built for this sender,
+        // alive until `Drop` releases it, with the library still loaded; the
+        // texture belongs to the renderer's
         // live target and the calling thread has its GL context current,
         // which is the contract `SendTexture` needs.
         unsafe { send(object, id, target, width, height, INVERT, HOST_FBO) }
