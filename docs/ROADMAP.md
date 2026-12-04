@@ -43,6 +43,15 @@ which backend proved a claim.
 
 ### In flight
 
+- **Playlist authoring: the inheritance inspector, mixed multi-edit, paste
+  and unsaved marks (2026-12-04, D714, backlog U-07).** The cue card
+  summarises every selected cue: each field is Overridden, Inherited (from
+  the section, the playlist or the default) or Mixed, with an Inherit reset
+  wherever a selected cue overrides it (`strobe_playlist::inspect`, pure and
+  unit-tested). A Shadertoy link pasted over the cue list goes through the
+  card's existing import and lands after the selected cue. The pane header,
+  card, side panel list and disabled cues mark unsaved edits. Left: a person
+  authoring an 80-cue show against the two-minute acceptance.
 - **Spout's library ships in the release zip (2026-11-27, D576, v0.5.1).**
   v0.5.0's Spout output and input asked people to install Spout, whose
   installer does not provide the library, so Spout did not work for the
