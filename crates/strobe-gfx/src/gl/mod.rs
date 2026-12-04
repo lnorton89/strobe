@@ -100,6 +100,13 @@ pub struct Gl {
     /// program's completion can be polled instead of waited for (D555).
     /// Decided once, when the context is built.
     parallel: bool,
+    /// `GL_MAX_TEXTURE_SIZE`, read once when the context is built
+    /// (`i32::MAX` when the driver reports no positive limit). Every texture
+    /// leaf refuses a side past it before calling the driver: GL is meant to
+    /// answer `GL_INVALID_VALUE`, but Mesa 24 aborts the process (stack
+    /// smashing) for a side of 2^30, and below that the "texture" comes back
+    /// with no storage and only a pending error to say so.
+    max_texture_side: i32,
     /// `!Send` and `!Sync`: the context is current on one thread only.
     _thread: PhantomData<*const ()>,
 }
@@ -388,6 +395,23 @@ impl Bindings {
     };
 }
 
+/// The bytes a `width` x `height` image of `bytes_per_texel` occupies,
+/// tightly packed (a negative side counts as zero), or `None` when that does
+/// not fit in a `usize`.
+///
+/// Every length check a pointer-taking leaf's `SAFETY` comment leans on is
+/// made with this. Plain multiplication wraps in a release build (and
+/// panics in a debug one): a 2^30 x 2^30 `RGBA32F` texture "needs" 2^64
+/// bytes, which wraps to 0, so an empty slice would have passed the check
+/// for a call that reads far more. On wasm32, where `usize` is 32 bits, an
+/// RGBA8 picture of 32768 x 32768 wraps the same way.
+fn byte_len(width: i32, height: i32, bytes_per_texel: usize) -> Option<usize> {
+    let side = |n: i32| usize::try_from(n.max(0)).ok();
+    side(width)?
+        .checked_mul(side(height)?)?
+        .checked_mul(bytes_per_texel)
+}
+
 /// `GL_GPU_DISJOINT_EXT`: set when a timer result may be garbage because
 /// the GPU was reset or throttled (the ES extension's one extra query).
 const GPU_DISJOINT_EXT: u32 = 0x8FBB;
@@ -447,7 +471,7 @@ impl Gl {
                 || extensions.contains("GL_ARB_parallel_shader_compile")
                 || extensions.contains("KHR_parallel_shader_compile")
         };
-        let gl = Self {
+        let mut gl = Self {
             raw: Arc::new(raw),
             reset,
             lost: Rc::new(Cell::new(false)),
@@ -456,7 +480,12 @@ impl Gl {
             objects: Rc::new(Cell::new(0)),
             trace: Rc::new(trace::Trace::from_env()),
             parallel,
+            max_texture_side: i32::MAX,
             _thread: PhantomData,
+        };
+        gl.max_texture_side = match gl.get_i32(glow::MAX_TEXTURE_SIZE) {
+            limit if limit > 0 => limit,
+            _ => i32::MAX,
         };
         if parallel {
             // As many compiler threads as the driver will give. Its default
@@ -1051,8 +1080,13 @@ impl Gl {
         sampling: Sampling,
         data: Option<&[u8]>,
     ) -> Result<Texture, String> {
-        let expected =
-            (width.max(0) as usize) * (height.max(0) as usize) * format.bytes_per_texel();
+        self.check_sides(width, height)?;
+        let Some(expected) = byte_len(width, height, format.bytes_per_texel()) else {
+            return Err(format!(
+                "a {width}x{height} {} texture is too large to address",
+                format.name()
+            ));
+        };
         let data = match data {
             Some(bytes) if bytes.len() != expected => {
                 return Err(format!(
@@ -1089,7 +1123,12 @@ impl Gl {
         format: Format,
         data: Option<&[u8]>,
     ) -> Result<Texture, String> {
-        let expected = width.max(0) as usize * format.bytes_per_texel();
+        self.check_sides(width, 1)?;
+        let Some(expected) = byte_len(width, 1, format.bytes_per_texel()) else {
+            return Err(format!(
+                "a 1D texture {width} texels wide is too large to address"
+            ));
+        };
         if data.is_some_and(|bytes| bytes.len() != expected) {
             return Err(format!("1D texture upload is not {expected} bytes"));
         }
@@ -1126,8 +1165,14 @@ impl Gl {
         faces: [&[u8]; 6],
         mipmaps: bool,
     ) -> Result<Texture, String> {
-        let expected = (size.max(0) as usize).pow(2) * Format::Rgba8.bytes_per_texel();
-        if size < 1 || faces.iter().any(|face| face.len() != expected) {
+        self.check_sides(size, size)?;
+        let expected = byte_len(size, size, Format::Rgba8.bytes_per_texel());
+        let Some(expected) = expected.filter(|_| size >= 1) else {
+            return Err(format!(
+                "a {size}x{size} cube map is not a size GL can hold"
+            ));
+        };
+        if faces.iter().any(|face| face.len() != expected) {
             return Err(format!(
                 "a {size}x{size} cube map needs six faces of {expected} bytes"
             ));
@@ -1201,13 +1246,19 @@ impl Gl {
 
     /// Replaces the whole contents of a texture.
     pub fn upload(&self, texture: &Texture, data: &[u8]) -> Result<(), String> {
-        let expected = (texture.width.max(0) as usize)
-            * (texture.height.max(0) as usize)
-            * texture.format.bytes_per_texel();
-        if data.len() != expected {
+        let expected = byte_len(
+            texture.width,
+            texture.height,
+            texture.format.bytes_per_texel(),
+        );
+        if expected != Some(data.len()) {
             return Err(format!(
-                "upload of {} bytes, texture holds {expected}",
-                data.len()
+                "upload of {} bytes, texture holds {}",
+                data.len(),
+                expected.map_or_else(
+                    || "more than can be addressed".to_owned(),
+                    |n| n.to_string()
+                )
             ));
         }
         self.bind_texture(texture.target, Some(texture.raw));
@@ -1217,6 +1268,19 @@ impl Gl {
             self.tex_image_1d(texture.width, texture.format.raw().0, fmt, ty, Some(data));
         } else {
             self.tex_sub_image_2d(texture.width, texture.height, fmt, ty, data);
+        }
+        Ok(())
+    }
+
+    /// Refuses a texture side GL cannot hold, negative or past
+    /// `GL_MAX_TEXTURE_SIZE`, without calling the driver (see
+    /// `max_texture_side`).
+    fn check_sides(&self, width: i32, height: i32) -> Result<(), String> {
+        let limit = self.max_texture_side;
+        if width < 0 || height < 0 || width > limit || height > limit {
+            return Err(format!(
+                "a {width}x{height} texture is past this GPU's limit of {limit} pixels a side"
+            ));
         }
         Ok(())
     }
@@ -1263,7 +1327,8 @@ impl Gl {
     ) {
         // SAFETY: current-context invariant; when `data` is Some its length
         // was checked by the caller against width * height * texel size for
-        // exactly this format/type pair, and the caller set an unpack
+        // exactly this format/type pair, computed without overflow
+        // (`byte_len`), and the caller set an unpack
         // alignment of 1 (`unpack_tightly`), so rows carry no padding and GL
         // reads only inside the slice.
         unsafe {
@@ -1488,8 +1553,12 @@ impl Gl {
     }
 
     /// Reads back `width * height` RGBA8 pixels from `fbo`, bottom row first.
+    /// Empty, with nothing read, when the size is too large to address.
     pub fn read_rgba8(&self, fbo: &Framebuffer, width: i32, height: i32) -> Vec<u8> {
-        let mut pixels = vec![0_u8; (width.max(0) as usize) * (height.max(0) as usize) * 4];
+        let Some(bytes) = byte_len(width, height, 4) else {
+            return Vec::new();
+        };
+        let mut pixels = vec![0_u8; bytes];
         self.bind_raw_framebuffer(glow::FRAMEBUFFER, Some(fbo.raw));
         self.read_pixels(width, height, &mut pixels);
         self.bind_raw_framebuffer(glow::FRAMEBUFFER, None);
@@ -1499,8 +1568,12 @@ impl Gl {
     /// Reads back `width * height` RGBA8 pixels from the default
     /// framebuffer's back buffer, bottom row first. For screenshots; call
     /// it after drawing and before the swap.
+    /// Empty, with nothing read, when the size is too large to address.
     pub fn read_default_rgba8(&self, width: i32, height: i32) -> Vec<u8> {
-        let mut pixels = vec![0_u8; (width.max(0) as usize) * (height.max(0) as usize) * 4];
+        let Some(bytes) = byte_len(width, height, 4) else {
+            return Vec::new();
+        };
+        let mut pixels = vec![0_u8; bytes];
         self.bind_raw_framebuffer(glow::FRAMEBUFFER, None);
         self.read_pixels(width, height, &mut pixels);
         pixels
@@ -1690,10 +1763,10 @@ impl Gl {
         width: i32,
         height: i32,
     ) -> Result<(), String> {
-        let needed = (width.max(0) as usize) * (height.max(0) as usize) * 4;
+        let needed = byte_len(width, height, 4).unwrap_or(usize::MAX);
         if needed > buffer.size {
             return Err(format!(
-                "readback of {needed} bytes into a {} byte buffer",
+                "readback of {width}x{height} RGBA8 pixels into a {} byte buffer",
                 buffer.size
             ));
         }
@@ -1715,10 +1788,10 @@ impl Gl {
         width: i32,
         height: i32,
     ) -> Result<(), String> {
-        let needed = (width.max(0) as usize) * (height.max(0) as usize) * 4;
+        let needed = byte_len(width, height, 4).unwrap_or(usize::MAX);
         if needed > buffer.size {
             return Err(format!(
-                "readback of {needed} bytes into a {} byte buffer",
+                "readback of {width}x{height} RGBA8 pixels into a {} byte buffer",
                 buffer.size
             ));
         }
