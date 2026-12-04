@@ -89,7 +89,9 @@ Open it in the app like any other scene, or render it with `strobe-bench`.
 How Shadertoy maps onto the scene:
 - **Uniforms:** `iResolution`, `iTime`, `iTimeDelta`, `iFrame`,
   `iFrameRate`, `iMouse`, `iDate`, `iChannelTime`, `iChannelResolution` and
-  `iSampleRate` come from the shim. `iChannel0`–`3` are `#define`d to the
+  `iSampleRate` come from the shim. `iSampleRate` is the audio analyser's
+  rate, through the built-in `strobe_SampleRate`, or 44100 when there is
+  none or when a `const` reads it (backlog I-09). `iChannel0`–`3` are `#define`d to the
   real samplers, so passing a sampler as a function parameter works.
 - **Buffers:** buffers run A to D whatever order the JSON lists them in.
   Each is a float, double-buffered pass, and reading a later buffer gives

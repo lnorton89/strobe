@@ -174,6 +174,7 @@ struct Compiled {
     date: Loc,
     fit_or_fill: Loc,
     import_clock: Loc,
+    sample_rate: Loc,
     passindex: Loc,
     mouse: [Loc; 4],
     media_type: Loc,
@@ -253,6 +254,9 @@ pub struct ScenePlayer {
     /// A Shadertoy import's `iTime` as the host sums it (I-08), or `None`
     /// to leave the import on its clock pass.
     import_clock: Option<f32>,
+    /// The audio analyser's sample rate in Hz, 0 for none
+    /// (`strobe_SampleRate`, I-09).
+    sample_rate: f32,
     /// Uniforms a script creates, declared in every pass program.
     extras: Vec<(String, ExtraType)>,
     /// This frame's values for `extras`, in the same order.
@@ -574,6 +578,7 @@ impl ScenePlayer {
             date: None,
             fill: true,
             import_clock: None,
+            sample_rate: 0.0,
             extras: extras.to_vec(),
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
@@ -861,6 +866,14 @@ impl ScenePlayer {
     /// its own clock pass. A scene that does not read it ignores it.
     pub fn set_import_clock(&mut self, time: Option<f32>) {
         self.import_clock = time;
+    }
+
+    /// Sets the audio analyser's sample rate in Hz, or 0 when there is none
+    /// (`strobe_SampleRate`, I-09): a Shadertoy import reads it as
+    /// `iSampleRate`, and 44100 in its place at 0. A scene that does not
+    /// read it ignores it.
+    pub fn set_sample_rate(&mut self, hz: f32) {
+        self.sample_rate = if hz.is_finite() { hz.max(0.0) } else { 0.0 };
     }
 
     /// The resolution the final pass renders at, which is what
@@ -1358,6 +1371,9 @@ impl ScenePlayer {
             let value = self.import_clock.map_or([0.0, 0.0], |time| [time, 1.0]);
             gl.uniform_vec2(loc, value);
         }
+        if let Some(loc) = &program.sample_rate {
+            gl.uniform_f32(loc, self.sample_rate);
+        }
         if let Some(loc) = &program.passindex {
             gl.uniform_i32(loc, index as i32);
         }
@@ -1775,6 +1791,7 @@ fn finish_program(
         date: loc("strobe_Date"),
         fit_or_fill: loc("_Fit_or_Fill"),
         import_clock: loc("strobe_ImportClock"),
+        sample_rate: loc("strobe_SampleRate"),
         passindex: loc("PASSINDEX"),
         mouse: [loc("_mouse"), loc("_click"), loc("_muv"), loc("_muvc")],
         media_type: loc("syn_MediaType"),

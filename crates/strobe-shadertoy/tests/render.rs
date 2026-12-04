@@ -551,6 +551,34 @@ fn idate_is_the_date_the_host_sets() -> Result<()> {
 }
 
 #[test]
+fn i_sample_rate_is_the_analysers_rate_and_44100_without_one() -> Result<()> {
+    let json = inline(
+        "void mainImage(out vec4 c, in vec2 p) {
+         c = vec4(iSampleRate / 96000.0, 0.0, 0.0, 1.0); }
+",
+    );
+    let (_, scene) = import_text(&json, "rate")?;
+    // 48000 / 96000 is half scale; 44100 / 96000 is 117 of 255.
+    for (hz, expected) in [(48_000.0, 128), (0.0, 117)] {
+        for api in BOTH {
+            let Some(frame) = render(api, &scene, 1, Options::default(), |_, t| {
+                t.player.set_sample_rate(hz);
+                Ok(())
+            })?
+            else {
+                continue;
+            };
+            let [r, ..] = frame.center();
+            assert!(
+                near(r, expected),
+                "{api:?}: the host's rate {hz} reads as {expected}; got {r} (I-09)"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn colliding_helper_names_in_two_passes_each_get_their_own() -> Result<()> {
     // Buffer A: palette -> (K, 0, 0) with K = 0.25. Image: palette ->
     // (0, K, 0) with K = 0.5, plus 0.5 * 8 / 16 in blue.

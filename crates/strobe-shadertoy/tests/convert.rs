@@ -272,6 +272,26 @@ fn only_the_names_a_pass_uses_are_in_its_shim() -> Result<()> {
 }
 
 #[test]
+fn i_sample_rate_reads_the_hosts_rate_except_in_a_const() -> Result<()> {
+    let reads = "void mainImage(out vec4 c, in vec2 p) { c = vec4(iSampleRate / 96000.0); }";
+    let converted = convert(&shader(json!([image(reads)]))?, &Options::default())?;
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains("strobe_SampleRate > 0.0 ? strobe_SampleRate : 44100.0"),
+        "the analyser's rate, 44100 without one (I-09)"
+    );
+    let in_const = "const float NYQUIST = iSampleRate * 0.5;
+                    void mainImage(out vec4 c, in vec2 p) { c = vec4(NYQUIST / 48000.0); }";
+    let converted = convert(&shader(json!([image(in_const)]))?, &Options::default())?;
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains("#define iSampleRate 44100.0") && !main.contains("strobe_SampleRate >"),
+        "a const initialiser needs a constant expression, so it keeps the literal"
+    );
+    Ok(())
+}
+
+#[test]
 fn author_declarations_of_assembler_names_are_aliased_away() -> Result<()> {
     let converted = import("common_image")?;
     let main = text(&converted, "main.glsl")?;

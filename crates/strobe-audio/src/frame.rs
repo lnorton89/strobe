@@ -113,6 +113,10 @@ pub struct AudioFrame {
     /// 0 to 1. Confidence 0 means no estimate; bars are then counted from
     /// the counter's zero (`downbeat`, D233). Not a uniform.
     pub downbeat: [f32; 2],
+    /// The analyser's sample rate in Hz, or 0 when no analyser made this
+    /// frame (the synthetic track). Shadertoy's `iSampleRate` (I-09). Not a
+    /// uniform of its own.
+    pub sample_rate: f32,
 }
 
 impl Clone for AudioFrame {
@@ -124,6 +128,7 @@ impl Clone for AudioFrame {
             shadertoy: self.shadertoy.clone(),
             energy: self.energy,
             downbeat: self.downbeat,
+            sample_rate: self.sample_rate,
         }
     }
 
@@ -136,6 +141,7 @@ impl Clone for AudioFrame {
         self.shadertoy.clone_from(&source.shadertoy);
         self.energy = source.energy;
         self.downbeat = source.downbeat;
+        self.sample_rate = source.sample_rate;
     }
 }
 
@@ -154,6 +160,7 @@ impl AudioFrame {
             .concat(),
             energy: [0.0; 2],
             downbeat: [0.0; 2],
+            sample_rate: 0.0,
         }
     }
 

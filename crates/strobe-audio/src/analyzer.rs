@@ -784,6 +784,7 @@ impl Analyzer {
         let phase = |period: f32| ((beats / f64::from(period)).fract()) as f32;
         let channel = |values: &[f32; CHANNELS], c: usize| values.get(c).copied().unwrap_or(0.0);
 
+        self.frame.sample_rate = self.sample_rate;
         self.frame.energy = if self.starved > STARVE_AFTER {
             [0.0; 2]
         } else {

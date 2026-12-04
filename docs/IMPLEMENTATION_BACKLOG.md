@@ -305,6 +305,11 @@
 - **Work:** run `make` with a real key on the reference photos and fix what differs from the fakes (answer format, image size, timeouts, refusals), for each of the three providers (OpenAI and Google were added behind the same `Author` trait in D600, tested with canned bodies only); stream long answers instead of one blocking request; check the GLSL ES dialect on a machine with ANGLE beside the binary and record it; decide whether the gates' thresholds need tuning for hand-drawn scenes.
 - **Acceptance:** `make` completes a passing scene from a photo with a real key on each provider; `check` reports both dialects compiled on LIGHTNING; a second run from the same photo reaches a comparable scene.
 
+### I-09 The analyser's real rate as Shadertoy's `iSampleRate`
+- **Status:** Built (2026-12-04). `AudioFrame::sample_rate` carries the analyser's rate, 0 on the synthetic track. The player uploads it as the built-in `strobe_SampleRate` (`ScenePlayer::set_sample_rate`). The converter's `iSampleRate` reads that uniform, or 44100 when it is 0, as Shadertoy's player gives without an AudioContext. A pass that reads `iSampleRate` in a `const` declaration keeps the 44100 literal, because a uniform is not a constant expression there.
+- **Work:** none left. Imports converted before this keep their literal until re-imported.
+- **Acceptance:** met. `render.rs` `i_sample_rate_is_the_analysers_rate_and_44100_without_one` reads 48000 from the host and 44100 without one, in both dialects. `convert.rs` `i_sample_rate_reads_the_hosts_rate_except_in_a_const` checks the const case. The converter goldens are unchanged, since no fixture reads it.
+
 ## Epic P — Playlist, audio timing and show control
 
 ### I-08 A host-summed `iTime` for Shadertoy imports
