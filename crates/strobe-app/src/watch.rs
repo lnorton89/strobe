@@ -17,9 +17,9 @@
 //!
 //! - **Polled, not watched.** [`Watch::due`] says when [`POLL`] has passed;
 //!   the app asks from its housekeeping (`schedule`), never from a scene
-//!   frame. A poll is one `read_dir` of at most [`MAX_ENTRIES`] entries,
-//!   plus a bounded walk ([`MAX_WALK`] files) of each folder still being
-//!   watched for change. No watcher crate or thread: the playlist watch
+//!   frame. A poll is one `read_dir`, a stat of at most [`MAX_LOOKS`] new
+//!   entries, and a bounded walk ([`MAX_WALK`] files) of each folder among
+//!   them. No watcher crate or thread: the playlist watch
 //!   polls for the same reasons (D158).
 //! - **Only what is new.** What is in the folder when watching starts is
 //!   taken as seen, and each entry is reported once a run, by its path.
