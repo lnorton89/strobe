@@ -308,7 +308,7 @@
 ## Epic P — Playlist, audio timing and show control
 
 ### I-08 A host-summed `iTime` for Shadertoy imports
-- **Status:** Open. Decided by the owner (D701, R28): a converted scene may read a Strobe-only uniform.
+- **Status:** Built (2026-12-02), decided by the owner (D701, R28). The app sums an import's clock in f64 (`strobe_shadertoy::convert::ImportClock`, with `clock_rate`) and passes it as `strobe_ImportClock`; an import converted since reads it for `iTime`, and falls back to its clock pass where no host sets it (the bench, the browser). `the_host_import_clock_keeps_a_slow_speed_hours_in` checks four hours then st_speed 0.02, 0.05, 0.5 and 0.1. Existing imports keep their baked clock until re-imported.
 - **Work:** sum the import clock (`TIME`, `st_speed`, `st_audio_time`) in `f64` on the host and pass it as a uniform the converter's `iTime` reads, in place of the `f32` clock pass (D393); new imports use it, existing ones keep their baked clock until re-imported.
 - **Acceptance:** a test reads `iTime` four hours in at `st_speed` 0.02, 0.05 and 0.5, and after 4 h at `st_speed` 3 then 0.1, and finds each advancing at its set rate within a frame's step; a default import's frames are unchanged.
 

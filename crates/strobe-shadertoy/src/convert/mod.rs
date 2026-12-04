@@ -101,6 +101,38 @@ pub fn clock_rate(controls: &strobe_scene::control::ControlBank, bass: f32) -> O
     Some(speed * (1.0 + (bass_pace - 1.0) * audio_time))
 }
 
+/// A Shadertoy import's `iTime`, summed on the host in `f64` (D701, I-08).
+///
+/// The clock pass adds `dt * rate` to an `f32` texel on the GPU, which
+/// freezes or drifts hours in at a slow `st_speed` (D393). This sums the same
+/// thing in `f64`, with the same restarts: at the scene's time on its first
+/// frame, and again whenever the scene's clock goes back (a cue starting it
+/// again). The host passes the result as `strobe_ImportClock`, which an
+/// import converted since I-08 reads for `iTime`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ImportClock {
+    /// The summed clock, and the scene time it was last stepped at.
+    state: Option<(f64, f32)>,
+}
+
+impl ImportClock {
+    /// Steps the clock to scene time `time` at `rate` (from [`clock_rate`])
+    /// and returns `iTime`.
+    pub fn step(&mut self, time: f32, rate: f32) -> f64 {
+        let rate = if rate.is_finite() {
+            f64::from(rate)
+        } else {
+            1.0
+        };
+        let next = match self.state {
+            Some((clock, last)) if time >= last => clock + f64::from(time - last) * rate,
+            Some(_) | None => f64::from(time),
+        };
+        self.state = Some((next, time));
+        next
+    }
+}
+
 /// A 1x1 black PNG, bound to channels with nothing to show.
 const BLACK_PNG: [u8; 70] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -451,6 +483,62 @@ mod tests {
 
     fn bank(json: &str) -> Result<ControlBank> {
         Ok(ControlBank::new(SceneDef::parse(json, "test")?.controls)?)
+    }
+
+    #[test]
+    fn the_host_import_clock_keeps_a_slow_speed_hours_in() {
+        // D701, I-08: four hours at speed 1, then a slow st_speed. The f32
+        // clock pass froze or drifted here (D393); the f64 sum must advance
+        // at the set rate to within a frame's step over a further minute.
+        const DT: f32 = 1.0 / 60.0;
+        // The scene's time as the app hands it over: an exact f64 count of
+        // frames, rounded to f32 each frame (the scene clock is exact, D391).
+        let scene = |frame: u64| (frame as f64 * f64::from(DT)) as f32;
+        for rate in [0.02_f32, 0.05, 0.5, 0.1] {
+            let mut host = ImportClock::default();
+            let mut gpu = 0.0_f32;
+            let hours = 4 * 3600 * 60;
+            let mut last = scene(0);
+            for frame in 0..=hours {
+                let time = scene(frame);
+                host.step(time, 1.0);
+                gpu += (time - last) * 1.0;
+                last = time;
+            }
+            let start_host = host.step(last, 1.0);
+            let start_gpu = gpu;
+            for frame in hours + 1..=hours + 60 * 60 {
+                let next = scene(frame);
+                host.step(next, rate);
+                gpu += (next - last) * rate;
+                last = next;
+            }
+            let advanced = host.step(last, rate) - start_host;
+            let want = 60.0 * f64::from(rate);
+            assert!(
+                (advanced - want).abs() < f64::from(DT),
+                "at st_speed {rate}, iTime advanced {advanced} in a minute, wanting {want}"
+            );
+            // The f32 sum it replaces, for the record: visibly off.
+            let gpu_advanced = f64::from(gpu - start_gpu);
+            assert!(
+                (gpu_advanced - want).abs() > (advanced - want).abs(),
+                "the f64 sum ({advanced}) beats the f32 one ({gpu_advanced}) at st_speed {rate}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_host_import_clock_restarts_with_the_scene() {
+        let mut clock = ImportClock::default();
+        assert_eq!(clock.step(5.0, 2.0), 5.0, "it starts at the scene's time");
+        assert_eq!(clock.step(6.0, 2.0), 7.0, "then runs at the rate");
+        assert_eq!(clock.step(1.0, 2.0), 1.0, "a cue going back restarts it");
+        assert_eq!(
+            clock.step(2.0, f32::NAN),
+            2.0,
+            "a rate that is not a number is 1"
+        );
     }
 
     #[test]

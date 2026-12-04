@@ -250,7 +250,13 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
         parts.define("iResolution", "vec3", "vec3(RENDERSIZE, 1.0)", &pass.macros);
     }
     if used("iTime") {
-        parts.define("iTime", "float", "strobe_clock.x", &pass.macros);
+        // The host's f64 sum when it gives one, else the clock pass (I-08).
+        parts.define(
+            "iTime",
+            "float",
+            "(strobe_ImportClock.y > 0.5 ? strobe_ImportClock.x : strobe_clock.x)",
+            &pass.macros,
+        );
     }
     if used("iTimeDelta") {
         parts.define(

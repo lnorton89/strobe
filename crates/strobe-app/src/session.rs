@@ -275,6 +275,8 @@ pub struct Session {
     transitions: Transitions,
     frame: u64,
     time: SceneClock,
+    /// A Shadertoy import's `iTime`, summed in f64 (D701, I-08).
+    import_clock: strobe_shadertoy::convert::ImportClock,
 }
 
 impl Session {
@@ -406,6 +408,7 @@ impl Session {
             transitions,
             frame: 0,
             time: SceneClock::at(start),
+            import_clock: strobe_shadertoy::convert::ImportClock::default(),
         };
         session.send_script_uniforms();
         let (presets, problems) = preset::load_all(dir);
@@ -721,7 +724,12 @@ impl Session {
         // scene ticks at 1. An exact-name lookup: no allocation a frame.
         let bass = audio.scalar("syn_BassLevel").unwrap_or(0.0);
         match strobe_shadertoy::convert::clock_rate(&self.controls, bass) {
-            Some(rate) => self.controls.tick_at(dt, rate),
+            Some(rate) => {
+                self.controls.tick_at(dt, rate);
+                // An import's iTime, summed here in f64 (D701, I-08).
+                let itime = self.import_clock.step(time, rate);
+                self.player.set_import_clock(Some(itime as f32));
+            }
             None => self.controls.tick(dt),
         }
         self.meta.tick(dt);
