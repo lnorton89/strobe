@@ -120,8 +120,9 @@ pub struct Prefs {
     pub theme: String,
     /// Draw Strobe's own title bar instead of the system's (D132).
     pub custom_title_bar: bool,
-    /// Reduce motion: no transitions, no overshoot.
-    pub reduced_motion: bool,
+    /// Reduce motion: no transitions, no overshoot. `None` until the
+    /// operator flips the switch: the system's own setting decides (D715).
+    pub reduced_motion: Option<bool>,
     /// How tightly the window is packed (D220): `comfortable` or
     /// `compact`.
     pub density: String,
@@ -367,7 +368,7 @@ impl Default for Prefs {
             &Panes::default(),
             "strobe",
             default_custom_title_bar(),
-            false,
+            None,
             BrowserPref::default(),
             Vec::new(),
         )
@@ -380,7 +381,7 @@ impl Prefs {
         panes: &Panes,
         theme: &str,
         custom_title_bar: bool,
-        reduced_motion: bool,
+        reduced_motion: Option<bool>,
         browser: BrowserPref,
         collapsed_groups: Vec<String>,
     ) -> Self {
@@ -664,7 +665,7 @@ mod tests {
             &panes,
             "graphite",
             false,
-            true,
+            Some(true),
             BrowserPref {
                 query: "tunnel".to_string(),
                 filter: "failed".to_string(),
@@ -721,7 +722,7 @@ mod tests {
             &dragged,
             "strobe",
             false,
-            false,
+            None,
             BrowserPref::default(),
             Vec::new(),
         );

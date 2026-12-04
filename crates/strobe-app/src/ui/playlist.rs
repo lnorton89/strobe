@@ -1048,6 +1048,14 @@ fn cue_row(
         name,
         theme::rgb(name_colour),
     );
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::ListBoxOption,
+        &format!("Cue {}: {}", row.index + 1, row.scene),
+        Some(selected),
+        CornerRadius::ZERO,
+    );
     let detail = match (failure, &row.wall) {
         (Some(_), _) => format!(
             "skipped: its scene failed to compile   {}",

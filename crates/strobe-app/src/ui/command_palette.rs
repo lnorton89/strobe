@@ -182,7 +182,8 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         .order(egui::Order::Middle)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), Sense::click())
+            // A click outside closes; not a Tab stop (U-10).
+            ui.allocate_exact_size(screen.size(), Sense::CLICK)
                 .1
                 .clicked()
         })
@@ -317,9 +318,19 @@ fn rows(
         let Some(item) = all.get(*index) else {
             continue;
         };
+        // The query field keeps the keyboard and the arrows move the
+        // highlight, so a row is clicked but never focused; it still tells
+        // AccessKit its name and whether it is the highlighted one (U-10).
         let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::click());
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::CLICK);
         let active = Some(row) == selected;
+        egui_material3::a11y::describe(
+            &response,
+            egui::Role::ListBoxOption,
+            item.unavailable.is_none(),
+            &item.title,
+            Some(active),
+        );
         if active || response.hovered() {
             let fill = if active { theme.selection } else { theme.hover };
             ui.painter()

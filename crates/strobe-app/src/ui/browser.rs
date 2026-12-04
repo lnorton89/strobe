@@ -1045,10 +1045,21 @@ fn card(
         ui.painter().rect_stroke(
             rect.shrink(3.0),
             CornerRadius::same(CARD_RADIUS - 3),
-            Stroke::new(1.5, theme::rgb(theme.accent_hover)),
+            Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent)),
             StrokeKind::Inside,
         );
     }
+    egui_material3::a11y::describe(
+        &response,
+        egui::Role::Button,
+        ui.is_enabled(),
+        &if playing {
+            format!("{}, playing", entry.name)
+        } else {
+            entry.name.clone()
+        },
+        Some(selected),
+    );
     let favourite = model.ui.browser.is_favourite(&entry.name);
     let read_only = entry.read_only();
 
@@ -1068,7 +1079,15 @@ fn card(
         } else {
             "More: preview without loading, favourite, edit"
         });
-    if dots_response.hovered() || response.hovered() || selected {
+    widgets::accessible(
+        ui,
+        &dots_response,
+        egui::Role::Button,
+        "More",
+        None,
+        CornerRadius::same(u8::MAX),
+    );
+    if dots_response.hovered() || dots_response.has_focus() || response.hovered() || selected {
         let fill = widgets::hover_fill(
             ui,
             dots_response.id,
@@ -1139,7 +1158,12 @@ fn card(
         Vec2::splat(STAR),
     );
     let star_response = ui.interact(star, id.with("star"), Sense::click());
-    if favourite || response.hovered() || star_response.hovered() || selected {
+    if favourite
+        || response.hovered()
+        || star_response.hovered()
+        || star_response.has_focus()
+        || selected
+    {
         let colour = if favourite {
             theme.warning
         } else if star_response.hovered() {
@@ -1164,6 +1188,14 @@ fn card(
     } else {
         "Add to favourites"
     });
+    widgets::accessible(
+        ui,
+        &star_response,
+        egui::Role::Button,
+        "Favourite",
+        Some(favourite),
+        CornerRadius::same(u8::MAX),
+    );
     if star_response.clicked() {
         model.ui.browser.toggle_favourite(&entry.name);
     }
