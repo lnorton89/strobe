@@ -109,12 +109,15 @@ pub(super) fn on_new_context(gl: &Gl) {
 }
 
 /// Whether `STROBE_GL_NO_PRIME`'s value asks to skip the prime. Unset,
-/// empty, `0`, `off` and `false` keep it.
+/// empty, `0`, `off` and `false` keep it, in any letter case (`Off` and
+/// `FALSE` are what a person types on Windows).
 fn skip_requested(value: Option<&str>) -> bool {
-    match value.map(str::trim) {
-        None | Some("" | "0" | "off" | "false") => false,
-        Some(_) => true,
-    }
+    let Some(value) = value.map(str::trim) else {
+        return false;
+    };
+    !["", "0", "off", "false"]
+        .iter()
+        .any(|keep| value.eq_ignore_ascii_case(keep))
 }
 
 /// Runs the prime on `gl`'s context: one draw into a 16x16 target, a
@@ -207,7 +210,15 @@ mod tests {
 
     #[test]
     fn the_prime_runs_unless_switched_off() {
-        for value in [None, Some(""), Some("0"), Some(" off "), Some("false")] {
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some(" off "),
+            Some("false"),
+            Some("Off"),
+            Some("FALSE"),
+        ] {
             assert!(!skip_requested(value), "{value:?} keeps the prime");
         }
         for value in [Some("1"), Some("yes"), Some("true")] {
