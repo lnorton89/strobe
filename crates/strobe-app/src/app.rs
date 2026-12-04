@@ -4817,8 +4817,20 @@ impl Running {
                 Action::CopyToLibrary(dir) => self.copy_to_library(&dir),
                 Action::SetShowSynesthesia(show) => self.set_show_synesthesia(show),
                 Action::ImportCueAfter { at, text } => {
-                    self.pending_cue_import = Some((at, text.clone()));
-                    self.submit_import(Input::Text(text), false);
+                    // One cue import at a time: a second would take the
+                    // first's slot, and the first would then play live on
+                    // the output instead of becoming a cue.
+                    if self.pending_cue_import.is_some() {
+                        self.playlist_ui.status = Some((
+                            true,
+                            "A shader is still being imported for a cue; paste the next \
+                             when it is added."
+                                .to_string(),
+                        ));
+                    } else {
+                        self.pending_cue_import = Some((at, text.clone()));
+                        self.submit_import(Input::Text(text), false);
+                    }
                 }
                 Action::MacroKey { id, down } => self.macro_key(id, down),
                 Action::EditCue { at, edit } => self.edit_cue(at, &edit),

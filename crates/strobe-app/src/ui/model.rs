@@ -536,6 +536,9 @@ impl PlaylistUi {
 pub struct CueDraft {
     /// The cue these fields were filled from, and the rows' revision.
     pub for_cue: Option<(crate::show::edit::At, u64)>,
+    /// The other selected rows these fields were filled for (D714): a
+    /// field the selection differs in starts empty.
+    pub for_also: Vec<usize>,
     /// The length, as typed (`3m`, `32 bars`); empty to inherit.
     pub length: String,
     /// The transition's kind.
