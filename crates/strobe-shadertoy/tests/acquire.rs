@@ -379,7 +379,7 @@ fn a_texture_that_404s_is_a_visible_warning_and_the_scene_still_imports() -> Res
     assert!(
         done.warnings
             .iter()
-            .any(|w| w.contains("was not downloaded") && w.contains("404")),
+            .any(|w| w.message.contains("was not downloaded") && w.message.contains("404")),
         "{:?}",
         done.warnings
     );
@@ -418,7 +418,7 @@ fn a_shader_that_names_an_off_site_texture_never_makes_a_request() -> Result<()>
     assert!(
         done.warnings
             .iter()
-            .any(|w| w.contains("not on shadertoy.com")),
+            .any(|w| w.message.contains("not on shadertoy.com")),
         "refused by name: {:?}",
         done.warnings
     );

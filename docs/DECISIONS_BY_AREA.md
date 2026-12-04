@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-53 decision(s).
+54 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -86,6 +86,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 - [D620](decisions/D620.md): the editor's atomic save cleans up after a failed rename, and backup names cannot climb out
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D712](decisions/D712.md): Shadertoy exports import as a batch, a watched drop folder comes back for exports and scenes, and the import results show each shader's picture and diagnostics
 
 ## strobe-audio
 
@@ -398,7 +399,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-shadertoy
 
-18 decision(s).
+19 decision(s).
 
 - [D94](decisions/D94.md): dialect normalisation is token-level, dialect-neutral, and stops where types begin
 - [D110](decisions/D110.md): the HTTP client is ureq with rustls and compiled-in roots, behind a `net` feature
@@ -418,6 +419,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D553](decisions/D553.md): Shadertoy cube-map inputs become scene cube maps, the keyboard is 256x3 with every key up, and the Needs-work bin is closed
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D712](decisions/D712.md): Shadertoy exports import as a batch, a watched drop folder comes back for exports and scenes, and the import results show each shader's picture and diagnostics
 
 ## strobe-ssf-lib
 

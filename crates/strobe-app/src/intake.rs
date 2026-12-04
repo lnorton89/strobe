@@ -27,6 +27,11 @@
 //!   library and plays none of them: one is copied a frame, so the show
 //!   keeps running, and a banner then says how many were added, already
 //!   there or refused (D235). At most [`MAX_PACK`] scenes are taken.
+//! - **a folder of Shadertoy exports**, or **several exports dropped
+//!   together**, is a batch import: each is imported, none is played, and
+//!   one summary says what converted and what was refused (D712).
+//!   [`group`] gathers the drops of one frame so several files are seen
+//!   as one drop.
 //!
 //! The library's other **scene folders** (Settings > Library, D533) are
 //! listed where they are, not copied; [`check_scene_folder`] is the check
@@ -67,6 +72,8 @@ pub enum Dropped {
     Scene(PathBuf),
     /// A folder of scene folders, in name order.
     Pack(Vec<PathBuf>),
+    /// A folder of Shadertoy exports, in name order (D712).
+    Exports(Vec<PathBuf>),
     /// Nothing Strobe opens; the sentence says what can be dropped.
     Unknown(String),
 }
@@ -81,6 +88,10 @@ pub fn classify(path: &Path) -> Dropped {
         let scenes = pack(path);
         if !scenes.is_empty() {
             return Dropped::Pack(scenes);
+        }
+        let exports = exports(path);
+        if !exports.is_empty() {
+            return Dropped::Exports(exports);
         }
         return match strobe_gfx::assets::list_sources(path) {
             Ok(_) => Dropped::Media,
@@ -130,6 +141,10 @@ pub fn hint(kind: &Dropped) -> String {
             1 => "Drop to add the scene in this folder to the library.".to_string(),
             n => format!("Drop to add the {n} scenes in this folder to the library."),
         },
+        Dropped::Exports(files) => match files.len() {
+            1 => "Drop to import the Shadertoy export in this folder.".to_string(),
+            n => format!("Drop to import the {n} Shadertoy exports in this folder."),
+        },
         Dropped::Unknown(why) => why.clone(),
     }
 }
@@ -151,8 +166,76 @@ fn pack(dir: &Path) -> Vec<PathBuf> {
     scenes
 }
 
+/// The Shadertoy exports directly inside `dir`: its `.json` files other
+/// than a `scene.json`, in name order, at most [`MAX_PACK`].
+fn exports(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| is_export(path))
+        .collect();
+    files.sort();
+    files.truncate(MAX_PACK);
+    files
+}
+
+/// Whether `path` is named as a Shadertoy export: a `.json` that is not a
+/// scene's own `scene.json`.
+pub fn is_export(path: &Path) -> bool {
+    let named = |want: &str| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(want))
+    };
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && !named("scene.json")
+}
+
+/// What the drops of one frame come to (D712): winit sends one event per
+/// file, so several files dropped together arrive one by one, and the app
+/// gathers a frame's worth before acting.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Grouped {
+    /// Shadertoy exports to import as one batch: two or more dropped
+    /// together, and every export in a dropped folder of them.
+    pub batch: Vec<PathBuf>,
+    /// Everything else, each as [`classify`] said, in the order dropped
+    /// (a single export alone stays here, imported and played as before).
+    pub single: Vec<(PathBuf, Dropped)>,
+}
+
+/// Sorts a frame's drops, already classified, into one batch of exports
+/// and the rest (see [`Grouped`]).
+pub fn group(drops: Vec<(PathBuf, Dropped)>) -> Grouped {
+    let loose = drops
+        .iter()
+        .filter(|(_, kind)| matches!(kind, Dropped::Shadertoy))
+        .count();
+    let folders = drops
+        .iter()
+        .any(|(_, kind)| matches!(kind, Dropped::Exports(_)));
+    let mut grouped = Grouped::default();
+    for (path, kind) in drops {
+        match kind {
+            Dropped::Exports(files) => grouped.batch.extend(files),
+            Dropped::Shadertoy if loose > 1 || folders => grouped.batch.push(path),
+            Dropped::Shadertoy
+            | Dropped::Playlist
+            | Dropped::Media
+            | Dropped::Scene(_)
+            | Dropped::Pack(_)
+            | Dropped::Unknown(_) => grouped.single.push((path, kind)),
+        }
+    }
+    grouped
+}
+
 /// Whether `dir` is a scene folder.
-fn is_scene(dir: &Path) -> bool {
+pub fn is_scene(dir: &Path) -> bool {
     dir.join("main.glsl").is_file()
 }
 
@@ -311,6 +394,36 @@ pub fn check_scene_folder(folder: &Path, library: &Path) -> Result<PathBuf, Stri
     if same_dir(folder, library) {
         return Err(format!(
             "{} is the library folder itself, which is listed already.",
+            folder.display()
+        ));
+    }
+    Ok(folder.to_path_buf())
+}
+
+/// Whether `folder` can be the watched drop folder (D712): a folder that
+/// exists, and neither the library folder nor the folder Shadertoy imports
+/// are written into, whose own new scenes would come back as arrivals.
+/// Settings' switch and Apply ask this, and so does launch.
+///
+/// # Errors
+///
+/// One sentence saying why not.
+pub fn check_drop_folder(folder: &Path, library: &Path, imports: &Path) -> Result<PathBuf, String> {
+    if folder.as_os_str().is_empty() {
+        return Err("Type the folder to watch.".to_string());
+    }
+    if !folder.is_dir() {
+        return Err(format!("{} is not a folder.", folder.display()));
+    }
+    if same_dir(folder, library) {
+        return Err(format!(
+            "{} is the library folder itself; watch a folder new things arrive in.",
+            folder.display()
+        ));
+    }
+    if same_dir(folder, imports) {
+        return Err(format!(
+            "{} is where imports are written; watch a folder new things arrive in.",
             folder.display()
         ));
     }
@@ -661,6 +774,103 @@ mod tests {
         assert!(
             !pack.step(&library, |_| false),
             "an empty pack does nothing"
+        );
+        Ok(())
+    }
+    #[test]
+    fn a_folder_of_exports_and_several_exports_are_one_batch() -> Result<()> {
+        let scratch = Scratch::new("exports")?;
+        let folder = scratch.0.join("downloads");
+        std::fs::create_dir_all(&folder)?;
+        for name in ["b.json", "a.JSON", "scene.json", "notes.txt"] {
+            std::fs::write(folder.join(name), "{}")?;
+        }
+        let Dropped::Exports(files) = classify(&folder) else {
+            anyhow::bail!("not exports: {:?}", classify(&folder));
+        };
+        let names: Vec<_> = files.iter().filter_map(|p| p.file_name()).collect();
+        assert_eq!(
+            names,
+            ["a.JSON", "b.json"],
+            "the exports only (no scene.json), in name order"
+        );
+        assert!(
+            hint(&Dropped::Exports(files.clone())).contains("2 Shadertoy exports"),
+            "the banner counts them"
+        );
+
+        let one = PathBuf::from("one.json");
+        let two = PathBuf::from("two.json");
+        let show = PathBuf::from("show.toml");
+        assert_eq!(
+            group(vec![
+                (one.clone(), Dropped::Shadertoy),
+                (show.clone(), Dropped::Playlist)
+            ]),
+            Grouped {
+                batch: Vec::new(),
+                single: vec![
+                    (one.clone(), Dropped::Shadertoy),
+                    (show.clone(), Dropped::Playlist)
+                ],
+            },
+            "one export alone is imported and played as before"
+        );
+        assert_eq!(
+            group(vec![
+                (one.clone(), Dropped::Shadertoy),
+                (show.clone(), Dropped::Playlist),
+                (two.clone(), Dropped::Shadertoy),
+            ]),
+            Grouped {
+                batch: vec![one.clone(), two.clone()],
+                single: vec![(show.clone(), Dropped::Playlist)],
+            },
+            "two exports dropped together are a batch; the playlist still loads"
+        );
+        let grouped = group(vec![
+            (folder.clone(), Dropped::Exports(files.clone())),
+            (one.clone(), Dropped::Shadertoy),
+        ]);
+        assert_eq!(
+            grouped.batch.len(),
+            3,
+            "a folder of exports and a loose export join one batch: {grouped:?}"
+        );
+        assert!(grouped.single.is_empty(), "nothing else: {grouped:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_drop_folder_must_exist_and_be_neither_the_library_nor_the_imports() -> Result<()> {
+        let scratch = Scratch::new("drop-check")?;
+        let library = scratch.0.join("scenes");
+        let imports = scratch.0.join("user-scenes/shadertoy-imports");
+        let downloads = scratch.0.join("downloads");
+        for dir in [&library, &imports, &downloads] {
+            std::fs::create_dir_all(dir)?;
+        }
+        assert_eq!(
+            check_drop_folder(&downloads, &library, &imports),
+            Ok(downloads.clone()),
+            "a folder of its own"
+        );
+        let refused = |folder: &Path| check_drop_folder(folder, &library, &imports).err();
+        assert!(
+            refused(Path::new("")).is_some_and(|why| why.contains("Type")),
+            "nothing typed"
+        );
+        assert!(
+            refused(&scratch.0.join("gone")).is_some_and(|why| why.contains("not a folder")),
+            "a folder that does not exist"
+        );
+        assert!(
+            refused(&downloads.join("../scenes")).is_some_and(|why| why.contains("library")),
+            "the library, however it is spelled"
+        );
+        assert!(
+            refused(&imports).is_some_and(|why| why.contains("imports are written")),
+            "the imports' own folder"
         );
         Ok(())
     }

@@ -132,7 +132,7 @@ impl Reply {
                 title: done.title.clone(),
                 folder: done.folder.clone(),
                 replaced: done.replaced,
-                warnings: done.warnings.clone(),
+                warnings: done.warnings.iter().map(ToString::to_string).collect(),
             },
             Err(ImportError::Exists { title, folder, .. }) => Self::Exists {
                 title: title.clone(),

@@ -43,6 +43,20 @@
 //! lists that folder through `user-scenes`, which is searched through its
 //! subfolders (D546), or on its own when `user-scenes` is not listed.
 //!
+//! ## Several at once (D712)
+//!
+//! Several exports dropped together, a dropped folder of them, or exports
+//! arriving in the watched drop folder, are a [`Batch`]: each is imported
+//! on the same worker, none is played, a scene already in the library is
+//! counted and left as it is (no "Replace?" for each), and when the last
+//! is done one summary says what converted and what was refused, and why.
+//! The batch feeds the worker [`BATCH_IN_FLIGHT`] jobs at a time, so it
+//! never fills the queue the pane and the browser share.
+//!
+//! Every finished import, one or a batch, leaves a [`ResultItem`] for the
+//! pane's results list: its picture once rendered, and the converter's
+//! diagnostics with their kind, pass, channel and advice.
+//!
 //! ## Re-importing
 //!
 //! A scene already in the library is not replaced silently: the worker
@@ -50,6 +64,7 @@
 //! Replace sends the same input again with `replace` set (D113). The
 //! userscript gets a 409 and asks the same question in the browser.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -57,7 +72,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use strobe_shadertoy::acquire::{ApiKey, AssetCache, Endpoints, UreqFetch};
 use strobe_shadertoy::import::{
-    Downloader, ImportError, ImportOptions, Imported, Source, import_file, import_id, import_json,
+    Diagnostic, Downloader, ImportError, ImportOptions, Imported, Source, import_file, import_id,
+    import_json,
 };
 use strobe_shadertoy::listener::{Handler, Reply, Submission};
 
@@ -142,6 +158,8 @@ pub struct Job {
     pub replace: bool,
     /// Where to send the outcome for a waiting browser request.
     pub reply: Option<SyncSender<Reply>>,
+    /// Part of a [`Batch`]: its outcome goes to the batch, not the pane.
+    pub batch: bool,
 }
 
 /// A finished job.
@@ -153,6 +171,8 @@ pub struct Done {
     /// It came from the browser listener, which answered the browser
     /// itself; the Import panel never queued it.
     pub from_listener: bool,
+    /// It is part of a [`Batch`] (D712).
+    pub batch: bool,
 }
 
 /// What the worker needs to know.
@@ -201,16 +221,30 @@ impl Service {
 
     /// Queues `input` without blocking.
     pub fn submit(&self, input: Input, replace: bool) -> Result<(), SubmitError> {
-        self.jobs
-            .try_send(Job {
-                input,
-                replace,
-                reply: None,
-            })
-            .map_err(|error| match error {
-                TrySendError::Full(_) => SubmitError::Full,
-                TrySendError::Disconnected(_) => SubmitError::Stopped,
-            })
+        self.send(Job {
+            input,
+            replace,
+            reply: None,
+            batch: false,
+        })
+    }
+
+    /// Queues one shader of a [`Batch`] without blocking. It never
+    /// replaces a scene already in the library.
+    pub fn submit_batch(&self, input: Input) -> Result<(), SubmitError> {
+        self.send(Job {
+            input,
+            replace: false,
+            reply: None,
+            batch: true,
+        })
+    }
+
+    fn send(&self, job: Job) -> Result<(), SubmitError> {
+        self.jobs.try_send(job).map_err(|error| match error {
+            TrySendError::Full(_) => SubmitError::Full,
+            TrySendError::Disconnected(_) => SubmitError::Stopped,
+        })
     }
 
     /// A finished job, if one is waiting. Never blocks.
@@ -231,6 +265,7 @@ impl Service {
                 },
                 replace: submission.replace,
                 reply: Some(reply),
+                batch: false,
             };
             match jobs.try_send(job) {
                 Ok(()) => {}
@@ -274,6 +309,7 @@ fn work(queue: &Receiver<Job>, finished: &std::sync::mpsc::Sender<Done>, config:
         if finished
             .send(Done {
                 from_listener: job.reply.is_some(),
+                batch: job.batch,
                 input: job.input,
                 result,
             })
@@ -350,6 +386,11 @@ pub struct State {
     /// The folder of the last scene this pane imported and loaded, so the
     /// pane can offer to generate controls for it (U-03, D246).
     pub last: Option<PathBuf>,
+    /// The batch being imported, if one is (D712).
+    pub batch: Option<Batch>,
+    /// What the last import or batch did, shader by shader, for the pane's
+    /// results list (D712).
+    pub results: Vec<ResultItem>,
 }
 
 /// What finishing a job means for the library.
@@ -389,10 +430,12 @@ impl State {
         if done.from_listener {
             let shown = self.in_flight == 0;
             let (status, prompt) = (self.status.clone(), self.prompt.take());
+            let results = self.results.clone();
             let outcome = self.apply(done);
             self.prompt = prompt;
             if !shown || matches!(outcome, Outcome::Exists(_)) {
                 self.status = status;
+                self.results = results;
             }
             return outcome;
         }
@@ -402,6 +445,10 @@ impl State {
 
     /// [`Self::finished`]'s status line, prompt and log lines for `done`.
     fn apply(&mut self, done: Done) -> Outcome {
+        let item = ResultItem::new(&done.input, &done.result);
+        if !matches!(item.outcome, ItemOutcome::Already { .. }) {
+            self.results = vec![item];
+        }
         match done.result {
             Ok(imported) => {
                 let verb = if imported.replaced {
@@ -457,6 +504,272 @@ impl State {
         if self.prompt.take().is_some() {
             self.status = Status::Idle;
         }
+    }
+}
+
+/// The most jobs a [`Batch`] has on the worker at once, so the pane and
+/// the browser always find room in the queue ([`QUEUE`]).
+pub const BATCH_IN_FLIGHT: usize = 2;
+
+/// The most exports one batch takes (a folder past it is cut, in name
+/// order, and the summary says so).
+pub const MAX_BATCH: usize = 500;
+
+/// What one import did, for the pane's results list (D712).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultItem {
+    /// The file or input it came from, short ([`Input::label`]).
+    pub label: String,
+    /// What happened.
+    pub outcome: ItemOutcome,
+    /// The scene's picture, once one is known: rendered after the import
+    /// (D547), or the one a scene already in the library has.
+    pub thumbnail: Option<PathBuf>,
+}
+
+/// What happened to one import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemOutcome {
+    /// Queued or running.
+    Waiting,
+    /// Written as a scene, with what it lost.
+    Converted {
+        /// The scene's title.
+        title: String,
+        /// Its folder.
+        dir: PathBuf,
+        /// An earlier import of it was replaced.
+        replaced: bool,
+        /// Textures it still reads black.
+        textures_missing: usize,
+        /// What the converter reported (D712).
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// Already in the library, left as it was.
+    Already {
+        /// The scene's title.
+        title: String,
+        /// Its folder.
+        dir: PathBuf,
+    },
+    /// Nothing written, and why.
+    Refused(String),
+}
+
+impl ResultItem {
+    /// The item for `input` finished with `result`.
+    pub fn new(input: &Input, result: &Result<Imported, ImportError>) -> Self {
+        let outcome = match result {
+            Ok(imported) => ItemOutcome::Converted {
+                title: imported.title.clone(),
+                dir: imported.dir.clone(),
+                replaced: imported.replaced,
+                textures_missing: imported.textures_missing,
+                diagnostics: imported.warnings.clone(),
+            },
+            Err(ImportError::Exists { title, dir, .. }) => ItemOutcome::Already {
+                title: title.clone(),
+                dir: dir.clone(),
+            },
+            Err(error) => ItemOutcome::Refused(error.to_string()),
+        };
+        Self {
+            label: input.label(),
+            outcome,
+            thumbnail: None,
+        }
+    }
+
+    /// The scene folder it names, when it names one.
+    pub fn dir(&self) -> Option<&Path> {
+        match &self.outcome {
+            ItemOutcome::Converted { dir, .. } | ItemOutcome::Already { dir, .. } => Some(dir),
+            ItemOutcome::Waiting | ItemOutcome::Refused(_) => None,
+        }
+    }
+}
+
+/// Several Shadertoy exports being imported together (D712): fed to the
+/// worker a few at a time, none played, one summary at the end.
+#[derive(Debug, Default)]
+pub struct Batch {
+    /// Inputs not yet sent to the worker, in order.
+    waiting: VecDeque<Input>,
+    /// Sent and not yet finished.
+    in_flight: usize,
+    /// One per input, in the order taken.
+    items: Vec<(Input, ResultItem)>,
+    /// Exports left out past [`MAX_BATCH`].
+    cut: usize,
+}
+
+impl Batch {
+    /// A batch of these exports.
+    pub fn new(files: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut batch = Self::default();
+        batch.extend(files);
+        batch
+    }
+
+    /// Adds more exports (another drop, a new arrival in the watched
+    /// folder). One taken already is not taken twice; past [`MAX_BATCH`]
+    /// they are counted and left out.
+    pub fn extend(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        for file in files {
+            let input = Input::Text(file.display().to_string());
+            if self.items.iter().any(|(taken, _)| *taken == input) {
+                continue;
+            }
+            if self.items.len() >= MAX_BATCH {
+                self.cut += 1;
+                continue;
+            }
+            self.items.push((
+                input.clone(),
+                ResultItem {
+                    label: input.label(),
+                    outcome: ItemOutcome::Waiting,
+                    thumbnail: None,
+                },
+            ));
+            self.waiting.push_back(input);
+        }
+    }
+
+    /// The next input to send to the worker, while fewer than
+    /// [`BATCH_IN_FLIGHT`] are there. Counts it as sent.
+    pub fn next_input(&mut self) -> Option<Input> {
+        if self.in_flight >= BATCH_IN_FLIGHT {
+            return None;
+        }
+        let input = self.waiting.pop_front()?;
+        self.in_flight += 1;
+        Some(input)
+    }
+
+    /// The worker's queue was full: `input` goes back to the front, to be
+    /// sent on a later frame.
+    pub fn put_back(&mut self, input: Input) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.waiting.push_front(input);
+    }
+
+    /// Records how `input` ended. Returns the folder of a scene it wrote.
+    pub fn finished(
+        &mut self,
+        input: &Input,
+        result: &Result<Imported, ImportError>,
+    ) -> Option<PathBuf> {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        let item = ResultItem::new(input, result);
+        let written = match &item.outcome {
+            ItemOutcome::Converted { dir, .. } => Some(dir.clone()),
+            ItemOutcome::Waiting | ItemOutcome::Already { .. } | ItemOutcome::Refused(_) => None,
+        };
+        match &item.outcome {
+            ItemOutcome::Converted {
+                title, diagnostics, ..
+            } => {
+                log::info!("batch import: \"{title}\" from {}", item.label);
+                for diagnostic in diagnostics {
+                    log::warn!("import \"{title}\": {diagnostic}");
+                }
+            }
+            ItemOutcome::Already { title, .. } => {
+                log::info!("batch import: \"{title}\" is already in the library");
+            }
+            ItemOutcome::Refused(why) => log::warn!("batch import: {} refused: {why}", item.label),
+            ItemOutcome::Waiting => {}
+        }
+        match self.items.iter_mut().find(|(taken, _)| taken == input) {
+            Some((_, slot)) => *slot = item,
+            None => self.items.push((input.clone(), item)),
+        }
+        written
+    }
+
+    /// Whether every export has finished.
+    pub fn is_done(&self) -> bool {
+        self.waiting.is_empty() && self.in_flight == 0
+    }
+
+    /// The results so far, one per export, in order.
+    pub fn items(&self) -> impl Iterator<Item = &ResultItem> {
+        self.items.iter().map(|(_, item)| item)
+    }
+
+    /// `(finished, total)`, for the pane's line while it runs.
+    pub fn progress(&self) -> (usize, usize) {
+        let finished = self
+            .items()
+            .filter(|item| !matches!(item.outcome, ItemOutcome::Waiting))
+            .count();
+        (finished, self.items.len())
+    }
+
+    /// The results, given up when the batch is done.
+    pub fn into_items(self) -> Vec<ResultItem> {
+        self.items.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// The refused exports and why, in order.
+    pub fn refused(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.items().filter_map(|item| match &item.outcome {
+            ItemOutcome::Refused(why) => Some((item.label.as_str(), why.as_str())),
+            ItemOutcome::Waiting | ItemOutcome::Converted { .. } | ItemOutcome::Already { .. } => {
+                None
+            }
+        })
+    }
+
+    /// The one summary: how many converted (and how many of those with
+    /// warnings), already there, refused with each one's name and reason,
+    /// and any left out.
+    pub fn summary(&self) -> String {
+        let shaders = |n: usize| {
+            if n == 1 {
+                "1 shader".to_string()
+            } else {
+                format!("{n} shaders")
+            }
+        };
+        let (mut converted, mut warned, mut already) = (0, 0, 0);
+        for item in self.items() {
+            match &item.outcome {
+                ItemOutcome::Converted { diagnostics, .. } => {
+                    converted += 1;
+                    warned += usize::from(!diagnostics.is_empty());
+                }
+                ItemOutcome::Already { .. } => already += 1,
+                ItemOutcome::Waiting | ItemOutcome::Refused(_) => {}
+            }
+        }
+        let mut head = format!("Imported {}", shaders(converted));
+        if warned > 0 {
+            head.push_str(&format!(" ({warned} with warnings)"));
+        }
+        let mut parts = vec![head];
+        if already > 0 {
+            parts.push(format!("{already} already in the library"));
+        }
+        let refused: Vec<String> = self
+            .refused()
+            .map(|(label, why)| format!("{label}: {why}"))
+            .collect();
+        if !refused.is_empty() {
+            parts.push(format!(
+                "{} refused ({})",
+                refused.len(),
+                refused.join("; ")
+            ));
+        }
+        if self.cut > 0 {
+            parts.push(format!(
+                "{} left out (at most {MAX_BATCH} at once)",
+                self.cut
+            ));
+        }
+        format!("{}.", parts.join("; "))
     }
 }
 
@@ -607,7 +920,15 @@ mod tests {
             files: 3,
             textures_found: 0,
             textures_missing: 0,
-            warnings: vec!["w".to_string(); warnings],
+            warnings: vec![
+                Diagnostic {
+                    kind: strobe_shadertoy::import::DiagnosticKind::UnboundChannel,
+                    pass: Some("Image".to_string()),
+                    channel: Some(1),
+                    message: "w".to_string(),
+                };
+                warnings
+            ],
         }
     }
 
@@ -625,6 +946,7 @@ mod tests {
 
         let outcome = state.finished(Done {
             from_listener: false,
+            batch: false,
             input: input.clone(),
             result: Ok(imported(false, 0)),
         });
@@ -642,6 +964,7 @@ mod tests {
         state.queued(&input);
         state.finished(Done {
             from_listener: false,
+            batch: false,
             input: input.clone(),
             result: Ok(imported(true, 2)),
         });
@@ -667,6 +990,7 @@ mod tests {
         });
         let outcome = state.finished(Done {
             from_listener: false,
+            batch: false,
             input: input.clone(),
             result: exists,
         });
@@ -709,6 +1033,7 @@ mod tests {
         state.queued(&mine);
         let outcome = state.finished(Done {
             from_listener: true,
+            batch: false,
             input: browser.clone(),
             result: Ok(imported(false, 0)),
         });
@@ -728,6 +1053,7 @@ mod tests {
         );
         let outcome = state.finished(Done {
             from_listener: true,
+            batch: false,
             input: browser.clone(),
             result: Err(ImportError::Exists {
                 dir: PathBuf::from("d"),
@@ -742,6 +1068,7 @@ mod tests {
         );
         state.finished(Done {
             from_listener: false,
+            batch: false,
             input: mine,
             result: Ok(imported(false, 0)),
         });
@@ -751,6 +1078,7 @@ mod tests {
         );
         state.finished(Done {
             from_listener: true,
+            batch: false,
             input: browser,
             result: Ok(imported(false, 0)),
         });
@@ -767,6 +1095,7 @@ mod tests {
         state.queued(&Input::Text("x".to_string()));
         let outcome = state.finished(Done {
             from_listener: false,
+            batch: false,
             input: Input::Text("x".to_string()),
             result: Err(ImportError::Input("no file at x".to_string())),
         });
@@ -795,5 +1124,168 @@ mod tests {
             "a shader from the browser",
             "no origin"
         );
+    }
+    fn path_input(path: &str) -> Input {
+        Input::Text(PathBuf::from(path).display().to_string())
+    }
+
+    #[test]
+    fn a_batch_feeds_the_worker_a_few_at_a_time_and_takes_each_file_once() {
+        let mut batch = Batch::new(["a.json", "b.json", "c.json", "a.json"].map(PathBuf::from));
+        assert_eq!(batch.progress(), (0, 3), "a repeat is taken once");
+        let first = batch.next_input();
+        let second = batch.next_input();
+        assert_eq!(
+            (first.clone(), second),
+            (Some(path_input("a.json")), Some(path_input("b.json"))),
+            "in order"
+        );
+        assert_eq!(
+            batch.next_input(),
+            None,
+            "never more than {BATCH_IN_FLIGHT} on the worker"
+        );
+        if let Some(first) = first {
+            batch.put_back(first);
+        }
+        assert_eq!(
+            batch.next_input(),
+            Some(path_input("a.json")),
+            "one the full queue refused is sent again first"
+        );
+        batch.extend([PathBuf::from("b.json"), PathBuf::from("d.json")]);
+        assert_eq!(
+            batch.progress(),
+            (0, 4),
+            "another drop joins, repeats left out"
+        );
+        assert!(!batch.is_done(), "still running");
+    }
+
+    #[test]
+    fn a_batch_ends_in_one_summary_with_each_refusal_and_its_reason() {
+        let mut batch =
+            Batch::new(["good.json", "loss.json", "there.json", "bad.json"].map(PathBuf::from));
+        let mut sent = Vec::new();
+        while let Some(input) = batch.next_input() {
+            sent.push(input);
+            if sent.len() == 2 {
+                break;
+            }
+        }
+        let written = batch.finished(&path_input("good.json"), &Ok(imported(false, 0)));
+        assert_eq!(
+            written,
+            Some(PathBuf::from("scenes/x.synScene")),
+            "a converted scene's folder comes back, for its thumbnail"
+        );
+        batch.finished(&path_input("loss.json"), &Ok(imported(false, 2)));
+        while batch.next_input().is_some() {}
+        let already = batch.finished(
+            &path_input("there.json"),
+            &Err(ImportError::Exists {
+                dir: PathBuf::from("scenes/t"),
+                folder: "t".to_string(),
+                title: "There".to_string(),
+            }),
+        );
+        assert_eq!(already, None, "nothing written for one already there");
+        assert!(!batch.is_done(), "one still running");
+        batch.finished(
+            &path_input("bad.json"),
+            &Err(ImportError::Input("not a Shadertoy shader".to_string())),
+        );
+        assert!(batch.is_done(), "every file finished");
+        assert_eq!(
+            batch.summary(),
+            "Imported 2 shaders (1 with warnings); 1 already in the library; 1 refused \
+             (bad.json: not a Shadertoy shader).",
+            "one summary, naming each refusal and why"
+        );
+        let items = batch.into_items();
+        assert_eq!(items.len(), 4, "one result per file");
+        assert!(
+            matches!(&items[1].outcome, ItemOutcome::Converted { diagnostics, .. } if diagnostics.len() == 2),
+            "each shader keeps its own diagnostics: {:?}",
+            items[1]
+        );
+        assert_eq!(
+            items[2].dir(),
+            Some(Path::new("scenes/t")),
+            "one already there names its folder"
+        );
+    }
+
+    #[test]
+    fn a_batch_past_its_bound_says_how_many_it_left_out() {
+        let files = (0..MAX_BATCH + 3).map(|n| PathBuf::from(format!("{n}.json")));
+        let batch = Batch::new(files);
+        assert_eq!(batch.progress(), (0, MAX_BATCH), "bounded");
+        assert!(
+            batch.summary().contains("3 left out"),
+            "{}",
+            batch.summary()
+        );
+    }
+
+    #[test]
+    fn the_panes_own_import_leaves_one_result_with_its_diagnostics() {
+        let mut state = State::default();
+        let input = Input::Text("tunnel.json".to_string());
+        state.queued(&input);
+        state.finished(Done {
+            from_listener: false,
+            batch: false,
+            input,
+            result: Ok(imported(false, 1)),
+        });
+        assert_eq!(state.results.len(), 1, "one result");
+        assert!(
+            matches!(&state.results[0].outcome, ItemOutcome::Converted { diagnostics, .. }
+                if diagnostics[0].kind == strobe_shadertoy::import::DiagnosticKind::UnboundChannel),
+            "with the converter's diagnostic: {:?}",
+            state.results
+        );
+    }
+    #[test]
+    fn a_batch_runs_on_the_worker_and_ends_in_one_summary() -> Result<()> {
+        let (service, root) = service("batch")?;
+        let good = root.join("good.json");
+        let bad = root.join("bad.json");
+        std::fs::write(&good, SINGLE)?;
+        std::fs::write(&bad, "{ not json")?;
+        let mut batch = Batch::new([good, bad]);
+        let started = Instant::now();
+        while !batch.is_done() {
+            if started.elapsed() > Duration::from_secs(20) {
+                return Err(anyhow!("the batch did not finish in 20 s"));
+            }
+            while let Some(input) = batch.next_input() {
+                if service.submit_batch(input.clone()).is_err() {
+                    batch.put_back(input);
+                    break;
+                }
+            }
+            if let Some(done) = service.try_next() {
+                assert!(done.batch, "a batch job comes back marked as one");
+                batch.finished(&done.input, &done.result);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let summary = batch.summary();
+        assert!(
+            summary.starts_with("Imported 1 shader") && summary.contains("1 refused (bad.json: "),
+            "one converted, one refused with its reason: {summary}"
+        );
+        let items = batch.into_items();
+        assert!(
+            items[0]
+                .dir()
+                .is_some_and(|dir| dir.join("scene.json").is_file()),
+            "the converted scene was written: {items:?}"
+        );
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
     }
 }

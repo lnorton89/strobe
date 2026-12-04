@@ -24,6 +24,12 @@
 //! The scene it last imported can be tagged here, with the same row as the
 //! Inspector's, so a fresh import is findable in the library and by
 //! Generate without loading it again (D264).
+//!
+//! Below, **Results** lists what the last import or batch did, shader by
+//! shader (D712): the scene's picture once the thumbnail job has rendered
+//! it, a chip for converted, already there or refused, and each of the
+//! converter's diagnostics with its kind, pass and channel, sentence and
+//! advice, so a lossy import says what it lost and what to do.
 
 use super::form::{self, Row};
 use super::model::{Action, ImportPanel, Model};
@@ -31,7 +37,7 @@ use super::tags;
 use super::theme;
 use super::widgets::{self, Tone};
 use crate::icon::Icon;
-use crate::import::Status;
+use crate::import::{ItemOutcome, ResultItem, Status};
 use crate::palette::Palette;
 use crate::picker::Purpose;
 use crate::workspace::Pane;
@@ -58,6 +64,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 Some("Shadertoy shaders become scenes in your library, ready to play and edit."),
                 |ui| {
                     shadertoy(ui, model, theme, picking, actions);
+                    results(ui, model, theme);
                     listener(ui, theme, &model.import, actions);
                     ui.add_space(theme::SPACE_LG);
                 },
@@ -78,11 +85,15 @@ fn shadertoy(
     form::group(ui, theme, "Shadertoy", |group| {
         let panel = &mut model.import;
         let mut row = Row::new(SOURCE).description(
-            "An exported .json file, or a shader's id or URL to fetch with your API key. A file \
-             can also be dropped anywhere on this window.",
+            "An exported .json file, or a shader's id or URL to fetch with your API key. Files \
+             can also be dropped anywhere on this window: several at once, or a folder of them, \
+             are all imported without playing.",
         );
         if panel.drop_hover {
-            row = row.note("Drop the exported .json to import it.", theme.accent);
+            row = row.note(
+                "Drop the exported .json files to import them.",
+                theme.accent,
+            );
         }
         group.wide_row(row, |ui| {
             let ready = !panel.text.trim().is_empty() && !panel.busy;
@@ -179,6 +190,160 @@ fn status(group: &mut form::Group<'_>, theme: &Palette, status: &Status, busy: b
             });
         }
     });
+}
+
+/// The width of a result's picture; its height keeps the thumbnail's 16:9.
+const RESULT_PICTURE: f32 = 96.0;
+
+/// The last import's or batch's results, one block a shader (D712).
+fn results(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
+    if model.import.results.is_empty() {
+        return;
+    }
+    model.ui.thumbs.pump(ui.ctx());
+    let thumbs = &mut model.ui.thumbs;
+    form::group(ui, theme, "Results", |group| {
+        for item in model.import.results {
+            group.block(|ui| result(ui, theme, thumbs, item));
+        }
+    });
+}
+
+/// One shader's result: its picture, name and chip, then what it lost or
+/// why it was refused.
+fn result(ui: &mut Ui, theme: &Palette, thumbs: &mut super::thumbs::Thumbs, item: &ResultItem) {
+    ui.horizontal_top(|ui| {
+        picture(ui, theme, thumbs, item);
+        ui.vertical(|ui| {
+            let (title, chip) = match &item.outcome {
+                ItemOutcome::Waiting => (item.label.as_str(), None),
+                ItemOutcome::Converted {
+                    title,
+                    diagnostics,
+                    replaced,
+                    ..
+                } => (
+                    title.as_str(),
+                    Some(match diagnostics.len() {
+                        0 if *replaced => (Icon::Check, "Replaced".to_string(), theme.success),
+                        0 => (Icon::Check, "Converted".to_string(), theme.success),
+                        1 => (Icon::Warning, "1 warning".to_string(), theme.warning),
+                        n => (Icon::Warning, format!("{n} warnings"), theme.warning),
+                    }),
+                ),
+                ItemOutcome::Already { title, .. } => (
+                    title.as_str(),
+                    Some((
+                        Icon::Info,
+                        "Already in library".to_string(),
+                        theme.text_muted,
+                    )),
+                ),
+                ItemOutcome::Refused(_) => (
+                    item.label.as_str(),
+                    Some((Icon::Error, "Refused".to_string(), theme.danger)),
+                ),
+            };
+            ui.horizontal_wrapped(|ui| {
+                match chip {
+                    Some((icon, text, colour)) => {
+                        widgets::status_chip(ui, icon, &text, colour);
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+                ui.label(
+                    egui::RichText::new(title)
+                        .font(theme::heading_font())
+                        .color(theme::rgb(theme.text)),
+                );
+            });
+            let muted = |ui: &mut Ui, text: &str| {
+                ui.label(
+                    egui::RichText::new(text)
+                        .font(theme::description_font())
+                        .color(theme::rgb(theme.text_muted)),
+                );
+            };
+            if !matches!(item.outcome, ItemOutcome::Waiting | ItemOutcome::Refused(_)) {
+                muted(ui, &item.label);
+            }
+            match &item.outcome {
+                ItemOutcome::Waiting => muted(ui, "Waiting for the importer."),
+                ItemOutcome::Converted {
+                    diagnostics,
+                    textures_missing,
+                    ..
+                } => {
+                    if *textures_missing > 0 {
+                        muted(
+                            ui,
+                            &format!(
+                                "{textures_missing} texture(s) still read black; \
+                                 images/pending-assets.json lists them."
+                            ),
+                        );
+                    }
+                    for diagnostic in diagnostics {
+                        let place = match (&diagnostic.pass, diagnostic.channel) {
+                            (Some(pass), Some(channel)) => format!(" · {pass}, channel {channel}"),
+                            (Some(pass), None) => format!(" · {pass}"),
+                            (None, Some(channel)) => format!(" · channel {channel}"),
+                            (None, None) => String::new(),
+                        };
+                        ui.label(
+                            egui::RichText::new(format!("{}{place}", diagnostic.kind.label()))
+                                .font(theme::description_font())
+                                .color(theme::rgb(theme.warning)),
+                        );
+                        ui.label(
+                            egui::RichText::new(&diagnostic.message)
+                                .font(theme::description_font())
+                                .color(theme::rgb(theme.text)),
+                        );
+                        muted(ui, diagnostic.kind.advice());
+                    }
+                }
+                ItemOutcome::Already { .. } => {
+                    muted(ui, "Left as it was. Import it on its own to replace it.");
+                }
+                ItemOutcome::Refused(why) => {
+                    ui.label(
+                        egui::RichText::new(why)
+                            .font(theme::description_font())
+                            .color(theme::rgb(theme.danger)),
+                    );
+                    muted(ui, "Nothing was written.");
+                }
+            }
+        });
+    });
+}
+
+/// A result's picture: the scene's thumbnail once it is ready, else its
+/// colour wash, as the library's cards draw it.
+fn picture(ui: &mut Ui, theme: &Palette, thumbs: &mut super::thumbs::Thumbs, item: &ResultItem) {
+    let size = egui::vec2(RESULT_PICTURE, RESULT_PICTURE * 9.0 / 16.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let radius = egui::CornerRadius::same(theme::RADIUS);
+    let painter = ui.painter_at(rect);
+    match item.thumbnail.as_deref().and_then(|path| thumbs.get(path)) {
+        Some((texture, image)) => {
+            painter.add(
+                egui::epaint::RectShape::filled(rect, radius, egui::Color32::from_white_alpha(255))
+                    .with_texture(texture, super::browser::cover_uv(rect.size(), image)),
+            );
+        }
+        None => {
+            let (first, second) = widgets::scene_colours(theme, &item.label);
+            painter.rect_filled(
+                rect,
+                radius,
+                theme::translucent(first.lerp(second, 0.5), 120),
+            );
+        }
+    }
 }
 
 fn listener(ui: &mut Ui, theme: &Palette, panel: &ImportPanel<'_>, actions: &mut Vec<Action>) {
