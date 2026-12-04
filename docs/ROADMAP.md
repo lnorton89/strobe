@@ -51,6 +51,15 @@ which backend proved a claim.
   is missing stays and resolves again later. One the build cannot read is
   kept exactly as written instead of costing the whole show-control file.
   Left: a person's check of the drag and the keyboard path on Windows.
+- **Playlist authoring: the inheritance inspector, mixed multi-edit, paste
+  and unsaved marks (2026-12-04, D714, backlog U-07).** The cue card
+  summarises every selected cue: each field is Overridden, Inherited (from
+  the section, the playlist or the default) or Mixed, with an Inherit reset
+  wherever a selected cue overrides it (`strobe_playlist::inspect`, pure and
+  unit-tested). A Shadertoy link pasted over the cue list goes through the
+  card's existing import and lands after the selected cue. The pane header,
+  card, side panel list and disabled cues mark unsaved edits. Left: a person
+  authoring an 80-cue show against the two-minute acceptance.
 - **Clocks, Shadertoy audio and OSC presets (2026-12-04; D701, D711).**
   The owner's D701 decisions are built:
   - **P-09:** every audio clock carries on across a microphone drop. The

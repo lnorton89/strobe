@@ -287,7 +287,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-playlist
 
-12 decision(s).
+13 decision(s).
 
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
 - [D74](decisions/D74.md): playlist randomness is our own SplitMix64
@@ -301,6 +301,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D438](decisions/D438.md): an atomic write syncs its temporary file before the rename
 - [D539](decisions/D539.md): property tests over untrusted input, weekly machete and coverage, and the decisions indexed by crate
 - [D670](decisions/D670.md): an edit to a playlist that has ended leaves it ended
+- [D714](decisions/D714.md): The cue card is an inheritance inspector over the whole selection, a pasted Shadertoy link becomes a cue, and every editing surface marks unsaved edits
 
 ## strobe-projector
 
@@ -400,7 +401,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-shadertoy
 
-18 decision(s).
+19 decision(s).
 
 - [D94](decisions/D94.md): dialect normalisation is token-level, dialect-neutral, and stops where types begin
 - [D110](decisions/D110.md): the HTTP client is ureq with rustls and compiled-in roots, behind a `net` feature
@@ -420,6 +421,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D553](decisions/D553.md): Shadertoy cube-map inputs become scene cube maps, the keyboard is 256x3 with every key up, and the Needs-work bin is closed
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D714](decisions/D714.md): The cue card is an inheritance inspector over the whole selection, a pasted Shadertoy link becomes a cue, and every editing surface marks unsaved edits
 
 ## strobe-ssf-lib
 

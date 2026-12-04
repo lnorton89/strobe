@@ -21,6 +21,8 @@
 //! | [`resume`] | the resume file, written off the frame loop |
 //! | [`run`] | [`Show`]: the precompile, the frame, warm-up and transitions |
 //! | [`view`] | timeline rows for the LIST pane |
+//! | [`edit`] | cue edits by authored position |
+//! | [`paste`] | a Shadertoy URL or id pasted onto the cue list |
 //! | [`watch`] | noticing that the playlist file was saved |
 //! | [`generate`] | the Generate dialog's form and the library snapshot |
 
@@ -28,6 +30,7 @@ pub mod beat;
 pub mod cache;
 pub mod edit;
 pub mod generate;
+pub mod paste;
 pub mod resolve;
 pub mod resume;
 pub mod run;
