@@ -367,8 +367,18 @@ mod tests {
     }
 
     /// Drains until `wanted` accepts an event or two seconds pass.
-    fn wait_for(hub: &mut Hub, mut wanted: impl FnMut(&Event) -> bool) -> Option<Event> {
-        let limit = Instant::now() + Duration::from_secs(3);
+    fn wait_for(hub: &mut Hub, wanted: impl FnMut(&Event) -> bool) -> Option<Event> {
+        wait_for_within(hub, Duration::from_secs(3), wanted)
+    }
+
+    /// [`wait_for`] with its own limit. Returns the moment the event comes,
+    /// so a long limit costs nothing on a pass.
+    fn wait_for_within(
+        hub: &mut Hub,
+        within: Duration,
+        mut wanted: impl FnMut(&Event) -> bool,
+    ) -> Option<Event> {
+        let limit = Instant::now() + within;
         let mut buffer = Vec::new();
         while Instant::now() < limit {
             hub.drain(64, &mut buffer);
@@ -744,7 +754,9 @@ mod tests {
     #[test]
     fn the_midi_worker_reports_unavailable_or_an_empty_list_without_hardware() -> Result<()> {
         let mut hub = Hub::start(&MidiSettings::default(), &OscSettings::default());
-        let got = wait_for(&mut hub, |e| {
+        // Opening Windows MIDI took 3.6 s on a loaded CI runner (#153's
+        // Windows job, 2026-12-02), past the usual three seconds.
+        let got = wait_for_within(&mut hub, Duration::from_secs(20), |e| {
             matches!(
                 e,
                 Event::Status(Status::MidiUnavailable(_) | Status::Devices(_))
