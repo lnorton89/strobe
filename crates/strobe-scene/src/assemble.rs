@@ -221,6 +221,9 @@ pub fn fragment(request: &Request<'_>) -> String {
     // `y` 1 when the host sets it (D701, I-08). Unset, an import reads its
     // clock pass as before.
     out.push_str("uniform vec2 strobe_ImportClock;\n");
+    // The audio analyser's sample rate in Hz, 0 when there is none: a
+    // Shadertoy import's `iSampleRate` (I-09).
+    out.push_str("uniform float strobe_SampleRate;\n");
     for name in SCALARS {
         let _ = writeln!(out, "uniform float {name};");
     }
@@ -606,6 +609,7 @@ mod tests {
             "uniform vec4 strobe_Date;",
             "uniform float _Fit_or_Fill;",
             "uniform vec2 strobe_ImportClock;",
+            "uniform float strobe_SampleRate;",
         ] {
             assert!(src.contains(decl), "missing `{decl}`");
         }
