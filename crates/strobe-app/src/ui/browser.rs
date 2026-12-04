@@ -1079,14 +1079,6 @@ fn card(
         } else {
             "More: preview without loading, favourite, edit"
         });
-    widgets::accessible(
-        ui,
-        &dots_response,
-        egui::Role::Button,
-        "More",
-        None,
-        CornerRadius::same(u8::MAX),
-    );
     if dots_response.hovered() || dots_response.has_focus() || response.hovered() || selected {
         let fill = widgets::hover_fill(
             ui,
@@ -1107,6 +1099,15 @@ fn card(
         } else {
             theme.text_muted
         }),
+    );
+    // Named and ringed after the fill, which would otherwise cover the ring.
+    widgets::accessible(
+        ui,
+        &dots_response,
+        egui::Role::Button,
+        "More",
+        None,
+        CornerRadius::same(u8::MAX),
     );
     let mut menu_choice = None;
     let mut menu = |ui: &mut Ui| {

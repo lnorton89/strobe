@@ -55,7 +55,10 @@ pub const LONGEST: Duration = Duration::from_secs(5);
 /// The file's format version. 2 (D281): the inspector's width is the side
 /// panel's, and 0 means it follows the window; a version-1 width was the
 /// old inspector's and is dropped on reading ([`Prefs::from_text`]).
-const VERSION: u32 = 2;
+/// 3 (D715): `reduced_motion` is written only once the operator has chosen;
+/// a version-2 file always wrote it, so its `false` meant "never touched"
+/// and is read as no choice, leaving the system's setting to decide.
+const VERSION: u32 = 3;
 
 /// One pane's saved state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,6 +125,7 @@ pub struct Prefs {
     pub custom_title_bar: bool,
     /// Reduce motion: no transitions, no overshoot. `None` until the
     /// operator flips the switch: the system's own setting decides (D715).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reduced_motion: Option<bool>,
     /// How tightly the window is packed (D220): `comfortable` or
     /// `compact`.
@@ -464,6 +468,9 @@ impl Prefs {
                 }
             }
         }
+        if self.version < 3 && self.reduced_motion == Some(false) {
+            self.reduced_motion = None;
+        }
         self.version = VERSION;
     }
 
@@ -752,6 +759,35 @@ mod tests {
             layout.is_some_and(|panes| panes.side_follows()),
             "and in a saved layout"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_two_motion_off_is_no_choice_so_the_system_decides() -> Result<()> {
+        let old = Prefs::from_text(
+            "version = 2
+reduced_motion = false
+",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert_eq!(old.reduced_motion, None, "the old default is not a choice");
+        let chose = Prefs::from_text(
+            "version = 2
+reduced_motion = true
+",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert_eq!(chose.reduced_motion, Some(true), "an old true was a choice");
+        let mut prefs = Prefs {
+            reduced_motion: Some(false),
+            ..Prefs::default()
+        };
+        let back = Prefs::from_text(&prefs.to_text().map_err(anyhow::Error::msg)?)
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(back.reduced_motion, Some(false), "a new false is kept");
+        prefs.reduced_motion = None;
+        let text = prefs.to_text().map_err(anyhow::Error::msg)?;
+        assert!(!text.contains("reduced_motion"), "no choice is not written");
         Ok(())
     }
 
