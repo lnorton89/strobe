@@ -98,6 +98,9 @@ pub fn run_scene_saving(
     gl.clear_errors();
     drop(capture::take());
     let mut audio = AudioInput::new(false);
+    // The scene starts at START, and reads its audio there as it loads: the
+    // run clock the synthetic track follows (D701) starts there too.
+    audio.advance(START);
 
     let started = Instant::now();
     let loaded = Session::load(gl, caps, dir, &name, settings.size, START, &mut audio);
