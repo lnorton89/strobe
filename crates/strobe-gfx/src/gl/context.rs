@@ -100,6 +100,18 @@ impl Headless {
     }
 }
 
+impl Drop for Headless {
+    /// Marks the context lost before it is destroyed (the fields drop after
+    /// this). A texture, program or player made on it may outlive it (a
+    /// value returned from [`crate::offscreen::run_headless`]'s job, say),
+    /// and each holds a clone of the `Gl`; once the flag is set their drops
+    /// skip the delete instead of calling into a context that no longer
+    /// exists, whose objects the driver frees with it.
+    fn drop(&mut self) {
+        self.gl.mark_lost();
+    }
+}
+
 fn open_on_device(device: &Device, api: Api) -> Result<Headless, String> {
     let display = device_display(device)?;
     let template = ConfigTemplateBuilder::new()

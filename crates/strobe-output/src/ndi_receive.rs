@@ -25,7 +25,9 @@
 //! **Licence.** Only the runtime is used, loaded at run time; a machine
 //! without it is told where to get NDI Tools ([`crate::ndi::TOOLS_URL`]).
 
-use crate::receive::{CopyError, Received, copy_rows};
+use crate::receive::Received;
+#[cfg(feature = "ndi")]
+use crate::receive::{CopyError, copy_rows};
 use crate::sink::Problem;
 use std::time::Duration;
 

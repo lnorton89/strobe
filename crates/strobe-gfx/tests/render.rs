@@ -1544,6 +1544,85 @@ fn a_healthy_context_reports_no_reset_and_a_lost_one_is_never_asked() -> Result<
     Ok(())
 }
 
+#[test]
+fn dropping_the_context_marks_it_lost_for_what_outlives_it() -> Result<()> {
+    for api in [Api::DesktopCore33, Api::Gles30] {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl().clone();
+        let texture = gl
+            .texture_2d(
+                4,
+                4,
+                strobe_gfx::gl::Format::Rgba8,
+                strobe_gfx::gl::Sampling::LINEAR_CLAMP,
+                None,
+            )
+            .map_err(|e| anyhow!("{api:?}: texture: {e}"))?;
+        drop(headless);
+        assert!(
+            gl.is_lost(),
+            "{api:?}: a texture outliving its context must not delete itself into a destroyed one"
+        );
+        // Skips the delete; with the flag unset this called into a context
+        // that no longer existed.
+        drop(texture);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_size_whose_byte_count_overflows_is_refused_not_wrapped() -> Result<()> {
+    use strobe_gfx::gl::{Format, Sampling};
+    // 2^30 x 2^30 RGBA32F is 2^64 bytes, which wraps to 0: an empty slice
+    // used to pass the length check (or panic on the overflow in a debug
+    // build) for an upload that reads far more than it was given.
+    const SIDE: i32 = 1 << 30;
+    for api in [Api::DesktopCore33, Api::Gles30] {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let made = gl.texture_2d(
+            SIDE,
+            SIDE,
+            Format::Rgba32f,
+            Sampling::LINEAR_CLAMP,
+            Some(&[]),
+        );
+        assert!(made.is_err(), "{api:?}: a 2D upload of 0 bytes for 2^64");
+        let made = gl.texture_1d(i32::MAX, Format::Rgba32f, Some(&[]));
+        assert!(made.is_err(), "{api:?}: a 1D upload of 0 bytes");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_side_past_the_texture_limit_is_refused_before_the_driver_sees_it() -> Result<()> {
+    use strobe_gfx::gl::{Format, Sampling};
+    for api in [Api::DesktopCore33, Api::Gles30] {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let limit = gl.info().max_texture_size;
+        // Just past the limit, GL answers GL_INVALID_VALUE and the texture
+        // came back as if made, with no storage behind it.
+        let past = gl.texture_2d(limit + 1, 16, Format::Rgba8, Sampling::LINEAR_CLAMP, None);
+        assert!(past.is_err(), "{api:?}: {} wide, limit {limit}", limit + 1);
+        assert_eq!(gl.error(), None, "{api:?}: refused without a GL call");
+        // Mesa aborts the whole process (stack smashing) for a side of 2^30.
+        let wide = gl.texture_2d(1 << 30, 1, Format::Rgba8, Sampling::LINEAR_CLAMP, None);
+        assert!(wide.is_err(), "{api:?}: 2^30 wide");
+        let line = gl.texture_1d(1 << 30, Format::Rgba8, None);
+        assert!(line.is_err(), "{api:?}: a 1D texture 2^30 wide");
+        let fits = gl.texture_2d(limit, 1, Format::Rgba8, Sampling::LINEAR_CLAMP, None);
+        assert!(fits.is_ok(), "{api:?}: the limit itself is allowed");
+    }
+    Ok(())
+}
+
 // ---- textureFinalPass: the asynchronous readback ---------------------------------
 
 /// One 64x36 pixel of the readback, or `None` when it has not arrived.
