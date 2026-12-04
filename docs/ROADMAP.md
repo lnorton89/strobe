@@ -43,6 +43,17 @@ which backend proved a claim.
 
 ### In flight
 
+- **U-10: every Tab stop named and ringed, reduced motion from the system,
+  WCAG AA on the theme's text roles (2026-12-04, D715).** A headless test
+  walks seven views with Tab and checks each stop's AccessKit name and focus
+  ring; the painted widgets (rail, title bar, BLACKOUT, macro cards, value
+  bars, scene cards, cue rows, group headers, fav slots) now pass through
+  `widgets::accessible`, pointer-only surfaces are no longer Tab stops, and a
+  focused widget scrolls into view. Reduced motion follows Windows' animation
+  setting until the switch is flipped, and stops egui's own animations. Every
+  M3 text role clears 4.5:1 on its containers in every theme (Graphite's
+  danger lifted). Open: a person's keyboard pass on Windows, and the AccessKit
+  platform adapter, which is off, before a screen reader hears any of it.
 - **Spout's library ships in the release zip (2026-11-27, D576, v0.5.1).**
   v0.5.0's Spout output and input asked people to install Spout, whose
   installer does not provide the library, so Spout did not work for the
