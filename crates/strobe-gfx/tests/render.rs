@@ -2639,3 +2639,47 @@ fn the_share_stage_packs_uyvy_top_row_first_and_blacks_out() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_script_uniform_left_out_of_a_frame_falls_to_zero() -> Result<()> {
+    let json = r#"{ "CONTROLS": [] }"#;
+    let shader = "vec4 renderMain() { return vec4(glow, 0.0, 0.0, 1.0); }";
+    let extras = [("glow".to_string(), strobe_scene::assemble::ExtraType::Float)];
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let audio = vec![0.0; SCALARS.len()];
+        let mut player =
+            ScenePlayer::with_extras(gl, &caps, &scene, [32, 18], Options::default(), &extras)?;
+        let mut red = Vec::new();
+        for (frame, values) in [&[[1.0, 0.0, 0.0, 0.0]][..], &[][..]].iter().enumerate() {
+            player.set_script_uniforms(values);
+            player.render(&FrameInputs {
+                time: frame as f32 / 60.0,
+                frame: frame as u64,
+                mouse: Mouse::default(),
+                audio: &audio,
+                controls: &controls,
+                transitions: &[],
+            });
+            let pixels = player.read_output();
+            let offset = (9 * 32 + 16) * 4;
+            red.push(
+                pixels
+                    .get(offset)
+                    .copied()
+                    .ok_or_else(|| anyhow!("readback too short"))?,
+            );
+        }
+        assert!(
+            near(red[0], 255) && near(red[1], 0),
+            "{api:?}: the set value reaches the shader, and an unset one is zero, not the last value; got {red:?}"
+        );
+    }
+    Ok(())
+}

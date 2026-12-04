@@ -488,6 +488,8 @@ impl AudioInput {
                 // The synthetic track has no song structure (D226).
                 self.frame.energy = [0.0; 2];
                 self.frame.downbeat = [0.0; 2];
+                // No analyser: an import's iSampleRate falls back (I-09).
+                self.frame.sample_rate = 0.0;
                 strobe_scene::synthetic::fill_textures(
                     time,
                     &mut self.frame.spectrum,
