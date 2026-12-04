@@ -197,6 +197,8 @@
   - the cost on the T480 and an HD 4000;
   - the media group and Alpha Channel.
 
+  The plan for what is left is [research/c01-media-group.md](research/c01-media-group.md) (a proposal, not yet approved).
+
   The history below is kept as it was. Reopened (TORNADO T25, 2026-10-26). Built before (D180, D207): the post stage, Limit Colors, meta values carrying across scenes; Alpha Channel deferred to an output that carries alpha (D248, with M-06). Synesthesia 1.25.4's own meta stage has now been read from its engine (R16 in OPEN_QUESTIONS), and Strobe's differs on almost every point:
   - **Order:** Synesthesia samples through the mirrors, then Limit Colors, invert, hue and saturation, contrast, gamma, brightness, clamp, the media overlay, master. Strobe: mirrors, brightness, contrast, gamma, hue/saturation, Limit Colors, invert, master.
   - **Methods:** brightness multiplies (Strobe adds); contrast `k` is squared above 1; gamma above 1 becomes `1 + 2(g - 1)`; hue (turns, added) and saturation (S times `1 + 2.5 s abs(s)`, neutral 0) work in HSV on the clamped colour (Strobe: a grey-axis rotation and a luma mix); Limit Colors runs black, Low, High, white over the square root of luminance (Strobe: Low to High over luma).
