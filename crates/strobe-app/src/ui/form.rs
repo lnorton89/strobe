@@ -326,7 +326,10 @@ impl Group<'_> {
     /// flips `on`; the response says `changed()` when it did.
     pub fn toggle(&mut self, row: Row<'_>, on: &mut bool) -> Response {
         let theme = self.theme;
-        let (switch, rect) = self.layout(row, SWITCH.x, NARROW_SHARE, |ui| toggle(ui, theme, on));
+        let title = row.title;
+        let (switch, rect) = self.layout(row, SWITCH.x, NARROW_SHARE, |ui| {
+            toggle(ui, theme, on, title)
+        });
         // Registered after the switch, so a pointer click lands here
         // wherever it is on the row; the switch still answers Space when
         // it has the focus. Not focusable itself: one tab stop per setting.
@@ -494,10 +497,16 @@ impl Group<'_> {
 /// An on/off switch: a track that fills with the accent when on and a knob
 /// that slides across. Flips `on` when clicked, or on Space or Enter when
 /// it has the focus.
-pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool) -> Response {
+pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool, name: &str) -> Response {
     let _ = theme; // Colours reach the widget through the M3 theme (D710).
-    ui.add(egui_material3::MaterialSwitch::new(on).dense(true))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    widgets::in_view(
+        ui.add(
+            egui_material3::MaterialSwitch::new(on)
+                .dense(true)
+                .accessible_label(name),
+        ),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A single-line text field `width` wide: outlined, with room inside, and
@@ -505,17 +514,20 @@ pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool) -> Response {
 /// filled one (UI review S3).
 pub fn field(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str, width: f32) -> Response {
     let _ = theme; // Colours reach the widget through the M3 theme (D710).
-    ui.add(
-        egui_material3::MaterialInput::outlined(text)
-            .placeholder(hint)
-            .width(width),
+    widgets::in_view(
+        ui.add(
+            egui_material3::MaterialInput::outlined(text)
+                .placeholder(hint)
+                .width(width),
+        ),
     )
 }
 
 /// A slider filling the control column, its value on its right formatted
-/// by `format`.
+/// by `format`, called `name` (the row's title) for AccessKit.
 pub fn slider(
     ui: &mut Ui,
+    name: &str,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     step: Option<f64>,
@@ -532,6 +544,8 @@ pub fn slider(
             slider = slider.step(step as f32);
         }
         let response = ui.add(slider);
+        egui_material3::a11y::slider(&response, ui.is_enabled(), name, f64::from(*value));
+        super::widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::RADIUS));
         ui.label(format(f64::from(*value)));
         response
     })

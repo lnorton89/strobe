@@ -620,6 +620,14 @@ fn preset_entry(
         galley,
         theme::rgb(colour),
     );
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::ListBoxOption,
+        name,
+        Some(is_active),
+        egui::CornerRadius::same(theme::RADIUS),
+    );
     let mut armed = false;
     if is_active {
         // Over the row's right end; it takes its click before the row.

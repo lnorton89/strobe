@@ -766,20 +766,28 @@ mod tests {
     #[test]
     fn the_focus_ring_stands_out_from_every_surface_it_can_sit_on() {
         // A focused widget is drawn with egui's `active` style, whose border
-        // is the accent (U-10). WCAG 2.2 asks 3:1 for a focus indicator.
+        // is the accent (U-10), and Strobe's own ring is the accent too
+        // (`ui::widgets::focus_ring`, D715). Material 3's widgets ring in
+        // their secondary role, the accent lifted (D710). WCAG 2.2 asks 3:1
+        // for a focus indicator.
         for theme in catalog().themes() {
-            for (label, surface) in [
-                ("app", theme.app),
-                ("panel", theme.panel),
-                ("raised", theme.raised),
-                ("hover", theme.hover),
+            for (ring, colour) in [
+                ("accent", theme.accent),
+                ("lifted accent", theme.accent_hover),
             ] {
-                let ratio = theme.accent.contrast(surface);
-                assert!(
-                    ratio >= 3.0,
-                    "{}: the focus ring is {ratio:.2}:1 against {label}",
-                    theme.name
-                );
+                for (label, surface) in [
+                    ("app", theme.app),
+                    ("panel", theme.panel),
+                    ("raised", theme.raised),
+                    ("hover", theme.hover),
+                ] {
+                    let ratio = colour.contrast(surface);
+                    assert!(
+                        ratio >= 3.0,
+                        "{}: the {ring} focus ring is {ratio:.2}:1 against {label}",
+                        theme.name
+                    );
+                }
             }
         }
     }

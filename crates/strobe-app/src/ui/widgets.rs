@@ -130,6 +130,65 @@ pub fn selection_fill(
     }
 }
 
+/// The width of the keyboard-focus ring (D243).
+pub const FOCUS_RING: f32 = 2.0;
+
+/// Tells AccessKit what `response` is (its role, its name and, for a toggle
+/// or a selectable item, whether it is on) and paints the keyboard-focus
+/// ring inside its rect while it has focus (D243, D715). Every widget Strobe
+/// paints itself calls this once it has its response; the library's widgets
+/// do the same for themselves. `selected` is `None` for a plain button.
+///
+/// The ring is drawn inside the rect, so a widget against a pane's edge
+/// keeps all of it where a clip would cut an outside one.
+pub fn accessible(
+    ui: &Ui,
+    response: &Response,
+    role: egui::Role,
+    name: &str,
+    selected: Option<bool>,
+    radius: CornerRadius,
+) {
+    egui_material3::a11y::describe(response, role, ui.is_enabled(), name, selected);
+    focus_ring(ui, response, radius);
+}
+
+/// Scrolls `response` into view the frame it gains keyboard focus. egui
+/// moves focus on Tab but leaves the scroll where it was, so a stop below a
+/// scroll area's edge would hold the keyboard out of sight (U-10). Called
+/// inside the scroll area's pass, which is when egui takes the request.
+pub fn keep_in_view(response: &Response) {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+}
+
+/// [`keep_in_view`], passing the response on: for wrapping a library
+/// widget's `ui.add`.
+#[must_use]
+pub fn in_view(response: Response) -> Response {
+    keep_in_view(&response);
+    response
+}
+
+/// The keyboard-focus ring around `response` while it has focus: 2 px of
+/// the accent, which clears 3:1 against every surface in every theme
+/// (`the_focus_ring_stands_out_from_every_surface_it_can_sit_on`).
+pub fn focus_ring(ui: &Ui, response: &Response, radius: CornerRadius) {
+    keep_in_view(response);
+    if response.has_focus() {
+        // A painter of its own, at full opacity: a control dimmed until the
+        // pointer comes near (a group header's actions) still shows where
+        // the keyboard is.
+        egui::Painter::new(ui.ctx().clone(), ui.layer_id(), ui.clip_rect()).rect_stroke(
+            response.rect,
+            radius,
+            Stroke::new(FOCUS_RING, theme::rgb(theme::palette().accent)),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 /// The height of a [`nav_item`], with or without its label.
 pub fn nav_item_height(show_label: bool) -> f32 {
     if show_label { 50.0 } else { 38.0 }
@@ -211,6 +270,14 @@ pub fn nav_item(
             theme::rgb(if active { theme.text } else { colour }),
         );
     }
+    accessible(
+        ui,
+        &response,
+        egui::Role::Tab,
+        label,
+        Some(active),
+        CornerRadius::same(RADIUS),
+    );
     response
 }
 
@@ -223,6 +290,7 @@ pub fn icon_button(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> R
             .min_touch_target(false)
             .label(tooltip),
     );
+    keep_in_view(&response);
     super::help::hovered(response, tooltip)
 }
 
@@ -253,6 +321,14 @@ pub fn window_button(
         Rect::from_center_size(rect.center(), Vec2::splat(icons::INLINE)),
         icon,
         theme::rgb(mark),
+    );
+    accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        tooltip,
+        None,
+        CornerRadius::ZERO,
     );
     super::help::hovered(response, tooltip)
 }
@@ -308,6 +384,7 @@ pub fn tool_button_fitted(
                 .label(label),
         )
     };
+    keep_in_view(&response);
     if labelled || !response.hovered() {
         super::help::hovered(response, tooltip)
     } else {
@@ -348,6 +425,7 @@ pub fn transport_button(
             .min_touch_target(false)
             .label(tooltip),
     );
+    keep_in_view(&response);
     super::help::hovered(response, tooltip)
 }
 
@@ -398,15 +476,23 @@ pub fn blackout_button(ui: &mut Ui, theme: &Palette, on: bool, tooltip: &str) ->
         galley,
         theme::rgb(colour),
     );
+    accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        "Blackout",
+        Some(on),
+        CornerRadius::same(RADIUS),
+    );
     super::help::hovered(response, tooltip)
 }
 
 /// A primary (accent-filled) button.
 pub fn primary_button(ui: &mut Ui, theme: &Palette, label: &str) -> Response {
     let _ = theme; // Colours reach the widget through the M3 theme (D710).
-    ui.add(
+    in_view(ui.add(
         egui_material3::MaterialButton::filled(label).size(egui_material3::ButtonSize::ExtraSmall),
-    )
+    ))
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -433,8 +519,7 @@ pub fn button(ui: &mut Ui, theme: &Palette, icon: Option<Icon>, label: &str) -> 
     if let Some(icon) = icon {
         button = button.leading_icon(super::m3::symbol(icon).0);
     }
-    ui.add(button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    in_view(ui.add(button)).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A text button (M3's lowest-emphasis button): a label, an optional
@@ -445,8 +530,7 @@ pub fn text_button(ui: &mut Ui, icon: Option<Icon>, label: &str) -> Response {
     if let Some(icon) = icon {
         button = button.leading_icon(super::m3::symbol(icon).0);
     }
-    ui.add(button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    in_view(ui.add(button)).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// An entry in a context menu or popup menu: M3's menu item, the menu's full
@@ -492,7 +576,11 @@ pub fn select_with_placeholder<T: PartialEq + Clone>(
     if !placeholder.is_empty() {
         select = select.placeholder(placeholder);
     }
-    ui.add(select)
+    // M3's filled field marks focus with its 2 px underline only; Strobe's
+    // ring goes round it as round every other control (D243, D715).
+    let response = ui.add(select);
+    focus_ring(ui, &response, CornerRadius::same(RADIUS));
+    response
 }
 
 /// One cell of a [`segmented`] switch: its icon, its label and its

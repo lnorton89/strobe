@@ -1023,6 +1023,22 @@ struct Drawn {
     main: Option<Pane>,
     /// Every frame's texture changes, for [`shoot`]; cleared on drop.
     textures: egui::TexturesDelta,
+    /// Each widget keyboard focus landed on, in order (U-10).
+    stops: Vec<Stop>,
+}
+
+/// A widget that held keyboard focus at the end of a frame (U-10).
+#[derive(Debug)]
+struct Stop {
+    /// Its name in the AccessKit tree (its label, the labels of what
+    /// labels it, or a text field's placeholder); `None` when it has none.
+    name: Option<String>,
+    /// Its AccessKit role.
+    role: Option<egui::Role>,
+    /// Where it is.
+    rect: Rect,
+    /// Whether a ring in the accent was painted around it that frame.
+    ringed: bool,
 }
 
 impl Drop for Drawn {
@@ -1043,7 +1059,21 @@ fn draw_events(
     size: (f32, f32),
     frames: Vec<Vec<egui::Event>>,
 ) -> Result<Drawn> {
+    draw_events_with(scenario, size, frames, false)
+}
+
+/// [`draw_events`], with egui's AccessKit tree built when `accesskit` is
+/// set, so [`Drawn::stops`] can say what each focused widget is called.
+fn draw_events_with(
+    scenario: Scenario,
+    size: (f32, f32),
+    frames: Vec<Vec<egui::Event>>,
+    accesskit: bool,
+) -> Result<Drawn> {
     let ctx = egui::Context::default();
+    if accesskit {
+        ctx.enable_accesskit();
+    }
     crate::ui::theme::apply(&ctx, crate::palette::fallback(), scenario.density);
     if scenario.credits_open {
         crate::ui::credits::open_crates(&ctx);
@@ -1317,6 +1347,8 @@ fn draw_events(
     let mut shapes = Vec::new();
     let mut textures = egui::TexturesDelta::default();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(size.0, size.1));
+    let mut stops: Vec<(egui::Id, Stop)> = Vec::new();
+    let mut last_focus = None;
     for events in frames {
         actions.clear();
         if let Some(entry) = scenario.focus_card.and_then(|i| library.entries.get(i)) {
@@ -1487,6 +1519,35 @@ fn draw_events(
             |ui| show(ui, &mut shell_state, &mut model, &mut actions),
             &mut textures,
         );
+        // A Tab moves the focus at the end of a pass, so the widget draws
+        // itself focused (its ring) only in the passes after the focus
+        // first shows here.
+        let focus = ctx.memory(egui::Memory::focused);
+        if let Some(id) = focus
+            && Some(id) == last_focus
+            && let Some(response) = ctx.read_response(id)
+        {
+            // Judged again each frame the focus stays, so a widget below a
+            // scroll area's edge is judged once the area has brought it
+            // into view.
+            if stops.last().map(|(stop, _)| *stop) == Some(id) {
+                stops.pop();
+            }
+            let (name, role) = pass
+                .accesskit
+                .as_ref()
+                .map_or((None, None), |tree| accessible_name(tree, id));
+            stops.push((
+                id,
+                Stop {
+                    name,
+                    role,
+                    rect: response.rect,
+                    ringed: ringed(&pass.shapes, response.rect),
+                },
+            ));
+        }
+        last_focus = focus;
         shapes = pass.shapes;
         all_actions.extend(actions.iter().cloned());
     }
@@ -1502,6 +1563,7 @@ fn draw_events(
         open_panes,
         main: ui_state.panes.shown_in(crate::workspace::Dock::Main),
         textures,
+        stops: stops.into_iter().map(|(_, stop)| stop).collect(),
     })
 }
 
@@ -2195,6 +2257,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         open_panes: Vec::new(),
         main: None,
         textures,
+        stops: Vec::new(),
     })
 }
 
@@ -3050,6 +3113,228 @@ fn no_string_carries_the_indent_of_a_line_it_was_joined_from() -> Result<()> {
     assert!(
         !spaced_words("        indented"),
         "an indent alone is not one"
+    );
+    Ok(())
+}
+
+/// Whether `shapes` hold a ring around `rect`: strokes of 2 px or more in
+/// the accent (D243) or M3's focus colour (the accent lifted, D710), near
+/// `rect` and not much larger, that together enclose it (a rectangle, a
+/// path, or an outline drawn as segments).
+fn ringed(shapes: &[egui::epaint::ClippedShape], rect: Rect) -> bool {
+    fn walk(shape: &egui::Shape, rect: Rect, colours: [egui::Color32; 2], union: &mut Rect) {
+        let mut add = |outline: Rect, stroke: egui::Stroke| {
+            if stroke.width >= 2.0
+                && colours.contains(&stroke.color)
+                && outline.intersects(rect.expand(4.0))
+                && rect.expand(20.0).contains_rect(outline)
+            {
+                *union = union.union(outline);
+            }
+        };
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, rect, colours, union);
+                }
+            }
+            egui::Shape::Rect(shape) => add(shape.rect, shape.stroke),
+            egui::Shape::LineSegment { points, stroke } => {
+                add(Rect::from_two_pos(points[0], points[1]), *stroke);
+            }
+            egui::Shape::Path(path) => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => add(
+                    path.visual_bounding_rect(),
+                    egui::Stroke::new(path.stroke.width, color),
+                ),
+                egui::epaint::ColorMode::UV(_) => {}
+            },
+            egui::Shape::Noop
+            | egui::Shape::Circle(_)
+            | egui::Shape::Ellipse(_)
+            | egui::Shape::Text(_)
+            | egui::Shape::Mesh(_)
+            | egui::Shape::QuadraticBezier(_)
+            | egui::Shape::CubicBezier(_)
+            | egui::Shape::Band(_)
+            | egui::Shape::Callback(_) => {}
+        }
+    }
+    let theme = crate::ui::theme::palette();
+    let colours = [
+        crate::ui::theme::rgb(theme.accent),
+        crate::ui::theme::rgb(theme.accent_hover),
+    ];
+    let mut union = Rect::NOTHING;
+    for clipped in shapes {
+        walk(&clipped.shape, rect, colours, &mut union);
+    }
+    union.expand(4.0).contains_rect(rect.shrink(2.0))
+}
+
+/// What the AccessKit `tree` calls the widget `id`, and its role: its own
+/// label, else the labels of the nodes that label it, else (a text field)
+/// its placeholder, which is what a screen reader reads for an empty field.
+fn accessible_name(
+    tree: &egui::accesskit::TreeUpdate,
+    id: egui::Id,
+) -> (Option<String>, Option<egui::Role>) {
+    let node = |id: egui::accesskit::NodeId| {
+        tree.nodes
+            .iter()
+            .find(|(node_id, _)| *node_id == id)
+            .map(|(_, node)| node)
+    };
+    let Some(found) = node(id.accesskit_id()) else {
+        return (None, None);
+    };
+    let named = |text: Option<&str>| {
+        text.map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let by = || {
+        let words: Vec<String> = found
+            .labelled_by()
+            .iter()
+            .filter_map(|id| node(*id))
+            .filter_map(|node| named(node.label()).or_else(|| named(node.value())))
+            .collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    };
+    let name = named(found.label())
+        .or_else(by)
+        .or_else(|| named(found.placeholder()));
+    (name, Some(found.role()))
+}
+
+/// One view of each workspace, for the keyboard-only pass (U-10).
+fn keyboard_scenarios() -> Vec<Scenario> {
+    vec![
+        Scenario {
+            name: "perform",
+            ..BASE
+        },
+        Scenario {
+            name: "controls",
+            panes: CONTROLS,
+            ..BASE
+        },
+        Scenario {
+            name: "playlist",
+            panes: &[Pane::Inspector, Pane::Playlist],
+            playlist: true,
+            ..BASE
+        },
+        Scenario {
+            name: "editor",
+            panes: &[Pane::Inspector, Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "mapping",
+            panes: &[Pane::Inspector, Pane::Map],
+            mapped: true,
+            ..BASE
+        },
+        Scenario {
+            name: "diagnostics",
+            panes: &[Pane::Inspector, Pane::Diagnostics],
+            ..BASE
+        },
+        Scenario {
+            name: "settings",
+            panes: &[Pane::Settings],
+            ..BASE
+        },
+    ]
+}
+
+/// How many Tabs the keyboard pass presses in each view: enough to walk
+/// the title bar, the rail, the transport and well into the pane.
+const TABS: usize = 60;
+
+/// Frames drawn after each Tab before its stop is judged: enough for a
+/// scroll area to bring the stop into view at egui's scroll speed.
+const SETTLE_FRAMES: usize = 15;
+
+#[test]
+fn tab_walks_every_view_and_each_stop_is_named_and_ringed() -> Result<()> {
+    let mut failures = Vec::new();
+    for scenario in keyboard_scenarios() {
+        let mut frames = vec![Vec::new(); 2];
+        for _ in 0..TABS {
+            frames.push(vec![press(egui::Key::Tab, egui::Modifiers::NONE)]);
+            frames.extend(std::iter::repeat_n(Vec::new(), SETTLE_FRAMES));
+        }
+        let drawn = draw_events_with(scenario, (1440.0, 900.0), frames, true)?;
+        if drawn.stops.len() < 8 {
+            failures.push(format!(
+                "{}: Tab reached only {} widgets",
+                scenario.name,
+                drawn.stops.len()
+            ));
+        }
+        for stop in &drawn.stops {
+            if stop.name.is_none() {
+                failures.push(format!(
+                    "{}: the {:?} at {:?} has no name",
+                    scenario.name, stop.role, stop.rect
+                ));
+            }
+            if !stop.ringed {
+                failures.push(format!(
+                    "{}: {:?} ({:?}) at {:?} shows no focus ring",
+                    scenario.name, stop.name, stop.role, stop.rect
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn focus_moves_in_reading_order_and_shift_tab_retraces_it() -> Result<()> {
+    const STEPS: usize = 30;
+    let mut frames = vec![Vec::new(); 2];
+    for shift in [false, true] {
+        let modifiers = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        for _ in 0..STEPS {
+            frames.push(vec![press(egui::Key::Tab, modifiers)]);
+            frames.extend(std::iter::repeat_n(Vec::new(), SETTLE_FRAMES));
+        }
+    }
+    let drawn = draw_events_with(BASE, (1440.0, 900.0), frames, true)?;
+    let rects: Vec<Rect> = drawn.stops.iter().map(|stop| stop.rect).collect();
+    assert!(
+        rects.len() == STEPS * 2,
+        "every Tab and Shift+Tab moved the focus: {} stops",
+        rects.len()
+    );
+    let (forward, back) = rects.split_at(STEPS);
+    let retraced: Vec<Rect> = forward.iter().rev().skip(1).copied().collect();
+    assert_eq!(
+        back.get(..retraced.len()),
+        Some(retraced.as_slice()),
+        "Shift+Tab goes back through the stops Tab came through"
+    );
+    // The rail's entries are met top to bottom, one after another.
+    let rail: Vec<f32> = forward
+        .iter()
+        .filter(|rect| {
+            rect.right() <= crate::ui::theme::RAIL_WIDTH
+                && rect.height() >= crate::ui::widgets::nav_item_height(false)
+        })
+        .map(|rect| rect.top())
+        .collect();
+    assert!(
+        rail.len() >= 3 && rail.windows(2).all(|pair| pair[0] < pair[1]),
+        "the rail is walked top to bottom: {rail:?}"
     );
     Ok(())
 }

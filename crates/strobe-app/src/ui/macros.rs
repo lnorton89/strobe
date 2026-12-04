@@ -291,7 +291,10 @@ fn frame(
     width: f32,
     body: impl FnOnce(&mut Ui, f32),
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, STRIP_HEIGHT), Sense::click());
+    // Clicked for its menu but not a Tab stop: the control inside is the
+    // card's stop, and a stop on the frame would be one with nothing on
+    // Enter (U-10).
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, STRIP_HEIGHT), Sense::CLICK);
     let painter = ui.painter();
     painter.rect_filled(
         rect,
@@ -556,7 +559,7 @@ fn control_body(
                         .color(theme::rgb(theme.text_muted)),
                 );
             });
-            let (_, out) = controls::rail(
+            let (rail, out) = controls::rail(
                 ui,
                 theme,
                 ("macro", index, c),
@@ -565,6 +568,12 @@ fn control_body(
                 min,
                 max,
                 default,
+            );
+            egui_material3::a11y::slider(
+                &rail,
+                ui.is_enabled(),
+                &controls::display_name(&def.name),
+                f64::from(value),
             );
             write_rail(
                 bank,
