@@ -312,12 +312,10 @@ impl SceneDef {
         let mut hard_transitions = Vec::new();
         let mut smooth_transitions = Vec::new();
         for hard in &raw.hard_transitions {
-            let values: Vec<f32> = hard
-                .values
-                .iter()
-                .copied()
-                .filter(|v| v.is_finite())
-                .collect();
+            let values = crate::json::finite_values(
+                &format!("hard transition `{}`", hard.uniform.trim()),
+                &hard.values,
+            );
             if !values.is_empty() {
                 hard_transitions.push(HardTransition {
                     slot: transition_uniforms.len(),
@@ -703,6 +701,25 @@ mod tests {
         // What the editor's reload check (D263) parses, not only the loader.
         let def = SceneDef::parse("\u{feff}{ \"TITLE\": \"marked\" }", "folder")?;
         assert_eq!(def.title, "marked", "read past the mark");
+        Ok(())
+    }
+
+    #[test]
+    fn a_hard_transition_value_too_big_for_f32_falls_back_to_zero() -> Result<()> {
+        // 1e40 reads as an infinite f32; kept, it would reach the shader
+        // as `inf` (D721).
+        let def = SceneDef::parse(
+            r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [1e40, 3, -1e40]} ] }"#,
+            "s",
+        )?;
+        let hard = def.hard_transitions.first().map(|h| h.values.clone());
+        assert_eq!(
+            hard,
+            Some(vec![0.0, 3.0, 0.0]),
+            "every entry kept, overflow as 0"
+        );
+        let initial = def.transition_uniforms.first().map(|t| t.initial);
+        assert_eq!(initial, Some(0.0), "the first entry is the fallback");
         Ok(())
     }
 
