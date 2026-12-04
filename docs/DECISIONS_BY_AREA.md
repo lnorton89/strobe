@@ -210,7 +210,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-49 decision(s).
+50 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -261,6 +261,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
 - [D578](decisions/D578.md): the meta stage follows Synesthesia: stored values, order, methods and names, with old presets converted on load
+- [D650](decisions/D650.md): the adaptive scale does not step up to a size its own drop rule would leave
 
 ## strobe-io
 
