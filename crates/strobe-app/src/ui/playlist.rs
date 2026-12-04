@@ -317,6 +317,27 @@ fn cue_card(
         return;
     };
     let single = selection.count == 1;
+    // The cues differ in a field when its value differs, or when it is set
+    // on some and inherited on others: either way a blank box is not a
+    // value to write onto all of them.
+    let differs = |field: Field| {
+        selection.is_mixed(field) || matches!(selection.source(field), Shared::Mixed)
+    };
+    let mixed = [
+        Field::Duration,
+        Field::Transition,
+        Field::Preset,
+        Field::Media,
+    ]
+    .map(differs);
+    let [length_mixed, transition_mixed, preset_mixed, media_mixed] = mixed;
+    let blank_mixed = || {
+        format!(
+            "The {} selected cues differ here: type a value to set on all of them, or use \
+             Inherit to remove theirs.",
+            selection.count
+        )
+    };
     let rev = show.rev();
     let dirty = model.playlist.ui.dirty;
     let draft = &mut model.playlist.ui.cue;
@@ -330,7 +351,7 @@ fn cue_card(
             .and_then(|s| s.cues.get(at.cue));
         // A field the cues differ in starts empty, so Set writes only what
         // is typed, never the first cue's value onto the rest.
-        draft.length = if selection.is_mixed(Field::Duration) {
+        draft.length = if length_mixed {
             String::new()
         } else {
             authored
@@ -340,7 +361,7 @@ fn cue_card(
         };
         let transition = authored
             .and_then(|c| c.settings.transition.as_ref())
-            .filter(|_| !selection.is_mixed(Field::Transition));
+            .filter(|_| !transition_mixed);
         draft.transition = match transition.map(|t| &t.kind) {
             None => TransitionChoice::Inherit,
             Some(strobe_playlist::TransitionKind::Cut) => TransitionChoice::Cut,
@@ -495,7 +516,9 @@ fn cue_card(
             let enter = length.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if set || enter {
                 let text = draft.length.trim();
-                if text.is_empty() {
+                if text.is_empty() && length_mixed {
+                    problem = Some(blank_mixed());
+                } else if text.is_empty() {
                     edits.push(CueEdit::SetDuration(None));
                 } else {
                     match strobe_playlist::DurationSpec::parse(text) {
@@ -540,6 +563,7 @@ fn cue_card(
                     }),
                 };
                 match spec {
+                    Ok(None) if transition_mixed => problem = Some(blank_mixed()),
                     Ok(spec) => edits.push(CueEdit::SetTransition(spec)),
                     Err(why) => problem = Some(why),
                 }
@@ -564,7 +588,11 @@ fn cue_card(
                 edits.push(CueEdit::SetPreset(None));
             }
             if widgets::button(ui, theme, None, "Set").clicked() {
-                edits.push(CueEdit::SetPreset(Some(draft.preset.clone())));
+                if draft.preset.trim().is_empty() && preset_mixed {
+                    problem = Some(blank_mixed());
+                } else {
+                    edits.push(CueEdit::SetPreset(Some(draft.preset.clone())));
+                }
             }
             let placeholder = hint(Field::Preset, "the scene's own start");
             form::field(ui, theme, &mut draft.preset, placeholder, 160.0);
@@ -586,7 +614,11 @@ fn cue_card(
                 edits.push(CueEdit::SetMedia(None));
             }
             if widgets::button(ui, theme, None, "Set").clicked() {
-                edits.push(CueEdit::SetMedia(Some(draft.media.clone())));
+                if draft.media.trim().is_empty() && media_mixed {
+                    problem = Some(blank_mixed());
+                } else {
+                    edits.push(CueEdit::SetMedia(Some(draft.media.clone())));
+                }
             }
             let placeholder = hint(Field::Media, "the scene's own");
             form::field(ui, theme, &mut draft.media, placeholder, 160.0);
@@ -1161,6 +1193,8 @@ fn paste_onto_list(ui: &Ui, model: &mut Model<'_>, show: &Show, actions: &mut Ve
                     None
                 }
             })
+            // One paste a frame: a key held down repeats it.
+            .take(1)
             .collect()
     });
     let rows = show.rows();

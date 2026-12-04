@@ -3126,6 +3126,60 @@ fn a_reset_goes_to_every_selected_cue() -> Result<()> {
 }
 
 #[test]
+fn set_on_a_mixed_field_left_blank_writes_nothing() -> Result<()> {
+    let first = draw(TWO_CUES, (1440.0, 1600.0), 3)?;
+    // The Set buttons run length, transition, preset, media: the preset's
+    // is the third, and the two cues' presets differ.
+    let sets: Vec<egui::Rect> = texts(&first)
+        .into_iter()
+        .filter(|(_, line, _)| line == "Set")
+        .map(|(_, _, rect)| rect)
+        .collect();
+    let Some(rect) = sets.get(2) else {
+        return Err(anyhow::anyhow!(
+            "no preset Set button drawn: {} Set buttons",
+            sets.len()
+        ));
+    };
+    let at = rect.center();
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drawn = draw_events(
+        TWO_CUES,
+        (1440.0, 1600.0),
+        vec![
+            Vec::new(),
+            vec![egui::Event::PointerMoved(at)],
+            vec![click(true)],
+            vec![click(false)],
+            Vec::new(),
+        ],
+    )?;
+    let wrote = drawn.all_actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::EditCues {
+                edit: crate::show::edit::CueEdit::SetPreset(_),
+                ..
+            } | Action::EditCue {
+                edit: crate::show::edit::CueEdit::SetPreset(_),
+                ..
+            }
+        )
+    });
+    assert!(
+        !wrote,
+        "a blank box over cues that differ is not a value: nothing is written: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
 fn a_shadertoy_link_pasted_on_the_cue_list_is_imported_after_the_cue() -> Result<()> {
     let scenario = Scenario {
         playlist: true,
