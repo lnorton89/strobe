@@ -1246,6 +1246,11 @@ impl Gl {
 
     /// Replaces the whole contents of a texture.
     pub fn upload(&self, texture: &Texture, data: &[u8]) -> Result<(), String> {
+        if texture.target == glow::TEXTURE_CUBE_MAP {
+            // The cube map's six faces are not one 2D image: the 2D upload
+            // below would name a target nothing is bound to.
+            return Err("a cube map's faces are set when it is made, not uploaded".to_string());
+        }
         let expected = byte_len(
             texture.width,
             texture.height,

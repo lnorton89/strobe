@@ -837,10 +837,18 @@ impl ScenePlayer {
 
     /// Sets this frame's values for the script-created uniforms, in the
     /// order of [`Self::extras`]; a value past the list is ignored and a
-    /// missing one stays at zero. Copies into a buffer reused each frame.
+    /// missing one is zero: it is set to zero, not left alone, because a
+    /// uniform keeps the last value it was given. Copies into a buffer
+    /// reused each frame, which holds one value per uniform.
     pub fn set_script_uniforms(&mut self, values: &[[f32; 4]]) {
         self.extra_values.clear();
-        self.extra_values.extend_from_slice(values);
+        self.extra_values.extend(
+            values
+                .iter()
+                .copied()
+                .chain(std::iter::repeat([0.0; 4]))
+                .take(self.extras.len()),
+        );
     }
 
     /// Sets `strobe_Date` (Shadertoy's `iDate`): year, month 0 to 11, day
