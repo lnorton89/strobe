@@ -51,6 +51,20 @@ which backend proved a claim.
   is missing stays and resolves again later. One the build cannot read is
   kept exactly as written instead of costing the whole show-control file.
   Left: a person's check of the drag and the keyboard path on Windows.
+- **Clocks, Shadertoy audio and OSC presets (2026-12-04; D701, D711).**
+  The owner's D701 decisions are built:
+  - **P-09:** every audio clock carries on across a microphone drop. The
+    synthetic track reads one run-wide clock, so a scene restarting at a
+    cue no longer restarts its audio.
+  - **I-08:** a Shadertoy import's `iTime` is summed on the host in f64
+    (`strobe_ImportClock`), so a slow `st_speed` hours in neither freezes
+    nor drifts.
+
+  Synesthesia's `/presets <name>` recalls a preset over OSC (P-08, R23).
+  The Shadertoy audio texture takes the browser analyser's Blackman window
+  and linear 0.8 smoothing (R26, D711). An import's `iSampleRate` is the
+  analyser's real rate (I-09). Verified on CI (Linux headless GL, Windows,
+  macOS). Not yet compared side by side with Shadertoy on a track.
 - **Spout's library ships in the release zip (2026-11-27, D576, v0.5.1).**
   v0.5.0's Spout output and input asked people to install Spout, whose
   installer does not provide the library, so Spout did not work for the
