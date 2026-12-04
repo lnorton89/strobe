@@ -1432,3 +1432,53 @@ fn a_job_dropped_at_any_step_leaves_no_gl_object_behind() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_reviewed_loop_range_keeps_the_hang_cap_and_the_default() -> Result<()> {
+    // A reviewer (or a page passing JSON through) can ask for any range;
+    // a loop count must still never pass LOOP_CAP, never drop below one
+    // iteration, and the range must hold the verified default.
+    let (name, path) = fixtures()?
+        .into_iter()
+        .find(|(name, _)| name == "march_field")
+        .ok_or_else(|| anyhow!("march_field fixture"))?;
+    let folder = import(&name, &path)?;
+    let candidates = strobe_autocontrol::analyze(&Sources::from_folder(&folder)).candidates;
+    let lp = candidates
+        .iter()
+        .find(|c| {
+            matches!(
+                c.value_type,
+                strobe_autocontrol::ValueType::Int | strobe_autocontrol::ValueType::Count
+            )
+        })
+        .ok_or_else(|| anyhow!("march_field has no loop count candidate"))?;
+    let default = lp.default.first().copied().unwrap_or(0.0);
+    let cap = strobe_autocontrol::candidate::LOOP_CAP.max(default);
+    for (min, max) in [(-5.0, 1.0e6), (default * 3.0, default * 4.0)] {
+        let choices = [Choice {
+            candidate: lp.id,
+            name: "march_steps".to_string(),
+            context: lp.context.clone(),
+            min,
+            max,
+        }];
+        let reviewed = rewrite_chosen(&folder, &choices)?;
+        let line = reviewed
+            .control_lines
+            .first()
+            .ok_or_else(|| anyhow!("no control line"))?;
+        let value: serde_json::Value = serde_json::from_str(line.trim().trim_end_matches(','))?;
+        let got_min = value["MIN"].as_f64().unwrap_or(f64::NAN) as f32;
+        let got_max = value["MAX"].as_f64().unwrap_or(f64::NAN) as f32;
+        assert!(
+            got_max <= cap && got_min >= 1.0,
+            "asked {min}..{max}: {got_min}..{got_max} must stay inside 1..{cap}"
+        );
+        assert!(
+            (got_min..=got_max).contains(&default),
+            "asked {min}..{max}: {got_min}..{got_max} must hold the default {default}"
+        );
+    }
+    Ok(())
+}

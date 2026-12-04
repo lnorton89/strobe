@@ -54,8 +54,8 @@ pub enum KeyError {
     },
     /// A key was found but it is not a plausible key.
     #[error(
-        "the Shadertoy API key from {source_name} is not valid (expected letters and digits, \
-         up to {MAX_KEY_LEN} characters)"
+        "the Shadertoy API key from {source_name} is not valid (expected letters, digits, \
+         `_` and `-`, up to {MAX_KEY_LEN} characters)"
     )]
     Invalid {
         /// `STROBE_SHADERTOY_KEY` or the file path.

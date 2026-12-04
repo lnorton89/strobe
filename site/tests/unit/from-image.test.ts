@@ -167,6 +167,18 @@ describe("the gates", () => {
     check(frames([255, 255, 255]), "blown");
     check([textured(3), textured(3), textured(3)], "does not move");
   });
+
+  it("counts motion in red and blue alone as motion", () => {
+    // A hue cycle with green held at zero; strobe-forge's gate has the same case (D562).
+    const tint = (rgb: number[]) => {
+      const data = new Uint8ClampedArray(8 * 8 * 4);
+      for (let i = 0; i < 8 * 8; i += 1) data.set([...rgb, 255], i * 4);
+      return data;
+    };
+    const set = Array.from({ length: 30 }, (_, i) => tint(i % 2 === 0 ? [200, 0, 50] : [50, 0, 200]));
+    const result = gate({ width: 8, height: 8, rate: 30, frames: set });
+    expect(result.problems.join(), "it moves").not.toContain("does not move");
+  });
 });
 
 describe("straightening", () => {

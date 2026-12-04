@@ -70,5 +70,46 @@ pub(crate) fn api_error(status: u16, value: &Value, kind: &str, message: &str) -
         .pointer(message)
         .and_then(Value::as_str)
         .unwrap_or("no message");
-    anyhow!("the API refused the request ({status} {kind}): {message}")
+    anyhow!(
+        "the API refused the request ({status} {}): {}",
+        bounded(kind),
+        bounded(message)
+    )
+}
+
+/// `text` cut to a length a log line and a terminal can carry: a provider's
+/// message is its own, and ureq lets a body run to 10 MB.
+pub(crate) fn bounded(text: &str) -> String {
+    const MOST: usize = 500;
+    match text.char_indices().nth(MOST) {
+        Some((at, _)) => format!("{}… ({} bytes in all)", &text[..at], text.len()),
+        None => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::{Result, ensure};
+    use serde_json::json;
+
+    #[test]
+    fn a_provider_error_message_is_bounded() -> Result<()> {
+        let huge = "é".repeat(100_000);
+        let value = json!({ "error": { "type": huge, "message": huge } });
+        let error = api_error(500, &value, "/error/type", "/error/message").to_string();
+        ensure!(
+            error.len() < 3_000,
+            "the error carries {} bytes of the provider's text",
+            error.len()
+        );
+        let short = api_error(
+            401,
+            &json!({ "error": { "message": "bad key" } }),
+            "/t",
+            "/error/message",
+        );
+        ensure!(short.to_string().ends_with("bad key"), "{short}");
+        Ok(())
+    }
 }

@@ -256,18 +256,16 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
         ));
     }
 
-    // Texture files in the scene: everything under images/ that is not the
-    // placeholder or the pending list. A texture is never named like either
-    // (D417), so the names are compared whole: a texture named after one
-    // is `tex-st_black.png`, which still counts.
+    // Texture files in the scene: everything under images/ the converter
+    // did not generate itself (the black placeholder, the keyboard image,
+    // any other `st_` file, the pending list). A texture is never named
+    // like one (D417): a texture named after one is `tex-st_black.png`,
+    // which still counts.
     let textures_found = converted
         .files
         .keys()
-        .filter(|path| {
-            path.starts_with("images/")
-                && path.as_str() != "images/st_black.png"
-                && path.as_str() != "images/pending-assets.json"
-        })
+        .filter_map(|path| path.strip_prefix("images/"))
+        .filter(|file| !convert::is_generated_image(file))
         .count();
 
     Ok(Imported {
@@ -465,6 +463,25 @@ mod tests {
         assert!(done.folder.ends_with(".synScene"), "folder {}", done.folder);
         assert!(!done.replaced, "a new scene");
         assert!(done.files >= 3, "files {}", done.files);
+        std::fs::remove_dir_all(&library)?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_generated_keyboard_image_is_not_counted_as_a_texture() -> Result<()> {
+        let library = scratch("keyboard")?;
+        let done = import_json(
+            include_str!("../tests/fixtures/keyboard.json"),
+            &ImportOptions::offline(&library),
+        )?;
+        assert!(
+            done.dir.join("images/st_keyboard.png").is_file(),
+            "the keyboard image is written"
+        );
+        assert_eq!(
+            done.textures_found, 0,
+            "st_keyboard.png is generated, not a texture the shader brought"
+        );
         std::fs::remove_dir_all(&library)?;
         Ok(())
     }

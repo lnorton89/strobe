@@ -38,7 +38,7 @@
 //! made belongs to a value it holds.
 
 use crate::analyze::{Analysis, analyze};
-use crate::candidate::{Candidate, Group, Kind, ValueType};
+use crate::candidate::{Candidate, Group, Kind, LOOP_CAP, ValueType};
 use crate::naming::{Taken, assign, assign_with_roles};
 use crate::report::{CandidateReport, Report, ReportOptions, Verdict, round5};
 use crate::rewrite::{self, AudioBind, PlannedControl};
@@ -186,14 +186,36 @@ pub enum ChoiceError {
     Generate(#[from] GenerateError),
 }
 
+/// The range a review asked for, made safe to write: `None` (keep the
+/// measured range) for a colour or a range that is empty or not finite.
+/// It always holds the default, the value that was verified, and a loop
+/// count stays between one iteration and [`LOOP_CAP`] (or its own
+/// default, when that is higher): a slider must not be able to hang a
+/// 2012 integrated GPU, whoever drew the range.
+fn reviewed_range(candidate: &Candidate, min: f32, max: f32) -> Option<(f32, f32)> {
+    let default = candidate.default.first().copied()?;
+    if !(min.is_finite() && max.is_finite() && min < max) {
+        return None;
+    }
+    let (min, max) = (min.min(default), max.max(default));
+    match candidate.value_type {
+        ValueType::Colour => None,
+        ValueType::Float => Some((min, max)),
+        ValueType::Int | ValueType::Count => {
+            Some((min.max(1.0).min(default), max.min(LOOP_CAP.max(default))))
+        }
+    }
+}
+
 /// `folder` rewritten with exactly `choices` as its new controls, listed by
 /// group in the order given, with each slider's range as chosen. No GL and
 /// no scoring: the candidates were measured already, and the analysis is a
 /// pure function of the code, so it finds them again by `id`. A choice
 /// whose candidate no longer reads as it did is refused, not guessed at.
 /// The result's report carries no fidelity; the default of every kept
-/// control is still the original literal, so the picture at defaults is the
-/// one [`generate`] verified.
+/// control is still the original literal, and each range is widened to
+/// hold it, so the picture at defaults is the one
+/// [`generate`] verified.
 pub fn rewrite_chosen(folder: &SceneFolder, choices: &[Choice]) -> Result<Generated, ChoiceError> {
     let sources = Sources::from_folder(folder);
     let candidates = analyze(&sources).candidates;
@@ -239,9 +261,9 @@ pub fn rewrite_chosen(folder: &SceneFolder, choices: &[Choice]) -> Result<Genera
         .iter()
         .map(|(candidate, choice)| {
             let mut ranged = (*candidate).clone();
-            if ranged.value_type != ValueType::Colour && choice.min < choice.max {
-                ranged.min = vec![choice.min];
-                ranged.max = vec![choice.max];
+            if let Some((min, max)) = reviewed_range(candidate, choice.min, choice.max) {
+                ranged.min = vec![min];
+                ranged.max = vec![max];
             }
             rewrite::control_line(&ranged, &choice.name, false)
         })

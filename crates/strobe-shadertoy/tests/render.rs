@@ -939,3 +939,63 @@ fn a_global_initialised_from_a_channel_array_sees_its_value() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_shadertoy_uniform_the_author_redefines_as_a_macro_still_works() -> Result<()> {
+    // On Shadertoy `iTime` is a real uniform, so `#define iTime (iTime*0.5)`
+    // is legal and common (slow the whole shader down). The shim's own
+    // `#define iTime strobe_iTime` made it a macro redefinition, which does
+    // not compile.
+    let code = "#define iTime (iTime * 0.5)\n\
+                #define iResolution (iResolution * 1.0)\n\
+                void mainImage(out vec4 c, in vec2 p) {\n\
+                \x20   c = vec4(iTime, p.x / iResolution.x, 0.0, 1.0);\n\
+                }";
+    let (_, scene) = import_text(&inline(code), "uniform-macro")?;
+    for api in BOTH {
+        // 31 frames: the last has TIME 0.5, so the slowed iTime is 0.25.
+        let Some(frame) = render(api, &scene, 31, full_precision(), |_, _| Ok(()))? else {
+            continue;
+        };
+        let [r, g, _, _] = frame.center();
+        assert!(
+            near(r, 64) && near(g, 128),
+            "{api:?}: iTime 0.25 -> 64, x fraction 0.5 -> 128; got ({r}, {g})"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn gl_fragcolor_in_code_that_never_runs_does_not_blacken_the_pass() -> Result<()> {
+    // Any mention of gl_FragColor made renderMain return the legacy
+    // variable, which stayed black when only `mainImage`'s output was
+    // written: here the mention sits in an `#if 0` block.
+    let code = "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0, 0.0, 0.0, 1.0); }\n\
+                #if 0\n\
+                void legacy() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n\
+                #endif\n";
+    let (_, scene) = import_text(&inline(code), "dead-gl-fragcolor")?;
+    for api in BOTH {
+        let Some(frame) = render(api, &scene, 1, Options::default(), |_, _| Ok(()))? else {
+            continue;
+        };
+        let [r, g, _, _] = frame.center();
+        assert!(
+            r == 255 && g == 0,
+            "{api:?}: mainImage's red must show; got ({r}, {g})"
+        );
+    }
+    // A legacy shader that writes gl_FragColor itself still shows it.
+    let (_, scene) = import("legacy")?;
+    for api in BOTH {
+        let Some(frame) = render(api, &scene, 12, Options::default(), |_, _| Ok(()))? else {
+            continue;
+        };
+        assert!(
+            frame.lit_fraction() > 0.9,
+            "{api:?}: the legacy fixture still draws"
+        );
+    }
+    Ok(())
+}

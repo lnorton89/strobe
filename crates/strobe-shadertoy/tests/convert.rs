@@ -311,8 +311,10 @@ fn legacy_source_is_normalised_and_reported() -> Result<()> {
         "gl_FragColor renamed"
     );
     assert!(
-        image.contains("return strobe_end(strobe_gl_FragColor)"),
-        "and returned"
+        image.contains(
+            "return strobe_end(strobe_gl_FragColor.x == -65504.0 ? strobe_color : strobe_gl_FragColor)"
+        ),
+        "and returned once written"
     );
     assert!(
         buffer.contains("#ifdef GL_ES\n#define tanh strobe_user_tanh\n#endif"),

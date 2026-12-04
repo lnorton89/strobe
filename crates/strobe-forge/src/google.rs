@@ -130,7 +130,8 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
     let Some(candidate) = value.pointer("/candidates/0") else {
         return Err(anyhow!("the API answered with no candidates"));
     };
-    match candidate.get("finishReason").and_then(Value::as_str) {
+    let finish = candidate.get("finishReason").and_then(Value::as_str);
+    match finish {
         Some("MAX_TOKENS") => {
             return Err(anyhow!(
                 "the answer was cut off at maxOutputTokens ({MAX_TOKENS})"
@@ -156,6 +157,13 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
                 .join("")
         })
         .unwrap_or_default();
+    if text.trim().is_empty() {
+        // Kept, the empty turn would be replayed as the model's answer.
+        return Err(anyhow!(
+            "the model answered with no text (finishReason {})",
+            finish.unwrap_or("unstated")
+        ));
+    }
     Ok(text)
 }
 
@@ -261,6 +269,18 @@ mod tests {
                 "cut off",
             ),
             (200, r#"{"candidates":[]}"#, "no candidates"),
+            // No text at all: replaying it as the model's turn would be
+            // refused, so it is an error and the user turn is taken back.
+            (
+                200,
+                r#"{"candidates":[{"finishReason":"OTHER"}]}"#,
+                "no text",
+            ),
+            (
+                200,
+                r#"{"candidates":[{"content":{"parts":[{"text":"hm","thought":true}]},"finishReason":"STOP"}]}"#,
+                "no text",
+            ),
         ];
         for (status, text, expected) in cases {
             let got = read_response(status, text);

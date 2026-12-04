@@ -235,11 +235,14 @@ impl Report {
         self.failures.is_empty()
     }
 
-    /// The compile errors, if any dialect failed.
+    /// The compile errors, if any dialect failed. A dialect that was not
+    /// checked carries its reason in `error` too ("not asked for", no
+    /// ANGLE), but that is a warning, not something for `make` to repair.
     pub(crate) fn compile_errors(&self) -> Option<String> {
         let errors: Vec<String> = self
             .dialects
             .iter()
+            .filter(|d| d.status == dialect::Status::Failed)
             .filter_map(|d| d.error.as_ref().map(|e| format!("{}: {e}", d.dialect)))
             .collect();
         (!errors.is_empty()).then(|| errors.join("\n"))
@@ -1150,6 +1153,49 @@ pub(crate) fn default_out(dir: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use anyhow::{anyhow, ensure};
+
+    /// A report with these dialect results and nothing else.
+    fn report_with(dialects: Vec<DialectResult>) -> Report {
+        Report {
+            scene: String::new(),
+            title: String::new(),
+            control_count: 0,
+            renderer: String::new(),
+            context: String::new(),
+            size: [1, 1],
+            compile_ms: 0.0,
+            dialects,
+            frames: Vec::new(),
+            timing: None,
+            gates: None,
+            controls: Vec::new(),
+            warnings: Vec::new(),
+            failures: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_dialect_not_checked_is_not_a_compile_error() -> Result<()> {
+        let skipped = report_with(vec![
+            DialectResult::ok("desktop GLSL 330", "llvmpipe"),
+            DialectResult::not_checked("GLSL ES 3.00", "not asked for"),
+        ]);
+        ensure!(
+            skipped.compile_errors().is_none(),
+            "a skipped dialect reads as a compile error: {:?}",
+            skipped.compile_errors()
+        );
+        let broken = report_with(vec![
+            DialectResult::ok("desktop GLSL 330", "llvmpipe"),
+            DialectResult::failed("GLSL ES 3.00", "ANGLE", "0:1: syntax error".to_owned()),
+        ]);
+        let Some(errors) = broken.compile_errors() else {
+            return Err(anyhow!("a failed dialect gave no compile error"));
+        };
+        ensure!(errors.contains("syntax error"), "{errors}");
+        Ok(())
+    }
 
     #[test]
     fn frame_names_drop_a_whole_number_fraction() -> Result<()> {

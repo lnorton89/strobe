@@ -374,6 +374,13 @@ pub enum ConvertError {
     InvalidScene(#[from] strobe_scene::SceneError),
 }
 
+/// Whether `file`, a name under `images/`, is one the converter writes
+/// itself (the black placeholder, the keyboard image, the pending list)
+/// rather than a texture the shader brought.
+pub(crate) fn is_generated_image(file: &str) -> bool {
+    names::is_generated_image(file)
+}
+
 /// Converts `shader`. See the module docs for what comes out.
 pub fn convert(shader: &Shader, options: &Options) -> Result<Converted, ConvertError> {
     let plan = plan::build(shader, options)?;

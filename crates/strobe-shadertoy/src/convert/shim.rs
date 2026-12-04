@@ -159,6 +159,8 @@ struct Parts {
     decls: String,
     /// `#define`s placed after the shim, before the author's code.
     macros: String,
+    /// Statements at the start of `strobe_begin()`.
+    begin: String,
 }
 
 impl Parts {
@@ -172,11 +174,29 @@ impl Parts {
     /// the assembler moves the initialisers to the top of `main` in that
     /// order, D192), so the author's globals below see these values; an
     /// assignment in `strobe_begin` came too late and left them zero.
-    fn define(&mut self, name: &str, glsl: &str, value: &str) {
+    ///
+    /// When the author defines `<name>` as a macro themselves (`#define
+    /// iTime (iTime * 0.5)`, legal on Shadertoy where `iTime` is a uniform),
+    /// a second `#define` would not compile. The author's macro body then
+    /// needs a variable under the bare name, so one is declared and set in
+    /// `strobe_begin()`. It cannot be initialised where it is declared: on
+    /// ES that initialiser moves into `main`, below the author's macro,
+    /// which would turn `iTime = ...` into `(iTime * 0.5) = ...`. So in
+    /// that case alone a global *the author* initialises from the name
+    /// reads zero, as before D415.
+    fn define(&mut self, name: &str, glsl: &str, value: &str, author_macros: &BTreeSet<String>) {
         let _ = writeln!(self.decls, "{glsl} strobe_{name} = {value};");
-        let _ = writeln!(self.macros, "#define {name} strobe_{name}");
+        if author_macros.contains(name) {
+            let _ = writeln!(self.decls, "{glsl} {name};");
+            let _ = writeln!(self.begin, "    {name} = strobe_{name};");
+        } else {
+            let _ = writeln!(self.macros, "#define {name} strobe_{name}");
+        }
     }
 }
+
+/// What the legacy `gl_FragColor` holds until the shader writes it.
+const LEGACY_UNSET: &str = "-65504.0";
 
 /// Lines in the file header.
 const HEADER_LINES: u32 = 3;
@@ -227,13 +247,18 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
             .push_str("vec4 strobe_clock = texelFetch(st_clock, ivec2(0, 0), 0);\n");
     }
     if used("iResolution") {
-        parts.define("iResolution", "vec3", "vec3(RENDERSIZE, 1.0)");
+        parts.define("iResolution", "vec3", "vec3(RENDERSIZE, 1.0)", &pass.macros);
     }
     if used("iTime") {
-        parts.define("iTime", "float", "strobe_clock.x");
+        parts.define("iTime", "float", "strobe_clock.x", &pass.macros);
     }
     if used("iTimeDelta") {
-        parts.define("iTimeDelta", "float", "strobe_clock.z * strobe_rate()");
+        parts.define(
+            "iTimeDelta",
+            "float",
+            "strobe_clock.z * strobe_rate()",
+            &pass.macros,
+        );
     }
     if used("iFrame") {
         parts
@@ -243,6 +268,7 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
             "iFrame",
             "int",
             "int(max(FRAMECOUNT - (strobe_frame - 1.0), 0.0) + 0.5)",
+            &pass.macros,
         );
     }
     if used("iFrameRate") {
@@ -250,13 +276,14 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
             "iFrameRate",
             "float",
             "(strobe_clock.z > 0.0 ? 1.0 / strobe_clock.z : 60.0)",
+            &pass.macros,
         );
     }
     if used("iMouse") {
-        parts.define("iMouse", "vec4", "_mouse");
+        parts.define("iMouse", "vec4", "_mouse", &pass.macros);
     }
     if used("iDate") {
-        parts.define("iDate", "vec4", "strobe_Date");
+        parts.define("iDate", "vec4", "strobe_Date", &pass.macros);
     }
     if used("iSampleRate") {
         parts.macros.push_str("#define iSampleRate 44100.0\n");
@@ -311,10 +338,16 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
             );
         }
     }
+    // The legacy output starts at a value no shader writes (the most
+    // negative half float, so it survives mediump), and `renderMain` uses
+    // `mainImage`'s output while it is still there: a mention of
+    // `gl_FragColor` in code that never runs (an `#if 0` block, an unused
+    // helper) must not turn the pass black.
     if pass.legacy_frag_color {
-        parts
-            .decls
-            .push_str("vec4 strobe_gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);\n");
+        let _ = writeln!(
+            parts.decls,
+            "vec4 strobe_gl_FragColor = vec4({LEGACY_UNSET});"
+        );
     }
 
     // Names the author declares that the assembler already did.
@@ -362,6 +395,7 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
         );
     }
     body.push_str("void strobe_begin() {\n");
+    body.push_str(&parts.begin);
     if image {
         body.push_str(
             "    strobe_fragCoord = (gl_FragCoord.xy - 0.5 * RENDERSIZE) / st_zoom + 0.5 * RENDERSIZE;\n",
@@ -437,9 +471,9 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
     out.push_str(&code);
     let _ = writeln!(out, "{}", super::ENTRY_MARKER);
     let result = if pass.legacy_frag_color {
-        "strobe_gl_FragColor"
+        format!("strobe_gl_FragColor.x == {LEGACY_UNSET} ? strobe_color : strobe_gl_FragColor")
     } else {
-        "strobe_color"
+        "strobe_color".to_owned()
     };
     let _ = write!(
         out,
