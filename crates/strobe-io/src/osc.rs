@@ -62,6 +62,7 @@
 //! | `/favslots/<n>` | `/strobe/fav/<n>` |
 //! | `/playlist/next`, `/playlist/previous` | `next_scene`, `prev_scene` |
 //! | `/playlist/toggleplay` | `toggle_hold` |
+//! | `/presets <name>` | `/strobe/preset/<name>` (rewritten as it is decoded, R23) |
 //! | `/controls/{scene\|meta}/<name>/{default\|random}`, and the same after `/controls/global/<type>/<n>` | that control to its default, or a random value (D247) |
 //! | `/controls/groups/{scene\|meta}/<group>/{default\|random}` | every control of that `UI_GROUP` |
 //! | `/controls/banks/{scene\|meta}/{default\|random}` | every control of the bank |
@@ -69,9 +70,9 @@
 //! Anything else in Synesthesia's space is ignored rather than guessed at:
 //! the `/raw`, `/preset` and `/lock` suffixes, `/controls/banks/.../undo`
 //! and `.../lock`,
-//! scene-specific `/controls/<scenename>/...`, and everything that takes a
-//! string argument (`/scenes`, `/presets`, `/media/name`), which the
-//! decoder drops. A message carrying two or three numbers to a whole xy or
+//! scene-specific `/controls/<scenename>/...`, and every other address that
+//! takes a string argument (`/scenes`, `/presets/new`, `/playlist/select`,
+//! `/media/name`), whose text the decoder drops. A message carrying two or three numbers to a whole xy or
 //! colour control sets its components, as Synesthesia's do
 //! ([`crate::engine::Engine::components`]).
 
@@ -214,6 +215,9 @@ fn convert(message: &rosc::OscMessage) -> Option<OscMessage> {
     if message.addr.len() > MAX_ADDRESS || !message.addr.starts_with('/') {
         return None;
     }
+    if let Some(preset) = synesthesia_preset(message) {
+        return Some(preset);
+    }
     let args: Vec<Arg> = message.args.iter().filter_map(arg).take(MAX_ARGS).collect();
     if args.is_empty() && !message.args.is_empty() {
         return None;
@@ -221,6 +225,27 @@ fn convert(message: &rosc::OscMessage) -> Option<OscMessage> {
     Some(OscMessage {
         address: message.addr.clone(),
         args,
+    })
+}
+
+/// Synesthesia's `/presets <name>` (R23), the one string-argument address
+/// Strobe has a meaning for: it becomes Strobe's own `/strobe/preset/<name>`
+/// with an impulse, so it reaches the same target, mapping and learn as
+/// that address does. A name that is empty, too long for an address, or
+/// holds a `/` is dropped. `/presets/new`, `/scenes` and `/media/name` stay
+/// unsupported.
+fn synesthesia_preset(message: &rosc::OscMessage) -> Option<OscMessage> {
+    if message.addr != "/presets" {
+        return None;
+    }
+    let Some(rosc::OscType::String(name)) = message.args.first() else {
+        return None;
+    };
+    let address = format!("{PREFIX}preset/{name}");
+    let usable = !name.is_empty() && !name.contains('/') && address.len() <= MAX_ADDRESS;
+    usable.then(|| OscMessage {
+        address,
+        args: vec![Arg::Impulse],
     })
 }
 
@@ -658,6 +683,42 @@ mod tests {
         );
         let nan = packet("/x", vec![rosc::OscType::Float(f32::NAN)])?;
         assert!(decode(&nan)?.is_empty(), "NaN is not a value");
+        Ok(())
+    }
+
+    #[test]
+    fn synesthesias_presets_with_a_name_reaches_strobes_preset() -> Result<()> {
+        // R23: `/presets <name>` is Synesthesia's way to recall a preset.
+        let named = packet("/presets", vec![rosc::OscType::String("slow burn".into())])?;
+        let decoded = decode(&named)?;
+        let [message] = decoded.as_slice() else {
+            anyhow::bail!("one message, got {decoded:?}");
+        };
+        assert_eq!(
+            message.address, "/strobe/preset/slow burn",
+            "Strobe's own address"
+        );
+        assert_eq!(message.args, vec![Arg::Impulse], "a press");
+        assert_eq!(
+            builtin_target(&message.address, &MacroSet::default()),
+            Some(Target::Preset {
+                name: "slow burn".to_string()
+            }),
+            "the same target /strobe/preset/<name> reaches"
+        );
+        for refused in [
+            packet("/presets", vec![rosc::OscType::String("a/b".into())])?,
+            packet("/presets", vec![rosc::OscType::String(String::new())])?,
+            packet("/presets", vec![rosc::OscType::String("x".repeat(400))])?,
+            packet("/presets", vec![])?,
+        ] {
+            assert!(
+                decode(&refused)?
+                    .iter()
+                    .all(|m| !m.address.starts_with("/strobe/preset/")),
+                "an unusable name recalls nothing"
+            );
+        }
         Ok(())
     }
 
