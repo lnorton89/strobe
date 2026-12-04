@@ -308,6 +308,12 @@ impl Group<'_> {
         self.layout(row, control_width(), NARROW_SHARE, control).0
     }
 
+    /// [`Self::row`], and the row's rect, for what answers to the row as a
+    /// whole: a drag that reorders it, a drop onto it (D713).
+    pub fn row_rect<R>(&mut self, row: Row<'_>, control: impl FnOnce(&mut Ui) -> R) -> (R, Rect) {
+        self.layout(row, control_width(), NARROW_SHARE, control)
+    }
+
     /// One setting whose control is a path field with buttons beside it
     /// (Browse, Open): a column [`WIDE`] times as wide, taking up to
     /// [`WIDE_SHARE`] of the row.
