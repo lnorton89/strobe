@@ -857,6 +857,14 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
                         egui::StrokeKind::Outside,
                     );
                 }
+                widgets::accessible(
+                    ui,
+                    &response,
+                    egui::Role::RadioButton,
+                    &format!("Colour {}", index + 1),
+                    Some(colour == Some(index)),
+                    egui::CornerRadius::same(4),
+                );
                 if response.clicked() {
                     colour = Some(index);
                 }
@@ -1008,7 +1016,7 @@ fn mappings_group(
                 {
                     learn = Some(index);
                 }
-                form::toggle(ui, theme, &mut mapping.enabled)
+                form::toggle(ui, theme, &mut mapping.enabled, "Enabled")
                     .on_hover_text("Switch this mapping off without deleting it");
                 if disclosure(ui, theme, selected) {
                     map.selected = if selected { None } else { Some(index) };

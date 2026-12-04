@@ -408,7 +408,10 @@ pub struct UiState {
     /// The Settings pane's page and search. Not saved: it opens on Output.
     pub settings: super::settings::SettingsUi,
     theme_id: String,
-    reduced_motion: bool,
+    /// The operator's reduced-motion switch; `None` follows the system.
+    reduced_motion: Option<bool>,
+    /// What the system asks for (D715), read once at start-up.
+    system_reduced: bool,
     catalog: Catalog,
     theme_changed: bool,
     density: super::theme::Density,
@@ -439,19 +442,27 @@ impl UiState {
 
     /// The defaults, with nothing read and nothing ever written: screenshot
     /// mode, so a capture never depends on, or changes, the operator's
-    /// layout.
+    /// layout, nor on the machine's own motion setting.
     pub fn ephemeral() -> Self {
-        Self::from_prefs(&Prefs::default())
+        Self::from_prefs_forcing(&Prefs::default(), env_wants_reduced_motion(), false)
     }
 
-    /// State built from `prefs`, with no writer.
+    /// State built from `prefs`, with no writer. Asks the system whether it
+    /// wants reduced motion (D715).
     pub fn from_prefs(prefs: &Prefs) -> Self {
-        Self::from_prefs_forcing(prefs, env_wants_reduced_motion())
+        let system = strobe_diag::accessibility::reduced_motion();
+        if let Some(reduce) = system {
+            log::info!(
+                "the system asks for {} motion",
+                if reduce { "reduced" } else { "full" }
+            );
+        }
+        Self::from_prefs_forcing(prefs, env_wants_reduced_motion(), system.unwrap_or(false))
     }
 
-    /// [`Self::from_prefs`], with `STROBE_REDUCED_MOTION`'s answer passed
-    /// in.
-    fn from_prefs_forcing(prefs: &Prefs, env_reduced: bool) -> Self {
+    /// [`Self::from_prefs`], with `STROBE_REDUCED_MOTION`'s answer and the
+    /// system's passed in.
+    fn from_prefs_forcing(prefs: &Prefs, env_reduced: bool, system_reduced: bool) -> Self {
         let catalog = Catalog::load();
         for (source, reason) in catalog.problems() {
             log::warn!("theme {source} not used: {reason}");
@@ -459,7 +470,7 @@ impl UiState {
         // The environment can force reduced motion on (an accessibility
         // switch that does not need the settings pane to reach), for this
         // run: the saved switch stays the operator's own.
-        crate::motion::set_reduced(prefs.reduced_motion || env_reduced);
+        crate::motion::set_reduced(prefs.reduced_motion.unwrap_or(system_reduced) || env_reduced);
         let mut state = Self {
             panes: prefs.to_panes(),
             sharing: SharingUi::from_saved(prefs.sharing.clone()),
@@ -513,6 +524,7 @@ impl UiState {
             recent_playlists: prefs.recent_playlists.clone(),
             theme_id: prefs.theme.clone(),
             reduced_motion: prefs.reduced_motion,
+            system_reduced,
             catalog,
             theme_changed: true,
             density: super::theme::Density::from_key(&prefs.density).unwrap_or_default(),
@@ -632,16 +644,25 @@ impl UiState {
         std::mem::take(&mut self.theme_changed)
     }
 
-    /// Whether the operator turned reduced motion on (the Settings switch;
-    /// `STROBE_REDUCED_MOTION` may force it on besides, unsaved).
+    /// Whether reduced motion is on: the operator's Settings switch, or the
+    /// system's setting until the switch is flipped (D715).
+    /// `STROBE_REDUCED_MOTION` may force it on besides, unsaved.
     pub fn reduced_motion(&self) -> bool {
-        self.reduced_motion
+        self.reduced_motion.unwrap_or(self.system_reduced)
     }
 
-    /// Turns reduced motion on or off.
+    /// Whether the switch still follows the system's setting.
+    pub fn reduced_motion_follows_system(&self) -> bool {
+        self.reduced_motion.is_none()
+    }
+
+    /// Turns reduced motion on or off: the operator's choice from now on.
+    /// egui's own style is derived again, since its animation and scroll
+    /// times follow the switch.
     pub fn set_reduced_motion(&mut self, on: bool) {
-        self.reduced_motion = on;
+        self.reduced_motion = Some(on);
         crate::motion::set_reduced(on || env_wants_reduced_motion());
+        self.theme_changed = true;
     }
 
     /// A pseudo-random number in `0..1`, for the inspector's Random button.
@@ -1154,21 +1175,53 @@ mod tests {
 
     #[test]
     fn reduced_motion_forced_by_the_environment_is_not_saved_as_the_operators_choice() {
-        let state = UiState::from_prefs_forcing(&Prefs::default(), true);
-        assert!(
-            !state.to_prefs().reduced_motion,
+        let state = UiState::from_prefs_forcing(&Prefs::default(), true, false);
+        assert_eq!(
+            state.to_prefs().reduced_motion,
+            None,
             "STROBE_REDUCED_MOTION is for this run; the file keeps the operator's own switch"
         );
         let prefs = Prefs {
-            reduced_motion: true,
+            reduced_motion: Some(true),
             ..Prefs::default()
         };
-        let state = UiState::from_prefs_forcing(&prefs, false);
-        assert!(
+        let state = UiState::from_prefs_forcing(&prefs, false, false);
+        assert_eq!(
             state.to_prefs().reduced_motion,
+            Some(true),
             "the operator's own choice is kept"
         );
         assert!(state.reduced_motion(), "and shown");
+    }
+
+    #[test]
+    fn reduced_motion_follows_the_system_until_the_operator_chooses() {
+        let mut state = UiState::from_prefs_forcing(&Prefs::default(), false, true);
+        assert!(
+            state.reduced_motion() && state.reduced_motion_follows_system(),
+            "a system that asks for less motion turns the switch on by default"
+        );
+        assert_eq!(
+            state.to_prefs().reduced_motion,
+            None,
+            "following the system is not saved as a choice"
+        );
+        state.set_reduced_motion(false);
+        assert!(
+            !state.reduced_motion() && !state.reduced_motion_follows_system(),
+            "the operator's choice wins over the system's"
+        );
+        assert_eq!(state.to_prefs().reduced_motion, Some(false), "and is saved");
+        assert!(state.take_theme_change(), "the style is derived again");
+        let prefs = Prefs {
+            reduced_motion: Some(false),
+            ..Prefs::default()
+        };
+        let state = UiState::from_prefs_forcing(&prefs, false, true);
+        assert!(
+            !state.reduced_motion(),
+            "a saved choice still wins at the next start"
+        );
     }
 
     #[test]

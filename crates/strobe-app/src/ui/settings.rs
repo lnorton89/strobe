@@ -652,14 +652,14 @@ fn nav_item(
             );
         }
     }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            egui::CornerRadius::same(RADIUS),
-            egui::Stroke::new(2.0, theme::rgb(theme.accent)),
-            egui::StrokeKind::Inside,
-        );
-    }
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Tab,
+        label,
+        Some(selected),
+        egui::CornerRadius::same(RADIUS),
+    );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -771,9 +771,14 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
             "The share of the output's size scenes render at. It applies when you let go."
         };
         group.row(Row::new(SCALE).description(description), |ui| {
-            let slider = form::slider(ui, model.render_scale, RENDER_SCALE, Some(0.05), |v| {
-                format!("{:.0}%", v * 100.0)
-            });
+            let slider = form::slider(
+                ui,
+                SCALE,
+                model.render_scale,
+                RENDER_SCALE,
+                Some(0.05),
+                |v| format!("{:.0}%", v * 100.0),
+            );
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 actions.push(Action::SetRenderScale(*model.render_scale));
             }
@@ -834,7 +839,7 @@ fn sharing(
         );
         group.row(clean_row, |ui| {
             ui.horizontal(|ui| {
-                if form::toggle(ui, theme, &mut clean).changed() {
+                if form::toggle(ui, theme, &mut clean, SPOUT_CLEAN).changed() {
                     chosen = Some(SharingEdit::Clean(clean));
                 }
                 let field = form::field(ui, theme, &mut state.clean_draft, "Strobe Clean", 160.0);
@@ -922,7 +927,8 @@ fn sharing(
         group.row(
             Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
             |ui| {
-                ui.hyperlink_to("ndi.video", strobe_output::ndi::TOOLS_URL);
+                let link = ui.hyperlink_to("ndi.video", strobe_output::ndi::TOOLS_URL);
+                widgets::focus_ring(ui, &link, egui::CornerRadius::same(theme::RADIUS));
             },
         );
         if let Some(next) = chosen {
@@ -1081,9 +1087,12 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         let mut reduced = model.ui.reduced_motion();
         if group
             .toggle(
-                Row::new(REDUCE_MOTION).description(
-                    "No transitions and no overshoot. STROBE_REDUCED_MOTION=1 forces it on.",
-                ),
+                Row::new(REDUCE_MOTION).description(if model.ui.reduced_motion_follows_system() {
+                    "No transitions and no overshoot. Follows the system's animation setting \
+                     until changed here. STROBE_REDUCED_MOTION=1 forces it on."
+                } else {
+                    "No transitions and no overshoot. STROBE_REDUCED_MOTION=1 forces it on."
+                }),
                 &mut reduced,
             )
             .changed()
@@ -1390,7 +1399,8 @@ fn about(ui: &mut Ui, theme: &Palette, gl_summary: &str) {
         group.row(
             Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
             |ui| {
-                ui.hyperlink_to("ndi.video", "https://ndi.video");
+                let link = ui.hyperlink_to("ndi.video", "https://ndi.video");
+                widgets::focus_ring(ui, &link, egui::CornerRadius::same(theme::RADIUS));
             },
         );
     });

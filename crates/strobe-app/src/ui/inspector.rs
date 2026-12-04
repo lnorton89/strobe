@@ -1206,6 +1206,16 @@ fn header_action(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> egu
         icon,
         theme::rgb(theme.text),
     );
+    // The tooltip's first words name it: "Random", "Default".
+    let name = tooltip.split(':').next().unwrap_or(tooltip);
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        name,
+        None,
+        egui::CornerRadius::same(theme::RADIUS),
+    );
     super::help::hovered(response, tooltip)
 }
 
@@ -1347,6 +1357,14 @@ fn group_header(
         theme::rgb(theme.text_faint),
     );
     header_rule(ui, theme, rect);
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        &format!("{name}, {}", if collapsed { "collapsed" } else { "open" }),
+        None,
+        egui::CornerRadius::same(theme::RADIUS),
+    );
     if response.clicked() {
         action = HeaderAction::Toggle;
     }

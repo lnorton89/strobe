@@ -233,9 +233,14 @@ fn slot_tile(
     const BAND: f32 = 3.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::click());
     let number = (slot + 1).to_string();
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &number));
     let radius = CornerRadius::same(theme::RADIUS);
+    // Said as what it is, not as a bare digit (U-10).
+    let name = if band.is_some() {
+        format!("Favourite {number}")
+    } else {
+        format!("Empty favourite {number}")
+    };
+    widgets::accessible(ui, &response, egui::Role::Button, &name, None, radius);
     let hovered = response.hovered();
     let painter = ui.painter();
     let (fill, stroke, text, words) = match band {
@@ -285,6 +290,7 @@ fn slot_tile(
         egui::FontId::new(12.0, egui::FontFamily::Proportional),
         theme::rgb(text),
     );
+    widgets::focus_ring(ui, &response, radius);
     response
 }
 

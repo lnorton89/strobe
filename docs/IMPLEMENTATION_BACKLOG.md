@@ -163,17 +163,20 @@
 - **Acceptance:** documented results on T480 and TORNADO; no focus theft or lost fullscreen state; output assignment changes do not destroy the active scene; UI work does not cause visible render-time regression.
 
 ### U-10 UI accessibility and polish
-- **Status:** In progress. Built so far:
-  - reduced motion (the setting, or the OS);
+- **Status:** In progress, everything a test can check built (D715, 2026-12-04). Built:
+  - reduced motion: the Settings switch follows the system's setting until the operator flips it (Windows' "Show animations in Windows"; macOS and Linux not read yet), or `STROBE_REDUCED_MOTION`; egui's own animation and scroll times follow it too;
   - density (D220);
   - a keyboard path to every performance command, through keys and the palette;
-  - a visible keyboard-focus ring (D243): 2 px of the accent, tested at 3:1 or more against every surface in every theme.
-
+  - a visible keyboard-focus ring (D243) on every Tab stop: 2 px of the accent on the widgets Strobe paints (`widgets::accessible`), M3's ring on the library's, tested at 3:1 or more against every surface in every theme, for the accent and the lifted accent M3 uses;
+  - every Tab stop named in egui's AccessKit tree, no Tab stop where Enter does nothing (drag surfaces, resize corners, the splitter, the preview), and a focused widget scrolled into view;
+  - a high-contrast check: every M3 text role on its container, in every theme of both modes, at WCAG AA's 4.5:1 (`every_text_role_reads_on_its_container_in_every_theme`); Graphite's danger lifted to pass;
   - narrow-window behaviour (D260, U-09).
 
-  Left:
-  - a keyboard-only pass by a person on Windows;
-  - a high-contrast check.
+  Tested headless: `tab_walks_every_view_and_each_stop_is_named_and_ringed` walks seven views with Tab, and `focus_moves_in_reading_order_and_shift_tab_retraces_it` pins the order. Left:
+  - a keyboard-only pass by a person on Windows, and the ring seen on a real display;
+  - the AccessKit platform adapter: egui-winit's `accesskit` feature is off, so the names reach egui's tree but no screen reader; turning it on adds `accesskit_winit` and its platform crates (the owner's call), then a pass with Narrator or NVDA;
+  - macOS's and Linux's reduced-motion settings (with R-08 and G-07);
+  - selects named by their row's title rather than their placeholder.
 - **Work:** finish typography/spacing, reduced-motion support, keyboard-only paths, focus visibility, semantic names, high-contrast checks and narrow-window behaviour; test light and dark themes.
 - **Acceptance:** all core performance actions can be used without hover; blackout and active state are unmistakable; keyboard focus remains visible; existing WCAG theme tests remain green.
 

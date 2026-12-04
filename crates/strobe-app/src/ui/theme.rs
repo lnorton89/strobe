@@ -305,8 +305,19 @@ pub fn apply(ctx: &egui::Context, theme: &Palette, density: Density) {
     });
 
     let derived = visuals(theme);
+    let reduced = crate::motion::reduced();
     ctx.all_styles_mut(|style| {
         style.visuals = derived.clone();
+        // egui's own motion follows the switch too (D715): its collapsing
+        // and fading containers read `animation_time`, and a scroll to a
+        // focused row or a target reads `scroll_animation`. Reduced, both
+        // arrive at once.
+        style.animation_time = egui_animation_time(reduced);
+        style.scroll_animation = if reduced {
+            egui::style::ScrollAnimation::none()
+        } else {
+            egui::style::ScrollAnimation::default()
+        };
         style.spacing.item_spacing = density.item_spacing();
         style.spacing.button_padding = density.item_spacing();
         style.spacing.menu_margin = Margin::same(as_margin(SPACE_XS));
@@ -347,6 +358,14 @@ pub fn apply(ctx: &egui::Context, theme: &Palette, density: Density) {
             egui::FontId::new(12.5, egui::FontFamily::Monospace),
         );
     });
+}
+
+/// egui's default length for its own animations, in seconds.
+const EGUI_ANIMATION_TIME: f32 = 0.2;
+
+/// The time egui's own animations take: none under reduced motion.
+fn egui_animation_time(reduced: bool) -> f32 {
+    if reduced { 0.0 } else { EGUI_ANIMATION_TIME }
 }
 
 /// The palette in force. A reference-count bump: cheap enough for every
@@ -599,6 +618,18 @@ mod tests {
         let a = palette();
         let b = palette();
         assert!(Rc::ptr_eq(&a, &b), "two reads gave two palettes");
+    }
+
+    #[test]
+    fn reduced_motion_stops_egui_s_own_animations() {
+        assert!(
+            egui_animation_time(true) == 0.0,
+            "a collapsing header still animates under reduced motion"
+        );
+        assert!(
+            (egui_animation_time(false) - EGUI_ANIMATION_TIME).abs() < f32::EPSILON,
+            "full motion changed egui's own animation time"
+        );
     }
 
     #[test]
