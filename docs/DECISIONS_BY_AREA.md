@@ -123,7 +123,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-bench
 
-25 decision(s).
+26 decision(s).
 
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
 - [D56](decisions/D56.md): CI keeps the rendered frames
@@ -150,6 +150,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D555](decisions/D555.md): a hand-loaded scene compiles in the background where the driver can, and the output plays on meanwhile
 - [D562](decisions/D562.md): Scenes from a photo are made by one written pipeline: a project skill, the strobe-forge checker and its LLM loop
 - [D578](decisions/D578.md): the meta stage follows Synesthesia: stored values, order, methods and names, with old presets converted on load
+- [D700](decisions/D700.md): on ES, `pow` becomes `strobe_pow`, which makes the NaN for a negative base explicitly, because Direct3D folds `exp2(log2(x) * y)` back
 
 ## strobe-capture
 
