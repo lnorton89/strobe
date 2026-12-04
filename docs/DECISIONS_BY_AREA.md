@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-53 decision(s).
+54 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -86,6 +86,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 - [D620](decisions/D620.md): the editor's atomic save cleans up after a failed rename, and backup names cannot climb out
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 
 ## strobe-audio
 
@@ -266,7 +267,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-io
 
-6 decision(s).
+7 decision(s).
 
 - [D170](decisions/D170.md): show control is one crate, `strobe-io`, that depends on `strobe-scene` and nothing that draws
 - [D209](decisions/D209.md): OSC feedback sends what changed, on the listener's own addresses, from a thread of its own
@@ -274,6 +275,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D539](decisions/D539.md): property tests over untrusted input, weekly machete and coverage, and the decisions indexed by crate
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
+- [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 
 ## strobe-output
 

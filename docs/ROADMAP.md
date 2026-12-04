@@ -43,6 +43,14 @@ which backend proved a claim.
 
 ### In flight
 
+- **The Performance Macro editor is finished (2026-12-04, D713, U-04).**
+  Macros reorder from the MAP pane by arrows, which the keyboard reaches, or
+  by dragging a row, and the order is saved. Each row says what the macro
+  reaches in the playing scene and through which name, or the names it
+  tried. Two macros on one control show as a Conflict. A macro whose control
+  is missing stays and resolves again later. One the build cannot read is
+  kept exactly as written instead of costing the whole show-control file.
+  Left: a person's check of the drag and the keyboard path on Windows.
 - **Spout's library ships in the release zip (2026-11-27, D576, v0.5.1).**
   v0.5.0's Spout output and input asked people to install Spout, whose
   installer does not provide the library, so Spout did not work for the
