@@ -747,6 +747,7 @@ impl Session {
         self.player.set_fill(scene_meta.fit_or_fill);
         self.transitions.step(dt);
         self.player.set_date(date);
+        self.player.set_sample_rate(audio.sample_rate);
         self.player.upload_audio(&AudioTextures {
             spectrum: &audio.spectrum,
             level_trail: &audio.level_trail,
