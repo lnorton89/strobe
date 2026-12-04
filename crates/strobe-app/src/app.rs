@@ -832,7 +832,10 @@ struct Running {
     post_failed: bool,
     /// A scene the UI asked for, to be loaded *after* the frame that shows
     /// "preparing" has been painted, because loading blocks.
-    pending_load: Option<usize>,
+    ///
+    /// Held as the scene's folder, not its library index: a rescan between
+    /// the request and the load renumbers the library.
+    pending_load: Option<std::path::PathBuf>,
     /// Holds off sleep and the screen saver while the output is fullscreen
     /// (D556). Kept across a context rebuild: the output stays up.
     awake: crate::awake::KeepAwake,
@@ -881,9 +884,10 @@ struct Running {
     remote_out: Vec<Output>,
     /// The MAP pane's state.
     map_ui: MapUi,
-    /// A preset to apply once the scene at this library index has loaded
-    /// (a fav slot recalled a scene and a preset together).
-    pending_preset: Option<(usize, String)>,
+    /// A preset to apply once the scene in this folder has loaded (a fav
+    /// slot recalled a scene and a preset together). A folder, not an
+    /// index, so a rescan cannot point it at another scene.
+    pending_preset: Option<(std::path::PathBuf, String)>,
     /// Whether the resume point is read and saved (`--no-resume`, and never
     /// in screenshot mode).
     resume_enabled: bool,
@@ -1808,7 +1812,11 @@ impl Running {
         self.apply(&mut actions);
         self.actions = actions;
         // Nobody sees "preparing", so there is nothing to wait for.
-        if let Some(index) = self.pending_load.take() {
+        if let Some(index) = self
+            .pending_load
+            .take()
+            .and_then(|dir| self.library_index_of(&dir))
+        {
             self.load(index);
         }
         // A scene clicked just before the console was minimised or covered
@@ -2267,9 +2275,17 @@ impl Running {
     /// frame. Loading compiles shaders on this thread and blocks, so the
     /// frame that says "Preparing X..." must be painted first.
     fn request_load(&mut self, index: usize) {
-        if index < self.library.entries.len() {
-            self.pending_load = Some(index);
+        if let Some(entry) = self.library.entries.get(index) {
+            self.pending_load = Some(entry.dir.clone());
         }
+    }
+
+    /// Where the scene in `dir` is in the library now, if it still is.
+    fn library_index_of(&self, dir: &std::path::Path) -> Option<usize> {
+        self.library
+            .entries
+            .iter()
+            .position(|entry| entry.dir == dir)
     }
 
     /// Records what happened when scene `index` was tried.
@@ -2498,7 +2514,7 @@ impl Running {
             if prerendered { ", prerendered" } else { "" }
         );
         if let Some((target, name)) = self.pending_preset.take()
-            && target == index
+            && target == entry.dir
         {
             self.recall_preset(&name);
         }
@@ -5268,7 +5284,10 @@ impl Running {
             );
             return;
         };
-        self.pending_preset = fav.preset.map(|name| (index, name));
+        self.pending_preset = fav.preset.and_then(|name| {
+            let dir = self.library.entries.get(index)?.dir.clone();
+            Some((dir, name))
+        });
         self.request_load(index);
     }
 
@@ -5800,7 +5819,10 @@ impl Running {
         }
         // A load asked for last frame is shown as "preparing" in this one
         // and runs after it is painted, because it blocks.
-        let loading = self.pending_load.take();
+        let loading = self
+            .pending_load
+            .take()
+            .and_then(|dir| self.library_index_of(&dir));
         let preparing = self.pending_preview.take();
 
         self.advance_preview(now);

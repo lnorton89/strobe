@@ -380,7 +380,8 @@ fn committed_field(
     // the frame focus leaves, `has_focus` is already false, and resetting
     // first threw the edit away (the port snapped back and nothing was sent).
     let typed = text.trim();
-    let committed = (edit.lost_focus() && typed != saved).then(|| typed.to_string());
+    let committed = (edit.lost_focus() && !form::escaped(ui, &edit) && typed != saved)
+        .then(|| typed.to_string());
     if !edit.has_focus() && text != saved {
         text.clear();
         text.push_str(saved);
@@ -1035,6 +1036,7 @@ fn mappings_group(
     });
     if let Some(index) = remove {
         remote.engine.mappings.remove(index);
+        remote.learned = shifted_after_remove(remote.learned, index);
         remote.engine.cancel_learn();
         map.selected = None;
     }
@@ -1044,6 +1046,16 @@ fn mappings_group(
         } else {
             remote.engine.arm_relearn(index);
         }
+    }
+}
+
+/// Where a remembered mapping index points once the mapping at `removed`
+/// is gone: nowhere if it was that one, one lower if it came after.
+fn shifted_after_remove(held: Option<usize>, removed: usize) -> Option<usize> {
+    match held {
+        Some(i) if i == removed => None,
+        Some(i) if i > removed => Some(i - 1),
+        other => other,
     }
 }
 
@@ -1431,7 +1443,10 @@ fn control_picker(
             form.component = 0;
         }
     }
-    form::field(ui, theme, &mut form.text, hint, FIELD * 0.8);
+    // A typed name is a new control: its component starts over.
+    if form::field(ui, theme, &mut form.text, hint, FIELD * 0.8).changed() {
+        form.component = 0;
+    }
 }
 
 /// How many components the named control has, when it has more than one.
@@ -1452,7 +1467,8 @@ fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Ta
         let bank = bank?;
         let index = strobe_io::target::find_control(bank, text, &[])?;
         let def = bank.defs().get(index)?;
-        matches!(def.kind, ControlKind::Xy(_) | ControlKind::Color { .. }).then_some(form.component)
+        matches!(def.kind, ControlKind::Xy(_) | ControlKind::Color { .. })
+            .then(|| form.component.min(def.dims().saturating_sub(1) as u8))
     };
     match form.kind {
         AddKind::SceneControl => Some(Target::Control {
@@ -1497,6 +1513,27 @@ mod tests {
     use super::*;
     use crate::ui::testing;
     use anyhow::Result;
+
+    #[test]
+    fn a_deleted_mapping_does_not_move_just_learned() -> Result<()> {
+        assert_eq!(
+            shifted_after_remove(Some(3), 1),
+            Some(2),
+            "later rows shift down"
+        );
+        assert_eq!(
+            shifted_after_remove(Some(1), 1),
+            None,
+            "the removed row is forgotten"
+        );
+        assert_eq!(
+            shifted_after_remove(Some(0), 1),
+            Some(0),
+            "earlier rows stay"
+        );
+        assert_eq!(shifted_after_remove(None, 1), None, "nothing stays nothing");
+        Ok(())
+    }
 
     #[test]
     fn a_port_typed_into_a_settings_field_is_committed_when_it_loses_focus() -> Result<()> {

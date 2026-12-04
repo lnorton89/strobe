@@ -251,11 +251,22 @@ pub fn group<R>(
     add: impl FnOnce(&mut Group<'_>) -> R,
 ) -> R {
     ui.add_space(SPACE_LG);
-    ui.label(
+    let title = ui.label(
         egui::RichText::new(heading)
             .font(theme::heading_font())
             .color(theme::rgb(theme.text)),
     );
+    // A search can name a whole group (Keyboard shortcuts): scroll to it
+    // and light the heading the way a row lights.
+    let lit = flash(ui, heading, title.rect);
+    if lit > 0.0 {
+        let alpha = (lit * 60.0).round().clamp(0.0, 255.0) as u8;
+        ui.painter().rect_filled(
+            title.rect.expand2(Vec2::new(SPACE_MD, 2.0)),
+            theme::RADIUS,
+            theme::translucent(theme.accent, alpha),
+        );
+    }
     ui.add_space(SPACE_SM);
     egui::Frame::new()
         .fill(theme::rgb(theme.raised))
@@ -337,7 +348,7 @@ impl Group<'_> {
             *on = !*on;
             switch.mark_changed();
         }
-        let whole = if whole.enabled() {
+        let whole = if whole.enabled() && row.enabled {
             whole.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
             whole
@@ -493,14 +504,19 @@ impl Group<'_> {
 /// it has the focus.
 pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool, name: &str) -> Response {
     let _ = theme; // Colours reach the widget through the M3 theme (D710).
-    widgets::in_view(
+    let switch = widgets::in_view(
         ui.add(
             egui_material3::MaterialSwitch::new(on)
                 .dense(true)
                 .accessible_label(name),
         ),
-    )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    );
+    // A switch in a disabled row is not a hand's to press.
+    if ui.is_enabled() {
+        switch.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        switch
+    }
 }
 
 /// A single-line text field `width` wide: outlined, with room inside, and
@@ -515,6 +531,12 @@ pub fn field(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str, width:
                 .width(width),
         ),
     )
+}
+
+/// Whether `field` just gave up focus because Escape was pressed: the edit
+/// is abandoned, not committed.
+pub fn escaped(ui: &Ui, field: &Response) -> bool {
+    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape))
 }
 
 /// A slider filling the control column, its value on its right formatted
@@ -668,5 +690,49 @@ mod tests {
         assert!(on, "a click on the description flips the switch");
         assert!(changed, "and the response says so");
         Ok(())
+    }
+
+    /// The cursor a toggle row asks for with the pointer over it.
+    fn cursor_over_toggle(enabled: bool) -> egui::CursorIcon {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let mut on = false;
+        let mut cursor = egui::CursorIcon::Default;
+        let mut frame = |events: Vec<egui::Event>| {
+            crate::ui::testing::run(
+                &ctx,
+                crate::ui::testing::input(Vec2::new(700.0, 400.0), events),
+                |ui| {
+                    group(ui, &theme, "Heading", |group| {
+                        group.toggle(Row::new("Switch title").enabled(enabled), &mut on);
+                    });
+                    cursor = ui.ctx().output(|output| output.cursor_icon);
+                },
+            )
+        };
+        // Lay the row out, then put the pointer on its words.
+        let pass = frame(Vec::new());
+        let at = texts(&pass)
+            .iter()
+            .find(|(text, _)| text == "Switch title")
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_default();
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(Vec::new());
+        cursor
+    }
+
+    #[test]
+    fn a_disabled_toggle_row_shows_no_pointing_hand() {
+        assert_eq!(
+            cursor_over_toggle(true),
+            egui::CursorIcon::PointingHand,
+            "an enabled row invites a click"
+        );
+        assert_ne!(
+            cursor_over_toggle(false),
+            egui::CursorIcon::PointingHand,
+            "a disabled row does not"
+        );
     }
 }
