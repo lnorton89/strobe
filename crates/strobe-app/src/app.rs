@@ -5441,6 +5441,9 @@ impl Running {
         } else {
             dt
         };
+        // One run clock for the synthetic track, whatever the scenes'
+        // own clocks do (D701).
+        self.audio.advance(heard_dt);
         if self.song.step(heard_dt, &mut self.audio) {
             if self.stack.show.is_some() {
                 self.run_show(Show::song_changed);
