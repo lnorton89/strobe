@@ -173,6 +173,7 @@ struct Compiled {
     framecount: Loc,
     date: Loc,
     fit_or_fill: Loc,
+    import_clock: Loc,
     passindex: Loc,
     mouse: [Loc; 4],
     media_type: Loc,
@@ -249,6 +250,9 @@ pub struct ScenePlayer {
     /// The Fit or Fill meta control (`_Fit_or_Fill`): fill (cover) unless
     /// the host says fit (D578).
     fill: bool,
+    /// A Shadertoy import's `iTime` as the host sums it (I-08), or `None`
+    /// to leave the import on its clock pass.
+    import_clock: Option<f32>,
     /// Uniforms a script creates, declared in every pass program.
     extras: Vec<(String, ExtraType)>,
     /// This frame's values for `extras`, in the same order.
@@ -569,6 +573,7 @@ impl ScenePlayer {
             audio,
             date: None,
             fill: true,
+            import_clock: None,
             extras: extras.to_vec(),
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
@@ -849,6 +854,13 @@ impl ScenePlayer {
     /// `false` fits it inside, letterboxed.
     pub fn set_fill(&mut self, fill: bool) {
         self.fill = fill;
+    }
+
+    /// Sets a Shadertoy import's `iTime` as the host sums it in `f64`
+    /// (`strobe_ImportClock`, D701, I-08), or `None` to leave the import on
+    /// its own clock pass. A scene that does not read it ignores it.
+    pub fn set_import_clock(&mut self, time: Option<f32>) {
+        self.import_clock = time;
     }
 
     /// The resolution the final pass renders at, which is what
@@ -1342,6 +1354,10 @@ impl ScenePlayer {
         if let Some(loc) = &program.fit_or_fill {
             gl.uniform_f32(loc, f32::from(u8::from(self.fill)));
         }
+        if let Some(loc) = &program.import_clock {
+            let value = self.import_clock.map_or([0.0, 0.0], |time| [time, 1.0]);
+            gl.uniform_vec2(loc, value);
+        }
         if let Some(loc) = &program.passindex {
             gl.uniform_i32(loc, index as i32);
         }
@@ -1758,6 +1774,7 @@ fn finish_program(
         framecount: loc("FRAMECOUNT"),
         date: loc("strobe_Date"),
         fit_or_fill: loc("_Fit_or_Fill"),
+        import_clock: loc("strobe_ImportClock"),
         passindex: loc("PASSINDEX"),
         mouse: [loc("_mouse"), loc("_click"), loc("_muv"), loc("_muvc")],
         media_type: loc("syn_MediaType"),

@@ -217,6 +217,10 @@ pub fn fragment(request: &Request<'_>) -> String {
     // scene can read it (R16): 1 covers the frame with a picture, 0 fits it
     // inside (D578). `_ratioFix` reads it.
     out.push_str("uniform float _Fit_or_Fill;\n");
+    // A Shadertoy import's `iTime`, summed by the host in f64: `x` the time,
+    // `y` 1 when the host sets it (D701, I-08). Unset, an import reads its
+    // clock pass as before.
+    out.push_str("uniform vec2 strobe_ImportClock;\n");
     for name in SCALARS {
         let _ = writeln!(out, "uniform float {name};");
     }
@@ -601,6 +605,7 @@ mod tests {
             "uniform sampler2D strobe_ShadertoyAudio;",
             "uniform vec4 strobe_Date;",
             "uniform float _Fit_or_Fill;",
+            "uniform vec2 strobe_ImportClock;",
         ] {
             assert!(src.contains(decl), "missing `{decl}`");
         }

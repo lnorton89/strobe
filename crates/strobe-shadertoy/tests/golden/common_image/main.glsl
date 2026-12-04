@@ -4,7 +4,7 @@
 vec2 strobe_fragCoord = vec2(0.0);
 vec4 strobe_clock = texelFetch(st_clock, ivec2(0, 0), 0);
 vec3 strobe_iResolution = vec3(RENDERSIZE, 1.0);
-float strobe_iTime = strobe_clock.x;
+float strobe_iTime = (strobe_ImportClock.y > 0.5 ? strobe_ImportClock.x : strobe_clock.x);
 void strobe_begin() {
     strobe_fragCoord = (gl_FragCoord.xy - 0.5 * RENDERSIZE) / st_zoom + 0.5 * RENDERSIZE;
 }
