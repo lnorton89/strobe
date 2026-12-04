@@ -480,7 +480,10 @@ impl MacroSet {
             m.glide = clean_glide(m.glide);
             m.color = m.color.filter(|c| *c < COLOURS);
         }
-        let mut seen = std::collections::HashSet::new();
+        // An unreadable entry's id is taken: a readable macro sharing it
+        // would be shadowed by it in a mapping, so the readable one moves.
+        let mut seen: std::collections::HashSet<u32> =
+            self.unreadable.iter().filter_map(Unreadable::id).collect();
         let mut stale = Vec::new();
         for (index, m) in self.macros.iter().enumerate() {
             if m.id == 0 || !seen.insert(m.id) {
