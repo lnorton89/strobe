@@ -703,8 +703,20 @@ fn macros_group(
                 .description("This version of Strobe cannot read this macro.")
                 .note(&note, theme.text_muted);
             group.row(row, |ui| {
-                if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro").clicked() {
-                    forget = Some(index);
+                if map.confirm_forget == Some(index) {
+                    if widgets::button(ui, theme, None, "Keep").clicked() {
+                        map.confirm_forget = None;
+                    }
+                    if widgets::button(ui, theme, Some(Icon::Close), "Delete for good")
+                        .on_hover_text("It cannot be read back: a newer Strobe wrote it")
+                        .clicked()
+                    {
+                        forget = Some(index);
+                    }
+                } else if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro")
+                    .clicked()
+                {
+                    map.confirm_forget = Some(index);
                 }
             });
         }
@@ -714,6 +726,7 @@ fn macros_group(
     }
     if let Some(index) = forget {
         remote.engine.macros.forget_unreadable(index);
+        map.confirm_forget = None;
     }
     if let Some(id) = remove {
         remote.engine.macros.remove(id);

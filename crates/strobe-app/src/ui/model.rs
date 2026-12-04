@@ -617,6 +617,10 @@ pub struct MapUi {
     pub selected: Option<usize>,
     /// The macro row whose options are open.
     pub selected_macro: Option<u32>,
+    /// The unreadable macro whose deletion waits for a second click: the
+    /// one copy of a macro a newer version wrote is not lost to a slip
+    /// (D713).
+    pub confirm_forget: Option<usize>,
     /// The search box.
     pub search: String,
     /// The OSC port field while it is being edited.
