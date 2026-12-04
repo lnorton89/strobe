@@ -80,6 +80,12 @@ const WAVE_LEN: usize = 1024;
 /// half its amplitude in the positive-frequency bin.
 const MAG_SCALE: f32 = 4.0 / FFT_LEN as f32;
 
+/// The Shadertoy slice's Blackman magnitudes, on [`MAG_SCALE`]'s footing:
+/// Blackman's coherent gain is 0.42 of the window's length where Hann's is
+/// 0.5, so this keeps a sine's peak bin where the Hann spectrum puts it and
+/// changes only the shape (the leakage), not the level.
+const BLACKMAN_SCALE: f32 = MAG_SCALE * 0.5 / 0.42;
+
 /// The longest `dt` honoured. A stalled caller must not make clocks leap or
 /// followers snap on resuming.
 const MAX_DT: f32 = 0.25;
@@ -216,6 +222,9 @@ pub struct Analyzer {
     fft_scratch: Vec<Complex<f32>>,
     /// This hop's magnitudes.
     magnitude: Vec<f32>,
+    /// This hop's magnitudes under a Blackman window, as the browser's
+    /// `AnalyserNode` takes them, for the Shadertoy slice (R26).
+    blackman: Vec<f32>,
     /// The previous hop's magnitudes.
     previous_magnitude: Vec<f32>,
     /// The latest waveform samples.
@@ -348,6 +357,7 @@ impl Analyzer {
             fft,
             window,
             magnitude: vec![0.0; bins],
+            blackman: vec![0.0; bins],
             previous_magnitude: vec![0.0; bins],
             wave: vec![0.0; WAVE_LEN],
             silent_magnitude: vec![0.0; bins],
@@ -421,6 +431,7 @@ impl Analyzer {
         self.hop_end = 0;
         self.dc = DcBlocker::new(sample_rate);
         self.magnitude.fill(0.0);
+        self.blackman.fill(0.0);
         self.previous_magnitude.fill(0.0);
         self.tempo.set_rate(1.0 / self.hop_dt);
         self.spectra = Spectra::new(self.layout, sample_rate, bins);
@@ -596,6 +607,7 @@ impl Analyzer {
         for (m, c) in self.magnitude.iter_mut().zip(&self.fft_out) {
             *m = (c.re * c.re + c.im * c.im).sqrt() * MAG_SCALE;
         }
+        blackman_from_hann(&self.fft_out, &mut self.blackman);
 
         let reading = self
             .bands
@@ -823,13 +835,46 @@ impl Analyzer {
 
         // A stalled input draws silence, as the levels already fall to it;
         // the hop's own magnitudes stay put for the next hop's flux.
-        let magnitude = if self.starved > STARVE_AFTER {
-            &self.silent_magnitude
+        let (magnitude, blackman) = if self.starved > STARVE_AFTER {
+            (&self.silent_magnitude, &self.silent_magnitude)
         } else {
-            &self.magnitude
+            (&self.magnitude, &self.blackman)
         };
         self.spectra
-            .update(magnitude, &self.wave, dt, &mut self.frame);
+            .update(magnitude, blackman, &self.wave, dt, &mut self.frame);
+    }
+}
+
+/// The Blackman-windowed magnitudes of a block from its Hann-windowed
+/// spectrum `hann`, into `out` on [`BLACKMAN_SCALE`].
+///
+/// Both windows are periodic sums of cosines, so the browser's Blackman
+/// (0.42, 0.5, 0.08) is Hann times `0.68 - 0.32 cos`, which in frequency is a
+/// three-tap kernel on the complex bins: `0.68 H[k] - 0.16 (H[k-1] + H[k+1])`.
+/// That is exact, and costs a pass over the bins instead of a second
+/// transform. Past either end the spectrum of a real block mirrors as its
+/// conjugate. No allocation.
+fn blackman_from_hann(hann: &[Complex<f32>], out: &mut [f32]) {
+    let n = hann.len();
+    let at = |k: isize| -> Complex<f32> {
+        let mirrored = if k < 0 {
+            k.unsigned_abs()
+        } else if k as usize >= n {
+            (2 * (n - 1)).saturating_sub(k as usize)
+        } else {
+            k as usize
+        };
+        let value = hann.get(mirrored).copied().unwrap_or_default();
+        if k < 0 || k as usize >= n {
+            value.conj()
+        } else {
+            value
+        }
+    };
+    for (k, slot) in out.iter_mut().enumerate().take(n) {
+        let k = k as isize;
+        let b = at(k) * 0.68 - (at(k - 1) + at(k + 1)) * 0.16;
+        *slot = b.norm() * BLACKMAN_SCALE;
     }
 }
 
@@ -840,5 +885,87 @@ impl std::fmt::Debug for Analyzer {
             .field("layout", &self.layout)
             .field("bpm", &self.bpm)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The magnitudes of `block` under a periodic window `w`, on `scale`.
+    fn windowed(block: &[f32], w: impl Fn(f32) -> f32, scale: f32) -> anyhow::Result<Vec<f32>> {
+        let n = block.len();
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(n);
+        let mut input: Vec<f32> = (0..n)
+            .map(|i| block.get(i).copied().unwrap_or(0.0) * w(TAU * i as f32 / n as f32))
+            .collect();
+        let mut output = fft.make_output_vec();
+        fft.process(&mut input, &mut output)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok(output.iter().map(|c| c.norm() * scale).collect())
+    }
+
+    #[test]
+    fn the_blackman_slice_from_the_hann_spectrum_is_a_blackman_transform() -> anyhow::Result<()> {
+        // Two tones and a little noise-like ripple, with energy at both ends.
+        let block: Vec<f32> = (0..FFT_LEN)
+            .map(|i| {
+                let t = i as f32;
+                0.6 * (t * 0.031).sin()
+                    + 0.3 * (t * 1.7).cos()
+                    + 0.05 * ((t * t) * 0.001).sin()
+                    + 0.1
+            })
+            .collect();
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(FFT_LEN);
+        let mut input: Vec<f32> = block
+            .iter()
+            .enumerate()
+            .map(|(i, x)| x * (0.5 - 0.5 * (TAU * i as f32 / FFT_LEN as f32).cos()))
+            .collect();
+        let mut hann = fft.make_output_vec();
+        fft.process(&mut input, &mut hann)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let mut derived = vec![0.0; hann.len()];
+        blackman_from_hann(&hann, &mut derived);
+
+        let direct = windowed(
+            &block,
+            |a| 0.42 - 0.5 * a.cos() + 0.08 * (2.0 * a).cos(),
+            BLACKMAN_SCALE,
+        )?;
+        let worst = derived
+            .iter()
+            .zip(&direct)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            worst < 1e-3,
+            "the three-tap kernel matches a direct Blackman transform: off by {worst}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_sine_peaks_at_the_same_level_under_either_window() -> anyhow::Result<()> {
+        // A sine centred on bin 100, at full scale.
+        let block: Vec<f32> = (0..FFT_LEN)
+            .map(|i| (TAU * 100.0 * i as f32 / FFT_LEN as f32).sin())
+            .collect();
+        let hann = windowed(&block, |a| 0.5 - 0.5 * a.cos(), MAG_SCALE)?;
+        let blackman = windowed(
+            &block,
+            |a| 0.42 - 0.5 * a.cos() + 0.08 * (2.0 * a).cos(),
+            BLACKMAN_SCALE,
+        )?;
+        let (h, b) = (
+            hann.get(100).copied().unwrap_or(0.0),
+            blackman.get(100).copied().unwrap_or(0.0),
+        );
+        assert!(
+            (h - 1.0).abs() < 1e-3 && (b - 1.0).abs() < 1e-3,
+            "both read 1.0 at the peak: hann {h}, blackman {b}"
+        );
+        Ok(())
     }
 }

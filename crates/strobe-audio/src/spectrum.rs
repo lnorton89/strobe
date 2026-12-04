@@ -57,9 +57,14 @@ const JUICED_ATTACK: f32 = 0.03;
 /// See [`JUICED_ATTACK`].
 const JUICED_RELEASE: f32 = 0.2;
 
-/// The Shadertoy rows are smoothed like the browser analyser's 0.8
-/// smoothing constant at about 43 fps: roughly 0.1 s.
-const SHADERTOY_TAU: f32 = 0.1;
+/// The browser analyser's default `smoothingTimeConstant`: each reading
+/// keeps 0.8 of the last one, on linear magnitudes, once per frame read.
+const SHADERTOY_SMOOTHING: f32 = 0.8;
+
+/// The frame rate [`SHADERTOY_SMOOTHING`] is applied at: a page reads the
+/// analyser once per animation frame, 60 a second. At other rates the
+/// constant is scaled to cover the same wall-clock time, about 0.075 s.
+const SHADERTOY_SMOOTHING_FPS: f32 = 60.0;
 
 /// Which FFT bins feed one texel.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,13 +106,19 @@ impl Span {
 
     /// Reads this span from a decibel-per-bin array.
     fn read(self, db: &[f32]) -> f32 {
+        self.read_or(db, DB_RANGE.0)
+    }
+
+    /// [`Span::read`] over any per-bin values, `missing` where a bin is out
+    /// of range.
+    fn read_or(self, values: &[f32], missing: f32) -> f32 {
         match self {
-            Self::Peak { first, last } => db.get(first..last).map_or(DB_RANGE.0, |bins| {
+            Self::Peak { first, last } => values.get(first..last).map_or(missing, |bins| {
                 bins.iter().copied().fold(f32::MIN, f32::max)
             }),
             Self::Blend { bin, t } => {
-                let a = db.get(bin).copied().unwrap_or(DB_RANGE.0);
-                let b = db.get(bin + 1).copied().unwrap_or(a);
+                let a = values.get(bin).copied().unwrap_or(missing);
+                let b = values.get(bin + 1).copied().unwrap_or(a);
                 a + (b - a) * t
             }
         }
@@ -147,7 +158,8 @@ pub(crate) struct Spectra {
     scratch: Vec<f32>,
     /// Scratch for the smooth channel.
     scratch_b: Vec<f32>,
-    /// Shadertoy spectrum values after temporal smoothing.
+    /// Shadertoy magnitudes after temporal smoothing, linear, as the
+    /// browser analyser smooths them before its decibels.
     toy_state: Vec<f32>,
     /// Box-blur radius for the smooth channel, in texels.
     blur_radius: usize,
@@ -196,11 +208,13 @@ impl Spectra {
     }
 
     /// Rebuilds the spectrum, waveform and Shadertoy data in `frame` from
-    /// this hop's magnitudes and the latest samples. `dt` drives the
-    /// temporal smoothing. No allocation.
+    /// this hop's magnitudes (`blackman`: the same block under the browser
+    /// analyser's window, for the Shadertoy row) and the latest samples.
+    /// `dt` drives the temporal smoothing. No allocation.
     pub(crate) fn update(
         &mut self,
         magnitude: &[f32],
+        blackman: &[f32],
         wave: &[f32],
         dt: f32,
         frame: &mut AudioFrame,
@@ -247,20 +261,18 @@ impl Spectra {
             texel[3] = (0.5 + 0.5 * wave_mean(wave, spectrum_len, i)).clamp(0.0, 1.0);
         }
 
-        // Shadertoy: row 0 spectrum in the browser's dB window, row 1 wave.
+        // Shadertoy: row 0 spectrum as the browser analyser makes it (a
+        // Blackman window, linear smoothing, then its dB window), row 1 wave.
         let width = self.toy_state.len();
-        for (i, span) in self.toy.iter().enumerate() {
-            let target = unit_db(
-                span.read(&self.db) + SHADERTOY_DB_OFFSET,
-                SHADERTOY_DB_RANGE,
-            );
-            if let Some(state) = self.toy_state.get_mut(i) {
-                *state += (target - *state) * blend(dt, SHADERTOY_TAU);
-            }
+        let keep = SHADERTOY_SMOOTHING.powf(dt.max(0.0) * SHADERTOY_SMOOTHING_FPS);
+        for (span, state) in self.toy.iter().zip(self.toy_state.iter_mut()) {
+            let target = span.read_or(blackman, 0.0);
+            *state = keep * *state + (1.0 - keep) * target;
         }
         let (spectrum_row, wave_row) = frame.shadertoy.split_at_mut(width);
         for (byte, state) in spectrum_row.iter_mut().zip(&self.toy_state) {
-            *byte = (state.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let db = 8.685_89 * state.max(1e-9).ln() + SHADERTOY_DB_OFFSET;
+            *byte = (unit_db(db, SHADERTOY_DB_RANGE) * 255.0).round() as u8;
         }
         for (i, byte) in wave_row.iter_mut().enumerate() {
             *byte = ((0.5 + 0.5 * wave_mean(wave, width, i)).clamp(0.0, 1.0) * 255.0).round() as u8;
