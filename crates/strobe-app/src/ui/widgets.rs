@@ -158,31 +158,43 @@ pub fn nav_item(
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
     let painter = ui.painter();
 
-    let id = egui::Id::unique(("nav", label));
-    let fill = selection_fill(
-        ui,
-        theme,
-        response.id,
-        active,
-        enabled && response.hovered(),
-        theme.app,
-    );
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    if active {
-        accent_bar(ui, painter, id, rect, Bar::Inset, theme.accent);
-    }
-
-    let colour = if !enabled {
-        theme.text_faint
-    } else if active {
-        theme.accent
-    } else {
-        theme.text_muted
-    };
+    // The M3 navigation-rail item: a 56x32 pill in the secondary
+    // container colour behind the icon marks the destination (it grows out
+    // from the centre), the hover state layer sits on the same pill, and
+    // the label sits under it. No accent bar.
+    const INDICATOR: Vec2 = Vec2::new(56.0, 32.0);
     let icon_centre = if show_label {
         egui::pos2(rect.center().x, rect.top() + 18.0)
     } else {
         rect.center()
+    };
+    let grown = motion::toggle(ui.ctx(), response.id.with("active"), active, motion::QUICK);
+    let hovered = hover_t(ui, response.id, enabled && response.hovered());
+    let pill = Rect::from_center_size(
+        icon_centre,
+        Vec2::new(INDICATOR.x * grown.max(0.5), INDICATOR.y),
+    );
+    let pill_radius = CornerRadius::same((INDICATOR.y / 2.0) as u8);
+    if grown > 0.0 {
+        painter.rect_filled(
+            pill,
+            pill_radius,
+            theme::rgb(theme.app.lerp(theme.selection, grown)),
+        );
+    }
+    if hovered > 0.0 {
+        painter.rect_filled(
+            Rect::from_center_size(icon_centre, INDICATOR),
+            pill_radius,
+            theme::translucent(theme.text, (hovered * 0.08 * 255.0) as u8),
+        );
+    }
+    let colour = if !enabled {
+        theme.text_faint
+    } else if active {
+        theme.selection_text
+    } else {
+        theme.text_muted
     };
     icons::paint(
         painter,
@@ -204,15 +216,12 @@ pub fn nav_item(
 
 /// A borderless square icon button, for the title bar and toolbars.
 pub fn icon_button(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-    let fill = hover_fill(ui, response.id, response.hovered(), theme.app, theme.hover);
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(icons::INLINE)),
-        icon,
-        theme::rgb(theme.text),
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let response = ui.add(
+        egui_material3::MaterialIconButton::standard(super::m3::symbol(icon).1)
+            .size(egui_material3::IconButtonSize::ExtraSmall)
+            .min_touch_target(false)
+            .label(tooltip),
     );
     super::help::hovered(response, tooltip)
 }
@@ -272,69 +281,36 @@ pub fn tool_button_fitted(
     tooltip: &str,
     labelled: bool,
 ) -> Response {
-    let font = TextStyle::Button.resolve(ui.style());
-    let colour = if active { theme.accent } else { theme.text };
-    let galley = ui.painter().layout_no_wrap(
-        if labelled {
-            label.to_string()
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let (name, glyph) = super::m3::symbol(icon);
+    let response = if labelled {
+        let button = if active {
+            egui_material3::MaterialButton::filled_tonal(label)
         } else {
-            String::new()
-        },
-        font,
-        theme::rgb(colour),
-    );
-    let width = if labelled {
-        SPACE_SM * 2.0 + icons::INLINE + SPACE_XS + galley.size().x
+            egui_material3::MaterialButton::outlined(label)
+        };
+        ui.add(
+            button
+                .size(egui_material3::ButtonSize::ExtraSmall)
+                .leading_icon(name)
+                .selected(active),
+        )
     } else {
-        SPACE_SM * 2.0 + icons::INLINE
+        let button = if active {
+            egui_material3::MaterialIconButton::filled_tonal(glyph)
+        } else {
+            egui_material3::MaterialIconButton::outlined(glyph)
+        };
+        ui.add(
+            button
+                .size(egui_material3::IconButtonSize::ExtraSmall)
+                .min_touch_target(false)
+                .label(label),
+        )
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
-    let rest = if active {
-        theme.accent_soft
-    } else {
-        theme.raised
-    };
-    let lifted = if active {
-        theme.accent_soft
-    } else {
-        theme.hover
-    };
-    let fill = hover_fill(ui, response.id, response.hovered(), rest, lifted);
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    if active {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(RADIUS),
-            Stroke::new(1.0, theme::rgb(theme.accent)),
-            StrokeKind::Inside,
-        );
-    }
-    icons::paint(
-        painter,
-        Rect::from_center_size(
-            egui::pos2(
-                rect.left() + SPACE_SM + icons::INLINE / 2.0,
-                rect.center().y,
-            ),
-            Vec2::splat(icons::INLINE),
-        ),
-        icon,
-        theme::rgb(colour),
-    );
-    painter.galley(
-        egui::pos2(
-            rect.left() + SPACE_SM + icons::INLINE + SPACE_XS,
-            rect.center().y - galley.size().y / 2.0,
-        ),
-        galley,
-        theme::rgb(colour),
-    );
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, label));
     if labelled || !response.hovered() {
         super::help::hovered(response, tooltip)
     } else {
-        // The words the button no longer shows, built only while hovered.
         super::help::hovered(response, &format!("{label}. {tooltip}"))
     }
 }
@@ -359,34 +335,18 @@ pub fn transport_button(
     look: Look,
     tooltip: &str,
 ) -> Response {
-    let sense = match look {
-        Look::Unavailable => Sense::hover(),
-        Look::Normal | Look::Active => Sense::click(),
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let glyph = super::m3::symbol(icon).1;
+    let button = match look {
+        Look::Normal => egui_material3::MaterialIconButton::filled_tonal(glyph),
+        Look::Active => egui_material3::MaterialIconButton::filled(glyph),
+        Look::Unavailable => egui_material3::MaterialIconButton::standard(glyph).enabled(false),
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(theme::TRANSPORT_BUTTON), sense);
-    let (rest, lifted, mark) = match look {
-        Look::Normal => (theme.raised, theme.hover, theme.text),
-        Look::Active => (theme.accent_soft, theme.accent_soft, theme.accent),
-        Look::Unavailable => (theme.panel, theme.panel, theme.text_faint),
-    };
-    let fill = hover_fill(ui, response.id, response.hovered(), rest, lifted);
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    let outline = match look {
-        Look::Active => theme.accent,
-        Look::Normal | Look::Unavailable => theme.border,
-    };
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(RADIUS),
-        Stroke::new(1.0, theme::rgb(outline)),
-        StrokeKind::Inside,
-    );
-    icons::paint(
-        painter,
-        Rect::from_center_size(rect.center(), Vec2::splat(icons::TRANSPORT)),
-        icon,
-        theme::rgb(mark),
+    let response = ui.add(
+        button
+            .size(theme::TRANSPORT_BUTTON)
+            .min_touch_target(false)
+            .label(tooltip),
     );
     super::help::hovered(response, tooltip)
 }
@@ -443,27 +403,11 @@ pub fn blackout_button(ui: &mut Ui, theme: &Palette, on: bool, tooltip: &str) ->
 
 /// A primary (accent-filled) button.
 pub fn primary_button(ui: &mut Ui, theme: &Palette, label: &str) -> Response {
-    let font = TextStyle::Button.resolve(ui.style());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), font, theme::rgb(theme.text_on_accent));
-    let size = galley.size() + Vec2::new(SPACE_MD * 2.0, SPACE_SM);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = hover_fill(
-        ui,
-        response.id,
-        response.hovered(),
-        theme.accent,
-        theme.accent_hover,
-    );
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        theme::rgb(theme.text_on_accent),
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    ui.add(
+        egui_material3::MaterialButton::filled(label).size(egui_material3::ButtonSize::ExtraSmall),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The Browse button beside a path field (D470): disabled while a dialog
@@ -483,51 +427,72 @@ pub const BUTTON_HEIGHT: f32 = 26.0;
 
 /// A secondary button: raised surface, outlined, an optional leading icon.
 pub fn button(ui: &mut Ui, theme: &Palette, icon: Option<Icon>, label: &str) -> Response {
-    let font = TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, theme::rgb(theme.text));
-    let lead = if icon.is_some() {
-        icons::INLINE + SPACE_XS
-    } else {
-        0.0
-    };
-    let size = Vec2::new(galley.size().x + lead + SPACE_MD * 2.0, BUTTON_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = hover_fill(
-        ui,
-        response.id,
-        response.hovered(),
-        theme.raised,
-        theme.hover,
-    );
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), fill);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(RADIUS),
-        Stroke::new(1.0, theme::rgb(theme.border)),
-        StrokeKind::Inside,
-    );
-    let mut x = rect.left() + SPACE_MD;
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let mut button = egui_material3::MaterialButton::outlined(label)
+        .size(egui_material3::ButtonSize::ExtraSmall);
     if let Some(icon) = icon {
-        icons::paint(
-            painter,
-            Rect::from_center_size(
-                egui::pos2(x + icons::INLINE / 2.0, rect.center().y),
-                Vec2::splat(icons::INLINE),
-            ),
-            icon,
-            theme::rgb(theme.text),
-        );
-        x += lead;
+        button = button.leading_icon(super::m3::symbol(icon).0);
     }
-    painter.galley(
-        egui::pos2(x, rect.center().y - galley.size().y / 2.0),
-        galley,
-        theme::rgb(theme.text),
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A text button (M3's lowest-emphasis button): a label, an optional
+/// leading icon, no container until hovered. For the third action in a row
+/// and actions inside dense rows.
+pub fn text_button(ui: &mut Ui, icon: Option<Icon>, label: &str) -> Response {
+    let mut button = egui_material3::MaterialButton::text(label);
+    if let Some(icon) = icon {
+        button = button.leading_icon(super::m3::symbol(icon).0);
+    }
+    ui.add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// An entry in a context menu or popup menu: M3's menu item, the menu's full
+/// width, faint and unclickable when `enabled` is false. It does not close
+/// the menu: the caller calls `ui.close()` when it acts.
+pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, enabled: bool) -> Response {
+    let mut item = egui_material3::MaterialMenuItem::new(label).enabled(enabled);
+    if let Some(icon) = icon {
+        item = item.leading_icon(super::m3::symbol(icon).0);
+    }
+    ui.add(item)
+}
+
+/// A dropdown (M3's outlined select) choosing `current` from `options`,
+/// each a value and its label, `width` wide. The response is marked
+/// changed when the choice changed. `id` keeps two selects apart. A value
+/// not among the options shows as none chosen.
+pub fn select<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    current: &mut T,
+    options: &[(T, &str)],
+    width: f32,
+) -> Response {
+    select_with_placeholder(ui, id, current, options, width, "")
+}
+
+/// [`select`] that shows `placeholder` while `current` is none of the
+/// options (a monitor not chosen yet), rather than the library's generic
+/// "Select an option".
+pub fn select_with_placeholder<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    id: impl egui::AsIdSalt,
+    current: &mut T,
+    options: &[(T, &str)],
+    width: f32,
+    placeholder: &str,
+) -> Response {
+    let mut select = egui_material3::MaterialSelect::for_value(current)
+        .id_salt(id)
+        .width(width)
+        .options(options.iter().map(|(value, label)| (value.clone(), *label)));
+    if !placeholder.is_empty() {
+        select = select.placeholder(placeholder);
+    }
+    ui.add(select)
 }
 
 /// One cell of a [`segmented`] switch: its icon, its label and its
@@ -547,82 +512,22 @@ pub fn segmented(
     active: usize,
     cell: f32,
 ) -> Option<usize> {
-    const HEIGHT: f32 = 30.0;
-    let count = segments.len().max(1) as f32;
-    let (track, _) = ui.allocate_exact_size(Vec2::new(cell * count, HEIGHT), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(track, CornerRadius::same(RADIUS), theme::rgb(theme.app));
-    painter.rect_stroke(
-        track,
-        CornerRadius::same(RADIUS),
-        Stroke::new(1.0, theme::rgb(theme.border)),
-        StrokeKind::Inside,
-    );
-    let font = TextStyle::Button.resolve(ui.style());
-    let mut clicked = None;
-    for (index, (icon, label, tooltip)) in segments.iter().enumerate() {
-        let rect = Rect::from_min_size(
-            egui::pos2(track.left() + cell * index as f32, track.top()),
-            Vec2::new(cell, HEIGHT),
-        )
-        .shrink(2.0);
-        let response = ui.interact(rect, egui::Id::unique((id, index)), Sense::click());
-        let on = index == active;
-        let fill = if on {
-            theme::rgb(theme.accent)
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let mut selected = active;
+    let mut group = egui_material3::SegmentedButton::single(&mut selected)
+        .id_salt(id)
+        .show_check(false);
+    for (icon, label, tooltip) in segments {
+        let fits = cell >= 96.0;
+        let segment = if fits {
+            egui_material3::Segment::new(*label).icon(super::m3::symbol(*icon).1)
         } else {
-            hover_fill(ui, response.id, response.hovered(), theme.app, theme.hover)
+            egui_material3::Segment::icon_only(super::m3::symbol(*icon).1, *label)
         };
-        let ink = theme::rgb(if on {
-            theme.text_on_accent
-        } else {
-            theme.text_muted
-        });
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(RADIUS - 1), fill);
-        if response.has_focus() {
-            painter.rect_stroke(
-                rect,
-                CornerRadius::same(RADIUS - 1),
-                Stroke::new(1.5, theme::rgb(theme.accent_hover)),
-                StrokeKind::Inside,
-            );
-        }
-        // Laid out each frame as every label is; egui caches the galley.
-        let galley = painter.layout_no_wrap((*label).to_owned(), font.clone(), ink);
-        let labelled = galley.size().x + icons::INLINE + SPACE_XS + SPACE_SM * 2.0 <= rect.width();
-        let content = if labelled {
-            icons::INLINE + SPACE_XS + galley.size().x
-        } else {
-            icons::INLINE
-        };
-        let x = rect.center().x - content / 2.0;
-        icons::paint(
-            painter,
-            Rect::from_center_size(
-                egui::pos2(x + icons::INLINE / 2.0, rect.center().y),
-                Vec2::splat(icons::INLINE),
-            ),
-            *icon,
-            ink,
-        );
-        if labelled {
-            painter.galley(
-                egui::pos2(
-                    x + icons::INLINE + SPACE_XS,
-                    rect.center().y - galley.size().y / 2.0,
-                ),
-                galley,
-                ink,
-            );
-        }
-        let response =
-            super::help::hovered(response, tooltip).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.clicked() {
-            clicked = Some(index);
-        }
+        group = group.segment(segment.hover_text(*tooltip));
     }
-    clicked
+    let response = group.show(ui);
+    (response.response.changed() && selected != active).then_some(selected)
 }
 
 /// A key, drawn as a key cap: outlined, in the monospace face, in `colour`.
@@ -665,6 +570,17 @@ pub fn chip(ui: &mut Ui, text: &str, fill: Rgb, text_color: Rgb) -> Response {
 /// wash behind them.
 pub fn status_chip(ui: &mut Ui, icon: Icon, text: &str, color: Rgb) -> Response {
     status_chip_over(ui, icon, text, color, None)
+}
+
+/// The width [`status_chip`] takes for `text`, so a row can leave out a chip
+/// that has no room rather than draw it under its neighbours.
+#[must_use]
+pub fn status_chip_width(ui: &Ui, text: &str) -> f32 {
+    let font = TextStyle::Small.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, egui::Color32::PLACEHOLDER);
+    galley.size().x + icons::DISCLOSURE + SPACE_XS + SPACE_SM * 2.0
 }
 
 /// [`status_chip`] for a chip that sits over a picture: `plate` is the

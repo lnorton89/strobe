@@ -264,12 +264,12 @@ fn web(ui: &mut Ui, theme: &Palette, panel: &ProjectorPanel<'_>, actions: &mut V
 
 /// A password field: dots, unless the field is being edited.
 fn secret(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str) {
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
     ui.add(
-        egui::TextEdit::singleline(text)
+        egui_material3::MaterialInput::outlined(text)
             .password(true)
-            .hint_text(egui::RichText::new(hint).color(theme::rgb(theme.text_faint)))
-            .desired_width(FIELD)
-            .margin(theme::margin_xy(theme::SPACE_SM, theme::SPACE_XS)),
+            .placeholder(hint)
+            .width(FIELD),
     );
 }
 

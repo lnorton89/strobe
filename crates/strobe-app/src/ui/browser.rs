@@ -89,6 +89,10 @@ use std::borrow::Cow;
 /// The id of the search field, so a command can focus it.
 pub const SEARCH_ID: &str = "browser-search";
 
+/// The corner radius of a scene card and the preview card: M3's medium
+/// shape, 12 dp.
+const CARD_RADIUS: u8 = 12;
+
 /// How large the grid's cards are (D282). One setting for the grid, saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum CardSize {
@@ -262,46 +266,19 @@ const HEADER_TWO_ROWS: f32 = 560.0;
 /// one group in one border, so they read as the grid's filters rather
 /// than five unrelated controls (UI_REVIEW, Library).
 fn filter_group(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
-    /// What the group takes: the two lists, the two square buttons, the
-    /// divider, the gaps between them, the margin and the border.
-    const WIDTH: f32 = SORT_WIDTH + 26.0 + 26.0 + 1.0 + SHOW_WIDTH + 2.0 * 4.0 + 6.0;
+    /// What the group takes: the two lists, the two square buttons and the
+    /// gaps between them.
+    const WIDTH: f32 = SORT_WIDTH + 26.0 + 26.0 + SHOW_WIDTH + 2.0 * 4.0 + 6.0;
     // A fixed allocation, laid out left to right even inside the header's
     // right-to-left row: a left-to-right child there claims the whole row.
     ui.allocate_ui_with_layout(
         Vec2::new(WIDTH, 30.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            egui::Frame::new()
-                .fill(theme::rgb(theme.raised))
-                .stroke(Stroke::new(1.0, theme::rgb(theme.border)))
-                .corner_radius(CornerRadius::same(theme::RADIUS))
-                .inner_margin(theme::margin(2.0))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // The two lists sit flat inside the group's border.
-                    let fill = theme::rgb(theme.raised);
-                    let widgets = &mut ui.visuals_mut().widgets;
-                    for state in [&mut widgets.inactive, &mut widgets.noninteractive] {
-                        state.bg_stroke = Stroke::NONE;
-                        state.weak_bg_fill = fill;
-                    }
-                    ui.horizontal(|ui| {
-                        sort_controls(ui, model, theme);
-                        divider(ui, theme);
-                        show_control(ui, model);
-                    });
-                });
+            ui.spacing_mut().item_spacing.x = 2.0;
+            sort_controls(ui, model, theme);
+            show_control(ui, model);
         },
-    );
-}
-
-/// A thin upright line between the filter group's parts.
-fn divider(ui: &mut Ui, theme: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-    ui.painter().vline(
-        rect.center().x,
-        rect.y_range(),
-        Stroke::new(1.0, theme::rgb(theme.border)),
     );
 }
 
@@ -360,36 +337,27 @@ fn thumbnails_button(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &
     }
 }
 
-/// The S, M and L card sizes, in a right-to-left layout.
+/// The S, M and L card sizes, in a right-to-left layout: an M3 segmented
+/// button with text cells (the shared `widgets::segmented` takes icons).
 fn size_switch(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
-    // Largest first, so they read S M L left to right.
-    for size in CardSize::ALL.iter().rev() {
-        let active = model.ui.browser.cards == *size;
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::click());
-        let fill = if active { theme.accent } else { theme.raised };
-        let fill = widgets::hover_fill(
-            ui,
-            response.id,
-            response.hovered(),
-            fill,
-            if active { theme.accent } else { theme.hover },
-        );
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            size.letter(),
-            egui::TextStyle::Small.resolve(ui.style()),
-            theme::rgb(if active {
-                theme.text_on_accent
-            } else {
-                theme.text
-            }),
-        );
-        if super::help::hovered(response, size.tooltip()).clicked() {
-            model.ui.browser.cards = *size;
-        }
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let mut selected = CardSize::ALL
+        .iter()
+        .position(|size| *size == model.ui.browser.cards)
+        .unwrap_or(0);
+    let before = selected;
+    let mut group = egui_material3::SegmentedButton::single(&mut selected)
+        .id_salt("library-size")
+        .show_check(false);
+    for size in CardSize::ALL {
+        group =
+            group.segment(egui_material3::Segment::new(size.letter()).hover_text(size.tooltip()));
+    }
+    group.show(ui);
+    if selected != before
+        && let Some(size) = CardSize::ALL.get(selected)
+    {
+        model.ui.browser.cards = *size;
     }
 }
 
@@ -450,7 +418,7 @@ fn filter_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
 /// Whether the search field had focus when the frame began: Esc is its own
 /// business while it does (clear first, then leave).
 fn search_prelude(ui: &mut Ui, model: &mut Model<'_>) -> bool {
-    let id = egui::Id::unique(SEARCH_ID);
+    let id = search_edit_id();
     let had_focus = ui.ctx().memory(|m| m.has_focus(id));
     let escape = ui.input(|i| i.key_pressed(Key::Escape));
     if had_focus && escape && !model.ui.browser.query.is_empty() {
@@ -460,8 +428,14 @@ fn search_prelude(ui: &mut Ui, model: &mut Model<'_>) -> bool {
     had_focus
 }
 
+/// The search field's text-edit id: fixed wherever the field sits, so the
+/// prelude can ask whether it has focus before the field is drawn.
+fn search_edit_id() -> egui::Id {
+    egui::Id::unique(SEARCH_ID).with("edit")
+}
+
 /// The width of the sort dropdown, and of the health dropdown.
-const SORT_WIDTH: f32 = 128.0;
+const SORT_WIDTH: f32 = 160.0;
 const SHOW_WIDTH: f32 = 96.0;
 
 /// How many scenes, as a sentence (D474): "229 scenes", "12 of 229 scenes"
@@ -501,7 +475,8 @@ fn count_label(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, brief: bool)
     }
 }
 
-/// The search field, `width` wide.
+/// The search field, `width` wide: an M3 outlined field with a search icon
+/// and, while there is text, a clear button.
 fn search_field(
     ui: &mut Ui,
     model: &mut Model<'_>,
@@ -509,67 +484,22 @@ fn search_field(
     had_focus: bool,
     width: f32,
 ) -> egui::Response {
-    let id = egui::Id::unique(SEARCH_ID);
-    let size = Vec2::new(width.max(80.0), 28.0);
-    let response = ui
-        .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-            egui::Frame::new()
-                .fill(theme::rgb(theme.app))
-                .stroke(Stroke::new(
-                    1.0,
-                    theme::rgb(if had_focus {
-                        theme.accent
-                    } else {
-                        theme.border
-                    }),
-                ))
-                .corner_radius(CornerRadius::same(theme::RADIUS))
-                .inner_margin(theme::margin_xy(SPACE_SM, 3.0))
-                .show(ui, |ui| {
-                    ui.set_width(size.x - SPACE_SM * 2.0 - 2.0);
-                    ui.horizontal(|ui| {
-                        icons::show(
-                            ui,
-                            Icon::Search,
-                            icons::INLINE,
-                            theme::rgb(theme.text_muted),
-                        );
-                        let clear_width = if model.ui.browser.query.is_empty() {
-                            0.0
-                        } else {
-                            22.0
-                        };
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut model.ui.browser.query)
-                                .id(id)
-                                .frame(egui::Frame::NONE)
-                                .hint_text("Search names, authors and tags   Ctrl+F")
-                                .desired_width(ui.available_width() - clear_width - SPACE_SM),
-                        );
-                        if !model.ui.browser.query.is_empty() {
-                            let (rect, response) =
-                                ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                            icons::paint(
-                                ui.painter(),
-                                rect,
-                                Icon::Close,
-                                theme::rgb(if response.hovered() {
-                                    theme.text
-                                } else {
-                                    theme.text_muted
-                                }),
-                            );
-                            if response.on_hover_text("Clear the search").clicked() {
-                                model.ui.browser.query.clear();
-                            }
-                        }
-                        edit
-                    })
-                    .inner
-                })
-                .inner
-        })
-        .inner;
+    let _ = (theme, had_focus); // The M3 theme colours it, and the input keeps its own focus (D710).
+    let has_text = !model.ui.browser.query.is_empty();
+    let mut input = egui_material3::MaterialInput::outlined(&mut model.ui.browser.query)
+        .placeholder("Search names, authors and tags   Ctrl+F")
+        .leading_icon(super::m3::symbol(Icon::Search).0)
+        .id_salt(SEARCH_ID)
+        .edit_id(search_edit_id())
+        .width(width.max(80.0));
+    if has_text {
+        input = input.trailing_icon_button(super::m3::symbol(Icon::Close).0, "Clear the search");
+    }
+    let shown = input.show(ui);
+    let response = shown.response;
+    if shown.trailing_icon_clicked {
+        model.ui.browser.query.clear();
+    }
     if model.ui.browser.focus_search {
         model.ui.browser.focus_search = false;
         response.request_focus();
@@ -640,45 +570,36 @@ fn order_controls(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
 
 /// The sort dropdown and its direction, and the favourites-only toggle.
 fn sort_controls(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
-    egui::ComboBox::from_id_salt("library-sort")
-        .selected_text(model.ui.browser.sort.label())
-        .width(SORT_WIDTH - 24.0)
-        .show_ui(ui, |ui| {
-            for key in SortKey::ALL {
-                ui.selectable_value(&mut model.ui.browser.sort, key, key.label());
-            }
-        })
-        .response
-        .on_hover_text("What the grid is ordered by");
-    let descending = model.ui.browser.descending;
-    if square_button(
+    let options = SortKey::ALL.map(|key| (key, key.label()));
+    widgets::select(
         ui,
-        theme,
-        if descending {
-            Icon::ArrowDown
-        } else {
-            Icon::ArrowUp
-        },
-        false,
+        "library-sort",
+        &mut model.ui.browser.sort,
+        &options,
+        SORT_WIDTH,
     )
-    .on_hover_text(if descending {
+    .on_hover_text("What the grid is ordered by");
+    let descending = model.ui.browser.descending;
+    let order_tip = if descending {
         "Descending. Click for ascending."
     } else {
         "Ascending. Click for descending."
-    })
-    .clicked()
-    {
+    };
+    let direction = if descending {
+        Icon::ArrowDown
+    } else {
+        Icon::ArrowUp
+    };
+    if square_button(ui, theme, direction, false, order_tip).clicked() {
         model.ui.browser.descending = !descending;
     }
     let only_favourites = model.ui.browser.filter == HealthFilter::Favourites;
-    if square_button(ui, theme, Icon::Star, only_favourites)
-        .on_hover_text(if only_favourites {
-            "Showing favourites only. Click to show every scene."
-        } else {
-            "Show only the scenes you starred"
-        })
-        .clicked()
-    {
+    let star_tip = if only_favourites {
+        "Showing favourites only. Click to show every scene."
+    } else {
+        "Show only the scenes you starred"
+    };
+    if square_button(ui, theme, Icon::Star, only_favourites, star_tip).clicked() {
         model.ui.browser.filter = if only_favourites {
             HealthFilter::All
         } else {
@@ -689,47 +610,29 @@ fn sort_controls(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
 
 /// The health filter.
 fn show_control(ui: &mut Ui, model: &mut Model<'_>) {
-    egui::ComboBox::from_id_salt("library-show")
-        .selected_text(model.ui.browser.filter.label())
-        .width(SHOW_WIDTH - 24.0)
-        .show_ui(ui, |ui| {
-            for filter in HealthFilter::ALL {
-                ui.selectable_value(&mut model.ui.browser.filter, filter, filter.label());
-            }
-        })
-        .response
-        .on_hover_text(
-            "Show every scene, the ones that loaded this run, the ones that failed (they need \
+    let options = HealthFilter::ALL.map(|filter| (filter, filter.label()));
+    widgets::select(
+        ui,
+        "library-show",
+        &mut model.ui.browser.filter,
+        &options,
+        SHOW_WIDTH,
+    )
+    .on_hover_text(
+        "Show every scene, the ones that loaded this run, the ones that failed (they need \
              work), or your favourites",
-        );
+    );
 }
 
-/// A 26-point square icon button, filled with the accent while `active`.
-fn square_button(ui: &mut Ui, theme: &Palette, icon: Icon, active: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-    let rest = if active {
-        theme.accent_soft
-    } else {
-        theme.raised
-    };
-    let fill = widgets::hover_fill(ui, response.id, response.hovered(), rest, theme.hover);
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
-    if active {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(theme::RADIUS),
-            Stroke::new(1.0, theme::rgb(theme.accent)),
-            StrokeKind::Inside,
-        );
-    }
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(icons::INLINE)),
-        icon,
-        theme::rgb(if active { theme.accent } else { theme.text }),
-    );
-    response
+/// A square icon toggle, tonal while `active`.
+fn square_button(
+    ui: &mut Ui,
+    theme: &Palette,
+    icon: Icon,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    widgets::tool_button_fitted(ui, theme, icon, tooltip, active, tooltip, false)
 }
 
 /// The selected scene's tags, and the field that edits them (D264).
@@ -930,7 +833,7 @@ fn card(
     }
     let painter = ui.painter();
     let fill = widgets::selection_fill(ui, theme, id, selected, response.hovered(), theme.raised);
-    painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+    painter.rect_filled(rect, CornerRadius::same(CARD_RADIUS), fill);
 
     // The picture, or generated cover art: the scene's two colours and its
     // initial (D474).
@@ -939,8 +842,8 @@ fn card(
         Vec2::new(rect.width(), rect.height() - caption_height()),
     );
     let radius = CornerRadius {
-        nw: theme::RADIUS,
-        ne: theme::RADIUS,
+        nw: CARD_RADIUS,
+        ne: CARD_RADIUS,
         sw: 0,
         se: 0,
     };
@@ -967,7 +870,7 @@ fn card(
             // A diagonal wash from one colour to the other. Square corners
             // under the card's rounded ones, inset by the radius at the
             // top so nothing pokes out.
-            let wash = picture.with_min_y(picture.top() + f32::from(theme::RADIUS));
+            let wash = picture.with_min_y(picture.top() + f32::from(CARD_RADIUS));
             let mut mesh = egui::Mesh::default();
             let middle = first.lerp(second, 0.5);
             mesh.colored_vertex(wash.left_top(), theme::translucent(first, 150));
@@ -1090,14 +993,14 @@ fn card(
     if selected || playing {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(theme::RADIUS),
+            CornerRadius::same(CARD_RADIUS),
             Stroke::new(if selected { 2.0 } else { 1.0 }, theme::rgb(theme.accent)),
             StrokeKind::Inside,
         );
     } else {
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(theme::RADIUS),
+            CornerRadius::same(CARD_RADIUS),
             Stroke::new(
                 1.0,
                 theme::rgb(if failed { theme.danger } else { theme.border }),
@@ -1141,7 +1044,7 @@ fn card(
         // the first row).
         ui.painter().rect_stroke(
             rect.shrink(3.0),
-            CornerRadius::same(theme::RADIUS.saturating_sub(2)),
+            CornerRadius::same(CARD_RADIUS - 3),
             Stroke::new(1.5, theme::rgb(theme.accent_hover)),
             StrokeKind::Inside,
         );
@@ -1174,7 +1077,7 @@ fn card(
             theme.hover,
         );
         ui.painter()
-            .rect_filled(dots, CornerRadius::same(theme::RADIUS), fill);
+            .rect_filled(dots, CornerRadius::same(u8::MAX), fill);
     }
     icons::paint(
         ui.painter(),
@@ -1189,30 +1092,28 @@ fn card(
     let mut menu_choice = None;
     let mut menu = |ui: &mut Ui| {
         if playing {
-            if ui.button("Reload from disk").clicked() {
+            if widgets::menu_item(ui, None, "Reload from disk", true).clicked() {
                 menu_choice = Some(Menu::Reload);
                 ui.close();
             }
-        } else if ui.button("Preview without loading").clicked() {
+        } else if widgets::menu_item(ui, None, "Preview without loading", true).clicked() {
             menu_choice = Some(Menu::Preview);
             ui.close();
         }
-        if ui
-            .button(if favourite {
-                "Remove from favourites"
-            } else {
-                "Add to favourites"
-            })
-            .clicked()
-        {
+        let star_label = if favourite {
+            "Remove from favourites"
+        } else {
+            "Add to favourites"
+        };
+        if widgets::menu_item(ui, None, star_label, true).clicked() {
             menu_choice = Some(Menu::Star);
             ui.close();
         }
-        if ui.button("Open in Editor").clicked() {
+        if widgets::menu_item(ui, None, "Open in Editor", true).clicked() {
             menu_choice = Some(Menu::Edit);
             ui.close();
         }
-        if read_only && ui.button(super::tags::COPY_LABEL).clicked() {
+        if read_only && widgets::menu_item(ui, None, super::tags::COPY_LABEL, true).clicked() {
             menu_choice = Some(Menu::Copy);
             ui.close();
         }
@@ -1375,7 +1276,7 @@ fn preview_card(
     egui::Frame::new()
         .fill(theme::rgb(theme.raised))
         .stroke(Stroke::new(1.0, theme::rgb(theme.info)))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
         .inner_margin(theme::margin(SPACE_SM))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

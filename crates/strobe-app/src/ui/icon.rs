@@ -1,27 +1,20 @@
 // ============================================================================
 // Module:       strobe_app::ui::icon
-// Description:  Painting crate::icon's geometry with egui, and the sizes the
-//               app draws an icon at.
+// Description:  Painting crate::icon's icons as Material Symbols glyphs with
+//               egui, and the sizes the app draws an icon at.
 //
-// Dependencies: egui (Painter, Shape); crate::icon; super::theme.
+// Dependencies: egui (Painter, Shape); crate::icon; super::m3.
 //               Ported from rustaman's `gui::ui::icon` (D5, D130).
 // ============================================================================
 
 //! The icon set, painted.
 //!
-//! [`crate::icon`] owns the shapes, as static data with tests that run
-//! anywhere. This module maps them onto a rect and strokes them.
-//!
-//! ## Strokes, not fills
-//!
-//! Every icon is a stroked path with round caps and joins (a handful are
-//! solid, like the play triangle). A stroke takes the theme's colour as one
-//! argument and scales with the icon, so an icon at 12 px in a list row and
-//! the same icon at 20 px in the rail carry the same visual weight; at 16 px
-//! a mitre joint on a chevron renders as a spike a pixel long.
+//! [`crate::icon`] owns the icon names and their meaning. This module draws
+//! each one as a Material Symbols glyph (see `super::m3::symbol`), centred in
+//! a rect and optionally rotated, in the theme's colour.
 
-use crate::icon::{GRID, Icon, MAX_ARC_POINTS, Seg, WEIGHT, arc_points};
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use crate::icon::Icon;
+use egui::{Color32, Painter, Rect, Shape, Vec2};
 
 /// Paints `icon` inside `rect`, in `color`. The icon is centred and drawn on
 /// the largest square that fits, so a caller may hand over a non-square rect
@@ -35,70 +28,23 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 /// as the same object turning, where two chevrons swapped at the halfway
 /// point read as one being replaced by another.
 pub fn paint_rotated(painter: &Painter, rect: Rect, icon: Icon, color: Color32, turns: f32) {
+    // The symbols' em box is the icon's optical box, so the glyph is set a
+    // little larger than the icon's nominal square to read at the same weight.
+    const OPTICAL: f32 = 1.2;
     let side = rect.width().min(rect.height());
     if side <= 0.0 {
         return;
     }
-    let scale = side / GRID;
-    let origin = rect.center() - Vec2::splat(side / 2.0);
-    let stroke = Stroke::new((WEIGHT * scale).max(1.0), color);
-
-    // Rotation happens in grid space, about the grid's own centre, so an
-    // icon that is optically centred stays centred as it turns.
+    let (_, glyph) = super::m3::symbol(icon);
+    let font = egui::FontId::new(side * OPTICAL, super::m3::symbol_family());
+    let galley = painter.layout_no_wrap(glyph.to_string(), font, color);
     let turns = if turns.is_finite() { turns } else { 0.0 };
-    let (sin, cos) = (turns * std::f32::consts::TAU).sin_cos();
-    let half = GRID / 2.0;
-    let place = |&(x, y): &(f32, f32)| {
-        let (dx, dy) = (x - half, y - half);
-        let (rx, ry) = (dx * cos - dy * sin + half, dx * sin + dy * cos + half);
-        Pos2::new(origin.x + rx * scale, origin.y + ry * scale)
-    };
-
-    for seg in icon.segments() {
-        match *seg {
-            Seg::Open(points) => {
-                painter.add(Shape::line(points.iter().map(place).collect(), stroke));
-            }
-            Seg::Closed(points) => {
-                let mut placed: Vec<Pos2> = points.iter().map(place).collect();
-                if let Some(&first) = placed.first() {
-                    placed.push(first);
-                }
-                painter.add(Shape::line(placed, stroke));
-            }
-            Seg::Solid(points) => {
-                // `convex_polygon` is the cheap path, and these shapes are
-                // convex. It takes its own stroke, which is `NONE`: a filled
-                // shape that is also outlined is drawn half a stroke larger
-                // than the grid says.
-                painter.add(Shape::convex_polygon(
-                    points.iter().map(place).collect(),
-                    color,
-                    Stroke::NONE,
-                ));
-            }
-            Seg::Dot(x, y) => {
-                painter.circle_filled(place(&(x, y)), stroke.width / 2.0, color);
-            }
-            Seg::Circle(cx, cy, radius) => {
-                let mut buffer = [(0.0, 0.0); MAX_ARC_POINTS];
-                let count = arc_points(cx, cy, radius, 0.0, std::f32::consts::TAU, &mut buffer);
-                let mut placed: Vec<Pos2> = buffer.iter().take(count).map(place).collect();
-                if let Some(&first) = placed.first() {
-                    placed.push(first);
-                }
-                painter.add(Shape::line(placed, stroke));
-            }
-            Seg::Arc(cx, cy, radius, start, end) => {
-                let mut buffer = [(0.0, 0.0); MAX_ARC_POINTS];
-                let count = arc_points(cx, cy, radius, start, end, &mut buffer);
-                painter.add(Shape::line(
-                    buffer.iter().take(count).map(place).collect(),
-                    stroke,
-                ));
-            }
-        }
-    }
+    let angle = turns * std::f32::consts::TAU;
+    let rotated = egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
+    let pos = rect.center() - rotated;
+    painter.add(Shape::Text(
+        egui::epaint::TextShape::new(pos, galley, color).with_angle(angle),
+    ));
 }
 
 /// Allocates a square of `size` in the current layout and paints `icon` into

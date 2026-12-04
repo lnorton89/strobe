@@ -201,11 +201,11 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                 });
             }
             response.context_menu(|ui| {
-                if ui.button("Store the playing scene here").clicked() {
+                if widgets::menu_item(ui, None, "Store the playing scene here", true).clicked() {
                     actions.push(Action::StoreFav(slot));
                     ui.close();
                 }
-                if filled && ui.button("Clear this slot").clicked() {
+                if filled && widgets::menu_item(ui, None, "Clear this slot", true).clicked() {
                     actions.push(Action::ClearFav(slot));
                     ui.close();
                 }

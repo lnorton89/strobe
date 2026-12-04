@@ -73,6 +73,7 @@ pub mod import;
 pub mod inspector;
 pub mod keys;
 pub mod lan;
+pub mod m3;
 pub mod macros;
 pub mod map;
 pub mod modal;

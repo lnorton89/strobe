@@ -2365,14 +2365,20 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
 /// clip), in paint order. Rows, not galleys: a label wrapped in a
 /// horizontal layout starts mid-line, and its galley's box covers whatever
 /// sits before it on the first line.
+///
+/// Icons are not text. They are Material Symbols glyphs (D710), in the
+/// Unicode private use area, and a glyph's row box is its advance and line
+/// height, wider than the icon's ink: a chevron set beside its label would
+/// count as overlapping it. Rows made only of icon glyphs are left out.
 fn texts(drawn: &Drawn) -> Vec<(usize, String, Rect)> {
+    let icon = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c) || c >= '\u{F0000}';
     let mut out = Vec::new();
     for (index, clipped) in drawn.shapes.iter().enumerate() {
         let egui::Shape::Text(text) = &clipped.shape else {
             continue;
         };
         for row in &text.galley.rows {
-            if row.glyphs.is_empty() {
+            if row.glyphs.is_empty() || row.glyphs.iter().all(|g| icon(g.chr)) {
                 continue;
             }
             let rect = row

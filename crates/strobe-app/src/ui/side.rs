@@ -367,102 +367,60 @@ pub fn audio_level(rms: f32) -> f32 {
     ((db + 60.0) / 60.0).clamp(0.0, 1.0)
 }
 
-/// The tab bar: icon tabs in equal cells, the `shown` one a filled tile
-/// with an accent underline. The names are in the tooltips, and beside the
-/// icons when the panel is wide enough for them. With `controls_in_main`
-/// the Controls tab is dimmed: the main view has them (D291).
+/// The tab bar: M3 secondary tabs in equal cells, each with its icon. The
+/// names are in the tooltips, and beside the icons when the panel is wide
+/// enough for them. With `controls_in_main` the Controls tab is disabled:
+/// the main view has them (D291).
 fn tab_bar(
     ui: &mut Ui,
     model: &mut Model<'_>,
-    theme: &Palette,
+    _theme: &Palette,
     shown: SideTab,
     controls_in_main: bool,
 ) {
     let width = ui.available_width();
     let labelled = width >= LABELLED;
-    let cell = width / SideTab::ALL.len() as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::hover());
-    let mut chosen = None;
-    for (index, tab) in SideTab::ALL.into_iter().enumerate() {
-        let cell_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + cell * index as f32, rect.top()),
-            Vec2::new(cell, rect.height()),
-        );
-        let id = egui::Id::unique(("side-tab", tab.key()));
-        let elsewhere = controls_in_main && tab == SideTab::Controls;
-        let tooltip = if elsewhere {
+    let mut index = SideTab::ALL
+        .iter()
+        .position(|tab| *tab == shown)
+        .unwrap_or(0);
+    let before = index;
+    let mut tabs = egui_material3::MaterialTabs::secondary(&mut index).id_salt("side-tabs");
+    let tooltip = |tab: SideTab| {
+        if controls_in_main && tab == SideTab::Controls {
             "Controls: shown large in the main view now. Switch it to Scenes to have them here."
         } else {
             tab.tooltip()
-        };
-        let response = super::help::hovered(ui.interact(cell_rect, id, Sense::click()), tooltip);
-        let active = shown == tab;
-        let fill = widgets::hover_fill(
-            ui,
-            response.id,
-            response.hovered(),
-            if active { theme.raised } else { theme.panel },
-            theme.raised,
-        );
-        let painter = ui.painter();
-        painter.rect_filled(cell_rect, egui::CornerRadius::same(theme::RADIUS), fill);
-        let colour = if active {
-            theme.accent
-        } else if elsewhere {
-            theme.text_faint
-        } else {
-            theme.text_muted
-        };
-        let glyph = icons::INLINE;
-        let font = egui::FontId::new(10.5, egui::FontFamily::Proportional);
-        // Laid out only when it is drawn; egui caches the galley.
-        let galley = labelled
-            .then(|| painter.layout_no_wrap(tab.caption().to_owned(), font, theme::rgb(colour)));
-        let content = glyph + galley.as_ref().map_or(0.0, |g| SPACE_XS + g.size().x);
-        let x = cell_rect.center().x - content / 2.0;
-        icons::paint(
-            painter,
-            egui::Rect::from_center_size(
-                egui::pos2(x + glyph / 2.0, cell_rect.center().y),
-                Vec2::splat(glyph),
-            ),
-            tab.icon(),
-            theme::rgb(colour),
-        );
-        if let Some(galley) = galley {
-            painter.galley(
-                egui::pos2(
-                    x + glyph + SPACE_XS,
-                    cell_rect.center().y - galley.size().y / 2.0,
-                ),
-                galley,
-                theme::rgb(colour),
-            );
         }
-        // The underline grows out from the centre as the choice moves.
-        let grown = super::motion::toggle(ui.ctx(), id.with("under"), active, super::motion::QUICK);
-        if grown > 0.0 {
-            let underline = egui::Rect::from_center_size(
-                egui::pos2(cell_rect.center().x, cell_rect.bottom() - 1.0),
-                Vec2::new((cell_rect.width() - SPACE_SM) * grown, 2.0),
-            );
-            painter.rect_filled(
-                underline,
-                egui::CornerRadius::same(1),
-                theme::rgb(theme.accent),
-            );
-        }
-        if response.clicked() && !elsewhere {
-            chosen = Some(tab);
+    };
+    for tab in SideTab::ALL {
+        let elsewhere = controls_in_main && tab == SideTab::Controls;
+        let (name, _) = super::m3::symbol(tab.icon());
+        let label = if labelled { tab.caption() } else { "" };
+        tabs = tabs.item(
+            egui_material3::TabItem::new(label)
+                .icon(name)
+                .tooltip(tooltip(tab))
+                .accessible_label(tab.caption())
+                .enabled(!elsewhere),
+        );
+    }
+    let response = ui.add(tabs);
+    // Each tab shows its own tooltip; the help bar says the hovered one's
+    // too, picked by where the pointer is within the row.
+    if response.hovered()
+        && let Some(pos) = ui.ctx().pointer_hover_pos()
+    {
+        let cell = response.rect.width() / SideTab::ALL.len() as f32;
+        let hovered = ((pos.x - response.rect.left()) / cell).floor().max(0.0) as usize;
+        if let Some(tab) = SideTab::ALL.get(hovered) {
+            super::help::say(tooltip(*tab));
         }
     }
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        egui::Stroke::new(1.0, theme::rgb(theme.border)),
-    );
-    if let Some(tab) = chosen {
-        model.ui.side_tab = tab;
+    if index != before
+        && let Some(tab) = SideTab::ALL.get(index)
+    {
+        model.ui.side_tab = *tab;
     }
 }
 

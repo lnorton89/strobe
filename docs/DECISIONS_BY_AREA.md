@@ -508,7 +508,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-234 decision(s).
+235 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -744,3 +744,4 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D572](decisions/D572.md): The Spout sender calls the 2.007 library's vtable, not mangled exports
 - [D574](decisions/D574.md): A second Spout sender carries a clean feed, before the post stage and never blacked out
 - [D701](decisions/D701.md): the owner's answers to Q20, Q30 and Q31: blackout stays as it is, imports may read a host `iTime`, and synthetic audio runs on one clock
+- [D710](decisions/D710.md): The control window is drawn with Material 3 widgets from the freeknet egui-material3 fork, coloured by Strobe's own themes

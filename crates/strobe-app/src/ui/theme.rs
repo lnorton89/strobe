@@ -122,7 +122,7 @@ impl Density {
     }
 
     /// Body and button text size.
-    const fn body(self) -> f32 {
+    pub(super) const fn body(self) -> f32 {
         match self {
             Self::Comfortable => 13.5,
             Self::Compact => 12.5,
@@ -294,6 +294,7 @@ thread_local! {
 pub fn apply(ctx: &egui::Context, theme: &Palette, density: Density) {
     ACTIVE.with(|active| active.replace(Rc::new(theme.clone())));
     DENSITY.with(|cell| cell.set(density));
+    super::m3::install(ctx, theme, density);
 
     // egui keeps a separate `Style` for light and dark and picks between
     // them from the OS setting. The palette already decides which it is, so

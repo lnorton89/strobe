@@ -107,8 +107,7 @@ fn disabled_cues(ui: &mut Ui, show: &Show, theme: &Palette, actions: &mut Vec<Ac
                 .filter(|(_, cue)| !cue.enabled)
             {
                 ui.horizontal(|ui| {
-                    if ui
-                        .small_button("Enable")
+                    if widgets::text_button(ui, None, "Enable")
                         .on_hover_text("Play this cue again (Save to keep the change)")
                         .clicked()
                     {
@@ -378,14 +377,8 @@ fn cue_card(
             form::field(ui, theme, &mut draft.transition_length, "4s", 70.0);
             // A list, not four buttons in a row: the row widened the
             // card past the pane and cut off Set (U-09).
-            egui::ComboBox::from_id_salt("cue-transition")
-                .selected_text(draft.transition.label())
-                .width(130.0)
-                .show_ui(ui, |ui| {
-                    for choice in TransitionChoice::ALL {
-                        ui.selectable_value(&mut draft.transition, choice, choice.label());
-                    }
-                });
+            let options = TransitionChoice::ALL.map(|choice| (choice, choice.label()));
+            widgets::select(ui, "cue-transition", &mut draft.transition, &options, 130.0);
         });
         card.row(
             Row::new("Preset")
@@ -793,16 +786,15 @@ fn generate_form(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &
         rows.wide_row(
             Row::new("Transition").description("How generated cues arrive."),
             |ui| {
-                // Right to left: the last choice first.
-                for choice in TransitionChoice::ALL.into_iter().rev() {
-                    if ui
-                        .selectable_label(form.transition == choice, choice.label())
-                        .clicked()
-                    {
-                        form.transition = choice;
-                        changed = true;
-                    }
-                }
+                let options = TransitionChoice::ALL.map(|choice| (choice, choice.label()));
+                changed |= widgets::select(
+                    ui,
+                    "generate-transition",
+                    &mut form.transition,
+                    &options,
+                    130.0,
+                )
+                .changed();
             },
         );
         if matches!(

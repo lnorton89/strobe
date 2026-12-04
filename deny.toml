@@ -60,3 +60,6 @@ deny = []
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The Material 3 widgets (D710): the freeknet fork of egui-material3, pinned
+# to a commit in the workspace Cargo.toml.
+allow-git = ["https://github.com/freeknet/egui-material3"]
