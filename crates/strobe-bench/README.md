@@ -44,8 +44,8 @@ Every flag is defined in the clap `Cli`:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--library <dir>` | `scenes` | Folder of scene folders. |
-| `--size WxH` | `640x360` | Render resolution. |
-| `--frames <n>` | `60` | Timed frames per scene. |
+| `--size WxH` | `640x360` | Render resolution, each edge 1 to 16384. |
+| `--frames <n>` | `60` | Timed frames per scene, at least 1. |
 | `--warmup <n>` | `90` | Untimed frames first, so feedback scenes have history. |
 | `--scales <list>` | `1` | Render scales to time every scene at, comma-separated fractions of `--size` (`1,0.75,0.5`). The first gives the frames, the contact sheet and the main table; with more than one, `results.md` adds each scene's mean frame time per scale (D496). |
 | `--start <seconds>` | `2.0` | Scene time at the first frame. |
@@ -56,11 +56,15 @@ Every flag is defined in the clap `Cli`:
 | `--probe` | off | Instead of benchmarking, clear, draw into and read back targets at a ladder of sizes plus `--size`, and print the viewport the driver keeps. Writes `probe.md` (D296). |
 | `--share` | off | Instead of benchmarking, time preparing a `--size` picture for Spout and NDI (a fixed-size draw, blackout, the UYVY pack and its asynchronous readback) against the first cut's synchronous readback, and check the NDI ring's pacing at 60 Hz. Writes `share.md` (D573). |
 | `--readback` | off | Instead of benchmarking, check the `textureFinalPass` readback on this context (latency, cost, a busy GPU, a resize, a lost context). Writes `readback.md` (D245). |
+| `--post` | off | Instead of benchmarking, time the output post stage (the meta controls) at `--size`: skipped at neutral, invert alone, every pixel control at once. Writes `post.md` (C-01). |
+| `--meta <pairs>` | none | Meta control values each saved frame is drawn through, `name=value` pairs joined by commas, a colour as three values joined by `:` (`hue=0.75,low_color=1:0:0`), in the stored `0..1` range (D578). Only the PNG goes through the meta stage; the timings and the all-black check use the scene's own frame. |
 | `--api desktop\|gles` | unset | Dialect for headless (desktop by default). In window mode the backend decides, and a contradiction with `--gl` is an error (D72). |
 | `--full` | off | RGBA32F instead of the default RGBA16F for `FLOAT` passes. |
 | `--shared` | off | One shared program per scene with a `PASSINDEX` uniform, instead of one specialised program per pass. |
 | `--filter <text>` | none | Only scenes whose folder name contains the text. |
-| `--out <dir>` | `target/bench` | Output folder: `<scene>.png`, `contact-sheet.png`, `results.md`. |
+| `--out <dir>` | `target/bench` | Output folder: `<scene>.png`, `contact-sheet.png`, `results.md`; or the one report a mode writes (`probe.md`, `post.md`, `share.md`, `readback.md`). |
+
+`--probe`, `--post`, `--share` and `--readback` are modes: at most one at a time.
 
 Environment: `STROBE_LOG` filters the renderer's log lines on stderr;
 `STROBE_GL_DEBUG=1` shows the driver's own messages; `STROBE_GL_TRACE=1` records
@@ -84,7 +88,7 @@ folders as artifacts (D56). Numbers and method are in
 
 ## Testing
 
-The crate has no tests of its own. Running it is the test:
+Running it is the main test:
 
 ```bash
 apt-get install -y libegl1 libegl-mesa0 mesa-utils      # headless Mesa llvmpipe
@@ -95,7 +99,12 @@ cargo run --release -p strobe-bench -- --size 640x360 --frames 10 --warmup 60 --
 Open `target/bench/contact-sheet.png` to check the visuals. On a machine with
 no GPU the context is llvmpipe: the timings are CPU rasterisation, but the
 ranking between scenes and the before/after delta of a change are meaningful.
-It has no `#[test]` functions, so `cargo test -p strobe-bench` only compiles it.
+`cargo test -p strobe-bench` runs the unit tests: the argument parsing, the
+p95, the exit verdict (a scene failing at any `--scales` scale, no scene at
+all, a context that drew nothing) and the readback checks' verdicts, plus two
+on a headless context (an earlier scene's GL error does not fail the next; the
+probe's start state is read before its rows). Those skip without EGL unless
+`STROBE_REQUIRE_HEADLESS_GL` is set.
 
 ## Design notes
 
@@ -125,11 +134,13 @@ IDs given here; a gap with no ID is by design, with its decision named.
   desktop's RX 580, TORNADO's GTX 1080 Ti (ANGLE's backends included) and
   the venue mini-PC's Vega 3. The other baseline is llvmpipe in a cloud
   container. `--scales 1,0.75,0.5` adds a render-scale sweep table (D496).
-- **A failed scene fails the run.** A scene that fails to compile is printed
-  as `FAILED`, recorded in `results.md` and left out of the contact sheet.
-  After every frame and the report are written, the process exits non-zero
-  with `N of M scenes failed: <names>`, which is what fails CI's bench step
-  (D56).
+- **A failed scene fails the run.** A scene that fails to compile, raises
+  a GL error or cannot save its frame, at the first scale or any other
+  `--scales` scale, is printed as `FAILED`, recorded in `results.md` and
+  left out of the contact sheet. After every frame and the report are
+  written, the process exits non-zero with `N of M scenes failed: <names>`,
+  which is what fails CI's bench step (D56). A run that benchmarks no scene
+  fails too.
 - No scripts run, by design (D239): `11-script-orbits` renders as a still
   with default controls, and `results.md` says so and marks such scenes
   `*`; `cargo xtask corpus` runs scripts. The audio textures come from the

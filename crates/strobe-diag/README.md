@@ -13,8 +13,8 @@ and the `--diagnose` system report.
 - **Depends on:** no other Strobe crate. Third-party: `log`, `dirs`,
   `crash-handler` and `minidumper` (and `anyhow` for tests).
 - **Depended on by:** `strobe-app`, which installs it; the `strobe-bench`,
-  `strobe-import` and `strobe-projector` binaries, for their stderr log and
-  the data directory. `strobe-gfx` and the other libraries use only the
+  `strobe-forge` and `strobe-projector` binaries, for their stderr log, and
+  `strobe-shadertoy`'s `strobe-import` for the data directory. `strobe-gfx` and the other libraries use only the
   `log` facade, and the app installs the backend, so the dependency
   direction stays one-way
   ([`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md), "Diagnostics wiring").
@@ -37,7 +37,7 @@ and the `--diagnose` system report.
 | `logger` | The `log` backend. `recent_lines(n)`, `records_written()` (one atomic load, so a UI can tell when to refresh), `flush(timeout)`. Keeps the newest 10 session logs and a 2000-line ring. |
 | `filter::Filter` | `STROBE_LOG` parsing: `debug`, `strobe_gfx=trace,warn`, most specific directive wins. |
 | `context` | Session facts every report includes: `set`, `get`, `note_frame`, `note_pass`, and keys such as `GL_RENDERER`, `GL_BACKEND` and `SCENE`. |
-| `failure::{Failure, Subsystem, report}` | Structured records: `Subsystem` is `Shader`, `Audio`, `Import`, `Context`, `Script`, `Playlist` or `Io`; `Failure::new(..).scene(..).message(..).action(..)`. `failure::recent(n)` returns the last 100. |
+| `failure::{Failure, Subsystem, report}` | Structured records: `Subsystem` is `Shader`, `Audio`, `Import`, `Context`, `Script`, `Playlist`, `Io`, `Arguments` or `Diagnostics`; `Failure::new(..).scene(..).message(..).action(..)`. `failure::recent(n)` returns the last 100. |
 | `panic_hook` | `install_panic_hook()` (called by `init`); writes a report with backtrace, context, failures and log tail. |
 | `crash` | `run_monitor_if_requested(args)` and `start_monitor()` for out-of-process native crash capture; `MonitorHandle::wait_connected`. |
 | `notify` | `set_notifier(..)` and `CrashNotice`: how a person is told. |
@@ -56,8 +56,12 @@ use strobe_diag::context;
 use strobe_diag::failure::{self, Failure, Subsystem};
 
 fn main() {
+    // A real app registers its message box first, with
+    // `strobe_diag::notify::set_notifier`: the monitor reports with it.
     // If this process was launched as the crash monitor, run that and exit.
-    if strobe_diag::crash::run_monitor_if_requested(std::env::args()) {
+    // `args_os`, not `args`: `args` panics on an argument that is not
+    // Unicode, before the panic hook exists.
+    if strobe_diag::crash::run_monitor_if_requested(std::env::args_os()) {
         return;
     }
     let session = strobe_diag::init(); // logger, panic hook, system probe

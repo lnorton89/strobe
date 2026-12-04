@@ -4,9 +4,10 @@
 //               named lanes with the host policy in Rust, a strict mode for CI
 //               and a doctor that lists what this machine can run.
 //
-// Dependencies: clap, anyhow, std::process; crate::changelog, crate::brand
-//               and crate::credits (the in-process changelog, icon and
-//               credits checks)
+// Dependencies: clap, anyhow, std::process; crate::changelog, crate::brand,
+//               crate::credits and crate::decisions (the in-process
+//               generated-file checks), crate::package (the package lane),
+//               crate::process (stopping a step at its timeout)
 // ============================================================================
 
 //! `cargo xtask ci`: what CI runs, without the push, and what CI runs, full
@@ -27,8 +28,8 @@
 //! | `lint` | Linux: actionlint over the workflows and shellcheck over the `.sh` scripts; Windows: PSScriptAnalyzer over the `.ps1` scripts (D541) | `rustfmt`, `windows` |
 //! | `check` | clippy `-D warnings` over the workspace; on Linux also `strobe-io`, `strobe-audio`, `strobe-shadertoy` and `strobe-forge` each without its default feature, `strobe-web` and `strobe-gfx` for `wasm32-unknown-unknown` (D544, D552), rustdoc with `-D warnings`, and the Windows cross-check (D541); on macOS the portable crates only | each platform job |
 //! | `test` | `cargo test --workspace --all-features`; on macOS the portable crates | each platform job |
-//! | `deny` | `cargo deny check` | `cargo-deny` |
-//! | `generated` | the changelog, icon and credits checks | `changelog` |
+//! | `deny` | `cargo deny --locked check` | `cargo-deny` |
+//! | `generated` | the changelog, icon, credits and decisions checks | `changelog` |
 //! | `render` | Linux: the app on Xvfb, auto-controls on a window context, the scene library in both GLSL dialects, the corpus gate (D534) | `linux` |
 //! | `build` | Windows: the `release-fast` binaries, and with `--shipping` the fat-LTO `release` ones | `windows` |
 //! | `package` | Windows: the release zip from that build, unpacked outside the checkout and checked (D537) | `windows` |
@@ -155,7 +156,7 @@ enum Lane {
     Test,
     /// cargo-deny.
     Deny,
-    /// The changelog, icon and credits checks.
+    /// The changelog, icon, credits and decisions checks.
     Generated,
     /// The app, auto-controls and scene library on a real GL driver (Linux).
     Render,
@@ -484,7 +485,9 @@ fn plan(lanes: &[Lane], args: &Args, machine: &Machine, tree: Option<String>) ->
                 if args.no_deny {
                     Action::NotHere("--no-deny".to_owned())
                 } else if machine.deny {
-                    cargo(machine, &["deny", "check"])
+                    // `--locked` is cargo-deny's global flag: its metadata
+                    // step must not rewrite a stale lockfile either.
+                    cargo(machine, &["deny", "--locked", "check"])
                 } else {
                     Action::Missing {
                         why: "cargo-deny is not installed".to_owned(),
@@ -1166,7 +1169,7 @@ fn execute_all(steps: &[Step], strict: bool, machine: &Machine) -> Result<()> {
     if failure.is_some() && not_run > 0 {
         let _ = writeln!(summary, "    not run  {not_run} step(s) after the failure");
     }
-    if let Some(skips) = skips_note(&machine.skip_log) {
+    if let Some(skips) = skips_for(steps, &machine.skip_log) {
         summary.push_str(&skips);
     }
     println!("\n{summary}");
@@ -1200,6 +1203,17 @@ fn step_summary(summary: &str) {
     if let Err(error) = appended {
         eprintln!("note: could not write the job summary: {error}");
     }
+}
+
+/// The skip note for a run of `steps`: none unless the run tested, since
+/// the log is cleared only when the test lane runs and an older one is
+/// another run's.
+fn skips_for(steps: &[Step], log: &Path) -> Option<String> {
+    steps
+        .iter()
+        .any(|step| step.lane == Lane::Test)
+        .then(|| skips_note(log))
+        .flatten()
 }
 
 /// How many tests skipped and why, from the log the GPU tests wrote
@@ -1351,11 +1365,10 @@ fn wait(mut child: Child, timeout: Option<Duration>, program: &str) -> Outcome {
         if let Some(limit) = timeout
             && started.elapsed() > limit
         {
-            // Killed because it ran too long; the failure says so whether or
-            // not the kill itself worked.
-            let _ = child.kill();
-            // Reaps it; the outcome is the timeout either way.
-            let _ = child.wait();
+            // Killed because it ran too long, with whatever it started
+            // (Xvfb under xvfb-run, the test binary under cargo); the
+            // failure says so whether or not the kill itself worked.
+            crate::process::kill_tree(&mut child);
             return Outcome::Failed(format!(
                 "{program} ran past its {} minute timeout and was stopped",
                 limit.as_secs() / 60
@@ -1454,7 +1467,10 @@ fn lint_lane(steps: &mut Vec<Step>, machine: &Machine) {
             ));
         }
         Host::Windows => {
-            let files: Vec<String> = powershell.iter().map(|f| format!("'{f}'")).collect();
+            let files: Vec<String> = powershell
+                .iter()
+                .map(|f| crate::package::ps_quote(f))
+                .collect();
             // Every rule at warning and above, but one: these scripts are
             // run by a person at a console (install, network setup, the
             // ANGLE fetch), and what they print is meant for that person,
@@ -1695,6 +1711,34 @@ mod tests {
     }
 
     #[test]
+    fn a_run_without_tests_does_not_report_an_old_skip_log() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("xtask-skips-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let log = dir.join("test-skips.log");
+        std::fs::write(&log, "render::a\tno headless context (EGL)\n")?;
+        let render = plan(
+            &[Lane::Render],
+            &args(&[Lane::Render]),
+            &machine(Host::Linux),
+            None,
+        );
+        let test = plan(
+            &[Lane::Test],
+            &args(&[Lane::Test]),
+            &machine(Host::Linux),
+            None,
+        );
+        let (without, with) = (skips_for(&render, &log), skips_for(&test, &log));
+        std::fs::remove_dir_all(&dir)?;
+        assert!(
+            without.is_none(),
+            "an earlier run's skips are not this run's: {without:?}"
+        );
+        assert!(with.is_some(), "a run with the test lane reports its skips");
+        Ok(())
+    }
+
+    #[test]
     fn every_dependency_resolving_cargo_command_is_locked() {
         for host in [Host::Linux, Host::Windows, Host::MacOs] {
             let mut every = args(&[Lane::All, Lane::Conventions]);
@@ -1709,9 +1753,9 @@ mod tests {
                 if program.starts_with("npm") {
                     continue;
                 }
-                let resolving = args
-                    .iter()
-                    .any(|a| ["build", "clippy", "test", "run"].contains(&a.as_str()));
+                let resolving = args.iter().any(|a| {
+                    ["build", "clippy", "test", "run", "doc", "deny"].contains(&a.as_str())
+                });
                 assert!(
                     !resolving || args.iter().any(|a| a == "--locked"),
                     "{host:?} {}: {}",

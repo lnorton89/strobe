@@ -5,7 +5,8 @@
 //
 // Dependencies: anyhow, serde_json; strobe-web (sandbox), strobe-gfx
 //               (headless context, the app's player), strobe-scene (scene
-//               folders, presets); the corpus gate's fixture scenes
+//               folders, presets), strobe-autocontrol (the app's generate),
+//               strobe-audio (the analyser); the corpus gate's fixture scenes
 // ============================================================================
 
 //! The sandbox's behaviour the /play page depends on, without a browser.
@@ -30,7 +31,9 @@ use serde_json::{Value, json};
 use strobe_autocontrol::{Options as GenerateOptions, generate, rewritten_files};
 use strobe_gfx::{Api, Caps, Headless};
 use strobe_scene::SceneFolder;
-use strobe_web::sandbox::{AudioSource, FrameRequest, Sandbox, extra_type};
+use strobe_web::sandbox::{
+    AudioSource, FrameRequest, Sandbox, canvas_mouse, extra_type, fit_size, parse_extras,
+};
 
 fn headless() -> Result<Option<Headless>> {
     match Headless::new(Api::Gles30) {
@@ -76,6 +79,103 @@ fn draw(sandbox: &mut Sandbox, frame: u64) {
         frame,
         ..FrameRequest::default()
     });
+}
+
+#[test]
+fn silence_allocates_nothing_per_frame() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let mut sandbox = Sandbox::new(headless.gl().clone(), SIZE, 48_000);
+    sandbox.set_audio_source(AudioSource::Silent);
+    draw(&mut sandbox, 0);
+    let before = sandbox.audio_scalars().as_ptr();
+    draw(&mut sandbox, 1);
+    let after = sandbox.audio_scalars().as_ptr();
+    assert_eq!(
+        before, after,
+        "the silent scalars are written in place, not reallocated"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_canvas_is_fitted_to_the_drivers_texture_limit() -> Result<()> {
+    assert_eq!(fit_size([640, 360], 4096), [640, 360], "within the limit");
+    assert_eq!(fit_size([0, -5], 4096), [1, 1], "at least a pixel");
+    assert_eq!(
+        fit_size([5120, 1440], 4096),
+        [4096, 1152],
+        "a canvas over the limit keeps its shape"
+    );
+    assert_eq!(fit_size([2048, 9000], 2048), [466, 2048], "either side");
+    Ok(())
+}
+
+#[test]
+fn a_bad_script_uniform_size_is_refused_not_dropped() -> Result<()> {
+    let extras = parse_extras(r#"[["a",2],["b",1]]"#).map_err(|e| anyhow!(e))?;
+    assert_eq!(extras.len(), 2, "both declared");
+    assert!(
+        parse_extras(r#"[["a",5],["b",1]]"#).is_err(),
+        "dropping `a` would shift `b` onto `a`'s values"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_pointer_follows_a_letterboxed_picture() -> Result<()> {
+    // A scene pinned to 32x18 shown in a 64x18 canvas: the picture spans
+    // canvas x 16..48. The page sends canvas pixels.
+    let at = |x: f32, y: f32| strobe_gfx::Mouse {
+        mouse: [x, y, 0.0, 0.0],
+        click: [0.0; 3],
+        muv: [0.0; 2],
+        muvc: [0.0; 2],
+    };
+    let left = canvas_mouse(at(16.0, 9.0), [64, 18], [32, 18]);
+    assert!(
+        left.mouse[0].abs() < 1e-3,
+        "the picture's left edge is x 0: {:?}",
+        left.mouse
+    );
+    assert!(
+        left.muv[0].abs() < 1e-3 && (left.muv[1] - 0.5).abs() < 1e-3,
+        "muv {:?}",
+        left.muv
+    );
+    let centre = canvas_mouse(at(32.0, 9.0), [64, 18], [32, 18]);
+    assert!(
+        (centre.mouse[0] - 16.0).abs() < 1e-3,
+        "the centre: {:?}",
+        centre.mouse
+    );
+    assert!(
+        centre.muvc[0].abs() < 1e-3,
+        "muvc centred: {:?}",
+        centre.muvc
+    );
+    let outside = canvas_mouse(at(4.0, 9.0), [64, 18], [32, 18]);
+    assert!(
+        outside.mouse[0].abs() < 1e-3,
+        "clamped to the picture: {:?}",
+        outside.mouse
+    );
+    let mut clicked = at(48.0, 18.0);
+    clicked.mouse[2] = -48.0;
+    clicked.mouse[3] = -18.0;
+    let released = canvas_mouse(clicked, [64, 18], [32, 18]);
+    assert!(
+        (released.mouse[2] + 32.0).abs() < 1e-3 && (released.mouse[3] + 18.0).abs() < 1e-3,
+        "a released click keeps its sign: {:?}",
+        released.mouse
+    );
+    let same = canvas_mouse(at(10.0, 5.0), [32, 18], [32, 18]);
+    assert!(
+        (same.mouse[0] - 10.0).abs() < 1e-3,
+        "no letterbox, no change"
+    );
+    Ok(())
 }
 
 #[test]
@@ -801,13 +901,18 @@ fn a_scene_folders_picture_and_the_pages_are_measured_alike() -> Result<()> {
             (name == "mark.png").then(|| mark.clone())
         })
         .map_err(|e| anyhow!(e))?;
-    let review = loop {
+    // Bounded, as `generate_steps` is: a job that never ends fails the test
+    // instead of hanging CI.
+    let mut review = None;
+    for _ in 0..50_000_000_u64 {
         let answer: Value =
             serde_json::from_str(&sandbox.generate_step().map_err(|e| anyhow!(e))?)?;
         if answer["state"] == "done" {
-            break answer;
+            review = Some(answer);
+            break;
         }
-    };
+    }
+    let review = review.ok_or_else(|| anyhow!("the generation never finished"))?;
     let mut listed = names(&review);
     listed.sort();
     let mut kept = app.report.kept.clone();

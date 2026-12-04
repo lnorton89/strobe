@@ -50,8 +50,10 @@ fn everything() -> MetaValues {
     }
 }
 
-/// Runs the rows and returns the report.
-pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result<String> {
+/// Runs the rows and returns the report, and whether no GL error was
+/// raised (the timings of a pass the driver refused are not its cost).
+pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result<(String, bool)> {
+    gl.clear_errors();
     let [width, height] = size;
     let pixels: Vec<u8> = (0..height)
         .flat_map(|y| {
@@ -114,5 +116,10 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result
         }
         writeln!(report, "| {label} | {best:.3} |")?;
     }
-    Ok(report)
+    let error = gl.error();
+    if let Some(code) = error {
+        gl.clear_errors();
+        writeln!(report, "\nGL error 0x{code:x} after the run.")?;
+    }
+    Ok((report, error.is_none()))
 }

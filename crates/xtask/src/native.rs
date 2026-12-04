@@ -72,7 +72,7 @@ pub(crate) fn sha256(path: &Path) -> Result<String> {
 
 /// The bundles the manifest pins, each a download whose files ship beside
 /// `strobe.exe`: ANGLE (D536) and Spout's library (D576).
-pub(crate) const BUNDLES: [&str; 2] = ["angle", "spout"];
+const BUNDLES: [&str; 2] = ["angle", "spout"];
 
 /// The pinned files of every bundle: `(name, sha256)` pairs.
 pub(crate) fn pinned_files(manifest: &Value) -> Result<Vec<(String, String)>> {
@@ -129,7 +129,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
 
 /// Adds one component per pinned file in `dir` to `sbom`, after checking
 /// each file's hash against the pin. Returns how many were added.
-pub(crate) fn add_components(sbom: &mut Value, manifest: &Value, dir: &Path) -> Result<usize> {
+fn add_components(sbom: &mut Value, manifest: &Value, dir: &Path) -> Result<usize> {
     let mut components = Vec::new();
     for bundle in BUNDLES {
         // A manifest without a bundle (a test's) describes what it has.

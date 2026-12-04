@@ -29,8 +29,8 @@
 //!    above a millisecond.
 //! 3. **Busy GPU.** The same heavy scene with no `glFinish`: the age of the
 //!    picture is recorded per frame (never newer than two frames, never
-//!    going backwards), with the CPU time of each `render` call, which
-//!    must not grow into a stall.
+//!    going backwards, and at least one picture arriving), with the CPU
+//!    time of each `render` call, reported for a person to judge.
 //! 4. **Resize.** A resize drops the old picture, and the new size reads
 //!    back.
 //! 5. **Lost context.** With the context marked lost, dropping a player
@@ -84,13 +84,16 @@ struct Check {
 /// (Markdown) and whether all of them passed.
 pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result<(String, bool)> {
     gl.clear_errors();
-    let checks = vec![
-        latency(gl, caps)?,
-        cost(gl, caps, size)?,
-        busy(gl, caps, size)?,
-        resize(gl, caps)?,
-        lost(gl, caps)?,
-    ];
+    let mut checks = vec![latency(gl, caps)?];
+    // `latency` checks the error flag itself; the others would not see a
+    // GL error they raised, so each is followed by a look.
+    for check in [cost, busy] {
+        checks.push(check(gl, caps, size)?);
+        errors(gl, &mut checks);
+    }
+    checks.push(resize(gl, caps)?);
+    errors(gl, &mut checks);
+    checks.push(lost(gl, caps)?);
     let mut report = String::new();
     writeln!(report, "# textureFinalPass readback check\n")?;
     writeln!(
@@ -106,6 +109,19 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result
     }
     let passed = checks.iter().all(|check| check.passed);
     Ok((report, passed))
+}
+
+/// Fails the last check in `checks` if a GL error is pending, and clears
+/// the rest so the next check starts clean.
+fn errors(gl: &Gl, checks: &mut [Check]) {
+    let Some(code) = gl.error() else {
+        return;
+    };
+    gl.clear_errors();
+    if let Some(check) = checks.last_mut() {
+        check.passed = false;
+        let _ = write!(check.detail, "; GL error 0x{code:x}");
+    }
 }
 
 /// A scene folder from a shader alone.
@@ -130,7 +146,8 @@ fn player(gl: &Gl, caps: &Caps, shader: &str, size: [i32; 2], on: bool) -> Resul
 
 /// Renders frame `frame` with a silent room.
 fn render(player: &mut ScenePlayer, controls: &ControlBank, frame: u64) {
-    let audio = vec![0.0; SCALARS.len()];
+    // On the stack: `busy` times this call.
+    let audio = [0.0; SCALARS.len()];
     player.render(&FrameInputs {
         time: frame as f32 / 60.0,
         frame,
@@ -263,6 +280,7 @@ fn busy(gl: &Gl, caps: &Caps, size: [i32; 2]) -> Result<Check> {
         ages.push(old as f64);
     }
     gl.finish();
+    let problems = busy_problems(problems, ages.len());
     let (call_mean, call_max) = mean_max(&calls);
     let (age_mean, age_max) = mean_max(&ages);
     let dropped = player.final_pass_dropped();
@@ -279,6 +297,18 @@ fn busy(gl: &Gl, caps: &Caps, size: [i32; 2]) -> Result<Check> {
             }
         ),
     })
+}
+
+/// The busy check's problems, given how many frames showed a picture.
+fn busy_problems(mut problems: Vec<String>, arrived: usize) -> Vec<String> {
+    // A driver whose fences never signal without `glFinish` is exactly the
+    // busy case; an empty run must not read as a clean one.
+    if arrived == 0 {
+        problems.push(format!(
+            "no picture arrived in {TIMED_FRAMES} frames without glFinish"
+        ));
+    }
+    problems
 }
 
 fn resize(gl: &Gl, caps: &Caps) -> Result<Check> {
@@ -341,6 +371,45 @@ mod tests {
     fn mean_and_max_of_nothing_is_zero() -> Result<()> {
         assert_eq!(mean_max(&[]), (0.0, 0.0), "empty");
         assert_eq!(mean_max(&[1.0, 3.0]), (2.0, 3.0), "two");
+        Ok(())
+    }
+
+    #[test]
+    fn a_gl_error_after_a_check_fails_it() -> Result<()> {
+        let Some(headless) = crate::tests::headless()? else {
+            return Ok(());
+        };
+        let gl = headless.gl();
+        gl.clear_errors();
+        let mut checks = [Check {
+            name: "Cost",
+            passed: true,
+            detail: String::from("measured"),
+        }];
+        errors(gl, &mut checks);
+        assert!(checks[0].passed, "no error, no change");
+        gl.viewport(-1, -1);
+        errors(gl, &mut checks);
+        assert!(!checks[0].passed, "the error fails the check");
+        assert!(
+            checks[0].detail.contains("GL error 0x501"),
+            "{}",
+            checks[0].detail
+        );
+        assert!(
+            gl.error().is_none(),
+            "the flag is cleared for the next check"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_busy_run_where_no_picture_arrives_fails() -> Result<()> {
+        assert!(
+            !busy_problems(Vec::new(), 0).is_empty(),
+            "nothing arriving without glFinish is the failure the check exists for"
+        );
+        assert!(busy_problems(Vec::new(), 5).is_empty(), "pictures arrived");
         Ok(())
     }
 
