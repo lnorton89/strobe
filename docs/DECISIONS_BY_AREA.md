@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-53 decision(s).
+58 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -86,6 +86,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 - [D620](decisions/D620.md): the editor's atomic save cleans up after a failed rename, and backup names cannot climb out
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D725](decisions/D725.md): a desktop viewer whose control rows are easing asks the app for its next frame
+- [D726](decisions/D726.md): the viewer merges a frame's pointer moves before the worker's queue, and a full queue drops a move
+- [D727](decisions/D727.md): a trusted reconnect starts a new session, without the last one's rows or controls
+- [D728](decisions/D728.md): only the host's answers to the requests made on authentication can say a feature is missing
+- [D729](decisions/D729.md): a new lease, or one that has just asked for the controls, gets an unchanged picture at once
 
 ## strobe-audio
 
