@@ -49,13 +49,20 @@ use crate::show::view::{self, CueRow};
 use crate::show::{Phase, Show};
 use crate::workspace::Pane;
 use egui::{CornerRadius, Rect, Sense, Ui, Vec2};
+use strobe_playlist::inspect::{self, Field, Selection, Shared, Source};
 
 /// Cue lines the Generate preview lists.
 const PREVIEW_LINES: usize = 6;
 
 /// Draws the pane's contents.
 pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
-    if widgets::pane_header(ui, theme, Icon::Playlist, Pane::Playlist.title(), |_| {}) {
+    let dirty = model.playlist.show.is_some() && model.playlist.ui.dirty;
+    let header = widgets::pane_header(ui, theme, Icon::Playlist, Pane::Playlist.title(), |ui| {
+        if dirty {
+            unsaved_chip(ui, theme);
+        }
+    });
+    if header {
         model.ui.panes.close(Pane::Playlist);
     }
     let show = model.playlist.show;
@@ -74,7 +81,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         generate_card(ui, model, theme, actions);
     }
     cue_card(ui, model, show, theme, actions);
-    disabled_cues(ui, show, theme, actions);
+    disabled_cues(ui, show, model.playlist.ui.dirty, theme, actions);
     ui.add_space(SPACE_XS);
     timeline(ui, model, show, theme, actions);
 }
@@ -82,7 +89,13 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
 /// The cues the playlist keeps but skips, which the timeline does not list,
 /// each with Enable (D213). Folded away until opened; absent when there
 /// are none.
-fn disabled_cues(ui: &mut Ui, show: &Show, theme: &Palette, actions: &mut Vec<Action>) {
+fn disabled_cues(
+    ui: &mut Ui,
+    show: &Show,
+    dirty: bool,
+    theme: &Palette,
+    actions: &mut Vec<Action>,
+) {
     let sections = &show.playlist().sections;
     let count = sections
         .iter()
@@ -93,9 +106,13 @@ fn disabled_cues(ui: &mut Ui, show: &Show, theme: &Palette, actions: &mut Vec<Ac
         return;
     }
     egui::CollapsingHeader::new(
-        egui::RichText::new(format!("Disabled cues ({count})"))
-            .small()
-            .color(theme::rgb(theme.text_muted)),
+        egui::RichText::new(if dirty {
+            format!("Disabled cues ({count}) · unsaved")
+        } else {
+            format!("Disabled cues ({count})")
+        })
+        .small()
+        .color(theme::rgb(theme.text_muted)),
     )
     .id_salt("disabled-cues")
     .show(ui, |ui| {
@@ -202,19 +219,65 @@ fn external_change(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions:
     ui.add_space(SPACE_XS);
 }
 
-/// Where an inherited setting came from, in words.
-fn origin_word(origin: strobe_playlist::Origin) -> &'static str {
-    match origin {
-        strobe_playlist::Origin::Cue => "set on this cue",
-        strobe_playlist::Origin::Section => "from the section",
-        strobe_playlist::Origin::Playlist => "from the playlist",
-        strobe_playlist::Origin::Builtin => "the default",
+/// The mark every place an edit can be made shows while the playlist
+/// differs from its file (D714): a word and an icon, not colour alone.
+pub(super) fn unsaved_chip(ui: &mut Ui, theme: &Palette) {
+    widgets::status_chip(ui, Icon::Info, "Unsaved", theme.warning)
+        .on_hover_text("Edits are kept in memory until Save writes them to the file");
+}
+
+/// Where a field's value comes from across the selection, in words
+/// (D213, D714).
+fn source_words(source: &Shared<Source>, field: Field, count: usize) -> &'static str {
+    use strobe_playlist::Origin;
+    let own_field = matches!(field, Field::Preset | Field::Media);
+    match source {
+        Shared::Same(Source::Overridden) if count > 1 => "set on each cue",
+        Shared::Same(Source::Overridden) => "set on this cue",
+        Shared::Same(Source::Inherited(Origin::Section)) => "inherited from the section",
+        Shared::Same(Source::Inherited(Origin::Playlist)) => "inherited from the playlist",
+        // `resolve` never names the cue as an inherited origin; it reads
+        // as overridden if it ever does.
+        Shared::Same(Source::Inherited(Origin::Cue)) => "set on this cue",
+        // Nothing to say: "the scene's own" already is where it comes from.
+        Shared::Same(Source::Inherited(Origin::Builtin)) if own_field => "",
+        Shared::Same(Source::Inherited(Origin::Builtin)) => "the default",
+        Shared::Mixed => "set on some cues, inherited on others",
     }
 }
 
-/// The selected cue: its settings, where each comes from, and the edits
-/// (D213). Every change is an [`Action::EditCue`]; the app rebuilds the
-/// playlist and the show keeps its place.
+/// The inspector's chip for a field: overridden, inherited or mixed, in a
+/// word and an icon as well as a colour.
+fn source_chip(
+    selection: &Selection,
+    field: Field,
+    theme: &Palette,
+) -> (Icon, &'static str, crate::color::Rgb) {
+    if selection.is_mixed(field) {
+        return (Icon::More, "Mixed", theme.warning);
+    }
+    match selection.source(field) {
+        Shared::Same(Source::Overridden) => (Icon::Check, "Overridden", theme.accent),
+        Shared::Same(Source::Inherited(_)) => (Icon::ArrowDown, "Inherited", theme.text_muted),
+        Shared::Mixed => (Icon::More, "Mixed", theme.warning),
+    }
+}
+
+/// One field's line under its title: what the selection plays and where
+/// it comes from, or that the cues differ.
+fn field_line(selection: &Selection, field: Field, value: Option<String>) -> String {
+    let source = source_words(selection.source(field), field, selection.count);
+    match value {
+        Some(value) if source.is_empty() => format!("Now {value}."),
+        Some(value) => format!("Now {value}, {source}."),
+        None => format!("Mixed: the {} cues differ ({source}).", selection.count),
+    }
+}
+
+/// The selected cue, or cues: each setting with whether it is inherited or
+/// overridden, a reset to inherited, and the edits (D213, D230, D714).
+/// Every change is an [`Action::EditCue`] or [`Action::EditCues`]; the app
+/// rebuilds the playlist and the show keeps its place.
 fn cue_card(
     ui: &mut Ui,
     model: &mut Model<'_>,
@@ -235,20 +298,49 @@ fn cue_card(
         section: row.section,
         cue: row.cue,
     };
+    let also: Vec<At> = model
+        .playlist
+        .ui
+        .also
+        .iter()
+        .filter_map(|index| show.rows().get(*index))
+        .map(|row| At {
+            section: row.section,
+            cue: row.cue,
+        })
+        .collect();
+    let positions: Vec<(usize, usize)> = std::iter::once(at)
+        .chain(also.iter().copied())
+        .map(|at| (at.section, at.cue))
+        .collect();
+    let Some(selection) = inspect::summarize(show.playlist(), &positions) else {
+        return;
+    };
+    let single = selection.count == 1;
     let rev = show.rev();
+    let dirty = model.playlist.ui.dirty;
     let draft = &mut model.playlist.ui.cue;
-    if draft.for_cue != Some((at, rev)) {
-        let resolved = show
+    if draft.for_cue != Some((at, rev)) || draft.for_also != model.playlist.ui.also {
+        draft.for_cue = Some((at, rev));
+        draft.for_also.clone_from(&model.playlist.ui.also);
+        let authored = show
             .playlist()
             .sections
             .get(at.section)
             .and_then(|s| s.cues.get(at.cue));
-        draft.for_cue = Some((at, rev));
-        draft.length = resolved
-            .and_then(|c| c.settings.duration.as_ref())
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let transition = resolved.and_then(|c| c.settings.transition.as_ref());
+        // A field the cues differ in starts empty, so Set writes only what
+        // is typed, never the first cue's value onto the rest.
+        draft.length = if selection.is_mixed(Field::Duration) {
+            String::new()
+        } else {
+            authored
+                .and_then(|c| c.settings.duration.as_ref())
+                .map(ToString::to_string)
+                .unwrap_or_default()
+        };
+        let transition = authored
+            .and_then(|c| c.settings.transition.as_ref())
+            .filter(|_| !selection.is_mixed(Field::Transition));
         draft.transition = match transition.map(|t| &t.kind) {
             None => TransitionChoice::Inherit,
             Some(strobe_playlist::TransitionKind::Cut) => TransitionChoice::Cut,
@@ -261,12 +353,25 @@ fn cue_card(
         draft.transition_length = transition
             .map(|t| t.duration.to_string())
             .unwrap_or_else(|| "4s".to_string());
-        draft.preset = row.preset.clone().unwrap_or_default();
-        draft.media = row.media.clone().unwrap_or_default();
+        draft.preset = selection
+            .preset
+            .value
+            .same()
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        draft.media = selection
+            .media
+            .value
+            .same()
+            .cloned()
+            .flatten()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
     }
     let mut edits: Vec<CueEdit> = Vec::new();
     let mut problem: Option<String> = None;
-    let title = match model.playlist.ui.also.len() {
+    let title = match also.len() {
         0 => format!("Cue {}: {}", row.index + 1, row.scene),
         more => format!(
             "Cue {}: {} and {more} more (settings go to all)",
@@ -280,16 +385,55 @@ fn cue_card(
         .selected
         .and_then(|index| model.library.entries.get(index))
         .map(|entry| entry.name.clone());
-    let length_now = format!(
-        "Now {}, {}.",
-        row.length_label,
-        origin_word(row.origins.duration)
+    let length_line = field_line(
+        &selection,
+        Field::Duration,
+        // Every selected cue plays the same length: the selected row's
+        // label says it as the timeline does.
+        selection
+            .duration
+            .value
+            .same()
+            .map(|_| row.length_label.clone()),
     );
-    let transition_now = format!(
-        "Now {}, {}.",
-        row.transition_label,
-        origin_word(row.origins.transition)
+    let transition_line = field_line(
+        &selection,
+        Field::Transition,
+        selection
+            .transition
+            .value
+            .same()
+            .map(|_| row.transition_label.clone()),
     );
+    let preset_line = field_line(
+        &selection,
+        Field::Preset,
+        selection.preset.value.same().map(|preset| match preset {
+            Some(name) => name.clone(),
+            None => "the scene's own start".to_string(),
+        }),
+    );
+    let media_line = field_line(
+        &selection,
+        Field::Media,
+        selection.media.value.same().map(|media| match media {
+            Some(path) => path.display().to_string(),
+            None => "the scene's own".to_string(),
+        }),
+    );
+    let chips = Field::ALL.map(|field| source_chip(&selection, field, theme));
+    let reset_tip = if single {
+        "Remove the value set on this cue, so the section's or the playlist's applies again"
+    } else {
+        "Remove the value set on each selected cue, so the section's or the playlist's applies again"
+    };
+    let hint = |field: Field, normal: &'static str| {
+        if selection.is_mixed(field) {
+            "mixed"
+        } else {
+            normal
+        }
+    };
     form::inset(ui, theme, |card| {
         card.block(|ui| {
             ui.horizontal_wrapped(|ui| {
@@ -298,6 +442,9 @@ fn cue_card(
                         .font(theme::heading_font())
                         .color(theme::rgb(theme.text)),
                 );
+                if dirty {
+                    unsaved_chip(ui, theme);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (label, edit, tip) in [
                         (
@@ -324,16 +471,27 @@ fn cue_card(
                 });
             });
         });
-        card.row(Row::new("Length").description(&length_now), |ui| {
-            if row.origins.duration == strobe_playlist::Origin::Cue
-                && widgets::button(ui, theme, None, "Inherit")
-                    .on_hover_text("Take the section's or the playlist's length again")
+        let [length_chip, transition_chip, preset_chip, media_chip] = chips;
+        let length_row = Row::new("Length").description(&length_line).status(
+            length_chip.0,
+            length_chip.1,
+            length_chip.2,
+        );
+        card.row(length_row, |ui| {
+            if selection.any_overridden(Field::Duration)
+                && widgets::button(ui, theme, Some(Icon::Reset), "Inherit")
+                    .on_hover_text(reset_tip)
                     .clicked()
             {
                 edits.push(CueEdit::SetDuration(None));
             }
             let set = widgets::button(ui, theme, None, "Set").clicked();
-            let length = form::field(ui, theme, &mut draft.length, &row.length_label, 120.0);
+            let placeholder = if single {
+                row.length_label.as_str()
+            } else {
+                hint(Field::Duration, "3m, 32 bars")
+            };
+            let length = form::field(ui, theme, &mut draft.length, placeholder, 120.0);
             let enter = length.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if set || enter {
                 let text = draft.length.trim();
@@ -347,7 +505,19 @@ fn cue_card(
                 }
             }
         });
-        card.wide_row(Row::new("Transition").description(&transition_now), |ui| {
+        let transition_row = Row::new("Transition").description(&transition_line).status(
+            transition_chip.0,
+            transition_chip.1,
+            transition_chip.2,
+        );
+        card.wide_row(transition_row, |ui| {
+            if selection.any_overridden(Field::Transition)
+                && widgets::button(ui, theme, Some(Icon::Reset), "Inherit")
+                    .on_hover_text(reset_tip)
+                    .clicked()
+            {
+                edits.push(CueEdit::SetTransition(None));
+            }
             if widgets::button(ui, theme, None, "Set").clicked() {
                 let seconds = || -> Result<strobe_playlist::DurationSpec, String> {
                     strobe_playlist::DurationSpec::parse(&draft.transition_length)
@@ -380,28 +550,47 @@ fn cue_card(
             let options = TransitionChoice::ALL.map(|choice| (choice, choice.label()));
             widgets::select(ui, "cue-transition", &mut draft.transition, &options, 130.0);
         });
-        card.row(
-            Row::new("Preset")
-                .description("The scene starts from this preset; empty is its own start."),
-            |ui| {
-                if widgets::button(ui, theme, None, "Set").clicked() {
-                    edits.push(CueEdit::SetPreset(Some(draft.preset.clone())));
-                }
-                form::field(ui, theme, &mut draft.preset, "the scene's own start", 160.0);
-            },
+        let preset_row = Row::new("Preset").description(&preset_line).status(
+            preset_chip.0,
+            preset_chip.1,
+            preset_chip.2,
         );
-        card.row(
-            Row::new("Media").description(
-                "A picture or folder of pictures behind syn_Media while this cue plays; a \
-                 relative path is looked for beside the playlist.",
-            ),
-            |ui| {
-                if widgets::button(ui, theme, None, "Set").clicked() {
-                    edits.push(CueEdit::SetMedia(Some(draft.media.clone())));
-                }
-                form::field(ui, theme, &mut draft.media, "the scene's own", 160.0);
-            },
-        );
+        card.row(preset_row, |ui| {
+            if selection.any_overridden(Field::Preset)
+                && widgets::button(ui, theme, Some(Icon::Reset), "Inherit")
+                    .on_hover_text("Start from the scene's own values again")
+                    .clicked()
+            {
+                edits.push(CueEdit::SetPreset(None));
+            }
+            if widgets::button(ui, theme, None, "Set").clicked() {
+                edits.push(CueEdit::SetPreset(Some(draft.preset.clone())));
+            }
+            let placeholder = hint(Field::Preset, "the scene's own start");
+            form::field(ui, theme, &mut draft.preset, placeholder, 160.0);
+        });
+        let media_row = Row::new("Media")
+            .description(&media_line)
+            .status(media_chip.0, media_chip.1, media_chip.2)
+            .note(
+                "A picture or folder of pictures behind syn_Media; a relative path is looked \
+                 for beside the playlist.",
+                theme.text_faint,
+            );
+        card.row(media_row, |ui| {
+            if selection.any_overridden(Field::Media)
+                && widgets::button(ui, theme, Some(Icon::Reset), "Inherit")
+                    .on_hover_text("Show the scene's own media again")
+                    .clicked()
+            {
+                edits.push(CueEdit::SetMedia(None));
+            }
+            if widgets::button(ui, theme, None, "Set").clicked() {
+                edits.push(CueEdit::SetMedia(Some(draft.media.clone())));
+            }
+            let placeholder = hint(Field::Media, "the scene's own");
+            form::field(ui, theme, &mut draft.media, placeholder, 160.0);
+        });
         let after = match &picked {
             Some(name) => format!("Adds {name}, the scene selected in the library."),
             None => "Select a scene in the library to add it after this cue.".to_string(),
@@ -456,17 +645,6 @@ fn cue_card(
             });
         }
     });
-    let also: Vec<At> = model
-        .playlist
-        .ui
-        .also
-        .iter()
-        .filter_map(|index| show.rows().get(*index))
-        .map(|row| At {
-            section: row.section,
-            cue: row.cue,
-        })
-        .collect();
     for edit in edits {
         let shared = matches!(
             edit,
@@ -622,8 +800,8 @@ fn summary(
             }
             if widgets::button(ui, theme, Some(Icon::Copy), "Save")
                 .on_hover_text(
-                    "Write the playlist to its file. The file is rewritten from the model, so \
-                     comments in it are not kept.",
+                    "Write the playlist to its file. Comments in it are kept where the content \
+                     around them still matches.",
                 )
                 .clicked()
             {
@@ -951,13 +1129,79 @@ pub(super) fn timeline(
         let offset = (index as f32 * theme::row_height() - ui.available_height() / 2.0).max(0.0);
         area = area.vertical_scroll_offset(offset);
     }
-    area.show_rows(ui, theme::row_height(), rows.len(), |ui, range| {
+    let output = area.show_rows(ui, theme::row_height(), rows.len(), |ui, range| {
         for position in range {
             if let Some(row) = rows.get(position) {
                 cue_row(ui, model, show, theme, row, current, next, actions);
             }
         }
     });
+    if ui.rect_contains_pointer(output.inner_rect) {
+        paste_onto_list(ui, model, show, actions);
+    }
+}
+
+/// Ctrl+V over the cue list with no text field taking the keys: a
+/// Shadertoy URL or id is imported and added after the selected cue (or
+/// the current one, or the last), through the card's "Import after"
+/// (D229, D714). Anything else says why in the pane's status line.
+fn paste_onto_list(ui: &Ui, model: &mut Model<'_>, show: &Show, actions: &mut Vec<Action>) {
+    use crate::show::paste::{self, Pasted};
+    if ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    let pasted: Vec<String> = ui.input(|input| {
+        input
+            .events
+            .iter()
+            .filter_map(|event| {
+                if let egui::Event::Paste(text) = event {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    });
+    let rows = show.rows();
+    let anchor = model
+        .playlist
+        .ui
+        .selected
+        .or_else(|| show.clock().current())
+        .and_then(|index| rows.get(index))
+        .or_else(|| rows.last());
+    for text in pasted {
+        match (paste::read(&text), anchor) {
+            (Pasted::Shader(id), Some(row)) => {
+                let at = crate::show::edit::At {
+                    section: row.section,
+                    cue: row.cue,
+                };
+                model.playlist.ui.status = Some((
+                    false,
+                    format!(
+                        "Importing {id}; it will be added after cue {}.",
+                        row.index + 1
+                    ),
+                ));
+                actions.push(Action::ImportCueAfter {
+                    at,
+                    text: id.as_str().to_string(),
+                });
+            }
+            (Pasted::Shader(_), None) => {
+                model.playlist.ui.status =
+                    Some((true, "There is no cue to add the shader after.".to_string()));
+            }
+            (Pasted::Not(why), _) => {
+                model.playlist.ui.status = Some((
+                    true,
+                    format!("Paste a Shadertoy URL or id onto the cue list to add it: {why}."),
+                ));
+            }
+        }
+    }
 }
 
 #[expect(

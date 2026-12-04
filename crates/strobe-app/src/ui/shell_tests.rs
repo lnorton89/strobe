@@ -106,6 +106,9 @@ struct Scenario {
     /// A cue is selected in the LIST pane, so its card shows (D213), and
     /// the file changed on disk under unsaved edits.
     cue_selected: bool,
+    /// Rows Ctrl-clicked into the selection beside the selected cue
+    /// (D230), so the card summarises them (D714).
+    cues_also: &'static [usize],
     /// The window's density (D220).
     density: crate::ui::theme::Density,
     /// The LAN remote is on, with a phone waiting for approval (D254).
@@ -196,6 +199,7 @@ const BASE: Scenario = Scenario {
     macro_capture: None,
     clash: false,
     cue_selected: false,
+    cues_also: &[],
     density: crate::ui::theme::Density::Comfortable,
     lan: false,
     desktop_access: false,
@@ -607,6 +611,14 @@ fn scenarios() -> Vec<Scenario> {
             ..BASE
         },
         Scenario {
+            name: "playlist with two cues selected, one field mixed",
+            playlist: true,
+            cue_selected: true,
+            cues_also: &[0],
+            panes: &[Pane::Playlist],
+            ..BASE
+        },
+        Scenario {
             name: "playlist loaded, narrow strip",
             playlist: true,
             panes: &[Pane::Playlist, Pane::Inspector],
@@ -974,6 +986,8 @@ fn sample_show(library: &Library) -> Result<crate::show::Show> {
     for name in ["01-scene-0", "02-scene-1", "ghost"] {
         let mut cue = Cue::new(SceneRef::Library(name.to_string()));
         cue.settings.duration = Some(DurationSpec::Seconds(180.0));
+        // One preset, so a selection with the first cue is mixed (D714).
+        cue.preset = (name == "01-scene-0").then(|| "warm".to_string());
         section.cues.push(cue);
     }
     playlist.sections.push(section);
@@ -1154,6 +1168,7 @@ fn draw_events(
         playlist_ui.dirty = true;
         playlist_ui.external_change = Some("playlists/example.toml".to_string());
         ui_state.browser.selected = Some(2);
+        playlist_ui.also = scenario.cues_also.to_vec();
     }
     if let Some(refusal) = scenario.scene_folders {
         ui_state.scene_folders.folders =
@@ -3019,6 +3034,148 @@ fn no_string_carries_the_indent_of_a_line_it_was_joined_from() -> Result<()> {
     assert!(
         !spaced_words("        indented"),
         "an indent alone is not one"
+    );
+    Ok(())
+}
+
+/// The cue card with a second cue Ctrl-clicked in (D230, D714).
+const TWO_CUES: Scenario = Scenario {
+    playlist: true,
+    cue_selected: true,
+    cues_also: &[0],
+    panes: &[Pane::Playlist],
+    ..BASE
+};
+
+#[test]
+fn the_cue_card_shows_inherited_overridden_and_mixed_fields() -> Result<()> {
+    let drawn = draw(TWO_CUES, (1440.0, 1600.0), 3)?;
+    let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
+    let has = |want: &str| lines.iter().any(|line| line == want);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Mixed: the 2 cues differ")),
+        "the preset differs across the two cues: {lines:?}"
+    );
+    assert!(has("Mixed"), "and its chip says so: {lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Now 3:00, set on each cue")),
+        "both set 3 minutes themselves: {lines:?}"
+    );
+    assert!(
+        has("Overridden"),
+        "so the length reads overridden: {lines:?}"
+    );
+    assert!(has("Inherited"), "media is nobody's: inherited: {lines:?}");
+    assert!(
+        has("Inherit"),
+        "an overridden field offers a reset: {lines:?}"
+    );
+    assert!(
+        has("Unsaved"),
+        "and the unsaved edits are marked: {lines:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_reset_goes_to_every_selected_cue() -> Result<()> {
+    let first = draw(TWO_CUES, (1440.0, 1600.0), 3)?;
+    let Some((_, _, rect)) = texts(&first)
+        .into_iter()
+        .find(|(_, line, _)| line == "Inherit")
+    else {
+        return Err(anyhow::anyhow!("no Inherit button drawn"));
+    };
+    let at = rect.center();
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drawn = draw_events(
+        TWO_CUES,
+        (1440.0, 1600.0),
+        vec![
+            Vec::new(),
+            vec![egui::Event::PointerMoved(at)],
+            vec![click(true)],
+            vec![click(false)],
+            Vec::new(),
+        ],
+    )?;
+    let reset = drawn.all_actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::EditCues {
+                ats,
+                edit: crate::show::edit::CueEdit::SetDuration(None),
+            } if ats.len() == 2
+        )
+    });
+    assert!(
+        reset,
+        "the length is inherited again on both: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shadertoy_link_pasted_on_the_cue_list_is_imported_after_the_cue() -> Result<()> {
+    let scenario = Scenario {
+        playlist: true,
+        cue_selected: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    let first = draw(scenario, (1440.0, 1600.0), 3)?;
+    // The third cue's row, under the card.
+    let Some((_, _, rect)) = texts(&first)
+        .into_iter()
+        .find(|(_, line, _)| line.trim_start() == "3  ghost")
+    else {
+        return Err(anyhow::anyhow!("no cue row drawn"));
+    };
+    let over = rect.center();
+    let paste = |text: &str| {
+        draw_events(
+            scenario,
+            (1440.0, 1600.0),
+            vec![
+                Vec::new(),
+                vec![egui::Event::PointerMoved(over)],
+                vec![egui::Event::Paste(text.to_string())],
+                Vec::new(),
+            ],
+        )
+    };
+    let drawn = paste("https://www.shadertoy.com/view/XsXXDn?gui=true")?;
+    let imports: Vec<&Action> = drawn
+        .all_actions
+        .iter()
+        .filter(|a| matches!(a, Action::ImportCueAfter { .. }))
+        .collect();
+    assert!(
+        matches!(
+            imports.as_slice(),
+            [Action::ImportCueAfter { at, text }]
+                if text == "XsXXDn" && *at == crate::show::edit::At { section: 0, cue: 1 }
+        ),
+        "one import, after the selected cue: {:?}",
+        drawn.all_actions
+    );
+    let drawn = paste("just some words")?;
+    assert!(
+        !drawn
+            .all_actions
+            .iter()
+            .any(|a| matches!(a, Action::ImportCueAfter { .. })),
+        "other text imports nothing"
     );
     Ok(())
 }
