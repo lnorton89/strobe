@@ -457,12 +457,17 @@ fn playlist_tab(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &m
         response.on_hover_ui(|ui| {
             ui.label(format!("{rows} cues. Double-click a cue to jump to it."));
         });
+        let dirty = model.playlist.ui.dirty;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::button(ui, theme, Some(Icon::Playlist), "Edit")
                 .on_hover_text("Open the Playlist view: cue settings, Generate and Save")
                 .clicked()
             {
                 model.ui.panes.open(Pane::Playlist);
+            }
+            // A scene dropped on this list is an edit too (D224, D714).
+            if dirty {
+                playlist::unsaved_chip(ui, theme);
             }
         });
     });

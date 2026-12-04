@@ -233,6 +233,25 @@ fn comment_text(text: &str) -> String {
         .collect()
 }
 
+/// Whether `name` appears in a `const` declaration of the pass's code or its
+/// Common tab, where only a constant expression may stand.
+fn reads_in_const(pass: &PlannedPass, name: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mentions = |text: &str, word: &str| {
+        text.match_indices(word).any(|(at, _)| {
+            let before = text.get(..at).and_then(|s| s.chars().next_back());
+            let after = text.get(at + word.len()..).and_then(|s| s.chars().next());
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        })
+    };
+    pass.common
+        .iter()
+        .map(|common| common.code.as_str())
+        .chain(std::iter::once(pass.code.code.as_str()))
+        .flat_map(|code| code.split([';', '{', '}']))
+        .any(|statement| mentions(statement, "const") && mentions(statement, name))
+}
+
 /// The GLSL file for one pass.
 pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Generated {
     let used = |name: &str| pass.idents.contains(name);
@@ -292,7 +311,20 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
         parts.define("iDate", "vec4", "strobe_Date", &pass.macros);
     }
     if used("iSampleRate") {
-        parts.macros.push_str("#define iSampleRate 44100.0\n");
+        // The analyser's real rate when the host has one (I-09); 44100, as
+        // Shadertoy's player gives without an AudioContext, otherwise. A
+        // pass that reads it in a `const` keeps the literal, since a uniform
+        // is not a constant expression.
+        if reads_in_const(pass, "iSampleRate") {
+            parts.macros.push_str("#define iSampleRate 44100.0\n");
+        } else {
+            parts.define(
+                "iSampleRate",
+                "float",
+                "(strobe_SampleRate > 0.0 ? strobe_SampleRate : 44100.0)",
+                &pass.macros,
+            );
+        }
     }
     // The two arrays are array constructors, not globals: the ES rewrite
     // moves a non-constant global initialiser into `main` only for a value

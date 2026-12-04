@@ -21,8 +21,11 @@
 //!
 //! An inheritable setting set to `None` is *inherited* again, from the
 //! section or the playlist, which is how the pane's "Inherit" works; the
-//! file then says nothing about it for that cue.
+//! file then says nothing about it for that cue. The settings are written
+//! by `strobe_playlist::inspect::FieldValue`, the model the card's
+//! inheritance inspector reads (D714).
 
+use strobe_playlist::inspect::FieldValue;
 use strobe_playlist::{Cue, DurationSpec, Playlist, SceneRef, TransitionSpec};
 
 /// Where a cue is, as authored.
@@ -111,27 +114,20 @@ pub fn apply(
             moved(at.cue + 1)
         }
         CueEdit::SetDuration(duration) => {
-            cue_at(section, at.cue)?.settings.duration = duration.clone();
+            FieldValue::Duration(duration.clone()).write(cue_at(section, at.cue)?);
             same
         }
         CueEdit::SetTransition(transition) => {
-            cue_at(section, at.cue)?.settings.transition = transition.clone();
+            FieldValue::Transition(transition.clone()).write(cue_at(section, at.cue)?);
             same
         }
         CueEdit::SetPreset(preset) => {
-            cue_at(section, at.cue)?.preset = preset
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_string);
+            FieldValue::Preset(preset.clone()).write(cue_at(section, at.cue)?);
             same
         }
         CueEdit::SetMedia(media) => {
-            cue_at(section, at.cue)?.media = media
-                .as_deref()
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(std::path::PathBuf::from);
+            FieldValue::Media(media.as_deref().map(std::path::PathBuf::from))
+                .write(cue_at(section, at.cue)?);
             same
         }
         CueEdit::SetEnabled(enabled) => {

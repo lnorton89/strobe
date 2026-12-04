@@ -54,6 +54,29 @@ which backend proved a claim.
   M3 text role clears 4.5:1 on its containers in every theme (Graphite's
   danger lifted). Open: a person's keyboard pass on Windows, and the AccessKit
   platform adapter, which is off, before a screen reader hears any of it.
+- **Playlist authoring: the inheritance inspector, mixed multi-edit, paste
+  and unsaved marks (2026-12-04, D714, backlog U-07).** The cue card
+  summarises every selected cue: each field is Overridden, Inherited (from
+  the section, the playlist or the default) or Mixed, with an Inherit reset
+  wherever a selected cue overrides it (`strobe_playlist::inspect`, pure and
+  unit-tested). A Shadertoy link pasted over the cue list goes through the
+  card's existing import and lands after the selected cue. The pane header,
+  card, side panel list and disabled cues mark unsaved edits. Left: a person
+  authoring an 80-cue show against the two-minute acceptance.
+- **Clocks, Shadertoy audio and OSC presets (2026-12-04; D701, D711).**
+  The owner's D701 decisions are built:
+  - **P-09:** every audio clock carries on across a microphone drop. The
+    synthetic track reads one run-wide clock, so a scene restarting at a
+    cue no longer restarts its audio.
+  - **I-08:** a Shadertoy import's `iTime` is summed on the host in f64
+    (`strobe_ImportClock`), so a slow `st_speed` hours in neither freezes
+    nor drifts.
+
+  Synesthesia's `/presets <name>` recalls a preset over OSC (P-08, R23).
+  The Shadertoy audio texture takes the browser analyser's Blackman window
+  and linear 0.8 smoothing (R26, D711). An import's `iSampleRate` is the
+  analyser's real rate (I-09). Verified on CI (Linux headless GL, Windows,
+  macOS). Not yet compared side by side with Shadertoy on a track.
 - **Spout's library ships in the release zip (2026-11-27, D576, v0.5.1).**
   v0.5.0's Spout output and input asked people to install Spout, whose
   installer does not provide the library, so Spout did not work for the

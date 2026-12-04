@@ -345,12 +345,18 @@ impl Trace {
 
 /// The mode and distinct-event limit a `STROBE_GL_TRACE` value means.
 fn parse(setting: Option<&str>) -> (Mode, usize) {
-    match setting.map(str::trim) {
-        None | Some("" | "0" | "off" | "false") => (Mode::Off, DEFAULT_LIMIT),
-        Some(text) => match text.parse::<usize>() {
-            Ok(limit) if limit > 1 => (Mode::Log, limit),
-            Ok(_) | Err(_) => (Mode::Log, DEFAULT_LIMIT),
-        },
+    let Some(text) = setting.map(str::trim) else {
+        return (Mode::Off, DEFAULT_LIMIT);
+    };
+    if ["", "0", "off", "false"]
+        .iter()
+        .any(|off| text.eq_ignore_ascii_case(off))
+    {
+        return (Mode::Off, DEFAULT_LIMIT);
+    }
+    match text.parse::<usize>() {
+        Ok(limit) if limit > 1 => (Mode::Log, limit),
+        Ok(_) | Err(_) => (Mode::Log, DEFAULT_LIMIT),
     }
 }
 
@@ -363,6 +369,16 @@ mod tests {
     fn the_variable_turns_the_log_on_and_a_number_caps_it() -> Result<()> {
         assert_eq!(parse(None), (Mode::Off, DEFAULT_LIMIT), "unset is off");
         assert_eq!(parse(Some("0")), (Mode::Off, DEFAULT_LIMIT), "0 is off");
+        assert_eq!(
+            parse(Some("Off")),
+            (Mode::Off, DEFAULT_LIMIT),
+            "off in any case"
+        );
+        assert_eq!(
+            parse(Some("FALSE")),
+            (Mode::Off, DEFAULT_LIMIT),
+            "false in any case"
+        );
         assert_eq!(parse(Some("1")), (Mode::Log, DEFAULT_LIMIT), "1 is on");
         assert_eq!(parse(Some("40")), (Mode::Log, 40), "a number is a cap");
         assert_eq!(parse(Some("yes")), (Mode::Log, DEFAULT_LIMIT), "any word");
