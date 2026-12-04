@@ -316,7 +316,9 @@ impl SceneDef {
                 &format!("hard transition `{}`", hard.uniform.trim()),
                 &hard.values,
             );
-            if !values.is_empty() {
+            // A list of nothing but overflow has nothing to pick among: no
+            // transition, as before, rather than a jump to 0 every time.
+            if hard.values.iter().any(|value| value.is_finite()) {
                 hard_transitions.push(HardTransition {
                     slot: transition_uniforms.len(),
                     values: values.clone(),
@@ -720,6 +722,14 @@ mod tests {
         );
         let initial = def.transition_uniforms.first().map(|t| t.initial);
         assert_eq!(initial, Some(0.0), "the first entry is the fallback");
+        let none = SceneDef::parse(
+            r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [1e40, -1e40]} ] }"#,
+            "s",
+        )?;
+        assert!(
+            none.hard_transitions.is_empty(),
+            "a list of nothing but overflow is no transition"
+        );
         Ok(())
     }
 
