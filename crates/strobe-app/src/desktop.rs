@@ -29,6 +29,9 @@ use strobe_remote::{ClientMessage, ErrorCode, ServerMessage};
 
 use crate::trusted;
 
+#[cfg(test)]
+mod rig;
+
 /// Maximum capture rate, including a control window covered by fullscreen output.
 pub const STREAM_PERIOD: Duration = Duration::from_millis(200);
 
@@ -297,9 +300,12 @@ fn encoder(frames: &Receiver<CaptureFrame>, give_back: &SyncSender<Vec<u8>>) {
                 .filter(|sent| sent.matches(print, frame.size, &frame.rows))
             {
                 // The same picture as the last one sent (D514): nothing to
-                // compress, and only a keep-alive copy now and then.
+                // compress, and only a keep-alive copy now and then, or
+                // at once for a lease that has none yet (D729).
                 Some(sent) => {
-                    if now.saturating_duration_since(sent.at) >= RESEND_UNCHANGED {
+                    if now.saturating_duration_since(sent.at) >= RESEND_UNCHANGED
+                        || wants_again(&frame.desktop, &sent.rows)
+                    {
                         frame.desktop.publish_with_rows(
                             sent.encoded_size,
                             sent.jpeg.clone(),
@@ -339,6 +345,19 @@ fn encoder(frames: &Receiver<CaptureFrame>, give_back: &SyncSender<Vec<u8>>) {
         // A full return queue drops this buffer; the app makes another.
         let _ = give_back.try_send(frame.pixels);
     }
+}
+
+/// Whether the lease holder lacks what the last picture sent would give
+/// it (D729): a new lease has no frame, since the last one's went with it,
+/// and one that has just asked for the controls has no rows for a picture
+/// that has them. Either gets the cached picture now, not up to
+/// [`RESEND_UNCHANGED`] later.
+fn wants_again(desktop: &Desktop, rows: &ControlLayout) -> bool {
+    desktop.frame().is_none()
+        || (desktop.controls_wanted()
+            && rows.valid()
+            && !rows.rows.is_empty()
+            && desktop.layout().is_none())
 }
 
 /// How often a picture that has not changed is sent again anyway: well
@@ -568,6 +587,9 @@ struct View {
     layouts: VecDeque<(u64, ControlLayout)>,
     /// The host's performance feed (D567), when it has one.
     perf: crate::perf_feed::Feed,
+    /// Moves with every session the host accepts on this connection's
+    /// worker: a trusted reconnect is a new one (D727).
+    session: u64,
 }
 
 /// How many frames' layouts a controller keeps: the picture shown is at
@@ -777,6 +799,11 @@ pub struct Controller {
     edits: Option<SyncSender<ControlEdit>>,
     /// When the rows were last drawn, for their eased outputs.
     drawn: Option<Instant>,
+    /// The rows drawn last frame are still easing, so the viewer wants its
+    /// next frame at the ordinary window's rate (D725).
+    easing: bool,
+    /// The connection's session the viewer last drew (D727).
+    session: u64,
     /// The host's performance feed as the worker last had it (D567), and
     /// the strip's line for its newest sample.
     perf: crate::perf_feed::Feed,
@@ -815,6 +842,8 @@ impl Default for Controller {
             local_drag: false,
             edits: None,
             drawn: None,
+            easing: false,
+            session: 0,
             perf: crate::perf_feed::Feed::default(),
             perf_text: String::new(),
         }
@@ -1052,6 +1081,8 @@ impl Controller {
         self.layouts.clear();
         self.local_drag = false;
         self.drawn = None;
+        self.easing = false;
+        self.session = 0;
         self.perf = crate::perf_feed::Feed::default();
         self.perf_text.clear();
         self.texture = None;
@@ -1066,9 +1097,17 @@ impl Controller {
     /// host, or a stage or readiness the worker changed since the last
     /// [`Self::show`]. The app redraws an idle viewer slowly and brings the
     /// next redraw forward for this (D302). One lock, no allocation.
+    ///
+    /// Rows drawn here that are still easing to a new value say so too
+    /// (D725): the app paces the viewer by this alone, not by egui's
+    /// repaint requests, so an ease asked for that way moved twice a second.
     pub fn needs_redraw(&self) -> bool {
+        if self.easing {
+            return true;
+        }
         let view = self.view.lock().unwrap_or_else(PoisonError::into_inner);
-        (view.image.is_some() && view.revision != self.revision)
+        view.session != self.session
+            || (view.image.is_some() && view.revision != self.revision)
             || self.shown != Some((view.stage, view.ready))
             || view.controls.as_ref().map(|(revision, _)| *revision) != self.controls_revision
             || view.perf.taken() != self.perf.taken()
@@ -1087,6 +1126,10 @@ impl Controller {
         if let Some(sender) = &self.sender {
             match sender.try_send(event) {
                 Ok(()) => {}
+                // A worker held up has a full queue. A pointer position is
+                // let go (D726): the next move or press carries a newer
+                // one, and the host's edges are all still in order.
+                Err(TrySendError::Full(Input::Move { .. })) => {}
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
                     // A trusted connection does not stop: closing its socket
                     // makes the worker see the drop and try again (D294).
@@ -1163,6 +1206,14 @@ impl Controller {
                 self.revision = view.revision;
                 self.texture_context = Some(ui.ctx().clone());
             }
+            if view.session != self.session {
+                // The worker began a new session (D727): what was drawn
+                // from the last one's controls and rows goes too.
+                self.session = view.session;
+                self.mirror = crate::remote_controls::Mirror::default();
+                self.controls_revision = None;
+                self.layouts.clear();
+            }
             if let Some((revision, banks)) = &view.controls
                 && self.controls_revision != Some(*revision)
             {
@@ -1210,6 +1261,8 @@ impl Controller {
         if !self.input_note.is_empty() {
             ui.label(&self.input_note);
         }
+        // Only a live, ready viewer draws rows, and so has rows easing.
+        self.easing = false;
         match stage {
             Stage::Connecting => {
                 let waited = self.started.map_or(Duration::ZERO, |began| began.elapsed());
@@ -1352,6 +1405,7 @@ impl Controller {
         }
         self.layouts = layouts;
         self.mirror.ease(dt);
+        self.easing = !covered.is_empty() && self.mirror.easing();
         for edit in edits {
             if let Some(sender) = &self.edits
                 && sender.try_send(edit).is_err()
@@ -1361,8 +1415,9 @@ impl Controller {
                 log::debug!("desktop controller: a control edit was not queued");
             }
         }
-        if !covered.is_empty() {
+        if self.easing {
             // The copies ease their outputs; keep drawing while they do.
+            // The app reads this through `needs_redraw` (D725).
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         covered
@@ -1424,6 +1479,10 @@ impl Controller {
         }
         self.focused = focused;
         let events = ui.input(|input| input.events.clone());
+        // A run of pointer moves in one frame goes as its last (D726): a
+        // 1000 Hz mouse makes dozens a frame, which filled the queue to the
+        // worker whenever it was held up, and ended the session.
+        let mut moved: Option<Input> = None;
         for event in events {
             if let Event::Paste(text) | Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) =
                 &event
@@ -1441,8 +1500,18 @@ impl Controller {
                 continue;
             }
             for input in outgoing(&event, response.rect, focused) {
+                if matches!(input, Input::Move { .. }) {
+                    moved = Some(input);
+                    continue;
+                }
+                if let Some(position) = moved.take() {
+                    self.send(position);
+                }
                 self.send(input);
             }
+        }
+        if let Some(position) = moved {
+            self.send(position);
         }
     }
 }
@@ -1852,6 +1921,11 @@ fn control(
     let mut controls = Controls::default();
     // The performance feed (D567), asked for beside the controls.
     let mut perf = PerfAsk::default();
+    // Pings sent and pongs heard on this connection, and the pong that
+    // closes the answers to the requests sent on authentication (D728).
+    let mut pings: u64 = 0;
+    let mut pongs: u64 = 0;
+    let mut fence: Option<u64> = None;
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if authenticated && now.duration_since(last_frame) > Duration::from_secs(3) && !paused {
@@ -1955,6 +2029,13 @@ fn control(
                     last_frame = Instant::now();
                     {
                         let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
+                        // A new session (D727): the host may have restarted,
+                        // and its revisions with it, so rows and controls
+                        // from the last one could match this one's frames.
+                        // It sends its own before its first frame.
+                        view.session = view.session.wrapping_add(1);
+                        view.layouts.clear();
+                        view.controls = None;
                         view.stage = Stage::Live;
                         view.note = if trust.is_some() {
                             "Trusted by the host. Waiting for its first image.".into()
@@ -1976,6 +2057,13 @@ fn control(
                     perf.asked = true;
                     connection.send(&ClientMessage::DesktopControlsOpen {})?;
                     controls.asked = true;
+                    // The host answers in order, so the pong to this ping
+                    // comes after its answers to the requests above: an
+                    // `invalid_request` after it answers something else
+                    // (D728).
+                    connection.send(&ClientMessage::Ping {})?;
+                    pings += 1;
+                    fence = Some(pings);
                 }
                 ServerMessage::DesktopLayout {
                     revision,
@@ -2000,12 +2088,13 @@ fn control(
                     message,
                 } if perf.asked
                     && !perf.seen
-                    && authenticated
+                    && fence.is_some_and(|fence| pongs < fence)
                     && message == strobe_remote::NOT_UNDERSTOOD =>
                 {
                     // A host from before D567 could not decode `perf_open`:
                     // the viewer goes without its strip. Any other
-                    // `invalid_request` is not this answer.
+                    // `invalid_request`, or one after the fence, is not
+                    // this answer (D728).
                     perf.asked = false;
                     log::info!("desktop controller: the host has no performance feed");
                 }
@@ -2018,10 +2107,16 @@ fn control(
                 }
                 ServerMessage::Error {
                     code: ErrorCode::InvalidRequest,
-                    ..
-                } if controls.asked && !controls.seen && authenticated => {
+                    message,
+                } if controls.asked
+                    && !controls.seen
+                    && fence.is_some_and(|fence| pongs < fence)
+                    && message == strobe_remote::NOT_UNDERSTOOD =>
+                {
                     // A host from before D513 does not know the request:
-                    // the window alone, as before.
+                    // the window alone, as before. Only the answer to it
+                    // counts: a host's other refusals end the session as
+                    // they would once the controls had arrived (D728).
                     controls.asked = false;
                     log::info!("desktop controller: the host does not send its controls as data");
                 }
@@ -2112,9 +2207,8 @@ fn control(
                         }
                     }
                 }
-                ServerMessage::State { .. }
-                | ServerMessage::CommandResult { .. }
-                | ServerMessage::Pong {} => {}
+                ServerMessage::Pong {} => pongs += 1,
+                ServerMessage::State { .. } | ServerMessage::CommandResult { .. } => {}
             }
         }
         if authenticated && now >= next_send {
@@ -2143,6 +2237,7 @@ fn control(
         }
         if now >= next_ping {
             connection.send(&ClientMessage::Ping {})?;
+            pings += 1;
             next_ping = now + Duration::from_secs(5);
         }
     }
@@ -4656,5 +4751,329 @@ mod tests {
             !stays_here(&mut local, &button(310.0, 200.0, false), on_row),
             "and its release, so the host lets go"
         );
+    }
+
+    /// The worker and viewer against a scripted host (`rig`): what the
+    /// strobe-app review left for want of one (D725 to D729).
+    mod rigged {
+        use super::super::rig::FakeHost;
+        use super::*;
+        use strobe_remote::desktop::ControlRow;
+
+        fn row() -> ControlRow {
+            ControlRow {
+                bank: 9,
+                index: 0,
+                rect: [0.1, 0.2, 0.5, 0.1],
+                touch: false,
+            }
+        }
+
+        fn view_of(controller: &Controller) -> std::sync::MutexGuard<'_, View> {
+            controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// One bank of one smooth slider, at `value`, as the host publishes it.
+        fn smooth_bank(value: f32) -> Result<Vec<SyncedBank>> {
+            let host = bank(&[
+                r#"{ "NAME": "fade", "TYPE": "slider smooth", "MIN": 0, "MAX": 1, "DEFAULT": 0 }"#,
+            ])?;
+            Ok(vec![SyncedBank {
+                id: 9,
+                title: "Scene".into(),
+                defs: Some(
+                    host.defs()
+                        .iter()
+                        .map(strobe_scene::control::ControlDef::to_json)
+                        .collect(),
+                ),
+                values: vec![[value; 3]],
+            }])
+        }
+
+        #[test]
+        fn the_viewer_redraws_while_its_rows_ease_and_stops_once_they_settle() -> Result<()> {
+            let ctx = egui::Context::default();
+            let size = Vec2::new(640.0, 480.0);
+            let mut viewer = Controller::staged("192.168.1.20:47812", Staged::Live);
+            {
+                let mut view = view_of(&viewer);
+                view.controls = Some((1, smooth_bank(0.0)?));
+                view.layouts.push_back((
+                    1,
+                    ControlLayout {
+                        screen: [640.0, 360.0],
+                        rows: vec![row()],
+                    },
+                ));
+            }
+            look(&mut viewer, &ctx, size);
+            assert!(!viewer.needs_redraw(), "drawn, and nothing moves");
+            // The host's value jumps; the copy here eases to it.
+            view_of(&viewer).controls = Some((2, smooth_bank(1.0)?));
+            assert!(viewer.needs_redraw(), "a new publication");
+            look(&mut viewer, &ctx, size);
+            assert!(
+                viewer.needs_redraw(),
+                "the row is still easing to the host's value, so the viewer asks for its next \
+                 frame (the app redraws an idle viewer only every 500 ms)"
+            );
+            let mut frames = 0;
+            while viewer.needs_redraw() {
+                anyhow::ensure!(frames < 200, "the row never settled");
+                // A second between frames, so the slider gets there quickly.
+                viewer.drawn = Instant::now().checked_sub(Duration::from_secs(1));
+                look(&mut viewer, &ctx, size);
+                frames += 1;
+            }
+            assert!(
+                frames > 1,
+                "it took more than one frame to settle: {frames}"
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn a_frame_of_pointer_moves_queues_one_and_a_full_queue_does_not_end_the_session()
+        -> Result<()> {
+            let ctx = egui::Context::default();
+            let size = Vec2::new(640.0, 480.0);
+            let screen = Some(egui::Rect::from_min_size(Pos2::ZERO, size));
+            let mut viewer = Controller::staged("192.168.1.20:47812", Staged::Live);
+            let (sender, inputs) = sync_channel(512);
+            let filler = sender.clone();
+            viewer.sender = Some(sender);
+            look(&mut viewer, &ctx, size);
+            let frame = |viewer: &mut Controller, events: Vec<Event>| {
+                let mut actions = Vec::new();
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: screen,
+                        focused: true,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| viewer.show(ui, &mut actions),
+                );
+                output.drop_without_applying_deltas();
+            };
+            // A 1000 Hz mouse while the window is slow to draw: 600 moves
+            // reach one frame.
+            let moves = (0..600_u16)
+                .map(|n| Event::PointerMoved(Pos2::new(200.0 + f32::from(n) * 0.1, 250.0)))
+                .collect();
+            frame(&mut viewer, moves);
+            assert_eq!(
+                stage_of(&viewer),
+                Stage::Live,
+                "the session goes on: {}",
+                viewer.note()
+            );
+            let queued: Vec<Input> = inputs.try_iter().collect();
+            assert!(
+                queued.len() == 1 && matches!(queued.first(), Some(Input::Move { .. })),
+                "one frame's moves are one move: {} queued",
+                queued.len()
+            );
+            // The worker is held up and the queue is full: a move is let go,
+            // not taken for a host that cannot be reached.
+            while filler.try_send(Input::Reset {}).is_ok() {}
+            frame(
+                &mut viewer,
+                vec![Event::PointerMoved(Pos2::new(220.0, 260.0))],
+            );
+            assert_eq!(
+                stage_of(&viewer),
+                Stage::Live,
+                "a dropped move ends nothing: {}",
+                viewer.note()
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn a_trusted_reconnect_starts_with_no_rows_or_controls_from_the_last_session() -> Result<()>
+        {
+            let scratch = Scratch::new("rig-layouts")?;
+            let file = scratch.0.join("venue.trust");
+            venue_trust::create_file(&file)?;
+            let host = FakeHost::bind()?;
+            let mut controller = trusted_controller(&file, host.address());
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.trust()?;
+            peer.send(&ServerMessage::DesktopControls {
+                revision: 1,
+                banks: smooth_bank(0.5)?,
+            })?;
+            peer.send(&ServerMessage::DesktopLayout {
+                revision: 3,
+                screen: [640.0, 360.0],
+                rows: vec![row()],
+            })?;
+            peer.frame_at(3, &a_frame()?)?;
+            within(PATIENCE, || {
+                let view = view_of(&controller);
+                view.ready && view.layouts.len() == 1 && view.controls.is_some()
+            })?;
+            // The host restarts: its revisions start again, and the next
+            // frame 3 is a different picture with different rows, or none.
+            drop(peer);
+            let mut peer = host.accept()?;
+            peer.trust()?;
+            {
+                let view = view_of(&controller);
+                assert_eq!(view.stage, Stage::Live, "the new session is under way");
+                assert!(
+                    view.layouts.is_empty(),
+                    "no rows from the last session, which a new frame of the same revision \
+                     would be drawn under: {:?}",
+                    view.layouts
+                );
+                assert!(view.controls.is_none(), "nor its controls");
+            }
+            controller.disconnect();
+            Ok(())
+        }
+
+        #[test]
+        fn an_unrelated_invalid_request_before_any_controls_is_an_error_not_their_absence()
+        -> Result<()> {
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            // A host that knows both requests answers them with nothing and
+            // has no controls to publish yet. The controller then sends
+            // input, which this host refuses.
+            controller.send(Input::Reset {});
+            peer.wait_for(|message| matches!(message, ClientMessage::DesktopInput { .. }))?;
+            peer.send(&ServerMessage::Error {
+                code: ErrorCode::InvalidRequest,
+                message: "not now: this connection is past that step".into(),
+            })?;
+            within(PATIENCE, || {
+                stage_of(&controller) == Stage::Ended(End::Lost)
+            })?;
+            assert!(
+                controller.note().contains("past that step"),
+                "the host's words: {}",
+                controller.note()
+            );
+            controller.disconnect();
+            Ok(())
+        }
+
+        #[test]
+        fn a_host_from_before_the_controls_and_the_perf_feed_still_streams() -> Result<()> {
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            // Before D513 and D567: neither request is understood, and each
+            // is answered so, in order.
+            for _ in 0..2 {
+                peer.send(&ServerMessage::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message: strobe_remote::NOT_UNDERSTOOD.into(),
+                })?;
+            }
+            peer.frame_at(1, &a_frame()?)?;
+            within(PATIENCE, || view_of(&controller).ready)?;
+            controller.send(Input::Reset {});
+            peer.wait_for(|message| matches!(message, ClientMessage::DesktopInput { .. }))?;
+            assert_eq!(stage_of(&controller), Stage::Live, "{}", controller.note());
+            controller.disconnect();
+            Ok(())
+        }
+
+        #[test]
+        fn a_host_from_before_the_perf_feed_still_sends_its_controls() -> Result<()> {
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            peer.send(&ServerMessage::Error {
+                code: ErrorCode::InvalidRequest,
+                message: strobe_remote::NOT_UNDERSTOOD.into(),
+            })?;
+            peer.send(&ServerMessage::DesktopControls {
+                revision: 1,
+                banks: smooth_bank(0.5)?,
+            })?;
+            peer.frame_at(1, &a_frame()?)?;
+            within(PATIENCE, || {
+                let view = view_of(&controller);
+                view.ready && view.controls.is_some()
+            })?;
+            assert_eq!(stage_of(&controller), Stage::Live, "{}", controller.note());
+            assert!(
+                peer.seen()
+                    .iter()
+                    .any(|message| matches!(message, ClientMessage::PerfOpen {})),
+                "it asked for the feed, and goes on without it"
+            );
+            controller.disconnect();
+            Ok(())
+        }
+
+        #[test]
+        fn a_new_lease_gets_the_picture_and_its_rows_at_once() -> Result<()> {
+            let desktop = Desktop::default();
+            desktop.enable(true);
+            anyhow::ensure!(desktop.acquire(1), "a lease to capture for");
+            let (frames, receive) = sync_channel::<CaptureFrame>(1);
+            let (give_back, returned) = sync_channel::<Vec<u8>>(2);
+            let worker = std::thread::spawn(move || encoder(&receive, &give_back));
+            let rows = ControlLayout {
+                screen: [32.0, 32.0],
+                rows: vec![row()],
+            };
+            let send = |pixels: Vec<u8>| -> Result<Vec<u8>> {
+                frames.send(CaptureFrame {
+                    desktop: desktop.clone(),
+                    size: [32, 32],
+                    pixels,
+                    rows: rows.clone(),
+                })?;
+                Ok(returned.recv_timeout(Duration::from_secs(10))?)
+            };
+            let still = vec![90_u8; 32 * 32 * 4];
+            send(still.clone())?;
+            anyhow::ensure!(desktop.frame().is_some(), "the first lease's picture");
+            // That controller leaves and another takes the lease within the
+            // second; the window has not changed.
+            desktop.release(1);
+            anyhow::ensure!(desktop.acquire(2), "the next lease");
+            send(still.clone())?;
+            assert!(
+                desktop.frame().is_some(),
+                "the new lease has the picture from the next capture, not a second later"
+            );
+            assert!(desktop.layout().is_none(), "no rows: it has not asked");
+            anyhow::ensure!(desktop.want_controls(2), "it asks for the controls");
+            send(still)?;
+            assert!(
+                desktop.layout().is_some(),
+                "and has the picture's rows from the next capture"
+            );
+            drop(frames);
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("the encoder ended badly"))?;
+            Ok(())
+        }
     }
 }
