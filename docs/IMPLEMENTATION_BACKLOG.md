@@ -305,6 +305,11 @@
 - **Work:** run `make` with a real key on the reference photos and fix what differs from the fakes (answer format, image size, timeouts, refusals), for each of the three providers (OpenAI and Google were added behind the same `Author` trait in D600, tested with canned bodies only); stream long answers instead of one blocking request; check the GLSL ES dialect on a machine with ANGLE beside the binary and record it; decide whether the gates' thresholds need tuning for hand-drawn scenes.
 - **Acceptance:** `make` completes a passing scene from a photo with a real key on each provider; `check` reports both dialects compiled on LIGHTNING; a second run from the same photo reaches a comparable scene.
 
+### I-09 The analyser's real rate as Shadertoy's `iSampleRate`
+- **Status:** Open. The converter defines `iSampleRate` as 44100. Shadertoy's player reads its AudioContext's rate, which is usually 48000 on Windows (Q15).
+- **Work:** carry the analyser's sample rate (the synthetic track's rate when there is no input) on `AudioFrame`. Upload it as a built-in uniform through `AudioTextures` and the player. Make the converter's `iSampleRate` read that uniform, as `iTime` reads `strobe_ImportClock` (I-08). Then regenerate the converter goldens.
+- **Acceptance:** an import that reads `iSampleRate` sees 48000 from a 48 kHz device and the synthetic rate without one. An import that does not read it draws the same frames as before.
+
 ## Epic P — Playlist, audio timing and show control
 
 ### I-08 A host-summed `iTime` for Shadertoy imports
