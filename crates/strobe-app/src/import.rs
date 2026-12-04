@@ -447,7 +447,10 @@ impl State {
     fn apply(&mut self, done: Done) -> Outcome {
         let item = ResultItem::new(&done.input, &done.result);
         if !matches!(item.outcome, ItemOutcome::Already { .. }) {
-            self.results = vec![item];
+            // Newest first, after what a batch before it said: one more
+            // import does not wipe a batch's refusals and warnings.
+            self.results.insert(0, item);
+            self.results.truncate(MAX_BATCH);
         }
         match done.result {
             Ok(imported) => {
@@ -601,6 +604,10 @@ pub struct Batch {
     items: Vec<(Input, ResultItem)>,
     /// Exports left out past [`MAX_BATCH`].
     cut: usize,
+    /// Exports finished, so [`Self::progress`] costs nothing per frame.
+    done: usize,
+    /// The progress last shown, so the line is rebuilt only on a change.
+    shown: Option<(usize, usize)>,
 }
 
 impl Batch {
@@ -613,8 +620,10 @@ impl Batch {
 
     /// Adds more exports (another drop, a new arrival in the watched
     /// folder). One taken already is not taken twice; past [`MAX_BATCH`]
-    /// they are counted and left out.
-    pub fn extend(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+    /// they are counted, left out and returned, so the watched folder can
+    /// offer them again once the batch is done.
+    pub fn extend(&mut self, files: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+        let mut left_out = Vec::new();
         for file in files {
             let input = Input::Text(file.display().to_string());
             if self.items.iter().any(|(taken, _)| *taken == input) {
@@ -622,6 +631,7 @@ impl Batch {
             }
             if self.items.len() >= MAX_BATCH {
                 self.cut += 1;
+                left_out.push(file);
                 continue;
             }
             self.items.push((
@@ -634,6 +644,17 @@ impl Batch {
             ));
             self.waiting.push_back(input);
         }
+        left_out
+    }
+
+    /// The progress, when it differs from what was last shown; marks it
+    /// shown.
+    pub fn progress_changed(&mut self) -> Option<(usize, usize)> {
+        let now = self.progress();
+        (self.shown != Some(now)).then(|| {
+            self.shown = Some(now);
+            now
+        })
     }
 
     /// The next input to send to the worker, while fewer than
@@ -682,8 +703,16 @@ impl Batch {
             ItemOutcome::Waiting => {}
         }
         match self.items.iter_mut().find(|(taken, _)| taken == input) {
-            Some((_, slot)) => *slot = item,
-            None => self.items.push((input.clone(), item)),
+            Some((_, slot)) => {
+                if matches!(slot.outcome, ItemOutcome::Waiting) {
+                    self.done += 1;
+                }
+                *slot = item;
+            }
+            None => {
+                self.done += 1;
+                self.items.push((input.clone(), item));
+            }
         }
         written
     }
@@ -700,11 +729,7 @@ impl Batch {
 
     /// `(finished, total)`, for the pane's line while it runs.
     pub fn progress(&self) -> (usize, usize) {
-        let finished = self
-            .items()
-            .filter(|item| !matches!(item.outcome, ItemOutcome::Waiting))
-            .count();
-        (finished, self.items.len())
+        (self.done, self.items.len())
     }
 
     /// The results, given up when the batch is done.

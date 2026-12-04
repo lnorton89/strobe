@@ -25,24 +25,41 @@
 //!   taken as seen, and each entry is reported once a run, by its path.
 //! - **Settled before taken.** An entry is reported when its fingerprint
 //!   (file count, bytes, newest modification) is the same on two polls in a
-//!   row, so a file still downloading or a folder still being copied waits.
-//!   An entry that settles as neither an export nor a scene folder is
-//!   remembered as seen and left alone. Names starting with `.` are skipped
-//!   (partial copies and system files).
+//!   row **and** its newest modification is at least [`SETTLE_AGE`] old, so
+//!   a file still downloading, or a copy that paused, waits. An empty file
+//!   never settles. An entry that settles as neither an export nor a scene
+//!   folder is remembered as seen and left alone. Names starting with `.`
+//!   are skipped (partial copies and system files).
+//! - **Taken again when it changes.** A file already taken is reported
+//!   again once it has changed and settled again, so an export that was
+//!   refused half-written is retried when its copy completes.
+//! - **Bounded per poll.** The listing is read whole, but at most
+//!   [`MAX_LOOKS`] new entries are examined on one poll; the rest wait for
+//!   the next, so a large folder never stalls the frame loop and nothing is
+//!   skipped for good. What the app cannot take yet it gives back
+//!   ([`Watch::release`]) and is offered again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How often the folder is read.
 pub const POLL: Duration = Duration::from_secs(2);
 
-/// The most entries of the folder read in one poll.
-pub const MAX_ENTRIES: usize = 2000;
+/// How old an entry's newest modification must be before it is taken: a
+/// copy that pauses for longer than a poll is not mistaken for a finished
+/// one.
+pub const SETTLE_AGE: Duration = Duration::from_secs(5);
 
-/// The most files counted in one folder entry's fingerprint; past it the
-/// count stops, which still changes while the folder grows.
-pub const MAX_WALK: usize = 10_000;
+/// The most new entries examined on one poll; the rest are examined on the
+/// following polls.
+pub const MAX_LOOKS: usize = 64;
+
+/// The most files counted in one folder entry's fingerprint. A folder that
+/// large is still copying or is not a scene; past the cap its fingerprint
+/// stops changing with its size, but its newest modification still moves
+/// while files arrive, and [`SETTLE_AGE`] holds it until that stops.
+pub const MAX_WALK: usize = 2_000;
 
 /// What an entry looks like on one poll: settled when two in a row agree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,8 +97,10 @@ pub struct Seen {
 #[derive(Debug)]
 pub struct Watch {
     dir: PathBuf,
-    /// Entries reported or left alone, never looked at again this run.
-    seen: HashSet<PathBuf>,
+    /// Entries reported or left alone, with a file's fingerprint when it
+    /// was taken: a file whose fingerprint later changes waits afresh. A
+    /// folder's is `None`; folders are not looked at again this run.
+    seen: HashMap<PathBuf, Option<Fingerprint>>,
     /// Entries waiting to settle, with their fingerprint on the last poll.
     settling: HashMap<PathBuf, Fingerprint>,
     /// When the next poll is due.
@@ -89,16 +108,34 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Starts watching `dir`, taking everything in it now as seen.
+    /// Starts watching `dir`, taking everything in it now as seen, except
+    /// what was modified in the last [`SETTLE_AGE`]: that may be arriving
+    /// still, and waits to settle like anything new.
     ///
     /// # Errors
     ///
     /// The folder cannot be read.
     pub fn start(dir: &Path, now: Instant) -> std::io::Result<Self> {
+        let wall = SystemTime::now();
         let seen = std::fs::read_dir(dir)?
             .filter_map(Result::ok)
-            .take(MAX_ENTRIES)
-            .map(|entry| entry.path())
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                let recent = meta
+                    .modified()
+                    .ok()
+                    .and_then(|at| wall.duration_since(at).ok())
+                    .is_some_and(|age| age < SETTLE_AGE);
+                if recent {
+                    return None;
+                }
+                let print = meta.is_file().then(|| Fingerprint {
+                    files: 1,
+                    bytes: meta.len(),
+                    newest: meta.modified().ok(),
+                });
+                Some((entry.path(), print))
+            })
             .collect();
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -118,6 +155,15 @@ impl Watch {
         now >= self.next
     }
 
+    /// Gives back arrivals the app could not take now (a batch already
+    /// full): they are forgotten as seen, so they settle and are offered
+    /// again on later polls.
+    pub fn release(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.seen.remove(path);
+        }
+    }
+
     /// Reads the folder and returns what has arrived and settled since the
     /// last poll. The next poll is due [`POLL`] after `now`. A folder that
     /// cannot be read (a drive unplugged) reports nothing and is read again
@@ -127,42 +173,76 @@ impl Watch {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
-        let current: Vec<Seen> = entries
+        let mut paths: Vec<PathBuf> = entries
             .filter_map(Result::ok)
-            .take(MAX_ENTRIES)
             .map(|entry| entry.path())
-            .filter(|path| !self.seen.contains(path))
             .filter(|path| {
                 !path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with('.'))
             })
-            .filter_map(|path| {
-                look(&path).map(|(fingerprint, arrival)| (path, fingerprint, arrival))
-            })
-            .map(|(path, fingerprint, arrival)| Seen {
-                path,
-                fingerprint,
-                arrival,
+            .filter(|path| match self.seen.get(path) {
+                None => true,
+                // A taken file is looked at again only if it may have
+                // changed: one stat, no walk.
+                Some(Some(_)) => true,
+                Some(None) => false,
             })
             .collect();
-        self.observe(current)
+        // Waiting entries first, so a settle is never starved by new ones.
+        paths.sort_by_key(|path| (!self.settling.contains_key(path), path.clone()));
+        let current: Vec<Seen> = paths
+            .into_iter()
+            .filter_map(|path| {
+                if let Some(Some(taken)) = self.seen.get(&path) {
+                    let now = file_print(&path)?;
+                    if now == *taken {
+                        return None;
+                    }
+                }
+                Some(path)
+            })
+            .take(MAX_LOOKS)
+            .filter_map(|path| {
+                look(&path).map(|(fingerprint, arrival)| Seen {
+                    path,
+                    fingerprint,
+                    arrival,
+                })
+            })
+            .collect();
+        self.observe(current, SystemTime::now())
     }
 
-    /// [`Self::poll`]'s rules on entries already read: each one not seen
-    /// is reported when its fingerprint matches the last poll's, and
-    /// entries that have gone stop waiting. Sorted by path, so a burst
-    /// arrives in name order.
-    pub fn observe(&mut self, current: Vec<Seen>) -> Vec<Arrival> {
+    /// [`Self::poll`]'s rules on entries already read at wall time `wall`:
+    /// each one not seen, or a taken file whose fingerprint changed, is
+    /// reported when its fingerprint matches the last poll's, is not empty
+    /// and is at least [`SETTLE_AGE`] old; entries that have gone stop
+    /// waiting. Sorted by path, so a burst arrives in name order.
+    pub fn observe(&mut self, current: Vec<Seen>, wall: SystemTime) -> Vec<Arrival> {
         let mut arrived = Vec::new();
         let mut still = HashMap::new();
         for entry in current {
-            if self.seen.contains(&entry.path) {
-                continue;
+            match self.seen.get(&entry.path) {
+                Some(None) => continue,
+                Some(Some(taken)) if *taken == entry.fingerprint => continue,
+                Some(Some(_)) | None => {}
             }
-            let settled = self.settling.get(&entry.path) == Some(&entry.fingerprint);
+            let old_enough = entry
+                .fingerprint
+                .newest
+                .and_then(|at| wall.duration_since(at).ok())
+                .is_none_or(|age| age >= SETTLE_AGE);
+            let settled = self.settling.get(&entry.path) == Some(&entry.fingerprint)
+                && entry.fingerprint.bytes > 0
+                && old_enough;
             if settled {
-                self.seen.insert(entry.path.clone());
+                // A file keeps its fingerprint, to be taken again if it
+                // changes; a folder is done with. A path that is gone by
+                // now counts as a file.
+                let is_file = std::fs::symlink_metadata(&entry.path).map_or(true, |m| m.is_file());
+                self.seen
+                    .insert(entry.path.clone(), is_file.then_some(entry.fingerprint));
                 match entry.arrival {
                     Some(arrival) => arrived.push(arrival),
                     None => log::info!(
@@ -208,6 +288,17 @@ fn look(path: &Path) -> Option<(Fingerprint, Option<Arrival>)> {
     let arrival = (meta.is_file() && crate::intake::is_export(path))
         .then(|| Arrival::Export(path.to_path_buf()));
     Some((fingerprint, arrival))
+}
+
+/// A file's fingerprint, one stat; `None` when it cannot be read or is not
+/// a file.
+fn file_print(path: &Path) -> Option<Fingerprint> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    meta.is_file().then(|| Fingerprint {
+        files: 1,
+        bytes: meta.len(),
+        newest: meta.modified().ok(),
+    })
 }
 
 /// Adds the files under `dir` to `fingerprint`, not following links, up
@@ -257,10 +348,27 @@ mod tests {
         }
     }
 
+    impl Watch {
+        /// [`Watch::observe`] at the present wall time.
+        fn observe_now(&mut self, current: Vec<Seen>) -> Vec<Arrival> {
+            self.observe(current, SystemTime::now())
+        }
+    }
+
+    /// Sets `path`'s modification time a minute back, past [`SETTLE_AGE`].
+    fn age(path: &Path) -> Result<()> {
+        let back = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(back)?;
+        Ok(())
+    }
+
     fn empty_watch() -> Watch {
         Watch {
             dir: PathBuf::from("drop"),
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             settling: HashMap::new(),
             next: Instant::now(),
         }
@@ -270,15 +378,15 @@ mod tests {
     fn an_entry_is_taken_once_it_stops_changing() {
         let mut watch = empty_watch();
         assert!(
-            watch.observe(vec![export("a.json", 10)]).is_empty(),
+            watch.observe_now(vec![export("a.json", 10)]).is_empty(),
             "the first sighting only starts the wait"
         );
         assert!(
-            watch.observe(vec![export("a.json", 20)]).is_empty(),
+            watch.observe_now(vec![export("a.json", 20)]).is_empty(),
             "still growing: it waits"
         );
         assert_eq!(
-            watch.observe(vec![export("a.json", 20)]),
+            watch.observe_now(vec![export("a.json", 20)]),
             [Arrival::Export(PathBuf::from("a.json"))],
             "the same on two polls in a row: taken"
         );
@@ -287,8 +395,8 @@ mod tests {
     #[test]
     fn an_entry_is_taken_once_a_run_and_one_that_goes_stops_waiting() {
         let mut watch = empty_watch();
-        watch.observe(vec![export("a.json", 5), export("b.json", 5)]);
-        let taken = watch.observe(vec![export("b.json", 5), export("a.json", 5)]);
+        watch.observe_now(vec![export("a.json", 5), export("b.json", 5)]);
+        let taken = watch.observe_now(vec![export("b.json", 5), export("a.json", 5)]);
         assert_eq!(
             taken,
             [
@@ -298,14 +406,14 @@ mod tests {
             "both, in name order"
         );
         assert!(
-            watch.observe(vec![export("a.json", 5)]).is_empty()
-                && watch.observe(vec![export("a.json", 5)]).is_empty(),
+            watch.observe_now(vec![export("a.json", 5)]).is_empty()
+                && watch.observe_now(vec![export("a.json", 5)]).is_empty(),
             "never reported again, even unchanged"
         );
-        watch.observe(vec![export("c.json", 5)]);
-        watch.observe(Vec::new());
+        watch.observe_now(vec![export("c.json", 5)]);
+        watch.observe_now(Vec::new());
         assert!(
-            watch.observe(vec![export("c.json", 5)]).is_empty(),
+            watch.observe_now(vec![export("c.json", 5)]).is_empty(),
             "one that went away and came back waits afresh"
         );
         let other = Seen {
@@ -313,14 +421,76 @@ mod tests {
             fingerprint: print(1, 3),
             arrival: None,
         };
-        watch.observe(vec![other.clone()]);
+        watch.observe_now(vec![other.clone()]);
         assert!(
-            watch.observe(vec![other.clone()]).is_empty(),
+            watch.observe_now(vec![other.clone()]).is_empty(),
             "something else settles and is left alone"
         );
         assert!(
-            watch.seen.contains(Path::new("notes.txt")),
+            watch.seen.contains_key(Path::new("notes.txt")),
             "and is not looked at again"
+        );
+    }
+
+    #[test]
+    fn a_fresh_or_empty_file_waits_and_a_changed_one_is_taken_again() {
+        let mut watch = empty_watch();
+        let wall = SystemTime::now();
+        let fresh = Seen {
+            path: PathBuf::from("paused.json"),
+            fingerprint: Fingerprint {
+                files: 1,
+                bytes: 40,
+                newest: Some(wall),
+            },
+            arrival: Some(Arrival::Export(PathBuf::from("paused.json"))),
+        };
+        watch.observe(vec![fresh.clone()], wall);
+        assert!(
+            watch.observe(vec![fresh.clone()], wall + POLL).is_empty(),
+            "unchanged for a poll but modified 2 s ago: a paused copy, still waiting"
+        );
+        assert_eq!(
+            watch.observe(vec![fresh.clone()], wall + SETTLE_AGE),
+            [Arrival::Export(PathBuf::from("paused.json"))],
+            "taken once it is old enough"
+        );
+        let grown = Seen {
+            fingerprint: Fingerprint {
+                bytes: 900,
+                ..fresh.fingerprint
+            },
+            ..fresh.clone()
+        };
+        watch.observe(vec![grown.clone()], wall + SETTLE_AGE * 2);
+        assert_eq!(
+            watch.observe(vec![grown], wall + SETTLE_AGE * 2),
+            [Arrival::Export(PathBuf::from("paused.json"))],
+            "a taken file that changed is taken again, so a refused half-copy is retried"
+        );
+        let empty = export("empty.json", 0);
+        watch.observe_now(vec![empty.clone()]);
+        assert!(
+            watch.observe_now(vec![empty]).is_empty(),
+            "an empty file never settles"
+        );
+    }
+
+    #[test]
+    fn a_released_arrival_is_offered_again() {
+        let mut watch = empty_watch();
+        watch.observe_now(vec![export("a.json", 5)]);
+        assert_eq!(
+            watch.observe_now(vec![export("a.json", 5)]).len(),
+            1,
+            "taken"
+        );
+        watch.release(&[PathBuf::from("a.json")]);
+        watch.observe_now(vec![export("a.json", 5)]);
+        assert_eq!(
+            watch.observe_now(vec![export("a.json", 5)]),
+            [Arrival::Export(PathBuf::from("a.json"))],
+            "given back, it settles and is offered again"
         );
     }
 
@@ -350,6 +520,7 @@ mod tests {
         let scratch = Scratch::new("poll")?;
         let dir = &scratch.0;
         std::fs::write(dir.join("old.json"), "{}")?;
+        age(&dir.join("old.json"))?;
         let start = Instant::now();
         let mut watch = Watch::start(dir, start)?;
         assert!(!watch.due(start), "not due at once");
@@ -364,6 +535,10 @@ mod tests {
             scene.join("main.glsl"),
             "vec4 renderMain() { return vec4(1.0); }",
         )?;
+        for file in ["new.json", ".partial.json", "scene.json"] {
+            age(&dir.join(file))?;
+        }
+        age(&scene.join("main.glsl"))?;
         assert!(watch.poll(start).is_empty(), "first sighting: waiting");
         let arrived = watch.poll(start + POLL);
         assert_eq!(

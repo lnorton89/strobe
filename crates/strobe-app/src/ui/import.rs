@@ -202,9 +202,19 @@ fn results(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
     }
     model.ui.thumbs.pump(ui.ctx());
     let thumbs = &mut model.ui.thumbs;
+    // A batch can hold hundreds; laying them all out each frame costs an
+    // old laptop frames. The rest are in the log.
+    const SHOWN: usize = 60;
+    let results = model.import.results;
     form::group(ui, theme, "Results", |group| {
-        for item in model.import.results {
+        for item in results.iter().take(SHOWN) {
             group.block(|ui| result(ui, theme, thumbs, item));
+        }
+        if results.len() > SHOWN {
+            let more = results.len() - SHOWN;
+            group.block(|ui| {
+                ui.label(format!("{more} more; the log has every result."));
+            });
         }
     });
 }

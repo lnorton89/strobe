@@ -2938,6 +2938,18 @@ impl Running {
             }
             return;
         }
+        // Apply on the folder already watched keeps the watch, and with it
+        // whatever is arriving there now (a new watch takes all as seen).
+        let wanted = crate::library::resolve(Path::new(folder.trim()));
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|watch| intake::same_dir(watch.dir(), &wanted))
+        {
+            state.enabled = true;
+            state.refused = false;
+            return;
+        }
         let mut trial = crate::ui::state::DropFolderState {
             folder: folder.trim().to_string(),
             enabled: true,
@@ -3564,7 +3576,9 @@ impl Running {
                     None => self.pack = Some(intake::Pack::new(scenes)),
                 }
             }
-            intake::Dropped::Exports(files) => self.start_batch(files, true),
+            intake::Dropped::Exports(files) => {
+                self.start_batch(files, true);
+            }
             intake::Dropped::Unknown(why) => {
                 log::warn!("dropped {}: {why}", path.display());
                 self.say(Tone::Warning, why);
@@ -3598,16 +3612,19 @@ impl Running {
     /// Imports `files` as one batch (D712), or adds them to the batch
     /// running. A drop opens the Import pane, where the results are
     /// listed; the watched folder opens nothing.
-    fn start_batch(&mut self, files: Vec<PathBuf>, open_pane: bool) {
+    /// Returns the exports a full batch left out.
+    fn start_batch(&mut self, files: Vec<PathBuf>, open_pane: bool) -> Vec<PathBuf> {
         log::info!("batch import: {} Shadertoy export(s)", files.len());
-        match self.import_state.batch.as_mut() {
-            Some(batch) => batch.extend(files),
-            None => self.import_state.batch = Some(import::Batch::new(files)),
-        }
+        let batch = self
+            .import_state
+            .batch
+            .get_or_insert_with(import::Batch::default);
+        let left_out = batch.extend(files);
         if open_pane {
             self.ui_state.panes.open(Pane::Import);
         }
         self.pump_batch();
+        left_out
     }
 
     /// Sends the batch's next exports to the worker, a few at a time; when
@@ -3635,9 +3652,12 @@ impl Running {
             }
         }
         if !batch.is_done() {
-            let (finished, total) = batch.progress();
-            self.import_state.status =
-                import::Status::Working(format!("Importing {finished} of {total} shaders…"));
+            // Rebuilt only when a shader finishes, not every frame.
+            if let Some((finished, total)) = batch.progress_changed() {
+                self.import_state.status =
+                    import::Status::Working(format!("Importing {finished} of {total} shaders…"));
+                self.import_state.results = batch.items().cloned().collect();
+            }
             return;
         }
         let Some(batch) = self.import_state.batch.take() else {
@@ -3711,7 +3731,10 @@ impl Running {
         }
         if !exports.is_empty() {
             log::info!("drop folder: {} new export(s)", exports.len());
-            self.start_batch(exports, false);
+            let left_out = self.start_batch(exports, false);
+            if let Some(watch) = self.watch.as_mut() {
+                watch.release(&left_out);
+            }
         }
         if !scenes.is_empty() {
             for dir in &scenes {

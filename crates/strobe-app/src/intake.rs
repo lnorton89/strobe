@@ -89,17 +89,19 @@ pub fn classify(path: &Path) -> Dropped {
         if !scenes.is_empty() {
             return Dropped::Pack(scenes);
         }
+        // Pictures first: a picture folder with a sidecar `.json` (an atlas,
+        // a manifest) is media, not a batch of Shadertoy exports.
+        if strobe_gfx::assets::list_sources(path).is_ok() {
+            return Dropped::Media;
+        }
         let exports = exports(path);
         if !exports.is_empty() {
             return Dropped::Exports(exports);
         }
-        return match strobe_gfx::assets::list_sources(path) {
-            Ok(_) => Dropped::Media,
-            Err(_) => Dropped::Unknown(format!(
-                "{} holds no scene (main.glsl) and no .png or .jpg pictures.",
-                name_of(path)
-            )),
-        };
+        return Dropped::Unknown(format!(
+            "{} holds no scene (main.glsl) and no .png or .jpg pictures.",
+            name_of(path)
+        ));
     }
     let extension = path
         .extension()
@@ -427,7 +429,27 @@ pub fn check_drop_folder(folder: &Path, library: &Path, imports: &Path) -> Resul
             folder.display()
         ));
     }
+    // Its scenes are listed beside the library's, searched through their
+    // subfolders: a folder holding the library, or inside it, would list
+    // the library's scenes twice.
+    for (what, other) in [("the library", library), ("the imports' folder", imports)] {
+        if nests(folder, other) {
+            return Err(format!(
+                "{} holds {what} or is inside it; watch a folder of its own.",
+                folder.display()
+            ));
+        }
+    }
     Ok(folder.to_path_buf())
+}
+
+/// Whether one of `a` and `b` is inside the other, compared as canonical
+/// paths; `false` when either cannot be resolved.
+fn nests(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a.starts_with(&b) || b.starts_with(&a),
+        (Ok(_) | Err(_), _) => false,
+    }
 }
 
 /// Whether two paths are the same folder (also through links or `..`).
@@ -871,6 +893,16 @@ mod tests {
         assert!(
             refused(&imports).is_some_and(|why| why.contains("imports are written")),
             "the imports' own folder"
+        );
+        let inside = library.join("drops");
+        std::fs::create_dir_all(&inside)?;
+        assert!(
+            refused(&scratch.0).is_some_and(|why| why.contains("holds the library")),
+            "a folder holding the library would list its scenes twice"
+        );
+        assert!(
+            refused(&inside).is_some_and(|why| why.contains("holds the library")),
+            "so would one inside it"
         );
         Ok(())
     }
