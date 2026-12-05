@@ -422,13 +422,14 @@ fn cell(
             );
             return;
         }
+        // A conflict is said, with its own cause, and the card stays
+        // playable: nothing is blocked (D713, D751).
         if state == State::Conflict {
             ui.label(
-                egui::RichText::new("conflict: source shared")
+                egui::RichText::new(&card.resolution.reason)
                     .small()
                     .color(theme::rgb(theme.warning)),
             );
-            return;
         }
         let Ok(flat) = flat else { return };
         body(ui, theme, &flat, reach, view, width, actions);

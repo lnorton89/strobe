@@ -3534,3 +3534,35 @@ fn a_shadertoy_link_pasted_on_the_cue_list_is_imported_after_the_cue() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn a_macro_another_macro_also_drives_keeps_its_fader_on_the_strip() -> Result<()> {
+    // The fixture's pinned Speed and unpinned Rate both write `speed`
+    // (D713): Speed's card says so and can still be played.
+    let drawn = draw(
+        Scenario {
+            mapped: true,
+            panes: &[Pane::Inspector],
+            ..BASE
+        },
+        (1440.0, 900.0),
+        2,
+    )?;
+    let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, line, _)| line).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("drives the same control")),
+        "Speed's card names the macro it fights: {lines:?}"
+    );
+    let speed = lines.iter().position(|line| line == "Speed");
+    let hue = lines.iter().position(|line| line == "Hue");
+    let (Some(speed), Some(hue)) = (speed, hue) else {
+        anyhow::bail!("both cards are drawn: {lines:?}");
+    };
+    assert!(
+        hue > speed + 4,
+        "Speed's card draws its fader under the warning, not only a sentence: {lines:?}"
+    );
+    Ok(())
+}
