@@ -133,7 +133,7 @@
 - **Acceptance:** imported and existing scenes can be analysed; accepted controls visibly change the scene; defaults reproduce the original image within the engine's documented fidelity threshold; rejected suggestions do not mutate the source.
 
 ### U-04 Performance Macro editor and pinning
-- **Status:** Mostly built (D210): range (reach) and colour edited in MAP, the colour on the card, pin and unpin from a control's name in the Inspector; reorder and the unresolved states were already there (D175). A glide (D227) and a key (D228) per macro are built too.
+- **Status:** Built (D713), pending a person's use on the T480. Range (reach) and colour are edited in MAP, and the colour shows on the card. A control is pinned and unpinned from its name in the Inspector (D210). Each macro has a glide (D227) and a key (D228). A macro is reordered by its row's arrows, which the keyboard reaches, or by dragging its row in MAP, and the order is saved. Each row says what the macro reaches in the playing scene and through which name, or which names it tried. Two macros on one control are marked Conflict, with the other's name. A macro whose control is missing is kept, marked Unavailable, and resolves again when a scene that has the control plays. One this build cannot read is kept exactly as written and shown as Broken, and it no longer costs the rest of `show-control.json`. Left: a person checking the drag and the keyboard path on Windows.
 - **Work:** edit range and colour, per-macro shortcut and smoothing, pin/unpin from Controls, reorder macros, inspect target resolution, and retain unavailable/broken/conflict states across launches.
 - **Acceptance:** macro configuration survives restart; targets resolve only through documented stable identity rules; no silent fuzzy matches; all states have UI and tests.
 
@@ -359,7 +359,7 @@
 - **Acceptance:** repeated on is idempotent; repeated off is idempotent; mappings do not accidentally unblack an already blacked output; UI/remote state converges after reconnect.
 
 ### P-07 Macro and preset completion
-- **Status:** In progress: range and colour editing and pinning (D210), preset rename and confirmation before replace or delete (D214), the preset media channel (D223), a glide per macro (D227) and a key per macro (D228) are built. Left: a person using them with a real controller.
+- **Status:** In progress. Built: range and colour editing and pinning (D210), preset rename and confirmation before replace or delete (D214), the preset media channel (D223), a glide per macro (D227) and a key per macro (D228). A macro's missing-control resolution is shown and kept across launches, and an unreadable macro is never lost (D713). Left: a person using them with a real controller.
 - **Work:** complete range/colour editing, macro shortcut/smoothing/pinning; add preset rename; add media preset channel after media-per-cue exists; validate save/recall/delete and missing-control resolution.
 - **Acceptance:** no data loss on unresolved targets; presets remain backwards-compatible; user sees what will be changed before destructive replacement.
 

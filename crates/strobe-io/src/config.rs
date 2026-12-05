@@ -208,6 +208,14 @@ impl ShowControl {
         }
         config.favs.pad();
         config.macros.repair();
+        // Kept, not dropped (D713); said, so a person knows why it is broken.
+        for kept in config.macros.unreadable() {
+            loaded.problems.push(format!(
+                "macro {}: {} (kept as written)",
+                kept.at + 1,
+                kept.reason
+            ));
+        }
         loaded.config = config;
         loaded
     }
@@ -385,5 +393,28 @@ mod tests {
             ids[0] != ids[1] && ids.iter().all(|i| *i > 0),
             "unique ids: {ids:?}"
         );
+    }
+    #[test]
+    fn an_unreadable_macro_is_kept_and_costs_nothing_else() -> Result<()> {
+        let text = r#"{ "osc": { "enabled": true, "port": 9100 },
+             "macros": { "macros": [
+                { "id": 1, "name": "A", "target": { "kind": "control", "name": "a" } },
+                { "id": 2, "name": "Laser", "target": { "kind": "laser" } } ], "next_id": 2 } }"#;
+        let loaded = ShowControl::from_text(text);
+        assert_eq!(loaded.config.osc.port, 9100, "the rest of the file is read");
+        assert_eq!(loaded.config.macros.len(), 1, "the readable macro");
+        assert_eq!(
+            loaded.config.macros.unreadable().len(),
+            1,
+            "the unreadable one kept"
+        );
+        assert!(
+            loaded.problems.iter().any(|p| p.starts_with("macro 2:")),
+            "and said: {:?}",
+            loaded.problems
+        );
+        let again = ShowControl::from_text(&loaded.config.to_text()?);
+        assert_eq!(again.config, loaded.config, "a save and a load keep it");
+        Ok(())
     }
 }

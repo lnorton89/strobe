@@ -559,8 +559,11 @@ fn macros_group(
 ) {
     let mut remove = None;
     let mut learn = None;
+    let mut forget = None;
+    // A reorder: by a row's arrows (keyboard: Tab to one, Enter) or a drag.
+    let mut moved: Option<(u32, usize)> = None;
     form::group(ui, theme, "Macros", |group| {
-        if remote.engine.macros.is_empty() {
+        if remote.engine.macros.is_empty() && remote.engine.macros.unreadable().is_empty() {
             group.block(|ui| {
                 ui.add(
                     egui::Label::new(
@@ -578,6 +581,7 @@ fn macros_group(
             return;
         }
         let ids: Vec<u32> = remote.engine.macros.all().iter().map(|m| m.id).collect();
+        let last = ids.len().saturating_sub(1);
         for (position, id) in ids.iter().copied().enumerate() {
             let Some(found) = remote.engine.macros.get(id).cloned() else {
                 continue;
@@ -608,17 +612,41 @@ fn macros_group(
                         resolution.reason.clone()
                     }
                 });
+            // What it reaches here, through which name, and who it fights
+            // (D713): the reason when it is not working, else the reach.
+            let (inspected, fights) = eval
+                .inspections
+                .get(position)
+                .map(|inspection| reach_line(inspection, &remote.engine.macros))
+                .unwrap_or_default();
+            let note = match (&reason, fights) {
+                (Some(reason), _) => Some((format!("{reason}. {inspected}"), theme.text_muted)),
+                (None, true) => Some((inspected, theme.warning)),
+                (None, false) if inspected.is_empty() => None,
+                (None, false) => Some((inspected, theme.text_muted)),
+            };
             let mut row = with_state(Row::new(&found.name), theme, &resolution).description(&what);
-            if let Some(reason) = &reason {
-                row = row.note(reason, theme.text_muted);
+            if let Some((text, colour)) = &note {
+                row = row.note(text, *colour);
             }
             let selected = map.selected_macro == Some(id);
             let learning = remote.engine.is_learning_target(&Target::Macro { id });
             let mut pinned = found.pinned;
-            group.row(row, |ui| {
+            let ((), rect) = group.row_rect(row, |ui| {
                 if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro").clicked() {
                     remove = Some(id);
                 }
+                // Right to left: later, then earlier, so they read up, down.
+                ui.add_enabled_ui(position < last, |ui| {
+                    if widgets::icon_button(ui, theme, Icon::ArrowDown, "Move later").clicked() {
+                        moved = Some((id, position + 2));
+                    }
+                });
+                ui.add_enabled_ui(position > 0, |ui| {
+                    if widgets::icon_button(ui, theme, Icon::ArrowUp, "Move earlier").clicked() {
+                        moved = Some((id, position.saturating_sub(1)));
+                    }
+                });
                 if widgets::tool_button(
                     ui,
                     theme,
@@ -647,6 +675,9 @@ fn macros_group(
                     map.selected_macro = if selected { None } else { Some(id) };
                 }
             });
+            if let Some(dropped) = drag_row(group.ui(), theme, rect, id, position) {
+                moved = Some(dropped);
+            }
             if pinned != found.pinned {
                 remote.engine.macros.set_pinned(id, pinned);
             }
@@ -661,7 +692,42 @@ fn macros_group(
                 });
             }
         }
+        // Macros this version cannot read: kept as written, never dropped
+        // by the loader (D713). Only the operator deletes one.
+        let broken = state_look(theme, State::Broken);
+        for (index, kept) in remote.engine.macros.unreadable().iter().enumerate() {
+            let title = kept.name().unwrap_or("Unnamed macro");
+            let note = format!("Kept exactly as written, and does nothing: {}", kept.reason);
+            let row = Row::new(title)
+                .status(broken.0, State::Broken.label(), broken.1)
+                .description("This version of Strobe cannot read this macro.")
+                .note(&note, theme.text_muted);
+            group.row(row, |ui| {
+                if map.confirm_forget == Some(index) {
+                    if widgets::button(ui, theme, None, "Keep").clicked() {
+                        map.confirm_forget = None;
+                    }
+                    if widgets::button(ui, theme, Some(Icon::Close), "Delete for good")
+                        .on_hover_text("It cannot be read back: a newer Strobe wrote it")
+                        .clicked()
+                    {
+                        forget = Some(index);
+                    }
+                } else if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro")
+                    .clicked()
+                {
+                    map.confirm_forget = Some(index);
+                }
+            });
+        }
     });
+    if let Some((id, to)) = moved {
+        remote.engine.macros.move_to(id, to);
+    }
+    if let Some(index) = forget {
+        remote.engine.macros.forget_unreadable(index);
+        map.confirm_forget = None;
+    }
     if let Some(id) = remove {
         remote.engine.macros.remove(id);
         if map.selected_macro == Some(id) {
@@ -676,6 +742,97 @@ fn macros_group(
             remote.engine.arm_new(target);
         }
     }
+}
+
+/// A macro being dragged to a new place in the list (D713).
+struct MacroDrag(u32);
+
+/// Lets the macro row in `rect` be dragged, and takes a dragged macro
+/// dropped on it: above its middle lands before it, below lands after.
+/// Returns the macro dropped and where, as [`strobe_io::MacroSet::move_to`]
+/// counts. The row's buttons still take clicks: this senses drags only.
+fn drag_row(
+    ui: &mut Ui,
+    theme: &Palette,
+    rect: egui::Rect,
+    id: u32,
+    position: usize,
+) -> Option<(u32, usize)> {
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("macro-drag", id)),
+        egui::Sense::drag(),
+    );
+    if response.drag_started() {
+        response.dnd_set_drag_payload(MacroDrag(id));
+    }
+    let response = if response.hovered() {
+        response.on_hover_cursor(egui::CursorIcon::Grab)
+    } else {
+        response
+    };
+    let dragged = response.dnd_hover_payload::<MacroDrag>()?;
+    let pointer = ui.input(|i| i.pointer.interact_pos())?;
+    let before = pointer.y < rect.center().y;
+    // The line where it would land; none over itself.
+    if dragged.0 != id {
+        let y = if before { rect.top() } else { rect.bottom() };
+        ui.painter().hline(
+            rect.x_range(),
+            y,
+            egui::Stroke::new(2.0, theme::rgb(theme.accent)),
+        );
+    }
+    let dropped = response.dnd_release_payload::<MacroDrag>()?;
+    let to = if before { position } else { position + 1 };
+    Some((dropped.0, to))
+}
+
+/// The line that says what a macro reaches in the playing scene (D713):
+/// the control and the name that found it, or the names tried, and the
+/// macros it fights. The flag is whether it fights any.
+fn reach_line(
+    inspection: &strobe_io::macros::Inspection,
+    macros: &strobe_io::MacroSet,
+) -> (String, bool) {
+    use strobe_io::macros::Reach;
+    use strobe_io::target::BankId;
+    let mut line = match &inspection.reach {
+        Reach::Control { at, name, alias } => {
+            let bank = match at.bank {
+                BankId::Scene => "the scene's",
+                BankId::Meta => "the meta",
+            };
+            match alias {
+                Some(alias) => format!("Reaches {bank} control \"{name}\", through \"{alias}\"."),
+                None => format!("Reaches {bank} control \"{name}\"."),
+            }
+        }
+        Reach::NotAControl => String::new(),
+        Reach::Missing { tried, .. } => {
+            let names: Vec<String> = tried.iter().map(|n| format!("\"{n}\"")).collect();
+            format!(
+                "Tried {}; kept until a scene that has it plays.",
+                names.join(", ")
+            )
+        }
+    };
+    let rivals: Vec<String> = inspection
+        .conflicts
+        .iter()
+        .filter_map(|id| macros.get(*id))
+        .map(|m| format!("\"{}\"", m.name))
+        .collect();
+    if !rivals.is_empty() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&format!(
+            "Conflict: macro {} drives the same control; the last to move wins.",
+            rivals.join(", ")
+        ));
+    }
+    (line, !rivals.is_empty())
 }
 
 /// A macro's keyboard key (D228): shown, captured from the next key
@@ -877,21 +1034,6 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
             }
         },
     );
-    let mut step = 0;
-    group.row(
-        Row::new("Order").description("Where the card sits on the strip."),
-        |ui| {
-            if widgets::button(ui, theme, None, "Move later").clicked() {
-                step = 1;
-            }
-            if widgets::button(ui, theme, None, "Move earlier").clicked() {
-                step = -1;
-            }
-        },
-    );
-    if step != 0 {
-        remote.engine.macros.move_by(id, step);
-    }
     if found != before {
         remote.engine.macros.rename(id, &found.name);
         remote.engine.macros.set_enabled(id, found.enabled);
