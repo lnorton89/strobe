@@ -206,6 +206,8 @@ const SAVE_LAYOUT: &str = "Save the current layout";
 /// The label of the switch that lists Synesthesia's scenes (D271).
 pub const SHOW_SYNESTHESIA: &str = "Show Synesthesia's scenes";
 const ADD_FOLDER: &str = "Add a scene folder";
+/// The label of the switch that watches the drop folder (D712).
+pub const DROP_FOLDER: &str = "Watch a drop folder";
 const VERSION: &str = "Version";
 const GRAPHICS: &str = "Graphics";
 
@@ -219,7 +221,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 42] = [
+const INDEX: [Entry; 43] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -344,6 +346,11 @@ const INDEX: [Entry; 42] = [
         page: SettingsPage::Library,
         title: ADD_FOLDER,
         words: "scene folders directory path user-scenes",
+    },
+    Entry {
+        page: SettingsPage::Library,
+        title: DROP_FOLDER,
+        words: "watch watched inbox downloads import shadertoy json automatic new",
     },
     Entry {
         page: SettingsPage::Remote,
@@ -687,6 +694,7 @@ fn page_scroll(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                             model.picking,
                             actions,
                         );
+                        drop_folder(ui, theme, &mut model.ui.drop_folder, model.picking, actions);
                     }
                     SettingsPage::Remote => {
                         super::lan::show(ui, theme, &mut model.lan, actions);
@@ -1207,6 +1215,69 @@ fn scene_folders(
     });
 }
 
+/// The watched drop folder (D712): a switch with the app's line, then the
+/// folder with Browse and Apply. Off by default. The pane only asks
+/// (`Action::SetDropFolder`); the app checks the folder, starts or stops
+/// the watch, and saves what it accepted.
+fn drop_folder(
+    ui: &mut Ui,
+    theme: &Palette,
+    state: &mut super::state::DropFolderState,
+    picking: bool,
+    actions: &mut Vec<Action>,
+) {
+    form::group(ui, theme, "Drop folder", |group| {
+        let mut enabled = state.enabled;
+        let note_colour = if state.refused {
+            theme.danger
+        } else {
+            theme.text_muted
+        };
+        let row = Row::new(DROP_FOLDER).description(
+            "A Shadertoy export saved here is imported, and a scene folder put here is listed, \
+             once each, without playing. What is there when watching starts is left alone.",
+        );
+        let row = if state.note.is_empty() {
+            row
+        } else {
+            row.note(&state.note, note_colour)
+        };
+        if group.toggle(row, &mut enabled).changed() {
+            let folder = if state.draft.trim().is_empty() {
+                state.folder.clone()
+            } else {
+                state.draft.trim().to_string()
+            };
+            actions.push(Action::SetDropFolder { folder, enabled });
+        }
+        let ready = !state.draft.trim().is_empty();
+        group.wide_row(
+            Row::new("Folder").description("Where exports and scenes arrive, such as Downloads."),
+            |ui| {
+                let apply = ui
+                    .add_enabled_ui(ready, |ui| {
+                        widgets::button(ui, theme, None, "Apply")
+                            .on_hover_text("Watch this folder now, and from the next launch")
+                    })
+                    .inner;
+                if widgets::browse_button(ui, theme, picking) {
+                    actions.push(Action::Browse(crate::picker::Purpose::DropFolder));
+                }
+                let width = ui.available_size_before_wrap().x;
+                let field = form::field(ui, theme, &mut state.draft, "D:\\Downloads", width);
+                let entered =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if ready && (apply.clicked() || entered) {
+                    actions.push(Action::SetDropFolder {
+                        folder: state.draft.trim().to_string(),
+                        enabled: true,
+                    });
+                }
+            },
+        );
+    });
+}
+
 /// Named layouts: save the panes as they are, apply or delete one (D215).
 fn layouts(ui: &mut Ui, theme: &Palette, state: &mut super::state::UiState) {
     form::group(ui, theme, "Layouts", |group| {
@@ -1528,6 +1599,59 @@ pub(super) mod tests {
             folders.folders,
             ["user-scenes"],
             "and changes nothing itself"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_drop_folder_asks_the_app_and_changes_nothing_itself() -> Result<()> {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let mut state = super::super::state::DropFolderState {
+            draft: " D:/Downloads ".to_string(),
+            note: "Not watching.".to_string(),
+            ..super::super::state::DropFolderState::default()
+        };
+        let mut actions = Vec::new();
+        let pass = |events: Vec<egui::Event>,
+                    state: &mut super::super::state::DropFolderState,
+                    actions: &mut Vec<Action>| {
+            let pass = crate::ui::testing::run(
+                &ctx,
+                crate::ui::testing::input(Vec2::new(640.0, 480.0), events),
+                |ui| drop_folder(ui, &theme, state, false, actions),
+            );
+            texts(&pass)
+        };
+        let drawn = pass(Vec::new(), &mut state, &mut actions);
+        assert!(
+            find(&drawn, DROP_FOLDER).is_ok() && find(&drawn, "Not watching.").is_ok(),
+            "the switch is drawn with the app's line: {drawn:?}"
+        );
+        let at = find(&drawn, "Apply")?;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pass(
+            vec![egui::Event::PointerMoved(at), button(true)],
+            &mut state,
+            &mut actions,
+        );
+        pass(vec![button(false)], &mut state, &mut actions);
+        assert_eq!(
+            actions,
+            vec![Action::SetDropFolder {
+                folder: "D:/Downloads".to_string(),
+                enabled: true
+            }],
+            "Apply asks to watch the typed folder, trimmed"
+        );
+        assert!(
+            !state.enabled && state.folder.is_empty(),
+            "the pane changes nothing itself: the app checks and saves"
         );
         Ok(())
     }

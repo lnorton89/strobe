@@ -122,8 +122,136 @@ pub struct Imported {
     /// Textures the scene still reads black (listed in
     /// `images/pending-assets.json`).
     pub textures_missing: usize,
-    /// Things converted with a loss, and textures that failed, as sentences.
-    pub warnings: Vec<String>,
+    /// Things converted with a loss, and textures that failed, each with
+    /// its kind, the pass and channel it is about, and a sentence (D712).
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// What kind of loss a [`Diagnostic`] reports, so a person can see at a
+/// glance what an import lost and what to do about it (D712).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiagnosticKind {
+    /// A texture was not supplied and reads black.
+    MissingTexture,
+    /// A texture was asked for and could not be downloaded; it reads black.
+    DownloadFailed,
+    /// An input with no live equivalent reads black or idle (the keyboard).
+    InputNotLive,
+    /// The code reads a channel nothing is connected to.
+    UnboundChannel,
+    /// Two passes read one buffer with different sampler settings.
+    SamplerConflict,
+    /// A sampler setting Shadertoy does not define; the default is used.
+    UnknownSampler,
+    /// A cube map's filter is not honoured.
+    CubeFilter,
+    /// A texture marked sRGB is sampled undecoded, so it looks brighter.
+    SrgbNotDecoded,
+}
+
+impl DiagnosticKind {
+    /// A short label for the kind, for a chip or a heading.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MissingTexture => "Missing texture",
+            Self::DownloadFailed => "Download failed",
+            Self::InputNotLive => "Input not live",
+            Self::UnboundChannel => "Unconnected channel",
+            Self::SamplerConflict => "Sampler conflict",
+            Self::UnknownSampler => "Unknown sampler setting",
+            Self::CubeFilter => "Cube filter ignored",
+            Self::SrgbNotDecoded => "sRGB not decoded",
+        }
+    }
+
+    /// What a person can do about it, in one sentence.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Self::MissingTexture => {
+                "Import again with texture downloads on, or put the file in the scene's \
+                 images/ folder under the name pending-assets.json gives."
+            }
+            Self::DownloadFailed => {
+                "Check the network and import again, or put the file in the scene's images/ \
+                 folder under the name pending-assets.json gives."
+            }
+            Self::InputNotLive => {
+                "The scene runs as it does on Shadertoy with that input idle; give it a control \
+                 in the Editor if it needs one."
+            }
+            Self::UnboundChannel => {
+                "Usually harmless; if the picture looks wrong, connect the channel on \
+                 Shadertoy and export again."
+            }
+            Self::SamplerConflict => {
+                "Usually harmless; if one pass looks blocky or smeared, give the buffer one \
+                 setting on Shadertoy and export again."
+            }
+            Self::UnknownSampler => "Usually harmless; the default setting is used.",
+            Self::CubeFilter => "Usually harmless; the cube map is mipmapped and linear.",
+            Self::SrgbNotDecoded => {
+                "If the texture looks washed out, darken it in the Editor or turn sRGB off on \
+                 Shadertoy and export again."
+            }
+        }
+    }
+}
+
+/// One thing an import converted with a loss (D712): its kind, the pass
+/// and channel it is about when it is about one, and the converter's
+/// sentence. Shown as the sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    /// What kind of loss.
+    pub kind: DiagnosticKind,
+    /// The pass it is about, as Shadertoy names it (`Image`, `Buffer A`).
+    pub pass: Option<String>,
+    /// The channel it is about.
+    pub channel: Option<u32>,
+    /// The sentence the converter wrote.
+    pub message: String,
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<&Warning> for Diagnostic {
+    fn from(warning: &Warning) -> Self {
+        let (kind, pass, channel) = match warning {
+            Warning::MissingAsset(asset) => (
+                DiagnosticKind::MissingTexture,
+                &asset.pass,
+                Some(asset.channel),
+            ),
+            Warning::InputBoundToBlack { pass, channel, .. } => {
+                (DiagnosticKind::InputNotLive, pass, Some(*channel))
+            }
+            Warning::UnboundChannelRead { pass, channel } => {
+                (DiagnosticKind::UnboundChannel, pass, Some(*channel))
+            }
+            Warning::SamplerConflict { pass, channel, .. } => {
+                (DiagnosticKind::SamplerConflict, pass, Some(*channel))
+            }
+            Warning::UnknownSamplerValue { pass, channel, .. } => {
+                (DiagnosticKind::UnknownSampler, pass, Some(*channel))
+            }
+            Warning::CubeFilterIgnored { pass, channel, .. } => {
+                (DiagnosticKind::CubeFilter, pass, Some(*channel))
+            }
+            Warning::SrgbNotDecoded { pass, channel } => {
+                (DiagnosticKind::SrgbNotDecoded, pass, Some(*channel))
+            }
+        };
+        Self {
+            kind,
+            pass: Some(pass.clone()),
+            channel,
+            message: warning.to_string(),
+        }
+    }
 }
 
 /// Why nothing was written.
@@ -232,7 +360,7 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
 
     let dir = convert::write(&converted, options.library, options.replace)?;
 
-    let mut warnings: Vec<String> = converted
+    let mut warnings: Vec<Diagnostic> = converted
         .warnings
         .iter()
         .filter(|warning| match warning {
@@ -246,14 +374,19 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
             | Warning::CubeFilterIgnored { .. }
             | Warning::SrgbNotDecoded { .. } => true,
         })
-        .map(ToString::to_string)
+        .map(Diagnostic::from)
         .collect();
     for failure in &failures {
-        warnings.push(format!(
-            "{} channel {}: texture {} was not downloaded ({}); it reads black. \
-             images/pending-assets.json lists it",
-            failure.asset.pass, failure.asset.channel, failure.asset.file, failure.reason
-        ));
+        warnings.push(Diagnostic {
+            kind: DiagnosticKind::DownloadFailed,
+            pass: Some(failure.asset.pass.clone()),
+            channel: Some(failure.asset.channel),
+            message: format!(
+                "{} channel {}: texture {} was not downloaded ({}); it reads black. \
+                 images/pending-assets.json lists it",
+                failure.asset.pass, failure.asset.channel, failure.asset.file, failure.reason
+            ),
+        });
     }
 
     // Texture files in the scene: everything under images/ the converter
@@ -487,6 +620,49 @@ mod tests {
     }
 
     #[test]
+    fn each_loss_comes_with_its_kind_pass_channel_and_advice() -> Result<()> {
+        let library = scratch("diagnostics")?;
+        let keyboard = import_json(
+            include_str!("../tests/fixtures/keyboard.json"),
+            &ImportOptions::offline(&library),
+        )?;
+        let missing = import_json(MISSING_TEXTURE, &ImportOptions::offline(&library))?;
+        let mut all = keyboard.warnings.clone();
+        all.extend(missing.warnings.iter().cloned());
+        assert!(
+            keyboard
+                .warnings
+                .iter()
+                .any(|w| w.kind == DiagnosticKind::InputNotLive && w.channel.is_some()),
+            "the keyboard input is reported as not live, on its channel: {:?}",
+            keyboard.warnings
+        );
+        let texture = missing
+            .warnings
+            .iter()
+            .find(|w| w.kind == DiagnosticKind::MissingTexture)
+            .ok_or_else(|| anyhow::anyhow!("no missing texture in {:?}", missing.warnings))?;
+        assert_eq!(
+            texture.pass.as_deref(),
+            Some("Image"),
+            "the texture's pass is named"
+        );
+        for warning in &all {
+            assert_eq!(
+                warning.to_string(),
+                warning.message,
+                "shown as the converter's sentence"
+            );
+            assert!(
+                !warning.kind.label().is_empty() && warning.kind.advice().ends_with('.'),
+                "every kind has a label and one sentence of advice: {warning:?}"
+            );
+        }
+        std::fs::remove_dir_all(&library)?;
+        Ok(())
+    }
+
+    #[test]
     fn a_second_import_asks_and_replace_swaps_it() -> Result<()> {
         let library = scratch("again")?;
         import_json(SINGLE, &ImportOptions::offline(&library))?;
@@ -557,7 +733,9 @@ mod tests {
         assert!(
             done.warnings
                 .iter()
-                .any(|w| w.contains("not downloaded") && w.contains("403")),
+                .any(|w| w.kind == DiagnosticKind::DownloadFailed
+                    && w.message.contains("not downloaded")
+                    && w.message.contains("403")),
             "{:?}",
             done.warnings
         );

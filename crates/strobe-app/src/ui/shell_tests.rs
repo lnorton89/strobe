@@ -175,6 +175,10 @@ struct Scenario {
     credits_open: bool,
     /// Another Strobe controls this one, so the preview is off (D514).
     preview_paused: bool,
+    /// The Import pane lists a batch's results: one converted with
+    /// diagnostics, one already there, one refused with a long reason and
+    /// one still waiting (D712).
+    import_results: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -227,6 +231,7 @@ const BASE: Scenario = Scenario {
     map_open: false,
     credits_open: false,
     preview_paused: false,
+    import_results: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -586,6 +591,12 @@ fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "import",
+            panes: &[Pane::Import, Pane::Inspector],
+            ..BASE
+        },
+        Scenario {
+            name: "import with a batch's results",
+            import_results: true,
             panes: &[Pane::Import, Pane::Inspector],
             ..BASE
         },
@@ -1216,6 +1227,11 @@ fn draw_events_with(
         size: [1280, 720],
     };
     let status = Status::Idle;
+    let import_results = if scenario.import_results {
+        results_sample()
+    } else {
+        Vec::new()
+    };
     let monitors = vec!["1: Display (1920x1080)".to_string()];
     let mut playlist_ui = PlaylistUi::default();
     if scenario.cue_selected {
@@ -1236,6 +1252,16 @@ fn draw_events_with(
             ui_state.scene_folders.draft = "D:\\VJ\\scenes".to_string();
         }
         ui_state.scene_folders.refusal = refusal.to_string();
+        // The drop folder below it (D712): watching, or refused.
+        ui_state.drop_folder.enabled = refusal.is_empty();
+        ui_state.drop_folder.draft = "D:\\Downloads\\shaders".to_string();
+        ui_state.drop_folder.refused = !refusal.is_empty();
+        ui_state.drop_folder.note = if refusal.is_empty() {
+            "Watching D:\\Downloads\\shaders. New exports are imported and new scenes listed."
+                .to_string()
+        } else {
+            "Not watching: D:\\Downloads\\shaders is not a folder.".to_string()
+        };
     }
     if scenario.browser_selected || scenario.tagging {
         ui_state.browser.selected = Some(if scenario.synesthesia {
@@ -1484,6 +1510,7 @@ fn draw_events_with(
                 imported_playing: scenario.imported,
                 imported: scenario.imported.then_some(0),
                 generating: scenario.generating,
+                results: &import_results,
                 listener: ListenerPanel {
                     enabled: false,
                     state: "Off",
@@ -3347,6 +3374,64 @@ fn focus_moves_in_reading_order_and_shift_tab_retraces_it() -> Result<()> {
         "the rail is walked top to bottom: {rail:?}"
     );
     Ok(())
+}
+
+/// A batch's results for the Import pane (D712).
+fn results_sample() -> Vec<crate::import::ResultItem> {
+    use crate::import::{ItemOutcome, ResultItem};
+    use strobe_shadertoy::import::{Diagnostic, DiagnosticKind};
+    vec![
+        ResultItem {
+            label: "tunnel-with-a-rather-long-export-name.json".to_string(),
+            outcome: ItemOutcome::Converted {
+                title: "Fractal tunnel".to_string(),
+                dir: std::path::PathBuf::from("user-scenes/shadertoy-imports/tunnel.synScene"),
+                replaced: false,
+                textures_missing: 1,
+                diagnostics: vec![
+                    Diagnostic {
+                        kind: DiagnosticKind::MissingTexture,
+                        pass: Some("Buffer A".to_string()),
+                        channel: Some(0),
+                        message: "Buffer A channel 0: texture tex-abc.jpg was not available, so \
+                                  the channel reads black (download https://www.shadertoy.com/\
+                                  media/a/0123456789abcdef.jpg)"
+                            .to_string(),
+                    },
+                    Diagnostic {
+                        kind: DiagnosticKind::InputNotLive,
+                        pass: Some("Image".to_string()),
+                        channel: Some(1),
+                        message: "Image channel 1: `keyboard` input reads black (no key arrives)"
+                            .to_string(),
+                    },
+                ],
+            },
+            thumbnail: None,
+        },
+        ResultItem {
+            label: "glow.json".to_string(),
+            outcome: ItemOutcome::Already {
+                title: "Glow".to_string(),
+                dir: std::path::PathBuf::from("user-scenes/shadertoy-imports/glow.synScene"),
+            },
+            thumbnail: None,
+        },
+        ResultItem {
+            label: "sound.json".to_string(),
+            outcome: ItemOutcome::Refused(
+                "pass Sound: `sound` passes synthesise audio, and Strobe plays no audio; it \
+                 listens to the room and draws"
+                    .to_string(),
+            ),
+            thumbnail: None,
+        },
+        ResultItem {
+            label: "later.json".to_string(),
+            outcome: ItemOutcome::Waiting,
+            thumbnail: None,
+        },
+    ]
 }
 
 /// The cue card with a second cue Ctrl-clicked in (D230, D714).
