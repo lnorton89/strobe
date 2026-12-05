@@ -89,7 +89,9 @@ border = "#3d3d3d"
 accent = "#62b6f5"
 text = "#e6e6e6"
 text_muted = "#a3a3a3"
-danger = "#f2606f"
+# Lifted from #f2606f (D715): a field's error line on the hover surface was
+# 4.26:1, under WCAG AA.
+danger = "#f46b79"
 warning = "#e0a53f"
 success = "#5ec46f"
 rainbow_span = 250

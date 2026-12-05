@@ -88,7 +88,11 @@ pub fn show(
             Row::new(REACTIVITY)
                 .description("How strongly scenes answer the input level. 1.00 is as heard."),
             |ui| {
-                if form::slider(ui, audio.reactivity, GAIN, None, |v| format!("{v:.2}")).changed() {
+                if form::slider(ui, REACTIVITY, audio.reactivity, GAIN, None, |v| {
+                    format!("{v:.2}")
+                })
+                .changed()
+                {
                     actions.push(Action::SetReactivity(*audio.reactivity));
                 }
             },
@@ -96,7 +100,8 @@ pub fn show(
         group.row(
             Row::new(SPEED).description("How fast the audio-driven clocks run. 1.00 is normal."),
             |ui| {
-                if form::slider(ui, audio.speed, GAIN, None, |v| format!("{v:.2}")).changed() {
+                if form::slider(ui, SPEED, audio.speed, GAIN, None, |v| format!("{v:.2}")).changed()
+                {
                     actions.push(Action::SetAudioSpeed(*audio.speed));
                 }
             },

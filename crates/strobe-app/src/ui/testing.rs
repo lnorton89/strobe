@@ -21,6 +21,8 @@ use egui::{Context, RawInput, Rect, TexturesDelta, Ui, Vec2, epaint::ClippedShap
 pub(super) struct Pass {
     /// The tessellation input, in paint order.
     pub(super) shapes: Vec<ClippedShape>,
+    /// The AccessKit tree, when the context has AccessKit enabled.
+    pub(super) accesskit: Option<egui::accesskit::TreeUpdate>,
 }
 
 /// An input for a screen of `size` with the window focused.
@@ -53,5 +55,6 @@ pub(super) fn run_keeping(
     textures.append(std::mem::take(&mut output.textures_delta));
     Pass {
         shapes: output.shapes,
+        accesskit: output.platform_output.accesskit_update,
     }
 }
