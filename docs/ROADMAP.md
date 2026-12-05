@@ -43,6 +43,14 @@ which backend proved a claim.
 
 ### In flight
 
+- **The Performance Macro editor is finished (2026-12-04, D713, U-04).**
+  Macros reorder from the MAP pane by arrows, which the keyboard reaches, or
+  by dragging a row, and the order is saved. Each row says what the macro
+  reaches in the playing scene and through which name, or the names it
+  tried. Two macros on one control show as a Conflict. A macro whose control
+  is missing stays and resolves again later. One the build cannot read is
+  kept exactly as written instead of costing the whole show-control file.
+  Left: a person's check of the drag and the keyboard path on Windows.
 - **U-10: every Tab stop named and ringed, reduced motion from the system,
   WCAG AA on the theme's text roles (2026-12-04, D715).** A headless test
   walks seven views with Tab and checks each stop's AccessKit name and focus

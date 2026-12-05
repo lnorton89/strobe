@@ -928,6 +928,22 @@ fn sample_remote(mapped: bool) -> Result<Remote> {
     engine.macros.pin("Glow", Target::control("glow"));
     engine.macros.pin("Next", Target::command("next_scene"));
     engine.macros.pin("Cue 2", Target::Cue { number: 2 });
+    // A second writer of Speed, unpinned, so MAP shows a conflict, and one
+    // this build cannot read, kept as written (D713).
+    let rival = engine
+        .macros
+        .add(strobe_io::Macro::new("Rate", Target::control("speed")));
+    engine.macros.set_pinned(rival, false);
+    let mut wire = serde_json::to_value(&engine.macros)?;
+    if let Some(list) = wire
+        .get_mut("macros")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        list.push(serde_json::json!({
+            "id": 99, "name": "Laser", "target": { "kind": "laser" }
+        }));
+    }
+    engine.macros = serde_json::from_value(wire)?;
     engine
         .mappings
         .push(Mapping::new(cc(7), Target::Macro { id: speed }));
