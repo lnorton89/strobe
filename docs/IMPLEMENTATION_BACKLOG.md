@@ -2,7 +2,7 @@
 
 **Purpose:** one evidence-based register of every known unfinished or not-yet-verified project area. This is the implementation companion to ROADMAP.md, STATUS_AUDIT.md, PLAN.md, UI_IMPLEMENTATION_PLAN.md, GFX_API_RESEARCH.md, and REMOTE_CONTROL_PWA_RESEARCH.md. It consolidates their open work; it does not re-label untested work as complete.
 
-**Last reconciled:** 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
+**Last reconciled:** 2026-12-05 against master after D700-D715 (P-06's remote half, C-07's wording, the execution queue's media line); 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
 
 ## How to use this register
 
@@ -249,7 +249,7 @@
 - **Acceptance:** each documented Synesthesia behaviour is classified supported, intentionally degraded or unsupported with a fixture.
 
 ### C-07 Synesthesia behaviour Strobe still assumes
-- **Status:** In progress. **2026-12-02:** the probe kit's first run (`tools/syn-probes`, Synesthesia 1.25.4 on the T480, signed in) settled Q4 (D702), Q32 (D704), most of Q25 (D705), Q33 and Q6 (R30-R35, D702-D705). New: Q34 (a `FIXED_SIZE` pass under Multipass Scaling). TORNADO T25 (D492) read Synesthesia 1.25.4's install without running it and settled what its files can: the SSF library's real behaviour, the meta controls (Q21, now R16), `_hueSaturationContrastLEGACY` (Q26) and more (OPEN_QUESTIONS "Resolved"). Left are the questions only Synesthesia running can answer, side by side with Strobe: the audio texture layout (Q10), `textureFinalPass`'s size and staleness (Q14), what the two undocumented audio names follow (Q25), whether a family's fade scales with `DURATION` (Q33), and the rest of OPEN_QUESTIONS' "What Synesthesia itself can settle".
+- **Status:** In progress. **2026-12-02:** the probe kit's first run (`tools/syn-probes`, Synesthesia 1.25.4 on the T480, signed in) settled Q4 (D702) and Q32 (D704), and narrowed Q25 (D705), Q33 (D703) and Q6 (R30-R35). New: Q34 (a `FIXED_SIZE` pass under Multipass Scaling). TORNADO T25 (D492) read Synesthesia 1.25.4's install without running it and settled what its files can: the SSF library's real behaviour, the meta controls (Q21, now R16), `_hueSaturationContrastLEGACY` (Q26) and more (OPEN_QUESTIONS "Resolved"). Left are the questions only Synesthesia running can answer, side by side with Strobe: the audio texture layout (Q10), `textureFinalPass`'s size and staleness (Q14), what the two undocumented audio names follow (Q25), whether a family's fade scales with `DURATION` (Q33), and the rest of OPEN_QUESTIONS' "What Synesthesia itself can settle".
 - **Work:** answer each from Synesthesia's own files where they can, and from Synesthesia running, side by side with Strobe, where they cannot; change Strobe where it differs, with a decision each.
 - **Acceptance:** every question moved to Resolved with its evidence, or left open with the exact reason it cannot be answered; COMPATIBILITY.md's Unverified rows follow.
 
@@ -354,7 +354,7 @@
 - **Acceptance:** loopback and virtual-device tests verify values, rate limits and no feedback loops; outputs disabled by default and have explicit target/interface settings.
 
 ### P-06 Explicit blackout commands
-- **Status:** Built (D201): `blackout_on` and `blackout_off` beside the toggle, in the command table, the palette, OSC, MIDI mappings and the remote protocol. Left: the remote server itself (L-02 on).
+- **Status:** Built (D201): `blackout_on` and `blackout_off` beside the toggle, in the command table, the palette, OSC, MIDI mappings and the remote protocol. The remote server (L-02) and its controller page send them too: the page's Blackout button sends `blackout_on` or `blackout_off` by the host's state (`controller.html`). Left: a real phone (L-06, L-08).
 - **Work:** add set-blackout-on and set-blackout-off command targets alongside toggle, expose them to OSC/MIDI mappings and the command table, and preserve safe semantics for remote clients.
 - **Acceptance:** repeated on is idempotent; repeated off is idempotent; mappings do not accidentally unblack an already blacked output; UI/remote state converges after reconnect.
 
@@ -708,7 +708,7 @@
 6. L-02 through L-06 LAN remote MVP; L-07 remains gated on a defensible HTTPS solution.
 7. M-01 through M-03 media selection and resource management; P-01/P-02 audio-event and downbeat work.
 8. G-01 compatibility harness; only then G-02/G-03 and a justified G-04 spike.
-9. R-05/R-06 final release and brand checks; deferred video/webcam and NDI only after their research gates.
+9. R-05/R-06 final release and brand checks; video only after its research gate (webcam, NDI and Spout passed theirs and are built: M-04, M-06, M-07).
 
 ## Definition of project completion
 
