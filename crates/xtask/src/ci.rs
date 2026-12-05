@@ -1381,19 +1381,47 @@ fn wait(mut child: Child, timeout: Option<Duration>, program: &str) -> Outcome {
     }
 }
 
-/// `git status --porcelain`, the tree's state to compare.
+/// The tree's state to compare: `git status --porcelain`, and a hash of
+/// each listed file's content, so a step that rewrites a file that was
+/// already dirty (same status line, new content) is seen.
 fn git_status() -> Result<String> {
-    let output = Command::new("git")
-        .args(["status", "--porcelain=v1", "--untracked-files=all"])
-        .output()
-        .context("failed to run git")?;
-    if !output.status.success() {
-        bail!(
-            "git status failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+    let run = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git")
+            .args(args)
+            .output()
+            .context("failed to run git")?;
+        if !output.status.success() {
+            bail!(
+                "git {} failed: {}",
+                args.first().copied().unwrap_or_default(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let porcelain = run(&["status", "--porcelain=v1", "--untracked-files=all"])?;
+    // Porcelain paths are relative to the repository's root.
+    let root = PathBuf::from(run(&["rev-parse", "--show-toplevel"])?.trim());
+    Ok(tree_state(&porcelain, |path| {
+        std::fs::read(root.join(path)).ok()
+    }))
+}
+
+/// `porcelain` with a content hash after each line; `read` gives a file's
+/// bytes, or none when it is gone (a deleted file has no content to hash).
+fn tree_state(porcelain: &str, read: impl Fn(&str) -> Option<Vec<u8>>) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut out = String::new();
+    for line in porcelain.lines() {
+        // `XY path`, or `XY old -> new` for a rename: the content is the new path's.
+        let path = line.get(3..).unwrap_or_default();
+        let path = path.rsplit(" -> ").next().unwrap_or(path);
+        let path = path.trim_matches('"');
+        let mut hasher = std::hash::DefaultHasher::new();
+        read(path).hash(&mut hasher);
+        out.push_str(&format!("{line} #{:016x}\n", hasher.finish()));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    out
 }
 
 /// Whether `triple`'s standard library is installed.
@@ -1867,6 +1895,29 @@ mod tests {
                 Outcome::Failed(_)
             ),
             "a tree that differs fails"
+        );
+    }
+
+    #[test]
+    fn rewriting_an_already_dirty_file_changes_the_tree_state() {
+        let porcelain = " M docs/a.md\n?? new.txt\n";
+        let files = |a: &'static [u8]| {
+            move |path: &str| match path {
+                "docs/a.md" => Some(a.to_vec()),
+                "new.txt" => Some(b"same".to_vec()),
+                _ => None,
+            }
+        };
+        let before = tree_state(porcelain, files(b"first"));
+        assert_eq!(
+            before,
+            tree_state(porcelain, files(b"first")),
+            "the same files give the same state"
+        );
+        assert_ne!(
+            before,
+            tree_state(porcelain, files(b"second")),
+            "the status text is unchanged but the content is not"
         );
     }
 

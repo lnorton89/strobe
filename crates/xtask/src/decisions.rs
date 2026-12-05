@@ -74,13 +74,16 @@ struct Decision {
     text: String,
 }
 
-/// Every `D<n>.md` in the folder, in number order.
+/// Every `D<n>.md` in the folder, in number order. Only that name: not a
+/// `D12.bak` beside a `D12.md`.
 fn read(folder: &Path) -> Result<Vec<Decision>> {
     let mut decisions = Vec::new();
     for entry in std::fs::read_dir(folder).with_context(|| format!("cannot list {FOLDER}"))? {
         let path = entry?.path();
         let Some(number) = path
-            .file_stem()
+            .extension()
+            .filter(|extension| *extension == "md")
+            .and(path.file_stem())
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.strip_prefix('D'))
             .and_then(|digits| digits.parse::<u32>().ok())
@@ -266,5 +269,18 @@ mod tests {
             text.contains("- [Not tied to one crate](#not-tied-to-one-crate)"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn only_markdown_decision_files_are_read() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-decisions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("D12.md"), "# D12: real (2026-01-01, me)\n")?;
+        std::fs::write(dir.join("D12.bak"), "# D12: a backup (2026-01-01, me)\n")?;
+        let read_back = read(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        let numbers: Vec<u32> = read_back?.iter().map(|d| d.number).collect();
+        assert_eq!(numbers, vec![12], "D12.bak is not a second D12");
+        Ok(())
     }
 }

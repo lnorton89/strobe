@@ -382,7 +382,7 @@ fn list(people: &[(String, &str)], packages: &[Package], angle: &str, spout: &st
         // written the one way, every row reads alike.
         let licence = licences
             .iter()
-            .map(|licence| licence.replace('/', " OR "))
+            .map(|licence| spdx_or(licence))
             .collect::<Vec<_>>()
             .join("; ");
         let _ = writeln!(
@@ -394,6 +394,27 @@ fn list(people: &[(String, &str)], packages: &[Package], angle: &str, spout: &st
         );
     }
     out
+}
+
+/// `licence` with the deprecated slash form (`MIT/Apache-2.0`) written as
+/// `OR`. Only an expression whose every part looks like a licence id is
+/// rewritten; text such as `see LICENSES/MIT.txt` is left alone.
+fn spdx_or(licence: &str) -> String {
+    let id = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
+            // A file name (`MIT.txt`), not an id (`Apache-2.0`).
+            && !part
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.chars().all(|c| c.is_ascii_alphabetic()) && !ext.is_empty())
+    };
+    if licence.split('/').all(id) {
+        licence.replace('/', " OR ")
+    } else {
+        licence.to_owned()
+    }
 }
 
 /// Whether `name` is a file a package keeps its licence or notices in.
@@ -646,5 +667,25 @@ mod tests {
             "trailing slash and .git"
         );
         assert_eq!(tidy_url("https://x.org"), "https://x.org", "unchanged");
+    }
+
+    #[test]
+    fn the_slash_form_becomes_or_but_a_path_stays_a_path() {
+        assert_eq!(
+            spdx_or("MIT/Apache-2.0"),
+            "MIT OR Apache-2.0",
+            "the slash form"
+        );
+        assert_eq!(spdx_or("MIT"), "MIT", "one licence is unchanged");
+        assert_eq!(
+            spdx_or("see LICENSES/MIT.txt"),
+            "see LICENSES/MIT.txt",
+            "prose naming a path is not an expression"
+        );
+        assert_eq!(
+            spdx_or("LICENSES/MIT.txt"),
+            "LICENSES/MIT.txt",
+            "nor is a bare path"
+        );
     }
 }
