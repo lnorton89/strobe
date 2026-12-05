@@ -106,6 +106,31 @@ pub(crate) struct Timing {
     pub(crate) renderer: String,
 }
 
+/// The warnings a timing run gives. Over budget stands even when the run
+/// was unsteady: the mean is the fastest batch's, a lower bound, since other
+/// GPU work only ever adds time.
+fn timing_warnings(timing: &Timing) -> Vec<String> {
+    let mut out = Vec::new();
+    if timing.mean_ms > BUDGET_MS {
+        out.push(format!(
+            "over budget: {:.2} ms a frame at {}x{} on {}, over the skill's {BUDGET_MS} ms",
+            timing.mean_ms, timing.size[0], timing.size[1], timing.renderer
+        ));
+    }
+    if timing.unsteady {
+        out.push(format!(
+            "timing unsteady: batch means {} ms differ by more than {UNSTEADY}x, so other GPU work was running",
+            timing
+                .batch_means
+                .iter()
+                .map(|m| format!("{m:.2}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    out
+}
+
 /// Frames warmed up before timing.
 const TIMING_WARMUP: u32 = 30;
 /// Frames timed in each batch.
@@ -524,23 +549,7 @@ pub(crate) fn check(
     if options.timing {
         match time_scene(gl, caps, &scene) {
             Ok(timing) => {
-                if !timing.unsteady && timing.mean_ms > BUDGET_MS {
-                    report.warnings.push(format!(
-                        "over budget: {:.2} ms a frame at {}x{} on {}, over the skill's {BUDGET_MS} ms",
-                        timing.mean_ms, timing.size[0], timing.size[1], timing.renderer
-                    ));
-                }
-                if timing.unsteady {
-                    report.warnings.push(format!(
-                        "timing unsteady: batch means {} ms differ by more than {UNSTEADY}x, so other GPU work was running",
-                        timing
-                            .batch_means
-                            .iter()
-                            .map(|m| format!("{m:.2}"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
+                report.warnings.extend(timing_warnings(&timing));
                 report.timing = Some(timing);
             }
             Err(error) => report.warnings.push(format!("not timed: {error}")),
@@ -1175,6 +1184,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_unsteady_run_over_budget_still_warns_over_budget() -> anyhow::Result<()> {
+        let timing = Timing {
+            size: [1920, 1080],
+            frames: 30,
+            mean_ms: 8.0,
+            p95_ms: 9.0,
+            batch_means: vec![8.0, 20.0, 9.0],
+            unsteady: true,
+            renderer: "test".to_owned(),
+        };
+        let warnings = timing_warnings(&timing);
+        anyhow::ensure!(
+            warnings.iter().any(|w| w.starts_with("over budget")),
+            "the fastest batch is over budget, yet: {warnings:?}"
+        );
+        anyhow::ensure!(
+            warnings.iter().any(|w| w.starts_with("timing unsteady")),
+            "unsteady is still said: {warnings:?}"
+        );
+        Ok(())
+    }
     #[test]
     fn a_dialect_not_checked_is_not_a_compile_error() -> Result<()> {
         let skipped = report_with(vec![

@@ -12,9 +12,11 @@
  * overwritten each frame), _mouse/_click/_muv/_muvc, setUniform, setControl,
  * setControlNormalized, defaultControl, randomizeControl, defaultGroup,
  * randomizeGroup, the five event registrations, the deprecated `uniforms`
- * object, console/print and printGlobalKeys. textureFinalPass reads the
- * engine's 64x36 asynchronous readback of the picture, which the page sends
- * with each frame (D162, D554), nearest texel as the native host does.
+ * object and the legacy `inputs` view, syn_PrimeBang, syn_BassExpoCurve and
+ * syn_InputLevel (D705), console/print and printGlobalKeys. textureFinalPass
+ * reads the engine's 64x36 asynchronous readback of the picture, which the
+ * page sends with each frame (D162, D554), nearest texel as the native host
+ * does.
  */
 
 import type {
@@ -286,6 +288,9 @@ export function workerMain(): void {
     scalars.forEach((name, i) => {
       scope[name] = message.audio[i] ?? 0;
     });
+    // Synesthesia's input level has no measured match; the overall level
+    // stands in, as in the native host (D705).
+    scope.syn_InputLevel = typeof scope.syn_Level === "number" ? scope.syn_Level : 0;
     for (const control of controls) {
       const values = message.controls[control.name] ?? [];
       if (control.dims === 1) scope[control.name] = values[0] ?? 0;
@@ -299,12 +304,35 @@ export function workerMain(): void {
     writeVector("_muvc", m.slice(9, 11), ["x", "y"]);
   }
 
-  /** The deprecated `uniforms` object: every property is a setUniform. */
+  /**
+   * The script's own state kept in `uniforms` rather than a uniform: a
+   * function, or an object with no `x`/`r` component and no `length`. The
+   * native host skips these without a word (`is_script_state`).
+   */
+  function isScriptState(value: unknown): boolean {
+    if (typeof value === "function") return true;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    return !["x", "r", "length"].some((key) => key in value);
+  }
+
+  /**
+   * The deprecated `uniforms` object: every other property is a setUniform.
+   * A bad entry is a console error once, never a fault, as natively.
+   */
   function harvestUniformsObject() {
     const object = scope.uniforms;
     if (object === null || typeof object !== "object") return;
     for (const [name, value] of Object.entries(object as Record<string, unknown>)) {
-      setUniform(name, value);
+      if (isScriptState(value)) continue;
+      if (typeof value !== "number" && typeof value !== "boolean" && typeof value !== "object") {
+        once(`uniforms.${name}: expected a number or a vector, got a ${typeof value}`);
+        continue;
+      }
+      try {
+        setUniform(name, value);
+      } catch (error) {
+        once(`uniforms.${name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
 
@@ -332,6 +360,22 @@ export function workerMain(): void {
             .join(" "),
         ]),
     });
+    // Globals the native host defines beside the analyser's scalars:
+    // Synesthesia's syn_PrimeBang (never fires, Q25), syn_BassExpoCurve and
+    // syn_InputLevel (D705); the legacy `inputs` object, a read-only view of
+    // the globals; and the deprecated `uniforms` object scripts assign to.
+    scope.syn_PrimeBang = 0;
+    scope.syn_BassExpoCurve = 0;
+    scope.syn_InputLevel = 0;
+    scope.inputs = new Proxy(
+      {},
+      {
+        get: (_target, key) => scope[key as string],
+        has: (_target, key) => key in scope,
+        set: () => false,
+      },
+    );
+    scope.uniforms = {};
     scope.console = {
       log: (...args: unknown[]) => say("log", args),
       info: (...args: unknown[]) => say("log", args),

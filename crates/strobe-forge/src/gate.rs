@@ -165,15 +165,26 @@ fn cell_luminance(set: &FrameSet<'_>, columns: usize, rows: usize) -> Vec<Vec<f3
 
 /// Flashes in one cell's luminance over time: pairs of opposing large
 /// changes, the turning point following a change that keeps going.
+///
+/// Until the first change, a change is measured from the lowest and the
+/// highest value so far, not from the first: a flicker that swings either
+/// side of where the cell started never strays far from that first value.
 pub(crate) fn count_flashes(values: &[f32]) -> u32 {
     let large = |a: f32, b: f32| (a - b).abs() >= 0.1 && a.min(b) < 0.8;
     let mut transitions = 0_u32;
     let mut direction = 0.0_f32;
     let mut turn = values.first().copied().unwrap_or(0.0);
+    let (mut low, mut high) = (turn, turn);
     for &value in values {
         if direction == 0.0 {
-            if large(value, turn) {
-                direction = (value - turn).signum();
+            low = low.min(value);
+            high = high.max(value);
+            if value > low && large(value, low) {
+                direction = 1.0;
+            } else if value < high && large(value, high) {
+                direction = -1.0;
+            }
+            if direction != 0.0 {
                 transitions += 1;
                 turn = value;
             }
@@ -320,6 +331,34 @@ mod tests {
         });
         ensure!(got.flashing, "expected flashing: {got:?}");
         ensure!(!got.hard_pass(), "flashing is a hard failure");
+        Ok(())
+    }
+
+    #[test]
+    fn a_flicker_around_the_first_sample_is_counted() -> Result<()> {
+        // The cell starts mid-swing and flickers 0.12 either side of nothing
+        // the first sample reaches: a flash by WCAG all the same.
+        let flashes = count_flashes(&[0.5, 0.44, 0.56, 0.44, 0.56, 0.44, 0.56]);
+        ensure!(flashes == 2, "counted {flashes} flashes, wanted 2");
+        // At gate level: frame 0 at 128, then 112 and 143 alternating at
+        // 30 fps, 15 flashes a second over the whole picture.
+        let frames: Vec<Vec<u8>> = (0..60)
+            .map(|i| {
+                let value = match i {
+                    0 => 128,
+                    _ if i % 2 == 0 => 112,
+                    _ => 143,
+                };
+                solid(16, 12, value)
+            })
+            .collect();
+        let got = gate(&FrameSet {
+            width: 16,
+            height: 12,
+            rate: 30.0,
+            frames: &frames,
+        });
+        ensure!(got.flashing, "expected flashing: {got:?}");
         Ok(())
     }
 

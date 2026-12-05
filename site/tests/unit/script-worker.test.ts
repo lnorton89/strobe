@@ -174,4 +174,55 @@ describe("the script worker", () => {
     const imports = source.match(/^import (?!type ).*$/gm) ?? [];
     expect(imports).toEqual([]);
   });
+  it("defines the globals the native host adds: syn_PrimeBang, syn_BassExpoCurve, syn_InputLevel, inputs, uniforms (D705)", () => {
+    // Synesthesia defines syn_PrimeBang, syn_BassExpoCurve and syn_InputLevel,
+    // and so does the native host; a script reading one must not throw here.
+    const { post } = startWorker();
+    const loaded = post({
+      type: "load",
+      source: `function update() {
+        setUniform("prime", syn_PrimeBang);
+        setUniform("expo", syn_BassExpoCurve);
+        setUniform("level", inputs.syn_InputLevel);
+        uniforms.legacy = inputs.syn_BassLevel;
+      }`,
+      controls: CONTROLS,
+      scalars: SCALARS,
+    });
+    if (loaded?.type !== "loaded") throw new Error("no load came back");
+    expect(loaded.error, "the load faulted").toBeUndefined();
+    const next = post(frame(1));
+    if (next?.type !== "frame") throw new Error("no frame came back");
+    expect(next.error, "the frame faulted").toBeUndefined();
+    // syn_InputLevel follows syn_Level (0.5 in the frame), as natively; the
+    // legacy `inputs` proxy and `uniforms` object exist as they do there.
+    expect(next.uniforms).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.25, 0, 0, 0]);
+  });
+  it("skips script state in the legacy uniforms object and never faults on it, as natively", () => {
+    // Real scenes keep counters and helpers in `uniforms` (thresholder); the
+    // native host skips them, and a bad entry is a console error, not a fault.
+    const { post } = startWorker();
+    const loaded = post({
+      type: "load",
+      source: `function update() {
+        uniforms.counter = { count: 1 };
+        uniforms.helper = function () {};
+        uniforms.word = "nope";
+        uniforms.level = 0.75;
+      }`,
+      controls: CONTROLS,
+      scalars: SCALARS,
+    });
+    if (loaded?.type !== "loaded") throw new Error("no load came back");
+    expect(loaded.error, "the load faulted").toBeUndefined();
+    expect(loaded.uniforms.map(([name]) => name), "only the number is a uniform").toEqual([
+      "level",
+    ]);
+    for (let i = 1; i <= 4; i += 1) {
+      const next = post(frame(i));
+      if (next?.type !== "frame") throw new Error("no frame came back");
+      expect(next.error, `frame ${i} faulted`).toBeUndefined();
+      expect(next.uniforms).toEqual([0.75, 0, 0, 0]);
+    }
+  });
 });

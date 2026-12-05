@@ -146,6 +146,10 @@ describe("the gates", () => {
     expect(countFlashes([0, 0.5, 0, 0.5, 0]), "two up-downs").toBe(2);
     expect(countFlashes([0.1, 0.12, 0.15, 0.17]), "a slow rise is no flash").toBe(0);
     expect(countFlashes([0.85, 0.99, 0.85, 0.99]), "both states bright").toBe(0);
+    expect(
+      countFlashes([0.5, 0.44, 0.56, 0.44, 0.56, 0.44, 0.56]),
+      "a flicker either side of the first sample, as strobe-forge counts it",
+    ).toBe(2);
   });
 
   it("rejects a strobing picture and keeps a moving one", () => {
