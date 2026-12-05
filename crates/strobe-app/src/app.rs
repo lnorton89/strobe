@@ -679,6 +679,11 @@ struct Running {
     pending_cue_import: Option<(crate::show::edit::At, String)>,
     /// A dropped folder of scenes still being added (D235).
     pack: Option<intake::Pack>,
+    /// Files dropped this frame, acted on together so several exports
+    /// dropped at once are one batch (D712).
+    pending_drops: Vec<PathBuf>,
+    /// The watched drop folder, while it is watched (D712).
+    watch: Option<crate::watch::Watch>,
     /// The folder stamp of the live scene, taken before it was read, so it
     /// can be parked with the prerendered ones when it is replaced (D542).
     live_stamp: Option<Stamp>,
@@ -832,7 +837,10 @@ struct Running {
     post_failed: bool,
     /// A scene the UI asked for, to be loaded *after* the frame that shows
     /// "preparing" has been painted, because loading blocks.
-    pending_load: Option<usize>,
+    ///
+    /// Held as the scene's folder, not its library index: a rescan between
+    /// the request and the load renumbers the library.
+    pending_load: Option<std::path::PathBuf>,
     /// Holds off sleep and the screen saver while the output is fullscreen
     /// (D556). Kept across a context rebuild: the output stays up.
     awake: crate::awake::KeepAwake,
@@ -881,9 +889,10 @@ struct Running {
     remote_out: Vec<Output>,
     /// The MAP pane's state.
     map_ui: MapUi,
-    /// A preset to apply once the scene at this library index has loaded
-    /// (a fav slot recalled a scene and a preset together).
-    pending_preset: Option<(usize, String)>,
+    /// A preset to apply once the scene in this folder has loaded (a fav
+    /// slot recalled a scene and a preset together). A folder, not an
+    /// index, so a rescan cannot point it at another scene.
+    pending_preset: Option<(std::path::PathBuf, String)>,
     /// Whether the resume point is read and saved (`--no-resume`, and never
     /// in screenshot mode).
     resume_enabled: bool,
@@ -990,8 +999,15 @@ impl Running {
         let synesthesia = Synesthesia::detect(cli.no_synesthesia);
         let imports_dir = import::imports_dir(&library.dir);
         log::info!("Shadertoy imports go to {}", imports_dir.display());
+        // The watched drop folder (D712): checked as Settings checks it; a
+        // saved one that is gone is not watched, and the setting stays.
+        let watch = start_watch(&mut ui_state.drop_folder, &library.dir, &imports_dir);
         library.list_others(
-            &scene_folder_dirs(&ui_state.scene_folders.folders, &imports_dir),
+            &scene_folder_dirs(
+                &ui_state.scene_folders.folders,
+                &imports_dir,
+                watch.as_ref().map(crate::watch::Watch::dir),
+            ),
             synesthesia.shown(ui_state.synesthesia.show),
         );
         ui_state.scene_folders.status = library.folders.iter().map(Listed::note).collect();
@@ -1118,6 +1134,8 @@ impl Running {
             drop_hint: None,
             pending_cue_import: None,
             pack: None,
+            pending_drops: Vec::new(),
+            watch,
             live_stamp: None,
             prerender_next: Instant::now(),
             thumbnail_next: Instant::now(),
@@ -1662,7 +1680,10 @@ impl Running {
         if now.duration_since(self.last_monitor_refresh) >= MONITOR_REFRESH {
             self.refresh_monitors(event_loop);
         }
+        self.flush_drops();
+        self.poll_watch(now);
         self.drain_imports();
+        self.pump_batch();
         self.step_pack();
         self.step_prerender(now);
         self.step_thumbnails();
@@ -1808,7 +1829,11 @@ impl Running {
         self.apply(&mut actions);
         self.actions = actions;
         // Nobody sees "preparing", so there is nothing to wait for.
-        if let Some(index) = self.pending_load.take() {
+        if let Some(index) = self
+            .pending_load
+            .take()
+            .and_then(|dir| self.library_index_of(&dir))
+        {
             self.load(index);
         }
         // A scene clicked just before the console was minimised or covered
@@ -2048,7 +2073,8 @@ impl Running {
         } else if let WindowEvent::DroppedFile(path) = &event {
             self.import_state.drop_hover = false;
             self.drop_hint = None;
-            self.dropped(path);
+            // Acted on in `schedule`, with the rest dropped with it (D712).
+            self.pending_drops.push(path.clone());
         }
         if let WindowEvent::Resized(size) = &event {
             if is_control {
@@ -2267,9 +2293,17 @@ impl Running {
     /// frame. Loading compiles shaders on this thread and blocks, so the
     /// frame that says "Preparing X..." must be painted first.
     fn request_load(&mut self, index: usize) {
-        if index < self.library.entries.len() {
-            self.pending_load = Some(index);
+        if let Some(entry) = self.library.entries.get(index) {
+            self.pending_load = Some(entry.dir.clone());
         }
+    }
+
+    /// Where the scene in `dir` is in the library now, if it still is.
+    fn library_index_of(&self, dir: &std::path::Path) -> Option<usize> {
+        self.library
+            .entries
+            .iter()
+            .position(|entry| entry.dir == dir)
     }
 
     /// Records what happened when scene `index` was tried.
@@ -2498,7 +2532,7 @@ impl Running {
             if prerendered { ", prerendered" } else { "" }
         );
         if let Some((target, name)) = self.pending_preset.take()
-            && target == index
+            && target == entry.dir
         {
             self.recall_preset(&name);
         }
@@ -2826,7 +2860,7 @@ impl Running {
     /// keeping what is known of each scene.
     fn rescan_library(&mut self) {
         let shown = self.synesthesia.shown(self.ui_state.synesthesia.show);
-        let folders = scene_folder_dirs(&self.ui_state.scene_folders.folders, &self.imports_dir);
+        let folders = self.listed_folders();
         match Library::scan_with(&self.library.dir, &folders, shown) {
             Ok(library) => {
                 self.replace_library(library);
@@ -2895,11 +2929,59 @@ impl Running {
                 folders: Vec::new(),
             };
             library.list_others(
-                &scene_folder_dirs(&self.ui_state.scene_folders.folders, &self.imports_dir),
+                &self.listed_folders(),
                 self.synesthesia.shown(self.ui_state.synesthesia.show),
             );
             self.replace_library(library);
         }
+    }
+
+    /// Settings' drop folder (D712): switching off stops the watch and
+    /// keeps the folder; switching on, or Apply, checks `folder` and
+    /// watches it in place of any watch running. A refusal changes nothing
+    /// but the line, so a typo never stops a watch that works. What is
+    /// accepted is saved, and the library is listed again with or without
+    /// the folder's scenes.
+    fn set_drop_folder(&mut self, folder: &str, enabled: bool) {
+        let state = &mut self.ui_state.drop_folder;
+        if !enabled {
+            state.enabled = false;
+            state.refused = false;
+            state.note = "Not watching.".to_string();
+            if self.watch.take().is_some() {
+                log::info!("drop folder: stopped watching");
+                self.relist_library();
+            }
+            return;
+        }
+        // Apply on the folder already watched keeps the watch, and with it
+        // whatever is arriving there now (a new watch takes all as seen).
+        let wanted = crate::library::resolve(Path::new(folder.trim()));
+        if self
+            .watch
+            .as_ref()
+            .is_some_and(|watch| intake::same_dir(watch.dir(), &wanted))
+        {
+            state.enabled = true;
+            state.refused = false;
+            return;
+        }
+        let mut trial = crate::ui::state::DropFolderState {
+            folder: folder.trim().to_string(),
+            enabled: true,
+            ..crate::ui::state::DropFolderState::default()
+        };
+        let watch = start_watch(&mut trial, &self.library.dir, &self.imports_dir);
+        state.note = trial.note;
+        state.refused = trial.refused;
+        let Some(watch) = watch else {
+            return;
+        };
+        state.folder.clone_from(&trial.folder);
+        state.draft = trial.folder;
+        state.enabled = true;
+        self.watch = Some(watch);
+        self.relist_library();
     }
 
     /// Lists Synesthesia's scenes after the library's own, or stops, as the
@@ -3510,11 +3592,190 @@ impl Running {
                     None => self.pack = Some(intake::Pack::new(scenes)),
                 }
             }
+            intake::Dropped::Exports(files) => {
+                self.start_batch(files, true);
+            }
             intake::Dropped::Unknown(why) => {
                 log::warn!("dropped {}: {why}", path.display());
                 self.say(Tone::Warning, why);
             }
         }
+    }
+
+    /// Acts on the files dropped since the last frame (D712): two or more
+    /// Shadertoy exports, or a folder of them, are one batch; everything
+    /// else goes where [`Self::dropped`] sends it, in the order dropped.
+    fn flush_drops(&mut self) {
+        if self.pending_drops.is_empty() {
+            return;
+        }
+        let drops: Vec<(PathBuf, intake::Dropped)> = std::mem::take(&mut self.pending_drops)
+            .into_iter()
+            .map(|path| {
+                let kind = intake::classify(&path);
+                (path, kind)
+            })
+            .collect();
+        let grouped = intake::group(drops);
+        if !grouped.batch.is_empty() {
+            self.start_batch(grouped.batch, true);
+        }
+        for (path, _) in grouped.single {
+            self.dropped(&path);
+        }
+    }
+
+    /// Imports `files` as one batch (D712), or adds them to the batch
+    /// running. A drop opens the Import pane, where the results are
+    /// listed; the watched folder opens nothing.
+    /// Returns the exports a full batch left out.
+    fn start_batch(&mut self, files: Vec<PathBuf>, open_pane: bool) -> Vec<PathBuf> {
+        log::info!("batch import: {} Shadertoy export(s)", files.len());
+        let batch = self
+            .import_state
+            .batch
+            .get_or_insert_with(import::Batch::default);
+        let left_out = batch.extend(files);
+        if open_pane {
+            self.ui_state.panes.open(Pane::Import);
+        }
+        self.pump_batch();
+        left_out
+    }
+
+    /// Sends the batch's next exports to the worker, a few at a time; when
+    /// the last has finished, lists the library again, queues the new
+    /// scenes' thumbnails, and gives the one summary (D712).
+    fn pump_batch(&mut self) {
+        let Some(batch) = self.import_state.batch.as_mut() else {
+            return;
+        };
+        while let Some(input) = batch.next_input() {
+            match self.import.submit_batch(input.clone()) {
+                Ok(()) => {}
+                Err(import::SubmitError::Full) => {
+                    batch.put_back(input);
+                    break;
+                }
+                Err(error @ import::SubmitError::Stopped) => {
+                    batch.finished(
+                        &input,
+                        &Err(strobe_shadertoy::import::ImportError::Input(
+                            error.to_string(),
+                        )),
+                    );
+                }
+            }
+        }
+        if !batch.is_done() {
+            // Rebuilt only when a shader finishes, not every frame.
+            if let Some((finished, total)) = batch.progress_changed() {
+                self.import_state.status =
+                    import::Status::Working(format!("Importing {finished} of {total} shaders…"));
+                self.import_state.results = batch.items().cloned().collect();
+            }
+            return;
+        }
+        let Some(batch) = self.import_state.batch.take() else {
+            return;
+        };
+        for (label, why) in batch.refused() {
+            failure::report(
+                Failure::new(Subsystem::Import, "batch import")
+                    .asset(label)
+                    .message(why)
+                    .action("nothing was added to the library"),
+            );
+        }
+        let summary = batch.summary();
+        let refused = batch.refused().next().is_some();
+        let warned = batch.items().any(|item| {
+            matches!(&item.outcome, import::ItemOutcome::Converted { diagnostics, .. } if !diagnostics.is_empty())
+        });
+        let written: Vec<PathBuf> = batch
+            .items()
+            .filter_map(|item| match &item.outcome {
+                import::ItemOutcome::Converted { dir, .. } => Some(dir.clone()),
+                import::ItemOutcome::Waiting
+                | import::ItemOutcome::Already { .. }
+                | import::ItemOutcome::Refused(_) => None,
+            })
+            .collect();
+        let mut items = batch.into_items();
+        if !written.is_empty() {
+            self.rescan_library();
+            self.thumbnails.add(written);
+        }
+        // A scene already in the library shows the picture it has.
+        for item in &mut items {
+            if let import::ItemOutcome::Already { dir, .. } = &item.outcome {
+                item.thumbnail = self
+                    .library
+                    .entries
+                    .iter()
+                    .find(|entry| same_folder(&entry.dir, dir))
+                    .and_then(|entry| entry.thumbnail.clone());
+            }
+        }
+        self.import_state.results = items;
+        log::info!("batch import: {summary}");
+        self.import_state.status = if refused || warned {
+            import::Status::Warned(summary.clone())
+        } else {
+            import::Status::Done(summary.clone())
+        };
+        self.say(if refused { Tone::Warning } else { Tone::Info }, summary);
+    }
+
+    /// Reads the watched drop folder when its poll is due (D712): a new
+    /// export joins the batch import, and a new scene folder is listed
+    /// where it is, with one banner.
+    fn poll_watch(&mut self, now: Instant) {
+        let Some(watch) = self.watch.as_mut() else {
+            return;
+        };
+        if !watch.due(now) {
+            return;
+        }
+        let mut exports = Vec::new();
+        let mut scenes = Vec::new();
+        for arrival in watch.poll(now) {
+            match arrival {
+                crate::watch::Arrival::Export(file) => exports.push(file),
+                crate::watch::Arrival::Scene(dir) => scenes.push(dir),
+            }
+        }
+        if !exports.is_empty() {
+            log::info!("drop folder: {} new export(s)", exports.len());
+            let left_out = self.start_batch(exports, false);
+            if let Some(watch) = self.watch.as_mut() {
+                watch.release(&left_out);
+            }
+        }
+        if !scenes.is_empty() {
+            for dir in &scenes {
+                log::info!("drop folder: new scene {}", dir.display());
+            }
+            self.rescan_library();
+            let names: Vec<String> = scenes
+                .iter()
+                .map(|dir| strobe_scene::load::folder_title(dir))
+                .collect();
+            self.say(
+                Tone::Info,
+                format!("Listed {} from the drop folder.", names.join(", ")),
+            );
+        }
+    }
+
+    /// The scene folders listed after the library's own: Settings' list,
+    /// the imports' folder, and the watched drop folder (D538, D547, D712).
+    fn listed_folders(&self) -> Vec<PathBuf> {
+        scene_folder_dirs(
+            &self.ui_state.scene_folders.folders,
+            &self.imports_dir,
+            self.watch.as_ref().map(crate::watch::Watch::dir),
+        )
     }
 
     /// Plays a dropped scene folder: from where it is if the library has
@@ -3592,6 +3853,12 @@ impl Running {
     /// Takes the worker's finished jobs (non-blocking) and applies them.
     fn drain_imports(&mut self) {
         while let Some(done) = self.import.try_next() {
+            if done.batch {
+                if let Some(batch) = self.import_state.batch.as_mut() {
+                    batch.finished(&done.input, &done.result);
+                }
+                continue;
+            }
             let failed = done.result.as_ref().err().map(ToString::to_string);
             let label = done.input.label();
             // Only the import the cue card asked for becomes a cue.
@@ -3968,6 +4235,15 @@ impl Running {
             Ok(path) => {
                 log::info!("thumbnail: {} rendered for {name}", path.display());
                 self.ui_state.thumbs.forget(&path);
+                // The Import pane's results show it too (D712).
+                for item in &mut self.import_state.results {
+                    if item
+                        .dir()
+                        .is_some_and(|item_dir| same_folder(item_dir, &dir))
+                    {
+                        item.thumbnail = Some(path.clone());
+                    }
+                }
                 self.refresh_tags(&dir);
                 if self.editor_doc.as_ref().is_some_and(|doc| doc.dir == dir) {
                     self.reopen_editor(&dir, &name);
@@ -4771,6 +5047,7 @@ impl Running {
                         crate::picker::Purpose::Playlist => Some(PathBuf::from("playlists")),
                         crate::picker::Purpose::Shadertoy
                         | crate::picker::Purpose::SceneFolder
+                        | crate::picker::Purpose::DropFolder
                         | crate::picker::Purpose::TrustFile => None,
                     };
                     self.picker.open(purpose, start);
@@ -4793,6 +5070,7 @@ impl Running {
                         );
                     }
                 }
+                Action::SetDropFolder { folder, enabled } => self.set_drop_folder(&folder, enabled),
                 Action::RemoveSceneFolder(index) => {
                     if index < self.ui_state.scene_folders.folders.len() {
                         let gone = self.ui_state.scene_folders.folders.remove(index);
@@ -5268,7 +5546,10 @@ impl Running {
             );
             return;
         };
-        self.pending_preset = fav.preset.map(|name| (index, name));
+        self.pending_preset = fav.preset.and_then(|name| {
+            let dir = self.library.entries.get(index)?.dir.clone();
+            Some((dir, name))
+        });
         self.request_load(index);
     }
 
@@ -5800,7 +6081,10 @@ impl Running {
         }
         // A load asked for last frame is shown as "preparing" in this one
         // and runs after it is painted, because it blocks.
-        let loading = self.pending_load.take();
+        let loading = self
+            .pending_load
+            .take()
+            .and_then(|dir| self.library_index_of(&dir));
         let preparing = self.pending_preview.take();
 
         self.advance_preview(now);
@@ -6030,6 +6314,7 @@ impl Running {
                 imported_playing,
                 imported,
                 generating: self.generate_job.is_some(),
+                results: &self.import_state.results,
                 listener: ListenerPanel {
                     enabled: self.listener.is_some(),
                     state: &self.listener_note,
@@ -6643,7 +6928,7 @@ fn record_gl_facts(gfx: &WindowedContext) {
 /// library folder is ([`crate::library::resolve`]), then `imports`, the
 /// Shadertoy imports' folder, when it exists and none of them holds it
 /// (D547): `user-scenes` removed from the list does not hide the imports.
-fn scene_folder_dirs(folders: &[String], imports: &Path) -> Vec<PathBuf> {
+fn scene_folder_dirs(folders: &[String], imports: &Path, drop: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = folders
         .iter()
         .map(|folder| crate::library::resolve(Path::new(folder.trim())))
@@ -6651,7 +6936,50 @@ fn scene_folder_dirs(folders: &[String], imports: &Path) -> Vec<PathBuf> {
     if imports.is_dir() && !dirs.iter().any(|dir| imports.starts_with(dir)) {
         dirs.push(imports.to_path_buf());
     }
+    // The watched drop folder's scenes are listed where they are (D712).
+    if let Some(drop) = drop
+        && !dirs.iter().any(|dir| intake::same_dir(dir, drop))
+    {
+        dirs.push(drop.to_path_buf());
+    }
     dirs
+}
+
+/// Starts watching the drop folder `state` names when it is switched on
+/// and passes [`intake::check_drop_folder`] (D712), and sets its line. A
+/// folder refused here is not watched, and the setting stays as it was,
+/// so a drive plugged in later can be switched on again.
+fn start_watch(
+    state: &mut crate::ui::state::DropFolderState,
+    library: &Path,
+    imports: &Path,
+) -> Option<crate::watch::Watch> {
+    state.refused = false;
+    if !state.enabled {
+        state.note = "Not watching.".to_string();
+        return None;
+    }
+    let dir = crate::library::resolve(Path::new(state.folder.trim()));
+    let checked = intake::check_drop_folder(&dir, library, imports).and_then(|dir| {
+        crate::watch::Watch::start(&dir, Instant::now())
+            .map_err(|error| format!("{} cannot be read: {error}.", dir.display()))
+    });
+    match checked {
+        Ok(watch) => {
+            log::info!("drop folder: watching {}", watch.dir().display());
+            state.note = format!(
+                "Watching {}. New exports are imported and new scenes listed.",
+                watch.dir().display()
+            );
+            Some(watch)
+        }
+        Err(why) => {
+            log::warn!("drop folder: not watching: {why}");
+            state.note = format!("Not watching: {why}");
+            state.refused = true;
+            None
+        }
+    }
 }
 
 /// Settings' Add (D538): adds `typed`, trimmed, to the scene folders when
@@ -6670,7 +6998,7 @@ fn add_scene_folder(
         return false;
     }
     // The listed folders only: no imports' folder is added for this check.
-    if scene_folder_dirs(&state.folders, Path::new(""))
+    if scene_folder_dirs(&state.folders, Path::new(""), None)
         .iter()
         .any(|listed| intake::same_dir(listed, &dir))
     {
@@ -6734,6 +7062,13 @@ impl Running {
             crate::picker::Purpose::SceneFolder => {
                 self.ui_state.scene_folders.draft.clone_from(&text);
                 self.actions.push(Action::AddSceneFolder(text));
+            }
+            crate::picker::Purpose::DropFolder => {
+                self.ui_state.drop_folder.draft.clone_from(&text);
+                self.actions.push(Action::SetDropFolder {
+                    folder: text,
+                    enabled: true,
+                });
             }
             crate::picker::Purpose::TrustFile => {
                 self.desktop_controller.trust_path = text;
@@ -7017,7 +7352,7 @@ mod tests {
 
         let listed = Library::scan_with(
             &library,
-            &scene_folder_dirs(&state.folders, Path::new("")),
+            &scene_folder_dirs(&state.folders, Path::new(""), None),
             &[],
         )
         .map_err(anyhow::Error::msg)?;
@@ -7038,7 +7373,7 @@ mod tests {
         let user = root.join("user-scenes");
         let imports = user.join(import::IMPORTS_FOLDER);
         std::fs::create_dir_all(&imports)?;
-        let listed = |folders: &[String]| scene_folder_dirs(folders, &imports);
+        let listed = |folders: &[String]| scene_folder_dirs(folders, &imports, None);
         assert_eq!(
             listed(&[user.display().to_string()]),
             std::slice::from_ref(&user),
@@ -7050,8 +7385,18 @@ mod tests {
             "user-scenes removed: the imports still list"
         );
         assert!(
-            scene_folder_dirs(&[], &root.join("none")).is_empty(),
+            scene_folder_dirs(&[], &root.join("none"), None).is_empty(),
             "no imports folder yet: nothing added"
+        );
+        assert_eq!(
+            scene_folder_dirs(&[user.display().to_string()], &imports, Some(&root)),
+            [user.clone(), root.clone()],
+            "the watched drop folder is listed after the others (D712)"
+        );
+        assert_eq!(
+            scene_folder_dirs(&[user.display().to_string()], &imports, Some(&user)),
+            std::slice::from_ref(&user),
+            "but not twice when it is listed already"
         );
         let _ = std::fs::remove_dir_all(&root);
         Ok(())

@@ -113,4 +113,5 @@ pub mod thumbnails;
 pub mod trusted;
 pub mod ui;
 pub mod venue;
+pub mod watch;
 pub mod workspace;

@@ -91,7 +91,9 @@ pub fn draw(ctx: &egui::Context, theme: &Palette, question: &Confirmation) -> Op
         .max_width(CARD_WIDTH)
         .min_width(CARD_WIDTH)
         .dismiss_on_scrim(false)
-        .quick(true)
+        // It arrives with the M3 dialog transition, except under reduced
+        // motion. (`quick(true)` here skipped the arrival for everyone.)
+        .quick(crate::motion::reduced())
         .text_action(&question.cancel, || {})
         .filled_action(&question.confirm, || {})
         .destructive(question.destructive)

@@ -210,6 +210,21 @@ pub struct SceneFoldersState {
     pub refusal: String,
 }
 
+/// The watched drop folder, in Settings (D712).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DropFolderState {
+    /// The folder the app accepted: saved.
+    pub folder: String,
+    /// Whether it is watched: saved.
+    pub enabled: bool,
+    /// The field, as typed. Not saved.
+    pub draft: String,
+    /// One line from the app: what is watched, or why not. Not saved.
+    pub note: String,
+    /// The line is a refusal. Not saved.
+    pub refused: bool,
+}
+
 /// Prerendering the library's scenes, in Settings (D542).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrerenderState {
@@ -391,6 +406,8 @@ pub struct UiState {
     pub layouts: std::collections::BTreeMap<String, crate::prefs::Layout>,
     /// The library's other scene folders (D538): the list is saved.
     pub scene_folders: SceneFoldersState,
+    /// The watched drop folder (D712): the folder and switch are saved.
+    pub drop_folder: DropFolderState,
     /// The side panel's tab (D283). Saved.
     pub side_tab: super::side::SideTab,
     /// The library view's page: the scene grid or the live scene's
@@ -508,6 +525,12 @@ impl UiState {
                 folders: prefs.scene_folders.folders.clone(),
                 ..SceneFoldersState::default()
             },
+            drop_folder: DropFolderState {
+                folder: prefs.drop_folder.folder.clone(),
+                enabled: prefs.drop_folder.enabled,
+                draft: prefs.drop_folder.folder.clone(),
+                ..DropFolderState::default()
+            },
             side_tab: super::side::SideTab::from_key(&prefs.side_tab).unwrap_or_default(),
             synesthesia: SynesthesiaState {
                 show: prefs.synesthesia.show,
@@ -561,6 +584,10 @@ impl UiState {
         prefs.layouts.clone_from(&self.layouts);
         prefs.scene_folders = crate::prefs::SceneFoldersPref {
             folders: self.scene_folders.folders.clone(),
+        };
+        prefs.drop_folder = crate::prefs::DropFolderPref {
+            folder: self.drop_folder.folder.clone(),
+            enabled: self.drop_folder.enabled,
         };
         prefs.synesthesia = crate::prefs::SynesthesiaPref {
             show: self.synesthesia.show,
@@ -733,6 +760,8 @@ impl UiState {
         self.last_scene.hash(&mut hasher);
         self.recent_playlists.hash(&mut hasher);
         self.scene_folders.folders.hash(&mut hasher);
+        self.drop_folder.folder.hash(&mut hasher);
+        self.drop_folder.enabled.hash(&mut hasher);
         self.synesthesia.show.hash(&mut hasher);
         self.prerender.enabled.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
@@ -957,6 +986,33 @@ mod tests {
             ),
             (prefs.scene_folders.folders.clone(), ""),
             "read back with the field empty"
+        );
+    }
+
+    #[test]
+    fn the_drop_folder_is_saved_and_reread_but_its_field_is_not() {
+        let mut state = UiState::ephemeral();
+        let start = Instant::now();
+        state.tick(start);
+        state.drop_folder.draft = "half typed".to_string();
+        state.tick(start + Duration::from_millis(33));
+        assert!(
+            !state.debounce.pending(),
+            "typing in the field saves nothing"
+        );
+        state.drop_folder.folder = "D:/Downloads/shaders".to_string();
+        state.drop_folder.enabled = true;
+        state.tick(start + Duration::from_millis(66));
+        assert!(state.debounce.pending(), "an accepted folder is saved");
+        let again = UiState::from_prefs(&state.to_prefs());
+        assert_eq!(
+            (
+                again.drop_folder.folder.as_str(),
+                again.drop_folder.enabled,
+                again.drop_folder.draft.as_str()
+            ),
+            ("D:/Downloads/shaders", true, "D:/Downloads/shaders"),
+            "read back, with the field showing the saved folder"
         );
     }
 

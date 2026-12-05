@@ -51,6 +51,14 @@ use crate::workspace::Pane;
 use egui::{CornerRadius, Rect, Sense, Ui, Vec2};
 use strobe_playlist::inspect::{self, Field, Selection, Shared, Source};
 
+/// How the card names a shader transition it cannot edit: `Shader: wipe.glsl`.
+fn shader_label(path: &std::path::Path) -> String {
+    let name = path
+        .file_name()
+        .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
+    format!("Shader: {name}")
+}
+
 /// Cue lines the Generate preview lists.
 const PREVIEW_LINES: usize = 6;
 
@@ -371,6 +379,11 @@ fn cue_card(
                 | strobe_playlist::TransitionKind::Shader(_),
             ) => TransitionChoice::FadeThroughBlack,
         };
+        // A shader transition has no choice of its own here: it is kept.
+        draft.shader = match transition.map(|t| &t.kind) {
+            Some(strobe_playlist::TransitionKind::Shader(path)) => Some(path.clone()),
+            _ => None,
+        };
         draft.transition_length = transition
             .map(|t| t.duration.to_string())
             .unwrap_or_else(|| "4s".to_string());
@@ -546,7 +559,14 @@ fn cue_card(
                     strobe_playlist::DurationSpec::parse(&draft.transition_length)
                         .map_err(|e| format!("Transition length: {e}"))
                 };
+                let kept = draft.shader.clone();
                 let spec = match draft.transition {
+                    _ if kept.is_some() => seconds().map(|duration| {
+                        kept.map(|path| strobe_playlist::TransitionSpec {
+                            kind: strobe_playlist::TransitionKind::Shader(path),
+                            duration,
+                        })
+                    }),
                     TransitionChoice::Inherit => Ok(None),
                     TransitionChoice::Cut => Ok(Some(strobe_playlist::TransitionSpec::cut())),
                     TransitionChoice::Crossfade => seconds().map(|duration| {
@@ -571,8 +591,27 @@ fn cue_card(
             form::field(ui, theme, &mut draft.transition_length, "4s", 70.0);
             // A list, not four buttons in a row: the row widened the
             // card past the pane and cut off Set (U-09).
-            let options = TransitionChoice::ALL.map(|choice| (choice, choice.label()));
-            widgets::select(ui, "cue-transition", &mut draft.transition, &options, 130.0);
+            let options = TransitionChoice::ALL.map(|choice| (Some(choice), choice.label()));
+            let held = draft.shader.as_ref().map(|path| shader_label(path));
+            let mut chosen = if held.is_some() {
+                None
+            } else {
+                Some(draft.transition)
+            };
+            let select = widgets::select_with_placeholder(
+                ui,
+                "cue-transition",
+                &mut chosen,
+                &options,
+                130.0,
+                held.as_deref().unwrap_or(""),
+            );
+            if select.changed()
+                && let Some(choice) = chosen
+            {
+                draft.transition = choice;
+                draft.shader = None;
+            }
         });
         let preset_row = Row::new("Preset").description(&preset_line).status(
             preset_chip.0,

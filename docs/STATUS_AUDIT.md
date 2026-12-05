@@ -826,8 +826,12 @@ they apply, and explicit supported, degraded or unsupported claims.
   not yet dropped by a person); other scene folders listed in place,
   `user-scenes` by default, added and removed in Settings and saved
   (D538, which replaced the watched folder of D240 and D265; `intake`,
-  `app`, `ui::state` and `ui::settings` tests). **Not yet:** conversion
-  diagnostics beyond the warnings list.
+  `app`, `ui::state` and `ui::settings` tests); batch import of Shadertoy
+  exports, a watched drop folder for exports and scenes, and the Import
+  pane's per-shader results with thumbnails and structured diagnostics
+  (D712; `import`, `intake`, `watch`, `ui::settings`, `ui::state` and
+  shell tests, unit-level, not yet used by a person). **Not yet:** a real
+  OS drop of several files by a person.
 - [x] Auto-generated controls engine, stage 1 (D123-D126;
   [ROADMAP.md](ROADMAP.md), "Auto-generated controls"). Evidence:
   `crates/strobe-autocontrol/tests/engine.rs` on headless llvmpipe, both
