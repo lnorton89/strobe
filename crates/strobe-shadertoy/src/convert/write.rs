@@ -137,5 +137,84 @@ fn swap_in(staging: &Path, target: &Path) -> Result<(), WriteError> {
             },
         });
     }
-    fs::remove_dir_all(&old).map_err(io("remove", &old))
+    // The new scene is in place. Failing to delete the old copy (on Windows,
+    // a file in it held open by a scanner or the app) must not turn that
+    // into a failed import: the caller would report an error for a scene
+    // that is live, and the next import clears the leftover (D600).
+    if let Err(error) = fs::remove_dir_all(&old) {
+        log::warn!(
+            "import: the replaced scene is still at {}: {error}",
+            old.display()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::{Result, ensure};
+
+    fn scratch(name: &str) -> Result<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("strobe-write-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn a_swap_replaces_the_old_scene() -> Result<()> {
+        let dir = scratch("swap")?;
+        let (target, staging) = (dir.join("scene"), dir.join(".scene.importing"));
+        fs::create_dir_all(&target)?;
+        fs::write(target.join("main.glsl"), "old")?;
+        fs::create_dir_all(&staging)?;
+        fs::write(staging.join("main.glsl"), "new")?;
+        swap_in(&staging, &target)?;
+        ensure!(
+            fs::read_to_string(target.join("main.glsl"))? == "new",
+            "the new scene is in place"
+        );
+        ensure!(
+            !dir.join(".scene.replaced").exists(),
+            "the old copy is gone"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    /// An old copy that cannot be deleted does not fail a swap that worked.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_copy_that_cannot_be_deleted_is_not_an_error() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("stuck")?;
+        let (target, staging) = (dir.join("scene"), dir.join(".scene.importing"));
+        let stuck = target.join("images");
+        fs::create_dir_all(&stuck)?;
+        fs::write(stuck.join("tex.png"), "old")?;
+        fs::write(target.join("main.glsl"), "old")?;
+        fs::create_dir_all(&staging)?;
+        fs::write(staging.join("main.glsl"), "new")?;
+        // A folder that cannot be written to cannot have its files removed.
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500))?;
+        if fs::remove_file(stuck.join("tex.png")).is_ok() {
+            // Running as root: nothing is undeletable, so nothing to test.
+            let _ = fs::remove_dir_all(&dir);
+            return Ok(());
+        }
+        let outcome = swap_in(&staging, &target);
+        // Let the scratch folder be cleaned up whatever happened.
+        fs::set_permissions(
+            dir.join(".scene.replaced").join("images"),
+            fs::Permissions::from_mode(0o700),
+        )?;
+        outcome?;
+        ensure!(
+            fs::read_to_string(target.join("main.glsl"))? == "new",
+            "the new scene is in place"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

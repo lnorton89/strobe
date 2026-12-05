@@ -98,6 +98,9 @@ pub fn run_scene_saving(
     gl.clear_errors();
     drop(capture::take());
     let mut audio = AudioInput::new(false);
+    // The scene starts at START, and reads its audio there as it loads: the
+    // run clock the synthetic track follows (D701) starts there too.
+    audio.advance(START);
 
     let started = Instant::now();
     let loaded = Session::load(gl, caps, dir, &name, settings.size, START, &mut audio);
@@ -139,6 +142,9 @@ pub fn run_scene_saving(
     let mut frame_times = Vec::new();
     for _ in 0..settings.frames.max(1) {
         let frame = Instant::now();
+        // The synthetic track reads the run clock (D701): step it with the
+        // scene's, so the frames stay a function of the scene's time.
+        audio.advance(DT);
         session.advance(DT, &mut audio, Mouse::default(), DATE);
         gl.finish();
         frame_times.push(since(frame));

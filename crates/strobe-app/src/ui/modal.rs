@@ -1,8 +1,8 @@
 // ============================================================================
 // Module:       strobe_app::ui::modal
-// Description:  The one confirmation card, and the scrim behind it.
+// Description:  The one confirmation dialog (an M3 dialog with its scrim).
 //
-// Dependencies: egui; super::{theme, widgets, motion}, crate::palette.
+// Dependencies: egui, egui_material3; crate::palette.
 //               Ported from rustaman's `gui::ui::modal` (D5, D130).
 // ============================================================================
 
@@ -34,22 +34,17 @@
 //! binding it to a destructive button means a stray keystroke while the card
 //! is opening does the thing.
 
-use super::motion;
-use super::theme::{self, SPACE_LG, SPACE_SM};
-use super::widgets;
 use crate::palette::Palette;
-use egui::{Align2, CornerRadius, Key, Sense, Ui, Vec2};
+use egui::Key;
+use egui_material3::MaterialDialog;
+use egui_material3::dialog::{DialogCloseReason, DialogType};
 
-/// The modal card's width: wide enough for a sentence naming a scene without
+/// The dialog's width: wide enough for a sentence naming a scene without
 /// wrapping mid-name, narrow enough to read as a dialog rather than a page.
 const CARD_WIDTH: f32 = 420.0;
 
-/// The scrim's opacity over the window behind, enough to push it back
-/// without hiding it.
-const SCRIM_ALPHA: u8 = 160;
-
-/// How far the card rises as it arrives.
-const RISE: f32 = 6.0;
+/// The id the dialog is shown under: one at a time, so one id.
+const DIALOG_ID: &str = "strobe-confirmation";
 
 /// What a pending confirmation asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,50 +71,44 @@ impl Confirmation {
     }
 }
 
-/// Draws the card for `question` over a scrim. Returns the answer once given:
-/// `Some(true)` to confirm, `Some(false)` to cancel.
+/// Draws the dialog for `question` over its scrim. Returns the answer once
+/// given: `Some(true)` to confirm, `Some(false)` to cancel.
+///
+/// The M3 dialog draws its own scrim, takes the clicks that miss it, traps
+/// focus and cancels on Escape. A click on the scrim does not dismiss it
+/// (the old card did not either): a stray click during a show should not
+/// answer a question about files.
 pub fn draw(ctx: &egui::Context, theme: &Palette, question: &Confirmation) -> Option<bool> {
-    let progress = motion::transition(ctx, egui::Id::unique("modal-card"), true, motion::QUICK);
-    let screen = ctx.content_rect();
-    // Painted on a foreground layer so it covers every panel.
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("modal"),
-    ));
-    let scrim_alpha = (f32::from(SCRIM_ALPHA) * progress) as u8;
-    painter.rect_filled(
-        screen,
-        CornerRadius::ZERO,
-        theme::translucent(theme.app, scrim_alpha),
-    );
-
+    // The palette drives the M3 colours already (`ui::m3::scheme`).
+    let _ = theme;
     let mut answer = None;
-    // An `Area` rather than a `Window`: no title bar, no move handle, no
-    // close button, and it cannot be left open behind the main window.
-    egui::Area::new(egui::Id::unique("modal-card"))
-        .order(egui::Order::Foreground)
-        .anchor(
-            Align2::CENTER_CENTER,
-            Vec2::new(0.0, RISE * (1.0 - progress)),
-        )
-        .show(ctx, |ui| {
-            ui.set_opacity(progress);
-            egui::Frame::new()
-                .fill(theme::rgb(theme.raised))
-                .stroke(egui::Stroke::new(1.0, theme::rgb(theme.border)))
-                .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-                .inner_margin(theme::margin(SPACE_LG))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 8],
-                    blur: 24,
-                    spread: 0,
-                    // Alpha-only: a shadow is lighting, not a theme colour.
-                    color: egui::Color32::from_black_alpha(96),
-                })
-                .show(ui, |ui| {
-                    buttons_and_text(ui, theme, question, &mut answer);
-                });
-        });
+    // Open for as long as the question is pending: the caller drops the
+    // question once it has an answer.
+    let mut open = true;
+    let response = MaterialDialog::new(egui::Id::unique(DIALOG_ID), &question.title, &mut open)
+        .dialog_type(DialogType::Confirm)
+        .supporting_text(&question.body)
+        .max_width(CARD_WIDTH)
+        .min_width(CARD_WIDTH)
+        .dismiss_on_scrim(false)
+        // It arrives with the M3 dialog transition, except under reduced
+        // motion. (`quick(true)` here skipped the arrival for everyone.)
+        .quick(crate::motion::reduced())
+        .text_action(&question.cancel, || {})
+        .filled_action(&question.confirm, || {})
+        .destructive(question.destructive)
+        .show(ctx);
+    match response.close_reason {
+        Some(DialogCloseReason::Action(1)) => answer = Some(true),
+        Some(
+            DialogCloseReason::Action(_)
+            | DialogCloseReason::Escape
+            | DialogCloseReason::Scrim
+            | DialogCloseReason::CloseButton
+            | DialogCloseReason::Content,
+        ) => answer = Some(false),
+        None => {}
+    }
 
     ctx.input(|input| {
         if input.key_pressed(Key::Escape) {
@@ -129,82 +118,7 @@ pub fn draw(ctx: &egui::Context, theme: &Palette, question: &Confirmation) -> Op
             answer = Some(true);
         }
     });
-
-    // The scrim swallows clicks so a click that misses the card does not
-    // reach the pane behind it.
-    egui::Area::new(egui::Id::unique("modal-scrim"))
-        .order(egui::Order::Middle)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            // The scrim only has to take the clicks; nothing reads them.
-            let _ = ui.allocate_exact_size(screen.size(), Sense::click());
-        });
     answer
-}
-
-fn buttons_and_text(
-    ui: &mut Ui,
-    theme: &Palette,
-    question: &Confirmation,
-    answer: &mut Option<bool>,
-) {
-    ui.set_width(CARD_WIDTH);
-    ui.label(
-        egui::RichText::new(&question.title)
-            .color(theme::rgb(theme.text))
-            .size(16.0)
-            .strong(),
-    );
-    ui.add_space(SPACE_SM);
-    ui.label(
-        egui::RichText::new(&question.body)
-            .color(theme::rgb(theme.text_muted))
-            .text_style(egui::TextStyle::Small),
-    );
-    ui.add_space(SPACE_LG);
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        // The destructive button is on the right, where the eye ends up, but
-        // Cancel is adjacent to it rather than across the card: a gap
-        // between them is a gap the pointer travels through on the way to
-        // the wrong one.
-        let confirmed = if question.destructive {
-            danger_button(ui, theme, &question.confirm)
-        } else {
-            widgets::primary_button(ui, theme, &question.confirm)
-        };
-        if confirmed.clicked() {
-            *answer = Some(true);
-        }
-        ui.add_space(SPACE_SM);
-        if widgets::button(ui, theme, None, &question.cancel).clicked() {
-            *answer = Some(false);
-        }
-    });
-}
-
-/// A destructive button: the danger colour, with the on-accent label.
-fn danger_button(ui: &mut Ui, theme: &Palette, label: &str) -> egui::Response {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), font, theme::rgb(theme.text_on_accent));
-    let size = galley.size() + Vec2::new(theme::SPACE_MD * 2.0, SPACE_SM);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = widgets::hover_fill(
-        ui,
-        response.id,
-        response.hovered(),
-        theme.danger,
-        theme.danger,
-    );
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        theme::rgb(theme.text_on_accent),
-    );
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 #[cfg(test)]
@@ -250,12 +164,12 @@ mod tests {
     fn answer_with(events: Vec<egui::Event>) -> Option<bool> {
         let ctx = egui::Context::default();
         let theme = crate::palette::fallback().clone();
-        theme::apply(&ctx, &theme, theme::Density::default());
+        crate::ui::theme::apply(&ctx, &theme, crate::ui::theme::Density::default());
         let question = replace();
         let mut answer = None;
         let _ = crate::ui::testing::run(
             &ctx,
-            crate::ui::testing::input(Vec2::new(800.0, 600.0), events),
+            crate::ui::testing::input(egui::Vec2::new(800.0, 600.0), events),
             |ui| {
                 answer = draw(ui.ctx(), &theme, &question);
             },

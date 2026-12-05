@@ -577,11 +577,11 @@ checked and not committed. Interaction was driven with xdotool.
   several tempos and phases), and the playlist clock's tests. Not yet: real
   music.
 - [x] Scene transitions on a song change (D489): `HARD_TRANSITIONS` jump and
-  `SMOOTH_TRANSITIONS` crossfade, with or without a playlist, and the
+  `SMOOTH_TRANSITIONS` fade (exponentially since D703; hard ones may repeat), with or without a playlist, and the
   `new_song` command. Evidence: `strobe_scene::transition` and `song` tests,
   and `tests/transitions.rs` rendering both in both dialects on Mesa
   (WSL2 on TORNADO, `STROBE_REQUIRE_HEADLESS_GL=1`). Not yet: real music,
-  and Synesthesia side by side (Q33).
+  and the one open part of Synesthesia side by side (Q33; the rest measured, D703).
 - [x] Shortcuts edited in Settings (D208): capture, a named clash moved only
   on purpose, clear, reset, live and saved. Evidence: `commands.rs` and
   `ui::shell_tests` (capture fires nothing, Esc cancels, the clash row at six
@@ -826,8 +826,12 @@ they apply, and explicit supported, degraded or unsupported claims.
   not yet dropped by a person); other scene folders listed in place,
   `user-scenes` by default, added and removed in Settings and saved
   (D538, which replaced the watched folder of D240 and D265; `intake`,
-  `app`, `ui::state` and `ui::settings` tests). **Not yet:** conversion
-  diagnostics beyond the warnings list.
+  `app`, `ui::state` and `ui::settings` tests); batch import of Shadertoy
+  exports, a watched drop folder for exports and scenes, and the Import
+  pane's per-shader results with thumbnails and structured diagnostics
+  (D712; `import`, `intake`, `watch`, `ui::settings`, `ui::state` and
+  shell tests, unit-level, not yet used by a person). **Not yet:** a real
+  OS drop of several files by a person.
 - [x] Auto-generated controls engine, stage 1 (D123-D126;
   [ROADMAP.md](ROADMAP.md), "Auto-generated controls"). Evidence:
   `crates/strobe-autocontrol/tests/engine.rs` on headless llvmpipe, both
@@ -898,9 +902,13 @@ survives export.
   frames changed, the same in both dialects, none failing). **Not
   verified:** that the changed frames now look like Synesthesia's (S7 in
   OPEN_QUESTIONS, with Synesthesia running).
-- [ ] **Meta controls as Synesthesia applies them** (C-01, R16): its order,
-  methods and names are known and differ from Strobe's; the change waits
-  for a decision on migrating saved meta values.
+- [x] **Meta controls as Synesthesia applies them** (C-01, R16, D578).
+  Evidence: `post.rs` on Mesa in both dialects, with the order tested; the
+  preset conversion tests; Synesthesia's raw ranges read from its UI on the
+  T480 (R20); and `test_card` with both mirrors, Limit Colors, brightness 1.5
+  and hue 1.5 matching Synesthesia's frame within one 8-bit level (R21,
+  2026-12-02). Not covered: reactivity's and audio speed's ranges, and the
+  cost on an old Intel GPU.
 
 ## P2: playlists, show control and release
 

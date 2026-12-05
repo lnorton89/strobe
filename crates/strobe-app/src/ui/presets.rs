@@ -60,7 +60,8 @@ pub fn delete_button(
     active: &str,
 ) -> bool {
     let panel = &mut model.remote;
-    let armed = panel.ui.delete_armed.as_deref() == Some(active);
+    let scene = panel.scene_name;
+    let armed = armed_for(panel.ui.delete_armed.as_ref(), scene, Some(active));
     let tip = if armed {
         "Click again to delete this preset's file"
     } else {
@@ -71,16 +72,29 @@ pub fn delete_button(
             actions.push(Action::DeletePreset(active.to_string()));
             panel.ui.delete_armed = None;
         } else {
-            panel.ui.delete_armed = Some(active.to_string());
+            panel.ui.delete_armed = Some((scene.map(str::to_string), active.to_string()));
         }
     }
-    panel.ui.delete_armed.as_deref() == Some(active)
+    armed_for(panel.ui.delete_armed.as_ref(), scene, Some(active))
 }
 
-/// Forgets an armed delete once its preset is no longer the active one.
+/// Whether `armed` is the delete of preset `active` of `scene`.
+fn armed_for(
+    armed: Option<&(Option<String>, String)>,
+    scene: Option<&str>,
+    active: Option<&str>,
+) -> bool {
+    armed.is_some_and(|(armed_scene, preset)| {
+        armed_scene.as_deref() == scene && Some(preset.as_str()) == active
+    })
+}
+
+/// Forgets an armed delete once its preset is no longer the active one, or
+/// another scene is playing: a fav slot that brings in another scene's
+/// preset of the same name must not leave its file one click from gone.
 pub fn disarm_unless(model: &mut Model<'_>, active: Option<&str>) {
     let panel = &mut model.remote;
-    if panel.ui.delete_armed.as_deref() != active {
+    if !armed_for(panel.ui.delete_armed.as_ref(), panel.scene_name, active) {
         panel.ui.delete_armed = None;
     }
 }
@@ -187,11 +201,11 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                 });
             }
             response.context_menu(|ui| {
-                if ui.button("Store the playing scene here").clicked() {
+                if widgets::menu_item(ui, None, "Store the playing scene here", true).clicked() {
                     actions.push(Action::StoreFav(slot));
                     ui.close();
                 }
-                if filled && ui.button("Clear this slot").clicked() {
+                if filled && widgets::menu_item(ui, None, "Clear this slot", true).clicked() {
                     actions.push(Action::ClearFav(slot));
                     ui.close();
                 }
@@ -219,9 +233,14 @@ fn slot_tile(
     const BAND: f32 = 3.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::click());
     let number = (slot + 1).to_string();
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &number));
     let radius = CornerRadius::same(theme::RADIUS);
+    // Said as what it is, not as a bare digit (U-10).
+    let name = if band.is_some() {
+        format!("Favourite {number}")
+    } else {
+        format!("Empty favourite {number}")
+    };
+    widgets::accessible(ui, &response, egui::Role::Button, &name, None, radius);
     let hovered = response.hovered();
     let painter = ui.painter();
     let (fill, stroke, text, words) = match band {
@@ -271,5 +290,32 @@ fn slot_tile(
         egui::FontId::new(12.0, egui::FontFamily::Proportional),
         theme::rgb(text),
     );
+    widgets::focus_ring(ui, &response, radius);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_armed_delete_is_for_one_preset_of_one_scene() {
+        let armed = (Some("aurora".to_string()), "Default".to_string());
+        assert!(
+            armed_for(Some(&armed), Some("aurora"), Some("Default")),
+            "the second click on the same preset deletes it"
+        );
+        assert!(
+            !armed_for(Some(&armed), Some("tunnel"), Some("Default")),
+            "another scene's Default is not armed"
+        );
+        assert!(
+            !armed_for(Some(&armed), Some("aurora"), Some("Peak")),
+            "nor another preset"
+        );
+        assert!(
+            !armed_for(None, Some("aurora"), Some("Default")),
+            "nothing armed"
+        );
+    }
 }

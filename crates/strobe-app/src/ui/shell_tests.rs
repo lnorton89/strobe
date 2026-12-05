@@ -106,6 +106,11 @@ struct Scenario {
     /// A cue is selected in the LIST pane, so its card shows (D213), and
     /// the file changed on disk under unsaved edits.
     cue_selected: bool,
+    /// Rows Ctrl-clicked into the selection beside the selected cue
+    /// (D230), so the card summarises them (D714).
+    cues_also: &'static [usize],
+    /// The selected cue carries a shader transition the card cannot edit.
+    shader_cue: bool,
     /// The window's density (D220).
     density: crate::ui::theme::Density,
     /// The LAN remote is on, with a phone waiting for approval (D254).
@@ -124,6 +129,8 @@ struct Scenario {
     /// The Editor refused a Save and reload: its `scene.json` does not
     /// parse (D263).
     editor_invalid: bool,
+    /// The Editor pane is open with nothing in it, while a scene plays.
+    editor_empty: bool,
     /// Tag fields are open: the Inspector's for the playing scene, the
     /// browser's for its selected scene (the third) and the Import pane's
     /// for the scene just imported (D264).
@@ -168,6 +175,10 @@ struct Scenario {
     credits_open: bool,
     /// Another Strobe controls this one, so the preview is off (D514).
     preview_paused: bool,
+    /// The Import pane lists a batch's results: one converted with
+    /// diagnostics, one already there, one refused with a long reason and
+    /// one still waiting (D712).
+    import_results: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -194,6 +205,8 @@ const BASE: Scenario = Scenario {
     macro_capture: None,
     clash: false,
     cue_selected: false,
+    cues_also: &[],
+    shader_cue: false,
     density: crate::ui::theme::Density::Comfortable,
     lan: false,
     desktop_access: false,
@@ -201,6 +214,7 @@ const BASE: Scenario = Scenario {
     reveal_connect: false,
     trust_form: false,
     editor_invalid: false,
+    editor_empty: false,
     tagging: false,
     generate: false,
     browser_selected: false,
@@ -217,6 +231,7 @@ const BASE: Scenario = Scenario {
     map_open: false,
     credits_open: false,
     preview_paused: false,
+    import_results: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -428,6 +443,18 @@ fn scenarios() -> Vec<Scenario> {
             ..BASE
         },
         Scenario {
+            name: "editor open, nothing in it, a scene playing",
+            editor_empty: true,
+            panes: &[Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "the controls view, playlist tab, no playlist",
+            panes: CONTROLS,
+            side_tab: crate::ui::side::SideTab::Playlist,
+            ..BASE
+        },
+        Scenario {
             name: "editor open with an unsaved edit",
             failed: true,
             panes: &[Pane::Editor, Pane::Inspector],
@@ -568,6 +595,12 @@ fn scenarios() -> Vec<Scenario> {
             ..BASE
         },
         Scenario {
+            name: "import with a batch's results",
+            import_results: true,
+            panes: &[Pane::Import, Pane::Inspector],
+            ..BASE
+        },
+        Scenario {
             name: "just imported, offering controls",
             imported: true,
             panes: &[Pane::Import, Pane::Inspector],
@@ -589,6 +622,14 @@ fn scenarios() -> Vec<Scenario> {
             playlist: true,
             cue_selected: true,
             panes: &[Pane::Playlist, Pane::Browser],
+            ..BASE
+        },
+        Scenario {
+            name: "playlist with two cues selected, one field mixed",
+            playlist: true,
+            cue_selected: true,
+            cues_also: &[0],
+            panes: &[Pane::Playlist],
             ..BASE
         },
         Scenario {
@@ -901,6 +942,22 @@ fn sample_remote(mapped: bool) -> Result<Remote> {
     engine.macros.pin("Glow", Target::control("glow"));
     engine.macros.pin("Next", Target::command("next_scene"));
     engine.macros.pin("Cue 2", Target::Cue { number: 2 });
+    // A second writer of Speed, unpinned, so MAP shows a conflict, and one
+    // this build cannot read, kept as written (D713).
+    let rival = engine
+        .macros
+        .add(strobe_io::Macro::new("Rate", Target::control("speed")));
+    engine.macros.set_pinned(rival, false);
+    let mut wire = serde_json::to_value(&engine.macros)?;
+    if let Some(list) = wire
+        .get_mut("macros")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        list.push(serde_json::json!({
+            "id": 99, "name": "Laser", "target": { "kind": "laser" }
+        }));
+    }
+    engine.macros = serde_json::from_value(wire)?;
     engine
         .mappings
         .push(Mapping::new(cc(7), Target::Macro { id: speed }));
@@ -952,13 +1009,21 @@ fn controls() -> Result<ControlBank> {
 
 /// A three-cue show over `library`, never compiled: its second scene is in
 /// the library, its third is not (so one row is drawn as skipped).
-fn sample_show(library: &Library) -> Result<crate::show::Show> {
+fn sample_show(library: &Library, shader_cue: bool) -> Result<crate::show::Show> {
     use strobe_playlist::{Cue, DurationSpec, Playlist, SceneRef, Section};
     let mut playlist = Playlist::new("Example show");
     let mut section = Section::new("Morning");
     for name in ["01-scene-0", "02-scene-1", "ghost"] {
         let mut cue = Cue::new(SceneRef::Library(name.to_string()));
         cue.settings.duration = Some(DurationSpec::Seconds(180.0));
+        // One preset, so a selection with the first cue is mixed (D714).
+        cue.preset = (name == "01-scene-0").then(|| "warm".to_string());
+        if shader_cue && name == "02-scene-1" {
+            cue.settings.transition = Some(strobe_playlist::TransitionSpec {
+                kind: strobe_playlist::TransitionKind::Shader("wipe.glsl".into()),
+                duration: DurationSpec::Seconds(4.0),
+            });
+        }
         section.cues.push(cue);
     }
     playlist.sections.push(section);
@@ -978,6 +1043,22 @@ struct Drawn {
     main: Option<Pane>,
     /// Every frame's texture changes, for [`shoot`]; cleared on drop.
     textures: egui::TexturesDelta,
+    /// Each widget keyboard focus landed on, in order (U-10).
+    stops: Vec<Stop>,
+}
+
+/// A widget that held keyboard focus at the end of a frame (U-10).
+#[derive(Debug)]
+struct Stop {
+    /// Its name in the AccessKit tree (its label, the labels of what
+    /// labels it, or a text field's placeholder); `None` when it has none.
+    name: Option<String>,
+    /// Its AccessKit role.
+    role: Option<egui::Role>,
+    /// Where it is.
+    rect: Rect,
+    /// Whether a ring in the accent was painted around it that frame.
+    ringed: bool,
 }
 
 impl Drop for Drawn {
@@ -998,7 +1079,21 @@ fn draw_events(
     size: (f32, f32),
     frames: Vec<Vec<egui::Event>>,
 ) -> Result<Drawn> {
+    draw_events_with(scenario, size, frames, false)
+}
+
+/// [`draw_events`], with egui's AccessKit tree built when `accesskit` is
+/// set, so [`Drawn::stops`] can say what each focused widget is called.
+fn draw_events_with(
+    scenario: Scenario,
+    size: (f32, f32),
+    frames: Vec<Vec<egui::Event>>,
+    accesskit: bool,
+) -> Result<Drawn> {
     let ctx = egui::Context::default();
+    if accesskit {
+        ctx.enable_accesskit();
+    }
     crate::ui::theme::apply(&ctx, crate::palette::fallback(), scenario.density);
     if scenario.credits_open {
         crate::ui::credits::open_crates(&ctx);
@@ -1132,6 +1227,11 @@ fn draw_events(
         size: [1280, 720],
     };
     let status = Status::Idle;
+    let import_results = if scenario.import_results {
+        results_sample()
+    } else {
+        Vec::new()
+    };
     let monitors = vec!["1: Display (1920x1080)".to_string()];
     let mut playlist_ui = PlaylistUi::default();
     if scenario.cue_selected {
@@ -1139,6 +1239,7 @@ fn draw_events(
         playlist_ui.dirty = true;
         playlist_ui.external_change = Some("playlists/example.toml".to_string());
         ui_state.browser.selected = Some(2);
+        playlist_ui.also = scenario.cues_also.to_vec();
     }
     if let Some(refusal) = scenario.scene_folders {
         ui_state.scene_folders.folders =
@@ -1151,6 +1252,16 @@ fn draw_events(
             ui_state.scene_folders.draft = "D:\\VJ\\scenes".to_string();
         }
         ui_state.scene_folders.refusal = refusal.to_string();
+        // The drop folder below it (D712): watching, or refused.
+        ui_state.drop_folder.enabled = refusal.is_empty();
+        ui_state.drop_folder.draft = "D:\\Downloads\\shaders".to_string();
+        ui_state.drop_folder.refused = !refusal.is_empty();
+        ui_state.drop_folder.note = if refusal.is_empty() {
+            "Watching D:\\Downloads\\shaders. New exports are imported and new scenes listed."
+                .to_string()
+        } else {
+            "Not watching: D:\\Downloads\\shaders is not a folder.".to_string()
+        };
     }
     if scenario.browser_selected || scenario.tagging {
         ui_state.browser.selected = Some(if scenario.synesthesia {
@@ -1207,10 +1318,12 @@ fn draw_events(
     let presets = vec!["Slow burn".to_string(), "Peak".to_string()];
     let sample_show_state = scenario
         .playlist
-        .then(|| sample_show(&library))
+        .then(|| sample_show(&library, scenario.shader_cue))
         .transpose()?;
     let generated = scenario.generated.then(sample_generated);
-    let mut editor_doc = scenario.panes.contains(&Pane::Editor).then(sample_doc);
+    let mut editor_doc =
+        (scenario.panes.contains(&Pane::Editor) && !scenario.editor_empty).then(sample_doc);
+    let playing_dir = std::path::PathBuf::from("scenes/01-aurora.synScene");
     if scenario.editor_invalid
         && let Some(doc) = editor_doc.as_mut()
     {
@@ -1269,6 +1382,8 @@ fn draw_events(
     let mut shapes = Vec::new();
     let mut textures = egui::TexturesDelta::default();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(size.0, size.1));
+    let mut stops: Vec<(egui::Id, Stop)> = Vec::new();
+    let mut last_focus = None;
     for events in frames {
         actions.clear();
         if let Some(entry) = scenario.focus_card.and_then(|i| library.entries.get(i)) {
@@ -1395,6 +1510,7 @@ fn draw_events(
                 imported_playing: scenario.imported,
                 imported: scenario.imported.then_some(0),
                 generating: scenario.generating,
+                results: &import_results,
                 listener: ListenerPanel {
                     enabled: false,
                     state: "Off",
@@ -1417,7 +1533,7 @@ fn draw_events(
             generate: generate_panel,
             editor: EditorPanel {
                 doc: editor_doc.as_mut(),
-                playing_dir: None,
+                playing_dir: scenario.editor_empty.then_some(playing_dir.as_path()),
                 read_only: scenario.on_synesthesia,
             },
             lan: LanPanel {
@@ -1439,6 +1555,35 @@ fn draw_events(
             |ui| show(ui, &mut shell_state, &mut model, &mut actions),
             &mut textures,
         );
+        // A Tab moves the focus at the end of a pass, so the widget draws
+        // itself focused (its ring) only in the passes after the focus
+        // first shows here.
+        let focus = ctx.memory(egui::Memory::focused);
+        if let Some(id) = focus
+            && Some(id) == last_focus
+            && let Some(response) = ctx.read_response(id)
+        {
+            // Judged again each frame the focus stays, so a widget below a
+            // scroll area's edge is judged once the area has brought it
+            // into view.
+            if stops.last().map(|(stop, _)| *stop) == Some(id) {
+                stops.pop();
+            }
+            let (name, role) = pass
+                .accesskit
+                .as_ref()
+                .map_or((None, None), |tree| accessible_name(tree, id));
+            stops.push((
+                id,
+                Stop {
+                    name,
+                    role,
+                    rect: response.rect,
+                    ringed: ringed(&pass.shapes, response.rect),
+                },
+            ));
+        }
+        last_focus = focus;
         shapes = pass.shapes;
         all_actions.extend(actions.iter().cloned());
     }
@@ -1454,6 +1599,7 @@ fn draw_events(
         open_panes,
         main: ui_state.panes.shown_in(crate::workspace::Dock::Main),
         textures,
+        stops: stops.into_iter().map(|(_, stop)| stop).collect(),
     })
 }
 
@@ -2147,6 +2293,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         open_panes: Vec::new(),
         main: None,
         textures,
+        stops: Vec::new(),
     })
 }
 
@@ -2348,14 +2495,20 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
 /// clip), in paint order. Rows, not galleys: a label wrapped in a
 /// horizontal layout starts mid-line, and its galley's box covers whatever
 /// sits before it on the first line.
+///
+/// Icons are not text. They are Material Symbols glyphs (D710), in the
+/// Unicode private use area, and a glyph's row box is its advance and line
+/// height, wider than the icon's ink: a chevron set beside its label would
+/// count as overlapping it. Rows made only of icon glyphs are left out.
 fn texts(drawn: &Drawn) -> Vec<(usize, String, Rect)> {
+    let icon = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c) || c >= '\u{F0000}';
     let mut out = Vec::new();
     for (index, clipped) in drawn.shapes.iter().enumerate() {
         let egui::Shape::Text(text) = &clipped.shape else {
             continue;
         };
         for row in &text.galley.rows {
-            if row.glyphs.is_empty() {
+            if row.glyphs.is_empty() || row.glyphs.iter().all(|g| icon(g.chr)) {
                 continue;
             }
             let rect = row
@@ -2482,8 +2635,9 @@ fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
     let mut failures = Vec::new();
     for size in sizes {
         for scenario in scenarios() {
-            // Enough frames for a drawer to finish fading in.
-            let drawn = draw(scenario, size, 20)?;
+            // Enough frames for a drawer to finish fading in, and for the
+            // confirmation's 400 ms arrival (24 frames at 60 Hz).
+            let drawn = draw(scenario, size, if scenario.replace { 40 } else { 20 })?;
             let texts = texts(&drawn);
             for (i, (ia, a, ra)) in texts.iter().enumerate() {
                 for (ib, b, rb) in texts.iter().skip(i + 1) {
@@ -2606,6 +2760,42 @@ fn text_at(scenario: Scenario, size: (f32, f32), line: &str) -> Result<egui::Pos
         .map(|(_, _, rect)| rect.center())
         .min_by(|a, b| a.y.total_cmp(&b.y))
         .ok_or_else(|| anyhow::anyhow!("nothing reads {line:?} in {}", scenario.name))
+}
+
+#[test]
+fn an_empty_states_way_on_is_on_screen() -> Result<()> {
+    // `empty_state` takes the rest of the pane, so a button added after it
+    // was laid out below the pane and clipped away (D488).
+    let size = (1440.0, 900.0);
+    let cases = [
+        (
+            Scenario {
+                name: "editor open, nothing in it, a scene playing",
+                editor_empty: true,
+                panes: &[Pane::Editor],
+                ..BASE
+            },
+            "Open the playing scene",
+        ),
+        (
+            Scenario {
+                name: "the controls view, playlist tab, no playlist",
+                panes: CONTROLS,
+                side_tab: crate::ui::side::SideTab::Playlist,
+                ..BASE
+            },
+            "Open Playlist",
+        ),
+    ];
+    for (scenario, button) in cases {
+        let at = text_at(scenario, size, button)?;
+        assert!(
+            at.y < size.1,
+            "{}: \"{button}\" is inside the window: {at:?}",
+            scenario.name
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -2897,6 +3087,605 @@ fn a_controlled_host_says_its_preview_is_off_instead_of_drawing_it() -> Result<(
     assert!(
         !rows.iter().any(|line| line == "No scene playing"),
         "and does not claim nothing is playing: {rows:?}"
+    );
+    Ok(())
+}
+
+/// Words in `text` with a run of six or more spaces between them.
+fn spaced_words(text: &str) -> bool {
+    let mut run = 0;
+    let mut after_word = false;
+    for c in text.chars() {
+        if c == ' ' {
+            run += 1;
+        } else {
+            if after_word && run >= 6 {
+                return true;
+            }
+            after_word = !c.is_whitespace();
+            run = 0;
+        }
+    }
+    false
+}
+
+#[test]
+fn no_string_carries_the_indent_of_a_line_it_was_joined_from() -> Result<()> {
+    // A literal broken over two lines without a trailing `\` keeps the next
+    // line's indent: the inspector's Song tooltip had fourteen spaces in
+    // the middle of a sentence.
+    fn visit(dir: &std::path::Path, found: &mut Vec<String>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                visit(&path, found)?;
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path)?;
+                for (number, line) in text.lines().enumerate() {
+                    if line.contains("\\\"") {
+                        continue;
+                    }
+                    // The odd pieces between quotes are inside a literal.
+                    for literal in line.split('"').skip(1).step_by(2) {
+                        if spaced_words(literal) {
+                            found.push(format!("{}:{}", path.display(), number + 1));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    visit(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    )?;
+    assert!(
+        found.is_empty(),
+        "strings with a joined line's indent: {found:?}"
+    );
+    let joined = format!("and{}some", " ".repeat(14));
+    assert!(spaced_words(&joined), "the check finds one");
+    assert!(
+        !spaced_words("        indented"),
+        "an indent alone is not one"
+    );
+    Ok(())
+}
+
+/// Whether `shapes` hold a ring around `rect`: strokes of 2 px or more in
+/// the accent (D243) or M3's focus colour (the accent lifted, D710), near
+/// `rect` and not much larger, that together enclose it (a rectangle, a
+/// path, or an outline drawn as segments).
+fn ringed(shapes: &[egui::epaint::ClippedShape], rect: Rect) -> bool {
+    fn walk(shape: &egui::Shape, rect: Rect, colours: [egui::Color32; 2], union: &mut Rect) {
+        let mut add = |outline: Rect, stroke: egui::Stroke| {
+            if stroke.width >= 2.0
+                && colours.contains(&stroke.color)
+                && outline.intersects(rect.expand(4.0))
+                && rect.expand(20.0).contains_rect(outline)
+            {
+                *union = union.union(outline);
+            }
+        };
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, rect, colours, union);
+                }
+            }
+            egui::Shape::Rect(shape) => add(shape.rect, shape.stroke),
+            egui::Shape::LineSegment { points, stroke } => {
+                add(Rect::from_two_pos(points[0], points[1]), *stroke);
+            }
+            egui::Shape::Path(path) => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => add(
+                    path.visual_bounding_rect(),
+                    egui::Stroke::new(path.stroke.width, color),
+                ),
+                egui::epaint::ColorMode::UV(_) => {}
+            },
+            egui::Shape::Noop
+            | egui::Shape::Circle(_)
+            | egui::Shape::Ellipse(_)
+            | egui::Shape::Text(_)
+            | egui::Shape::Mesh(_)
+            | egui::Shape::QuadraticBezier(_)
+            | egui::Shape::CubicBezier(_)
+            | egui::Shape::Band(_)
+            | egui::Shape::Callback(_) => {}
+        }
+    }
+    let theme = crate::ui::theme::palette();
+    let colours = [
+        crate::ui::theme::rgb(theme.accent),
+        crate::ui::theme::rgb(theme.accent_hover),
+    ];
+    let mut union = Rect::NOTHING;
+    for clipped in shapes {
+        walk(&clipped.shape, rect, colours, &mut union);
+    }
+    union.expand(4.0).contains_rect(rect.shrink(2.0))
+}
+
+/// What the AccessKit `tree` calls the widget `id`, and its role: its own
+/// label, else the labels of the nodes that label it, else (a text field)
+/// its placeholder, which is what a screen reader reads for an empty field.
+fn accessible_name(
+    tree: &egui::accesskit::TreeUpdate,
+    id: egui::Id,
+) -> (Option<String>, Option<egui::Role>) {
+    let node = |id: egui::accesskit::NodeId| {
+        tree.nodes
+            .iter()
+            .find(|(node_id, _)| *node_id == id)
+            .map(|(_, node)| node)
+    };
+    let Some(found) = node(id.accesskit_id()) else {
+        return (None, None);
+    };
+    let named = |text: Option<&str>| {
+        text.map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
+    let by = || {
+        let words: Vec<String> = found
+            .labelled_by()
+            .iter()
+            .filter_map(|id| node(*id))
+            .filter_map(|node| named(node.label()).or_else(|| named(node.value())))
+            .collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    };
+    let name = named(found.label())
+        .or_else(by)
+        .or_else(|| named(found.placeholder()));
+    (name, Some(found.role()))
+}
+
+/// One view of each workspace, for the keyboard-only pass (U-10).
+fn keyboard_scenarios() -> Vec<Scenario> {
+    vec![
+        Scenario {
+            name: "perform",
+            ..BASE
+        },
+        Scenario {
+            name: "controls",
+            panes: CONTROLS,
+            ..BASE
+        },
+        Scenario {
+            name: "playlist",
+            panes: &[Pane::Inspector, Pane::Playlist],
+            playlist: true,
+            ..BASE
+        },
+        Scenario {
+            name: "editor",
+            panes: &[Pane::Inspector, Pane::Editor],
+            ..BASE
+        },
+        Scenario {
+            name: "mapping",
+            panes: &[Pane::Inspector, Pane::Map],
+            mapped: true,
+            ..BASE
+        },
+        Scenario {
+            name: "diagnostics",
+            panes: &[Pane::Inspector, Pane::Diagnostics],
+            ..BASE
+        },
+        Scenario {
+            name: "settings",
+            panes: &[Pane::Settings],
+            ..BASE
+        },
+    ]
+}
+
+/// How many Tabs the keyboard pass presses in each view: enough to walk
+/// the title bar, the rail, the transport and well into the pane.
+const TABS: usize = 60;
+
+/// Frames drawn after each Tab before its stop is judged: enough for a
+/// scroll area to bring the stop into view at egui's scroll speed.
+const SETTLE_FRAMES: usize = 15;
+
+#[test]
+fn tab_walks_every_view_and_each_stop_is_named_and_ringed() -> Result<()> {
+    let mut failures = Vec::new();
+    for scenario in keyboard_scenarios() {
+        let mut frames = vec![Vec::new(); 2];
+        for _ in 0..TABS {
+            frames.push(vec![press(egui::Key::Tab, egui::Modifiers::NONE)]);
+            frames.extend(std::iter::repeat_n(Vec::new(), SETTLE_FRAMES));
+        }
+        let drawn = draw_events_with(scenario, (1440.0, 900.0), frames, true)?;
+        if drawn.stops.len() < 8 {
+            failures.push(format!(
+                "{}: Tab reached only {} widgets",
+                scenario.name,
+                drawn.stops.len()
+            ));
+        }
+        for stop in &drawn.stops {
+            if stop.name.is_none() {
+                failures.push(format!(
+                    "{}: the {:?} at {:?} has no name",
+                    scenario.name, stop.role, stop.rect
+                ));
+            }
+            if !stop.ringed {
+                failures.push(format!(
+                    "{}: {:?} ({:?}) at {:?} shows no focus ring",
+                    scenario.name, stop.name, stop.role, stop.rect
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn focus_moves_in_reading_order_and_shift_tab_retraces_it() -> Result<()> {
+    const STEPS: usize = 30;
+    let mut frames = vec![Vec::new(); 2];
+    for shift in [false, true] {
+        let modifiers = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        for _ in 0..STEPS {
+            frames.push(vec![press(egui::Key::Tab, modifiers)]);
+            frames.extend(std::iter::repeat_n(Vec::new(), SETTLE_FRAMES));
+        }
+    }
+    let drawn = draw_events_with(BASE, (1440.0, 900.0), frames, true)?;
+    let rects: Vec<Rect> = drawn.stops.iter().map(|stop| stop.rect).collect();
+    assert!(
+        rects.len() == STEPS * 2,
+        "every Tab and Shift+Tab moved the focus: {} stops",
+        rects.len()
+    );
+    let (forward, back) = rects.split_at(STEPS);
+    let retraced: Vec<Rect> = forward.iter().rev().skip(1).copied().collect();
+    assert_eq!(
+        back.get(..retraced.len()),
+        Some(retraced.as_slice()),
+        "Shift+Tab goes back through the stops Tab came through"
+    );
+    // The rail's entries are met top to bottom, one after another.
+    let rail: Vec<f32> = forward
+        .iter()
+        .filter(|rect| {
+            rect.right() <= crate::ui::theme::RAIL_WIDTH
+                && rect.height() >= crate::ui::widgets::nav_item_height(false)
+        })
+        .map(|rect| rect.top())
+        .collect();
+    assert!(
+        rail.len() >= 3 && rail.windows(2).all(|pair| pair[0] < pair[1]),
+        "the rail is walked top to bottom: {rail:?}"
+    );
+    Ok(())
+}
+
+/// A batch's results for the Import pane (D712).
+fn results_sample() -> Vec<crate::import::ResultItem> {
+    use crate::import::{ItemOutcome, ResultItem};
+    use strobe_shadertoy::import::{Diagnostic, DiagnosticKind};
+    vec![
+        ResultItem {
+            label: "tunnel-with-a-rather-long-export-name.json".to_string(),
+            outcome: ItemOutcome::Converted {
+                title: "Fractal tunnel".to_string(),
+                dir: std::path::PathBuf::from("user-scenes/shadertoy-imports/tunnel.synScene"),
+                replaced: false,
+                textures_missing: 1,
+                diagnostics: vec![
+                    Diagnostic {
+                        kind: DiagnosticKind::MissingTexture,
+                        pass: Some("Buffer A".to_string()),
+                        channel: Some(0),
+                        message: "Buffer A channel 0: texture tex-abc.jpg was not available, so \
+                                  the channel reads black (download https://www.shadertoy.com/\
+                                  media/a/0123456789abcdef.jpg)"
+                            .to_string(),
+                    },
+                    Diagnostic {
+                        kind: DiagnosticKind::InputNotLive,
+                        pass: Some("Image".to_string()),
+                        channel: Some(1),
+                        message: "Image channel 1: `keyboard` input reads black (no key arrives)"
+                            .to_string(),
+                    },
+                ],
+            },
+            thumbnail: None,
+        },
+        ResultItem {
+            label: "glow.json".to_string(),
+            outcome: ItemOutcome::Already {
+                title: "Glow".to_string(),
+                dir: std::path::PathBuf::from("user-scenes/shadertoy-imports/glow.synScene"),
+            },
+            thumbnail: None,
+        },
+        ResultItem {
+            label: "sound.json".to_string(),
+            outcome: ItemOutcome::Refused(
+                "pass Sound: `sound` passes synthesise audio, and Strobe plays no audio; it \
+                 listens to the room and draws"
+                    .to_string(),
+            ),
+            thumbnail: None,
+        },
+        ResultItem {
+            label: "later.json".to_string(),
+            outcome: ItemOutcome::Waiting,
+            thumbnail: None,
+        },
+    ]
+}
+
+/// The cue card with a second cue Ctrl-clicked in (D230, D714).
+const TWO_CUES: Scenario = Scenario {
+    playlist: true,
+    cue_selected: true,
+    cues_also: &[0],
+    panes: &[Pane::Playlist],
+    ..BASE
+};
+
+#[test]
+fn the_cue_card_shows_inherited_overridden_and_mixed_fields() -> Result<()> {
+    let drawn = draw(TWO_CUES, (1440.0, 1600.0), 3)?;
+    let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
+    let has = |want: &str| lines.iter().any(|line| line == want);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Mixed: the 2 cues differ")),
+        "the preset differs across the two cues: {lines:?}"
+    );
+    assert!(has("Mixed"), "and its chip says so: {lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Now 3:00, set on each cue")),
+        "both set 3 minutes themselves: {lines:?}"
+    );
+    assert!(
+        has("Overridden"),
+        "so the length reads overridden: {lines:?}"
+    );
+    assert!(has("Inherited"), "media is nobody's: inherited: {lines:?}");
+    assert!(
+        has("Inherit"),
+        "an overridden field offers a reset: {lines:?}"
+    );
+    assert!(
+        has("Unsaved"),
+        "and the unsaved edits are marked: {lines:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn set_with_only_the_length_changed_keeps_a_shader_transition() -> Result<()> {
+    let scenario = Scenario {
+        playlist: true,
+        cue_selected: true,
+        shader_cue: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    let first = draw(scenario, (1440.0, 1600.0), 3)?;
+    let lines: Vec<String> = texts(&first).into_iter().map(|(_, l, _)| l).collect();
+    assert!(
+        lines.iter().any(|line| line == "Shader: wipe.glsl"),
+        "the card names the shader it cannot edit: {lines:?}"
+    );
+    // The Set buttons run length, transition, preset, media.
+    let sets: Vec<egui::Rect> = texts(&first)
+        .into_iter()
+        .filter(|(_, line, _)| line == "Set")
+        .map(|(_, _, rect)| rect)
+        .collect();
+    let Some(rect) = sets.get(1) else {
+        return Err(anyhow::anyhow!("no transition Set: {} buttons", sets.len()));
+    };
+    let at = rect.center();
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drawn = draw_events(
+        scenario,
+        (1440.0, 1600.0),
+        vec![
+            Vec::new(),
+            vec![egui::Event::PointerMoved(at)],
+            vec![click(true)],
+            vec![click(false)],
+            Vec::new(),
+        ],
+    )?;
+    let kept = drawn.all_actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::EditCue {
+                edit: crate::show::edit::CueEdit::SetTransition(Some(spec)),
+                ..
+            } if matches!(&spec.kind, strobe_playlist::TransitionKind::Shader(path)
+                if path.as_os_str() == "wipe.glsl")
+        )
+    });
+    assert!(
+        kept,
+        "Set writes the shader back, not fade through black: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn a_reset_goes_to_every_selected_cue() -> Result<()> {
+    let first = draw(TWO_CUES, (1440.0, 1600.0), 3)?;
+    let Some((_, _, rect)) = texts(&first)
+        .into_iter()
+        .find(|(_, line, _)| line == "Inherit")
+    else {
+        return Err(anyhow::anyhow!("no Inherit button drawn"));
+    };
+    let at = rect.center();
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drawn = draw_events(
+        TWO_CUES,
+        (1440.0, 1600.0),
+        vec![
+            Vec::new(),
+            vec![egui::Event::PointerMoved(at)],
+            vec![click(true)],
+            vec![click(false)],
+            Vec::new(),
+        ],
+    )?;
+    let reset = drawn.all_actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::EditCues {
+                ats,
+                edit: crate::show::edit::CueEdit::SetDuration(None),
+            } if ats.len() == 2
+        )
+    });
+    assert!(
+        reset,
+        "the length is inherited again on both: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn set_on_a_mixed_field_left_blank_writes_nothing() -> Result<()> {
+    let first = draw(TWO_CUES, (1440.0, 1600.0), 3)?;
+    // The Set buttons run length, transition, preset, media: the preset's
+    // is the third, and the two cues' presets differ.
+    let sets: Vec<egui::Rect> = texts(&first)
+        .into_iter()
+        .filter(|(_, line, _)| line == "Set")
+        .map(|(_, _, rect)| rect)
+        .collect();
+    let Some(rect) = sets.get(2) else {
+        return Err(anyhow::anyhow!(
+            "no preset Set button drawn: {} Set buttons",
+            sets.len()
+        ));
+    };
+    let at = rect.center();
+    let click = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drawn = draw_events(
+        TWO_CUES,
+        (1440.0, 1600.0),
+        vec![
+            Vec::new(),
+            vec![egui::Event::PointerMoved(at)],
+            vec![click(true)],
+            vec![click(false)],
+            Vec::new(),
+        ],
+    )?;
+    let wrote = drawn.all_actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::EditCues {
+                edit: crate::show::edit::CueEdit::SetPreset(_),
+                ..
+            } | Action::EditCue {
+                edit: crate::show::edit::CueEdit::SetPreset(_),
+                ..
+            }
+        )
+    });
+    assert!(
+        !wrote,
+        "a blank box over cues that differ is not a value: nothing is written: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shadertoy_link_pasted_on_the_cue_list_is_imported_after_the_cue() -> Result<()> {
+    let scenario = Scenario {
+        playlist: true,
+        cue_selected: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    let first = draw(scenario, (1440.0, 1600.0), 3)?;
+    // The third cue's row, under the card.
+    let Some((_, _, rect)) = texts(&first)
+        .into_iter()
+        .find(|(_, line, _)| line.trim_start() == "3  ghost")
+    else {
+        return Err(anyhow::anyhow!("no cue row drawn"));
+    };
+    let over = rect.center();
+    let paste = |text: &str| {
+        draw_events(
+            scenario,
+            (1440.0, 1600.0),
+            vec![
+                Vec::new(),
+                vec![egui::Event::PointerMoved(over)],
+                vec![egui::Event::Paste(text.to_string())],
+                Vec::new(),
+            ],
+        )
+    };
+    let drawn = paste("https://www.shadertoy.com/view/XsXXDn?gui=true")?;
+    let imports: Vec<&Action> = drawn
+        .all_actions
+        .iter()
+        .filter(|a| matches!(a, Action::ImportCueAfter { .. }))
+        .collect();
+    assert!(
+        matches!(
+            imports.as_slice(),
+            [Action::ImportCueAfter { at, text }]
+                if text == "XsXXDn" && *at == crate::show::edit::At { section: 0, cue: 1 }
+        ),
+        "one import, after the selected cue: {:?}",
+        drawn.all_actions
+    );
+    let drawn = paste("just some words")?;
+    assert!(
+        !drawn
+            .all_actions
+            .iter()
+            .any(|a| matches!(a, Action::ImportCueAfter { .. })),
+        "other text imports nothing"
     );
     Ok(())
 }

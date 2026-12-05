@@ -116,9 +116,12 @@ cargo run --profile release-fast -p strobe-forge -- make <photo> --out <scene-di
    `check/`; the scene that stands is written to `<out>/` with
    `forge-log.md`.
 
-The one provider is the Anthropic Messages API, called over HTTPS (there is
-no Rust SDK). The model is `claude-opus-5-5` unless `--model` names
-another; requests ask for effort `high`, leave thinking at the model's
+`--provider` picks who answers (D600): `anthropic` (the default, the Messages
+API), `openai` (Chat Completions, default model `gpt-5`) or `google`
+(`generateContent`, default `gemini-2.5-pro`), each called over HTTPS with its
+own key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
+`GOOGLE_API_KEY`) and no SDK. The Anthropic model is `claude-opus-5-5` unless
+`--model` names another; its requests ask for effort `high`, leave thinking at the model's
 adaptive default, and on the models that take it turn on the server-side
 fallback (`fallbacks: "default"`) so a classifier's false positive is rerun
 rather than ending the run. Replies are replayed unchanged, so the
@@ -126,8 +129,8 @@ conversation stays append-only. The `Author` trait is the provider-neutral
 boundary (`docs/LLM_SHADER_CREATION.md`).
 
 **Privacy.** `make` sends the picture, the skill's text and every rendered
-sheet to the provider, with your own key from `ANTHROPIC_API_KEY`; it
-refuses to start when the variable is unset. The key is sent only as a
+sheet to the provider, with your own key from the provider's variable; it
+refuses to start when it is unset. The key is sent only as a
 request header and is never logged or written. Photos of other people's
 art stay private: write the output under `user-scenes/` (D526, D532).
 `check` sends nothing anywhere.
@@ -144,6 +147,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   response shapes are unit-tested with fakes; no test needs a key, a
   network or a GPU, and the one test that renders skips without a headless
   context unless `STROBE_REQUIRE_HEADLESS_GL` is set.
-- **`make` has not run against the real API yet**, and OpenAI and Google
-  providers are not built; requests are not streamed (backlog I-07).
+- **`make` has not run against any real API yet.** The OpenAI and Google
+  providers (D600) are tested with canned request and response bodies only;
+  requests are not streamed (backlog I-07).
 - Not built for macOS yet: `strobe-gfx` has no CGL provider (backlog G-07).

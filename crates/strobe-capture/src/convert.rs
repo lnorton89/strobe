@@ -33,7 +33,8 @@ pub enum ConvertError {
         /// Bytes there.
         got: usize,
     },
-    /// A size YUY2 or NV12 cannot have (odd width, or odd height for NV12).
+    /// A size the format cannot have: no pixels at all, an odd width for
+    /// YUY2 or NV12, or an odd height for NV12.
     Size {
         /// Width.
         width: u32,
@@ -60,9 +61,16 @@ impl fmt::Display for ConvertError {
 ///
 /// # Errors
 ///
-/// The bytes do not fit the size and format; `out` is left as it was sized.
+/// The bytes do not fit the size and format, or the picture has no pixels;
+/// `out` is left as it was sized.
 pub fn to_rgba(frame: &RawFrame<'_>, out: &mut Vec<u8>) -> Result<(), ConvertError> {
     let (w, h) = (frame.width as usize, frame.height as usize);
+    if w == 0 || h == 0 {
+        // `chunks_exact` panics on a zero chunk size, and a release build
+        // aborts on the panic: a source that says 0x0 is refused like any
+        // other size it cannot have (D610).
+        return Err(size(frame));
+    }
     match frame.format {
         PixelFormat::Yuy2 => {
             if !w.is_multiple_of(2) {
@@ -348,6 +356,30 @@ mod tests {
             "odd width"
         );
         assert!(out.is_empty(), "nothing written on refusal");
+    }
+
+    #[test]
+    fn a_picture_with_no_pixels_is_refused_not_a_panic() {
+        let formats = [
+            PixelFormat::Yuy2,
+            PixelFormat::Nv12,
+            PixelFormat::Gray,
+            PixelFormat::Rgb,
+            PixelFormat::Bgr,
+            PixelFormat::Rgba,
+            PixelFormat::Bgra,
+            PixelFormat::Mjpeg,
+        ];
+        for format in formats {
+            for (width, height) in [(0, 0), (0, 2), (2, 0)] {
+                let mut out = Vec::new();
+                assert_eq!(
+                    to_rgba(&frame(format, width, height, &[]), &mut out),
+                    Err(ConvertError::Size { width, height }),
+                    "{format} {width}x{height}"
+                );
+            }
+        }
     }
 
     #[test]

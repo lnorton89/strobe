@@ -38,7 +38,8 @@
 //! ANGLE the same call is `|x|^y`, and it folds `pow(x, 1.0)` to `x`. Real
 //! scenes depend on the answer: a reaction-diffusion scene stops growing
 //! and a pattern scene goes black on ANGLE. On ES, `pow` is written out as
-//! the native sequence, so every ES driver gets the native answer (D301).
+//! `strobe_pow`, which is NaN for a negative base, so every ES driver gets
+//! the native answer (D301, D700).
 //! Desktop is left to its driver.
 
 use crate::directives::Branches;
@@ -91,17 +92,19 @@ pub fn passindex_float_compares(source: &str) -> Cow<'_, str> {
     Cow::Owned(rewritten)
 }
 
-/// Rewrites `pow(x, y)` as `exp2(log2(x) * (y))`, the sequence the native
-/// drivers compile `pow` to, so a negative base gives NaN on ES as it does
-/// there, instead of Direct3D's `|x|^y` (D301). Returns `source` untouched
-/// (no allocation) when nothing is rewritten.
+/// Rewrites `pow(x, y)` as `strobe_pow(x, y)`, which the ES preamble
+/// defines to be NaN for a negative base, as the native drivers give, instead
+/// of Direct3D's `|x|^y` (D301). Spelling out `exp2(log2(x) * (y))` was not
+/// enough: Direct3D's compiler folds it back, and takes `log2` of `|x|`
+/// (D700, R24). Returns `source` untouched (no allocation) when nothing is
+/// rewritten.
 ///
 /// Left alone, because no driver disagrees on them: a base that is a plain
 /// unsigned literal, and an exponent that is an integer literal other than
 /// 1 or -1 (`pow(x, 2.0)`), which compilers expand into multiplications.
 /// Nested calls are each rewritten, comments are copied, the arguments keep
 /// their order and no newline is added, so lines still map.
-pub fn pow_as_exp2_log2(source: &str) -> Cow<'_, str> {
+pub fn pow_as_strobe_pow(source: &str) -> Cow<'_, str> {
     if !source.contains("pow") {
         return Cow::Borrowed(source);
     }
@@ -113,7 +116,7 @@ pub fn pow_as_exp2_log2(source: &str) -> Cow<'_, str> {
     }
 }
 
-/// [`pow_as_exp2_log2`] on any span of code, recursing into arguments.
+/// [`pow_as_strobe_pow`] on any span of code, recursing into arguments.
 fn rewrite_pows(source: &str) -> String {
     const POW: &str = "pow";
     let bytes = source.as_bytes();
@@ -153,11 +156,11 @@ fn rewrite_pows(source: &str) -> String {
                 out.push_str(&rewrite_pows(exponent));
                 out.push(')');
             } else {
-                out.push_str("exp2(log2(");
+                out.push_str("strobe_pow(");
                 out.push_str(&rewrite_pows(base));
-                out.push_str(") * (");
+                out.push(',');
                 out.push_str(&rewrite_pows(exponent));
-                out.push_str("))");
+                out.push(')');
             }
             i = close + 1;
             copied = i;
@@ -948,29 +951,29 @@ mod pow_tests {
     use super::*;
 
     fn fix(source: &str) -> String {
-        pow_as_exp2_log2(source).into_owned()
+        pow_as_strobe_pow(source).into_owned()
     }
 
     #[test]
-    fn pow_becomes_exp2_of_log2_in_argument_order() {
+    fn pow_becomes_strobe_pow_in_argument_order() {
         assert_eq!(
             fix("float g = pow(n - 0.5, 1.0);"),
-            "float g = exp2(log2(n - 0.5) * ( 1.0));",
+            "float g = strobe_pow(n - 0.5, 1.0);",
             "exponent 1, which some compilers fold to the base"
         );
         assert_eq!(
             fix("v = pow (tex(a, b).rgb, vec3(0.25));"),
-            "v = exp2(log2(tex(a, b).rgb) * ( vec3(0.25)));",
+            "v = strobe_pow(tex(a, b).rgb, vec3(0.25));",
             "a call with its own commas, and a space before the parenthesis"
         );
         assert_eq!(
             fix("x = pow(pow(a, k) - 1.0, f(i, j));"),
-            "x = exp2(log2(exp2(log2(a) * ( k)) - 1.0) * ( f(i, j)));",
+            "x = strobe_pow(strobe_pow(a, k) - 1.0, f(i, j));",
             "nested calls are each rewritten"
         );
         assert_eq!(
             fix("x = pow(-2.0, y) + pow(a, -1.0);"),
-            "x = exp2(log2(-2.0) * ( y)) + exp2(log2(a) * ( -1.0));",
+            "x = strobe_pow(-2.0, y) + strobe_pow(a, -1.0);",
             "a negative literal base, and exponent -1"
         );
     }
@@ -987,13 +990,13 @@ mod pow_tests {
             "x = pow(a);",
         ] {
             assert!(
-                matches!(pow_as_exp2_log2(source), Cow::Borrowed(_)),
+                matches!(pow_as_strobe_pow(source), Cow::Borrowed(_)),
                 "`{source}` should be untouched"
             );
         }
         assert_eq!(
             fix("x = pow(pow(a, 0.5), 2.0);"),
-            "x = pow(exp2(log2(a) * ( 0.5)), 2.0);",
+            "x = pow(strobe_pow(a, 0.5), 2.0);",
             "an integer power keeps pow, and its base is still rewritten"
         );
     }
@@ -1004,7 +1007,7 @@ mod pow_tests {
         let fixed = fix(source);
         assert_eq!(
             fixed,
-            "float a = exp2(log2(\n  n - 0.5) * ( // base\n  0.5));\n#define P(x) exp2(log2(x) * ( 0.25))\n",
+            "float a = strobe_pow(\n  n - 0.5, // base\n  0.5);\n#define P(x) strobe_pow(x, 0.25)\n",
             "multi-line call with a comment, and a macro body"
         );
         assert_eq!(

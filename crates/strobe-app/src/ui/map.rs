@@ -55,9 +55,10 @@ use crate::palette::Palette;
 use crate::remote::{Evaluated, OscState, Remote};
 use crate::workspace::Pane;
 use egui::Ui;
+use egui_material3::MaterialNumberField;
 use strobe_io::engine::Armed;
 use strobe_io::target::{Resolution, State};
-use strobe_io::{ButtonMode, Curve, Macro, Mapping, OscSettings, Source, Takeover, Target};
+use strobe_io::{ButtonMode, Curve, Mapping, OscSettings, Source, Takeover, Target};
 use strobe_scene::control::{ControlBank, ControlKind};
 
 /// Activity lines drawn (the log keeps more).
@@ -65,6 +66,12 @@ const ACTIVITY_LINES: usize = 8;
 
 /// The width of a short field: a port, a cue number.
 const SHORT_FIELD: f32 = 80.0;
+
+/// The width of a number field in a settings row.
+const NUMBER_FIELD: f32 = 84.0;
+
+/// The width of a select in a settings row.
+const SELECT: f32 = 160.0;
 
 /// The width of a name or address field.
 const FIELD: f32 = 180.0;
@@ -78,15 +85,6 @@ pub fn state_look(theme: &Palette, state: State) -> (Icon, Rgb) {
         State::Disabled => (Icon::Close, theme.text_faint),
         State::Learning => (Icon::Refresh, theme.accent),
         State::Conflict => (Icon::Warning, theme.warning),
-    }
-}
-
-/// A chip that says a state in words and an icon.
-pub fn state_chip(ui: &mut Ui, theme: &Palette, resolution: &Resolution) {
-    let (icon, colour) = state_look(theme, resolution.state);
-    let response = widgets::status_chip(ui, icon, resolution.state.label(), colour);
-    if !resolution.reason.is_empty() {
-        response.on_hover_text(&resolution.reason);
     }
 }
 
@@ -251,12 +249,10 @@ fn osc_group(
         }
         changed |= group.toggle(row, &mut settings.enabled).changed();
         group.row(Row::new("Port"), |ui| {
-            let edit = form::field(ui, theme, &mut map.port_text, "9000", SHORT_FIELD);
-            if !edit.has_focus() {
-                map.port_text = settings.port.to_string();
-            }
-            if edit.lost_focus()
-                && let Ok(port) = map.port_text.trim().parse::<u16>()
+            let saved = settings.port.to_string();
+            if let Some(typed) =
+                committed_field(ui, theme, &mut map.port_text, &saved, "9000", SHORT_FIELD)
+                && let Ok(port) = typed.parse::<u16>()
                 && port != settings.port
             {
                 settings.port = port;
@@ -337,28 +333,60 @@ fn feedback_rows(
         Row::new("Feedback address").description("Where feedback goes: a host and its port."),
         |ui| {
             // Right to left: the port first, then the colon, then the host.
-            let port = form::field(ui, theme, &mut map.feedback_port_text, "9001", SHORT_FIELD);
-            if !port.has_focus() {
-                map.feedback_port_text = settings.feedback_port.to_string();
-            }
-            if port.lost_focus()
-                && let Ok(number) = map.feedback_port_text.trim().parse::<u16>()
+            let saved = settings.feedback_port.to_string();
+            if let Some(typed) = committed_field(
+                ui,
+                theme,
+                &mut map.feedback_port_text,
+                &saved,
+                "9001",
+                SHORT_FIELD,
+            ) && let Ok(number) = typed.parse::<u16>()
                 && number != settings.feedback_port
             {
                 settings.feedback_port = number;
                 *changed = true;
             }
             ui.label(egui::RichText::new(":").color(theme::rgb(theme.text_muted)));
-            let host = form::field(ui, theme, &mut map.feedback_host_text, "127.0.0.1", FIELD);
-            if !host.has_focus() {
-                map.feedback_host_text.clone_from(&settings.feedback_host);
-            }
-            if host.lost_focus() && map.feedback_host_text.trim() != settings.feedback_host {
-                settings.feedback_host = map.feedback_host_text.trim().to_string();
+            if let Some(typed) = committed_field(
+                ui,
+                theme,
+                &mut map.feedback_host_text,
+                &settings.feedback_host,
+                "127.0.0.1",
+                FIELD,
+            ) {
+                settings.feedback_host = typed;
                 *changed = true;
             }
         },
     );
+}
+
+/// A one-line field editing the setting `saved`: while it has focus it
+/// holds what is typed, and otherwise it shows `saved`. Returns what was
+/// typed, trimmed, on the frame focus leaves it (Enter or a click away),
+/// when that differs from `saved`.
+fn committed_field(
+    ui: &mut Ui,
+    theme: &Palette,
+    text: &mut String,
+    saved: &str,
+    hint: &str,
+    width: f32,
+) -> Option<String> {
+    let edit = form::field(ui, theme, text, hint, width);
+    // What was typed is read before the field goes back to the setting: on
+    // the frame focus leaves, `has_focus` is already false, and resetting
+    // first threw the edit away (the port snapped back and nothing was sent).
+    let typed = text.trim();
+    let committed = (edit.lost_focus() && !form::escaped(ui, &edit) && typed != saved)
+        .then(|| typed.to_string());
+    if !edit.has_focus() && text != saved {
+        text.clear();
+        text.push_str(saved);
+    }
+    committed
 }
 
 fn midi_group(ui: &mut Ui, theme: &Palette, remote: &Remote, actions: &mut Vec<Action>) {
@@ -532,8 +560,11 @@ fn macros_group(
 ) {
     let mut remove = None;
     let mut learn = None;
+    let mut forget = None;
+    // A reorder: by a row's arrows (keyboard: Tab to one, Enter) or a drag.
+    let mut moved: Option<(u32, usize)> = None;
     form::group(ui, theme, "Macros", |group| {
-        if remote.engine.macros.is_empty() {
+        if remote.engine.macros.is_empty() && remote.engine.macros.unreadable().is_empty() {
             group.block(|ui| {
                 ui.add(
                     egui::Label::new(
@@ -551,6 +582,7 @@ fn macros_group(
             return;
         }
         let ids: Vec<u32> = remote.engine.macros.all().iter().map(|m| m.id).collect();
+        let last = ids.len().saturating_sub(1);
         for (position, id) in ids.iter().copied().enumerate() {
             let Some(found) = remote.engine.macros.get(id).cloned() else {
                 continue;
@@ -581,17 +613,41 @@ fn macros_group(
                         resolution.reason.clone()
                     }
                 });
+            // What it reaches here, through which name, and who it fights
+            // (D713): the reason when it is not working, else the reach.
+            let (inspected, fights) = eval
+                .inspections
+                .get(position)
+                .map(|inspection| reach_line(inspection, &remote.engine.macros))
+                .unwrap_or_default();
+            let note = match (&reason, fights) {
+                (Some(reason), _) => Some((format!("{reason}. {inspected}"), theme.text_muted)),
+                (None, true) => Some((inspected, theme.warning)),
+                (None, false) if inspected.is_empty() => None,
+                (None, false) => Some((inspected, theme.text_muted)),
+            };
             let mut row = with_state(Row::new(&found.name), theme, &resolution).description(&what);
-            if let Some(reason) = &reason {
-                row = row.note(reason, theme.text_muted);
+            if let Some((text, colour)) = &note {
+                row = row.note(text, *colour);
             }
             let selected = map.selected_macro == Some(id);
             let learning = remote.engine.is_learning_target(&Target::Macro { id });
             let mut pinned = found.pinned;
-            group.row(row, |ui| {
+            let ((), rect) = group.row_rect(row, |ui| {
                 if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro").clicked() {
                     remove = Some(id);
                 }
+                // Right to left: later, then earlier, so they read up, down.
+                ui.add_enabled_ui(position < last, |ui| {
+                    if widgets::icon_button(ui, theme, Icon::ArrowDown, "Move later").clicked() {
+                        moved = Some((id, position + 2));
+                    }
+                });
+                ui.add_enabled_ui(position > 0, |ui| {
+                    if widgets::icon_button(ui, theme, Icon::ArrowUp, "Move earlier").clicked() {
+                        moved = Some((id, position.saturating_sub(1)));
+                    }
+                });
                 if widgets::tool_button(
                     ui,
                     theme,
@@ -620,6 +676,9 @@ fn macros_group(
                     map.selected_macro = if selected { None } else { Some(id) };
                 }
             });
+            if let Some(dropped) = drag_row(group.ui(), theme, rect, id, position) {
+                moved = Some(dropped);
+            }
             if pinned != found.pinned {
                 remote.engine.macros.set_pinned(id, pinned);
             }
@@ -634,7 +693,42 @@ fn macros_group(
                 });
             }
         }
+        // Macros this version cannot read: kept as written, never dropped
+        // by the loader (D713). Only the operator deletes one.
+        let broken = state_look(theme, State::Broken);
+        for (index, kept) in remote.engine.macros.unreadable().iter().enumerate() {
+            let title = kept.name().unwrap_or("Unnamed macro");
+            let note = format!("Kept exactly as written, and does nothing: {}", kept.reason);
+            let row = Row::new(title)
+                .status(broken.0, State::Broken.label(), broken.1)
+                .description("This version of Strobe cannot read this macro.")
+                .note(&note, theme.text_muted);
+            group.row(row, |ui| {
+                if map.confirm_forget == Some(index) {
+                    if widgets::button(ui, theme, None, "Keep").clicked() {
+                        map.confirm_forget = None;
+                    }
+                    if widgets::button(ui, theme, Some(Icon::Close), "Delete for good")
+                        .on_hover_text("It cannot be read back: a newer Strobe wrote it")
+                        .clicked()
+                    {
+                        forget = Some(index);
+                    }
+                } else if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro")
+                    .clicked()
+                {
+                    map.confirm_forget = Some(index);
+                }
+            });
+        }
     });
+    if let Some((id, to)) = moved {
+        remote.engine.macros.move_to(id, to);
+    }
+    if let Some(index) = forget {
+        remote.engine.macros.forget_unreadable(index);
+        map.confirm_forget = None;
+    }
     if let Some(id) = remove {
         remote.engine.macros.remove(id);
         if map.selected_macro == Some(id) {
@@ -649,6 +743,97 @@ fn macros_group(
             remote.engine.arm_new(target);
         }
     }
+}
+
+/// A macro being dragged to a new place in the list (D713).
+struct MacroDrag(u32);
+
+/// Lets the macro row in `rect` be dragged, and takes a dragged macro
+/// dropped on it: above its middle lands before it, below lands after.
+/// Returns the macro dropped and where, as [`strobe_io::MacroSet::move_to`]
+/// counts. The row's buttons still take clicks: this senses drags only.
+fn drag_row(
+    ui: &mut Ui,
+    theme: &Palette,
+    rect: egui::Rect,
+    id: u32,
+    position: usize,
+) -> Option<(u32, usize)> {
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("macro-drag", id)),
+        egui::Sense::drag(),
+    );
+    if response.drag_started() {
+        response.dnd_set_drag_payload(MacroDrag(id));
+    }
+    let response = if response.hovered() {
+        response.on_hover_cursor(egui::CursorIcon::Grab)
+    } else {
+        response
+    };
+    let dragged = response.dnd_hover_payload::<MacroDrag>()?;
+    let pointer = ui.input(|i| i.pointer.interact_pos())?;
+    let before = pointer.y < rect.center().y;
+    // The line where it would land; none over itself.
+    if dragged.0 != id {
+        let y = if before { rect.top() } else { rect.bottom() };
+        ui.painter().hline(
+            rect.x_range(),
+            y,
+            egui::Stroke::new(2.0, theme::rgb(theme.accent)),
+        );
+    }
+    let dropped = response.dnd_release_payload::<MacroDrag>()?;
+    let to = if before { position } else { position + 1 };
+    Some((dropped.0, to))
+}
+
+/// The line that says what a macro reaches in the playing scene (D713):
+/// the control and the name that found it, or the names tried, and the
+/// macros it fights. The flag is whether it fights any.
+fn reach_line(
+    inspection: &strobe_io::macros::Inspection,
+    macros: &strobe_io::MacroSet,
+) -> (String, bool) {
+    use strobe_io::macros::Reach;
+    use strobe_io::target::BankId;
+    let mut line = match &inspection.reach {
+        Reach::Control { at, name, alias } => {
+            let bank = match at.bank {
+                BankId::Scene => "the scene's",
+                BankId::Meta => "the meta",
+            };
+            match alias {
+                Some(alias) => format!("Reaches {bank} control \"{name}\", through \"{alias}\"."),
+                None => format!("Reaches {bank} control \"{name}\"."),
+            }
+        }
+        Reach::NotAControl => String::new(),
+        Reach::Missing { tried, .. } => {
+            let names: Vec<String> = tried.iter().map(|n| format!("\"{n}\"")).collect();
+            format!(
+                "Tried {}; kept until a scene that has it plays.",
+                names.join(", ")
+            )
+        }
+    };
+    let rivals: Vec<String> = inspection
+        .conflicts
+        .iter()
+        .filter_map(|id| macros.get(*id))
+        .map(|m| format!("\"{}\"", m.name))
+        .collect();
+    if !rivals.is_empty() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&format!(
+            "Conflict: macro {} drives the same control; the last to move wins.",
+            rivals.join(", ")
+        ));
+    }
+    (line, !rivals.is_empty())
 }
 
 /// A macro's keyboard key (D228): shown, captured from the next key
@@ -784,9 +969,9 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
                 low = 0.0;
                 high = 1.0;
             }
-            ui.add(percent(&mut high));
+            percent(ui, "macro-range-high", &mut high);
             ui.label(egui::RichText::new("to").color(theme::rgb(theme.text_muted)));
-            ui.add(percent(&mut low));
+            percent(ui, "macro-range-low", &mut low);
         },
     );
     let range = Some([low, high]);
@@ -799,11 +984,13 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
         ),
         |ui| {
             ui.add(
-                egui::DragValue::new(&mut glide)
-                    .speed(0.01)
+                MaterialNumberField::new(&mut glide)
+                    .id_salt("macro-glide")
                     .range(0.0..=strobe_io::macros::MAX_GLIDE)
-                    .max_decimals(2)
-                    .suffix(" s"),
+                    .step(0.01)
+                    .decimals(2)
+                    .suffix("s")
+                    .width(NUMBER_FIELD),
             );
         },
     );
@@ -828,12 +1015,19 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
                         egui::StrokeKind::Outside,
                     );
                 }
+                widgets::accessible(
+                    ui,
+                    &response,
+                    egui::Role::RadioButton,
+                    &format!("Colour {}", index + 1),
+                    Some(colour == Some(index)),
+                    egui::CornerRadius::same(4),
+                );
                 if response.clicked() {
                     colour = Some(index);
                 }
             }
-            if ui
-                .selectable_label(colour.is_none(), "none")
+            if widgets::text_button(ui, None, "None")
                 .on_hover_text("The theme's accent")
                 .clicked()
             {
@@ -841,21 +1035,6 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
             }
         },
     );
-    let mut step = 0;
-    group.row(
-        Row::new("Order").description("Where the card sits on the strip."),
-        |ui| {
-            if widgets::button(ui, theme, None, "Move later").clicked() {
-                step = 1;
-            }
-            if widgets::button(ui, theme, None, "Move earlier").clicked() {
-                step = -1;
-            }
-        },
-    );
-    if step != 0 {
-        remote.engine.macros.move_by(id, step);
-    }
     if found != before {
         remote.engine.macros.rename(id, &found.name);
         remote.engine.macros.set_enabled(id, found.enabled);
@@ -872,20 +1051,33 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
     }
 }
 
-/// A fraction edited as a percentage.
-fn percent(value: &mut f32) -> egui::DragValue<'_> {
-    egui::DragValue::new(value)
-        .range(0.0..=1.0)
-        .speed(0.005)
-        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
-        .custom_parser(|text| {
-            text.trim()
-                .trim_end_matches('%')
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .map(|v| v / 100.0)
-        })
+/// A fraction edited as a percentage: the field holds whole percent and
+/// the fraction is written back only when the number changed.
+fn percent(ui: &mut Ui, id: &str, value: &mut f32) {
+    ui.add(
+        MaterialNumberField::new(value)
+            .id_salt(id)
+            .range(0.0..=1.0)
+            .step(0.01)
+            .decimals(2)
+            .formatter(|fraction| format!("{:.0}", fraction * 100.0))
+            .parser(|text| text.parse::<f64>().ok().map(|percent| percent / 100.0))
+            .suffix("%")
+            .width(NUMBER_FIELD),
+    );
+}
+
+/// A two-decimal number between `low` and `high`, for a mapping's range
+/// ends and press threshold.
+fn fraction(ui: &mut Ui, id: &str, value: &mut f32, low: f32, high: f32) {
+    ui.add(
+        MaterialNumberField::new(value)
+            .id_salt(id)
+            .range(low..=high)
+            .step(0.01)
+            .decimals(2)
+            .width(NUMBER_FIELD),
+    );
 }
 
 // ------------------------------------------------------------ mappings
@@ -967,7 +1159,7 @@ fn mappings_group(
                 {
                     learn = Some(index);
                 }
-                form::toggle(ui, theme, &mut mapping.enabled)
+                form::toggle(ui, theme, &mut mapping.enabled, "Enabled")
                     .on_hover_text("Switch this mapping off without deleting it");
                 if disclosure(ui, theme, selected) {
                     map.selected = if selected { None } else { Some(index) };
@@ -986,6 +1178,7 @@ fn mappings_group(
     });
     if let Some(index) = remove {
         remote.engine.mappings.remove(index);
+        remote.learned = shifted_after_remove(remote.learned, index);
         remote.engine.cancel_learn();
         map.selected = None;
     }
@@ -995,6 +1188,16 @@ fn mappings_group(
         } else {
             remote.engine.arm_relearn(index);
         }
+    }
+}
+
+/// Where a remembered mapping index points once the mapping at `removed`
+/// is gone: nowhere if it was that one, one lower if it came after.
+fn shifted_after_remove(held: Option<usize>, removed: usize) -> Option<usize> {
+    match held {
+        Some(i) if i == removed => None,
+        Some(i) if i > removed => Some(i - 1),
+        other => other,
     }
 }
 
@@ -1030,30 +1233,23 @@ fn mapping_options(
             Row::new("Device")
                 .description("Answer this device only, or the same message from any."),
             |ui| {
-                let current = mapping.source.device().unwrap_or("Any device").to_string();
-                egui::ComboBox::from_id_salt("mapping-device")
-                    .selected_text(current)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(mapping.source.device().is_none(), "Any device")
-                            .clicked()
-                        {
-                            mapping.source = mapping.source.for_any_device();
-                        }
-                        let own = mapping.source.device().map(str::to_string);
-                        let mut keys: Vec<String> = devices.to_vec();
-                        if let Some(own) = own
-                            && !keys.contains(&own)
-                        {
-                            keys.push(own);
-                        }
-                        for key in keys {
-                            let current = mapping.source.device() == Some(key.as_str());
-                            if ui.selectable_label(current, &key).clicked() {
-                                mapping.source = mapping.source.for_device(&key);
-                            }
-                        }
-                    });
+                // The device names, with the mapping's own when it is not
+                // among those heard now.
+                let mut keys: Vec<String> = devices.to_vec();
+                if let Some(own) = mapping.source.device()
+                    && !keys.iter().any(|key| key == own)
+                {
+                    keys.push(own.to_string());
+                }
+                let mut chosen = mapping.source.device().map(str::to_string);
+                let mut options: Vec<(Option<String>, &str)> = vec![(None, "Any device")];
+                options.extend(keys.iter().map(|key| (Some(key.clone()), key.as_str())));
+                if widgets::select(ui, "mapping-device", &mut chosen, &options, SELECT).changed() {
+                    mapping.source = match chosen {
+                        Some(device) => mapping.source.for_device(&device),
+                        None => mapping.source.for_any_device(),
+                    };
+                }
             },
         );
     }
@@ -1064,19 +1260,9 @@ fn mapping_options(
         ),
         |ui| {
             // Right to left: the high end, "to", the low end.
-            ui.add(
-                egui::DragValue::new(&mut mapping.range[1])
-                    .range(0.0..=1.0)
-                    .speed(0.005)
-                    .fixed_decimals(2),
-            );
+            fraction(ui, "mapping-range-high", &mut mapping.range[1], 0.0, 1.0);
             ui.label(egui::RichText::new("to").color(theme::rgb(theme.text_muted)));
-            ui.add(
-                egui::DragValue::new(&mut mapping.range[0])
-                    .range(0.0..=1.0)
-                    .speed(0.005)
-                    .fixed_decimals(2),
-            );
+            fraction(ui, "mapping-range-low", &mut mapping.range[0], 0.0, 1.0);
         },
     );
     group.toggle(
@@ -1086,18 +1272,9 @@ fn mapping_options(
     group.row(
         Row::new("Curve").description("How the source's travel maps onto the range."),
         |ui| {
-            egui::ComboBox::from_id_salt("mapping-curve")
-                .selected_text(mapping.curve.label())
-                .show_ui(ui, |ui| {
-                    for curve in Curve::ALL {
-                        if ui
-                            .selectable_label(mapping.curve == curve, curve.label())
-                            .clicked()
-                        {
-                            mapping.curve = curve;
-                        }
-                    }
-                });
+            let options: Vec<(Curve, &str)> =
+                Curve::ALL.into_iter().map(|c| (c, c.label())).collect();
+            widgets::select(ui, "mapping-curve", &mut mapping.curve, &options, SELECT);
         },
     );
     group.row(
@@ -1106,18 +1283,17 @@ fn mapping_options(
              Jump follows at once.",
         ),
         |ui| {
-            egui::ComboBox::from_id_salt("mapping-takeover")
-                .selected_text(mapping.takeover.label())
-                .show_ui(ui, |ui| {
-                    for mode in [Takeover::Pickup, Takeover::Jump] {
-                        if ui
-                            .selectable_label(mapping.takeover == mode, mode.label())
-                            .clicked()
-                        {
-                            mapping.takeover = mode;
-                        }
-                    }
-                });
+            let options = [
+                (Takeover::Pickup, Takeover::Pickup.label()),
+                (Takeover::Jump, Takeover::Jump.label()),
+            ];
+            widgets::select(
+                ui,
+                "mapping-takeover",
+                &mut mapping.takeover,
+                &options,
+                SELECT,
+            );
         },
     );
     group.row(
@@ -1126,18 +1302,11 @@ fn mapping_options(
              held.",
         ),
         |ui| {
-            egui::ComboBox::from_id_salt("mapping-button")
-                .selected_text(mapping.button.label())
-                .show_ui(ui, |ui| {
-                    for mode in [ButtonMode::Toggle, ButtonMode::Momentary] {
-                        if ui
-                            .selectable_label(mapping.button == mode, mode.label())
-                            .clicked()
-                        {
-                            mapping.button = mode;
-                        }
-                    }
-                });
+            let options = [
+                (ButtonMode::Toggle, ButtonMode::Toggle.label()),
+                (ButtonMode::Momentary, ButtonMode::Momentary.label()),
+            ];
+            widgets::select(ui, "mapping-button", &mut mapping.button, &options, SELECT);
         },
     );
     group.row(
@@ -1145,12 +1314,7 @@ fn mapping_options(
             "Where a fader counts as pressed when it drives a button, a command or a toggle.",
         ),
         |ui| {
-            ui.add(
-                egui::DragValue::new(&mut mapping.threshold)
-                    .range(0.05..=0.95)
-                    .speed(0.005)
-                    .fixed_decimals(2),
-            );
+            fraction(ui, "mapping-threshold", &mut mapping.threshold, 0.05, 0.95);
         },
     );
 }
@@ -1197,27 +1361,21 @@ fn add_rows(
     targets: &Targets<'_>,
 ) {
     rows.row(Row::new("Control"), |ui| {
-        egui::ComboBox::from_id_salt("add-kind")
-            .selected_text(kind_label(form.kind))
-            .show_ui(ui, |ui| {
-                for kind in [
-                    AddKind::SceneControl,
-                    AddKind::Meta,
-                    AddKind::Command,
-                    AddKind::Cue,
-                    AddKind::Fav,
-                    AddKind::Preset,
-                    AddKind::Macro,
-                ] {
-                    if ui
-                        .selectable_label(form.kind == kind, kind_label(kind))
-                        .clicked()
-                    {
-                        form.kind = kind;
-                        form.text.clear();
-                    }
-                }
-            });
+        let kinds = [
+            AddKind::SceneControl,
+            AddKind::Meta,
+            AddKind::Command,
+            AddKind::Cue,
+            AddKind::Fav,
+            AddKind::Preset,
+            AddKind::Macro,
+        ];
+        let options: Vec<(AddKind, &str)> = kinds.into_iter().map(|k| (k, kind_label(k))).collect();
+        let mut kind = form.kind;
+        if widgets::select(ui, "add-kind", &mut kind, &options, SELECT).changed() {
+            form.kind = kind;
+            form.text.clear();
+        }
     });
     let hint = match form.kind {
         AddKind::SceneControl => {
@@ -1234,74 +1392,68 @@ fn add_rows(
         AddKind::SceneControl => control_picker(ui, theme, form, targets.scene, "control name"),
         AddKind::Meta => control_picker(ui, theme, form, targets.meta, "meta control name"),
         AddKind::Command => {
-            egui::ComboBox::from_id_salt("add-command")
-                .selected_text(if form.text.is_empty() {
-                    "choose a command"
-                } else {
-                    form.text.as_str()
-                })
-                .show_ui(ui, |ui| {
-                    for command in CommandId::ALL.into_iter().filter(|c| c.mappable()) {
-                        if ui
-                            .selectable_label(form.text == command.id(), command.name())
-                            .clicked()
-                        {
-                            form.text = command.id().to_string();
-                        }
-                    }
-                });
+            let options: Vec<(String, &str)> = CommandId::ALL
+                .into_iter()
+                .filter(|c| c.mappable())
+                .map(|c| (c.id().to_string(), c.name()))
+                .collect();
+            let mut chosen = form.text.clone();
+            if widgets::select(ui, "add-command", &mut chosen, &options, FIELD).changed() {
+                form.text = chosen;
+            }
         }
         AddKind::Cue => {
             form::field(ui, theme, &mut form.text, "cue number", SHORT_FIELD);
         }
         AddKind::Fav => {
-            egui::ComboBox::from_id_salt("add-fav")
-                .selected_text(if form.text.is_empty() {
-                    "choose a slot"
-                } else {
-                    form.text.as_str()
-                })
-                .show_ui(ui, |ui| {
-                    for slot in 1..=strobe_scene::preset::FAV_SLOTS {
-                        let text = slot.to_string();
-                        if ui.selectable_label(form.text == text, &text).clicked() {
-                            form.text = text;
-                        }
-                    }
-                });
+            let slots: Vec<String> = (1..=strobe_scene::preset::FAV_SLOTS)
+                .map(|slot| slot.to_string())
+                .collect();
+            let options: Vec<(String, &str)> = slots
+                .iter()
+                .map(|slot| (slot.clone(), slot.as_str()))
+                .collect();
+            let mut chosen = form.text.clone();
+            if widgets::select(ui, "add-fav", &mut chosen, &options, SHORT_FIELD).changed() {
+                form.text = chosen;
+            }
         }
         AddKind::Preset => {
             if !targets.presets.is_empty() {
-                egui::ComboBox::from_id_salt("add-preset")
-                    .selected_text("or pick one")
-                    .show_ui(ui, |ui| {
-                        for name in targets.presets {
-                            if ui.selectable_label(form.text == *name, name).clicked() {
-                                form.text.clone_from(name);
-                            }
-                        }
-                    });
+                let options: Vec<(String, &str)> = targets
+                    .presets
+                    .iter()
+                    .map(|name| (name.clone(), name.as_str()))
+                    .collect();
+                // Picking fills the name field beside it; nothing stays chosen.
+                let mut chosen = String::new();
+                if widgets::select(ui, "add-preset", &mut chosen, &options, FIELD * 0.8).changed() {
+                    form.text = chosen;
+                }
             }
             form::field(ui, theme, &mut form.text, "preset name", FIELD * 0.8);
         }
         AddKind::Macro => {
-            egui::ComboBox::from_id_salt("add-macro")
-                .selected_text(if form.text.is_empty() {
-                    "choose a macro"
-                } else {
-                    form.text.as_str()
+            let labels: Vec<(String, String)> = remote
+                .engine
+                .macros
+                .all()
+                .iter()
+                .map(|found| {
+                    (
+                        found.id.to_string(),
+                        format!("{} (#{})", found.name, found.id),
+                    )
                 })
-                .show_ui(ui, |ui| {
-                    for found in remote.engine.macros.all() {
-                        let label = format!("{} (#{})", found.name, found.id);
-                        if ui
-                            .selectable_label(form.text == found.id.to_string(), label)
-                            .clicked()
-                        {
-                            form.text = found.id.to_string();
-                        }
-                    }
-                });
+                .collect();
+            let options: Vec<(String, &str)> = labels
+                .iter()
+                .map(|(id, label)| (id.clone(), label.as_str()))
+                .collect();
+            let mut chosen = form.text.clone();
+            if widgets::select(ui, "add-macro", &mut chosen, &options, FIELD).changed() {
+                form.text = chosen;
+            }
         }
     });
     let bank = match form.kind {
@@ -1313,13 +1465,17 @@ fn add_rows(
         rows.row(
             Row::new("Component").description("Which part of a pad or a colour the source moves."),
             |ui| {
-                // Right to left: the last component first.
+                // Right to left: the last component first. The chosen one is
+                // the filled button.
                 for component in (0..dims).rev() {
                     let name = ["x or red", "y or green", "z or blue"][component.min(2)];
-                    if ui
-                        .selectable_label(usize::from(form.component) == component, name)
-                        .clicked()
-                    {
+                    let chosen = usize::from(form.component) == component;
+                    let response = if chosen {
+                        widgets::primary_button(ui, theme, name)
+                    } else {
+                        widgets::button(ui, theme, None, name)
+                    };
+                    if response.clicked() {
                         form.component = component as u8;
                     }
                 }
@@ -1417,21 +1573,22 @@ fn control_picker(
     if let Some(bank) = bank
         && !bank.defs().is_empty()
     {
-        egui::ComboBox::from_id_salt("add-control")
-            .selected_text("or pick one")
-            .show_ui(ui, |ui| {
-                for def in bank.defs() {
-                    if ui
-                        .selectable_label(form.text == def.name, &def.name)
-                        .clicked()
-                    {
-                        form.text.clone_from(&def.name);
-                        form.component = 0;
-                    }
-                }
-            });
+        let options: Vec<(String, &str)> = bank
+            .defs()
+            .iter()
+            .map(|def| (def.name.clone(), def.name.as_str()))
+            .collect();
+        // Picking fills the name field beside it; nothing stays chosen.
+        let mut chosen = String::new();
+        if widgets::select(ui, "add-control", &mut chosen, &options, FIELD * 0.8).changed() {
+            form.text = chosen;
+            form.component = 0;
+        }
     }
-    form::field(ui, theme, &mut form.text, hint, FIELD * 0.8);
+    // A typed name is a new control: its component starts over.
+    if form::field(ui, theme, &mut form.text, hint, FIELD * 0.8).changed() {
+        form.component = 0;
+    }
 }
 
 /// How many components the named control has, when it has more than one.
@@ -1452,7 +1609,8 @@ fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Ta
         let bank = bank?;
         let index = strobe_io::target::find_control(bank, text, &[])?;
         let def = bank.defs().get(index)?;
-        matches!(def.kind, ControlKind::Xy(_) | ControlKind::Color { .. }).then_some(form.component)
+        matches!(def.kind, ControlKind::Xy(_) | ControlKind::Color { .. })
+            .then(|| form.component.min(def.dims().saturating_sub(1) as u8))
     };
     match form.kind {
         AddKind::SceneControl => Some(Target::Control {
@@ -1492,7 +1650,83 @@ fn default_macro_name(target: &Target) -> String {
     }
 }
 
-/// A macro with a default name, for tests and the add form.
-pub fn macro_for(target: Target) -> Macro {
-    Macro::new(&default_macro_name(&target), target)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::testing;
+    use anyhow::Result;
+
+    #[test]
+    fn a_deleted_mapping_does_not_move_just_learned() -> Result<()> {
+        assert_eq!(
+            shifted_after_remove(Some(3), 1),
+            Some(2),
+            "later rows shift down"
+        );
+        assert_eq!(
+            shifted_after_remove(Some(1), 1),
+            None,
+            "the removed row is forgotten"
+        );
+        assert_eq!(
+            shifted_after_remove(Some(0), 1),
+            Some(0),
+            "earlier rows stay"
+        );
+        assert_eq!(shifted_after_remove(None, 1), None, "nothing stays nothing");
+        Ok(())
+    }
+
+    #[test]
+    fn a_port_typed_into_a_settings_field_is_committed_when_it_loses_focus() -> Result<()> {
+        let ctx = egui::Context::default();
+        let theme = theme::palette();
+        let size = egui::vec2(400.0, 200.0);
+        let mut text = String::new();
+        let mut committed = Vec::new();
+        let field = egui::pos2(20.0, 12.0);
+        let away = egui::pos2(300.0, 150.0);
+        let click = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = vec![
+            vec![egui::Event::PointerMoved(field)],
+            vec![click(field, true)],
+            vec![click(field, false)],
+            // Select what is there and type over it.
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            vec![egui::Event::Text("9100".to_string())],
+            vec![egui::Event::PointerMoved(away)],
+            vec![click(away, true)],
+            vec![click(away, false)],
+            Vec::new(),
+        ];
+        for events in frames {
+            testing::run(&ctx, testing::input(size, events), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if let Some(typed) =
+                        committed_field(ui, &theme, &mut text, "9000", "9000", 80.0)
+                    {
+                        committed.push(typed);
+                    }
+                });
+            });
+        }
+        assert_eq!(
+            committed,
+            vec!["9100".to_string()],
+            "the new port is handed on once, not reset to the saved one first"
+        );
+        assert_eq!(text, "9000", "unfocused, the field shows the saved setting");
+        Ok(())
+    }
 }

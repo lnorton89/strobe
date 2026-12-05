@@ -59,6 +59,7 @@
 //! that flows into the same columns on the page.
 
 use super::controls;
+use super::form;
 use super::icon as icons;
 use super::model::{Action, GeneratePanel, MediaFrom, MediaPanel, Model};
 use super::tags;
@@ -173,8 +174,7 @@ pub fn show(
                 && let Some(entry) = model.playing.and_then(|i| model.library.entries.get(i))
             {
                 let capture = |ui: &mut Ui| {
-                    if ui
-                        .small_button("Use frame as picture")
+                    if widgets::button(ui, theme, None, "Use frame as picture")
                         .on_hover_text(
                             "Save what is on screen now as this scene's picture in the library \
                              (thumbnail.jpg in its folder)",
@@ -396,8 +396,7 @@ fn media_row(
                         .color(theme::rgb(theme.text_faint)),
                 );
             }
-            if ui
-                .small_button("Choose")
+            if widgets::button(ui, theme, None, "Choose")
                 .on_hover_text("Show a picture, or a folder of pictures, behind syn_Media")
                 .clicked()
             {
@@ -411,13 +410,15 @@ fn media_row(
                 );
             }
             for (kind, label, hover) in LIVE_BUTTONS {
-                if ui.small_button(label).on_hover_text(hover).clicked() {
+                if widgets::button(ui, theme, None, label)
+                    .on_hover_text(hover)
+                    .clicked()
+                {
                     *live = Some(crate::live::Listing::start(kind));
                 }
             }
             if media.chosen
-                && ui
-                    .small_button("Scene's own")
+                && widgets::button(ui, theme, None, "Scene's own")
                     .on_hover_text("Give each scene its own media back")
                     .clicked()
             {
@@ -428,18 +429,20 @@ fn media_row(
     };
     let mut done = false;
     ui.horizontal(|ui| {
-        let field = ui.add(
-            egui::TextEdit::singleline(text)
-                .hint_text("A picture, or a folder of pictures")
-                .desired_width((ui.available_width() - 120.0).max(80.0)),
+        let field = form::field(
+            ui,
+            theme,
+            text,
+            "A picture, or a folder of pictures",
+            (ui.available_width() - 120.0).max(80.0),
         );
         let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let path = text.trim();
-        if (ui.small_button("Use").clicked() || entered) && !path.is_empty() {
+        if (widgets::button(ui, theme, None, "Use").clicked() || entered) && !path.is_empty() {
             actions.push(Action::SetMedia(Some(std::path::PathBuf::from(path))));
             done = true;
         }
-        if ui.small_button("Cancel").clicked() {
+        if widgets::button(ui, theme, None, "Cancel").clicked() {
             done = true;
         }
     });
@@ -531,8 +534,7 @@ fn live_row(
             }
             crate::live::Listed::Found(names) => {
                 for name in names {
-                    if ui
-                        .small_button(name.as_str())
+                    if widgets::button(ui, theme, None, name.as_str())
                         .on_hover_text(live_hover(kind))
                         .clicked()
                     {
@@ -547,7 +549,7 @@ fn live_row(
                 ui.label(faint(&format!("Listing failed: {why}")));
             }
         }
-        if ui.small_button("Cancel").clicked() {
+        if widgets::button(ui, theme, None, "Cancel").clicked() {
             done = true;
         }
     });
@@ -569,12 +571,11 @@ fn transitions_row(ui: &mut Ui, theme: &Palette, actions: &mut Vec<Action>) {
                 .color(theme::rgb(theme.text)),
         )
         .on_hover_text(
-            "The scene's transitions: some numbers jump to another of their values and              some colours crossfade when Strobe hears the next track start",
+            "The scene's transitions: some numbers jump to another of their values and some colours crossfade when Strobe hears the next track start",
         );
-        if ui
-            .small_button("New song")
+        if widgets::button(ui, theme, None, "New song")
             .on_hover_text(
-                "Change the look now, as a new song would. A playlist cue that waits for a                  new song ends too.",
+                "Change the look now, as a new song would. A playlist cue that waits for a new song ends too.",
             )
             .clicked()
         {
@@ -799,7 +800,7 @@ fn review(
             // Wrapped: a row is wider than a pane at its narrowest, and an
             // unwrapped one pushed the dock under the toolbar (U-09).
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut edit.keep, "")
+                ui.add(egui_material3::MaterialCheckbox::new(&mut edit.keep, ""))
                     .on_hover_text("Keep this control; untick to leave the number as it was");
                 // The bar in a fixed column, so a long colour range never
                 // runs under it.
@@ -810,11 +811,7 @@ fn review(
                     .on_hover_text("How much the picture moves with it, against the strongest");
                 if edit.keep {
                     // Renamable while kept (D246); checked when applied.
-                    ui.add(
-                        egui::TextEdit::singleline(&mut edit.name)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(110.0),
-                    )
+                    form::field(ui, theme, &mut edit.name, "", 130.0)
                     .on_hover_text(format!(
                         "The control's name in the copy (proposed: {}). Letters, digits and _.",
                         kept.name
@@ -926,18 +923,22 @@ fn range_fields(ui: &mut Ui, kept: &Kept, edit: &mut Review) {
     let span = (edit.max - edit.min).abs().max(0.01);
     let speed = span / 200.0;
     ui.add(
-        egui::DragValue::new(&mut edit.min)
-            .speed(speed)
+        egui_material3::MaterialNumberField::outlined(&mut edit.min)
+            .id_salt("range_min")
+            .step(f64::from(speed))
             .range(f32::MIN..=default)
-            .max_decimals(3),
+            .decimals(3)
+            .width(84.0),
     )
     .on_hover_text("The lowest the control goes");
     ui.label("–");
     ui.add(
-        egui::DragValue::new(&mut edit.max)
-            .speed(speed)
+        egui_material3::MaterialNumberField::outlined(&mut edit.max)
+            .id_salt("range_max")
+            .step(f64::from(speed))
             .range(default..=f32::MAX)
-            .max_decimals(3),
+            .decimals(3)
+            .width(84.0),
     )
     .on_hover_text("The highest the control goes");
 }
@@ -1205,6 +1206,16 @@ fn header_action(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> egu
         icon,
         theme::rgb(theme.text),
     );
+    // The tooltip's first words name it: "Random", "Default".
+    let name = tooltip.split(':').next().unwrap_or(tooltip);
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        name,
+        None,
+        egui::CornerRadius::same(theme::RADIUS),
+    );
     super::help::hovered(response, tooltip)
 }
 
@@ -1346,6 +1357,14 @@ fn group_header(
         theme::rgb(theme.text_faint),
     );
     header_rule(ui, theme, rect);
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        &format!("{name}, {}", if collapsed { "collapsed" } else { "open" }),
+        None,
+        egui::CornerRadius::same(theme::RADIUS),
+    );
     if response.clicked() {
         action = HeaderAction::Toggle;
     }

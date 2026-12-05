@@ -69,18 +69,22 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     let read_only = model.editor.read_only;
     let failure = model.failure.map(|f| (f.scene, f.summary));
     let Some(doc) = model.editor.doc.as_deref_mut() else {
-        widgets::empty_state(
+        // The button goes in the empty state, which takes the rest of the
+        // pane: drawn after it, it was below the pane and clipped (D488).
+        widgets::empty_state_with(
             ui,
             theme,
             Icon::Editor,
             "Nothing open",
             "Load a scene, then open it here to edit its shader, scene.json and script.",
+            |ui| {
+                if playing_dir.is_some()
+                    && widgets::primary_button(ui, theme, "Open the playing scene").clicked()
+                {
+                    actions.push(Action::OpenEditor(None));
+                }
+            },
         );
-        if playing_dir.is_some()
-            && widgets::primary_button(ui, theme, "Open the playing scene").clicked()
-        {
-            actions.push(Action::OpenEditor(None));
-        }
         return;
     };
 
@@ -97,6 +101,8 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         actions.push(Action::EditorSave);
     }
 
+    /// The chip that says the scene being edited is not the one playing.
+    const NOT_ON_SCREEN: &str = "Not on screen";
     let on_screen = playing_dir.is_some_and(|dir| dir == doc.dir);
     // The failure, when it is this scene's.
     let error = failure
@@ -132,16 +138,6 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
 
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
-        ui.label(
-            egui::RichText::new(&doc.name)
-                .font(theme::heading_font())
-                .color(theme::rgb(theme.text)),
-        );
-        widgets::status_chip(ui, tone.icon(), word, tone.colour(theme)).on_hover_text(tip);
-        if !on_screen {
-            widgets::status_chip(ui, Icon::Info, "Not on screen", theme.text_muted)
-                .on_hover_text("This is not the scene the output is playing");
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Right to left: the menu at the edge, then Save, then the
             // primary action nearest the name's line of sight.
@@ -152,16 +148,14 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 "More: revert unsaved changes, or restore this file's backup",
             );
             egui::Popup::menu(&more).show(|ui| {
-                if ui
-                    .button("Revert unsaved changes")
+                if widgets::menu_item(ui, Some(Icon::Reset), "Revert unsaved changes", true)
                     .on_hover_text("Throw away what has not been saved")
                     .clicked()
                 {
                     actions.push(Action::EditorRevert);
                     ui.close();
                 }
-                if ui
-                    .button("Restore backup")
+                if widgets::menu_item(ui, Some(Icon::Refresh), "Restore backup", true)
                     .on_hover_text(
                         "Put this file's text from before this session's first save back in \
                          the editor (not saved until you save)",
@@ -198,6 +192,43 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             {
                 actions.push(Action::EditorSaveReload);
             }
+            // The name and its chips get what the actions leave. A chip
+            // with no room is left out (the more important status first),
+            // and the name gives way to the chips it has room for.
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                const NAME_MIN: f32 = 80.0;
+                let gap = ui.spacing().item_spacing.x;
+                let room = ui.available_width();
+                let status_w = widgets::status_chip_width(ui, word) + gap;
+                let screen_w = if on_screen {
+                    0.0
+                } else {
+                    widgets::status_chip_width(ui, NOT_ON_SCREEN) + gap
+                };
+                let show_status = room >= NAME_MIN + status_w;
+                let show_screen = !on_screen && room >= NAME_MIN + status_w + screen_w;
+                let chips = if show_status { status_w } else { 0.0 }
+                    + if show_screen { screen_w } else { 0.0 };
+                let name_w = (room - chips).max(0.0);
+                ui.allocate_ui(egui::vec2(name_w, ui.available_height()), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&doc.name)
+                                .font(theme::heading_font())
+                                .color(theme::rgb(theme.text)),
+                        )
+                        .truncate(),
+                    );
+                });
+                if show_status {
+                    widgets::status_chip(ui, tone.icon(), word, tone.colour(theme))
+                        .on_hover_text(tip);
+                }
+                if show_screen {
+                    widgets::status_chip(ui, Icon::Info, NOT_ON_SCREEN, theme.text_muted)
+                        .on_hover_text("This is not the scene the output is playing");
+                }
+            });
         });
     });
     ui.add_space(SPACE_XS);
@@ -218,18 +249,22 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     }
 
     // Tabs.
-    ui.horizontal_wrapped(|ui| {
-        for (index, tab) in doc.tabs.iter().enumerate() {
-            let label = if tab.is_dirty() {
-                format!("{} \u{2022}", tab.file)
-            } else {
-                tab.file.clone()
-            };
-            if ui.selectable_label(index == doc.active, label).clicked() {
-                doc.active = index;
-            }
-        }
-    });
+    let mut selected = doc.active;
+    let mut tabs = egui_material3::MaterialTabs::secondary(&mut selected)
+        .id_salt("editor-tabs")
+        .scrollable();
+    for tab in &doc.tabs {
+        let label = if tab.is_dirty() {
+            format!("{} \u{2022}", tab.file)
+        } else {
+            tab.file.clone()
+        };
+        tabs = tabs.tab(label);
+    }
+    ui.add(tabs);
+    if selected != doc.active && selected < doc.tabs.len() {
+        doc.active = selected;
+    }
     ui.add_space(SPACE_SM);
 
     let active = doc.active.min(doc.tabs.len().saturating_sub(1));
@@ -324,8 +359,10 @@ fn colour(theme: &Palette, token: Token) -> egui::Color32 {
     })
 }
 
-/// `text` coloured as GLSL, reusing the last result when the text is the
-/// same.
+/// `text` coloured as GLSL, reusing the last result when the text, the
+/// font and the theme's colours are the same. The job bakes in both, so a
+/// theme or density change keyed on the text alone kept the old colours and
+/// size until the next keystroke.
 fn highlighted(
     ui: &Ui,
     theme: &Palette,
@@ -333,15 +370,27 @@ fn highlighted(
     cache: &mut Option<(u64, LayoutJob)>,
 ) -> LayoutJob {
     use std::hash::{Hash, Hasher};
+    const TOKENS: [Token; 6] = [
+        Token::Plain,
+        Token::Comment,
+        Token::Keyword,
+        Token::Number,
+        Token::Directive,
+        Token::Builtin,
+    ];
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
+    font.hash(&mut hasher);
+    for token in TOKENS {
+        colour(theme, token).hash(&mut hasher);
+    }
     let key = hasher.finish();
     if let Some((cached, job)) = cache.as_ref()
         && *cached == key
     {
         return job.clone();
     }
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut job = LayoutJob::default();
     for (start, end, token) in editor::highlight(text) {
         job.append(
@@ -352,4 +401,48 @@ fn highlighted(
     }
     *cache = Some((key, job.clone()));
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::testing;
+
+    /// The colour of the first section of a highlighted job.
+    fn first_colour(
+        theme: &Palette,
+        text: &str,
+        cache: &mut Option<(u64, LayoutJob)>,
+    ) -> egui::Color32 {
+        let ctx = egui::Context::default();
+        let mut colour = egui::Color32::TRANSPARENT;
+        testing::run(
+            &ctx,
+            testing::input(egui::vec2(200.0, 100.0), Vec::new()),
+            |ui| {
+                let job = highlighted(ui, theme, text, cache);
+                if let Some(section) = job.sections.first() {
+                    colour = section.format.color;
+                }
+            },
+        );
+        colour
+    }
+
+    #[test]
+    fn a_theme_change_recolours_the_code_without_an_edit() {
+        let dark = (*theme::palette()).clone();
+        let mut light = dark.clone();
+        light.text_faint = crate::color::Rgb::new(10, 20, 30);
+        let mut cache = None;
+        let text = "// a comment\nvoid main() {}";
+        let before = first_colour(&dark, text, &mut cache);
+        let after = first_colour(&light, text, &mut cache);
+        assert_ne!(before, after, "the comment takes the new theme's colour");
+        assert_eq!(
+            after,
+            theme::rgb(light.text_faint),
+            "the new theme's comment colour"
+        );
+    }
 }

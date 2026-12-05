@@ -18,6 +18,7 @@
 //! |---|---|---|
 //! | data model | [`model`], [`duration`] | `Playlist`, `Section`, `Cue`, settings, the duration grammar |
 //! | inheritance | [`mod@resolve`] | playlist, section, cue and built-ins flattened to `ResolvedCue`; resume identity; [`distinct_scenes`] |
+//! | authoring | [`inspect`] | inherited or overridden per field, a selection's shared and mixed fields, set and reset on many cues |
 //! | persistence | [`parse`], [`mod@write`], [`mod@file`] | the TOML format (PLAN section 7.2), with line/column errors |
 //! | generator | [`mod@generate`], [`rng`] | a section from a library snapshot, pure in its seed |
 //! | timeline | [`timeline`], [`schedule`] | every cue's start and length; wall-clock placement |
@@ -47,6 +48,7 @@ pub mod duration;
 pub mod error;
 pub mod file;
 pub mod generate;
+pub mod inspect;
 pub mod merge;
 pub mod model;
 pub mod parse;

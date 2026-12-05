@@ -598,11 +598,13 @@ fn the_operators_output_settings_carry_across_cues_under_a_cues_own_meta() -> Re
         let mut green = Cue::new(SceneRef::Library("green".to_string()));
         green.settings.transition = Some(TransitionSpec::cut());
         section.cues.push(green);
-        // The third cue sets its own hue; master still carries.
+        // The third cue sets its own hue; master still carries. Not 0.5,
+        // which is hue's neutral default since D578: a value equal to the
+        // default reads as unset and the carried one would win.
         let mut blue = Cue::new(SceneRef::Library("blue".to_string()));
         blue.settings.transition = Some(TransitionSpec::cut());
         let mut values = std::collections::BTreeMap::new();
-        values.insert("hue".to_string(), strobe_playlist::ControlValue::Float(0.5));
+        values.insert("hue".to_string(), strobe_playlist::ControlValue::Float(0.7));
         blue.settings.meta = Some(strobe_playlist::MetaOverrides { values });
         section.cues.push(blue);
         playlist.sections.push(section);
@@ -637,7 +639,7 @@ fn the_operators_output_settings_carry_across_cues_under_a_cues_own_meta() -> Re
         );
         assert_eq!(
             cue(2),
-            Some((2, 0.0, 0.5)),
+            Some((2, 0.0, 0.7)),
             "{api:?}: a cue's own meta wins, the rest carries: {seen:?}"
         );
         show.finish();
@@ -1332,6 +1334,58 @@ fn a_show_that_ends_a_second_time_clears_its_resume_point_again() -> Result<()> 
         !file.exists(),
         "an ended show leaves no resume point, the second time too"
     );
+    Ok(())
+}
+
+#[test]
+fn editing_a_playlist_that_has_ended_leaves_it_ended_on_its_last_scene() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = library_of(
+        "edit-ended",
+        &[("red", "{}", RED_SHADER), ("green", "{}", GREEN_SHADER)],
+    )?;
+    let mut rig = Rig::new(&headless)?;
+    let mut playlist = Playlist::new("edit ended");
+    let mut section = Section::new("all");
+    section.cues.push(cue_of("red", 1.0, TransitionSpec::cut()));
+    section
+        .cues
+        .push(cue_of("green", 1.0, TransitionSpec::cut()));
+    playlist.sections.push(section);
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.load(&mut show)?;
+    for _ in 0..(3 * 60) {
+        rig.frame(&mut show);
+    }
+    assert!(show.ended(), "the playlist played out");
+    // "The last scene stays up." The operator, after the show, lengthens
+    // the first cue for tomorrow.
+    let at = strobe_app::show::edit::At { section: 0, cue: 0 };
+    let longer = strobe_app::show::edit::CueEdit::SetDuration(Some(DurationSpec::Seconds(30.0)));
+    let (edited, _) = strobe_app::show::edit::apply(show.playlist(), at, &longer)
+        .map_err(|why| anyhow!("the edit was refused: {why}"))?;
+    show.replace_playlist(edited, &library.library);
+    rig.load(&mut show)?;
+    for _ in 0..30 {
+        rig.frame(&mut show);
+    }
+    assert!(
+        show.ended(),
+        "an edit is not a restart: the show is still over, not back on cue {:?}",
+        show.clock().current().map(|cue| cue + 1)
+    );
+    let centre = live_centre(&rig)?;
+    assert!(
+        centre[1] > 250 && centre[0] == 0,
+        "the last scene is still up: {centre:?}"
+    );
+    // A jump still brings it back.
+    show.command(Command::JumpTo(0));
+    rig.frame(&mut show);
+    assert_eq!(show.clock().current(), Some(0), "jumped back in");
+    show.finish();
     Ok(())
 }
 

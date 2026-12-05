@@ -79,6 +79,19 @@ type Started = Result<Capture, CaptureError>;
 /// The result of listing devices on its own thread.
 type Listed = Result<Vec<DeviceInfo>, String>;
 
+/// The audio clocks that carry on across a change of source (D701, P-09),
+/// and whether each counts beats, whose offset is kept whole.
+const CLOCKS: [(&str, bool); 8] = [
+    ("syn_Time", false),
+    ("syn_BassTime", false),
+    ("syn_MidTime", false),
+    ("syn_MidHighTime", false),
+    ("syn_HighTime", false),
+    ("syn_CurvedTime", false),
+    ("syn_BeatTime", true),
+    ("syn_BPMTwitcher", true),
+];
+
 /// The app's audio input and its settings.
 pub struct AudioInput {
     /// Whether capture was asked for at all (`--audio synthetic` says no).
@@ -100,6 +113,19 @@ pub struct AudioInput {
     pushed_gain: [f32; 2],
     /// The frame handed to the renderer; its vectors are sized once.
     frame: AudioFrame,
+    /// Seconds of the run, advanced once a frame ([`Self::advance`]): the
+    /// synthetic track is evaluated here, not at each caller's scene time,
+    /// so every scene on synthetic audio hears the same moment (D701).
+    run_time: f64,
+    /// Where each clock in [`CLOCKS`] sits in the scalars.
+    clock_slots: [Option<usize>; CLOCKS.len()],
+    /// Added to each clock so it carries on across a change of source
+    /// (D701, P-09): taken at the switch, kept for the rest of the run.
+    clock_offsets: [f32; CLOCKS.len()],
+    /// Each clock as last shown, offset included.
+    clock_shown: [f32; CLOCKS.len()],
+    /// Which source the last frame came from.
+    produced: Option<Source>,
     trail_seconds: f32,
     bpm_index: Option<usize>,
     source: Source,
@@ -270,6 +296,11 @@ impl AudioInput {
             meta_gain: [1.0, 1.0],
             pushed_gain: [1.0, 1.0],
             frame: AudioFrame::silent(layout),
+            run_time: 0.0,
+            clock_slots: CLOCKS.map(|(name, _)| SCALARS.iter().position(|n| *n == name)),
+            clock_offsets: [0.0; CLOCKS.len()],
+            clock_shown: [0.0; CLOCKS.len()],
+            produced: None,
             trail_seconds: layout.trail_seconds,
             bpm_index: SCALARS.iter().position(|name| *name == "syn_BPM"),
             source: Source::Synthetic,
@@ -418,12 +449,23 @@ impl AudioInput {
         }
     }
 
-    /// The audio for the frame at scene time `time`.
-    ///
-    /// Live frames are copied from the analyser's latest snapshot;
-    /// otherwise the synthetic track is evaluated at `time`. No allocation
-    /// and no waiting after the first call.
-    pub fn frame_at(&mut self, time: f32) -> &AudioFrame {
+    /// Advances the run clock the synthetic track is read at, once a frame,
+    /// by the time the app counts as heard (D300, D701).
+    pub fn advance(&mut self, dt: f32) {
+        if dt.is_finite() && dt > 0.0 {
+            self.run_time += f64::from(dt);
+        }
+    }
+
+    /// The audio for this frame. `_time` is the caller's scene time, kept
+    /// for the callers' sake: live frames are the analyser's latest
+    /// snapshot, and the synthetic track is read at the run clock
+    /// ([`Self::advance`]), so a scene that restarts at a cue does not
+    /// restart its audio (D701). Across a change of source every clock in
+    /// [`CLOCKS`] carries on from where it was shown. No allocation and no
+    /// waiting after the first call.
+    pub fn frame_at(&mut self, _time: f32) -> &AudioFrame {
+        let time = self.run_time as f32;
         self.poll_threads();
         let desired = match self.capture.as_ref().map(Capture::state) {
             Some(CaptureState::Running) => Some(Source::Live),
@@ -437,24 +479,66 @@ impl AudioInput {
             }
         }
         match (self.source, self.capture.as_ref()) {
-            (Source::Live, Some(capture)) => capture.snapshot_into(&mut self.frame),
+            (Source::Live, Some(capture)) => {
+                capture.snapshot_into(&mut self.frame);
+                self.carry_clocks(Source::Live);
+            }
             (Source::Live | Source::Synthetic, _) => {
                 strobe_scene::synthetic::fill(time, &mut self.frame.scalars);
                 // The synthetic track has no song structure (D226).
                 self.frame.energy = [0.0; 2];
                 self.frame.downbeat = [0.0; 2];
+                // No analyser: an import's iSampleRate falls back (I-09).
+                self.frame.sample_rate = 0.0;
                 strobe_scene::synthetic::fill_textures(
                     time,
                     &mut self.frame.spectrum,
                     &mut self.frame.level_trail,
                     self.trail_seconds,
                 );
+                // The browser-matched Shadertoy bytes come from the
+                // analyser alone. Left as they were, a fallback from live
+                // capture would freeze them at the last live frame while
+                // every other input moved; empty, the player resamples
+                // them from the synthetic spectrum above. `clear` keeps
+                // the buffer, and the next live snapshot refills it.
+                self.frame.shadertoy.clear();
                 if let Some(ambient) = &self.ambient {
                     ambient.calm(time, &mut self.frame);
                 }
+                self.carry_clocks(Source::Synthetic);
             }
         }
         &self.frame
+    }
+
+    /// Keeps the clocks continuous across a change of `source` (D701, P-09).
+    /// At a switch each clock's offset becomes what was last shown less the
+    /// new source's value, so it carries on from there; a beat clock's
+    /// offset is rounded up to a whole beat, so the count never runs back
+    /// and the beat stays on the beat. Allocates nothing.
+    fn carry_clocks(&mut self, source: Source) {
+        let switched = self.produced.is_some_and(|before| before != source);
+        self.produced = Some(source);
+        for (k, (_, beats)) in CLOCKS.iter().enumerate() {
+            let Some(Some(slot)) = self.clock_slots.get(k).copied() else {
+                continue;
+            };
+            let Some(value) = self.frame.scalars.get_mut(slot) else {
+                continue;
+            };
+            let (Some(offset), Some(shown)) =
+                (self.clock_offsets.get_mut(k), self.clock_shown.get_mut(k))
+            else {
+                continue;
+            };
+            if switched {
+                let gap = *shown - *value;
+                *offset = if *beats { gap.ceil() } else { gap };
+            }
+            *value += *offset;
+            *shown = *value;
+        }
     }
 
     /// Logs a change of source, once, and refreshes the label.
@@ -655,13 +739,17 @@ mod tests {
     use anyhow::Result;
 
     #[test]
-    fn forced_synthetic_audio_is_a_function_of_time() -> Result<()> {
+    fn forced_synthetic_audio_is_a_function_of_the_run_clock() -> Result<()> {
         let mut input = AudioInput::new(false);
         let at_beat = input.frame_at(0.0).scalars.clone();
-        let later = input.frame_at(0.25).scalars.clone();
-        let again = input.frame_at(0.0).scalars.clone();
-        assert_eq!(at_beat, again, "same time, same frame");
-        assert_ne!(at_beat, later, "the track moves");
+        let other_scene = input.frame_at(7.0).scalars.clone();
+        assert_eq!(
+            at_beat, other_scene,
+            "every scene hears the same moment, whatever its own clock (D701)"
+        );
+        input.advance(0.25);
+        let later = input.frame_at(0.0).scalars.clone();
+        assert_ne!(at_beat, later, "the track moves with the run clock");
         assert_eq!(
             input.source(),
             Source::Synthetic,
@@ -672,6 +760,97 @@ mod tests {
             "label: {}",
             input.label()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_audio_leaves_the_shadertoy_texture_to_its_spectrum() -> Result<()> {
+        let mut input = AudioInput::new(false);
+        input.frame.shadertoy.fill(200);
+        let frame = input.frame_at(0.5);
+        assert!(
+            frame.shadertoy.is_empty(),
+            "no stale or silent analyser bytes ({} left), so the player resamples the moving synthetic spectrum",
+            frame.shadertoy.len()
+        );
+        assert!(
+            frame.spectrum.iter().any(|texel| texel[0] > 0.0),
+            "the spectrum it is resampled from moves"
+        );
+        Ok(())
+    }
+
+    /// The clocks of a frame, in [`CLOCKS`] order.
+    fn clocks(input: &AudioInput) -> Vec<f32> {
+        input
+            .clock_slots
+            .iter()
+            .map(|slot| {
+                slot.and_then(|i| input.frame.scalars.get(i).copied())
+                    .unwrap_or(f32::NAN)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_clock_carries_on_across_live_to_synthetic_to_live_an_hour_in() -> Result<()> {
+        // D701, P-09: an hour of synthetic audio, a "live" frame whose clocks
+        // sit somewhere else entirely, then synthetic again. At each switch
+        // every clock must move by less than a frame's step, a beat clock by
+        // a whole beat at most, and never backwards.
+        const FRAME: f32 = 1.0 / 60.0;
+        let mut input = AudioInput::new(false);
+        input.advance(3600.0);
+        input.frame_at(0.0);
+        let before_live = clocks(&input);
+
+        // A live snapshot: every clock far from the synthetic track's.
+        for (k, slot) in input.clock_slots.iter().enumerate() {
+            if let Some(value) = slot.and_then(|i| input.frame.scalars.get_mut(i)) {
+                *value = 12.345 + k as f32 * 100.0;
+            }
+        }
+        input.carry_clocks(Source::Live);
+        let live = clocks(&input);
+        for (k, (name, beats)) in CLOCKS.iter().enumerate() {
+            let (was, now) = (before_live[k], live[k]);
+            assert!(
+                now >= was,
+                "{name} ran back across the switch: {was} -> {now}"
+            );
+            let limit = if *beats { 1.0 } else { FRAME };
+            assert!(
+                now - was <= limit,
+                "{name} jumped {} at the switch to live",
+                now - was
+            );
+            if *beats {
+                let offset = input.clock_offsets[k];
+                assert_eq!(
+                    offset,
+                    offset.round(),
+                    "{name}'s offset is whole beats: {offset}"
+                );
+            }
+        }
+
+        // Back to synthetic a frame later.
+        input.advance(FRAME);
+        input.frame_at(0.0);
+        let back = clocks(&input);
+        for (k, (name, beats)) in CLOCKS.iter().enumerate() {
+            let (was, now) = (live[k], back[k]);
+            assert!(
+                now >= was,
+                "{name} ran back on the way back: {was} -> {now}"
+            );
+            let limit = if *beats { 1.0 } else { FRAME * 4.0 };
+            assert!(
+                now - was <= limit,
+                "{name} jumped {} back to synthetic",
+                now - was
+            );
+        }
         Ok(())
     }
 
@@ -708,6 +887,11 @@ mod tests {
         let mut beat_seen = false;
         for step in 0..240 {
             let t = step as f32 / 60.0;
+            // The synthetic track runs on the run clock (D701).
+            if step > 0 {
+                plain.advance(1.0 / 60.0);
+                calm.advance(1.0 / 60.0);
+            }
             let synthetic = plain.frame_at(t).scalars.clone();
             beat_seen |= synthetic[hits] > 0.1 || synthetic[on_beat] > 0.5;
             let frame = calm.frame_at(t);

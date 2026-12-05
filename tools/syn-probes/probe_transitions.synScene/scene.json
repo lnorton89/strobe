@@ -1,0 +1,16 @@
+{
+  "TITLE": "Probe: transitions",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "Records a hard transition and two smooth families as a strip chart from the first frame, for reading back from a capture. Rows: 0 hard (0.1, 0.3, 0.5, 0.7, 0.9), 1-4 s0..s3 (no DURATION), 5-6 t0, t1 (DURATION 1), 7 fract(TIME), 8 fract(TIME/16), 9 white.",
+  "PASSES": [
+    { "TARGET": "hist", "WIDTH": 256, "HEIGHT": 10, "FIXED_SIZE": true, "FLOAT": true, "DOUBLE_BUFFER": true, "FILTER": "nearest", "WRAP": "clamp" }
+  ],
+  "HARD_TRANSITIONS": [ { "UNIFORM": "hard", "VALUES": [0.1, 0.3, 0.5, 0.7, 0.9] } ],
+  "SMOOTH_TRANSITIONS": [
+    { "UNIFORMS": ["s0", "s1", "s2", "s3"] },
+    { "UNIFORMS": ["t0", "t1"], "DURATION": 1 }
+  ],
+  "CONTROLS": [
+    { "NAME": "freeze", "TYPE": "toggle", "DEFAULT": 0 }
+  ]
+}

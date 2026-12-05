@@ -146,14 +146,20 @@ fn file_hits(scan: &Scan<'_>) -> Vec<Hit> {
     let loops = expr::loops(scan);
     let mut hits: Vec<Hit> = Vec::new();
 
-    // Loop bounds, literal or named.
+    // Loop bounds, literal or named. A name that bounds a loop indexing an
+    // array with its variable is never a candidate, whatever other loops it
+    // bounds: raising it would read past the array, as with a literal bound.
     for found in &loops {
         if let Some(hit) = expr::loop_hit(scan, found) {
             hits.push(hit);
-        } else if scan.is_any_ident(found.bound) && !found.indexes_with_var {
+        } else if scan.is_any_ident(found.bound) {
             let name = scan.t(found.bound);
             for constant in named.iter_mut().filter(|n| n.name == name) {
-                constant.loop_bound = true;
+                if found.indexes_with_var {
+                    constant.safe = false;
+                } else {
+                    constant.loop_bound = true;
+                }
             }
         }
     }
@@ -230,7 +236,8 @@ fn named_hit(named: &consts::Named) -> Option<Hit> {
         return None;
     }
     let loop_count = named.loop_bound;
-    if loop_count && !(4.0..=4096.0).contains(&named.value) {
+    // A count is a whole number (see `expr::loop_hit`).
+    if loop_count && (!(4.0..=4096.0).contains(&named.value) || named.value.fract() != 0.0) {
         return None;
     }
     let name = readable(&named.name);
@@ -491,6 +498,50 @@ vec4 renderMain() {
             "quality group"
         );
         assert_eq!(analysis.candidates[0].value_type, ValueType::Int, "an int");
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_bound_that_is_not_a_whole_number_is_not_a_count() -> Result<()> {
+        let code = "\
+#define REACH 10.5
+vec4 renderMain() {
+    float a = 0.0;
+    for (float t = 0.0; t < REACH; t += 0.5) { a += 0.01; }
+    return vec4(a);
+}
+";
+        let analysis = analyse_one(code)?;
+        assert!(
+            analysis
+                .candidates
+                .iter()
+                .all(|c| !matches!(c.value_type, ValueType::Count | ValueType::Int)),
+            "REACH is not a count of iterations: {:?}",
+            summary(&analysis)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_that_bounds_any_array_indexing_loop_is_never_a_candidate() -> Result<()> {
+        // The second loop alone would make N a count; the first indexes
+        // `w` with its variable, so raising N would read past the array.
+        let code = "\
+#define N 8
+vec4 renderMain() {
+    float w[8];
+    float a = 0.0;
+    for (int i = 0; i < N; i++) { w[i] = float(i); }
+    for (int j = 0; j < N; j++) { a += 0.01; }
+    return vec4(a + w[3]);
+}
+";
+        let got = summary(&analyse_one(code)?);
+        assert!(
+            got.iter().all(|(_, name, _)| name != "n"),
+            "N bounds a loop that indexes an array: {got:?}"
+        );
         Ok(())
     }
 

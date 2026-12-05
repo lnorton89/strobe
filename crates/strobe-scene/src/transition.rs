@@ -15,29 +15,41 @@
 //!   twice as likely.
 //! - **`SMOOTH_TRANSITIONS`**: each family of uniforms has exactly one at 1
 //!   and the rest at 0. A song change picks another member at random and
-//!   crossfades to it, linearly, over the family's `DURATION` seconds.
+//!   fades to it.
 //!
 //! [`Transitions`] holds those values for one loaded scene. The app calls
 //! [`Transitions::fire`] when it hears a song change (or the operator asks
 //! for one) and [`Transitions::step`] once a frame; [`Transitions::values`]
 //! is in [`SceneDef::transition_uniforms`] order, ready for the renderer.
 //!
-//! **A change always changes something.** A hard transition never picks the
-//! entry it is on, and a family never crossfades to the member that is
-//! already on, so a song change is never invisible by chance. SSF says
-//! "randomly chooses a new value"; whether it may repeat is Q33.
+//! **As Synesthesia 1.25.4 does it** (measured on the T480, D703):
 //!
-//! **A crossfade that is interrupted carries on from where it is.** Every
-//! member moves toward its target (1 for the new member, 0 for the rest) at
-//! `1 / DURATION` per second, so an uninterrupted change is exactly the
-//! documented linear crossfade, and a second change mid-fade turns the
-//! picture around without a jump.
+//! - A hard transition draws from **all** its entries, the one it shows
+//!   included, so a song change can leave it where it is (Synesthesia took
+//!   0.1 three presses running). A family never re-picks the member that is
+//!   on: ten presses never did, and a two-member family alternates.
+//! - A family **fades exponentially**: every member moves toward its target
+//!   (1 for the new member, 0 for the rest) with the time constant
+//!   [`TAU_PER_DURATION`] times `DURATION`, 0.427 s at `DURATION` 1, and
+//!   0.207 s with no `DURATION` ([`crate::scene::SMOOTH_DEFAULT_DURATION`]).
+//!   Both were fitted to Synesthesia's frames to within 0.02. That the time
+//!   constant scales with `DURATION` is checked at 1 only (Q33). A second
+//!   change mid-fade turns the picture around without a jump; `DURATION` 0
+//!   cuts.
 //!
 //! Before the first change a scene shows its first value and its first
-//! family member, as it did before transitions ran. Nothing here
+//! family member, as Synesthesia does at every load. Nothing here
 //! allocates after [`Transitions::new`].
 
 use crate::scene::SceneDef;
+
+/// A family's fade time constant per second of `DURATION`: Synesthesia's
+/// fade at `DURATION` 1 is `1 - exp(-t / 0.427)` (D703).
+pub const TAU_PER_DURATION: f32 = 0.427;
+
+/// How close a fading member must come to its target to land on it, so a
+/// finished fade is exactly one-hot.
+const LANDED: f32 = 1.0 / 1024.0;
 
 /// One hard transition's state.
 #[derive(Debug, Clone)]
@@ -57,7 +69,7 @@ struct Smooth {
     first: usize,
     /// How many members, at least one.
     len: usize,
-    /// Seconds a full crossfade takes; `0` cuts.
+    /// The family's `DURATION`, in seconds; `0` cuts.
     duration: f32,
     /// The member that is on, or fading in.
     on: usize,
@@ -115,18 +127,20 @@ impl Transitions {
     }
 
     /// Whether a song change can change anything: some hard transition has
-    /// two entries, or some family two members.
+    /// two different values, or some family two members.
     pub fn can_change(&self) -> bool {
-        self.hard.iter().any(|h| h.values.len() > 1) || self.smooth.iter().any(|s| s.len > 1)
+        self.hard
+            .iter()
+            .any(|h| h.values.iter().any(|v| h.values.first() != Some(v)))
+            || self.smooth.iter().any(|s| s.len > 1)
     }
 
-    /// A song change: every hard transition jumps to another entry and every
-    /// family starts crossfading to another member.
+    /// A song change: every hard transition jumps to a random entry (maybe
+    /// the one it is on) and every family starts fading to another member.
     pub fn fire(&mut self) {
         for index in 0..self.hard.len() {
             let len = self.hard[index].values.len();
-            let current = self.hard[index].current;
-            let next = self.other_than(current, len);
+            let next = (self.next_u64() % len.max(1) as u64) as usize;
             let hard = &mut self.hard[index];
             hard.current = next;
             if let (Some(value), Some(slot)) = (
@@ -151,14 +165,18 @@ impl Transitions {
             let Some(members) = self.values.get_mut(family.first..family.first + family.len) else {
                 continue;
             };
-            let reach = if family.duration > 0.0 {
-                dt / family.duration
+            let tau = family.duration * TAU_PER_DURATION;
+            let share = if tau > 0.0 {
+                1.0 - (-dt / tau).exp()
             } else {
                 1.0
             };
             for (i, value) in members.iter_mut().enumerate() {
                 let target = if i == family.on { 1.0 } else { 0.0 };
-                *value += (target - *value).clamp(-reach, reach);
+                *value += (target - *value) * share;
+                if (target - *value).abs() < LANDED {
+                    *value = target;
+                }
             }
         }
     }
@@ -214,67 +232,109 @@ mod tests {
     }
 
     #[test]
-    fn a_hard_transition_always_jumps_to_another_listed_value() -> Result<()> {
+    fn a_hard_transition_draws_from_every_entry_and_may_stay_put() -> Result<()> {
+        // Synesthesia took 0.1 on three presses running (D703).
         let mut transitions = Transitions::new(&scene(GLITCH)?, 1);
-        let mut seen = Vec::new();
-        for _ in 0..200 {
+        let (mut seen, mut stayed) = (Vec::new(), 0);
+        for _ in 0..300 {
             let before = transitions.values()[0];
             transitions.fire();
             let after = transitions.values()[0];
-            assert_ne!(before, after, "a change never stays put");
             assert!(
                 [90.0, 30.0, 200.0].contains(&after),
                 "{after} is one of the listed values"
             );
+            stayed += usize::from(before == after);
             if !seen.contains(&after) {
                 seen.push(after);
             }
         }
         assert_eq!(seen.len(), 3, "every value comes up: {seen:?}");
+        assert!(
+            (60..140).contains(&stayed),
+            "about one change in three keeps its value: {stayed} of 300"
+        );
         Ok(())
     }
 
     #[test]
-    fn a_value_listed_twice_still_changes_entry() -> Result<()> {
-        let def = scene(r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [1, 1, -1]} ] }"#)?;
-        let mut transitions = Transitions::new(&def, 3);
-        let mut ones = 0;
-        for _ in 0..300 {
+    fn a_value_listed_twice_is_twice_as_likely() -> Result<()> {
+        let def = scene(r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [2, 1, 1, 3]} ] }"#)?;
+        let (mut ones, mut others) = (0, 0);
+        for seed in 0..800 {
+            let mut transitions = Transitions::new(&def, seed);
             transitions.fire();
-            if transitions.values()[0] == 1.0 {
-                ones += 1;
+            match transitions.values()[0] {
+                1.0 => ones += 1,
+                2.0 | 3.0 => others += 1,
+                other => return Err(anyhow::anyhow!("{other} is not a listed value")),
             }
         }
-        // From entry 0 or 1 the draw is between the other two (one `1`, one
-        // `-1`); from entry 2 it is between the two `1`s. Both values come up.
         assert!(
-            (100..300).contains(&ones),
-            "the doubled value is likelier but not certain: {ones} of 300"
+            (320..480).contains(&ones) && (320..480).contains(&others),
+            "`1` half the time, `2` and `3` the other half: {ones} and {others}"
+        );
+        let same = scene(r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [3, 3]} ] }"#)?;
+        assert!(
+            !Transitions::new(&same, 1).can_change(),
+            "one value listed twice has nothing to change to"
         );
         Ok(())
     }
 
     #[test]
-    fn a_family_crossfades_linearly_over_its_duration() -> Result<()> {
-        let mut transitions = Transitions::new(&scene(GLITCH)?, 5);
+    fn a_family_never_repicks_the_member_that_is_on() -> Result<()> {
+        let mut transitions = Transitions::new(&scene(GLITCH)?, 3);
+        for _ in 0..100 {
+            let on = transitions.values()[2..6].iter().position(|&v| v == 1.0);
+            transitions.fire();
+            transitions.step(100.0);
+            let next = transitions.values()[2..6].iter().position(|&v| v == 1.0);
+            assert!(next.is_some(), "a member lands: {:?}", transitions.values());
+            assert_ne!(on, next, "the family moved to another member");
+        }
+        Ok(())
+    }
+
+    /// The incoming member of a two-member family `t` seconds into a fade.
+    fn incoming_after(json: &str, t: f32) -> Result<f32> {
+        let mut transitions = Transitions::new(&scene(json)?, 9);
         transitions.fire();
-        let family = &transitions.values()[2..6];
-        assert_eq!(family, &[1.0, 0.0, 0.0, 0.0], "nothing moves before a step");
-        transitions.step(5.0);
-        let half = &transitions.values()[2..6];
-        assert!((half[0] - 0.5).abs() < 1e-6, "halfway out: {half:?}");
-        let rising: Vec<f32> = half[1..].iter().copied().filter(|&v| v > 0.0).collect();
-        assert_eq!(rising.len(), 1, "one new member fades in: {half:?}");
-        assert!((rising[0] - 0.5).abs() < 1e-6, "halfway in: {half:?}");
-        transitions.step(5.0);
-        let done = &transitions.values()[2..6];
-        assert_eq!(done[0], 0.0, "the old member is off: {done:?}");
+        // Steps of a sixtieth, as a frame loop takes them.
+        let frames = (t * 60.0).round() as usize;
+        for _ in 0..frames {
+            transitions.step(1.0 / 60.0);
+        }
+        Ok(transitions.values()[1])
+    }
+
+    #[test]
+    fn a_family_fades_as_synesthesias_frames_do() -> Result<()> {
+        // Samples of the T480's capture `transitions-press-03` (D703): the
+        // incoming member, in seconds after the press.
+        let one = r#"{ "SMOOTH_TRANSITIONS": [ {"UNIFORMS": ["a", "b"], "DURATION": 1} ] }"#;
+        let none = r#"{ "SMOOTH_TRANSITIONS": [ {"UNIFORMS": ["a", "b"]} ] }"#;
+        for (t, measured_one, measured_none) in [
+            (0.122_f32, 0.239_f32, 0.435_f32),
+            (0.255, 0.455, 0.714),
+            (0.494, 0.698, 0.914),
+            (0.780, 0.843, 0.980),
+        ] {
+            let (ours_one, ours_none) = (incoming_after(one, t)?, incoming_after(none, t)?);
+            assert!(
+                (ours_one - measured_one).abs() < 0.03,
+                "DURATION 1 at {t} s: {ours_one} against {measured_one}"
+            );
+            assert!(
+                (ours_none - measured_none).abs() < 0.03,
+                "no DURATION at {t} s: {ours_none} against {measured_none}"
+            );
+        }
         assert_eq!(
-            done.iter().filter(|&&v| v == 1.0).count(),
-            1,
-            "exactly one member is on: {done:?}"
+            incoming_after(one, 5.0)?,
+            1.0,
+            "a finished fade lands exactly"
         );
-        assert_eq!(done.iter().sum::<f32>(), 1.0, "one-hot: {done:?}");
         Ok(())
     }
 
@@ -285,46 +345,32 @@ mod tests {
         let mut transitions = Transitions::new(&def, 9);
         transitions.fire();
         transitions.step(0.5);
-        assert_eq!(
-            transitions.values(),
-            &[0.75, 0.25],
-            "a quarter of the way to b"
+        let midway = transitions.values().to_vec();
+        assert!(
+            midway[1] > 0.3 && midway[1] < 0.6,
+            "part of the way to b: {midway:?}"
         );
         transitions.fire();
         assert_eq!(
             transitions.values(),
-            &[0.75, 0.25],
+            &midway[..],
             "no jump at the second change"
         );
-        transitions.step(0.5);
-        assert_eq!(
-            transitions.values(),
-            &[1.0, 0.0],
-            "back to a, at the same rate"
-        );
+        transitions.step(10.0);
+        assert_eq!(transitions.values(), &[1.0, 0.0], "back to a");
         Ok(())
     }
 
     #[test]
-    fn a_zero_duration_cuts_and_a_missing_one_takes_three_seconds() -> Result<()> {
-        let def = scene(
-            r#"{ "SMOOTH_TRANSITIONS": [
-                {"UNIFORMS": ["a", "b"], "DURATION": 0},
-                {"UNIFORMS": ["c", "d"]}
-            ] }"#,
-        )?;
+    fn a_zero_duration_cuts() -> Result<()> {
+        let def =
+            scene(r#"{ "SMOOTH_TRANSITIONS": [ {"UNIFORMS": ["a", "b"], "DURATION": 0} ] }"#)?;
         let mut transitions = Transitions::new(&def, 2);
         transitions.fire();
         assert_eq!(
-            &transitions.values()[..2],
+            transitions.values(),
             &[0.0, 1.0],
             "a cut lands at the change"
-        );
-        transitions.step(1.5);
-        assert_eq!(
-            &transitions.values()[2..],
-            &[0.5, 0.5],
-            "halfway at 1.5 s of 3"
         );
         Ok(())
     }

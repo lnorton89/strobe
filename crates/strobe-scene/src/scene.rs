@@ -189,13 +189,14 @@ pub struct SmoothTransition {
     pub first: usize,
     /// How many uniforms the family has, at least one.
     pub len: usize,
-    /// The crossfade's length in seconds, `0` for a cut.
+    /// The family's `DURATION` in seconds, `0` for a cut; the fade's time
+    /// constant is this times [`crate::transition::TAU_PER_DURATION`].
     pub duration: f32,
 }
 
-/// A family's crossfade when `DURATION` is left out. SSF documents no
-/// default; three seconds is its own example's (Q33, D489).
-pub const SMOOTH_DEFAULT_DURATION: f32 = 3.0;
+/// The `DURATION` a family takes when it gives none: the one whose fade has
+/// Synesthesia's measured time constant without one, 0.207 s (D703).
+pub const SMOOTH_DEFAULT_DURATION: f32 = 0.207 / crate::transition::TAU_PER_DURATION;
 
 /// A validated scene.
 #[derive(Debug, Clone, PartialEq)]
@@ -311,13 +312,13 @@ impl SceneDef {
         let mut hard_transitions = Vec::new();
         let mut smooth_transitions = Vec::new();
         for hard in &raw.hard_transitions {
-            let values: Vec<f32> = hard
-                .values
-                .iter()
-                .copied()
-                .filter(|v| v.is_finite())
-                .collect();
-            if !values.is_empty() {
+            let values = crate::json::finite_values(
+                &format!("hard transition `{}`", hard.uniform.trim()),
+                &hard.values,
+            );
+            // A list of nothing but overflow has nothing to pick among: no
+            // transition, as before, rather than a jump to 0 every time.
+            if hard.values.iter().any(|value| value.is_finite()) {
                 hard_transitions.push(HardTransition {
                     slot: transition_uniforms.len(),
                     values: values.clone(),
@@ -334,7 +335,7 @@ impl SceneDef {
                     first: transition_uniforms.len(),
                     len: smooth.uniforms.len(),
                     // A negative length is a cut; a missing or unreadable
-                    // one is SSF's example's.
+                    // one fades as Synesthesia's does without one.
                     duration: smooth
                         .duration
                         .filter(|d| d.is_finite())
@@ -636,7 +637,8 @@ fn is_literal(raw: Option<&RawSize>) -> bool {
 /// refused anything below one pixel or not finite.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "a pass dimension is a few thousand pixels at most"
+    reason = "the cast saturates, so a huge size is i32::MAX, never wrapped; the \
+              renderer refuses a fixed pass past GL_MAX_TEXTURE_SIZE (D410)"
 )]
 fn fixed_pixels(pixels: f32) -> i32 {
     (pixels.round() as i32).max(1)
@@ -701,6 +703,33 @@ mod tests {
         // What the editor's reload check (D263) parses, not only the loader.
         let def = SceneDef::parse("\u{feff}{ \"TITLE\": \"marked\" }", "folder")?;
         assert_eq!(def.title, "marked", "read past the mark");
+        Ok(())
+    }
+
+    #[test]
+    fn a_hard_transition_value_too_big_for_f32_falls_back_to_zero() -> Result<()> {
+        // 1e40 reads as an infinite f32; kept, it would reach the shader
+        // as `inf` (D721).
+        let def = SceneDef::parse(
+            r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [1e40, 3, -1e40]} ] }"#,
+            "s",
+        )?;
+        let hard = def.hard_transitions.first().map(|h| h.values.clone());
+        assert_eq!(
+            hard,
+            Some(vec![0.0, 3.0, 0.0]),
+            "every entry kept, overflow as 0"
+        );
+        let initial = def.transition_uniforms.first().map(|t| t.initial);
+        assert_eq!(initial, Some(0.0), "the first entry is the fallback");
+        let none = SceneDef::parse(
+            r#"{ "HARD_TRANSITIONS": [ {"UNIFORM": "d", "VALUES": [1e40, -1e40]} ] }"#,
+            "s",
+        )?;
+        assert!(
+            none.hard_transitions.is_empty(),
+            "a list of nothing but overflow is no transition"
+        );
         Ok(())
     }
 

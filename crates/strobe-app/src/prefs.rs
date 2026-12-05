@@ -55,7 +55,10 @@ pub const LONGEST: Duration = Duration::from_secs(5);
 /// The file's format version. 2 (D281): the inspector's width is the side
 /// panel's, and 0 means it follows the window; a version-1 width was the
 /// old inspector's and is dropped on reading ([`Prefs::from_text`]).
-const VERSION: u32 = 2;
+/// 3 (D715): `reduced_motion` is written only once the operator has chosen;
+/// a version-2 file always wrote it, so its `false` meant "never touched"
+/// and is read as no choice, leaving the system's setting to decide.
+const VERSION: u32 = 3;
 
 /// One pane's saved state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,8 +123,10 @@ pub struct Prefs {
     pub theme: String,
     /// Draw Strobe's own title bar instead of the system's (D132).
     pub custom_title_bar: bool,
-    /// Reduce motion: no transitions, no overshoot.
-    pub reduced_motion: bool,
+    /// Reduce motion: no transitions, no overshoot. `None` until the
+    /// operator flips the switch: the system's own setting decides (D715).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduced_motion: Option<bool>,
     /// How tightly the window is packed (D220): `comfortable` or
     /// `compact`.
     pub density: String,
@@ -142,6 +147,8 @@ pub struct Prefs {
     pub layouts: BTreeMap<String, Layout>,
     /// The library's other scene folders (D538).
     pub scene_folders: SceneFoldersPref,
+    /// The watched drop folder (D712), off by default.
+    pub drop_folder: DropFolderPref,
     /// The side panel's tab (D283): `controls`, `playlist` or `presets`.
     /// Empty means the default.
     pub side_tab: String,
@@ -266,6 +273,19 @@ pub struct SceneFoldersPref {
     pub folders: Vec<String>,
 }
 
+/// The watched drop folder (D712): the folder as typed, and whether it is
+/// watched. Saved only when the app accepted it. A file from before has
+/// none and watches nothing; D265's old `[watch]` table is not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DropFolderPref {
+    /// The folder; empty for none. A relative one is found as the library
+    /// folder is (`library::resolve`).
+    pub folder: String,
+    /// Whether it is watched.
+    pub enabled: bool,
+}
+
 impl SceneFoldersPref {
     /// The folder a file from before lists: `user-scenes`, the private
     /// scene folder beside `scenes` (D532).
@@ -367,7 +387,7 @@ impl Default for Prefs {
             &Panes::default(),
             "strobe",
             default_custom_title_bar(),
-            false,
+            None,
             BrowserPref::default(),
             Vec::new(),
         )
@@ -380,7 +400,7 @@ impl Prefs {
         panes: &Panes,
         theme: &str,
         custom_title_bar: bool,
-        reduced_motion: bool,
+        reduced_motion: Option<bool>,
         browser: BrowserPref,
         collapsed_groups: Vec<String>,
     ) -> Self {
@@ -399,6 +419,7 @@ impl Prefs {
             recent_playlists: Vec::new(),
             layouts: BTreeMap::new(),
             scene_folders: SceneFoldersPref::default(),
+            drop_folder: DropFolderPref::default(),
             side_tab: String::new(),
             library_page: String::new(),
             synesthesia: SynesthesiaPref::default(),
@@ -462,6 +483,9 @@ impl Prefs {
                     side.width = 0.0;
                 }
             }
+        }
+        if self.version < 3 && self.reduced_motion == Some(false) {
+            self.reduced_motion = None;
         }
         self.version = VERSION;
     }
@@ -664,7 +688,7 @@ mod tests {
             &panes,
             "graphite",
             false,
-            true,
+            Some(true),
             BrowserPref {
                 query: "tunnel".to_string(),
                 filter: "failed".to_string(),
@@ -683,6 +707,10 @@ mod tests {
         prefs.last_scene = "05-domain-warp".to_string();
         prefs.scene_folders = SceneFoldersPref {
             folders: vec!["D:\\VJ\\friends".to_string(), "user-scenes".to_string()],
+        };
+        prefs.drop_folder = DropFolderPref {
+            folder: "D:\\Downloads\\shaders".to_string(),
+            enabled: true,
         };
         prefs.synesthesia = SynesthesiaPref { show: false };
         prefs.prerender = PrerenderPref { enabled: false };
@@ -721,7 +749,7 @@ mod tests {
             &dragged,
             "strobe",
             false,
-            false,
+            None,
             BrowserPref::default(),
             Vec::new(),
         );
@@ -751,6 +779,35 @@ mod tests {
             layout.is_some_and(|panes| panes.side_follows()),
             "and in a saved layout"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_two_motion_off_is_no_choice_so_the_system_decides() -> Result<()> {
+        let old = Prefs::from_text(
+            "version = 2
+reduced_motion = false
+",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert_eq!(old.reduced_motion, None, "the old default is not a choice");
+        let chose = Prefs::from_text(
+            "version = 2
+reduced_motion = true
+",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert_eq!(chose.reduced_motion, Some(true), "an old true was a choice");
+        let mut prefs = Prefs {
+            reduced_motion: Some(false),
+            ..Prefs::default()
+        };
+        let back = Prefs::from_text(&prefs.to_text().map_err(anyhow::Error::msg)?)
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(back.reduced_motion, Some(false), "a new false is kept");
+        prefs.reduced_motion = None;
+        let text = prefs.to_text().map_err(anyhow::Error::msg)?;
+        assert!(!text.contains("reduced_motion"), "no choice is not written");
         Ok(())
     }
 
@@ -817,6 +874,11 @@ width = 0.0
         assert!(
             emptied.scene_folders.folders.is_empty(),
             "a list the person emptied stays empty, and the old [watch] table is ignored"
+        );
+        assert_eq!(
+            (prefs.drop_folder.clone(), emptied.drop_folder),
+            (DropFolderPref::default(), DropFolderPref::default()),
+            "no drop folder is watched by a file from before, nor by D265's old table"
         );
         assert!(
             prefs.synesthesia.show,

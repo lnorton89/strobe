@@ -171,6 +171,9 @@ pub struct Evaluated {
     pub mappings: Vec<Resolution>,
     /// One per macro (pinned or not), in order.
     pub macros: Vec<Resolution>,
+    /// One per macro, in order: what it reaches and which macros fight it
+    /// for the same control (D713).
+    pub inspections: Vec<strobe_io::macros::Inspection>,
 }
 
 /// Show control.
@@ -642,6 +645,7 @@ impl Remote {
             command_known: &known,
         };
         let conflicts = conflicting(&self.engine.mappings);
+        let inspections = strobe_io::macros::inspect(&self.engine.macros, scene, meta);
         let mappings = self
             .engine
             .mappings
@@ -668,7 +672,8 @@ impl Remote {
             .macros
             .all()
             .iter()
-            .map(|found| {
+            .enumerate()
+            .map(|(position, found)| {
                 let target = Target::Macro { id: found.id };
                 if !found.enabled {
                     return layer(State::Disabled, "switched off");
@@ -686,10 +691,32 @@ impl Remote {
                         "its source is also mapped to something else",
                     );
                 }
-                resolve(&target, &scope)
+                let resolution = resolve(&target, &scope);
+                // Two macros writing one control fight (D713): said
+                // whenever both would act now.
+                let rivals = inspections
+                    .get(position)
+                    .map(|i| i.conflicts.as_slice())
+                    .unwrap_or_default();
+                if resolution.state == State::Resolved && !rivals.is_empty() {
+                    let names: Vec<String> = rivals
+                        .iter()
+                        .filter_map(|id| self.engine.macros.get(*id))
+                        .map(|m| format!("\"{}\"", m.name))
+                        .collect();
+                    return Resolution {
+                        state: State::Conflict,
+                        reason: format!("macro {} drives the same control", names.join(", ")),
+                    };
+                }
+                resolution
             })
             .collect();
-        Evaluated { mappings, macros }
+        Evaluated {
+            mappings,
+            macros,
+            inspections,
+        }
     }
 
     /// The mappings that drive macro `id`, directly or by naming the same
@@ -981,6 +1008,67 @@ mod tests {
         assert!(out.is_empty(), "nothing");
         remote.finish();
         std::fs::remove_dir_all(&dir).map_err(|e| anyhow!(e))?;
+        Ok(())
+    }
+    #[test]
+    fn macro_states_and_order_come_back_after_a_restart() -> Result<()> {
+        use strobe_io::Macro;
+        let dir = dir("macro-states")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        remote
+            .engine
+            .macros
+            .add(Macro::new("Speed", Target::control("speed")));
+        remote
+            .engine
+            .macros
+            .add(Macro::new("Gone", Target::control("warp")));
+        let rival = remote
+            .engine
+            .macros
+            .add(Macro::new("Also speed", Target::control("velocity")));
+        remote
+            .engine
+            .macros
+            .set_aliases(rival, vec!["speed".into()]);
+        // Dragged to the top.
+        remote.engine.macros.move_to(rival, 0);
+        remote.finish();
+
+        let remote = Remote::new(&dir, &quiet(), Instant::now());
+        let names: Vec<&str> = remote
+            .engine
+            .macros
+            .all()
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Also speed", "Speed", "Gone"], "the order");
+        let raw: strobe_scene::json::RawControl =
+            serde_json::from_str(r#"{ "NAME": "speed", "TYPE": "slider" }"#)?;
+        let scene = ControlBank::new(vec![strobe_scene::control::ControlDef::from_raw(&raw)?])?;
+        let states: Vec<State> = remote
+            .evaluate(Some(&scene), None, &[])
+            .macros
+            .iter()
+            .map(|r| r.state)
+            .collect();
+        assert_eq!(
+            states,
+            vec![State::Conflict, State::Conflict, State::Unavailable],
+            "the two on one control conflict; the missing one is kept, unavailable"
+        );
+        let idle: Vec<State> = remote
+            .evaluate(None, None, &[])
+            .macros
+            .iter()
+            .map(|r| r.state)
+            .collect();
+        assert!(
+            idle.iter().all(|s| *s == State::Unavailable),
+            "with no scene none conflicts and none is dropped: {idle:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

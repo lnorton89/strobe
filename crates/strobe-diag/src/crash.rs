@@ -45,7 +45,8 @@
 //!
 //! ## What the app must do
 //!
-//! 1. First thing in `main()`, before anything else:
+//! 1. First thing in `main()`, after only [`notify::set_notifier`] (the
+//!    monitor reports with it):
 //!    `if run_monitor_if_requested(std::env::args_os()) { return; }`
 //! 2. On the **main thread**, call [`start_monitor`] and keep the returned
 //!    handle alive until exit. Attaching on the main thread is what gives
@@ -67,8 +68,9 @@
 //!
 //! ## Platform notes
 //!
-//! The socket is a Linux abstract-namespace socket, or a Unix-domain socket
-//! file in the temp directory elsewhere. On Windows that needs Windows 10
+//! The socket is a Linux abstract-namespace socket, or elsewhere a
+//! Unix-domain socket file in [`paths::sockets_dir`] (the temp directory
+//! when that path is too long for a socket name). On Windows that needs Windows 10
 //! version 1803 or later. `std::process::abort()` on Windows compiles to a
 //! fast-fail that bypasses exception filters, so an abort there leaves no
 //! minidump; a *panic* still leaves its text report, which is written
@@ -125,6 +127,11 @@ const FAILURE_TAIL: usize = 20;
 const FAILURE_SEPARATOR: char = '\u{1e}';
 
 /// Message kinds on the minidumper channel (user kinds start at 0).
+/// The most bytes one crash message carries. `minidumper` asks for
+/// messages well under 64 KiB: on Linux a bigger one fails outright, and
+/// on Windows' stream socket the server reads it in one call.
+const MESSAGE_CAP: usize = 32 * 1024;
+
 const KIND_CONTEXT: u32 = 1;
 const KIND_FAILURES: u32 = 2;
 const KIND_LOG: u32 = 3;
@@ -322,10 +329,30 @@ where
     false
 }
 
+/// The file in the crashes folder the monitor's own trouble is appended to.
+const MONITOR_LOG: &str = "monitor.log";
+
 /// The monitor has no logger of its own (it must not rotate the app's
-/// session logs away), so its own trouble goes to stderr.
+/// session logs away), so its own trouble goes to `crashes/monitor.log`
+/// (and to its stderr, which the app nulls).
 fn write_stderr(message: &str) {
+    write_trouble(&paths::crashes_dir(), message);
+}
+
+/// Writes the monitor's own trouble where it can be read.
+fn write_trouble(dir: &Path, message: &str) {
+    // The monitor's stderr is null (it must not flash a console over the
+    // show), so the file is the copy anyone will read. Best effort both.
     writeln!(std::io::stderr(), "{message}").ok();
+    let written = fs::create_dir_all(dir).and_then(|()| {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(MONITOR_LOG))?;
+        writeln!(file, "{} {message}", crate::clock::Utc::now().iso())
+    });
+    // Nowhere else to say it: the stderr copy above was the other try.
+    written.ok();
 }
 
 fn run_monitor(name: &str) {
@@ -406,15 +433,17 @@ impl MonitorState {
         // An abort that followed a panic: the panic hook already wrote and
         // announced the report. Point it at the dump and stay quiet.
         if let Some(panic_report) = &self.received.panic_report {
-            if let Some(dump) = &dump {
-                append(
-                    panic_report,
-                    &format!(
-                        "\nMinidump of the abort that followed: {}\n",
-                        file_name(dump)
-                    ),
-                );
-            }
+            let line = match (&dump, &dump_error) {
+                (Some(dump), _) => format!(
+                    "\nMinidump of the abort that followed: {}\n",
+                    file_name(dump)
+                ),
+                (None, Some(error)) => {
+                    format!("\nMinidump of the abort that followed NOT WRITTEN: {error}\n")
+                }
+                (None, None) => String::new(),
+            };
+            append(panic_report, &line);
             return None;
         }
 
@@ -432,7 +461,7 @@ impl MonitorState {
                 .and_then(|stem| report::write_text(dir, &stem, &report.render())),
         };
         let report_path = written
-            .map_err(|error| write_stderr(&format!("strobe crash monitor: report: {error}")))
+            .map_err(|error| write_trouble(dir, &format!("strobe crash monitor: report: {error}")))
             .ok();
         Some(CrashNotice {
             kind: CrashKind::Native,
@@ -453,6 +482,24 @@ impl MonitorHandler {
     fn state(&self) -> std::sync::MutexGuard<'_, MonitorState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Claims the dump's stem (the panic report's, when one came first)
+    /// and creates its file in `dir`.
+    fn create_in(dir: &Path, state: &mut MonitorState) -> std::io::Result<(File, PathBuf)> {
+        let stem = match state
+            .received
+            .panic_report
+            .as_deref()
+            .and_then(Path::file_stem)
+        {
+            Some(stem) => stem.to_string_lossy().into_owned(),
+            None => report::claim_stem(dir)?,
+        };
+        let path = dir.join(format!("{stem}.dmp"));
+        let file = File::create(&path)?;
+        state.stem = Some(stem);
+        Ok((file, path))
+    }
 }
 
 fn append(path: &Path, text: &str) {
@@ -466,19 +513,16 @@ fn append(path: &Path, text: &str) {
 impl ServerHandler for MonitorHandler {
     fn create_minidump_file(&self) -> Result<(File, PathBuf), std::io::Error> {
         let mut state = self.state();
-        let stem = match state
-            .received
-            .panic_report
-            .as_deref()
-            .and_then(Path::file_stem)
-        {
-            Some(stem) => stem.to_string_lossy().into_owned(),
-            None => report::claim_stem(&self.dir)?,
-        };
-        let path = self.dir.join(format!("{stem}.dmp"));
-        let file = File::create(&path)?;
-        state.stem = Some(stem);
-        Ok((file, path))
+        // `minidumper` never calls `on_minidump_created` when this fails,
+        // so the failure is recorded here or the crash leaves no trace.
+        let created = Self::create_in(&self.dir, &mut state);
+        if let Err(error) = &created {
+            state.dump = Some(Err(format!(
+                "the dump file could not be made in {}: {error}",
+                self.dir.display()
+            )));
+        }
+        created
     }
 
     /// Records the outcome and stops the server. The report and the notice
@@ -522,7 +566,6 @@ impl ServerHandler for MonitorHandler {
 pub struct MonitorHandle {
     _handler: CrashHandler,
     child: Arc<Mutex<Child>>,
-    pid: u32,
     /// Dropping this stops the watcher thread; see [`watch_monitor`].
     stop_watch: Option<Sender<()>>,
     client: Arc<OnceLock<Client>>,
@@ -547,11 +590,6 @@ impl MonitorHandle {
             std::thread::sleep(CONNECT_RETRY);
         }
         self.is_connected()
-    }
-
-    /// The monitor process id.
-    pub fn monitor_pid(&self) -> u32 {
-        self.pid
     }
 }
 
@@ -612,13 +650,11 @@ pub fn start_monitor() -> Option<MonitorHandle> {
         child.id()
     );
     spawn_connector(Arc::clone(&client), name);
-    let pid = child.id();
     let child = Arc::new(Mutex::new(child));
     let stop_watch = spawn_watcher(Arc::clone(&child));
     Some(MonitorHandle {
         _handler: handler,
         child,
-        pid,
         stop_watch,
         client,
     })
@@ -780,9 +816,40 @@ fn spawn_connector(slot: Arc<OnceLock<Client>>, name: String) {
     }
 }
 
+/// The newest of `parts` joined by `separator` (old behaviour: all).
+fn newest_within(parts: &[String], separator: &str, cap: usize) -> String {
+    // Oldest parts go first; the newest is what the crash is about.
+    let mut kept = 0_usize;
+    let mut bytes = 0_usize;
+    for part in parts.iter().rev() {
+        let more = part.len() + if kept == 0 { 0 } else { separator.len() };
+        if bytes + more > cap {
+            break;
+        }
+        bytes += more;
+        kept += 1;
+    }
+    if kept == 0 {
+        // One part bigger than the cap: its end, cut on a char boundary.
+        let Some(last) = parts.last() else {
+            return String::new();
+        };
+        let mut start = last.len().saturating_sub(cap);
+        while !last.is_char_boundary(start) {
+            start += 1;
+        }
+        return last[start..].to_string();
+    }
+    parts[parts.len() - kept..].join(separator)
+}
+
 /// Runs in the compromised context. Sends what the monitor needs to write
 /// a useful report, then asks it for the minidump. It takes no lock it
-/// might have to wait for (`try_*` everywhere), and never logs.
+/// might have to wait for (`try_*` everywhere), and never logs. It does
+/// allocate (formatting, the snapshots) and `ping` waits for the monitor
+/// without a timeout: a crash inside the allocator with its lock held
+/// would stop here before the dump is asked for. Asking first would lose
+/// the report's context, which the monitor reads before it dumps.
 fn on_crash(client: &OnceLock<Client>, crash: &CrashContext) -> CrashEventResult {
     let Some(client) = client.get() else {
         return CrashEventResult::Handled(false);
@@ -800,13 +867,20 @@ fn on_crash(client: &OnceLock<Client>, crash: &CrashContext) -> CrashEventResult
         .collect();
     // Inside the crash handler: each message is best effort.
     client
-        .send_message(KIND_FAILURES, failures.join(&FAILURE_SEPARATOR.to_string()))
+        .send_message(
+            KIND_FAILURES,
+            newest_within(&failures, &FAILURE_SEPARATOR.to_string(), MESSAGE_CAP),
+        )
         .ok();
     // Inside the crash handler: each message is best effort.
     client
         .send_message(
             KIND_LOG,
-            logger::try_recent_lines(panic_hook::LOG_TAIL).join("\n"),
+            newest_within(
+                &logger::try_recent_lines(panic_hook::LOG_TAIL),
+                "\n",
+                MESSAGE_CAP,
+            ),
         )
         .ok();
     if let Some(path) = panic_hook::last_report() {
@@ -1044,6 +1118,7 @@ mod tests {
 
     #[test]
     fn a_lost_monitor_becomes_one_diagnostics_failure() -> Result<()> {
+        let _turn = crate::test_turns::failures();
         report_monitor_gone("exit status: 7");
         let reported = failure::recent(failure::KEPT)
             .iter()
@@ -1056,6 +1131,98 @@ mod tests {
                 "missing `{needle}` in:\n{reported}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_dump_file_that_cannot_be_made_is_still_reported() -> Result<()> {
+        let base =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-nodump", std::process::id()));
+        fs::create_dir_all(&base)?;
+        // A file where the crashes folder should be: nothing can go in it.
+        let blocker = base.join("not-a-dir");
+        fs::write(&blocker, b"")?;
+        let handler = MonitorHandler {
+            dir: blocker.join("crashes"),
+            connected: Arc::new(AtomicBool::new(true)),
+            state: Arc::new(Mutex::new(MonitorState::default())),
+        };
+        handler
+            .state()
+            .received
+            .apply(KIND_CRASH_INFO, b"native crash: SIGSEGV");
+        let created = handler.create_minidump_file();
+        let notice = handler.state().finish(&handler.dir);
+        fs::remove_dir_all(&base)?;
+        assert!(created.is_err(), "the dump file cannot be made");
+        let notice = notice.ok_or_else(|| anyhow!("the crash must still be announced"))?;
+        assert!(notice.dump.is_none(), "there is no dump");
+        assert!(notice.summary.contains("SIGSEGV"), "{}", notice.summary);
+        Ok(())
+    }
+
+    #[test]
+    fn a_dump_that_failed_after_a_panic_is_written_into_its_report() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-panicdump", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let panic_report = dir.join("crash-20261008-120002.txt");
+        fs::write(&panic_report, "panic report\n")?;
+        let mut state = MonitorState::default();
+        state
+            .received
+            .apply(KIND_PANIC_REPORT, panic_report.to_string_lossy().as_bytes());
+        state.dump = Some(Err("disk full".to_string()));
+        let notice = state.finish(&dir);
+        let text = fs::read_to_string(&panic_report)?;
+        fs::remove_dir_all(&dir)?;
+        assert!(notice.is_none(), "the panic hook already told the person");
+        assert!(
+            text.contains("NOT WRITTEN") && text.contains("disk full"),
+            "the report says the dump failed and why:\n{text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_crash_message_keeps_the_newest_parts_within_the_cap() -> Result<()> {
+        let lines: Vec<String> = (0..200)
+            .map(|i| format!("{i:04} {}", "x".repeat(1019)))
+            .collect();
+        let text = newest_within(&lines, "\n", MESSAGE_CAP);
+        assert!(
+            text.len() <= MESSAGE_CAP,
+            "{} bytes is over the cap",
+            text.len()
+        );
+        assert!(
+            text.ends_with(lines[199].as_str()),
+            "the newest line is kept"
+        );
+        assert!(text.starts_with("0"), "whole lines only: {}", &text[..8]);
+        let small = newest_within(&lines[..2], "\n", MESSAGE_CAP);
+        assert_eq!(
+            small,
+            format!("{}\n{}", lines[0], lines[1]),
+            "under the cap, all of it"
+        );
+        let one = newest_within(&["y".repeat(MESSAGE_CAP + 10)], "\n", MESSAGE_CAP);
+        assert!(one.len() <= MESSAGE_CAP, "one huge part is cut to the cap");
+        Ok(())
+    }
+
+    #[test]
+    fn the_monitors_trouble_is_written_to_a_file() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-trouble", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        write_trouble(&dir, "strobe crash monitor: report: denied");
+        let text = fs::read_to_string(dir.join(MONITOR_LOG)).unwrap_or_default();
+        fs::remove_dir_all(&dir)?;
+        assert!(
+            text.contains("report: denied"),
+            "the stderr nobody reads is not the only copy: {text:?}"
+        );
         Ok(())
     }
 

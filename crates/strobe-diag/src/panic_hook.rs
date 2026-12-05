@@ -22,9 +22,11 @@
 //!    location to stderr);
 //! 5. run the app's notifier.
 //!
-//! A panic inside the hook (or a second thread panicking while the first is
-//! reporting) skips straight to the previous hook, so reporting can never
-//! recurse or deadlock.
+//! A second thread panicking while the first is reporting skips straight to
+//! the previous hook, so reporting never recurses or deadlocks across
+//! threads. A panic inside the hook on the same thread is not caught at
+//! all: the standard library aborts at once ("panicked while processing
+//! panic"), so the hook must not panic.
 //!
 //! When the process then aborts, the native handler in [`crate::crash`]
 //! fires for the abort signal and writes a minidump. It reuses this
@@ -39,6 +41,7 @@ use std::panic::PanicHookInfo;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Log records included in a crash report.
 pub const LOG_TAIL: usize = 200;
@@ -48,13 +51,24 @@ const FAILURE_TAIL: usize = 20;
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static REPORTING: AtomicBool = AtomicBool::new(false);
-static LAST_REPORT: Mutex<Option<PathBuf>> = Mutex::new(None);
+static LAST_REPORT: Mutex<Option<(PathBuf, Instant)>> = Mutex::new(None);
 
 /// Where the most recent panic report was written, if a panic has been
 /// reported. Never blocks: the native crash handler calls this from a
 /// compromised context.
 pub fn last_report() -> Option<PathBuf> {
-    LAST_REPORT.try_lock().ok()?.clone()
+    fresh(LAST_REPORT.try_lock().ok()?.as_ref()?, Instant::now())
+}
+
+/// The report's path when it was written recently enough to be the panic
+/// a native abort now follows.
+fn fresh(entry: &(PathBuf, Instant), now: Instant) -> Option<PathBuf> {
+    // Under `panic = "abort"` the abort follows the report at once. A dev
+    // build can catch a panic and run on; a native crash hours later is
+    // not that panic's, and must get its own report and notice.
+    const RECENT: Duration = Duration::from_secs(30);
+    let (path, written) = entry;
+    (now.saturating_duration_since(*written) <= RECENT).then(|| path.clone())
 }
 
 /// Installs the panic hook, chaining to whatever hook was set before.
@@ -125,7 +139,8 @@ fn handle(info: &PanicHookInfo<'_>, dir: &std::path::Path) -> Option<CrashNotice
     let path = match written {
         Ok(path) => {
             log::error!(target: "strobe_diag::panic", "crash report written to {}", path.display());
-            *LAST_REPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.clone());
+            *LAST_REPORT.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((path.clone(), Instant::now()));
             Some(path)
         }
         Err(error) => {
@@ -149,10 +164,31 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn an_old_panic_report_is_not_claimed_by_a_later_native_crash() -> Result<()> {
+        let written = Instant::now();
+        let entry = (PathBuf::from("crash-20261008-120003.txt"), written);
+        assert_eq!(
+            fresh(&entry, written + Duration::from_secs(1)),
+            Some(entry.0.clone()),
+            "the abort right after a panic finds its report"
+        );
+        let later = written
+            .checked_add(Duration::from_secs(3600))
+            .ok_or_else(|| anyhow!("clock overflow"))?;
+        assert_eq!(
+            fresh(&entry, later),
+            None,
+            "a dev build's caught panic an hour ago is not this crash's report"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_panic_leaves_a_report_with_message_location_thread_and_backtrace() -> Result<()> {
         let dir =
             std::env::temp_dir().join(format!("strobe-diag-test-{}-panic", std::process::id()));
         let target = dir.clone();
+        let _turn = crate::test_turns::panic_hook();
         install_with(move || target.clone());
         context::set("test.panic", "context-survives");
 

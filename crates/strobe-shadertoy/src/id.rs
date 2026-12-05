@@ -76,7 +76,15 @@ impl ShaderId {
 
         let mut parts = path.split('/');
         let host = parts.next().unwrap_or_default();
-        if !HOSTS.contains(&host.to_ascii_lowercase().as_str()) {
+        // A port (`www.shadertoy.com:443`) is still that host; only digits
+        // are dropped, so `shadertoy.com:x` stays a wrong host.
+        let bare_host = match host.rsplit_once(':') {
+            Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+                name
+            }
+            Some(_) | None => host,
+        };
+        if !HOSTS.contains(&bare_host.to_ascii_lowercase().as_str()) {
             return Err(IdError::WrongHost(host.to_string()));
         }
         let segments: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
@@ -136,6 +144,8 @@ mod tests {
             "https://www.shadertoy.com/view/XsXXDn/",
             "//www.shadertoy.com/view/XsXXDn",
             "https://www.shadertoy.com/api/v1/shaders/XsXXDn?key=abc",
+            "https://www.shadertoy.com:443/view/XsXXDn",
+            "http://shadertoy.com:80/view/XsXXDn",
         ] {
             let id = ShaderId::parse(text)?;
             assert_eq!(id.as_str(), "XsXXDn", "`{text}`");
@@ -164,6 +174,14 @@ mod tests {
             (
                 "https://example.com/view/XsXXDn",
                 IdError::WrongHost("example.com".to_string()),
+            ),
+            (
+                "https://shadertoy.com:x/view/XsXXDn",
+                IdError::WrongHost("shadertoy.com:x".to_string()),
+            ),
+            (
+                "https://example.com:443/view/XsXXDn",
+                IdError::WrongHost("example.com:443".to_string()),
             ),
             (
                 "https://www.shadertoy.com/browse",

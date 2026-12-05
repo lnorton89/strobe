@@ -1,7 +1,8 @@
 // ============================================================================
 // Module:       strobe_diag::native
 // Description:  The only unsafe code in strobe-diag: leaf wrappers for the
-//               crash handler's callback object and Windows' power request.
+//               crash handler's callback object, Windows' power request and
+//               its animation setting.
 //
 // Dependencies: crash-handler; windows-sys (Windows)
 // ============================================================================
@@ -14,8 +15,11 @@
 //! Attaching that object to the process, [`crash_handler::CrashHandler::attach`],
 //! is a safe function, and so is everything else in [`crate::crash`].
 //!
-//! On Windows, `SetThreadExecutionState` is the other (D556): how a
+//! On Windows, `SetThreadExecutionState` is another (D556): how a
 //! fullscreen show keeps the system and display awake ([`crate::power`]).
+//! `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)` is the third (D715):
+//! whether the person asked Windows for less motion
+//! ([`crate::accessibility`]).
 //!
 //! This file follows the same leaf rules as `strobe-gfx/src/gl/`: one
 //! named, private-to-the-crate, **safe** function per unsafe operation;
@@ -40,9 +44,11 @@ where
     // in a compromised context, where calling non-async-signal-safe
     // functions or taking locks the crashed thread holds can deadlock or
     // misbehave. Its sole caller, `crash::start_monitor`, passes a closure
-    // that takes no lock without `try_lock`, performs no blocking I/O
-    // except writes to an already-connected local socket and a log flush
-    // that is bounded by a timeout, and never unwinds. The function itself
+    // that takes no lock without `try_lock`, does its I/O on an
+    // already-connected local socket (one `ping` waits for the monitor's
+    // reply) plus a log flush bounded by a timeout, and never unwinds. It
+    // does allocate, so a crash inside the allocator can stall it: that is
+    // a lost report, not memory unsafety (see `crash::on_crash`). The function itself
     // has no other preconditions: the closure is `Send + Sync + 'static`
     // by its bounds, so it may be called from any thread for the life of
     // the process.
@@ -58,4 +64,24 @@ pub(crate) fn set_thread_execution_state(flags: u32) -> u32 {
     // a 0 return, which the caller checks. It changes only this thread's
     // power request, which the system drops when the thread exits.
     unsafe { windows_sys::Win32::System::Power::SetThreadExecutionState(flags) }
+}
+
+/// `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`: whether Windows'
+/// "Show animations in Windows" (Settings, Accessibility, Visual effects)
+/// is on, or `None` when Windows refused the call.
+#[cfg(windows)]
+pub(crate) fn client_area_animation() -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut on: windows_sys::core::BOOL = 0;
+    // SAFETY: for SPI_GETCLIENTAREAANIMATION the documented contract is
+    // that `pvParam` points to one BOOL the call writes, `uiParam` is 0 and
+    // no update flags are passed. `on` is a live, aligned, writable `BOOL`
+    // on this stack frame for the whole call, and nothing else holds a
+    // reference to it. A failure is a 0 return, which the caller checks;
+    // `on` is only read after a success.
+    let ok =
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+    (ok != 0).then_some(on != 0)
 }

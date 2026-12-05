@@ -70,10 +70,16 @@ pub fn show(
                 {
                     actions.push(Action::RefreshAudioDevices);
                 }
-                egui::ComboBox::from_id_salt("audio-input")
-                    .width(ui.available_width().min(PICKER_WIDTH))
-                    .selected_text(choice_label(audio.choice, audio.devices))
-                    .show_ui(ui, |ui| input_choices(ui, audio, actions));
+                let choices = input_choices(audio);
+                let options: Vec<(DeviceChoice, &str)> = choices
+                    .iter()
+                    .map(|(choice, label)| (choice.clone(), label.as_str()))
+                    .collect();
+                let mut chosen = audio.choice.clone();
+                let width = ui.available_width().min(PICKER_WIDTH);
+                if widgets::select(ui, "audio-input", &mut chosen, &options, width).changed() {
+                    actions.push(Action::SelectAudioInput(chosen));
+                }
             });
         });
     });
@@ -82,7 +88,11 @@ pub fn show(
             Row::new(REACTIVITY)
                 .description("How strongly scenes answer the input level. 1.00 is as heard."),
             |ui| {
-                if form::slider(ui, audio.reactivity, GAIN, None, |v| format!("{v:.2}")).changed() {
+                if form::slider(ui, REACTIVITY, audio.reactivity, GAIN, None, |v| {
+                    format!("{v:.2}")
+                })
+                .changed()
+                {
                     actions.push(Action::SetReactivity(*audio.reactivity));
                 }
             },
@@ -90,7 +100,8 @@ pub fn show(
         group.row(
             Row::new(SPEED).description("How fast the audio-driven clocks run. 1.00 is normal."),
             |ui| {
-                if form::slider(ui, audio.speed, GAIN, None, |v| format!("{v:.2}")).changed() {
+                if form::slider(ui, SPEED, audio.speed, GAIN, None, |v| format!("{v:.2}")).changed()
+                {
                     actions.push(Action::SetAudioSpeed(*audio.speed));
                 }
             },
@@ -117,30 +128,29 @@ pub fn show(
 }
 
 /// The entries of the picker: the defaults, then every device found.
-fn input_choices(ui: &mut egui::Ui, audio: &AudioPanel<'_>, actions: &mut Vec<Action>) {
-    let mut entry = |ui: &mut egui::Ui, label: &str, choice: DeviceChoice| {
-        if ui
-            .selectable_label(*audio.choice == choice, label)
-            .clicked()
-        {
-            actions.push(Action::SelectAudioInput(choice));
-        }
-    };
-    entry(ui, "Default input", DeviceChoice::DefaultInput);
+fn input_choices(audio: &AudioPanel<'_>) -> Vec<(DeviceChoice, String)> {
+    let mut entries = vec![(DeviceChoice::DefaultInput, "Default input".to_string())];
     if audio
         .devices
         .iter()
         .any(|device| device.kind == DeviceKind::Loopback)
     {
-        entry(
-            ui,
-            "Default output (loopback)",
+        entries.push((
             DeviceChoice::DefaultLoopback,
-        );
+            "Default output (loopback)".to_string(),
+        ));
     }
     for device in audio.devices {
-        entry(ui, &device.name, DeviceChoice::ById(device.id.clone()));
+        entries.push((DeviceChoice::ById(device.id.clone()), device.name.clone()));
     }
+    // A saved choice whose device is unplugged still shows, by its id.
+    if !entries.iter().any(|(choice, _)| choice == audio.choice) {
+        entries.push((
+            audio.choice.clone(),
+            choice_label(audio.choice, audio.devices),
+        ));
+    }
+    entries
 }
 
 /// The picker's closed text: what is chosen, by name where known.

@@ -104,17 +104,42 @@ pub fn workspace_sources() -> Result<Vec<Source>> {
 /// per line, no nested named functions after the code that uses them).
 pub fn enclosing_function(lines: &[&str], line: usize) -> Option<usize> {
     (0..=line).rev().find(|index| {
-        let trimmed = lines.get(*index).map_or("", |text| text.trim_start());
-        [
-            "fn ",
-            "pub fn ",
-            "pub(crate) fn ",
-            "pub(super) fn ",
-            "const fn ",
-        ]
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
+        lines
+            .get(*index)
+            .is_some_and(|text| declares_function(text.trim_start()))
     })
+}
+
+/// Whether a trimmed line opens a function declaration: `fn`, after any
+/// visibility (`pub`, `pub(crate)`, `pub(in path)`) and qualifiers (`const`,
+/// `async`, `unsafe`, `extern "C"`).
+fn declares_function(trimmed: &str) -> bool {
+    let mut rest = trimmed;
+    if let Some(after) = rest.strip_prefix("pub") {
+        rest = match after.strip_prefix('(') {
+            Some(inner) => inner.split_once(')').map_or("", |(_, tail)| tail),
+            None => after,
+        }
+        .trim_start();
+    }
+    loop {
+        let before = rest;
+        for qualifier in ["const ", "async ", "unsafe "] {
+            rest = rest.strip_prefix(qualifier).unwrap_or(rest);
+        }
+        if let Some(after) = rest.strip_prefix("extern ") {
+            rest = match after.strip_prefix('"') {
+                Some(abi) => abi
+                    .split_once('"')
+                    .map_or("", |(_, tail)| tail.trim_start()),
+                None => after,
+            };
+        }
+        if rest == before {
+            break;
+        }
+    }
+    rest.starts_with("fn ")
 }
 
 /// The name of the function declared on `line` (`fn name(` or `fn name<`).
@@ -174,5 +199,34 @@ mod tests {
         assert_eq!(enclosing_function(&lines, 0), None, "above every function");
         assert_eq!(function_name(lines[1]), Some("error"), "a plain name");
         assert_eq!(function_name(lines[4]), Some("get_i32"), "a generic one");
+    }
+
+    #[test]
+    fn every_qualifier_still_declares_a_function() {
+        for declaration in [
+            "pub const fn a() {",
+            "pub(crate) const fn a() {",
+            "pub(in crate::gl) fn a() {",
+            "unsafe fn a() {",
+            "pub(crate) unsafe fn a() {",
+            "async fn a() {",
+            "pub async fn a() {",
+            "const unsafe fn a() {",
+            "extern \"C\" fn a() {",
+            "pub unsafe extern \"C\" fn a() {",
+        ] {
+            let lines = ["fn before() {", "}", declaration, "    body();"];
+            assert_eq!(
+                enclosing_function(&lines, 3),
+                Some(2),
+                "`{declaration}` is a function"
+            );
+        }
+        let lines = [
+            "fn before() {",
+            "    let fn_pointer = 1;",
+            "    pub_value();",
+        ];
+        assert_eq!(enclosing_function(&lines, 2), Some(0), "not declarations");
     }
 }

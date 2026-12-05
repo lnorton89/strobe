@@ -75,14 +75,22 @@ pub enum Blend {
 /// the crossfade's, which is what a caller that only wants a rough "how far
 /// along" reads.
 pub fn weights(blend: Blend, progress: f32) -> [f32; 2] {
-    let p = if progress.is_nan() {
-        0.0
-    } else {
-        progress.clamp(0.0, 1.0)
-    };
+    let p = clean_progress(progress);
     match blend {
         Blend::Crossfade | Blend::Custom(_) => [1.0 - p, p],
         Blend::FadeThroughBlack => [(1.0 - 2.0 * p).max(0.0), (2.0 * p - 1.0).max(0.0)],
+    }
+}
+
+/// `progress` as a shader may be given it: in `0..=1`, with a number that is
+/// not one read as 0. `clamp` alone passes NaN through, and a custom
+/// transition that compares against `progress` would then see every
+/// comparison false.
+fn clean_progress(progress: f32) -> f32 {
+    if progress.is_nan() {
+        0.0
+    } else {
+        progress.clamp(0.0, 1.0)
     }
 }
 
@@ -201,7 +209,7 @@ impl Compositor {
             gl.uniform_vec2(loc, [wa, wb]);
         }
         if let Some(loc) = &mixer.progress {
-            gl.uniform_f32(loc, progress.clamp(0.0, 1.0));
+            gl.uniform_f32(loc, clean_progress(progress));
         }
         if let Some(loc) = &mixer.ratio {
             gl.uniform_f32(loc, width as f32 / height.max(1) as f32);

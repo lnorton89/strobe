@@ -216,6 +216,7 @@ mod tests {
         const THREAD: &str = "context-display-panic";
         static HOOK_SAW_FREE_LOCK: AtomicBool = AtomicBool::new(false);
         static HOOK_RAN: AtomicBool = AtomicBool::new(false);
+        let _turn = crate::test_turns::panic_hook();
 
         let previous: Arc<Mutex<Option<Hook>>> =
             Arc::new(Mutex::new(Some(std::panic::take_hook())));

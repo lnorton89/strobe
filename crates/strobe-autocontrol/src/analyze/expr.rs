@@ -202,6 +202,13 @@ fn loop_name(scan: &Scan<'_>, found: &Loop) -> String {
     }
 }
 
+/// Whether `speed`, a time multiplier, can be a slider: finite, and small
+/// enough that its range (up to twice it) and the scene's JSON stay
+/// finite. The same bound as [`scale_value_ok`]'s.
+fn speed_ok(speed: f32) -> bool {
+    speed.is_finite() && speed.abs() < 1e5
+}
+
 /// The hit for a literal loop bound.
 pub(super) fn loop_hit(scan: &Scan<'_>, found: &Loop) -> Option<Hit> {
     let bound = found.bound;
@@ -209,7 +216,9 @@ pub(super) fn loop_hit(scan: &Scan<'_>, found: &Loop) -> Option<Hit> {
         return None;
     }
     let num = parse_number(scan.t(bound))?;
-    if !(4.0..=4096.0).contains(&num.value) {
+    // A count is a whole number: `floor(n + 0.5)` would move a bound like
+    // `6.2832` at its default, changing the picture the control starts at.
+    if !(4.0..=4096.0).contains(&num.value) || num.value.fract() != 0.0 {
         return None;
     }
     let (start, end) = (scan.start(bound), scan.end(bound));
@@ -347,6 +356,9 @@ pub(super) fn time_scales(scan: &Scan<'_>, named: &[Named]) -> Vec<(Hit, Option<
         if divided {
             f.value = 1.0 / f.value;
             f.text = format!("/{}", f.text);
+        }
+        if !speed_ok(f.value) {
+            continue;
         }
         let (start, end) = (scan.start(first), scan.end(last));
         found.push((
@@ -935,6 +947,9 @@ pub(super) fn define_time_scales(scan: &Scan<'_>) -> Vec<Hit> {
             } else {
                 value.value as f32
             };
+            if !speed_ok(value) {
+                continue;
+            }
             let name = specific(macro_name).map_or_else(
                 || "speed".to_string(),
                 |name| {
@@ -962,9 +977,34 @@ pub(super) fn define_time_scales(scan: &Scan<'_>) -> Vec<Hit> {
     found
 }
 
-/// Whether `name` is used anywhere right after a `/` or `%`.
+/// Whether `name` is used anywhere right after a `/` or `%`, in code or in
+/// another macro's body (`#define U (1.0 / T)`).
 fn macro_used_after_division(scan: &Scan<'_>, name: &str) -> bool {
-    (1..scan.len()).any(|i| scan.is_ident(i, name) && (scan.is(i - 1, "/") || scan.is(i - 1, "%")))
+    let in_code = (1..scan.len())
+        .any(|i| scan.is_ident(i, name) && (scan.is(i - 1, "/") || scan.is(i - 1, "%")));
+    in_code
+        || (0..scan.len())
+            .filter(|&d| scan.kind(d) == Some(TokKind::Directive))
+            .filter_map(|d| match glsl::split_directive(scan.t(d)) {
+                Some(("define", body)) => Some(body),
+                Some(_) | None => None,
+            })
+            .any(|body| {
+                let tokens: Vec<glsl::Token<'_>> = glsl::lex_directive_body(body)
+                    .into_iter()
+                    .filter(|t| {
+                        !matches!(
+                            t.kind,
+                            TokKind::Space | TokKind::LineComment | TokKind::BlockComment
+                        )
+                    })
+                    .collect();
+                tokens.windows(2).any(|pair| {
+                    matches!(pair, [op, ident] if matches!(op.text, "/" | "%")
+                        && ident.kind == TokKind::Ident
+                        && ident.text == name)
+                })
+            })
 }
 
 #[cfg(test)]
@@ -1016,6 +1056,10 @@ mod tests {
             "float a = TIME + 0.3;",
             "float a = foo.TIME * 0.3;",
             "float a = TIME * x;",
+            // Out of range: 2x the factor (the slider's max) or 1/factor is
+            // not finite, and an `inf` in scene.json fails the whole scene.
+            "float a = TIME * 2e38;",
+            "float a = TIME / 1e-39;",
         ] {
             assert!(
                 time_literals(&in_main(body)).is_empty(),
@@ -1066,6 +1110,10 @@ mod tests {
             "for (int i = 0; i < n; i++) { x += 1.0; }",
             "for (int i = 64; i > 0; i--) { x += 1.0; }",
             "for (int i = 0; j < 64; i++) { x += 1.0; }",
+            // Not a count: rounding the bound changes the loop at its
+            // default (6.2832 becomes 6.0, a gap in the ring).
+            "for (float a = 0.0; a < 6.2832; a += 0.1) { x += a; }",
+            "for (float d = 0.0; d < 10.5; d += 0.5) { x += d; }",
         ] {
             let code = in_main(body);
             let scan = Scan::new("f.glsl", &code);
@@ -1374,6 +1422,18 @@ float glow(vec2 p) { float v = 0.0; for (int i = 0; i < 9; i++) { v += 0.1; } re
             found("#define W(TIME) (TIME * 2.0)\nvec4 renderMain() { return vec4(W(1.0)); }\n")
                 .is_empty(),
             "a parameter called TIME"
+        );
+        assert!(
+            found("#define T (TIME / 1e-39)\nvec4 renderMain() { return vec4(sin(T)); }\n")
+                .is_empty(),
+            "a speed that is not finite"
+        );
+        assert!(
+            found(
+                "#define T TIME * 0.3\n#define U (1.0 / T)\nvec4 renderMain() { return vec4(U); }\n"
+            )
+            .is_empty(),
+            "bare and divided by inside another macro: the paste would change"
         );
     }
 

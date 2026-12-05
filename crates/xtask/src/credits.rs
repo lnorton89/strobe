@@ -27,9 +27,9 @@
 //!   One row per crate name, without its version, so a patch bump does not
 //!   change the file and only a crate that arrives, leaves or changes
 //!   licence does.
-//! - **Shipped beside** is the ANGLE runtime the release zip carries next
-//!   to `strobe.exe`, with the Electron version read from
-//!   `scripts/native-deps.json` (D536).
+//! - **Shipped beside** is the native runtime the release zip carries next
+//!   to `strobe.exe`: ANGLE, with the Electron version read from
+//!   `scripts/native-deps.json` (D536), and Spout's library (D576).
 //!
 //! `THIRD_PARTY.md` is committed, readable on GitHub, and compiled into the
 //! app, which draws its tables on the About page. `--check` regenerates it
@@ -398,17 +398,27 @@ fn list(people: &[(String, &str)], packages: &[Package], angle: &str, spout: &st
 
 /// Whether `name` is a file a package keeps its licence or notices in.
 fn is_licence_file(name: &str) -> bool {
+    /// Files whose name may say "copyright" but whose content is a picture
+    /// or code (an icon set's `copyright.svg`), never a licence text.
+    const NOT_TEXT: [&str; 7] = [".svg", ".png", ".jpg", ".ttf", ".otf", ".rs", ".js"];
     let lower = name.to_ascii_lowercase();
+    if NOT_TEXT.iter().any(|ext| lower.ends_with(ext)) {
+        return false;
+    }
     ["licen", "copying", "notice", "copyright"]
         .iter()
         .any(|word| lower.contains(word))
         || matches!(lower.as_str(), "ofl.txt" | "ufl.txt")
 }
 
-/// A package's licence files, relative to its folder: at its top, one
-/// folder down (a vendored C library keeps its own there), and every text
+/// A package's licence files, relative to its folder: at its top, up to two
+/// folders down (a vendored C library keeps its own one down, and bundled
+/// fonts often sit in `resources/fonts/` or `assets/fonts/`, as
+/// egui-material3's Roboto and Material Symbols do, D710), and every text
 /// file beside a bundled font (fonts carry their licences as `.txt`).
 fn licence_files(dir: &Path) -> Vec<PathBuf> {
+    /// How many folders below the package's top are searched.
+    const DEPTH: usize = 2;
     const SKIP: [&str; 6] = ["target", "tests", "benches", "examples", ".git", "src"];
     let mut found = Vec::new();
     let mut folders = vec![(dir.to_path_buf(), 0)];
@@ -421,7 +431,7 @@ fn licence_files(dir: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if path.is_dir() {
-                if depth == 0 && !SKIP.contains(&name.as_str()) {
+                if depth < DEPTH && !SKIP.contains(&name.as_str()) {
                     folders.push((path, depth + 1));
                 }
             } else {
@@ -469,7 +479,8 @@ fn notices_text(packages: &[Package]) -> Result<String> {
          licence and source, and the licence and notice files its package carries. Identical \
          texts are printed once, at the end, and referred to by number.\n\n\
          The ANGLE, Direct3D compiler and Vulkan loader DLLs beside strobe.exe come from \
-         Electron; their notices are in LICENSES.chromium.html.\n\n\
+         Electron; their notices are in LICENSES.chromium.html. SpoutLibrary.dll comes from \
+         Spout; its licence is in LICENSE.spout.txt.\n\n\
          Strobe itself is MIT with the Commons Clause: see LICENSE.\n"
     );
     for package in packages {
@@ -535,9 +546,41 @@ mod tests {
         ] {
             assert!(is_licence_file(name), "{name} is a licence file");
         }
-        for name in ["README.md", "Cargo.toml", "lib.rs", "build.rs"] {
+        for name in [
+            "README.md",
+            "Cargo.toml",
+            "lib.rs",
+            "build.rs",
+            "copyright.svg",
+            "license.rs",
+        ] {
             assert!(!is_licence_file(name), "{name} is not a licence file");
         }
+    }
+
+    #[test]
+    fn font_licences_two_folders_down_are_found() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-credits-{}", std::process::id()));
+        let fonts = dir.join("resources").join("fonts");
+        std::fs::create_dir_all(&fonts)?;
+        std::fs::create_dir_all(dir.join("src"))?;
+        for (path, text) in [
+            (dir.join("LICENSE-MIT"), "mit"),
+            (fonts.join("Roboto-Regular.ttf"), "font"),
+            (fonts.join("OFL-Roboto.txt"), "ofl"),
+            (dir.join("src").join("LICENSE"), "not this one"),
+        ] {
+            std::fs::write(path, text)?;
+        }
+        let found = licence_files(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        let roboto = Path::new("resources").join("fonts").join("OFL-Roboto.txt");
+        assert_eq!(
+            found,
+            vec![PathBuf::from("LICENSE-MIT"), roboto],
+            "the top-level licence and the font's, not src/"
+        );
+        Ok(())
     }
 
     #[test]

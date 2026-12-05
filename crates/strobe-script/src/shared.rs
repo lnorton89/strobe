@@ -45,6 +45,41 @@ const MAX_CONSOLE_LINES: usize = 200;
 /// so a script generating unique error text cannot grow the set forever.
 const MAX_REMEMBERED_MESSAGES: usize = 256;
 
+/// Longest console line kept, in bytes. The line count is capped per frame,
+/// but a single `print` of a 30 MB string would otherwise be copied out of
+/// the engine whole, two hundred times a frame, past the heap cap that
+/// only covers the engine (D680).
+pub(crate) const MAX_LINE_BYTES: usize = 4096;
+
+/// Control writes queued in one frame (and in `setup()` before it) before
+/// further ones are dropped. The queue lives outside the engine's heap, and
+/// a loop of `setControl` under the 250 ms load budget would otherwise
+/// queue millions; ten thousand writes a frame is still well inside (D680).
+const MAX_QUEUED_COMMANDS: usize = 16_384;
+
+/// Shortens `text` to [`MAX_LINE_BYTES`] at a character boundary and says
+/// so; shorter text is left alone.
+pub(crate) fn clip(text: &mut String) {
+    if text.len() <= MAX_LINE_BYTES {
+        return;
+    }
+    let end = clipped(text).len();
+    text.truncate(end);
+    text.push_str(" ... (clipped)");
+}
+
+/// The longest prefix of `text` that [`clip`] keeps.
+fn clipped(text: &str) -> &str {
+    if text.len() <= MAX_LINE_BYTES {
+        return text;
+    }
+    let end = (0..=MAX_LINE_BYTES)
+        .rev()
+        .find(|&end| text.is_char_boundary(end))
+        .unwrap_or(0);
+    text.get(..end).unwrap_or_default()
+}
+
 /// Which bank a queued write is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -81,26 +116,45 @@ pub(crate) enum Command {
 /// The name tables, built once from the bank and never changed.
 #[derive(Debug)]
 pub(crate) struct Names {
-    /// Normalised control name to bank index.
+    /// Normalised control name to bank index; where two names normalise
+    /// alike (`in_or_out`, `inOrOut`, D196), the first declared.
     pub(crate) controls: HashMap<String, usize>,
-    /// Control names exactly as declared; a script uniform with one of
-    /// these names would redeclare the control's uniform in GLSL.
-    pub(crate) control_exact: HashSet<String>,
+    /// Control names exactly as declared, to bank index. The exact name is
+    /// tried first, as [`ControlBank::find`] does; a script uniform with
+    /// one of these names would redeclare the control's uniform in GLSL.
+    pub(crate) control_exact: HashMap<String, usize>,
     /// Normalised `UI_GROUP` to the bank indices in it.
     pub(crate) groups: HashMap<String, Vec<usize>>,
-    /// Normalised meta control name to its index in the meta bank.
+    /// Normalised meta control name to its index in the meta bank, old
+    /// names (D578) included.
     pub(crate) meta_controls: HashMap<String, usize>,
+    /// Meta control names exactly as declared, to meta bank index.
+    pub(crate) meta_exact: HashMap<String, usize>,
     /// Normalised meta group to the meta bank indices in it.
     pub(crate) meta_groups: HashMap<String, Vec<usize>>,
     /// Normalised input name to what an event handler would watch.
     pub(crate) sources: HashMap<String, Source>,
 }
 
+/// The index `name` finds: its exact spelling first, then its normalised
+/// key, the rule [`ControlBank::find`] follows, so a script reaches the
+/// control a mapping or a preset of the same name reaches.
+pub(crate) fn find(
+    exact: &HashMap<String, usize>,
+    normalized: &HashMap<String, usize>,
+    name: &str,
+) -> Option<usize> {
+    exact
+        .get(name)
+        .or_else(|| normalized.get(&normalize(name)))
+        .copied()
+}
+
 impl Names {
     /// Builds the tables for `bank` and the `meta` bank.
     pub(crate) fn build(bank: &ControlBank, meta: &ControlBank) -> Self {
         let mut controls = HashMap::new();
-        let mut control_exact = HashSet::new();
+        let mut control_exact = HashMap::new();
         let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
         let mut sources = HashMap::new();
         for (index, name) in SCALARS.iter().enumerate() {
@@ -109,20 +163,28 @@ impl Names {
         sources.insert(normalize("TIME"), Source::Time);
         sources.insert(normalize("FRAMECOUNT"), Source::FrameCount);
         for (index, def) in bank.defs().iter().enumerate() {
-            let key = normalize(&def.name);
-            controls.insert(key.clone(), index);
-            sources.insert(key, Source::Control(index));
-            control_exact.insert(def.name.clone());
+            control_exact.insert(def.name.clone(), index);
+            // The first of two names equal once normalised keeps the key.
+            let first = *controls.entry(normalize(&def.name)).or_insert(index);
+            sources.insert(normalize(&def.name), Source::Control(first));
             if let Some(group) = &def.group {
                 groups.entry(normalize(group)).or_default().push(index);
             }
         }
         let mut meta_controls = HashMap::new();
+        let mut meta_exact = HashMap::new();
         let mut meta_groups: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, def) in meta.defs().iter().enumerate() {
-            meta_controls.insert(normalize(&def.name), index);
+            meta_exact.insert(def.name.clone(), index);
+            meta_controls.entry(normalize(&def.name)).or_insert(index);
             if let Some(group) = &def.group {
                 meta_groups.entry(normalize(group)).or_default().push(index);
+            }
+        }
+        // The meta controls' names from before D578 keep working.
+        for (old, new) in strobe_scene::meta::ALIASES {
+            if let Some(&index) = meta_controls.get(&normalize(new)) {
+                meta_controls.entry(normalize(old)).or_insert(index);
             }
         }
         Self {
@@ -130,8 +192,18 @@ impl Names {
             control_exact,
             groups,
             meta_controls,
+            meta_exact,
             meta_groups,
             sources,
+        }
+    }
+
+    /// What an event handler on `name` watches: a control by its exact
+    /// name first, then any input by its normalised one.
+    pub(crate) fn source(&self, name: &str) -> Option<Source> {
+        match self.control_exact.get(name) {
+            Some(&index) => Some(Source::Control(index)),
+            None => self.sources.get(&normalize(name)).copied(),
         }
     }
 }
@@ -174,7 +246,7 @@ impl State {
         }
     }
 
-    /// Appends a console line, truncating a flood.
+    /// Appends a console line, clipping a long one and truncating a flood.
     pub(crate) fn log(&mut self, level: ConsoleLevel, text: impl Into<String>) {
         let count = self.console.len();
         if count > MAX_CONSOLE_LINES {
@@ -183,19 +255,40 @@ impl State {
         let text = if count == MAX_CONSOLE_LINES {
             "(console output truncated for this frame)".to_string()
         } else {
-            text.into()
+            let mut text = text.into();
+            clip(&mut text);
+            text
         };
         self.console.push(ConsoleLine { level, text });
     }
 
     /// Logs `text` the first time it is seen and never again. This is what
     /// stops a bad name inside `update` from printing sixty times a second.
+    /// The text is remembered as clipped, so a huge one costs no more than
+    /// a line.
     pub(crate) fn log_once(&mut self, level: ConsoleLevel, text: &str) {
-        if self.once.contains(text) || self.once.len() >= MAX_REMEMBERED_MESSAGES {
+        let key = clipped(text);
+        if self.once.contains(key) || self.once.len() >= MAX_REMEMBERED_MESSAGES {
             return;
         }
-        self.once.insert(text.to_string());
+        self.once.insert(key.to_string());
         self.log(level, text);
+    }
+
+    /// Queues a control write, unless [`MAX_QUEUED_COMMANDS`] are already
+    /// waiting: then it is dropped, with one console warning.
+    pub(crate) fn queue(&mut self, command: Command) {
+        if self.commands.len() >= MAX_QUEUED_COMMANDS {
+            self.log_once(
+                ConsoleLevel::Warn,
+                &format!(
+                    "more than {MAX_QUEUED_COMMANDS} control writes in one frame; the rest of \
+                     this frame's are dropped"
+                ),
+            );
+            return;
+        }
+        self.commands.push(command);
     }
 
     /// The next random number in `0..1` (xorshift64*).
@@ -267,6 +360,20 @@ mod tests {
             MAX_CONSOLE_LINES + 1,
             "the cap plus one truncation notice"
         );
+    }
+
+    #[test]
+    fn clipping_keeps_a_character_boundary() {
+        let mut text = "é".repeat(MAX_LINE_BYTES);
+        clip(&mut text);
+        assert!(
+            text.len() < MAX_LINE_BYTES + 32 && text.ends_with("(clipped)"),
+            "clipped to the cap and marked: {} bytes",
+            text.len()
+        );
+        let mut short = "short".to_string();
+        clip(&mut short);
+        assert_eq!(short, "short", "a short line is left alone");
     }
 
     #[test]

@@ -94,9 +94,10 @@ pub struct ShowState {
 /// The addresses and last-sent values of one bank's controls.
 #[derive(Debug, Default)]
 struct Watched {
-    /// The control names the addresses were built for, to notice a new
-    /// scene without allocating.
-    names: Vec<String>,
+    /// The control names and kinds the addresses were built for, to notice
+    /// a new scene (or an edited one whose pad became a slider) without
+    /// allocating.
+    names: Vec<(String, ControlKind)>,
     /// Per sent component: control index, component, address, last value
     /// (`NaN` until first sent).
     slots: Vec<(usize, usize, Arc<str>, f32)>,
@@ -107,11 +108,14 @@ impl Watched {
     fn follow(&mut self, prefix: &str, bank: &ControlBank) {
         let defs = bank.defs();
         let same = defs.len() == self.names.len()
-            && defs.iter().zip(&self.names).all(|(d, n)| d.name == *n);
+            && defs
+                .iter()
+                .zip(&self.names)
+                .all(|(d, (name, kind))| d.name == *name && d.kind == *kind);
         if same {
             return;
         }
-        self.names = defs.iter().map(|d| d.name.clone()).collect();
+        self.names = defs.iter().map(|d| (d.name.clone(), d.kind)).collect();
         self.slots.clear();
         for (index, def) in defs.iter().enumerate() {
             let suffixes: &[&str] = match def.kind {
@@ -458,6 +462,25 @@ mod tests {
                 "/strobe/control/speed 0.750"
             ],
             "only the changes"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_reloaded_scene_whose_control_changed_kind_gets_its_new_addresses() -> Result<()> {
+        let before = bank(r#"[{ "NAME": "pad", "TYPE": "slider" }]"#)?;
+        let after = bank(r#"[{ "NAME": "pad", "TYPE": "xy", "DEFAULT": [0.25, 0.75] }]"#)?;
+        let mut differ = Differ::default();
+        let mut out = Vec::new();
+        let start = Instant::now();
+        let state = ShowState::default();
+        differ.collect(start, Some(&before), None, state, &mut out);
+        let later = start + Duration::from_millis(40);
+        differ.collect(later, Some(&after), None, state, &mut out);
+        assert_eq!(
+            sent(&out),
+            ["/strobe/control/pad/x 0.250", "/strobe/control/pad/y 0.750"],
+            "the same name, now a pad: both components, on their own addresses"
         );
         Ok(())
     }

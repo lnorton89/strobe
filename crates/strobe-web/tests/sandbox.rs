@@ -5,7 +5,8 @@
 //
 // Dependencies: anyhow, serde_json; strobe-web (sandbox), strobe-gfx
 //               (headless context, the app's player), strobe-scene (scene
-//               folders, presets); the corpus gate's fixture scenes
+//               folders, presets), strobe-autocontrol (the app's generate),
+//               strobe-audio (the analyser); the corpus gate's fixture scenes
 // ============================================================================
 
 //! The sandbox's behaviour the /play page depends on, without a browser.
@@ -30,7 +31,9 @@ use serde_json::{Value, json};
 use strobe_autocontrol::{Options as GenerateOptions, generate, rewritten_files};
 use strobe_gfx::{Api, Caps, Headless};
 use strobe_scene::SceneFolder;
-use strobe_web::sandbox::{AudioSource, FrameRequest, Sandbox, extra_type};
+use strobe_web::sandbox::{
+    AudioSource, FrameRequest, Sandbox, canvas_mouse, extra_type, fit_size, parse_extras,
+};
 
 fn headless() -> Result<Option<Headless>> {
     match Headless::new(Api::Gles30) {
@@ -76,6 +79,103 @@ fn draw(sandbox: &mut Sandbox, frame: u64) {
         frame,
         ..FrameRequest::default()
     });
+}
+
+#[test]
+fn silence_allocates_nothing_per_frame() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let mut sandbox = Sandbox::new(headless.gl().clone(), SIZE, 48_000);
+    sandbox.set_audio_source(AudioSource::Silent);
+    draw(&mut sandbox, 0);
+    let before = sandbox.audio_scalars().as_ptr();
+    draw(&mut sandbox, 1);
+    let after = sandbox.audio_scalars().as_ptr();
+    assert_eq!(
+        before, after,
+        "the silent scalars are written in place, not reallocated"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_canvas_is_fitted_to_the_drivers_texture_limit() -> Result<()> {
+    assert_eq!(fit_size([640, 360], 4096), [640, 360], "within the limit");
+    assert_eq!(fit_size([0, -5], 4096), [1, 1], "at least a pixel");
+    assert_eq!(
+        fit_size([5120, 1440], 4096),
+        [4096, 1152],
+        "a canvas over the limit keeps its shape"
+    );
+    assert_eq!(fit_size([2048, 9000], 2048), [466, 2048], "either side");
+    Ok(())
+}
+
+#[test]
+fn a_bad_script_uniform_size_is_refused_not_dropped() -> Result<()> {
+    let extras = parse_extras(r#"[["a",2],["b",1]]"#).map_err(|e| anyhow!(e))?;
+    assert_eq!(extras.len(), 2, "both declared");
+    assert!(
+        parse_extras(r#"[["a",5],["b",1]]"#).is_err(),
+        "dropping `a` would shift `b` onto `a`'s values"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_pointer_follows_a_letterboxed_picture() -> Result<()> {
+    // A scene pinned to 32x18 shown in a 64x18 canvas: the picture spans
+    // canvas x 16..48. The page sends canvas pixels.
+    let at = |x: f32, y: f32| strobe_gfx::Mouse {
+        mouse: [x, y, 0.0, 0.0],
+        click: [0.0; 3],
+        muv: [0.0; 2],
+        muvc: [0.0; 2],
+    };
+    let left = canvas_mouse(at(16.0, 9.0), [64, 18], [32, 18]);
+    assert!(
+        left.mouse[0].abs() < 1e-3,
+        "the picture's left edge is x 0: {:?}",
+        left.mouse
+    );
+    assert!(
+        left.muv[0].abs() < 1e-3 && (left.muv[1] - 0.5).abs() < 1e-3,
+        "muv {:?}",
+        left.muv
+    );
+    let centre = canvas_mouse(at(32.0, 9.0), [64, 18], [32, 18]);
+    assert!(
+        (centre.mouse[0] - 16.0).abs() < 1e-3,
+        "the centre: {:?}",
+        centre.mouse
+    );
+    assert!(
+        centre.muvc[0].abs() < 1e-3,
+        "muvc centred: {:?}",
+        centre.muvc
+    );
+    let outside = canvas_mouse(at(4.0, 9.0), [64, 18], [32, 18]);
+    assert!(
+        outside.mouse[0].abs() < 1e-3,
+        "clamped to the picture: {:?}",
+        outside.mouse
+    );
+    let mut clicked = at(48.0, 18.0);
+    clicked.mouse[2] = -48.0;
+    clicked.mouse[3] = -18.0;
+    let released = canvas_mouse(clicked, [64, 18], [32, 18]);
+    assert!(
+        (released.mouse[2] + 32.0).abs() < 1e-3 && (released.mouse[3] + 18.0).abs() < 1e-3,
+        "a released click keeps its sign: {:?}",
+        released.mouse
+    );
+    let same = canvas_mouse(at(10.0, 5.0), [32, 18], [32, 18]);
+    assert!(
+        (same.mouse[0] - 10.0).abs() < 1e-3,
+        "no letterbox, no change"
+    );
+    Ok(())
 }
 
 #[test]
@@ -240,6 +340,121 @@ fn the_audio_sources_move_the_scalars() -> Result<()> {
     }
     let live: f32 = sandbox.audio_scalars().iter().take(4).sum();
     assert!(live > 0.0, "a pushed tone is heard: {live}");
+    Ok(())
+}
+
+/// Draws the Shadertoy audio texture across the picture: its spectrum row
+/// in red and its waveform row in green, one column per pixel.
+const SHADERTOY_AUDIO: &str = "vec4 renderMain() {
+    float x = gl_FragCoord.x / RENDERSIZE.x;
+    return vec4(texture(strobe_ShadertoyAudio, vec2(x, 0.25)).r,
+                texture(strobe_ShadertoyAudio, vec2(x, 0.75)).r, 0.0, 1.0);
+}";
+
+/// A 110 Hz tone at half scale, a second of it at 48 kHz.
+fn tone() -> Vec<f32> {
+    (0..48_000)
+        .map(|i| (i as f32 * 110.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5)
+        .collect()
+}
+
+#[test]
+fn silence_draws_shadertoys_silent_texture() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let mut sandbox = Sandbox::new(headless.gl().clone(), SIZE, 48_000);
+    sandbox.set_audio_source(AudioSource::Silent);
+    sandbox
+        .load(
+            "toy-audio",
+            files(&[("main.glsl", SHADERTOY_AUDIO), ("scene.json", "{}")]),
+            no_assets,
+            Vec::new(),
+        )
+        .map_err(|e| anyhow!(e))?;
+    draw(&mut sandbox, 0);
+    let pixels = sandbox.read_output();
+    assert!(!pixels.is_empty(), "the scene drew");
+    for texel in pixels.as_chunks::<4>().0 {
+        let [red, green, _, _] = *texel;
+        assert_eq!(red, 0, "a silent spectrum is 0, as on Shadertoy");
+        assert_eq!(
+            green, 128,
+            "a silent waveform sits at its middle, 128, as on Shadertoy"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn live_audio_gives_shadertoy_scenes_the_analysers_own_bytes() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl().clone();
+    let texts = [("main.glsl", SHADERTOY_AUDIO), ("scene.json", "{}")];
+    let mut sandbox = Sandbox::new(gl.clone(), SIZE, 48_000);
+    sandbox.set_audio_source(AudioSource::Live);
+    sandbox
+        .load("toy-audio", files(&texts), no_assets, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+
+    // The app's path: the same analyser fed the same samples at the same
+    // rate, its bytes uploaded as the app's session uploads them.
+    let mut analyzer = strobe_audio::analyzer::Analyzer::new(48_000);
+    let samples = tone();
+    let frames = samples.chunks(800).take(30).collect::<Vec<_>>();
+    let mut heard = None;
+    for (frame, chunk) in frames.iter().enumerate() {
+        sandbox.push_samples(chunk);
+        draw(&mut sandbox, frame as u64);
+        analyzer.push(chunk);
+        heard = Some(analyzer.analyze(1.0 / 60.0).clone());
+    }
+    let page = sandbox.read_output();
+    let heard = heard.ok_or_else(|| anyhow!("the tone has frames"))?;
+
+    let dir = std::env::temp_dir().join(format!("strobe-web-toy-audio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    for (name, text) in texts {
+        std::fs::write(dir.join(name), text)?;
+    }
+    let folder = strobe_scene::load::SceneFolder::load(&dir);
+    std::fs::remove_dir_all(&dir)?;
+    let folder = folder?;
+    let caps = Caps::from_info(gl.info());
+    let mut player =
+        strobe_gfx::ScenePlayer::new(&gl, &caps, &folder, SIZE, strobe_gfx::Options::default())
+            .map_err(|e| anyhow!("{e}"))?;
+    let controls = strobe_scene::control::ControlBank::new(folder.def.controls.clone())?;
+    let mut app_draw = |shadertoy: Option<&[u8]>| {
+        player.upload_audio(&strobe_gfx::AudioTextures {
+            spectrum: &heard.spectrum,
+            level_trail: &heard.level_trail,
+            shadertoy,
+        });
+        player.render(&strobe_gfx::FrameInputs {
+            time: 0.0,
+            frame: 0,
+            mouse: strobe_gfx::Mouse::default(),
+            audio: &heard.scalars,
+            controls: &controls,
+            transitions: &[],
+        });
+        player.read_output()
+    };
+    let app = app_draw(Some(&heard.shadertoy));
+    let resampled = app_draw(None);
+
+    assert_eq!(
+        page, app,
+        "the page draws the analyser's bytes as the app does"
+    );
+    assert_ne!(
+        page, resampled,
+        "and not the spectrum's unsmoothed resample, which reads otherwise for a tone"
+    );
     Ok(())
 }
 
@@ -686,13 +901,18 @@ fn a_scene_folders_picture_and_the_pages_are_measured_alike() -> Result<()> {
             (name == "mark.png").then(|| mark.clone())
         })
         .map_err(|e| anyhow!(e))?;
-    let review = loop {
+    // Bounded, as `generate_steps` is: a job that never ends fails the test
+    // instead of hanging CI.
+    let mut review = None;
+    for _ in 0..50_000_000_u64 {
         let answer: Value =
             serde_json::from_str(&sandbox.generate_step().map_err(|e| anyhow!(e))?)?;
         if answer["state"] == "done" {
-            break answer;
+            review = Some(answer);
+            break;
         }
-    };
+    }
+    let review = review.ok_or_else(|| anyhow!("the generation never finished"))?;
     let mut listed = names(&review);
     listed.sort();
     let mut kept = app.report.kept.clone();

@@ -1,11 +1,12 @@
 // ============================================================================
 // Module:       xtask (binary crate root)
 // Description:  The workspace's own tooling behind `cargo xtask`: the local
-//               CI runner, the changelog and credits generators, the bench
-//               shortcut, crash-dump symbolication, and the icon renderer.
+//               CI runner, the changelog, credits and decisions generators,
+//               the bench and corpus shortcuts, the release zip and its
+//               checks, crash-dump symbolication, and the icon renderer.
 //
 // Dependencies: clap, anyhow; modules brand, changelog, ci, credits, bench,
-//               corpus, decisions, native, package, rc, symbolicate
+//               corpus, decisions, native, package, process, rc, symbolicate
 // ============================================================================
 
 //! `cargo xtask`: the repository's tooling, written in the repository's
@@ -38,8 +39,9 @@
 //! with no library API, so nothing links against it.
 //!
 //! Every command is run from the workspace root regardless of where it is
-//! invoked: the root is baked in at compile time from this crate's
-//! manifest directory, and the process changes into it before doing
+//! invoked: the root comes from this crate's manifest directory (cargo's
+//! `CARGO_MANIFEST_DIR` at run time, the compile-time one as the fallback;
+//! see `workspace_root`), and the process changes into it before doing
 //! anything. That is what lets `cargo xtask ci` work from inside
 //! `crates/strobe-gfx`.
 
@@ -52,6 +54,7 @@ mod credits;
 mod decisions;
 mod native;
 mod package;
+mod process;
 mod rc;
 mod symbolicate;
 
@@ -75,10 +78,11 @@ struct Cli {
 /// One subcommand per job.
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Run locally exactly what CI runs: fmt, clippy, the no-MIDI strobe-io
-    /// clippy (Linux), tests, the Windows cross-check, cargo-deny and the
-    /// changelog, icon and credits checks. Stops at the first failure and
-    /// says which step it was.
+    /// Run locally what CI runs, as lanes: fmt, lint, check (clippy, the
+    /// no-default-feature and wasm builds, rustdoc, the Windows
+    /// cross-check), test, deny, generated (changelog, icon, credits,
+    /// decisions), render, build, package and site, each where this host's
+    /// CI job runs it. Stops at the first failure and says which step it was.
     Ci(ci::Args),
     /// Regenerate CHANGELOG.md from the git history.
     Changelog {

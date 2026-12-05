@@ -407,6 +407,28 @@ fn syn_prime_bang_is_defined_and_never_fires() -> Result<()> {
 }
 
 #[test]
+fn synesthesias_other_audio_globals_are_defined() -> Result<()> {
+    // Synesthesia 1.25.4 defines both (D705); `audio_indicators` reads
+    // `inputs.syn_InputLevel`.
+    let script = r#"
+        function update(dt) {
+            setUniform("level", inputs.syn_InputLevel);
+            setUniform("expo", syn_BassExpoCurve);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    let audio = audio_with("syn_Level", 0.4)?;
+    let out = rig.step_with(&ScriptInputs {
+        audio: &audio,
+        ..ScriptInputs::default()
+    });
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    expect_uniform(&out, "level", ExtraType::Float, &[0.4])?;
+    expect_uniform(&out, "expo", ExtraType::Float, &[0.0])?;
+    Ok(())
+}
+
+#[test]
 fn set_control_writes_raw_values_and_lands_in_the_same_frame() -> Result<()> {
     let script = r#"
         function update(dt) {
@@ -686,10 +708,11 @@ fn meta_writes_land_in_the_meta_bank_and_not_the_scene_bank() -> Result<()> {
     // write would show up on it.
     let script = r#"
         function update(dt) {
-            setControl("meta/brightness", -0.5);
+            setControl("meta/brightness", 0.25);
             setControl("Meta/Hue", 0.75);
-            setControl("gamma", 2.0, { bank: "meta" });
-            setControlNormalized("meta/Vertical Mirror", 1);
+            setControl("gamma", 0.8, { bank: "meta" });
+            setControlNormalized("meta/Vert Mirror", 1);
+            setControl("meta/Vertical Mirror", 1);
         }
     "#;
     let brightness = r#"{ "NAME": "brightness", "TYPE": "slider" }"#;
@@ -697,13 +720,14 @@ fn meta_writes_land_in_the_meta_bank_and_not_the_scene_bank() -> Result<()> {
     let out = rig.step();
     assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
     assert!(out.console.is_empty(), "no complaints: {:?}", out.console);
-    assert_eq!(rig.meta_target("brightness")?, -0.5, "meta/ prefix");
+    assert_eq!(rig.meta_target("brightness")?, 0.25, "meta/ prefix");
     assert_eq!(rig.meta_target("hue")?, 0.75, "prefix is case-insensitive");
-    assert_eq!(rig.meta_target("gamma")?, 2.0, "bank: \"meta\" option");
+    assert_eq!(rig.meta_target("gamma")?, 0.8, "bank: \"meta\" option");
+    assert_eq!(rig.meta_target("vert_mirror")?, 1.0, "spacing-insensitive");
     assert_eq!(
-        rig.meta_target("vertical_mirror")?,
+        rig.meta_target("hor_mirror")?,
         1.0,
-        "spacing-insensitive"
+        "a name from before D578 still reaches its control"
     );
     assert_eq!(
         rig.target("brightness", 1)?,
@@ -726,7 +750,7 @@ fn meta_writes_are_clamped_and_snapped_like_any_control() -> Result<()> {
     rig.step();
     assert_eq!(rig.meta_target("brightness")?, 1.0, "clamped to the range");
     assert_eq!(rig.meta_target("invert")?, 1.0, "a toggle snaps to MAX");
-    assert_eq!(rig.meta_target("gamma")?, 0.2, "normalised 0 is MIN");
+    assert_eq!(rig.meta_target("gamma")?, 0.0, "normalised 0 is MIN");
     Ok(())
 }
 
@@ -751,9 +775,9 @@ fn meta_values_ease_and_persist_across_frames() -> Result<()> {
 fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
     let script = r#"
         function setup() {
-            setControl("meta/brightness", 0.5);
-            setControl("meta/gamma", 2.5);
-            setControl("meta/contrast", 1.9);
+            setControl("meta/brightness", 0.8);
+            setControl("meta/gamma", 0.9);
+            setControl("meta/contrast", 0.7);
             setControl("meta/reactivity", 0.1);
         }
         function update(dt) {
@@ -766,21 +790,21 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
     let mut rig = Rig::new(script, &[])?;
     let frame = |rig: &mut Rig| rig.step();
     frame(&mut rig); // FRAMECOUNT 0: setup's writes land
-    assert_eq!(rig.meta_target("brightness")?, 0.5, "setup's write landed");
+    assert_eq!(rig.meta_target("brightness")?, 0.8, "setup's write landed");
     frame(&mut rig);
-    assert_eq!(rig.meta_target("brightness")?, 0.0, "defaultControl");
+    assert_eq!(rig.meta_target("brightness")?, 0.5, "defaultControl");
     assert_eq!(
         rig.meta_target("gamma")?,
-        2.5,
+        0.9,
         "only the named control moved"
     );
     frame(&mut rig);
     assert_eq!(
         rig.meta_target("gamma")?,
-        1.0,
+        0.5,
         "defaultGroup reaches the group"
     );
-    assert_eq!(rig.meta_target("contrast")?, 1.0, "...every member of it");
+    assert_eq!(rig.meta_target("contrast")?, 0.5, "...every member of it");
     assert_eq!(
         rig.meta_target("reactivity")?,
         0.1,
@@ -789,7 +813,7 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
     frame(&mut rig);
     let random = rig.meta_target("reactivity")?;
     assert!(
-        (0.0..=2.0).contains(&random) && (random - 0.1).abs() > 1e-6,
+        (0.0..=1.0).contains(&random) && (random - 0.1).abs() > 1e-6,
         "randomizeControl picked a new value in range: {random}"
     );
     let last = frame(&mut rig);
@@ -798,7 +822,7 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
         "randomizeGroup(\"meta/mirror\") resolved: {:?}",
         last.console
     );
-    let mirror = rig.meta_target("vertical_mirror")?;
+    let mirror = rig.meta_target("hor_mirror")?;
     assert!(
         mirror == 0.0 || mirror == 1.0,
         "a toggle stays at an end: {mirror}"
@@ -807,12 +831,12 @@ fn meta_default_randomize_and_groups_use_the_same_operations() -> Result<()> {
 }
 
 #[test]
-fn an_unknown_meta_name_is_one_console_error_not_a_fault() -> Result<()> {
+fn an_unknown_meta_name_is_one_console_warning_not_a_fault() -> Result<()> {
     let script = "function update() { setControl('meta/sparkle', 1); defaultGroup('meta/nope'); }";
     let mut rig = Rig::new(script, &[])?;
     let first = rig.step();
     assert_eq!(first.status, ScriptStatus::Running, "not a fault");
-    let texts: Vec<&str> = first.console.iter().map(|l| l.text.as_str()).collect();
+    let texts = at_level(&first, ConsoleLevel::Warn);
     assert_eq!(
         texts,
         [
@@ -2106,5 +2130,213 @@ fn ten_thousand_set_uniform_calls_in_one_update_are_cheap() -> Result<()> {
         elapsed < Duration::from_millis(50),
         "10,000 setUniform calls took {elapsed:?}, budget 50 ms"
     );
+    Ok(())
+}
+
+#[test]
+fn ten_thousand_set_control_calls_in_one_update_are_cheap() -> Result<()> {
+    // AGENT_RESEARCH's conformance list: 10k control writes stay within
+    // budget. Every one is queued and applied, the last one winning.
+    let script = r#"
+        function update(dt) {
+            for (var i = 0; i < 10000; i++) {
+                setControl("mySlider", i % 10);
+            }
+            setControl("mySlider", 7);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[SLIDER])?;
+    rig.step();
+    let mut elapsed = Duration::MAX;
+    for _ in 0..5 {
+        let started = Instant::now();
+        let out = rig.step();
+        elapsed = elapsed.min(started.elapsed());
+        assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+        assert!(out.console.is_empty(), "no complaints: {:?}", out.console);
+    }
+    println!("10,000 setControl calls in one update (best of 5): {elapsed:?}");
+    assert_eq!(rig.target("mySlider", 1)?, vec![7.0], "the last write wins");
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "10,000 setControl calls took {elapsed:?}, budget 50 ms"
+    );
+    Ok(())
+}
+
+// ---- bounds a script cannot get past ---------------------------------------------
+
+#[test]
+fn a_huge_dimension_is_ignored_not_an_overflow() -> Result<()> {
+    // `dimension` became `usize::MAX`, and the bank's normalised write
+    // added each component's offset to it: an overflow, which a debug build
+    // turns into a panic on the render thread.
+    let script = r#"
+        function update() {
+            setControlNormalized("myColor", [1, 1], { dimension: 1e300 });
+            setControl("myColor", [1, 1], { dimension: 1e300 });
+            setUniform("alive", 1);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[COLOR])?;
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    expect_uniform(&out, "alive", ExtraType::Float, &[1.0])?;
+    assert_eq!(
+        rig.target("myColor", 3)?,
+        vec![0.1, 0.5, 0.0],
+        "a dimension the control lacks writes nothing"
+    );
+    Ok(())
+}
+
+#[test]
+fn names_equal_once_normalised_find_the_control_the_bank_finds() -> Result<()> {
+    // D196: a real scene has both `in_or_out` and `inOrOut`. The exact name
+    // wins, and a spelling that only matches once normalised reaches the
+    // first, as `ControlBank::find` does for mappings and presets.
+    let controls = [
+        r#"{ "NAME": "in_or_out", "TYPE": "slider" }"#,
+        r#"{ "NAME": "inOrOut", "TYPE": "slider" }"#,
+    ];
+    let script = r#"
+        var seen = 0;
+        function moved() { seen++; }
+        function setup() { onChange("in_or_out", "moved"); }
+        function update() {
+            if (FRAMECOUNT === 0) { setControl("in_or_out", 0.75); setControl("inOrOut", 0.25); }
+            if (FRAMECOUNT === 2) { setControl("In Or Out", 0.5); }
+            setUniform("seen", seen);
+        }
+    "#;
+    let mut rig = Rig::new(script, &controls)?;
+    let value = |rig: &Rig, index: usize| -> Result<f32> {
+        rig.bank
+            .target(index)
+            .map(|values| values[0])
+            .ok_or_else(|| anyhow!("no control {index}"))
+    };
+    rig.step();
+    assert_eq!(
+        (value(&rig, 0)?, value(&rig, 1)?),
+        (0.75, 0.25),
+        "each exact name reaches its own control"
+    );
+    let out = rig.step();
+    expect_uniform(&out, "seen", ExtraType::Float, &[1.0])?;
+    rig.step();
+    assert_eq!(
+        (value(&rig, 0)?, value(&rig, 1)?),
+        (0.5, 0.25),
+        "a normalised spelling reaches the first, as the bank's own lookup does"
+    );
+    Ok(())
+}
+
+#[test]
+fn on_change_of_framecount_fires_every_frame_past_f32_precision() -> Result<()> {
+    // FRAMECOUNT is kept integral until the script sees it; an `f32` stops
+    // counting by ones at 2^24 frames (about 77 hours at 60 fps), so a
+    // handler that compared `f32`s missed every other frame from there.
+    let script = r#"
+        var fired = 0;
+        var wrong = 0;
+        function tick(value, previous) { fired++; if (value - previous !== 1) wrong++; }
+        function setup() { onChange("FRAMECOUNT", "tick"); }
+        function update() { setUniform("counts", fired, wrong); }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    rig.frame = 16_777_215;
+    rig.step();
+    rig.step();
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    expect_uniform(&out, "counts", ExtraType::Vec2, &[2.0, 0.0])?;
+    Ok(())
+}
+
+#[test]
+fn a_long_console_line_is_clipped() -> Result<()> {
+    // Lines were capped in number but not in length: two hundred prints of
+    // a 30 MB string are 6 GB on the Rust side, past the engine's heap cap.
+    const LIMIT: usize = 8 * 1024;
+    let script = r#"
+        var big = "x".repeat(100000);
+        function update() {
+            print(big);
+            console.error([big]);
+            setControl(big, 1);
+            throw new Error(big);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    let out = rig.step();
+    assert_eq!(
+        out.console.len(),
+        4,
+        "every line is there: {}",
+        out.console.len()
+    );
+    for line in &out.console {
+        assert!(
+            line.text.len() < LIMIT,
+            "a {}-byte line reached the console",
+            line.text.len()
+        );
+    }
+    let fault = rig.host.last_fault().unwrap_or_default().len();
+    assert!(fault < LIMIT, "a {fault}-byte fault text was kept");
+    Ok(())
+}
+
+#[test]
+fn the_control_write_queue_is_bounded() -> Result<()> {
+    // Writes are queued until the frame ends, outside the engine's heap
+    // cap; `setup()` runs under the 250 ms load budget, long enough to queue
+    // millions of them.
+    const LIMIT: usize = 20_000;
+    let script = r#"
+        function setup() {
+            for (var i = 0; i < 100000; i++) setControl("mySlider", 1);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[SLIDER])?;
+    let queued = rig.host.queued_commands();
+    assert!(queued < LIMIT, "{queued} control writes were queued");
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    assert_eq!(
+        at_level(&out, ConsoleLevel::Warn).len(),
+        1,
+        "the dropped writes are reported once: {:?}",
+        out.console
+    );
+    assert_eq!(
+        rig.target("mySlider", 1)?,
+        vec![1.0],
+        "the kept writes land"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_number_of_script_uniforms_is_bounded() -> Result<()> {
+    // Each name is a slot on the Rust side and a declaration in every
+    // pass; before the seal nothing limited how many a script could make.
+    let script = r#"
+        function setup() {
+            for (var i = 0; i < 5000; i++) setUniform("u" + i, i);
+        }
+    "#;
+    let mut rig = Rig::new(script, &[])?;
+    let out = rig.step();
+    assert_eq!(out.status, ScriptStatus::Running, "{:?}", out.console);
+    assert!(
+        out.uniforms.len() <= 1024,
+        "{} uniforms were declared",
+        out.uniforms.len()
+    );
+    expect_uniform(&out, "u0", ExtraType::Float, &[0.0])?;
+    assert_eq!(errors(&out).len(), 1, "one error: {:?}", out.console);
     Ok(())
 }

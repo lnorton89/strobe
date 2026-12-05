@@ -47,8 +47,9 @@
 //!    business (it parses and validates again).
 //!
 //! Connections are served on short-lived threads, at most
-//! [`MAX_CONNECTIONS`] at once, each with read and write timeouts, so a
-//! stalled client cannot hold the listener.
+//! [`MAX_CONNECTIONS`] at once, each with read and write timeouts and a
+//! deadline for the whole request, so neither a stalled client nor one
+//! trickling a byte at a time can hold the listener.
 //!
 //! The listener never imports anything itself. It calls the [`Handler`] it
 //! was given, which in the app queues the job on the import worker and
@@ -66,7 +67,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wire::{HeadError, drain, read_head, respond};
 
 /// The default port (PLAN section 6.1).
@@ -131,7 +132,7 @@ impl Reply {
                 title: done.title.clone(),
                 folder: done.folder.clone(),
                 replaced: done.replaced,
-                warnings: done.warnings.clone(),
+                warnings: done.warnings.iter().map(ToString::to_string).collect(),
             },
             Err(ImportError::Exists { title, folder, .. }) => Self::Exists {
                 title: title.clone(),
@@ -187,8 +188,11 @@ pub struct ListenerConfig {
     pub token: Token,
     /// The body cap.
     pub max_body: usize,
-    /// Read and write timeout per connection.
+    /// Read and write timeout per connection: how long one read may wait.
     pub io_timeout: Duration,
+    /// How long the whole request (head and body) may take to arrive, so a
+    /// client trickling a byte per read cannot hold a connection slot.
+    pub request_deadline: Duration,
 }
 
 impl ListenerConfig {
@@ -199,6 +203,7 @@ impl ListenerConfig {
             token,
             max_body: MAX_BODY,
             io_timeout: Duration::from_secs(10),
+            request_deadline: Duration::from_secs(30),
         }
     }
 }
@@ -387,6 +392,11 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
 /// Reads, authorises and validates one request, and runs the handler.
 fn handle(stream: &mut TcpStream, shared: &Shared) -> Result<Reply, Rejection> {
     let config = &shared.config;
+    let mut stream = Deadline {
+        inner: stream,
+        until: Instant::now() + config.request_deadline,
+    };
+    let stream = &mut stream;
     let head = match read_head(stream) {
         Ok(head) => head,
         Err(HeadError::Closed) => return Err(silent()),
@@ -470,6 +480,25 @@ fn handle(stream: &mut TcpStream, shared: &Shared) -> Result<Reply, Rejection> {
 /// A rejection for a connection that sent nothing: still answered, briefly.
 fn silent() -> Rejection {
     Rejection::new(400, "empty request")
+}
+
+/// A reader that refuses to read past `until`. Each read on the socket
+/// is already bounded by the read timeout; this bounds them all together.
+struct Deadline<'a, R> {
+    inner: &'a mut R,
+    until: Instant,
+}
+
+impl<R: std::io::Read> std::io::Read for Deadline<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.until {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the request took too long to arrive",
+            ));
+        }
+        self.inner.read(buf)
+    }
 }
 
 /// The `length` body bytes: those already read, then the rest.

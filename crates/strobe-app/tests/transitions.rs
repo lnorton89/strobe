@@ -100,22 +100,25 @@ fn a_new_song_jumps_hard_transitions_and_crossfades_smooth_ones() -> Result<()> 
         );
 
         assert!(session.song_change(), "{api:?}: something changes");
-        // 30 frames of 1/60 s: half of the one-second crossfade.
+        // 30 frames of 1/60 s into a `DURATION` 1 fade, whose time constant
+        // is 0.427 s (D703): b is at 1 - exp(-0.5 / 0.427), 0.69.
         for _ in 0..30 {
             session.advance(DT, &mut audio, Mouse::default(), DATE);
         }
-        let halfway = centre(&session)?;
+        let midway = centre(&session)?;
+        // A hard transition may keep its value, as Synesthesia's does.
+        let dir = if midway[0] > 127 { 255 } else { 0 };
         assert!(
-            near(halfway, [255, 128, 128]),
-            "{api:?}: dir jumped, a and b halfway: {halfway:?}"
+            near(midway, [dir, 79, 176]),
+            "{api:?}: dir at 0 or 1, a and b part of the way: {midway:?}"
         );
-        for _ in 0..40 {
+        for _ in 0..200 {
             session.advance(DT, &mut audio, Mouse::default(), DATE);
         }
         let after = centre(&session)?;
         assert!(
-            near(after, [255, 0, 255]),
-            "{api:?}: the crossfade is done: {after:?}"
+            near(after, [dir, 0, 255]),
+            "{api:?}: the fade is done: {after:?}"
         );
         if let Some(code) = gl.error() {
             return Err(anyhow!("{api:?}: GL error 0x{code:x}"));

@@ -72,7 +72,7 @@ const WIDE: f32 = 1.45;
 const WIDE_SHARE: f32 = 0.6;
 
 /// A switch's track.
-const SWITCH: Vec2 = Vec2::new(36.0, 20.0);
+const SWITCH: Vec2 = Vec2::new(52.0, 32.0);
 
 /// The width of a row's control column at the density in force.
 #[must_use]
@@ -251,11 +251,22 @@ pub fn group<R>(
     add: impl FnOnce(&mut Group<'_>) -> R,
 ) -> R {
     ui.add_space(SPACE_LG);
-    ui.label(
+    let title = ui.label(
         egui::RichText::new(heading)
             .font(theme::heading_font())
             .color(theme::rgb(theme.text)),
     );
+    // A search can name a whole group (Keyboard shortcuts): scroll to it
+    // and light the heading the way a row lights.
+    let lit = flash(ui, heading, title.rect);
+    if lit > 0.0 {
+        let alpha = (lit * 60.0).round().clamp(0.0, 255.0) as u8;
+        ui.painter().rect_filled(
+            title.rect.expand2(Vec2::new(SPACE_MD, 2.0)),
+            theme::RADIUS,
+            theme::translucent(theme.accent, alpha),
+        );
+    }
     ui.add_space(SPACE_SM);
     egui::Frame::new()
         .fill(theme::rgb(theme.raised))
@@ -308,6 +319,12 @@ impl Group<'_> {
         self.layout(row, control_width(), NARROW_SHARE, control).0
     }
 
+    /// [`Self::row`], and the row's rect, for what answers to the row as a
+    /// whole: a drag that reorders it, a drop onto it (D713).
+    pub fn row_rect<R>(&mut self, row: Row<'_>, control: impl FnOnce(&mut Ui) -> R) -> (R, Rect) {
+        self.layout(row, control_width(), NARROW_SHARE, control)
+    }
+
     /// One setting whose control is a path field with buttons beside it
     /// (Browse, Open): a column [`WIDE`] times as wide, taking up to
     /// [`WIDE_SHARE`] of the row.
@@ -320,7 +337,10 @@ impl Group<'_> {
     /// flips `on`; the response says `changed()` when it did.
     pub fn toggle(&mut self, row: Row<'_>, on: &mut bool) -> Response {
         let theme = self.theme;
-        let (switch, rect) = self.layout(row, SWITCH.x, NARROW_SHARE, |ui| toggle(ui, theme, on));
+        let title = row.title;
+        let (switch, rect) = self.layout(row, SWITCH.x, NARROW_SHARE, |ui| {
+            toggle(ui, theme, on, title)
+        });
         // Registered after the switch, so a pointer click lands here
         // wherever it is on the row; the switch still answers Space when
         // it has the focus. Not focusable itself: one tab stop per setting.
@@ -334,7 +354,7 @@ impl Group<'_> {
             *on = !*on;
             switch.mark_changed();
         }
-        let whole = if whole.enabled() {
+        let whole = if whole.enabled() && row.enabled {
             whole.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
             whole
@@ -488,76 +508,48 @@ impl Group<'_> {
 /// An on/off switch: a track that fills with the accent when on and a knob
 /// that slides across. Flips `on` when clicked, or on Space or Enter when
 /// it has the focus.
-pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(SWITCH, Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
-    }
-    let state = *on;
-    let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, state, ""));
-    let t = motion::toggle(ui.ctx(), response.id, state, motion::QUICK);
-    let painter = ui.painter();
-    let radius = egui::CornerRadius::same((SWITCH.y / 2.0) as u8);
-    let off_track = widgets::hover_fill(
-        ui,
-        response.id.with("hover"),
-        response.hovered(),
-        theme.control,
-        theme.control_hover,
+pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool, name: &str) -> Response {
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let switch = widgets::in_view(
+        ui.add(
+            egui_material3::MaterialSwitch::new(on)
+                .dense(true)
+                .accessible_label(name),
+        ),
     );
-    let track = if state {
-        theme::rgb(theme.accent)
+    // A switch in a disabled row is not a hand's to press.
+    if ui.is_enabled() {
+        switch.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
-        off_track
-    };
-    painter.rect_filled(rect, radius, track);
-    if !state {
-        painter.rect_stroke(
-            rect,
-            radius,
-            Stroke::new(1.0, theme::rgb(theme.border_strong)),
-            egui::StrokeKind::Inside,
-        );
+        switch
     }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            egui::CornerRadius::same((SWITCH.y / 2.0 + 2.0) as u8),
-            Stroke::new(2.0, theme::rgb(theme.accent_hover)),
-            egui::StrokeKind::Outside,
-        );
-    }
-    let knob_radius = SWITCH.y / 2.0 - 3.0;
-    let left = rect.left() + 3.0 + knob_radius;
-    let right = rect.right() - 3.0 - knob_radius;
-    let knob = egui::pos2(left + (right - left) * t, rect.center().y);
-    let ink = if state {
-        theme.text_on_accent
-    } else {
-        theme.text_muted
-    };
-    painter.circle_filled(knob, knob_radius, theme::rgb(ink));
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A single-line text field `width` wide: outlined, with room inside, and
 /// a placeholder fainter than any value so an empty field never reads as a
 /// filled one (UI review S3).
 pub fn field(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str, width: f32) -> Response {
-    ui.add(
-        egui::TextEdit::singleline(text)
-            .hint_text(egui::RichText::new(hint).color(theme::rgb(theme.text_faint)))
-            .desired_width(width)
-            .margin(theme::margin_xy(SPACE_SM, SPACE_XS)),
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    widgets::in_view(
+        ui.add(
+            egui_material3::MaterialInput::outlined(text)
+                .placeholder(hint)
+                .width(width),
+        ),
     )
 }
 
+/// Whether `field` just gave up focus because Escape was pressed: the edit
+/// is abandoned, not committed.
+pub fn escaped(ui: &Ui, field: &Response) -> bool {
+    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape))
+}
+
 /// A slider filling the control column, its value on its right formatted
-/// by `format`.
+/// by `format`, called `name` (the row's title) for AccessKit.
 pub fn slider(
     ui: &mut Ui,
+    name: &str,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     step: Option<f64>,
@@ -566,12 +558,18 @@ pub fn slider(
     /// Room for the value box beside the track.
     const VALUE: f32 = 64.0;
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - VALUE).max(SPACE_LG * 3.0);
-        let mut slider = egui::Slider::new(value, range).custom_formatter(|v, _| format(v));
+        let width = (ui.available_width() - VALUE).max(SPACE_LG * 3.0);
+        let mut slider = egui_material3::MaterialSlider::new(value, range)
+            .width(width)
+            .show_value(false);
         if let Some(step) = step {
-            slider = slider.step_by(step);
+            slider = slider.step(step as f32);
         }
-        ui.add(slider)
+        let response = ui.add(slider);
+        egui_material3::a11y::slider(&response, ui.is_enabled(), name, f64::from(*value));
+        super::widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::RADIUS));
+        ui.label(format(f64::from(*value)));
+        response
     })
     .inner
 }
@@ -698,5 +696,49 @@ mod tests {
         assert!(on, "a click on the description flips the switch");
         assert!(changed, "and the response says so");
         Ok(())
+    }
+
+    /// The cursor a toggle row asks for with the pointer over it.
+    fn cursor_over_toggle(enabled: bool) -> egui::CursorIcon {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let mut on = false;
+        let mut cursor = egui::CursorIcon::Default;
+        let mut frame = |events: Vec<egui::Event>| {
+            crate::ui::testing::run(
+                &ctx,
+                crate::ui::testing::input(Vec2::new(700.0, 400.0), events),
+                |ui| {
+                    group(ui, &theme, "Heading", |group| {
+                        group.toggle(Row::new("Switch title").enabled(enabled), &mut on);
+                    });
+                    cursor = ui.ctx().output(|output| output.cursor_icon);
+                },
+            )
+        };
+        // Lay the row out, then put the pointer on its words.
+        let pass = frame(Vec::new());
+        let at = texts(&pass)
+            .iter()
+            .find(|(text, _)| text == "Switch title")
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_default();
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(Vec::new());
+        cursor
+    }
+
+    #[test]
+    fn a_disabled_toggle_row_shows_no_pointing_hand() {
+        assert_eq!(
+            cursor_over_toggle(true),
+            egui::CursorIcon::PointingHand,
+            "an enabled row invites a click"
+        );
+        assert_ne!(
+            cursor_over_toggle(false),
+            egui::CursorIcon::PointingHand,
+            "a disabled row does not"
+        );
     }
 }

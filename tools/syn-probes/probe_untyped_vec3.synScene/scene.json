@@ -1,0 +1,8 @@
+{
+  "TITLE": "Probe: untyped vec3",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "A control with no TYPE and a three-number DEFAULT (Q32). Strobe makes it a color. The screen is its value as a colour.",
+  "CONTROLS": [
+    { "NAME": "tint", "DEFAULT": [0.2, 0.4, 0.6] }
+  ]
+}

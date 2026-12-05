@@ -299,6 +299,26 @@ fn a_main_vr_runs_in_a_headset_and_main_image_everywhere_else() -> Result<()> {
 }
 
 #[test]
+fn i_sample_rate_reads_the_hosts_rate_except_in_a_const() -> Result<()> {
+    let reads = "void mainImage(out vec4 c, in vec2 p) { c = vec4(iSampleRate / 96000.0); }";
+    let converted = convert(&shader(json!([image(reads)]))?, &Options::default())?;
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains("strobe_SampleRate > 0.0 ? strobe_SampleRate : 44100.0"),
+        "the analyser's rate, 44100 without one (I-09)"
+    );
+    let in_const = "const float NYQUIST = iSampleRate * 0.5;
+                    void mainImage(out vec4 c, in vec2 p) { c = vec4(NYQUIST / 48000.0); }";
+    let converted = convert(&shader(json!([image(in_const)]))?, &Options::default())?;
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains("#define iSampleRate 44100.0") && !main.contains("strobe_SampleRate >"),
+        "a const initialiser needs a constant expression, so it keeps the literal"
+    );
+    Ok(())
+}
+
+#[test]
 fn author_declarations_of_assembler_names_are_aliased_away() -> Result<()> {
     let converted = import("common_image")?;
     let main = text(&converted, "main.glsl")?;
@@ -338,8 +358,10 @@ fn legacy_source_is_normalised_and_reported() -> Result<()> {
         "gl_FragColor renamed"
     );
     assert!(
-        image.contains("return strobe_end(strobe_gl_FragColor)"),
-        "and returned"
+        image.contains(
+            "return strobe_end(strobe_gl_FragColor.x == -65504.0 ? strobe_color : strobe_gl_FragColor)"
+        ),
+        "and returned once written"
     );
     assert!(
         buffer.contains("#ifdef GL_ES\n#define tanh strobe_user_tanh\n#endif"),

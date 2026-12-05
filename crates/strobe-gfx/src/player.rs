@@ -174,6 +174,9 @@ struct Compiled {
     date: Loc,
     /// `strobe_VrEye`, `strobe_VrBasis` and `strobe_VrTan` (D761).
     vr: [Loc; 3],
+    fit_or_fill: Loc,
+    import_clock: Loc,
+    sample_rate: Loc,
     passindex: Loc,
     mouse: [Loc; 4],
     media_type: Loc,
@@ -250,6 +253,15 @@ pub struct ScenePlayer {
     /// The headset eye this player draws for in VR's immersive mode (D761),
     /// or `None` for the plain forward camera.
     view: Option<crate::vr::Eye>,
+    /// The Fit or Fill meta control (`_Fit_or_Fill`): fill (cover) unless
+    /// the host says fit (D578).
+    fill: bool,
+    /// A Shadertoy import's `iTime` as the host sums it (I-08), or `None`
+    /// to leave the import on its clock pass.
+    import_clock: Option<f32>,
+    /// The audio analyser's sample rate in Hz, 0 for none
+    /// (`strobe_SampleRate`, I-09).
+    sample_rate: f32,
     /// Uniforms a script creates, declared in every pass program.
     extras: Vec<(String, ExtraType)>,
     /// This frame's values for `extras`, in the same order.
@@ -570,6 +582,9 @@ impl ScenePlayer {
             audio,
             date: None,
             view: None,
+            fill: true,
+            import_clock: None,
+            sample_rate: 0.0,
             extras: extras.to_vec(),
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
@@ -828,10 +843,18 @@ impl ScenePlayer {
 
     /// Sets this frame's values for the script-created uniforms, in the
     /// order of [`Self::extras`]; a value past the list is ignored and a
-    /// missing one stays at zero. Copies into a buffer reused each frame.
+    /// missing one is zero: it is set to zero, not left alone, because a
+    /// uniform keeps the last value it was given. Copies into a buffer
+    /// reused each frame, which holds one value per uniform.
     pub fn set_script_uniforms(&mut self, values: &[[f32; 4]]) {
         self.extra_values.clear();
-        self.extra_values.extend_from_slice(values);
+        self.extra_values.extend(
+            values
+                .iter()
+                .copied()
+                .chain(std::iter::repeat([0.0; 4]))
+                .take(self.extras.len()),
+        );
     }
 
     /// Sets `strobe_Date` (Shadertoy's `iDate`): year, month 0 to 11, day
@@ -872,6 +895,29 @@ impl ScenePlayer {
         if let Some(loc) = tangents {
             gl.uniform_vec4(loc, view.tangents);
         }
+    }
+
+    /// Sets the Fit or Fill meta control, which `_ratioFix` and the media
+    /// helpers read as `_Fit_or_Fill` (R18, D578): `true` covers the frame
+    /// with a picture (Synesthesia's usual setting, and the default here),
+    /// `false` fits it inside, letterboxed.
+    pub fn set_fill(&mut self, fill: bool) {
+        self.fill = fill;
+    }
+
+    /// Sets a Shadertoy import's `iTime` as the host sums it in `f64`
+    /// (`strobe_ImportClock`, D701, I-08), or `None` to leave the import on
+    /// its own clock pass. A scene that does not read it ignores it.
+    pub fn set_import_clock(&mut self, time: Option<f32>) {
+        self.import_clock = time;
+    }
+
+    /// Sets the audio analyser's sample rate in Hz, or 0 when there is none
+    /// (`strobe_SampleRate`, I-09): a Shadertoy import reads it as
+    /// `iSampleRate`, and 44100 in its place at 0. A scene that does not
+    /// read it ignores it.
+    pub fn set_sample_rate(&mut self, hz: f32) {
+        self.sample_rate = if hz.is_finite() { hz.max(0.0) } else { 0.0 };
     }
 
     /// The resolution the final pass renders at, which is what
@@ -1363,6 +1409,16 @@ impl ScenePlayer {
             gl.uniform_vec4(loc, self.date.unwrap_or_else(wall_clock_date));
         }
         self.set_view_uniforms(gl, program, size);
+        if let Some(loc) = &program.fit_or_fill {
+            gl.uniform_f32(loc, f32::from(u8::from(self.fill)));
+        }
+        if let Some(loc) = &program.import_clock {
+            let value = self.import_clock.map_or([0.0, 0.0], |time| [time, 1.0]);
+            gl.uniform_vec2(loc, value);
+        }
+        if let Some(loc) = &program.sample_rate {
+            gl.uniform_f32(loc, self.sample_rate);
+        }
         if let Some(loc) = &program.passindex {
             gl.uniform_i32(loc, index as i32);
         }
@@ -1783,6 +1839,9 @@ fn finish_program(
             loc("strobe_VrBasis"),
             loc("strobe_VrTan"),
         ],
+        fit_or_fill: loc("_Fit_or_Fill"),
+        import_clock: loc("strobe_ImportClock"),
+        sample_rate: loc("strobe_SampleRate"),
         passindex: loc("PASSINDEX"),
         mouse: [loc("_mouse"), loc("_click"), loc("_muv"), loc("_muvc")],
         media_type: loc("syn_MediaType"),

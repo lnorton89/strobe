@@ -25,6 +25,7 @@
 //! came with and offers [`COPY_LABEL`] instead of Edit, so the field that
 //! would write into Synesthesia's folder is never drawn.
 
+use super::form;
 use super::model::Action;
 use super::theme;
 use super::widgets;
@@ -108,8 +109,7 @@ pub fn row(
                 );
             }
             if let Some(dir) = place.read_only {
-                if ui
-                    .small_button(COPY_LABEL)
+                if widgets::text_button(ui, None, COPY_LABEL)
                     .on_hover_text(READ_ONLY_HINT)
                     .clicked()
                 {
@@ -117,8 +117,7 @@ pub fn row(
                 }
                 return;
             }
-            if ui
-                .small_button(if tags.is_empty() { "Add tags" } else { "Edit" })
+            if widgets::text_button(ui, None, if tags.is_empty() { "Add tags" } else { "Edit" })
                 .on_hover_text(
                     "Tags find the scene in the library and pick it when generating a playlist",
                 )
@@ -135,20 +134,23 @@ pub fn row(
     };
     let mut done = false;
     ui.horizontal(|ui| {
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut editing.text)
-                .hint_text("dark, tunnel, audio reactive")
-                .desired_width((ui.available_width() - BUTTONS).max(MIN_FIELD)),
+        let width = (ui.available_width() - BUTTONS).max(MIN_FIELD);
+        let field = form::field(
+            ui,
+            theme,
+            &mut editing.text,
+            "dark, tunnel, audio reactive",
+            width,
         );
         let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-        if ui.small_button("Save").clicked() || entered {
+        if widgets::primary_button(ui, theme, "Save").clicked() || entered {
             actions.push(Action::SetSceneTags {
                 scene: editing.scene.clone(),
                 tags: strobe_scene::tags::parse_list(&editing.text),
             });
             done = true;
         }
-        if ui.small_button("Cancel").clicked() {
+        if widgets::text_button(ui, None, "Cancel").clicked() {
             done = true;
         }
     });
@@ -202,7 +204,7 @@ mod tests {
                     &tags,
                     draft,
                     |ui| {
-                        let _ = ui.small_button("Use frame as picture");
+                        let _ = widgets::text_button(ui, None, "Use frame as picture");
                     },
                     actions,
                 );

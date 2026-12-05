@@ -507,7 +507,7 @@ fn pending_release(version: &str, releases: &[Release], manifest: &str) -> Resul
 /// generated), so such commits are defined out of every section instead,
 /// which keeps the generate and check paths in exact agreement.
 fn commits(range: &str) -> Result<Vec<Commit>> {
-    let format = format!("--format=%H{SEP}%h{SEP}%s");
+    let format = format!("--format=%H{SEP}%s");
     // `--full-history` matters: a pathspec switches on git's history
     // simplification, which is allowed to prune a commit whose
     // path-limited tree matches a parent's — it silently dropped one of
@@ -530,13 +530,11 @@ fn commits(range: &str) -> Result<Vec<Commit>> {
     let mut commits = Vec::new();
     for line in log.lines() {
         let mut fields = line.split(SEP);
-        let (Some(hash), Some(short), Some(subject)) =
-            (fields.next(), fields.next(), fields.next())
-        else {
+        let (Some(hash), Some(subject)) = (fields.next(), fields.next()) else {
             continue;
         };
         let subject = corrected.get(hash).map_or(subject, String::as_str);
-        commits.push(parse_subject(hash, short, subject));
+        commits.push(parse_subject(hash, subject));
     }
     Ok(commits)
 }
@@ -578,9 +576,22 @@ fn parse_corrections(text: &str) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
+/// How many characters of a commit's hash the changelog shows.
+const SHORT_HASH: usize = 7;
+
+/// The first [`SHORT_HASH`] characters of `hash`. Fixed, not git's `%h`:
+/// git lengthens its abbreviation as a repository grows, so a clone with
+/// more objects (a long-lived local checkout) wrote 8 characters where CI's
+/// clone and the committed file have 7, and `--check` failed on every
+/// released entry.
+fn short_hash(hash: &str) -> &str {
+    hash.get(..SHORT_HASH).unwrap_or(hash)
+}
+
 /// Splits a `type(scope)!: summary` subject into its parts, falling back to
 /// the `Other` section for anything that is not a conventional commit.
-fn parse_subject(hash: &str, short: &str, subject: &str) -> Commit {
+fn parse_subject(hash: &str, subject: &str) -> Commit {
+    let short = short_hash(hash);
     let plain = Commit {
         hash: hash.to_string(),
         short: short.to_string(),
@@ -822,7 +833,18 @@ version = \"not this one\"
 ";
 
     fn commit_of(subject: &str) -> Commit {
-        parse_subject("0123456789abcdef", "0123456", subject)
+        parse_subject("0123456789abcdef", subject)
+    }
+
+    #[test]
+    fn the_short_hash_is_seven_characters_whatever_git_would_choose() {
+        let commit = commit_of("fix: anything");
+        assert_eq!(commit.short, "0123456", "the first seven of the full hash");
+        assert_eq!(
+            short_hash("abc"),
+            "abc",
+            "a hash shorter than seven is kept"
+        );
     }
 
     #[test]

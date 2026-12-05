@@ -10,7 +10,8 @@
 //! Post-stage tests.
 //!
 //! A tiny texture of known colours stands in for a finished frame, so the
-//! expected output is arithmetic. Like `render.rs`, each test opens a
+//! expected output is arithmetic. The methods and order are Synesthesia's
+//! (R16, D578). Like `render.rs`, each test opens a
 //! headless EGL context (Mesa llvmpipe on CI) and reports a skip when none
 //! exists, unless `STROBE_REQUIRE_HEADLESS_GL` is set.
 
@@ -169,7 +170,7 @@ fn master_scales_to_black_and_halves() -> Result<()> {
 }
 
 #[test]
-fn hue_rotates_and_saturation_greys() -> Result<()> {
+fn hue_turns_in_hsv_and_saturation_scales_s() -> Result<()> {
     for api in BOTH {
         let red = [255, 0, 0, 255];
         let Some(green) = one_pixel(api, red, &with(|v| v.hue = 1.0 / 3.0))? else {
@@ -179,21 +180,23 @@ fn hue_rotates_and_saturation_greys() -> Result<()> {
             near(green, [0, 255, 0, 255]),
             "{api:?}: a third turn: {green:?}"
         );
-        let blue = one_pixel(api, red, &with(|v| v.hue = 2.0 / 3.0))?;
+        let blue = one_pixel(api, red, &with(|v| v.hue = -1.0 / 3.0))?;
         assert!(
             blue.is_some_and(|px| near(px, [0, 0, 255, 255])),
-            "{api:?}: two thirds: {blue:?}"
+            "{api:?}: a third turn back: {blue:?}"
         );
-        let grey = one_pixel(api, red, &with(|v| v.saturation = 0.0))?;
-        // Rec. 709 luma of pure red: 0.2126 * 255 = 54.2.
+        // HSV saturation 0 keeps V, the largest channel (Synesthesia's
+        // method, R16), where a luma mix would give 0.2126 of it.
+        let grey = one_pixel(api, [200, 100, 50, 255], &with(|v| v.saturation = 0.0))?;
         assert!(
-            grey.is_some_and(|px| near(px, [54, 54, 54, 255])),
-            "{api:?}: saturation 0: {grey:?}"
+            grey.is_some_and(|px| near(px, [200, 200, 200, 255])),
+            "{api:?}: saturation 0 is V grey: {grey:?}"
         );
-        let same = one_pixel(api, [200, 100, 50, 255], &with(|v| v.saturation = 1.0))?;
+        // S = 0.75 halved is 0.375: V 200, min 125.
+        let half = one_pixel(api, [200, 100, 50, 255], &with(|v| v.saturation = 0.5))?;
         assert!(
-            same.is_some_and(|px| near(px, [200, 100, 50, 255])),
-            "{api:?}: saturation 1 is the picture: {same:?}"
+            half.is_some_and(|px| near(px, [200, 150, 125, 255])),
+            "{api:?}: saturation halved: {half:?}"
         );
     }
     Ok(())
@@ -203,12 +206,17 @@ fn hue_rotates_and_saturation_greys() -> Result<()> {
 fn brightness_contrast_and_gamma_move_the_tones() -> Result<()> {
     for api in BOTH {
         let mid = [128, 128, 128, 255];
-        let Some(dark) = one_pixel(api, mid, &with(|v| v.brightness = -1.0))? else {
+        let Some(dark) = one_pixel(api, mid, &with(|v| v.brightness = 0.0))? else {
             continue;
         };
         assert!(
             near(dark, [0, 0, 0, 255]),
-            "{api:?}: brightness -1: {dark:?}"
+            "{api:?}: brightness multiplies, so 0 is black: {dark:?}"
+        );
+        let doubled = one_pixel(api, [100, 50, 20, 255], &with(|v| v.brightness = 2.0))?;
+        assert!(
+            doubled.is_some_and(|px| near(px, [200, 100, 40, 255])),
+            "{api:?}: brightness 2 doubles: {doubled:?}"
         );
         let flat = one_pixel(api, [250, 10, 90, 255], &with(|v| v.contrast = 0.0))?;
         assert!(
@@ -216,10 +224,35 @@ fn brightness_contrast_and_gamma_move_the_tones() -> Result<()> {
             "{api:?}: contrast 0 is mid grey: {flat:?}"
         );
         // gamma 2 raises 0.5 to 1/2: 0.7071 -> 180.
-        let lifted = one_pixel(api, [128, 128, 128, 255], &with(|v| v.gamma = 2.0))?;
+        let lifted = one_pixel(api, mid, &with(|v| v.gamma = 2.0))?;
         assert!(
             lifted.is_some_and(|px| px[0].abs_diff(181) <= 2),
             "{api:?}: gamma 2 lifts the mid-tones: {lifted:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn brightness_comes_after_gamma_as_in_synesthesia() -> Result<()> {
+    for api in BOTH {
+        // 0.502^(1/2) * 0.5 = 0.354 -> 90. Brightness first would give
+        // (0.251)^(1/2) = 0.501 -> 128.
+        let values = with(|v| (v.gamma, v.brightness) = (2.0, 0.5));
+        let Some(px) = one_pixel(api, [128, 128, 128, 255], &values)? else {
+            continue;
+        };
+        assert!(
+            px[0].abs_diff(90) <= 2,
+            "{api:?}: gamma, then brightness: {px:?}"
+        );
+        // Invert comes before contrast: 0 inverts to 1, and contrast 0.5
+        // takes 1 to 0.75 -> 191. The other way round gives 64.
+        let values = with(|v| (v.invert, v.contrast) = (true, 0.5));
+        let after = one_pixel(api, [0, 0, 0, 255], &values)?;
+        assert!(
+            after.is_some_and(|px| px[0].abs_diff(191) <= 2),
+            "{api:?}: invert, then contrast: {after:?}"
         );
     }
     Ok(())
@@ -245,7 +278,7 @@ fn mirrors_reflect_one_half_onto_the_other_exactly() -> Result<()> {
                 size,
                 |x, _| if x * 2 < size[0] + 1 { RED } else { BLUE },
             )?;
-            post.render(&sideways, &with(|v| v.horizontal_mirror = true))?;
+            post.render(&sideways, &with(|v| v.vert_mirror = true))?;
             let out = post.read_output();
             for y in 0..size[1] {
                 for x in 0..size[0] {
@@ -254,7 +287,7 @@ fn mirrors_reflect_one_half_onto_the_other_exactly() -> Result<()> {
                     assert_eq!(
                         pixel(&out, size[0], x, y)?,
                         expect,
-                        "{api:?} {size:?}: horizontal mirror, ({x},{y})"
+                        "{api:?} {size:?}: vert mirror, ({x},{y})"
                     );
                 }
             }
@@ -271,13 +304,16 @@ fn mirrors_reflect_one_half_onto_the_other_exactly() -> Result<()> {
                 size,
                 |_, y| if y * 2 < size[1] - 1 { BLUE } else { RED },
             )?;
-            post.render(&upright, &with(|v| v.vertical_mirror = true))?;
+            post.render(&upright, &with(|v| v.hor_mirror = true))?;
             let out = post.read_output();
             for y in 0..size[1] {
+                // The centre row of an odd height is its own mirror.
+                let centre = size[1] % 2 == 1 && y == size[1] / 2;
+                let expect = if centre { RED } else { BLUE };
                 assert_eq!(
                     pixel(&out, size[0], 0, y)?,
-                    RED,
-                    "{api:?} {size:?}: vertical mirror keeps the bottom, row {y}"
+                    expect,
+                    "{api:?} {size:?}: hor mirror shows the top on the bottom, row {y}"
                 );
             }
         }
@@ -296,7 +332,7 @@ fn a_mirror_is_a_true_reflection_of_a_gradient() -> Result<()> {
         let size = [9, 4];
         let mut post = Post::new(gl, &caps, size)?;
         let src = source(gl, size, |x, _| [(x * 20) as u8, 0, 0, 255])?;
-        post.render(&src, &with(|v| v.horizontal_mirror = true))?;
+        post.render(&src, &with(|v| v.vert_mirror = true))?;
         let out = post.read_output();
         for x in 0..size[0] {
             let from = if x * 2 > size[0] - 1 {
@@ -346,30 +382,36 @@ fn a_size_change_reallocates_the_target_and_apply_runs_only_when_needed() -> Res
 }
 
 #[test]
-fn limit_colors_maps_luma_onto_the_two_colours() -> Result<()> {
+fn limit_colors_ramps_black_low_high_white_over_root_luminance() -> Result<()> {
     let values = with(|v| {
         v.limit_colors = true;
-        v.limit_low = [0.0, 0.0, 1.0];
-        v.limit_high = [1.0, 1.0, 0.0];
+        v.low_color = [0.0, 0.0, 1.0];
+        v.high_color = [1.0, 1.0, 0.0];
     });
     for api in BOTH {
+        // sqrt(luminance) of 0, 1/3, 2/3 and 1 lands on each stop: grey 28
+        // is 0.110 (root 0.331), grey 113 is 0.443 (root 0.666).
         for (input, expected, what) in [
-            ([0, 0, 0, 255], [0, 0, 255, 255], "black becomes low"),
+            ([0, 0, 0, 255], [0, 0, 0, 255], "black stays black"),
+            ([28, 28, 28, 255], [0, 0, 253, 255], "a ninth is Low Color"),
             (
-                [255, 255, 255, 255],
-                [255, 255, 0, 255],
-                "white becomes high",
+                [113, 113, 113, 77],
+                [255, 255, 0, 77],
+                "four ninths is High Color, alpha kept",
             ),
             (
-                [128, 128, 128, 77],
-                [128, 128, 127, 77],
-                "grey is halfway, alpha kept",
+                [255, 255, 255, 255],
+                [255, 255, 255, 255],
+                "white stays white",
             ),
         ] {
             let Some(px) = one_pixel(api, input, &values)? else {
                 continue;
             };
-            assert!(near(px, expected), "{api:?}: {what}: {px:?}");
+            assert!(
+                px.iter().zip(&expected).all(|(a, e)| a.abs_diff(*e) <= 4),
+                "{api:?}: {what}: {px:?}"
+            );
         }
     }
     Ok(())

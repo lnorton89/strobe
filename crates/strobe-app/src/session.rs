@@ -288,6 +288,8 @@ pub struct Session {
     /// The folder as it was read for this session, for a headset's eye
     /// players, so they match the bank and player they copy (D761).
     folder: SceneFolder,
+    /// A Shadertoy import's `iTime`, summed in f64 (D701, I-08).
+    import_clock: strobe_shadertoy::convert::ImportClock,
 }
 
 impl Session {
@@ -423,6 +425,7 @@ impl Session {
             last_mouse: Mouse::default(),
             last_date: [0.0; 4],
             folder: scene,
+            import_clock: strobe_shadertoy::convert::ImportClock::default(),
         };
         session.send_script_uniforms();
         let (presets, problems) = preset::load_all(dir);
@@ -738,14 +741,32 @@ impl Session {
         // scene ticks at 1. An exact-name lookup: no allocation a frame.
         let bass = audio.scalar("syn_BassLevel").unwrap_or(0.0);
         match strobe_shadertoy::convert::clock_rate(&self.controls, bass) {
-            Some(rate) => self.controls.tick_at(dt, rate),
+            Some(rate) => {
+                self.controls.tick_at(dt, rate);
+                // An import's iTime, summed here in f64 (D701, I-08).
+                let itime = self.import_clock.step(time, rate);
+                self.player.set_import_clock(Some(itime as f32));
+            }
             None => self.controls.tick(dt),
         }
         self.meta.tick(dt);
+        // Two meta controls act on the scene rather than the pixels: the
+        // Transition button fires its song transitions (D489), and Fit or
+        // Fill reaches `_ratioFix` (D578). Reading them allocates nothing.
+        let scene_meta = strobe_scene::meta::MetaValues::read(&self.meta);
+        if scene_meta.transition && self.transitions.can_change() {
+            self.transitions.fire();
+            log::info!(
+                "{}: the Transition meta control fired a new look",
+                self.name
+            );
+        }
+        self.player.set_fill(scene_meta.fit_or_fill);
         self.transitions.step(dt);
         self.last_mouse = mouse;
         self.last_date = date;
         self.player.set_date(date);
+        self.player.set_sample_rate(audio.sample_rate);
         self.player.upload_audio(&AudioTextures {
             spectrum: &audio.spectrum,
             level_trail: &audio.level_trail,

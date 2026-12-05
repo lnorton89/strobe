@@ -178,6 +178,9 @@ pub const NAV_BESIDE: f32 = 620.0;
 /// The width of the category list.
 const NAV_WIDTH: f32 = 200.0;
 
+/// The widest a dropdown in a settings row grows.
+const SELECT_WIDTH: f32 = 220.0;
+
 // Row titles. Each is drawn on its page and listed in `INDEX`, from one
 // constant, so a search result always names a row that exists.
 const OUTPUT_WINDOW: &str = "Output window";
@@ -203,6 +206,8 @@ const SAVE_LAYOUT: &str = "Save the current layout";
 /// The label of the switch that lists Synesthesia's scenes (D271).
 pub const SHOW_SYNESTHESIA: &str = "Show Synesthesia's scenes";
 const ADD_FOLDER: &str = "Add a scene folder";
+/// The label of the switch that watches the drop folder (D712).
+pub const DROP_FOLDER: &str = "Watch a drop folder";
 const VERSION: &str = "Version";
 const GRAPHICS: &str = "Graphics";
 
@@ -216,7 +221,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 42] = [
+const INDEX: [Entry; 43] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -341,6 +346,11 @@ const INDEX: [Entry; 42] = [
         page: SettingsPage::Library,
         title: ADD_FOLDER,
         words: "scene folders directory path user-scenes",
+    },
+    Entry {
+        page: SettingsPage::Library,
+        title: DROP_FOLDER,
+        words: "watch watched inbox downloads import shadertoy json automatic new",
     },
     Entry {
         page: SettingsPage::Remote,
@@ -522,19 +532,14 @@ fn search_field(ui: &mut Ui, theme: &Palette, query: &mut String) {
 
 /// The narrow layout's page picker.
 fn page_picker(ui: &mut Ui, settings: &mut SettingsUi) {
-    egui::ComboBox::from_id_salt("settings-page")
-        .selected_text(settings.page.title())
-        .show_ui(ui, |ui| {
-            for page in SettingsPage::ALL {
-                if ui
-                    .selectable_label(settings.page == page, page.title())
-                    .clicked()
-                {
-                    settings.page = page;
-                    settings.query.clear();
-                }
-            }
-        });
+    let options: Vec<(SettingsPage, &str)> = SettingsPage::ALL
+        .into_iter()
+        .map(|page| (page, page.title()))
+        .collect();
+    let width = ui.available_width();
+    if widgets::select(ui, "settings-page", &mut settings.page, &options, width).changed() {
+        settings.query.clear();
+    }
 }
 
 /// The category list, or with a query, the rows it matches.
@@ -654,14 +659,14 @@ fn nav_item(
             );
         }
     }
-    if response.has_focus() {
-        painter.rect_stroke(
-            rect,
-            egui::CornerRadius::same(RADIUS),
-            egui::Stroke::new(2.0, theme::rgb(theme.accent)),
-            egui::StrokeKind::Inside,
-        );
-    }
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Tab,
+        label,
+        Some(selected),
+        egui::CornerRadius::same(RADIUS),
+    );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -689,6 +694,7 @@ fn page_scroll(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                             model.picking,
                             actions,
                         );
+                        drop_folder(ui, theme, &mut model.ui.drop_folder, model.picking, actions);
                     }
                     SettingsPage::Remote => {
                         super::lan::show(ui, theme, &mut model.lan, actions);
@@ -773,9 +779,14 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
             "The share of the output's size scenes render at. It applies when you let go."
         };
         group.row(Row::new(SCALE).description(description), |ui| {
-            let slider = form::slider(ui, model.render_scale, RENDER_SCALE, Some(0.05), |v| {
-                format!("{:.0}%", v * 100.0)
-            });
+            let slider = form::slider(
+                ui,
+                SCALE,
+                model.render_scale,
+                RENDER_SCALE,
+                Some(0.05),
+                |v| format!("{:.0}%", v * 100.0),
+            );
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 actions.push(Action::SetRenderScale(*model.render_scale));
             }
@@ -823,7 +834,9 @@ fn sharing(
             Row::new(SPOUT_NAME).description("What a Spout receiver lists. Enter applies it."),
             |ui| {
                 let field = form::field(ui, theme, &mut state.spout_draft, "Strobe", 200.0);
-                if field.lost_focus() && commit(&state.spout_draft, &state.live.spout_name) {
+                if form::escaped(ui, &field) {
+                    state.spout_draft.clone_from(&state.live.spout_name);
+                } else if field.lost_focus() && commit(&state.spout_draft, &state.live.spout_name) {
                     chosen = Some(SharingEdit::SpoutName(state.spout_draft.trim().to_owned()));
                 }
             },
@@ -836,11 +849,15 @@ fn sharing(
         );
         group.row(clean_row, |ui| {
             ui.horizontal(|ui| {
-                if form::toggle(ui, theme, &mut clean).changed() {
+                if form::toggle(ui, theme, &mut clean, SPOUT_CLEAN).changed() {
                     chosen = Some(SharingEdit::Clean(clean));
                 }
                 let field = form::field(ui, theme, &mut state.clean_draft, "Strobe Clean", 160.0);
-                if field.lost_focus() && commit(&state.clean_draft, &state.live.spout_clean_name) {
+                if form::escaped(ui, &field) {
+                    state.clean_draft.clone_from(&state.live.spout_clean_name);
+                } else if field.lost_focus()
+                    && commit(&state.clean_draft, &state.live.spout_clean_name)
+                {
                     chosen = Some(SharingEdit::CleanName(state.clean_draft.trim().to_owned()));
                 }
             });
@@ -864,7 +881,9 @@ fn sharing(
             ),
             |ui| {
                 let field = form::field(ui, theme, &mut state.ndi_draft, "Strobe", 200.0);
-                if field.lost_focus() && commit(&state.ndi_draft, &state.live.ndi_name) {
+                if form::escaped(ui, &field) {
+                    state.ndi_draft.clone_from(&state.live.ndi_name);
+                } else if field.lost_focus() && commit(&state.ndi_draft, &state.live.ndi_name) {
                     chosen = Some(SharingEdit::NdiName(state.ndi_draft.trim().to_owned()));
                 }
             },
@@ -876,7 +895,9 @@ fn sharing(
             ),
             |ui| {
                 let field = form::field(ui, theme, &mut state.groups_draft, "Public", 200.0);
-                if field.lost_focus() && state.groups_draft.trim() != state.live.ndi_groups {
+                if form::escaped(ui, &field) {
+                    state.groups_draft.clone_from(&state.live.ndi_groups);
+                } else if field.lost_focus() && state.groups_draft.trim() != state.live.ndi_groups {
                     chosen = Some(SharingEdit::NdiGroups(state.groups_draft.trim().to_owned()));
                 }
             },
@@ -887,18 +908,16 @@ fn sharing(
                  readback.",
             ),
             |ui| {
-                egui::ComboBox::from_id_salt("ndi-fps")
-                    .selected_text(rate_label(state.live.ndi_fps))
-                    .show_ui(ui, |ui| {
-                        for rate in NDI_RATES {
-                            if ui
-                                .selectable_label(state.live.ndi_fps == rate, rate_label(rate))
-                                .clicked()
-                            {
-                                chosen = Some(SharingEdit::NdiFps(rate));
-                            }
-                        }
-                    });
+                let labels = NDI_RATES.map(rate_label);
+                let options: Vec<(u32, &str)> = NDI_RATES
+                    .into_iter()
+                    .zip(labels.iter().map(String::as_str))
+                    .collect();
+                let mut rate = state.live.ndi_fps;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(ui, "ndi-fps", &mut rate, &options, width).changed() {
+                    chosen = Some(SharingEdit::NdiFps(rate));
+                }
             },
         );
         group.row(
@@ -907,26 +926,27 @@ fn sharing(
                  the render scale, or a fixed size that stays put whatever the scene renders at.",
             ),
             |ui| {
-                egui::ComboBox::from_id_salt("share-size")
-                    .selected_text(size_label(state.live.size))
-                    .show_ui(ui, |ui| {
-                        let options =
-                            std::iter::once(None).chain(SHARE_SIZES.into_iter().map(Some));
-                        for size in options {
-                            if ui
-                                .selectable_label(state.live.size == size, size_label(size))
-                                .clicked()
-                            {
-                                chosen = Some(SharingEdit::Size(size));
-                            }
-                        }
-                    });
+                let sizes: Vec<Option<[u32; 2]>> = std::iter::once(None)
+                    .chain(SHARE_SIZES.into_iter().map(Some))
+                    .collect();
+                let labels: Vec<String> = sizes.iter().map(|size| size_label(*size)).collect();
+                let options: Vec<(Option<[u32; 2]>, &str)> = sizes
+                    .iter()
+                    .copied()
+                    .zip(labels.iter().map(String::as_str))
+                    .collect();
+                let mut size = state.live.size;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(ui, "share-size", &mut size, &options, width).changed() {
+                    chosen = Some(SharingEdit::Size(size));
+                }
             },
         );
         group.row(
             Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
             |ui| {
-                ui.hyperlink_to("ndi.video", strobe_output::ndi::TOOLS_URL);
+                let link = ui.hyperlink_to("ndi.video", strobe_output::ndi::TOOLS_URL);
+                widgets::focus_ring(ui, &link, egui::CornerRadius::same(theme::RADIUS));
             },
         );
         if let Some(next) = chosen {
@@ -984,25 +1004,31 @@ fn prerender(
 
 /// The output-monitor combo box.
 pub fn monitor_picker(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>) {
-    let current = model
-        .output_monitor
-        .and_then(|index| model.monitors.get(index))
-        .map_or("Output monitor", String::as_str);
-    egui::ComboBox::from_id_salt("output-monitor")
-        .selected_text(current)
-        .show_ui(ui, |ui| {
-            if model.monitors.is_empty() {
-                ui.label("No monitors reported");
-            }
-            for (index, label) in model.monitors.iter().enumerate() {
-                if ui
-                    .selectable_label(model.output_monitor == Some(index), label)
-                    .clicked()
-                {
-                    actions.push(Action::MoveToMonitor(index));
-                }
-            }
-        });
+    if model.monitors.is_empty() {
+        ui.label("No monitors reported");
+        return;
+    }
+    let options: Vec<(usize, &str)> = model
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(index, label)| (index, label.as_str()))
+        .collect();
+    // No monitor chosen yet says so; picking one moves the output there.
+    let mut chosen = model.output_monitor.unwrap_or(usize::MAX);
+    let width = ui.available_width().min(SELECT_WIDTH);
+    if widgets::select_with_placeholder(
+        ui,
+        "output-monitor",
+        &mut chosen,
+        &options,
+        width,
+        "Not chosen",
+    )
+    .changed()
+    {
+        actions.push(Action::MoveToMonitor(chosen));
+    }
 }
 
 fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
@@ -1019,30 +1045,37 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         if !problems.is_empty() {
             row = row.note(&problems, theme.warning);
         }
-        let current = model.ui.palette().name.clone();
         let mut chosen = None;
         group.row(row, |ui| {
-            egui::ComboBox::from_id_salt("theme")
-                .width(ui.available_width().min(200.0))
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    for palette in model.ui.catalog().themes() {
-                        let label = format!(
-                            "{}{}",
-                            palette.name,
-                            match palette.mode {
-                                crate::palette::Mode::Dark => "",
-                                crate::palette::Mode::Light => " (light)",
-                            }
-                        );
-                        if ui
-                            .selectable_label(palette.id == model.ui.theme_id(), label)
-                            .clicked()
-                        {
-                            chosen = Some(palette.id.clone());
+            let labels: Vec<String> = model
+                .ui
+                .catalog()
+                .themes()
+                .iter()
+                .map(|palette| {
+                    format!(
+                        "{}{}",
+                        palette.name,
+                        match palette.mode {
+                            crate::palette::Mode::Dark => "",
+                            crate::palette::Mode::Light => " (light)",
                         }
-                    }
-                });
+                    )
+                })
+                .collect();
+            let options: Vec<(String, &str)> = model
+                .ui
+                .catalog()
+                .themes()
+                .iter()
+                .map(|palette| palette.id.clone())
+                .zip(labels.iter().map(String::as_str))
+                .collect();
+            let mut id = model.ui.theme_id().to_owned();
+            let width = ui.available_width().min(200.0);
+            if widgets::select(ui, "theme", &mut id, &options, width).changed() {
+                chosen = Some(id);
+            }
         });
         if let Some(id) = chosen {
             model.ui.set_theme(&id);
@@ -1055,14 +1088,14 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
                  tighter rows.",
             ),
             |ui| {
-                // Right to left: the last is added first.
-                for density in theme::Density::ALL.into_iter().rev() {
-                    if ui
-                        .selectable_label(current == density, density.label())
-                        .clicked()
-                    {
-                        picked = Some(density);
-                    }
+                let options: Vec<(theme::Density, &str)> = theme::Density::ALL
+                    .into_iter()
+                    .map(|density| (density, density.label()))
+                    .collect();
+                let mut density = current;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(ui, "density", &mut density, &options, width).changed() {
+                    picked = Some(density);
                 }
             },
         );
@@ -1072,9 +1105,12 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         let mut reduced = model.ui.reduced_motion();
         if group
             .toggle(
-                Row::new(REDUCE_MOTION).description(
-                    "No transitions and no overshoot. STROBE_REDUCED_MOTION=1 forces it on.",
-                ),
+                Row::new(REDUCE_MOTION).description(if model.ui.reduced_motion_follows_system() {
+                    "No transitions and no overshoot. Follows the system's animation setting \
+                     until changed here. STROBE_REDUCED_MOTION=1 forces it on."
+                } else {
+                    "No transitions and no overshoot. STROBE_REDUCED_MOTION=1 forces it on."
+                }),
                 &mut reduced,
             )
             .changed()
@@ -1176,6 +1212,69 @@ fn scene_folders(
                 actions.push(Action::AddSceneFolder(state.draft.trim().to_string()));
             }
         });
+    });
+}
+
+/// The watched drop folder (D712): a switch with the app's line, then the
+/// folder with Browse and Apply. Off by default. The pane only asks
+/// (`Action::SetDropFolder`); the app checks the folder, starts or stops
+/// the watch, and saves what it accepted.
+fn drop_folder(
+    ui: &mut Ui,
+    theme: &Palette,
+    state: &mut super::state::DropFolderState,
+    picking: bool,
+    actions: &mut Vec<Action>,
+) {
+    form::group(ui, theme, "Drop folder", |group| {
+        let mut enabled = state.enabled;
+        let note_colour = if state.refused {
+            theme.danger
+        } else {
+            theme.text_muted
+        };
+        let row = Row::new(DROP_FOLDER).description(
+            "A Shadertoy export saved here is imported, and a scene folder put here is listed, \
+             once each, without playing. What is there when watching starts is left alone.",
+        );
+        let row = if state.note.is_empty() {
+            row
+        } else {
+            row.note(&state.note, note_colour)
+        };
+        if group.toggle(row, &mut enabled).changed() {
+            let folder = if state.draft.trim().is_empty() {
+                state.folder.clone()
+            } else {
+                state.draft.trim().to_string()
+            };
+            actions.push(Action::SetDropFolder { folder, enabled });
+        }
+        let ready = !state.draft.trim().is_empty();
+        group.wide_row(
+            Row::new("Folder").description("Where exports and scenes arrive, such as Downloads."),
+            |ui| {
+                let apply = ui
+                    .add_enabled_ui(ready, |ui| {
+                        widgets::button(ui, theme, None, "Apply")
+                            .on_hover_text("Watch this folder now, and from the next launch")
+                    })
+                    .inner;
+                if widgets::browse_button(ui, theme, picking) {
+                    actions.push(Action::Browse(crate::picker::Purpose::DropFolder));
+                }
+                let width = ui.available_size_before_wrap().x;
+                let field = form::field(ui, theme, &mut state.draft, "D:\\Downloads", width);
+                let entered =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if ready && (apply.clicked() || entered) {
+                    actions.push(Action::SetDropFolder {
+                        folder: state.draft.trim().to_string(),
+                        enabled: true,
+                    });
+                }
+            },
+        );
     });
 }
 
@@ -1381,7 +1480,8 @@ fn about(ui: &mut Ui, theme: &Palette, gl_summary: &str) {
         group.row(
             Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
             |ui| {
-                ui.hyperlink_to("ndi.video", "https://ndi.video");
+                let link = ui.hyperlink_to("ndi.video", "https://ndi.video");
+                widgets::focus_ring(ui, &link, egui::CornerRadius::same(theme::RADIUS));
             },
         );
     });
@@ -1499,6 +1599,59 @@ pub(super) mod tests {
             folders.folders,
             ["user-scenes"],
             "and changes nothing itself"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_drop_folder_asks_the_app_and_changes_nothing_itself() -> Result<()> {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let mut state = super::super::state::DropFolderState {
+            draft: " D:/Downloads ".to_string(),
+            note: "Not watching.".to_string(),
+            ..super::super::state::DropFolderState::default()
+        };
+        let mut actions = Vec::new();
+        let pass = |events: Vec<egui::Event>,
+                    state: &mut super::super::state::DropFolderState,
+                    actions: &mut Vec<Action>| {
+            let pass = crate::ui::testing::run(
+                &ctx,
+                crate::ui::testing::input(Vec2::new(640.0, 480.0), events),
+                |ui| drop_folder(ui, &theme, state, false, actions),
+            );
+            texts(&pass)
+        };
+        let drawn = pass(Vec::new(), &mut state, &mut actions);
+        assert!(
+            find(&drawn, DROP_FOLDER).is_ok() && find(&drawn, "Not watching.").is_ok(),
+            "the switch is drawn with the app's line: {drawn:?}"
+        );
+        let at = find(&drawn, "Apply")?;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        pass(
+            vec![egui::Event::PointerMoved(at), button(true)],
+            &mut state,
+            &mut actions,
+        );
+        pass(vec![button(false)], &mut state, &mut actions);
+        assert_eq!(
+            actions,
+            vec![Action::SetDropFolder {
+                folder: "D:/Downloads".to_string(),
+                enabled: true
+            }],
+            "Apply asks to watch the typed folder, trimmed"
+        );
+        assert!(
+            !state.enabled && state.folder.is_empty(),
+            "the pane changes nothing itself: the app checks and saves"
         );
         Ok(())
     }

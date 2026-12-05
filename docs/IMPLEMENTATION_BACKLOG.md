@@ -2,7 +2,7 @@
 
 **Purpose:** one evidence-based register of every known unfinished or not-yet-verified project area. This is the implementation companion to ROADMAP.md, STATUS_AUDIT.md, PLAN.md, UI_IMPLEMENTATION_PLAN.md, GFX_API_RESEARCH.md, and REMOTE_CONTROL_PWA_RESEARCH.md. It consolidates their open work; it does not re-label untested work as complete.
 
-**Last reconciled:** 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
+**Last reconciled:** 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
 
 ## How to use this register
 
@@ -42,12 +42,13 @@
 - **Acceptance:** explain the step with evidence or file a narrowly scoped follow-up bug; no unexplained monotonic growth over the full soak.
 
 ### R-03 Packaged release smoke test
-- **Status:** Run on the T480 (Tasks 21 and 22). The one bug it found, the library path depending on the working directory, is fixed and verified on the packaged build. `release.yml` has since built, attested and published v0.2.0 from its tag (its checksum, attestation and contents checked, 2026-10-26). **The downloaded v0.2.0 archive ran on the T480 (Task 50, 2026-10-27):** both checksums match, both attestations verify (with negative controls), 60 files with all four ANGLE DLLs, and outside the checkout it opens, renders a scene (`--screenshot`) and exits 0 on native and on ANGLE-D3D11, its data all under `%LOCALAPPDATA%\strobe` with nothing pointing into the checkout. It found that `--diagnose` never exited in an optimised build, fixed in lnorton89/strobe#41. **`cargo xtask rc` passed on the T480 (2026-11-04, D544):** a fat-LTO candidate of 9f016fb built there, all 11 package checks (the import check found no `VCRUNTIME140.dll`), native and ANGLE-D3D11 600 frames each with their renderer recorded, in `evidence.json`. Left: a person's eye on the picture, a real click on close, F11 and 150% DPI, and the audio, import-listener and script checks of the work list.
+- **Status:** Run on the T480 (Tasks 21 and 22). The one bug it found, the library path depending on the working directory, is fixed and verified on the packaged build. `release.yml` has since built, attested and published v0.2.0 from its tag (its checksum, attestation and contents checked, 2026-10-26). **The downloaded v0.2.0 archive ran on the T480 (Task 50, 2026-10-27):** both checksums match, both attestations verify (with negative controls), 60 files with all four ANGLE DLLs, and outside the checkout it opens, renders a scene (`--screenshot`) and exits 0 on native and on ANGLE-D3D11, its data all under `%LOCALAPPDATA%\strobe` with nothing pointing into the checkout. It found that `--diagnose` never exited in an optimised build, fixed in lnorton89/strobe#41. **`cargo xtask rc` passed on the T480 (2026-11-04, D544):** a fat-LTO candidate of 9f016fb built there, all 11 package checks (the import check found no `VCRUNTIME140.dll`), native and ANGLE-D3D11 600 frames each with their renderer recorded, in `evidence.json`. **v0.5.0's own archives passed `cargo xtask rc` on LIGHTNING (2026-11-27, `hardware/AMD.md`)**: 11 of 11 package checks, native and ANGLE-D3D11, the crash symbolicated, `lose-context@60`; v0.4.0 and v0.5.1 were published through the same gate (D548). Left: a person's eye on the picture, a real click on close, F11 and 150% DPI, and the audio, import-listener and script checks of the work list.
 - **Work:** build the release archive from a clean checkout; install/run outside the development tree; test first-run data directories, audio, import listener, scripts, diagnostics, native GL and ANGLE; confirm clean shutdown and upgrade/relaunch behaviour.
 - **Acceptance:** attach exact commands, archive hash, OS/GPU/driver, logs and screenshots to hardware/T480.md; test does not depend on Cargo or developer-only DLLs.
 
 ### R-04 Crash diagnostics and symbolication in packaged build
 - **Status:** Done on the T480 (Task 22): `STROBE_FAULT=crash@120` on the packaged `strobe.exe` wrote a minidump and report, and `cargo xtask symbolicate` with no `--symbols` found the packaged PDB and named `strobe_app::fault::recurse() [fault.rs : 170]`. **From the downloaded v0.2.0 archive too (Task 50, 2026-10-27):** the crash drill exited `0xC00000FD`, and `cargo xtask symbolicate` with the release's own `strobe.pdb` (`--symbols` takes the file) named `strobe_app::fault::recurse()` at `fault.rs:170` and `:173`. The crash report and that run's log hold no secret. Left: the same secret audit on a machine with paired remote clients and a trust file, which the T480 does not have, so "none found" there is weak evidence. The release-candidate harness repeats the drill on every candidate (D537); its 2026-11-04 run symbolicated to `fault.rs:170` again (D544).
+  **Left from the strobe-diag review (2026-12-02):** the native crash handler allocates and its `ping` waits without a timeout before it asks for the dump, so a crash inside the allocator with its lock held loses the dump (asking first would lose the report's context; it needs the monitor to keep reading after the dump); a second thread panicking while the first writes its report aborts the process under `panic = "abort"`, which can cut the first report short; a report is written in place, not to a temporary file renamed into place, so a reader can see it half-written; and `context::note_pass` is not called by the renderer, so reports carry no `pass` line. Fixed then: a dump file that cannot be made is reported, the monitor's own errors go to `crashes/monitor.log`, crash messages stay under the socket's limit, a stale panic report no longer claims a later crash, and a flush waits for room in a full queue.
 - **Work:** reproduce the crash demo from the packaged release, check diagnostic directory permissions and dump retention, verify matching PDB archive and symbolicate using the shipped build ID.
 - **Acceptance:** a packaged-build dump symbolicates to useful function and source locations; secrets and tokens are absent from diagnostic output.
 
@@ -105,13 +106,14 @@
   - The crash monitor logs a refused connection (os error 10061) and then connects about 31 ms later, every run, so the first line reads like a failure.
   - Under ANGLE the control window's title reads empty where native reads "Strobe".
   - `diagnose.txt` is one fixed path, so a second run overwrites the first.
+  **Left from the xtask review (2026-12-02):** `package-check` and `rc` compare a zip's scene list, DLL pins and notices with the checkout's, so checking an older release from a newer checkout fails falsely (the version check already reads the zip's own, D544); the lint lane's file list is empty when `git ls-files` fails, which lints nothing and passes; a staging folder that cannot be removed is reused silently; and the temporary folders `package-check` and `rc` unpack into are not deleted.
 - **Work:** fix or explain each: the resume message's order, a bad thumbnail logged once and shown as missing, the monitor's first try retried before it is logged, the title set on both backends, and whether `diagnose.txt` keeps the previous one.
 - **Acceptance:** a clean packaged run on the T480 logs none of the first three, and the title reads "Strobe" on both backends (read with EnumWindows or a screenshot, not `MainWindowTitle`).
 
 ### R-10 Move off `chrono`
-- **Status:** Open. RUSTSEC-2026-0543 lists `chrono` as unmaintained, and `deny.toml` ignores it with its reason until this is done (D568). Two calls use it: `strobe_app::localtime::system_offset_seconds` (the UTC offset for `strobe_Date`) and `strobe_projector::audit` (a local `%Y-%m-%dT%H:%M:%S%z` timestamp).
-- **Work:** choose the replacement. `jiff` reads the local zone on Windows, macOS and Linux, but would be a new dependency. `time` is already in the lock file, but cannot read the local offset once threads run on Linux. Move both calls, drop `chrono` from the workspace, remove the `deny.toml` entry, and regenerate `THIRD_PARTY.md`.
-- **Acceptance:** `cargo deny check advisories` passes with no `chrono` entry. `localtime`'s tests and the projector's audit line read the same as before on Windows and Linux.
+- **Status:** Done (D566, 2026-11-21; the leftover ignore removed 2026-12-01). Both calls go through `jiff`: `strobe_app::localtime::system_offset_seconds` reads `TimeZone::system()`, and `strobe_projector::audit` formats the same `%Y-%m-%dT%H:%M:%S%z` line. `chrono` is gone from the lock file. D568's `deny.toml` ignore, written on a branch that crossed D566, outlived the move and is removed, so `cargo deny check advisories` passes with no `chrono` entry.
+- **Work:** none left.
+- **Acceptance:** `cargo deny check advisories` passes with no `chrono` entry (done). `localtime`'s tests and the projector's audit tests pass.
 
 ## Epic U — Performer UI and app workflows
 
@@ -131,7 +133,7 @@
 - **Acceptance:** imported and existing scenes can be analysed; accepted controls visibly change the scene; defaults reproduce the original image within the engine's documented fidelity threshold; rejected suggestions do not mutate the source.
 
 ### U-04 Performance Macro editor and pinning
-- **Status:** Mostly built (D210): range (reach) and colour edited in MAP, the colour on the card, pin and unpin from a control's name in the Inspector; reorder and the unresolved states were already there (D175). A glide (D227) and a key (D228) per macro are built too.
+- **Status:** Built (D713), pending a person's use on the T480. Range (reach) and colour are edited in MAP, and the colour shows on the card. A control is pinned and unpinned from its name in the Inspector (D210). Each macro has a glide (D227) and a key (D228). A macro is reordered by its row's arrows, which the keyboard reaches, or by dragging its row in MAP, and the order is saved. Each row says what the macro reaches in the playing scene and through which name, or which names it tried. Two macros on one control are marked Conflict, with the other's name. A macro whose control is missing is kept, marked Unavailable, and resolves again when a scene that has the control plays. One this build cannot read is kept exactly as written and shown as Broken, and it no longer costs the rest of `show-control.json`. Left: a person checking the drag and the keyboard path on Windows.
 - **Work:** edit range and colour, per-macro shortcut and smoothing, pin/unpin from Controls, reorder macros, inspect target resolution, and retain unavailable/broken/conflict states across launches.
 - **Acceptance:** macro configuration survives restart; targets resolve only through documented stable identity rules; no silent fuzzy matches; all states have UI and tests.
 
@@ -146,7 +148,7 @@
 - **Acceptance:** layout and favourites persist; thumbnails never compile/render during paint; cache is bounded; browser remains usable at 1280x720 without horizontal scrolling.
 
 ### U-07 Playlist workspace authoring
-- **Status:** In progress: the selected cue's card edits length, transition and preset with their origins shown, moves, duplicates, deletes and adds the browser's scene after it, and a file changed on disk never overwrites unsaved edits (D213). Dragging a scene from the browser onto a cue inserts it after that cue, and a cue can be disabled from its card and enabled again from the Disabled cues list (D224). A Shadertoy URL or id typed on the card is imported and added after the cue without loading it by hand (D229). Ctrl-click selects several cues and the card's setting edits go to all of them (D230), and a save keeps the file's comments (D231). Left: authoring an 80-cue show by a person against the two-minute acceptance.
+- **Status:** In progress: the selected cue's card edits length, transition and preset with their origins shown, moves, duplicates, deletes and adds the browser's scene after it, and a file changed on disk never overwrites unsaved edits (D213). Dragging a scene from the browser onto a cue inserts it after that cue, and a cue can be disabled from its card and enabled again from the Disabled cues list (D224). A Shadertoy URL or id typed on the card is imported and added after the cue without loading it by hand (D229). Ctrl-click selects several cues and the card's setting edits go to all of them (D230), and a save keeps the file's comments (D231). Since D714 the card is an inheritance inspector over the whole selection: every field says Overridden, Inherited (from where) or Mixed, has an Inherit reset when any selected cue overrides it, and a mixed field starts empty so Set never copies one cue's value onto the rest (`strobe_playlist::inspect`). A Shadertoy URL or id pasted (Ctrl+V) over the cue list is imported and added after the selected cue, and every surface that edits the playlist shows Unsaved. Left: authoring an 80-cue show by a person against the two-minute acceptance.
 - **Work:** selected cue inheritance inspector; inherited versus overridden fields; multi-select editing; drag scenes from library; paste Shadertoy URLs; reorder and duplicate cues; per-cue duration/transition/preset/media; unsaved-change indication and safe reload when file watcher sees an external edit.
 - **Acceptance:** author an 80-cue four-hour show in under two minutes using tags and multi-edit; inheritance is visible and deterministic; invalid edits preserve the last valid show.
 
@@ -161,17 +163,20 @@
 - **Acceptance:** documented results on T480 and TORNADO; no focus theft or lost fullscreen state; output assignment changes do not destroy the active scene; UI work does not cause visible render-time regression.
 
 ### U-10 UI accessibility and polish
-- **Status:** In progress. Built so far:
-  - reduced motion (the setting, or the OS);
+- **Status:** In progress, everything a test can check built (D715, 2026-12-04). Built:
+  - reduced motion: the Settings switch follows the system's setting until the operator flips it (Windows' "Show animations in Windows"; macOS and Linux not read yet), or `STROBE_REDUCED_MOTION`; egui's own animation and scroll times follow it too;
   - density (D220);
   - a keyboard path to every performance command, through keys and the palette;
-  - a visible keyboard-focus ring (D243): 2 px of the accent, tested at 3:1 or more against every surface in every theme.
-
+  - a visible keyboard-focus ring (D243) on every Tab stop: 2 px of the accent on the widgets Strobe paints (`widgets::accessible`), M3's ring on the library's, tested at 3:1 or more against every surface in every theme, for the accent and the lifted accent M3 uses;
+  - every Tab stop named in egui's AccessKit tree, no Tab stop where Enter does nothing (drag surfaces, resize corners, the splitter, the preview), and a focused widget scrolled into view;
+  - a high-contrast check: every M3 text role on its container, in every theme of both modes, at WCAG AA's 4.5:1 (`every_text_role_reads_on_its_container_in_every_theme`); Graphite's danger lifted to pass;
   - narrow-window behaviour (D260, U-09).
 
-  Left:
-  - a keyboard-only pass by a person on Windows;
-  - a high-contrast check.
+  Tested headless: `tab_walks_every_view_and_each_stop_is_named_and_ringed` walks seven views with Tab, and `focus_moves_in_reading_order_and_shift_tab_retraces_it` pins the order. Left:
+  - a keyboard-only pass by a person on Windows, and the ring seen on a real display;
+  - the AccessKit platform adapter: egui-winit's `accesskit` feature is off, so the names reach egui's tree but no screen reader; turning it on adds `accesskit_winit` and its platform crates (the owner's call), then a pass with Narrator or NVDA;
+  - macOS's and Linux's reduced-motion settings (with R-08 and G-07);
+  - selects named by their row's title rather than their placeholder.
 - **Work:** finish typography/spacing, reduced-motion support, keyboard-only paths, focus visibility, semantic names, high-contrast checks and narrow-window behaviour; test light and dark themes.
 - **Acceptance:** all core performance actions can be used without hover; blackout and active state are unmistakable; keyboard focus remains visible; existing WCAG theme tests remain green.
 
@@ -183,7 +188,21 @@
 ## Epic C — SSF, scripting and shader compatibility
 
 ### C-01 Finish meta controls
-- **Status:** Reopened (TORNADO T25, 2026-10-26). Built before (D180, D207): the post stage, Limit Colors, meta values carrying across scenes; Alpha Channel deferred to an output that carries alpha (D248, with M-06). Synesthesia 1.25.4's own meta stage has now been read from its engine (R16 in OPEN_QUESTIONS), and Strobe's differs on almost every point:
+- **Status:** **Built to Synesthesia's stage (D578, 2026-12-01)**, approved from [research/c01-meta-stage.md](research/c01-meta-stage.md):
+  - stored values `0..1` with 0.5 neutral, through provisional curves;
+  - R16's order and methods;
+  - Synesthesia's names, with the old ones as aliases;
+  - old presets converted on load;
+  - Transition and Fit or Fill added.
+
+  Tested on Mesa in both dialects and timed on the RX 580: about 0.1 ms at 1080p with every control on. **The ranges are measured and the picture matches** (2026-12-02): Synesthesia's UI on the T480 gave each control's raw range (R20; gamma and hue curves corrected), and `test_card` at the same settings matches its frame within one level (R21). Left:
+  - reactivity's and audio speed's ranges, which were on no panel the measuring session could reach;
+  - the cost on the T480 and an HD 4000;
+  - the media group and Alpha Channel.
+
+  The plan for what is left is [research/c01-media-group.md](research/c01-media-group.md) (a proposal, not yet approved).
+
+  The history below is kept as it was. Reopened (TORNADO T25, 2026-10-26). Built before (D180, D207): the post stage, Limit Colors, meta values carrying across scenes; Alpha Channel deferred to an output that carries alpha (D248, with M-06). Synesthesia 1.25.4's own meta stage has now been read from its engine (R16 in OPEN_QUESTIONS), and Strobe's differs on almost every point:
   - **Order:** Synesthesia samples through the mirrors, then Limit Colors, invert, hue and saturation, contrast, gamma, brightness, clamp, the media overlay, master. Strobe: mirrors, brightness, contrast, gamma, hue/saturation, Limit Colors, invert, master.
   - **Methods:** brightness multiplies (Strobe adds); contrast `k` is squared above 1; gamma above 1 becomes `1 + 2(g - 1)`; hue (turns, added) and saturation (S times `1 + 2.5 s abs(s)`, neutral 0) work in HSV on the clamped colour (Strobe: a grey-axis rotation and a luma mix); Limit Colors runs black, Low, High, white over the square root of luminance (Strobe: Low to High over luma).
   - **Names and mirrors:** Synesthesia's `Vert_Mirror` shows the left half mirrored on the right and `Hor_Mirror` the top half on the bottom; Strobe calls the first horizontal and its vertical reflects bottom onto top. Its colours are `Low_Color` / `High_Color` (Strobe: `limit_low` / `limit_high`), which matters to OSC (`/controls/meta/high_color` is the manual's own example) and to scripts' `meta/` names.
@@ -191,7 +210,7 @@
   - **Ranges:** stored normalised with 0.5 neutral; the raw ranges need Synesthesia running (S5).
 
   Not changed in this pass because it changes the meaning of every saved Strobe preset and cue that holds a meta value (a stored brightness of 0 would turn black under a multiplying brightness), so it needs a migration and a decision.
-  Left: that decision and the change; the stage's cost on an HD 4000.
+  That decision is made and the change is built (D578).
 - **Work:** follow R16: reorder the post stage and change each method to Synesthesia's; rename the meta controls to Synesthesia's names (`vert_mirror`, `hor_mirror`, `low_color`, `high_color`) keeping Strobe's old names as aliases for scripts, OSC and saved presets; migrate stored values (an additive brightness `b` becomes a multiplier near `1 + b`); add Transition (with D489's transitions) and Fit or Fill (the `_ratioFix` choice, R18); then S5 and S9 in OPEN_QUESTIONS with Synesthesia running.
 - **Acceptance:** fixtures test each value and neutral no-op behaviour on GL 3.3 and GLES/ANGLE; neutral settings incur no post pass where technically possible; T480 and TORNADO GPU cost is recorded.
 
@@ -230,7 +249,7 @@
 - **Acceptance:** each documented Synesthesia behaviour is classified supported, intentionally degraded or unsupported with a fixture.
 
 ### C-07 Synesthesia behaviour Strobe still assumes
-- **Status:** In progress. TORNADO T25 (D492) read Synesthesia 1.25.4's install without running it and settled what its files can: the SSF library's real behaviour, the meta controls (Q21, now R16), `_hueSaturationContrastLEGACY` (Q26) and more (OPEN_QUESTIONS "Resolved"). Left are the questions only Synesthesia running can answer, side by side with Strobe: the audio texture layout (Q10), the bang-smooth envelope (Q4), `textureFinalPass`'s size and staleness (Q14), scene transitions at load, repeats and their default fade (Q33), and the rest of OPEN_QUESTIONS' "What Synesthesia itself can settle".
+- **Status:** In progress. **2026-12-02:** the probe kit's first run (`tools/syn-probes`, Synesthesia 1.25.4 on the T480, signed in) settled Q4 (D702), Q32 (D704), most of Q25 (D705), Q33 and Q6 (R30-R35, D702-D705). New: Q34 (a `FIXED_SIZE` pass under Multipass Scaling). TORNADO T25 (D492) read Synesthesia 1.25.4's install without running it and settled what its files can: the SSF library's real behaviour, the meta controls (Q21, now R16), `_hueSaturationContrastLEGACY` (Q26) and more (OPEN_QUESTIONS "Resolved"). Left are the questions only Synesthesia running can answer, side by side with Strobe: the audio texture layout (Q10), `textureFinalPass`'s size and staleness (Q14), what the two undocumented audio names follow (Q25), whether a family's fade scales with `DURATION` (Q33), and the rest of OPEN_QUESTIONS' "What Synesthesia itself can settle".
 - **Work:** answer each from Synesthesia's own files where they can, and from Synesthesia running, side by side with Strobe, where they cannot; change Strobe where it differs, with a decision each.
 - **Acceptance:** every question moved to Resolved with its evidence, or left open with the exact reason it cannot be answered; COMPATIBILITY.md's Unverified rows follow.
 
@@ -246,7 +265,7 @@
 - **Acceptance:** record one successful import through the browser userscript and one API-by-ID attempt on Windows; if the external API is blocked, record the exact response and preserve the browser route as supported.
 
 ### I-02 File drop and import UX
-- **Status:** Partly done (D218). Built: a drop on either window goes where it belongs (scene folder to the library and played, `.toml` to the playlist loader, a picture or folder of pictures to `syn_Media`, `.json` to the Shadertoy import), and a banner says what the hovering file would do. Batch import (D235): a dropped folder of scene folders adds them all to the library, one a frame, none played, with a summary banner and each refusal in the log and DIAG. The Needs-work bin exists as the LIB "Needs work" filter and DIAG's list of this run's failures with reasons. Imports already record author, source and licence in the scene. A watched drop folder (D240, D265) was built and then removed (D538): Settings now lists other scene folders in place, `user-scenes` by default, with Add and Remove. Left: a real OS drag on Windows and X11 by a person.
+- **Status:** Partly done (D218). Built: a drop on either window goes where it belongs (scene folder to the library and played, `.toml` to the playlist loader, a picture or folder of pictures to `syn_Media`, `.json` to the Shadertoy import), and a banner says what the hovering file would do. Batch import (D235): a dropped folder of scene folders adds them all to the library, one a frame, none played, with a summary banner and each refusal in the log and DIAG. The Needs-work bin exists as the LIB "Needs work" filter and DIAG's list of this run's failures with reasons. Imports already record author, source and licence in the scene. A watched drop folder (D240, D265) was built and then removed (D538): Settings now lists other scene folders in place, `user-scenes` by default, with Add and Remove. The rest is built (D712): several Shadertoy exports dropped together, or a folder of them, import as one batch with nothing played and one summary naming each refusal and its reason; a watched drop folder, off by default and set in Settings > Library, polled every 2 s from housekeeping, imports each new export and lists each new scene folder where it is, once; the Import pane's Results list each shader with its rendered thumbnail and the converter's diagnostics (kind, pass, channel, sentence and advice). Left: a real OS drag on Windows and X11 by a person.
 - **Work:** test actual OS drag/drop on Windows and X11; add thumbnails, a Needs-work bin, richer conversion diagnostics, batch import and an optional watched drop folder.
 - **Acceptance:** file-drop and typed-path paths share the same import pipeline; broken imports remain visible with actionable reasons; original source, attribution and license metadata survive.
 
@@ -288,10 +307,20 @@
 
 ### I-07 Scene forge: real model runs and more providers
 - **Status:** Built (D562): `strobe-forge check` renders a scene at set times, writes a sheet beside the reference photo, times it at 1080p, runs the website's gates (black, flat, blown, frozen, flash) and moves every control to its extremes; `strobe-forge make` runs the scene-from-image skill as a loop against the Anthropic Messages API with repair and critique rounds. Unit tests drive the loop with a fake author and a fake checker; no test uses the network.
-- **Work:** run `make` with a real key on the reference photos and fix what differs from the fakes (answer format, image size, timeouts, refusals); add OpenAI and Google providers behind the same `Author` trait; stream long answers instead of one blocking request; check the GLSL ES dialect on a machine with ANGLE beside the binary and record it; decide whether the gates' thresholds need tuning for hand-drawn scenes.
+- **Work:** run `make` with a real key on the reference photos and fix what differs from the fakes (answer format, image size, timeouts, refusals), for each of the three providers (OpenAI and Google were added behind the same `Author` trait in D600, tested with canned bodies only); stream long answers instead of one blocking request; check the GLSL ES dialect on a machine with ANGLE beside the binary and record it; decide whether the gates' thresholds need tuning for hand-drawn scenes.
 - **Acceptance:** `make` completes a passing scene from a photo with a real key on each provider; `check` reports both dialects compiled on LIGHTNING; a second run from the same photo reaches a comparable scene.
 
+### I-09 The analyser's real rate as Shadertoy's `iSampleRate`
+- **Status:** Built (2026-12-04). `AudioFrame::sample_rate` carries the analyser's rate, 0 on the synthetic track. The player uploads it as the built-in `strobe_SampleRate` (`ScenePlayer::set_sample_rate`). The converter's `iSampleRate` reads that uniform, or 44100 when it is 0, as Shadertoy's player gives without an AudioContext. A pass that reads `iSampleRate` in a `const` declaration keeps the 44100 literal, because a uniform is not a constant expression there.
+- **Work:** none left. Imports converted before this keep their literal until re-imported.
+- **Acceptance:** met. `render.rs` `i_sample_rate_is_the_analysers_rate_and_44100_without_one` reads 48000 from the host and 44100 without one, in both dialects. `convert.rs` `i_sample_rate_reads_the_hosts_rate_except_in_a_const` checks the const case. The converter goldens are unchanged, since no fixture reads it.
+
 ## Epic P — Playlist, audio timing and show control
+
+### I-08 A host-summed `iTime` for Shadertoy imports
+- **Status:** Built (2026-12-02), decided by the owner (D701, R28). The app sums an import's clock in f64 (`strobe_shadertoy::convert::ImportClock`, with `clock_rate`) and passes it as `strobe_ImportClock`; an import converted since reads it for `iTime`, and falls back to its clock pass where no host sets it (the bench, the browser). `the_host_import_clock_keeps_a_slow_speed_hours_in` checks four hours then st_speed 0.02, 0.05, 0.5 and 0.1. Existing imports keep their baked clock until re-imported.
+- **Work:** sum the import clock (`TIME`, `st_speed`, `st_audio_time`) in `f64` on the host and pass it as a uniform the converter's `iTime` reads, in place of the `f32` clock pass (D393); new imports use it, existing ones keep their baked clock until re-imported.
+- **Acceptance:** a test reads `iTime` four hours in at `st_speed` 0.02, 0.05 and 0.5, and after 4 h at `st_speed` 3 then 0.1, and finds each advancing at its set rate within a frame's step; a default import's frames are unchanged.
 
 ### P-01 Audio-event advance
 - **Status:** Built (D226), pending real music: `strobe_audio::events` hears breakdowns and drops in the analyser's raw energies and the show hands them to the clock; a cue that can end only on audio says so when the audio is synthetic. Left: tuning the thresholds on real sets (a person, or recorded tracks we may use).
@@ -330,14 +359,19 @@
 - **Acceptance:** repeated on is idempotent; repeated off is idempotent; mappings do not accidentally unblack an already blacked output; UI/remote state converges after reconnect.
 
 ### P-07 Macro and preset completion
-- **Status:** In progress: range and colour editing and pinning (D210), preset rename and confirmation before replace or delete (D214), the preset media channel (D223), a glide per macro (D227) and a key per macro (D228) are built. Left: a person using them with a real controller.
+- **Status:** In progress. Built: range and colour editing and pinning (D210), preset rename and confirmation before replace or delete (D214), the preset media channel (D223), a glide per macro (D227) and a key per macro (D228). A macro's missing-control resolution is shown and kept across launches, and an unreadable macro is never lost (D713). Left: a person using them with a real controller.
 - **Work:** complete range/colour editing, macro shortcut/smoothing/pinning; add preset rename; add media preset channel after media-per-cue exists; validate save/recall/delete and missing-control resolution.
 - **Acceptance:** no data loss on unresolved targets; presets remain backwards-compatible; user sees what will be changed before destructive replacement.
 
 ### P-08 Synesthesia OSC compatibility decision
-- **Status:** Decided and built (D234), from Synesthesia's OSC manual as read on TORNADO (T20): its input addresses that mean the same in Strobe are aliases of the built-in space (`/controls/scene|meta/<name>[/x|y|r|g|b]`, `/controls/global/<type>/<n>`, `/favslots/<n>`, `/playlist/next|previous|toggleplay`), and two or three numbers to a whole pad or colour set its components. Ignored, with tests: the `/raw` `/default` `/random` `/preset` `/lock` suffixes, scene-specific addresses, string-argument messages. Feedback stays on `/strobe/...`. Left: a real TouchOSC or Synesthesia layout against Strobe, and whether control names keep underscores in Synesthesia's addresses (the manual contradicts itself; Strobe ignores them either way).
+- **Status:** `/presets <name>` is an alias too since 2026-12-02 (R23), rewritten to `/strobe/preset/<name>` as it is decoded; loading a scene by name (`/scenes`), `/presets/new`, `/playlist/select` and `/media/name` still have no Strobe target. Decided and built (D234), from Synesthesia's OSC manual as read on TORNADO (T20): its input addresses that mean the same in Strobe are aliases of the built-in space (`/controls/scene|meta/<name>[/x|y|r|g|b]`, `/controls/global/<type>/<n>`, `/favslots/<n>`, `/playlist/next|previous|toggleplay`), and two or three numbers to a whole pad or colour set its components. Ignored, with tests: the `/raw` `/default` `/random` `/preset` `/lock` suffixes, scene-specific addresses, string-argument messages. Feedback stays on `/strobe/...`. Left: a real TouchOSC or Synesthesia layout against Strobe, and whether control names keep underscores in Synesthesia's addresses (the manual contradicts itself; Strobe ignores them either way).
 - **Work:** compare the built-in /strobe namespace to Synesthesia's documented OSC address layout and decide whether compatibility is a requirement; if not, document the intentional divergence.
 - **Acceptance:** decision recorded before adding aliases; tests cover every supported address and invalid payloads.
+
+### P-09 Audio clocks that carry on across a microphone drop
+- **Status:** Built (2026-12-02), decided by the owner (D701, R29). `AudioInput` reads the synthetic track at its own run clock, advanced once a frame by the app's heard time, and `carry_clocks` keeps the six band clocks and the two beat clocks continuous across every switch of source, beat clocks by whole beats. `every_clock_carries_on_across_live_to_synthetic_to_live_an_hour_in` checks it. Not covered: the `syn_BPMSin`/`Tri` family follows the new source's beat phase, and the downbeat is the analyser's; a real device unplugged mid-show (R-01) is still to be seen.
+- **Work:** move the synthetic track onto one run-wide clock instead of each scene's, then build D393's offsets in `AudioInput`: each clock continues from the value last shown, the beat clocks move by a whole number of beats (rounded up), and the downbeat offset by that number mod 4.
+- **Acceptance:** a test switches live to synthetic to live an hour in and checks every clock moves less than a frame's step across each switch, the beat offset is whole, and the bars do not move.
 
 ## Epic M — Media and transitions
 
@@ -376,6 +410,7 @@
     - A status line shows names, size, NDI receivers and rate. Each sender's failure is said once on its own row.
     - NDI's licence lines and links are beside the choice and in About.
     - A clean feed: a second Spout sender with the picture before the post stage, never blacked out, under its own name (D574, `--spout-clean`).
+    - Spout's library ships in the release zip (D576, v0.5.1): `SpoutLibrary.dll` 2.007.018 pinned in `scripts/native-deps.json` like ANGLE, packaged with its licence, and checked by the package lane through `--diagnose`, so Spout needs nothing installed.
     - `strobe-bench --share` times every path. On the RX 580 at 1080p the NDI path costs the frame 0.54 ms of CPU, against the first cut's 5.8 ms (45 ms worst), and is paced without a drop.
   - **Verified:**
     - The GPU packing matches the BT.709 reference byte for byte in both dialects on Mesa (`render.rs`).
@@ -515,8 +550,10 @@
   - **Evidence.** strobe-web's native tests check that the corpus gate's `media-image` and `include-file` fixtures draw byte for byte what the app's `SceneFolder::load` and `ScenePlayer` draw. Playwright (`tests/e2e/play-parity.spec.ts`) runs an include, an added picture, a textureFinalPass script and a preset in Chromium.
   - **Generate controls (D558).** The button in `/play`, with progress, Cancel, the app's review (keep or drop, rename, re-range, effect, audio ideas) and Undo. `strobe_autocontrol::Job` runs the pipeline one step per animation frame, and the scene keeps playing. Accepted controls are an edit in the editor, so they autosave, share and export. Native tests compare it with the app's `generate`; Playwright (`tests/e2e/play-generate.spec.ts`) runs it in Chromium.
   - **Cube maps and a still `MEDIA` picture (D564, 2026-11-07).** Their pictures are files the visitor adds, as `IMAGES` are (Add image takes several at once, for six faces), cut and checked by the app's own `cubemap_from_bytes` and uploaded by `ScenePlayer::replace_cubemap`, or decoded and uploaded at once with no thread by `ScenePlayer::replace_media_still`. strobe-web's `cube-faces` and `media-still` fixtures draw byte for byte what the app draws from the folder (headless GLES); Playwright adds them in Chromium.
-  - **Left:** a `MEDIA` folder (an image sequence), which plays in the app only and is named as such; lygia and hg_sdf, which only resolve when the scene holds those files; the Shadertoy audio texture; and meta controls (a preset's meta channel is ignored).
-- **Work:** the Shadertoy audio texture from the analyser; the meta controls.
+  - **The Shadertoy audio texture (D577, 2026-12-01).** Live audio uploads the analyser's browser-matched bytes, as the app's capture does. Synthetic and silent leave the texture to the player's resample of the spectrum, and silence reads 0 and 128 as on Shadertoy. A strobe-web test requires the app's picture byte for byte for the same tone (headless GLES). The same change fixed the app: with no device or after a fallback from capture, Shadertoy imports saw a silent or frozen texture while every other input moved.
+  - **Pointer, canvas limit, review (2026-12-02).** A scene that pins its size gets the pointer through its letterbox, as the app maps the window's (`sandbox::canvas_mouse`); a canvas larger than the driver's texture limit renders at the largest size of the same shape and is letterboxed (`sandbox::fit_size`); silence no longer allocates each frame; a script uniform of a size the player cannot declare is refused rather than dropped (strobe-web's native tests).
+  - **Left:** a `MEDIA` folder (an image sequence), which plays in the app only and is named as such; lygia and hg_sdf, which only resolve when the scene holds those files; meta controls (a preset's meta and media channels are ignored); Generate controls measuring a cube-map or still-`MEDIA` scene with its pictures (`strobe_autocontrol::Job` takes `IMAGES` only, so it measures them black where the app's `generate` loads them); and restoring after a lost WebGL context, where the page replays every control's value through `setControl`, which presses each bang once.
+- **Work:** the meta controls; the cube and media pictures for `Job`; a restore that sets values without pressing bangs.
 - **Acceptance:** a scene with an image input and one with an include play the same in the sandbox and the app (met on llvmpipe's GLES, D554); `C-04`'s textureFinalPass scene answers in the browser (met in Chromium, D554); a cube-map scene and a `MEDIA` scene play in the browser (met for a still on llvmpipe's GLES and in Chromium, D564).
 
 ### W-02 Browsers, devices and context loss
@@ -672,6 +709,7 @@
   - nextest everywhere or nowhere, decided from a few weeks of the Windows job's JUnit times against the other jobs' `cargo test` (D535); master's JUnit history starts on 2026-11-04, and the samples so far overlap `cargo test`'s (D545);
   - coverage of the capture worker's reopen loop, the capture device and the MIDI ports, which need a device (R-01, P-04); the protocol gaps the coverage read found are tests now (D544);
   - the decisions index stays lexical (D539): a decision is listed under a crate only if it writes that crate's name.
+  - v0.5.0's own archives passed `cargo xtask rc` on LIGHTNING behind the approval gate (2026-11-27, `hardware/AMD.md`), as v0.3.0's had (D548); fullscreen, audio replug and a playlist play-through were not part of that run.
 - **Work:** fullscreen and audio replug by hand at a show machine; decide nextest from its JUnit times; cover the device paths when R-01 and P-04 bring hardware tests.
 - **Acceptance:** the T480's record cites an `evidence.json` whose verdict is `pass` (done, 2026-11-04). A decision records the LTO, nextest and sccache outcomes with their numbers (LTO and sccache done, D545: fat LTO kept, sccache dropped). The ruleset requires `ci-ok` and nothing else (done, 2026-11-04: after the stack merged, `ci-ok` passed on master at #87's merge (b3c1398) and the master ruleset's eight named checks were replaced by it).
 

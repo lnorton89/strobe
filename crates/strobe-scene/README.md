@@ -28,11 +28,11 @@ compiles. It owns every SSF rule that can be decided without a GPU.
 | `SceneDef` (`scene`) | The validated `scene.json`: controls, passes (always ending with the implicit final pass), images, cubemaps, transition uniforms. `SceneDef::parse(json, fallback_title)`. |
 | `json` | `Raw*` structs that mirror the file as written, tolerant of a number where an array is allowed and of unknown keys. |
 | `control::ControlDef`, `ControlKind` | A validated control and its parsed `TYPE` (slider, knob, toggle, bang, xy, color, dropdown, with the smooth / speed / counter modifiers each accepts). |
-| `control::ControlBank` | The live values of one scene instance: `set`, `set_normalized`, `press`, `set_default`, `randomize`, `reset`, `tick(dt)`, and `uniforms()` for the renderer. `carry_unchanged_from` hands the meta settings to a scene going live (D207). |
+| `control::ControlBank` | The live values of one scene instance: `set`, `set_normalized`, `press`, `set_default`, `randomize`, `reset`, `tick(dt)`, and `uniforms()` for the renderer. `carry_unchanged_from` hands the meta settings to a scene going live (D207); `alias` lets `find` reach a renamed control by its old name (D578). |
 | `assemble` | `assemble::fragment(&Request)` and `assemble::vertex(Dialect)` build shader text. `Dialect` is `Glsl330`, `Glsl410` or `Es300`; `PassIndex` is a constant or a uniform; `map_error_line` maps a driver's log line back to a line of `main.glsl`. |
 | `audio::SCALARS` | The one list of `syn_*` scalar audio uniform names, shared by the assembler, the analyser and the script host. |
 | `synthetic` | A deterministic 120 BPM stand-in for audio (`fill`, `bands`, `fill_textures`), a pure function of time. |
-| `meta` | The meta controls (master, brightness, hue, mirror, Limit Colors...) as a `ControlBank` built by `meta::bank()`, which a script's `meta/` writes reach (D160). `MetaValues::read(&bank)` snapshots it into a plain `Copy` struct with no allocation, and `post_is_neutral()` tells the renderer's output post stage (D180) it has nothing to do. |
+| `meta` | The meta controls (master, brightness, hue, mirrors, Limit Colors, Transition, Fit or Fill...) as a `ControlBank` built by `meta::bank()`, which a script's `meta/` writes reach (D160). Values are stored as Synesthesia stores them, `0..1` with 0.5 neutral, and `meta::curve` turns them into the stage's numbers; the old names are aliases and `from_format_1` converts an old preset's values (D578). `MetaValues::read(&bank)` snapshots it into a plain `Copy` struct with no allocation, and `post_is_neutral()` tells the renderer's output post stage (D180) it has nothing to do. |
 | `SceneDef::media` (`MediaDef`) | The optional `MEDIA` key (a Strobe extension, D186): a still file or a folder of pictures for `syn_Media`, with `FPS`, `LOOP`, `WRAP`, `FILTER`, `VFLIP`. A path that leaves the scene folder is a validation error. `scene::is_folder_relative` is the shared path rule. |
 | `fixups` | GLSL ES rewrites for desktop-only SSF idioms: `PASSINDEX == 0.0` becomes `float(PASSINDEX) == 0.0` (D163), and `uniform T x = v;` becomes a global (D199). |
 | `promote`, `directives` | Run on every dialect (D199). `promote` is a typed pass with its own lexer and expression parser that writes implicit int-to-float out (`2` to `2.0`, `float(i)`), never moving a line. On ES it types function-like macro calls through their expansions, and on every dialect it moves a call inside a sampler `?:` (D261). `directives` reads `#if NAME` on a name that is not a macro as `0`. |
@@ -122,9 +122,13 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D238).
 - `HARD_TRANSITIONS` and `SMOOTH_TRANSITIONS` are declared here and their
   live values kept in `transition`, which the app changes on a song change
-  or the `new_song` command (D489). Whether Synesthesia picks values at
-  load, may repeat a value, and how long a family without `DURATION` fades
-  are not yet checked against Synesthesia (Q33, backlog C-07).
+  or the `new_song` command (D489). As Synesthesia does (D703), a hard
+  transition draws from all its values and may repeat, and a family fades
+  exponentially (0.207 s without `DURATION`). Whether the time constant
+  scales with `DURATION` is unchecked (Q33, backlog C-07).
+- `bang smooth` peaks on the pressed frame (D702). A dropdown with more
+  `LABELS` than `VALUES` sends the last value for the extras, and an untyped
+  control with three or four `DEFAULT` numbers is a slider (D704).
 - Strobe's own extensions are root keys (`PASS_SOURCES`, `SOURCE`, D90;
   `MEDIA` folders, D186; `TAGS`, D205). An `X_STROBE` block, PLAN.md's
   original idea, is ignored like any other unknown key.
@@ -133,5 +137,5 @@ IDs given here; a gap with no ID is by design, with its decision named.
   [`OPEN_QUESTIONS.md`](../../docs/OPEN_QUESTIONS.md)). The shipped scenes
   are written ES-clean.
 - Unverified against real Synesthesia: the audio texture layout (Q10),
-  the bang-smooth envelope (Q4) and the rest of
+  the rest of
   `OPEN_QUESTIONS.md` (backlog C-07).

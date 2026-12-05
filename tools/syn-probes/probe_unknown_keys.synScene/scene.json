@@ -1,0 +1,9 @@
+{
+  "TITLE": "Probe: unknown keys",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "An invented root key and an invented control key (Q6). Loads and shows green with the slider at 0.5 if both are ignored.",
+  "STROBE_PROBE_ROOT": { "anything": [1, 2, 3] },
+  "CONTROLS": [
+    { "NAME": "level", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "STROBE_PROBE_KEY": "ignored?" }
+  ]
+}

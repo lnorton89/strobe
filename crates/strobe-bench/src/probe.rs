@@ -26,8 +26,8 @@
 //!
 //! A row with `clear` full and `draw` empty means the driver drops draws but
 //! not clears. A viewport that comes back smaller than asked means it clamps
-//! to the drawable. Both full means this size is fine. Rows are in
-//! ascending size, so the first bad one is the limit. Run it with different
+//! to the drawable. Both full means this size is fine. Rows are sorted
+//! by pixel count, so the first bad one is the limit. Run it with different
 //! `--window-size` values to see whether the limit moves with the window.
 //!
 //! This is a diagnostic: it queries the driver freely, which the frame loop
@@ -84,6 +84,11 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, extra: [i32; 2]) -> Resul
     if !sizes.contains(&extra) {
         sizes.push(extra);
     }
+    sizes.sort_by_key(|[w, h]| i64::from(*w) * i64::from(*h));
+    // The state the context arrived with, read before the first row's
+    // `plain_state` and `viewport` change it: a window-sized scissor or
+    // viewport is what this line exists to show (D296).
+    let start_state = (gl.viewport_box(), gl.scissor_box(), gl.scissor_enabled());
     let mut rows = Vec::new();
     let mut failures = Vec::new();
     for size in sizes {
@@ -114,9 +119,9 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, extra: [i32; 2]) -> Resul
     let _ = writeln!(
         out,
         "- Start state: viewport {:?}, scissor box {:?}, scissor test {}, max viewport {:?}, max texture {}\n",
-        gl.viewport_box(),
-        gl.scissor_box(),
-        if gl.scissor_enabled() { "ON" } else { "off" },
+        start_state.0,
+        start_state.1,
+        if start_state.2 { "ON" } else { "off" },
         gl.max_viewport_dims(),
         caps.info.max_texture_size,
     );
@@ -308,6 +313,23 @@ mod tests {
         let red = share(&bytes, |px| px[0] > 200);
         assert!((red - 50.0).abs() < 1e-9, "two of four are red, got {red}");
         assert!(share(&[], |_| true).abs() < 1e-9, "no pixels is zero");
+        Ok(())
+    }
+
+    #[test]
+    fn the_start_state_is_the_one_the_context_had_before_the_probe() -> Result<()> {
+        let Some(headless) = crate::tests::headless()? else {
+            return Ok(());
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        // A viewport no probe row uses, as a window-sized one would be.
+        gl.viewport(24, 24);
+        let (report, _) = run(gl, &caps, "test", [16, 16])?;
+        assert!(
+            report.contains("Start state: viewport [0, 0, 24, 24]"),
+            "the start state is read before the rows change it:\n{report}"
+        );
         Ok(())
     }
 

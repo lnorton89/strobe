@@ -26,7 +26,10 @@
 //!   scale in one step: a projector showing judder for a second while a
 //!   controller creeps toward the answer is the failure being prevented.
 //! - **Going up is slow and stepwise**, and only after sustained headroom.
-//!   Overshooting upward re-introduces the judder the last drop removed.
+//!   Overshooting upward re-introduces the judder the last drop removed, so
+//!   a step whose area-proportional cost would land over the drop line is
+//!   not taken (D650): at small scales one [`STEP`] more than doubles the
+//!   area.
 //! - **Scales are quantised** to [`STEP`], because every change
 //!   reallocates the scene's render targets (and restarts feedback
 //!   buffers from black), and a scale that wanders by 0.003 a frame would
@@ -529,12 +532,14 @@ pub struct AdaptiveScale {
 
 impl AdaptiveScale {
     /// A controller holding GPU time under `budget_ms`, with the scale kept
-    /// in `min..=max` and starting at `max`.
+    /// in `min..=max` and starting at `max`. A value that is not a number
+    /// (NaN or infinite) falls back: the budget to [`FALLBACK_BUDGET_MS`],
+    /// `min` to [`STEP`] and `max` to 1.
     pub fn new(budget_ms: f32, min: f32, max: f32) -> Self {
-        let min = quantise(min.clamp(STEP, 1.0));
-        let max = quantise(max.clamp(min, 1.0));
+        let min = quantise(finite_or(min, STEP).clamp(STEP, 1.0));
+        let max = quantise(finite_or(max, 1.0).clamp(min, 1.0));
         Self {
-            budget_ms: budget_ms.max(0.1),
+            budget_ms: finite_or(budget_ms, FALLBACK_BUDGET_MS).max(0.1),
             min,
             max,
             scale: max,
@@ -753,7 +758,13 @@ impl AdaptiveScale {
     /// For resuming after the GL context was rebuilt: the old scale is what
     /// the GPU could carry, and going back to the ceiling would reload the
     /// load that may have caused the loss.
+    ///
+    /// A scale that is not a number is ignored: it would otherwise be the
+    /// scale from then on, handed to the caller to resize to.
     pub fn set_scale(&mut self, scale: f32) {
+        if !scale.is_finite() {
+            return;
+        }
         self.scale = quantise(scale.clamp(self.min, self.max));
         self.forget();
         self.unlock();
@@ -761,9 +772,13 @@ impl AdaptiveScale {
     }
 
     /// Changes the budget, e.g. when the output moves to a display with a
-    /// different refresh rate.
+    /// different refresh rate. A budget that is not a number is ignored:
+    /// NaN used to become 0.1 ms, which drove every scene to the floor, and
+    /// infinity would never lower one.
     pub fn set_budget(&mut self, budget_ms: f32) {
-        self.budget_ms = budget_ms.max(0.1);
+        if budget_ms.is_finite() {
+            self.budget_ms = budget_ms.max(0.1);
+        }
     }
 
     /// The budget in force, in milliseconds.
@@ -773,8 +788,12 @@ impl AdaptiveScale {
 
     /// Changes the ceiling (the person's manual scale). A current scale
     /// above it comes down at once; one below it stays and may creep up.
-    /// Returns the new scale if it had to change.
+    /// Returns the new scale if it had to change. A ceiling that is not a
+    /// number is ignored (a NaN ceiling made the next change's clamp panic).
     pub fn set_max(&mut self, max: f32) -> Option<f32> {
+        if !max.is_finite() {
+            return None;
+        }
         self.max = quantise(max.clamp(self.min, 1.0));
         if self.scale > self.max {
             self.scale = self.max;
@@ -920,7 +939,14 @@ impl AdaptiveScale {
             // were late at.
             let ratio = up / self.scale.max(STEP);
             let predicted = average * ratio * ratio;
-            if self.late_windows > 0
+            // Nor to a size the drop rule would leave at once by its own
+            // model (D650): one step is +21% area at 0.5 but +125% at
+            // 0.10, so below about 0.22 headroom under RAISE_THRESHOLD can
+            // still land over DROP_THRESHOLD, and the scale would bounce
+            // between the two sizes every three seconds, restarting the
+            // scene's feedback buffers each time.
+            if predicted > self.budget_ms * DROP_THRESHOLD
+                || self.late_windows > 0
                 || self.late_ms.is_some_and(|late_ms| {
                     self.clear_windows < CLEAR_WINDOWS_TO_RAISE
                         || predicted > late_ms * RECLIMB_MARGIN
@@ -1134,6 +1160,15 @@ impl AdaptiveScale {
     }
 }
 
+/// The budget a controller gets when it is given one that is not a number:
+/// one 60 Hz frame.
+pub const FALLBACK_BUDGET_MS: f32 = 1000.0 / 60.0;
+
+/// `value`, or `fallback` when it is NaN or infinite.
+fn finite_or(value: f32, fallback: f32) -> f32 {
+    if value.is_finite() { value } else { fallback }
+}
+
 /// Rounds to the nearest [`STEP`].
 fn quantise(scale: f32) -> f32 {
     (scale / STEP).round() * STEP
@@ -1168,6 +1203,93 @@ mod tests {
             controller.observe(cost(controller.scale()));
         }
         controller.scale()
+    }
+
+    #[test]
+    fn a_small_scale_with_headroom_does_not_bounce_up_and_back() {
+        // 6.9 ms of a 10 ms budget at 0.10: under the raise line, but one
+        // step up to 0.15 is 2.25x the area, 15.5 ms, over the drop line.
+        let mut c = AdaptiveScale::new(10.0, STEP, 1.0);
+        c.set_scale(0.10);
+        let full_res_ms = 6.9 / (0.10 * 0.10);
+        let mut changes = Vec::new();
+        for _ in 0..3000 {
+            let ms = full_res_ms * c.scale() * c.scale();
+            if let Some(scale) = c.observe(ms) {
+                changes.push(scale);
+            }
+        }
+        assert!(
+            changes.is_empty(),
+            "a raise its own drop rule undoes is no raise: {changes:?}"
+        );
+        assert!((c.scale() - 0.10).abs() < 1e-4, "held at {}", c.scale());
+    }
+
+    #[test]
+    fn a_step_up_that_lands_under_the_drop_line_is_still_taken() {
+        // 3 ms at 0.10 is 6.75 ms at 0.15: the climb goes on.
+        let mut c = AdaptiveScale::new(10.0, STEP, 1.0);
+        c.set_scale(0.10);
+        let scale = simulate(&mut c, 3.0 / (0.10 * 0.10), RAISE_AFTER + 10);
+        assert!(scale > 0.10 + 1e-4, "one step up, got {scale}");
+    }
+
+    #[test]
+    fn a_bound_that_is_not_a_number_falls_back_instead_of_panicking() {
+        // A NaN bound used to panic in `f32::clamp`.
+        let c = AdaptiveScale::new(f32::NAN, f32::NAN, f32::NAN);
+        assert!(
+            (c.scale() - 1.0).abs() < 1e-6 && (c.budget_ms() - FALLBACK_BUDGET_MS).abs() < 1e-6,
+            "NaN falls back to full scale and one 60 Hz frame: {} {}",
+            c.scale(),
+            c.budget_ms()
+        );
+        let c = AdaptiveScale::new(16.0, f32::INFINITY, f32::NEG_INFINITY);
+        assert!((c.scale() - 1.0).abs() < 1e-6, "infinities fall back too");
+    }
+
+    #[test]
+    fn a_nan_ceiling_is_ignored() {
+        // A NaN ceiling used to be kept, and the next change's clamp
+        // panicked on it.
+        let mut c = AdaptiveScale::new(16.0, 0.25, 1.0);
+        assert_eq!(c.set_max(f32::NAN), None, "ignored");
+        let dropped = simulate(&mut c, 40.0, 60);
+        assert!(dropped < 1.0, "the controller still drops: {dropped}");
+    }
+
+    #[test]
+    fn a_nan_scale_is_ignored() {
+        // A NaN scale used to become the scale, returned to the caller to
+        // resize to, and stay.
+        let mut c = AdaptiveScale::new(16.0, 0.25, 1.0);
+        c.set_scale(f32::NAN);
+        assert!((c.scale() - 1.0).abs() < 1e-6, "ignored: {}", c.scale());
+        let changed = (0..300).filter_map(|_| c.observe(40.0)).collect::<Vec<_>>();
+        assert!(
+            changed.iter().all(|scale| scale.is_finite()),
+            "every scale handed out is a number: {changed:?}"
+        );
+    }
+
+    #[test]
+    fn a_budget_that_is_not_a_number_is_ignored() {
+        // A NaN budget used to become 0.1 ms and drive a light scene to
+        // the floor.
+        let mut c = AdaptiveScale::new(16.0, 0.25, 1.0);
+        c.set_budget(f32::NAN);
+        c.set_budget(f32::INFINITY);
+        assert!(
+            (c.budget_ms() - 16.0).abs() < 1e-6,
+            "ignored: {}",
+            c.budget_ms()
+        );
+        assert_eq!(
+            simulate(&mut c, 8.0, 600),
+            1.0,
+            "a light scene stays at full"
+        );
     }
 
     #[test]

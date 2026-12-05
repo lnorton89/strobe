@@ -9,8 +9,8 @@
 
 //! Who switched what, and when.
 //!
-//! Every power command, status query, request turned away for want of a
-//! token, and DHCP lease is one line:
+//! Every power command, status query, request turned away for want of the
+//! password, and DHCP lease is one line:
 //! `time<TAB>src=...<TAB>target=...<TAB>action=...<TAB>result=...`, where
 //! the source is `cli:<user>`, `strobe`, `dhcp` or the client's address.
 //! The file is `commands.log` in the directory given (beside the config:

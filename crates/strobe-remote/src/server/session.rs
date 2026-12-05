@@ -152,7 +152,7 @@ fn route(
         ));
     };
     let scheme = if proxied { "https" } else { "http" };
-    if head.header("content-length").is_some_and(|l| l != "0") || head.has("transfer-encoding") {
+    if head.has_body() {
         return Err(Response::text(400, "Requests here have no body."));
     }
     match head.path() {

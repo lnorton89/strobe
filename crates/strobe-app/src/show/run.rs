@@ -88,6 +88,16 @@ pub const MAX_WALL_STEP: f32 = 1.0;
 /// The size a parked scene's targets are cut down to.
 pub const PARKED: [i32; 2] = [1, 1];
 
+/// The row revision the next show starts from. Shared by every show, so a
+/// revision names one version of one playlist's rows: the LIST pane keys its
+/// cue card on it, and a playlist opened over another must not match.
+static NEXT_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A row revision no show has used.
+fn fresh_rev() -> u64 {
+    NEXT_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The smallest edge a warm-up renders at.
 const MIN_WARM_EDGE: i32 = 16;
 
@@ -219,6 +229,9 @@ pub struct Show {
     carried: Option<ResolvedCue>,
     /// The point to restore is from an earlier version of this playlist.
     lenient: bool,
+    /// The playlist was replaced after it had ended, so the new version
+    /// starts ended too rather than from its first cue (D670).
+    stay_ended: bool,
     writer: Option<ResumeWriter>,
     save: SaveTimer,
     watch: Option<Watch>,
@@ -266,7 +279,7 @@ impl Show {
             playlist,
             clock,
             rows: Vec::new(),
-            rev: 1,
+            rev: 0,
             resolved: Vec::new(),
             cache: SceneCache::new(Vec::new()),
             customs: Vec::new(),
@@ -285,6 +298,7 @@ impl Show {
             resume_in: resume,
             carried: None,
             lenient: false,
+            stay_ended: false,
             writer,
             save: SaveTimer::new(),
             watch,
@@ -354,7 +368,7 @@ impl Show {
         self.customs = customs;
         self.cache = cache;
         self.rows = view::rows(self.clock.timeline());
-        self.rev += 1;
+        self.rev = fresh_rev();
         self.total_steps = self.cache.len() + self.customs.len();
         self.phase = Phase::Compiling;
     }
@@ -630,6 +644,18 @@ impl Show {
             self.lenient,
         );
         self.lenient = false;
+        // An edit made after the show ended (the last scene stays up) is not
+        // a restart: a fresh clock would cut to the first cue. The schedule
+        // of an anchored playlist still decides, and a jump still brings the
+        // show back (D670).
+        if std::mem::take(&mut self.stay_ended) && outcome == Start::Fresh {
+            self.clock
+                .apply_placement(&Placement::Finished { seconds_over: 0.0 });
+            // It was said when it ended, and the resume point cleared then.
+            self.ended_noted = true;
+            log::info!("playlist: it had ended before the edit, and stays ended");
+            return;
+        }
         match outcome {
             Start::Fresh => log::info!("playlist: starting at the first cue"),
             Start::Resumed { offset } => log::info!(
@@ -700,6 +726,9 @@ impl Show {
         let mut old = std::mem::replace(&mut self.cache, SceneCache::new(Vec::new()));
         let timeline = Timeline::from_playlist(&playlist, &TimelineConfig::default());
         let held = self.clock.is_held();
+        // `|=`: a second edit made while the first is still compiling has a
+        // fresh, idle clock to look at.
+        self.stay_ended |= self.ended();
         self.clock = PlaylistClock::new(timeline, ClockConfig::default());
         // A held cue stays held through an edit: the operator let go of
         // nothing (D433).
@@ -1086,8 +1115,9 @@ impl Show {
         for problem in resolve::apply_overrides(&mut session.controls, &cue.resolved.overrides) {
             log::warn!("playlist: cue {}: {problem}", index + 1);
         }
-        // Meta values go to the session's meta bank (D160); nothing renders
-        // from it yet, but a script or a later post stage will read them.
+        // Meta values go to the session's meta bank (D160), which the post
+        // stage draws (D180). They are Synesthesia's stored values, 0..1 with
+        // 0.5 neutral, under its names or the old ones (D578).
         for problem in resolve::apply_overrides(&mut session.meta, &cue.resolved.meta.values) {
             log::warn!("playlist: cue {} meta: {problem}", index + 1);
         }
@@ -1324,12 +1354,16 @@ impl Show {
     /// Counts `dt` and, once a second, looks at the playlist file. Returns
     /// its path when it has been saved and has settled (D158).
     pub fn poll_file(&mut self, dt: f64) -> Option<PathBuf> {
-        let source = self.source.clone()?;
+        // Called every output frame: the path is cloned only when the file
+        // has changed, not to find out whether it is time to look.
+        let source = self.source.as_deref()?;
         let watch = self.watch.as_mut()?;
         if !watch.due(dt) {
             return None;
         }
-        watch.check(watch::stamp(&source)).then_some(source)
+        watch
+            .check(watch::stamp(source))
+            .then(|| source.to_path_buf())
     }
 
     /// Records the file's current version as the one the show has.
@@ -1428,6 +1462,20 @@ mod tests {
         assert!(
             show.command(Command::ToggleBlackout),
             "other commands are untouched"
+        );
+    }
+
+    #[test]
+    fn two_shows_never_share_a_row_revision() {
+        // The LIST pane's cue card keys its draft on (cue, revision). Every
+        // show used to start at the same revision, so a playlist opened over
+        // another matched the old card and Set wrote the old cue's values.
+        let first = waiting_show();
+        let second = waiting_show();
+        assert_ne!(
+            first.rev(),
+            second.rev(),
+            "a new playlist's rows are never mistaken for the last one's"
         );
     }
 

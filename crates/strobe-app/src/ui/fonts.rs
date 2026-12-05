@@ -84,6 +84,12 @@ pub fn install(ctx: &egui::Context) {
             .or_default()
             .insert(0, "consolas".to_owned());
     }
+    // Roboto in front of the proportional faces, Roboto Medium for
+    // headings, and the Material Symbols.
+    super::m3::add_fonts(&mut fonts);
+    if let Some(strong) = fonts.families.get_mut(&FontFamily::Name(STRONG.into())) {
+        strong.insert(0, "Roboto-Medium".to_owned());
+    }
     ctx.set_fonts(fonts);
     STRONG_FAMILY.with(|family| family.replace(FontFamily::Name(STRONG.into())));
     log::info!("UI fonts: Segoe UI from {}", dir.display());

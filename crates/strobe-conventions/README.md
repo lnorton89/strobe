@@ -55,7 +55,7 @@ fix for each are below.
 
 ## Testing
 
-`cargo test -p strobe-conventions` currently runs 58 tests: one test per
+`cargo test -p strobe-conventions` currently runs 65 tests: one test per
 workspace-walking rule (three for the toolchain) plus unit tests that feed each rule a good and a bad
 input, so a rule that stopped detecting anything would itself fail. No GPU,
 window or network is needed. `cargo xtask ci` runs the same tests as part of
@@ -76,6 +76,7 @@ The check is structural. It fails when:
   placeholder);
 - a line inside the banner is not a plain `//` comment, or runs past 100
   columns;
+- the banner is not followed by one blank line and then the `//!` docs (D630);
 - `Module:` disagrees with the file's path: `crates/strobe-scene/src/control/kind.rs`
   is `strobe_scene::control::kind`, a `mod.rs` documents its directory, a
   `lib.rs` is `strobe_scene (library crate root)`, a `main.rs` is
@@ -89,13 +90,14 @@ block below the banner, not in it.
 
 ### The unsafe boundary (`unsafe_boundary`)
 
-`unsafe` may appear only in `crates/strobe-gfx/src/gl/` (a directory) and
-the single file `crates/strobe-diag/src/native.rs` (decision D41). A line
+`unsafe` may appear only in the places in `ALLOWED`: `crates/strobe-gfx/src/gl/`
+(a directory), `crates/strobe-diag/src/native.rs` (decision D41) and the two
+Spout files in `strobe-output` (D571, D575). A line
 that opens `unsafe {`, `unsafe fn`, `unsafe impl` or `unsafe extern` fails when:
 
 - it is anywhere else;
 - it is in `tests/` or after a `mod tests {` line;
-- it is a `pub unsafe fn`;
+- it is a `pub unsafe fn`, with any restriction (`pub(crate)`, `pub(super)`, `pub(in ..)`, D630);
 - one function holds more than one such line (a leaf wrapper must hold
   exactly one unsafe operation).
 
@@ -182,7 +184,8 @@ Every `.md` under `docs/`, at the root (not the generated `CHANGELOG.md`)
 and each crate's `README.md`: a relative link or image must resolve from
 the linking file's directory, and a cited `D<number>` must have its file,
 `docs/decisions/D<number>.md`, whose one heading names that number (D531). Fenced code blocks and inline code spans are skipped
-for links; `D3D11` and `HDR` are not citations (D497).
+for links; `D3D11` and `HDR` are not citations (D497). A decision cited in a
+Rust comment (`//`, `///`, `//!`) must exist too (D630).
 
 **Fix:** correct the path, or the number. A number used somewhere other
 than `docs/decisions/` (an off-master draft, say) is written out as "decision

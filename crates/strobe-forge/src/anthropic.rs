@@ -3,7 +3,7 @@
 // Description:  The Anthropic Messages API as an `Author`: raw HTTPS with
 //               ureq (no Rust SDK exists), the key from the environment.
 //
-// Dependencies: anyhow, serde_json, ureq; crate::author
+// Dependencies: anyhow, serde_json, ureq; crate::{author, http}
 // ============================================================================
 
 //! Claude through `POST /v1/messages`.
@@ -28,6 +28,7 @@
 //! shader.
 
 use crate::author::{Author, Part};
+use crate::http;
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -64,17 +65,12 @@ impl Anthropic {
                  (bring your own key); set it in the environment and run again"
             ));
         }
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(TIMEOUT))
-            .user_agent(concat!("strobe-forge/", env!("CARGO_PKG_VERSION")))
-            .build();
         Ok(Self {
             key: key.trim().to_owned(),
             model: model.to_owned(),
             system: String::new(),
             messages: Vec::new(),
-            agent: ureq::Agent::new_with_config(config),
+            agent: http::agent(TIMEOUT),
         })
     }
 }
@@ -126,19 +122,13 @@ pub(crate) fn body(model: &str, system: &str, messages: &[Value]) -> Value {
 /// Reads a response: its content blocks (to replay) and its text, or an
 /// error saying why there is no usable answer.
 pub(crate) fn read_response(status: u16, text: &str) -> Result<(Value, String)> {
-    let value: Value = serde_json::from_str(text)
-        .map_err(|e| anyhow!("the API answered {status} with something that is not JSON: {e}"))?;
+    let value = http::parse_json(status, text)?;
     if status != 200 {
-        let kind = value
-            .pointer("/error/type")
-            .and_then(Value::as_str)
-            .unwrap_or("error");
-        let message = value
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("no message");
-        return Err(anyhow!(
-            "the API refused the request ({status} {kind}): {message}"
+        return Err(http::api_error(
+            status,
+            &value,
+            "/error/type",
+            "/error/message",
         ));
     }
     match value.get("stop_reason").and_then(Value::as_str) {
@@ -168,6 +158,16 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<(Value, String)> 
                 .join("")
         })
         .unwrap_or_default();
+    if text.trim().is_empty() {
+        // Kept, the empty turn would make the next request a 400.
+        let reason = value
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("unstated");
+        return Err(anyhow!(
+            "the model answered with no text (stop_reason {reason})"
+        ));
+    }
     Ok((blocks, text))
 }
 
@@ -185,26 +185,15 @@ impl Author for Anthropic {
         self.messages
             .push(json!({ "role": "user", "content": content(&turn) }));
         let body = body(&self.model, &self.system, &self.messages);
-        let mut request = self
-            .agent
-            .post(URL)
-            .header("x-api-key", &self.key)
-            .header("anthropic-version", VERSION)
-            .header("content-type", "application/json");
+        let mut headers = vec![
+            ("x-api-key", self.key.as_str()),
+            ("anthropic-version", VERSION),
+        ];
         if takes_fallbacks(&self.model) {
-            request = request.header("anthropic-beta", FALLBACK_BETA);
+            headers.push(("anthropic-beta", FALLBACK_BETA));
         }
-        let outcome = request
-            .send(body.to_string())
-            .map_err(|e| anyhow!("could not reach the Anthropic API: {e}"))
-            .and_then(|mut response| {
-                let status = response.status().as_u16();
-                let text = response
-                    .body_mut()
-                    .read_to_string()
-                    .map_err(|e| anyhow!("reading the answer: {e}"))?;
-                read_response(status, &text)
-            });
+        let outcome = http::post_json(&self.agent, "Anthropic", URL, &headers, &body)
+            .and_then(|(status, text)| read_response(status, &text));
         match outcome {
             Ok((blocks, text)) => {
                 self.messages
@@ -302,6 +291,21 @@ mod tests {
             r#"{"content":[{"type":"text","text":"<file"}],"stop_reason":"max_tokens"}"#,
         );
         ensure!(cut.is_err(), "a cut-off answer is not used");
+        // An answer with no text cannot be replayed (the API refuses an
+        // assistant turn with empty content), so it is an error and the
+        // user turn is taken back.
+        for empty in [
+            r#"{"content":[],"stop_reason":"end_turn"}"#,
+            r#"{"content":[{"type":"thinking","thinking":"hm","signature":"s"}],"stop_reason":"end_turn"}"#,
+        ] {
+            let got = read_response(200, empty);
+            ensure!(
+                got.as_ref()
+                    .err()
+                    .is_some_and(|e| e.to_string().contains("no text")),
+                "{empty}: an empty answer is not used: {got:?}"
+            );
+        }
         Ok(())
     }
 }

@@ -383,6 +383,14 @@ fn handle_button(ui: &mut Ui, theme: &Palette, icon: Icon, tooltip: &str) -> egu
         icon,
         theme::rgb(theme.accent),
     );
+    super::widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        tooltip,
+        None,
+        CornerRadius::same(theme::RADIUS),
+    );
     response.on_hover_text(tooltip)
 }
 
@@ -447,7 +455,8 @@ fn splitter_handle(
     );
     let id = egui::Id::unique(("splitter", Pane::Inspector.key()));
     let response = ui
-        .interact(rect, id, Sense::click_and_drag())
+        // A pointer handle: Tab passes it by (U-10).
+        .interact(rect, id, Sense::CLICK | Sense::DRAG)
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     if response.hovered() {
         help::say("Drag to resize the panel. Double-click to let it follow the window again.");

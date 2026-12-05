@@ -57,7 +57,7 @@
 //! [`crate::directives`] (D199). [`Dialect::Es300`] (the ANGLE path) also
 //! gets [`crate::fixups`]: global initializers that are not constant
 //! expressions move into `main` (D192), an initialised uniform becomes
-//! a global, and `pow(x, y)` is written as `exp2(log2(x) * (y))`, so a
+//! a global, and `pow(x, y)` is written as `strobe_pow(x, y)`, so a
 //! negative base is NaN as on the native drivers rather than ANGLE's
 //! `|x|^y` (D301).
 
@@ -68,6 +68,18 @@ use crate::promote;
 use crate::scene::SceneDef;
 use std::borrow::Cow;
 use std::fmt::Write as _;
+
+/// `pow` with the native drivers' answer for a negative base, NaN, which
+/// the ES rewrite calls in place of `pow` (D301, D700). Direct3D's compiler
+/// under ANGLE gives `|x|^y` for `pow`, and folds `exp2(log2(x) * y)` back
+/// into it, so the NaN is made explicitly. Measured on an RX 580: ANGLE then
+/// matches native for exponents of 1 and 0.5 (R24).
+const STROBE_POW: &str = "\
+float strobe_pow(float x, float y) { return x < 0.0 ? uintBitsToFloat(0x7fc00000u) : exp2(log2(x) * y); }
+vec2 strobe_pow(vec2 x, vec2 y) { return mix(exp2(log2(x) * y), vec2(uintBitsToFloat(0x7fc00000u)), lessThan(x, vec2(0.0))); }
+vec3 strobe_pow(vec3 x, vec3 y) { return mix(exp2(log2(x) * y), vec3(uintBitsToFloat(0x7fc00000u)), lessThan(x, vec3(0.0))); }
+vec4 strobe_pow(vec4 x, vec4 y) { return mix(exp2(log2(x) * y), vec4(uintBitsToFloat(0x7fc00000u)), lessThan(x, vec4(0.0))); }
+";
 
 /// The GLSL dialect a context compiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -208,6 +220,17 @@ pub fn fragment(request: &Request<'_>) -> String {
     out.push_str(
         "uniform vec4 strobe_VrEye;\nuniform mat3 strobe_VrBasis;\nuniform vec4 strobe_VrTan;\n",
     );
+    // Synesthesia's Fit or Fill meta control, under its own name since a
+    // scene can read it (R16): 1 covers the frame with a picture, 0 fits it
+    // inside (D578). `_ratioFix` reads it.
+    out.push_str("uniform float _Fit_or_Fill;\n");
+    // A Shadertoy import's `iTime`, summed by the host in f64: `x` the time,
+    // `y` 1 when the host sets it (D701, I-08). Unset, an import reads its
+    // clock pass as before.
+    out.push_str("uniform vec2 strobe_ImportClock;\n");
+    // The audio analyser's sample rate in Hz, 0 when there is none: a
+    // Shadertoy import's `iSampleRate` (I-09).
+    out.push_str("uniform float strobe_SampleRate;\n");
     for name in SCALARS {
         let _ = writeln!(out, "uniform float {name};");
     }
@@ -267,6 +290,9 @@ pub fn fragment(request: &Request<'_>) -> String {
     if !strobe_ssf_lib::LIBRARY.ends_with('\n') {
         out.push('\n');
     }
+    if es {
+        out.push_str(STROBE_POW);
+    }
 
     // `#if` on a name that is not a macro reads as 0 on every driver, as on
     // NVIDIA. Then the desktop-only idioms, made explicit for ES, with
@@ -285,8 +311,8 @@ pub fn fragment(request: &Request<'_>) -> String {
             out.push_str(UNSUPPORTED_SELECT);
         }
         // `pow` of a negative base is undefined: NaN on the native drivers,
-        // `|x|^y` under ANGLE. Spell out the native sequence (D301).
-        let guarded = fixups::pow_as_exp2_log2(&promoted.code);
+        // `|x|^y` under ANGLE. `strobe_pow` (above) gives NaN (D301, D700).
+        let guarded = fixups::pow_as_strobe_pow(&promoted.code);
         let (code, hoisted) = fixups::hoist_global_initializers(&guarded, Branches::for_es(&out));
         (Cow::Owned(code.into_owned()), hoisted)
     } else {
@@ -595,6 +621,9 @@ mod tests {
             "uniform sampler1D syn_Spectrum;",
             "uniform sampler2D strobe_ShadertoyAudio;",
             "uniform vec4 strobe_Date;",
+            "uniform float _Fit_or_Fill;",
+            "uniform vec2 strobe_ImportClock;",
+            "uniform float strobe_SampleRate;",
         ] {
             assert!(src.contains(decl), "missing `{decl}`");
         }
@@ -667,7 +696,7 @@ mod tests {
             })
         };
         assert!(
-            source(Dialect::Es300).contains("g = exp2(log2(TIME - 9.0) * ( 0.5));"),
+            source(Dialect::Es300).contains("g = strobe_pow(TIME - 9.0, 0.5);"),
             "ES: the hoisted initializer is spelled out"
         );
         for dialect in [Dialect::Glsl330, Dialect::Glsl410] {

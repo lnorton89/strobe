@@ -28,11 +28,14 @@
 //!   spacing, so the pace drifts, and a control slowed after running fast
 //!   stops moving at all.
 //! - **bang** outputs `MAX` for exactly one frame per press, then `MIN`;
-//!   presses between frames are counted, never lost. `bang smooth` runs an
-//!   attack/decay envelope; `bang counter` adds one per press.
+//!   presses between frames are counted, never lost. `bang smooth` jumps
+//!   to `MAX` on the frame that takes a press and decays at the smoothing
+//!   step after (D702); `bang counter` adds one per press.
 //!
 //! Nothing here allocates per frame; [`ControlBank::tick`] walks two
-//! fixed-size vectors.
+//! fixed-size vectors, and a write ([`ControlBank::set`] and its
+//! normalised and gliding forms) works in ranges and fixed arrays, so a
+//! script that writes a control every frame allocates nothing (D720).
 
 use crate::control::def::{ControlDef, MAX_DIMENSIONS, Values};
 use crate::control::kind::{Bang, ControlKind, Mode};
@@ -50,8 +53,6 @@ struct State {
     presses: u32,
     /// Bang counter total.
     count: f32,
-    /// `bang smooth`: still rising toward the peak.
-    attacking: bool,
     /// `traveler`: the rate, easing toward the target.
     rate: Values,
     /// `speed` and `traveler`: the integral, of which `output` is the
@@ -115,6 +116,23 @@ impl ControlBank {
         })
     }
 
+    /// Lets [`Self::find`] reach the control called `target` by `alias`
+    /// too, after the exact and normalised names. The meta bank uses it to
+    /// keep names it has renamed working for scripts, mappings and presets
+    /// (D578). Returns `false`, changing nothing, when `target` is not a
+    /// control or `alias` already finds one.
+    pub fn alias(&mut self, alias: &str, target: &str) -> bool {
+        let Some(&index) = self.by_exact.get(target) else {
+            return false;
+        };
+        let key = crate::names::normalize(alias);
+        if self.by_exact.contains_key(alias) || self.by_name.contains_key(&key) {
+            return false;
+        }
+        self.by_name.insert(key, index);
+        true
+    }
+
     /// The definitions, in declaration order.
     pub fn defs(&self) -> &[ControlDef] {
         &self.defs
@@ -159,13 +177,10 @@ impl ControlBank {
             state.presses = state.presses.saturating_add(1);
             return;
         }
-        let dims = def.dims();
-        let slots: Vec<usize> = match dimension {
-            Some(d) if d < dims => vec![d],
-            Some(_) => return,
-            None => (0..dims.min(values.len())).collect(),
+        let Some(slots) = write_slots(def.dims(), dimension, values.len()) else {
+            return;
         };
-        for (slot, value) in slots.into_iter().zip(values.iter()) {
+        for (slot, value) in slots.zip(values.iter()) {
             let value = match def.kind {
                 ControlKind::Toggle { .. } => {
                     if def.normalize(slot, *value) >= 0.5 {
@@ -174,6 +189,9 @@ impl ControlBank {
                         def.min[slot]
                     }
                 }
+                // NaN selects the first option, as a slider clamps it to
+                // its low end; kept, it would show and save as NaN.
+                ControlKind::Dropdown { .. } if value.is_nan() => 0.0,
                 ControlKind::Dropdown { .. } => value.round().clamp(0.0, def.max[slot]),
                 ControlKind::Slider(_)
                 | ControlKind::Knob(_)
@@ -192,24 +210,8 @@ impl ControlBank {
         let Some(def) = self.defs.get(index) else {
             return;
         };
-        let start = dimension.unwrap_or(0);
-        let raw: Vec<f32> = values
-            .iter()
-            .enumerate()
-            .map(|(offset, t)| {
-                let slot = start + offset;
-                match def.kind {
-                    ControlKind::Dropdown { .. } => (t.clamp(0.0, 1.0) * def.max[0]).round(),
-                    ControlKind::Slider(_)
-                    | ControlKind::Knob(_)
-                    | ControlKind::Toggle { .. }
-                    | ControlKind::Bang(_)
-                    | ControlKind::Xy(_)
-                    | ControlKind::Color { .. } => def.denormalize(slot, t.clamp(0.0, 1.0)),
-                }
-            })
-            .collect();
-        self.set(index, dimension, &raw);
+        let (raw, len) = denormalized(def, dimension.unwrap_or(0), values);
+        self.set(index, dimension, raw.get(..len).unwrap_or_default());
     }
 
     /// As [`Self::set_normalized`], with the output gliding to the new
@@ -401,7 +403,6 @@ fn initial_state(def: &ControlDef) -> State {
         output,
         presses: 0,
         count: 0.0,
-        attacking: false,
         rate: def.default,
         integral: [0.0; MAX_DIMENSIONS],
         glide: None,
@@ -489,22 +490,18 @@ fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32) {
             state.presses = 0;
         }
         ControlKind::Bang(Bang::Smooth) => {
-            if state.presses > 0 {
-                state.attacking = true;
+            // The frame that takes a press shows the peak, and every frame
+            // after falls by the smoothing step, as Synesthesia 1.25.4 draws
+            // it (D702). The envelope runs in normalised units and is
+            // mapped to the range on the way out, so an inverted range
+            // still rises.
+            let t = if state.presses > 0 {
                 state.presses = 0;
-            }
-            // The envelope runs in normalised units and is mapped to the
-            // range on the way out, so an inverted range still rises.
-            let mut t = def.normalize(0, state.output[0]);
-            if state.attacking {
-                t += (1.0 - t) * a.max(0.25);
-                if t > 0.98 {
-                    t = 1.0;
-                    state.attacking = false;
-                }
+                1.0
             } else {
-                t -= t * a;
-            }
+                let t = def.normalize(0, state.output[0]);
+                t - t * a
+            };
             state.output[0] = def.denormalize(0, t);
         }
         ControlKind::Bang(Bang::Counter) => {
@@ -520,6 +517,44 @@ fn step(def: &ControlDef, state: &mut State, dt: f32, rate: f32) {
     }
 }
 
+/// The components a write of `len` values touches: just `dimension` when
+/// one is named (`None` when the control has no such component), else the
+/// first `len`, at most every one the control has. A range, so a write
+/// allocates nothing (D720).
+fn write_slots(
+    dims: usize,
+    dimension: Option<usize>,
+    len: usize,
+) -> Option<std::ops::Range<usize>> {
+    match dimension {
+        Some(d) if d < dims => Some(d..d + 1),
+        Some(_) => None,
+        None => Some(0..dims.min(len)),
+    }
+}
+
+/// `values`, normalised positions written from component `start`, in raw
+/// units, with how many of them there are. No control has more than
+/// [`MAX_DIMENSIONS`] components, so the rest are never read and a fixed
+/// array holds all a write can use, without allocating (D720).
+fn denormalized(def: &ControlDef, start: usize, values: &[f32]) -> (Values, usize) {
+    let mut raw = [0.0; MAX_DIMENSIONS];
+    let len = values.len().min(MAX_DIMENSIONS);
+    for (offset, (out, t)) in raw.iter_mut().zip(values).enumerate() {
+        let t = t.clamp(0.0, 1.0);
+        *out = match def.kind {
+            ControlKind::Dropdown { .. } => (t * def.max[0]).round(),
+            ControlKind::Slider(_)
+            | ControlKind::Knob(_)
+            | ControlKind::Toggle { .. }
+            | ControlKind::Bang(_)
+            | ControlKind::Xy(_)
+            | ControlKind::Color { .. } => def.denormalize(start + offset, t),
+        };
+    }
+    (raw, len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +568,65 @@ mod tests {
             defs.push(ControlDef::from_raw(&raw)?);
         }
         Ok(ControlBank::new(defs)?)
+    }
+
+    #[test]
+    fn a_write_works_in_a_range_and_a_fixed_array() -> Result<()> {
+        // The types are the proof (D720): were either helper to build a
+        // `Vec` again, these annotations would stop the test compiling.
+        let slots: Option<std::ops::Range<usize>> = write_slots(3, None, 5);
+        assert_eq!(slots, Some(0..3), "never past the control's components");
+        assert_eq!(
+            write_slots(2, Some(1), 4),
+            Some(1..2),
+            "one named component"
+        );
+        assert_eq!(write_slots(2, Some(2), 1), None, "no such component");
+        let raw: RawControl = serde_json::from_str(
+            r#"{ "NAME": "p", "TYPE": "xy", "MIN": [0, -1], "MAX": [10, 1] }"#,
+        )?;
+        let def = ControlDef::from_raw(&raw)?;
+        let (values, len): ([f32; MAX_DIMENSIONS], usize) =
+            denormalized(&def, 0, &[0.5, 2.0, 0.1, 0.9]);
+        assert_eq!(
+            len, MAX_DIMENSIONS,
+            "at most every component a control can have"
+        );
+        assert_eq!((values[0], values[1]), (5.0, 1.0), "raw units, clamped");
+        Ok(())
+    }
+
+    #[test]
+    fn normalised_writes_land_as_before() -> Result<()> {
+        let mut controls = bank(&[
+            r#"{ "NAME": "p", "TYPE": "xy", "MIN": [0, -1], "MAX": [10, 1] }"#,
+            r#"{ "NAME": "m", "TYPE": "dropdown", "VALUES": [3, 4, 5] }"#,
+        ])?;
+        controls.set_normalized(0, None, &[0.25, 1.0, 0.5]);
+        assert_eq!(
+            controls.target(0).map(|t| [t[0], t[1]]),
+            Some([2.5, 1.0]),
+            "both"
+        );
+        controls.set_normalized(0, Some(1), &[0.0]);
+        assert_eq!(
+            controls.target(0).map(|t| [t[0], t[1]]),
+            Some([2.5, -1.0]),
+            "one"
+        );
+        controls.set_normalized(0, Some(2), &[0.5]);
+        assert_eq!(
+            controls.target(0).map(|t| [t[0], t[1]]),
+            Some([2.5, -1.0]),
+            "no z"
+        );
+        controls.set_normalized(1, None, &[0.6]);
+        assert_eq!(
+            controls.target(1).map(|t| t[0]),
+            Some(1.0),
+            "dropdown index"
+        );
+        Ok(())
     }
 
     fn out(bank: &ControlBank, index: usize) -> f32 {
@@ -908,6 +1002,53 @@ mod tests {
             Some(0.25),
             "a plain write snaps again: the glide is over"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_dropdown_write_that_is_not_a_number_selects_the_first_option() -> Result<()> {
+        // A slider clamps NaN to its low end; a dropdown kept NaN as its
+        // target, which the UI showed and a preset saved as `null`.
+        let mut b = bank(&[
+            r#"{ "NAME": "d", "TYPE": "dropdown", "LABELS": ["a","b","c"], "VALUES": [5, 6, 7], "DEFAULT": 2 }"#,
+        ])?;
+        b.set(0, None, &[f32::NAN]);
+        assert_eq!(
+            b.target(0).map(|v| v[0]),
+            Some(0.0),
+            "NaN selects the first option"
+        );
+        b.set(0, None, &[2.0]);
+        b.set_normalized(0, None, &[f32::NAN]);
+        assert_eq!(b.target(0).map(|v| v[0]), Some(0.0), "a normalised NaN too");
+        b.tick(0.0);
+        assert_eq!(out(&b, 0), 5.0, "and the shader sees its value");
+        Ok(())
+    }
+
+    #[test]
+    fn a_smooth_bang_peaks_on_the_pressed_frame_and_decays_as_synesthesia_does() -> Result<()> {
+        // Measured on the T480 (D702): a press shows 1.0 on the next frame,
+        // then PARAMS 0.3 reads 0.70, 0.48, 0.34, 0.24 a sixtieth apart.
+        let mut b = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth", "PARAMS": 0.3 }"#])?;
+        b.press(0);
+        b.tick(1.0 / 60.0);
+        assert_eq!(out(&b, 0), 1.0, "the pressed frame is the peak");
+        for (frame, measured) in [0.702_f32, 0.482, 0.341, 0.239].iter().enumerate() {
+            b.tick(1.0 / 60.0);
+            assert!(
+                (out(&b, 0) - measured).abs() < 0.015,
+                "frame {} after the peak: {} against Synesthesia's {measured}",
+                frame + 1,
+                out(&b, 0)
+            );
+        }
+        let mut paused = bank(&[r#"{ "NAME": "b", "TYPE": "bang smooth" }"#])?;
+        paused.press(0);
+        paused.tick(0.0);
+        assert_eq!(out(&paused, 0), 1.0, "a paused frame still shows the press");
+        paused.tick(0.0);
+        assert_eq!(out(&paused, 0), 1.0, "and holds it while no time passes");
         Ok(())
     }
 }

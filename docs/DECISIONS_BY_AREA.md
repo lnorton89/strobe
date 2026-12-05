@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-52 decision(s).
+62 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -83,6 +83,16 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D567](decisions/D567.md): a desktop controller can watch the host's frame timing live, one sample a second, without the picture stream
 - [D568](decisions/D568.md): cargo-deny ignores RUSTSEC-2026-0543, `chrono` unmaintained, until its two calls move
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
+- [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
+- [D620](decisions/D620.md): the editor's atomic save cleans up after a failed rename, and backup names cannot climb out
+- [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D712](decisions/D712.md): Shadertoy exports import as a batch, a watched drop folder comes back for exports and scenes, and the import results show each shader's picture and diagnostics
+- [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
+- [D725](decisions/D725.md): a desktop viewer whose control rows are easing asks the app for its next frame
+- [D726](decisions/D726.md): the viewer merges a frame's pointer moves before the worker's queue, and a full queue drops a move
+- [D727](decisions/D727.md): a trusted reconnect starts a new session, without the last one's rows or controls
+- [D728](decisions/D728.md): only the host's answers to the requests made on authentication can say a feature is missing
+- [D729](decisions/D729.md): a new lease, or one that has just asked for the controls, gets an unchanged picture at once
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
@@ -105,7 +115,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-autocontrol
 
-11 decision(s).
+12 decision(s).
 
 - [D123](decisions/D123.md): auto-generated controls are their own crate, `strobe-autocontrol`
 - [D140](decisions/D140.md): the offscreen context runner lives in strobe-gfx, and auto-controls use it
@@ -118,10 +128,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D415](decisions/D415.md): `iChannelTime` and `iChannelResolution` are array constructors, so a global sees them
 - [D485](decisions/D485.md): `--gl angle-*` chooses ANGLE's backend, and checks it got it
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
 
 ## strobe-bench
 
-24 decision(s).
+26 decision(s).
 
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
 - [D56](decisions/D56.md): CI keeps the rendered frames
@@ -147,18 +158,21 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D534](decisions/D534.md): the script-aware corpus is a regression gate, with expectations and baseline frames
 - [D555](decisions/D555.md): a hand-loaded scene compiles in the background where the driver can, and the output plays on meanwhile
 - [D562](decisions/D562.md): Scenes from a photo are made by one written pipeline: a project skill, the strobe-forge checker and its LLM loop
+- [D578](decisions/D578.md): the meta stage follows Synesthesia: stored values, order, methods and names, with old presets converted on load
+- [D700](decisions/D700.md): on ES, `pow` becomes `strobe_pow`, which makes the NaN for a negative base explicitly, because Direct3D folds `exp2(log2(x) * y)` back
 
 ## strobe-capture
 
-3 decision(s).
+4 decision(s).
 
 - [D528](decisions/D528.md): a webcam is a media choice, `camera:<name>`, captured by `strobe-capture`
 - [D570](decisions/D570.md): NDI and Spout output leave through one seam, NDI over a readback and Spout over the texture
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
+- [D610](decisions/D610.md): A source's picture with no pixels is refused, NDI's RGBX is made opaque, and Spout's buffer is sized on every read
 
 ## strobe-conventions
 
-11 decision(s).
+12 decision(s).
 
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
 - [D54](decisions/D54.md): actions pinned by SHA, permissions declared, both enforced by a test
@@ -171,10 +185,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D555](decisions/D555.md): a hand-loaded scene compiles in the background where the driver can, and the output plays on meanwhile
 - [D571](decisions/D571.md): The Spout sender calls the installed library's C++ ABI
+- [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
 
 ## strobe-diag
 
-19 decision(s).
+20 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -195,16 +210,18 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D556](decisions/D556.md): the computer and display stay awake while the output is fullscreen
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D715](decisions/D715.md): Every focus stop in the control window has a name and a visible ring, reduced motion follows the system, and the theme's text roles are held to WCAG AA
 
 ## strobe-forge
 
-1 decision(s).
+2 decision(s).
 
 - [D562](decisions/D562.md): Scenes from a photo are made by one written pipeline: a project skill, the strobe-forge checker and its LLM loop
+- [D600](decisions/D600.md): `strobe-forge make` talks to OpenAI and Google as well as Anthropic, through one transport and one trait
 
 ## strobe-gfx
 
-51 decision(s).
+53 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -254,13 +271,15 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D573](decisions/D573.md): Sharing works the way VJ tools do: saved, sized, blacked out, UYVY on the GPU, idle with no receivers
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
+- [D578](decisions/D578.md): the meta stage follows Synesthesia: stored values, order, methods and names, with old presets converted on load
+- [D650](decisions/D650.md): the adaptive scale does not step up to a size its own drop rule would leave
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D761](decisions/D761.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
 - [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
 ## strobe-io
 
-6 decision(s).
+7 decision(s).
 
 - [D170](decisions/D170.md): show control is one crate, `strobe-io`, that depends on `strobe-scene` and nothing that draws
 - [D209](decisions/D209.md): OSC feedback sends what changed, on the listener's own addresses, from a thread of its own
@@ -268,6 +287,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D539](decisions/D539.md): property tests over untrusted input, weekly machete and coverage, and the decisions indexed by crate
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
+- [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 
 ## strobe-output
 
@@ -279,7 +299,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-playlist
 
-11 decision(s).
+13 decision(s).
 
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
 - [D74](decisions/D74.md): playlist randomness is our own SplitMix64
@@ -292,6 +312,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D434](decisions/D434.md): a warm-up the show no longer needs is parked at once
 - [D438](decisions/D438.md): an atomic write syncs its temporary file before the rename
 - [D539](decisions/D539.md): property tests over untrusted input, weekly machete and coverage, and the decisions indexed by crate
+- [D670](decisions/D670.md): an edit to a playlist that has ended leaves it ended
+- [D714](decisions/D714.md): The cue card is an inheritance inspector over the whole selection, a pasted Shadertoy link becomes a cue, and every editing surface marks unsaved edits
 
 ## strobe-projector
 
@@ -328,7 +350,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-scene
 
-31 decision(s).
+38 decision(s).
 
 - [D61](decisions/D61.md): audio is the app's, started on a thread, falls back to synthetic by capture state
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
@@ -361,10 +383,17 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D554](decisions/D554.md): the sandbox's scene is its files: pictures added, includes resolved, the picture read back, presets as files
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
+- [D578](decisions/D578.md): the meta stage follows Synesthesia: stored values, order, methods and names, with old presets converted on load
+- [D660](decisions/D660.md): a hard transition picks another value, not just another entry
+- [D702](decisions/D702.md): `bang smooth` peaks on the pressed frame and decays at the smoothing step
+- [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D704](decisions/D704.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
+- [D720](decisions/D720.md): A control write allocates nothing
+- [D721](decisions/D721.md): A scene value too large for an f32 loads as 0, with a warning
 
 ## strobe-script
 
-15 decision(s).
+17 decision(s).
 
 - [D62](decisions/D62.md): script uniforms are compiled in at load, from the script's first frame
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
@@ -381,10 +410,12 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D414](decisions/D414.md): an event callback may be a `let`/`const` function or the function itself
 - [D554](decisions/D554.md): the sandbox's scene is its files: pictures added, includes resolved, the picture read back, presets as files
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D680](decisions/D680.md): the script host bounds what it keeps outside the engine, and finds names as the bank does
+- [D705](decisions/D705.md): scripts see `syn_InputLevel` and `syn_BassExpoCurve`, as Synesthesia's do
 
 ## strobe-shadertoy
 
-18 decision(s).
+20 decision(s).
 
 - [D94](decisions/D94.md): dialect normalisation is token-level, dialect-neutral, and stops where types begin
 - [D110](decisions/D110.md): the HTTP client is ureq with rustls and compiled-in roots, behind a `net` feature
@@ -404,6 +435,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D553](decisions/D553.md): Shadertoy cube-map inputs become scene cube maps, the keyboard is 256x3 with every key up, and the Needs-work bin is closed
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D712](decisions/D712.md): Shadertoy exports import as a batch, a watched drop folder comes back for exports and scenes, and the import results show each shader's picture and diagnostics
+- [D714](decisions/D714.md): The cue card is an inheritance inspector over the whole selection, a pasted Shadertoy link becomes a cue, and every editing surface marks unsaved edits
 
 ## strobe-ssf-lib
 
@@ -415,7 +448,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-web
 
-7 decision(s).
+8 decision(s).
 
 - [D524](decisions/D524.md): the website's `/play` sandbox runs Strobe's own player as wasm on WebGL2, scripts in a worker, with no server
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
@@ -424,6 +457,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D559](decisions/D559.md): /play rebuilds its engine when the WebGL context comes back
 - [D564](decisions/D564.md): the sandbox plays cube maps and a still MEDIA picture the visitor adds
+- [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 
 ## xtask
 
@@ -495,7 +529,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-233 decision(s).
+236 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -730,3 +764,6 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D566](decisions/D566.md): local time comes from jiff, not chrono
 - [D572](decisions/D572.md): The Spout sender calls the 2.007 library's vtable, not mangled exports
 - [D574](decisions/D574.md): A second Spout sender carries a clean feed, before the post stage and never blacked out
+- [D701](decisions/D701.md): the owner's answers to Q20, Q30 and Q31: blackout stays as it is, imports may read a host `iTime`, and synthetic audio runs on one clock
+- [D710](decisions/D710.md): The control window is drawn with Material 3 widgets from the freeknet egui-material3 fork, coloured by Strobe's own themes
+- [D711](decisions/D711.md): The Shadertoy audio slice takes a Blackman window and the browser's linear smoothing

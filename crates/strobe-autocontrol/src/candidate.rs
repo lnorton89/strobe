@@ -194,7 +194,7 @@ impl Candidate {
     }
 }
 
-/// The hard cap on a loop-count control's maximum (decision D97): a slider
+/// The hard cap on a loop-count control's maximum: a slider
 /// must not be able to hang a 2012 integrated GPU.
 pub const LOOP_CAP: f32 = 256.0;
 

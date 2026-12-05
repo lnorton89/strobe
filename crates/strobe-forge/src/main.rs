@@ -19,8 +19,9 @@
 //! report to `target/forge/<slug>/` ([`check`]); it exits non-zero only on
 //! a hard failure (a compile error in either dialect, black, frozen,
 //! flashing). `make` sends the picture and the skill to a model and loops
-//! over `check` ([`forge`]); it needs `ANTHROPIC_API_KEY` and the default
-//! `llm` feature. Both open one offscreen context the way `strobe-bench`
+//! over `check` ([`forge`]); it needs the chosen `--provider`'s key
+//! (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` /
+//! `GOOGLE_API_KEY`) and the default `llm` feature. Both open one offscreen context the way `strobe-bench`
 //! does ([`strobe_gfx::offscreen`]): headless where an EGL device exists,
 //! else one hidden window.
 
@@ -33,6 +34,12 @@ mod dialect;
 mod fixture;
 mod forge;
 mod gate;
+#[cfg(feature = "llm")]
+mod google;
+#[cfg(feature = "llm")]
+mod http;
+#[cfg(feature = "llm")]
+mod openai;
 mod prompt;
 mod reply;
 
@@ -107,9 +114,13 @@ enum Command {
         /// The scene folder to write.
         #[arg(long)]
         out: PathBuf,
-        /// The model.
-        #[arg(long, default_value = author::DEFAULT_MODEL)]
-        model: String,
+        /// Who answers: its key comes from `ANTHROPIC_API_KEY`,
+        /// `OPENAI_API_KEY`, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`.
+        #[arg(long, value_enum, default_value_t = author::Provider::Anthropic)]
+        provider: author::Provider,
+        /// The model (the provider's default when absent).
+        #[arg(long)]
+        model: Option<String>,
         /// Critique rounds after the first scene.
         #[arg(long, default_value_t = 2)]
         rounds: u32,
@@ -240,13 +251,14 @@ fn main() -> Result<()> {
         Command::Make {
             image,
             out,
+            provider,
             model,
             rounds,
             skill,
             args,
         } => {
             // Refuse before opening anything when there is no key.
-            let mut author = author::from_env(&model)?;
+            let mut author = author::from_env(provider, model.as_deref())?;
             let skill = prompt::load_skill(&skill)?;
             let picture = prompt::image_part(&std::fs::read(&image)?)?;
             let options = args.options(Some(image.clone()), PathBuf::new())?;

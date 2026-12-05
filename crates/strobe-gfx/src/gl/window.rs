@@ -505,6 +505,18 @@ impl WindowedContext {
 /// then, if the driver refuses that, with the default attributes. Returns
 /// whether the robust request was honoured. Both outcomes are logged: a
 /// support report needs to say which context a machine got.
+impl Drop for WindowedContext {
+    /// Marks the context lost before it is destroyed (the fields drop after
+    /// this), so a GL object that outlives it skips its delete rather than
+    /// calling into a dead context, as after a reset (see
+    /// [`Gl::mark_lost`]). The app drops every GL owner first (its `Stack`
+    /// declares the context last); this makes that order a guarantee rather
+    /// than a convention.
+    fn drop(&mut self) {
+        self.gl.mark_lost();
+    }
+}
+
 fn create_robust_context(
     display: &Display,
     config: &Config,

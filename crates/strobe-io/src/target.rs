@@ -416,6 +416,19 @@ pub fn find_control(bank: &ControlBank, name: &str, aliases: &[String]) -> Optio
         .find_map(|candidate| find_one(bank, candidate))
 }
 
+/// Which name found the control [`find_control`] finds: `None` for the
+/// target's own name, or the alias that did (D713). `None` too when
+/// nothing matches; ask [`find_control`] first.
+pub fn matched_alias<'a>(bank: &ControlBank, name: &str, aliases: &'a [String]) -> Option<&'a str> {
+    if find_one(bank, name).is_some() {
+        return None;
+    }
+    aliases
+        .iter()
+        .map(String::as_str)
+        .find(|alias| find_one(bank, alias).is_some())
+}
+
 /// The first character of a control named by its type and position, the
 /// way Synesthesia's global addresses name one: `@slider/1` is the scene's
 /// first slider, `@color/2` its second colour (D234).

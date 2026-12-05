@@ -1,0 +1,11 @@
+{
+  "TITLE": "Probe: inputs",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "Records the mouse uniforms and three script globals as a strip chart. Every row is encoded 0.5 + 0.25 * v (so -2..2 fits); magenta means the script global is undefined. Rows: 0 syn_PrimeBang, 1 syn_InputLevel, 2 syn_BassExpoCurve, 3 _muv.x, 4 _muv.y, 5 _click.x, 6 _mouse.x / RENDERSIZE.x, 7 _mouse.z / RENDERSIZE.x, 8 fract(TIME) raw, 9 white raw.",
+  "PASSES": [
+    { "TARGET": "hist", "WIDTH": 256, "HEIGHT": 10, "FIXED_SIZE": true, "FLOAT": true, "DOUBLE_BUFFER": true, "FILTER": "nearest", "WRAP": "clamp" }
+  ],
+  "CONTROLS": [
+    { "NAME": "freeze", "TYPE": "toggle", "DEFAULT": 0 }
+  ]
+}

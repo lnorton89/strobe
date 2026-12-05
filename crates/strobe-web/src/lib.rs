@@ -4,7 +4,8 @@
 //               WebGL2 canvas, compiled to wasm for the website's /play page.
 //
 // Dependencies: strobe-gfx (without `native`), strobe-scene, strobe-audio
-//               (without `capture`); wasm-bindgen, web-sys (wasm32 only)
+//               (without `capture`), strobe-autocontrol, serde_json;
+//               wasm-bindgen, js-sys, web-sys, log (wasm32 only)
 // ============================================================================
 
 //! The engine behind the website's shader sandbox (D524).
@@ -20,7 +21,7 @@
 //!
 //! ```text
 //! cargo build -p strobe-web --target wasm32-unknown-unknown --profile release-web
-//! wasm-bindgen --target web --out-dir site/public/engine target/wasm32-unknown-unknown/release-web/strobe_web.wasm
+//! wasm-bindgen --target web --no-typescript --out-dir site/public/generated/engine target/wasm32-unknown-unknown/release-web/strobe_web.wasm
 //! ```
 //!
 //! which `npm run engine` in `site/` does.

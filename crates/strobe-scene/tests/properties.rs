@@ -272,7 +272,7 @@ fn tag_lists_never_panic_and_stay_bounded() -> Result<()> {
 fn the_glsl_rewriters_are_total_and_bounded() -> Result<()> {
     check(512, glsl(), |source| {
         bounded(&source, &fixups::passindex_float_compares(&source))?;
-        bounded(&source, &fixups::pow_as_exp2_log2(&source))?;
+        bounded(&source, &fixups::pow_as_strobe_pow(&source))?;
         for es in [false, true] {
             bounded(&source, &promote::int_to_float(&source, "", es))?;
             let promoted = promote::rewrite(&source, "", es);

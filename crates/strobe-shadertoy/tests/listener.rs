@@ -519,3 +519,50 @@ fn a_stalled_client_does_not_block_others() -> Result<()> {
     assert_eq!(answer.status, 200, "{answer:?}");
     Ok(())
 }
+
+#[test]
+fn a_client_trickling_its_request_is_cut_off() -> Result<()> {
+    // Each read finishes inside the per-read timeout, so only a deadline
+    // on the whole request stops a local process that sends a byte every
+    // few hundred milliseconds from holding a connection slot for hours.
+    let token = Token::generate()?;
+    let mut config = ListenerConfig::new(0, token);
+    config.io_timeout = Duration::from_secs(1);
+    config.request_deadline = Duration::from_secs(2);
+    let listener = Listener::start(config, Arc::new(|_| imported()))?;
+    let mut trickle = TcpStream::connect(listener.addr())?;
+    trickle.set_read_timeout(Some(Duration::from_millis(300)))?;
+    trickle.write_all(b"POST /import HTTP/1.1\r\nX-Pad: ")?;
+    let started = std::time::Instant::now();
+    let mut answer = Vec::new();
+    while started.elapsed() < Duration::from_secs(10) {
+        if trickle.write_all(b"a").is_err() {
+            break;
+        }
+        let mut chunk = [0_u8; 512];
+        match trickle.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                answer.extend_from_slice(chunk.get(..n).unwrap_or_default());
+                break;
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => break,
+        }
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited < Duration::from_secs(6),
+        "the trickling client held its connection for {waited:?}"
+    );
+    let text = String::from_utf8_lossy(&answer);
+    assert!(
+        answer.is_empty() || text.starts_with("HTTP/1.1 400"),
+        "a cut-off request is refused: {text}"
+    );
+    Ok(())
+}

@@ -1,8 +1,8 @@
 // ============================================================================
 // Module:       strobe_gfx::post
-// Description:  The output post stage: master, invert, brightness, gamma,
-//               contrast, hue, saturation and mirrors, applied once to the
-//               finished frame.
+// Description:  The output post stage: Synesthesia's meta pass (mirrors,
+//               Limit Colors, invert, hue, saturation, contrast, gamma,
+//               brightness, master), applied once to the finished frame.
 //
 // Dependencies: crate::gl, crate::caps; strobe-scene (meta values, assemble)
 // ============================================================================
@@ -32,27 +32,29 @@
 //!
 //! # What each control does
 //!
-//! Per pixel, in this order, on the 8-bit frame as drawn:
+//! Per pixel, in Synesthesia's order (R16, D578), on the 8-bit frame as
+//! drawn. The numbers are [`MetaValues`]'s, already through
+//! `strobe_scene::meta::curve`:
 //!
-//! 1. **Mirrors.** *Horizontal* reflects the left half onto the right;
-//!    *vertical* reflects the bottom half onto the top. Texels are fetched
-//!    exactly, so a mirror is a pixel-perfect flip, not a resample.
-//! 2. **Brightness**: `c + b`.
-//! 3. **Contrast**: `(c - 0.5) * k + 0.5`.
-//! 4. **Gamma**: `c ^ (1 / g)`, so `g > 1` lifts the mid-tones.
-//! 5. **Hue and saturation**: one 3x3 matrix ([`color_matrix`]) built on the
-//!    CPU. Hue is a rotation about the grey axis `(1, 1, 1)`; saturation
-//!    mixes towards Rec. 709 luma. The result is clamped to `0..1`.
-//! 6. **Limit colors**, when on: the luma (Rec. 709) of the result picks a
-//!    colour between *low* and *high*, `mix(low, high, luma)`, so the
-//!    picture becomes a two-colour gradient map.
-//! 7. **Invert**: `1 - c`.
+//! 1. **Mirrors**, where the frame is sampled. *Vert Mirror* shows the left
+//!    half mirrored on the right; *Hor Mirror* the top half mirrored on the
+//!    bottom. Texels are fetched exactly, so a mirror is a pixel-perfect
+//!    flip, not a resample.
+//! 2. **Limit Colors**, when on: the square root of the luminance
+//!    (Rec. 709 weights) runs over black, Low Color, High Color and white in
+//!    three equal steps.
+//! 3. **Invert**: `1 - c`.
+//! 4. **Hue and saturation**, in HSV on the colour clamped to `0..1`: the
+//!    hue's turns added to H, S multiplied by the saturation factor. Skipped
+//!    when both are neutral, so a neutral pass stays exact.
+//! 5. **Contrast**: `(c - 0.5) * k + 0.5`.
+//! 6. **Gamma**: `c ^ (1 / g)`.
+//! 7. **Brightness**: `c * b`, then a clamp to `0..1`.
 //! 8. **Master**: `c * m`, last, so `0` is black whatever else is set. Alpha
 //!    passes through untouched.
 //!
-//! The order, the hue method and which half a mirror keeps are Strobe's
-//! choices. Synesthesia's differ in order and method (R16, read from its
-//! engine); C-01 is to follow them.
+//! Which luminance weights Limit Colors uses is not in R16; Rec. 709 is
+//! Strobe's guess, to be checked side by side with Synesthesia (S9).
 //!
 //! # Blackout and master
 //!
@@ -76,61 +78,15 @@ pub enum PostError {
     Resource(String),
 }
 
-/// The luma weights saturation mixes towards (Rec. 709).
-const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
-
 /// Smallest gamma the stage accepts, so `1 / gamma` stays finite.
 const MIN_GAMMA: f32 = 0.05;
-
-/// The hue-and-saturation matrix for `hue` turns and `saturation`, as nine
-/// numbers in column-major order (what `uniform mat3` reads).
-///
-/// Hue is a rotation about the grey axis `(1, 1, 1)`; saturation is
-/// `s * I + (1 - s) * L`, where every row of `L` is the luma weights. They
-/// are multiplied as saturation after hue. At `hue = 0` and
-/// `saturation = 1` the result is the identity **exactly** (no rounding
-/// noise), which is what lets a neutral pass equal a bypass.
-pub fn color_matrix(hue: f32, saturation: f32) -> [f32; 9] {
-    let angle = hue * std::f32::consts::TAU;
-    let (sin, cos) = angle.sin_cos();
-    let third = (1.0 - cos) / 3.0;
-    let side = sin / 3.0_f32.sqrt();
-    // Row-major rotation about (1,1,1)/sqrt(3).
-    let rotation = [
-        [cos + third, third - side, third + side],
-        [third + side, cos + third, third - side],
-        [third - side, third + side, cos + third],
-    ];
-    let mut saturate = [[0.0_f32; 3]; 3];
-    for (row, entries) in saturate.iter_mut().enumerate() {
-        for (column, entry) in entries.iter_mut().enumerate() {
-            let identity = if row == column { 1.0 } else { 0.0 };
-            *entry = saturation * identity + (1.0 - saturation) * LUMA[column];
-        }
-    }
-    let mut product = [[0.0_f32; 3]; 3];
-    for (row, entries) in product.iter_mut().enumerate() {
-        for (column, entry) in entries.iter_mut().enumerate() {
-            *entry = (0..3)
-                .map(|k| saturate[row][k] * rotation[k][column])
-                .sum::<f32>();
-        }
-    }
-    let mut columns = [0.0_f32; 9];
-    for column in 0..3 {
-        for row in 0..3 {
-            columns[column * 3 + row] = product[row][column];
-        }
-    }
-    columns
-}
 
 /// The locations a draw sets.
 #[derive(Debug)]
 struct Locations {
     size: Option<glow::UniformLocation>,
     mirror: Option<glow::UniformLocation>,
-    color: Option<glow::UniformLocation>,
+    hue_saturation: Option<glow::UniformLocation>,
     tone: Option<glow::UniformLocation>,
     invert: Option<glow::UniformLocation>,
     limit_low: Option<glow::UniformLocation>,
@@ -170,7 +126,7 @@ impl Post {
         let at = Locations {
             size: gl.uniform_location(&program, "u_size"),
             mirror: gl.uniform_location(&program, "u_mirror"),
-            color: gl.uniform_location(&program, "u_color"),
+            hue_saturation: gl.uniform_location(&program, "u_hs"),
             tone: gl.uniform_location(&program, "u_tone"),
             invert: gl.uniform_location(&program, "u_invert"),
             limit_low: gl.uniform_location(&program, "u_limit_low"),
@@ -232,21 +188,21 @@ impl Post {
             gl.uniform_vec2(
                 loc,
                 [
-                    f32::from(u8::from(values.horizontal_mirror)),
-                    f32::from(u8::from(values.vertical_mirror)),
+                    f32::from(u8::from(values.vert_mirror)),
+                    f32::from(u8::from(values.hor_mirror)),
                 ],
             );
         }
-        if let Some(loc) = &self.at.color {
-            gl.uniform_mat3(loc, &color_matrix(values.hue, values.saturation));
+        if let Some(loc) = &self.at.hue_saturation {
+            gl.uniform_vec2(loc, [values.hue, values.saturation.max(0.0)]);
         }
         if let Some(loc) = &self.at.tone {
             gl.uniform_vec4(
                 loc,
                 [
-                    values.brightness,
                     values.contrast,
                     1.0 / values.gamma.max(MIN_GAMMA),
+                    values.brightness.max(0.0),
                     values.master.clamp(0.0, 1.0),
                 ],
             );
@@ -255,11 +211,11 @@ impl Post {
             gl.uniform_f32(loc, f32::from(u8::from(values.invert)));
         }
         if let Some(loc) = &self.at.limit_low {
-            let [r, g, b] = values.limit_low;
+            let [r, g, b] = values.low_color;
             gl.uniform_vec4(loc, [r, g, b, f32::from(u8::from(values.limit_colors))]);
         }
         if let Some(loc) = &self.at.limit_high {
-            let [r, g, b] = values.limit_high;
+            let [r, g, b] = values.high_color;
             gl.uniform_vec4(loc, [r, g, b, 0.0]);
         }
         gl.draw_fullscreen_triangle();
@@ -320,73 +276,66 @@ fn new_target(gl: &Gl, size: [i32; 2]) -> Result<(Texture, Framebuffer), PostErr
     Ok((texture, fbo))
 }
 
-/// The fragment shader. `texelFetch` reads the source exactly, so a stage
-/// whose values are neutral reproduces it bit for bit.
+/// The fragment shader's body, after the version line and precision.
+///
+/// `texelFetch` reads the source exactly, and the HSV step is skipped at
+/// neutral hue and saturation, so a stage whose values are neutral
+/// reproduces the input bit for bit. The HSV conversions are the usual
+/// branch-free pair.
+const FRAGMENT_BODY: &str = "\
+uniform sampler2D u_src;
+uniform vec2 u_size;
+uniform vec2 u_mirror;
+uniform vec2 u_hs;
+uniform vec4 u_tone;
+uniform float u_invert;
+uniform vec4 u_limit_low;
+uniform vec4 u_limit_high;
+out vec4 frag;
+vec3 rgb_to_hsv(vec3 c) {
+    vec4 k = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, k.wz), vec4(c.gb, k.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-10;
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+vec3 hsv_to_rgb(vec3 c) {
+    vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+    return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+}
+void main() {
+    ivec2 size = ivec2(u_size);
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    if (u_mirror.x > 0.5 && p.x * 2 > size.x - 1) p.x = size.x - 1 - p.x;
+    if (u_mirror.y > 0.5 && p.y * 2 < size.y - 1) p.y = size.y - 1 - p.y;
+    vec4 texel = texelFetch(u_src, p, 0);
+    vec3 c = texel.rgb;
+    if (u_limit_low.w > 0.5) {
+        float t = 3.0 * sqrt(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+        if (t < 1.0) c = mix(vec3(0.0), u_limit_low.rgb, t);
+        else if (t < 2.0) c = mix(u_limit_low.rgb, u_limit_high.rgb, t - 1.0);
+        else c = mix(u_limit_high.rgb, vec3(1.0), min(t - 2.0, 1.0));
+    }
+    if (u_invert > 0.5) c = 1.0 - c;
+    if (u_hs.x != 0.0 || u_hs.y != 1.0) {
+        vec3 hsv = rgb_to_hsv(clamp(c, 0.0, 1.0));
+        hsv.x = fract(hsv.x + u_hs.x);
+        hsv.y = clamp(hsv.y * u_hs.y, 0.0, 1.0);
+        c = hsv_to_rgb(hsv);
+    }
+    c = (c - 0.5) * u_tone.x + 0.5;
+    c = pow(max(c, vec3(0.0)), vec3(u_tone.y));
+    c = clamp(c * u_tone.z, 0.0, 1.0);
+    frag = vec4(c * u_tone.w, texel.a);
+}
+";
+
+/// The fragment shader for `dialect`.
 fn fragment_source(dialect: Dialect) -> String {
     format!(
-        "{}\n{}\
-         uniform sampler2D u_src;\n\
-         uniform vec2 u_size;\n\
-         uniform vec2 u_mirror;\n\
-         uniform mat3 u_color;\n\
-         uniform vec4 u_tone;\n\
-         uniform float u_invert;\n\
-         uniform vec4 u_limit_low;\n\
-         uniform vec4 u_limit_high;\n\
-         out vec4 frag;\n\
-         void main() {{\n\
-         \x20   ivec2 size = ivec2(u_size);\n\
-         \x20   ivec2 p = ivec2(gl_FragCoord.xy);\n\
-         \x20   if (u_mirror.x > 0.5 && p.x * 2 > size.x - 1) p.x = size.x - 1 - p.x;\n\
-         \x20   if (u_mirror.y > 0.5 && p.y * 2 > size.y - 1) p.y = size.y - 1 - p.y;\n\
-         \x20   vec4 texel = texelFetch(u_src, p, 0);\n\
-         \x20   vec3 c = texel.rgb + u_tone.x;\n\
-         \x20   c = (c - 0.5) * u_tone.y + 0.5;\n\
-         \x20   c = pow(max(c, vec3(0.0)), vec3(u_tone.z));\n\
-         \x20   c = clamp(u_color * c, 0.0, 1.0);\n\
-         \x20   if (u_limit_low.w > 0.5) c = mix(u_limit_low.rgb, u_limit_high.rgb, dot(c, vec3(0.2126, 0.7152, 0.0722)));\n\
-         \x20   if (u_invert > 0.5) c = 1.0 - c;\n\
-         \x20   frag = vec4(c * u_tone.w, texel.a);\n\
-         }}\n",
+        "{}\n{}{FRAGMENT_BODY}",
         dialect.version_line(),
         dialect.precision()
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const IDENTITY: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-
-    /// Applies a column-major matrix to a colour.
-    fn apply(m: &[f32; 9], c: [f32; 3]) -> [f32; 3] {
-        let at = |row: usize| m[row] * c[0] + m[3 + row] * c[1] + m[6 + row] * c[2];
-        [at(0), at(1), at(2)]
-    }
-
-    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
-        a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1.0e-5)
-    }
-
-    #[test]
-    fn neutral_hue_and_saturation_are_exactly_the_identity() {
-        assert_eq!(color_matrix(0.0, 1.0), IDENTITY, "no rounding noise");
-    }
-
-    #[test]
-    fn a_third_of_a_turn_sends_red_to_green_and_green_to_blue() {
-        let m = color_matrix(1.0 / 3.0, 1.0);
-        assert!(close(apply(&m, [1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]), "red");
-        assert!(close(apply(&m, [0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]), "green");
-        assert!(close(apply(&m, [0.5; 3]), [0.5; 3]), "grey stays grey");
-    }
-
-    #[test]
-    fn zero_saturation_is_the_luma_grey_and_two_exaggerates() {
-        let grey = apply(&color_matrix(0.0, 0.0), [1.0, 0.0, 0.0]);
-        assert!(close(grey, [LUMA[0]; 3]), "red becomes its luma: {grey:?}");
-        let more = apply(&color_matrix(0.0, 2.0), [0.6, 0.4, 0.4]);
-        assert!(more[0] > 0.6 && more[1] < 0.4, "pushed apart: {more:?}");
-    }
 }

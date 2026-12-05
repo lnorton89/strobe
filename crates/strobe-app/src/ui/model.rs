@@ -226,6 +226,15 @@ pub enum Action {
     /// Stop listing the scene folder at this place in Settings' list
     /// (D538). Its scenes stay where they are.
     RemoveSceneFolder(usize),
+    /// Watch this folder for new Shadertoy exports and scene folders, or
+    /// stop (D712). Checked by the app, applied at once and saved only when
+    /// accepted.
+    SetDropFolder {
+        /// The folder, as typed.
+        folder: String,
+        /// Watch it.
+        enabled: bool,
+    },
     /// Quit the app (the control window is the app, D96).
     Quit,
     /// Draw Strobe's title bar (true) or the system's (false).
@@ -410,6 +419,8 @@ pub struct ImportPanel<'a> {
     pub imported: Option<usize>,
     /// A generate-controls worker is running.
     pub generating: bool,
+    /// What the last import or batch did, shader by shader (D712).
+    pub results: &'a [crate::import::ResultItem],
 }
 
 /// A texture of the scene's output, for a preview.
@@ -507,16 +518,34 @@ pub struct PlaylistUi {
     pub external_change: Option<String>,
 }
 
+impl PlaylistUi {
+    /// Forgets the selected cues, the card's draft and the scroll position:
+    /// they are row numbers in a playlist that has just been replaced, and
+    /// would put the next edit on cues nobody picked.
+    pub fn forget_cues(&mut self) {
+        self.selected = None;
+        self.also.clear();
+        self.cue.for_cue = None;
+        self.scrolled_to = None;
+    }
+}
+
 /// The cue card's fields, as typed. Refilled from the cue whenever another
 /// cue is selected or the playlist changes.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CueDraft {
     /// The cue these fields were filled from, and the rows' revision.
     pub for_cue: Option<(crate::show::edit::At, u64)>,
+    /// The other selected rows these fields were filled for (D714): a
+    /// field the selection differs in starts empty.
+    pub for_also: Vec<usize>,
     /// The length, as typed (`3m`, `32 bars`); empty to inherit.
     pub length: String,
     /// The transition's kind.
     pub transition: crate::show::generate::TransitionChoice,
+    /// The shader transition the cue carries, which the card cannot edit:
+    /// shown as it is and written back by Set unless another kind is chosen.
+    pub shader: Option<std::path::PathBuf>,
     /// The transition's length.
     pub transition_length: String,
     /// The preset's name; empty for none.
@@ -605,6 +634,10 @@ pub struct MapUi {
     pub selected: Option<usize>,
     /// The macro row whose options are open.
     pub selected_macro: Option<u32>,
+    /// The unreadable macro whose deletion waits for a second click: the
+    /// one copy of a macro a newer version wrote is not lost to a slip
+    /// (D713).
+    pub confirm_forget: Option<usize>,
     /// The search box.
     pub search: String,
     /// The OSC port field while it is being edited.
@@ -617,9 +650,10 @@ pub struct MapUi {
     pub add: AddForm,
     /// The preset name field of the controls pane.
     pub preset_name: String,
-    /// The preset whose delete button was clicked once: the second click
-    /// deletes (P-07).
-    pub delete_armed: Option<String>,
+    /// The preset whose delete button was clicked once, and the scene it
+    /// belongs to: the second click deletes (P-07). The scene is part of it
+    /// because two scenes can each have a "Default".
+    pub delete_armed: Option<(Option<String>, String)>,
     /// The macro waiting for its key to be pressed (D228).
     pub key_capture: Option<u32>,
     /// Why the last key offered to a macro was refused.
@@ -787,4 +821,31 @@ pub struct GeneratePanel<'a> {
     /// The measured scene is one of Synesthesia's, which is never written
     /// (D271): its controls can only be kept as a copy.
     pub read_only: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_playlist_leaves_no_cue_selected_for_the_next_edit() {
+        let mut ui = PlaylistUi {
+            selected: Some(2),
+            also: vec![4, 6],
+            scrolled_to: Some(3),
+            ..PlaylistUi::default()
+        };
+        ui.cue.for_cue = Some((crate::show::edit::At { section: 0, cue: 2 }, 9));
+        ui.forget_cues();
+        assert_eq!(ui.selected, None, "no primary cue");
+        assert!(ui.also.is_empty(), "no multi-selection for Set to reach");
+        assert_eq!(
+            ui.cue.for_cue, None,
+            "the card is refilled from the new cue"
+        );
+        assert_eq!(
+            ui.scrolled_to, None,
+            "the list scrolls to the new current cue"
+        );
+    }
 }

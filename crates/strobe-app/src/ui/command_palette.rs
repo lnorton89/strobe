@@ -182,7 +182,8 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         .order(egui::Order::Middle)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), Sense::click())
+            // A click outside closes; not a Tab stop (U-10).
+            ui.allocate_exact_size(screen.size(), Sense::CLICK)
                 .1
                 .clicked()
         })
@@ -211,10 +212,11 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
                     // runs off the screen (U-09).
                     ui.set_width(CARD_WIDTH.min(screen.width() - 2.0 * CARD_MARGIN).max(0.0));
                     let field = ui.add(
-                        egui::TextEdit::singleline(&mut state.query)
-                            .id(egui::Id::unique("palette-query"))
-                            .hint_text("Type a command, pane, scene or preset")
-                            .desired_width(f32::INFINITY),
+                        egui_material3::MaterialInput::outlined(&mut state.query)
+                            .id_salt("palette-query")
+                            .placeholder("Type a command, pane, scene or preset")
+                            .leading_icon("search")
+                            .fill_width(true),
                     );
                     if just_opened {
                         field.request_focus();
@@ -316,13 +318,23 @@ fn rows(
         let Some(item) = all.get(*index) else {
             continue;
         };
+        // The query field keeps the keyboard and the arrows move the
+        // highlight, so a row is clicked but never focused; it still tells
+        // AccessKit its name and whether it is the highlighted one (U-10).
         let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::click());
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::CLICK);
         let active = Some(row) == selected;
+        egui_material3::a11y::describe(
+            &response,
+            egui::Role::ListBoxOption,
+            item.unavailable.is_none(),
+            &item.title,
+            Some(active),
+        );
         if active || response.hovered() {
             let fill = if active { theme.selection } else { theme.hover };
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::rgb(fill));
+                .rect_filled(rect, CornerRadius::same(theme::RADIUS_LG), theme::rgb(fill));
         }
         let text = if item.unavailable.is_some() {
             theme.text_faint
