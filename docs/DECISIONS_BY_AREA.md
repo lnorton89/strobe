@@ -529,7 +529,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-236 decision(s).
+237 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -767,3 +767,4 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D701](decisions/D701.md): the owner's answers to Q20, Q30 and Q31: blackout stays as it is, imports may read a host `iTime`, and synthetic audio runs on one clock
 - [D710](decisions/D710.md): The control window is drawn with Material 3 widgets from the freeknet egui-material3 fork, coloured by Strobe's own themes
 - [D711](decisions/D711.md): The Shadertoy audio slice takes a Blackman window and the browser's linear smoothing
+- [D740](decisions/D740.md): on ES, a `pow` in a `const` declaration stays `pow`, because a call to `strobe_pow` is not a constant expression
