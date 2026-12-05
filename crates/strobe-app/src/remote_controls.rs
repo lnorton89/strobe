@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use strobe_remote::desktop::{
     ControlEdit, ControlLayout, ControlRow, Desktop, MAX_SYNCED_CONTROLS, SyncedBank,
 };
-use strobe_scene::control::{ControlBank, ControlDef, ControlKind};
+use strobe_scene::control::{ControlBank, ControlDef, ControlKind, Mode};
 
 /// The playing scene's banks, as the host lends them to [`Publisher::tick`].
 pub struct Live<'a> {
@@ -299,6 +299,9 @@ struct Copy {
     touched: Vec<Option<Instant>>,
     /// Each bang's presses seen, so a new one is told from them.
     presses: Vec<u32>,
+    /// Each output before the last tick, to tell whether it moved; kept
+    /// to be refilled rather than made again each frame.
+    before: Vec<[f32; 3]>,
 }
 
 /// The controller's half: a copy of each of the host's banks, drawn here.
@@ -306,6 +309,8 @@ struct Copy {
 pub struct Mirror {
     banks: Vec<Copy>,
     revision: Option<u64>,
+    /// The last [`Mirror::ease`] moved an output visibly (D725).
+    moving: bool,
 }
 
 impl Mirror {
@@ -412,16 +417,63 @@ impl Mirror {
     /// Eases every copy's outputs on by `dt`, which only the drawing reads,
     /// once a frame after the rows drew.
     pub fn ease(&mut self, dt: f32) {
+        // Movement is judged per thirtieth of a second, the rate the rows
+        // are drawn at while they ease, whatever this frame's `dt`; a tick
+        // of no time says nothing and leaves the verdict as it was.
+        let per_frame = (dt > 0.0).then(|| (1.0 / 30.0) / dt);
+        let mut moving = false;
         for copy in &mut self.banks {
+            copy.before.clear();
+            copy.before.extend(
+                (0..copy.bank.defs().len())
+                    .map(|index| copy.bank.output(index).copied().unwrap_or_default()),
+            );
             copy.bank.tick(dt);
+            moving |= per_frame.is_some_and(|scale| copy.moved(scale));
             for (index, seen) in copy.presses.iter_mut().enumerate() {
                 *seen = copy.bank.presses(index);
             }
         }
+        if per_frame.is_some() {
+            self.moving = moving;
+        }
+    }
+
+    /// Whether the last [`Self::ease`] moved an output by a visible amount,
+    /// so the rows drawn here want their next frame soon (D725). A speed or
+    /// traveler control's output runs on for ever and never counts.
+    pub fn easing(&self) -> bool {
+        self.moving
     }
 }
 
 impl Copy {
+    /// Whether the tick just made moved an output that settles (not a
+    /// speed or traveler integrator) at more than a ten-thousandth of its
+    /// range a frame, less than a pixel on any row drawn here. `scale`
+    /// turns the tick's movement into a frame's.
+    fn moved(&self, scale: f32) -> bool {
+        self.bank
+            .defs()
+            .iter()
+            .zip(&self.before)
+            .enumerate()
+            .any(|(index, (def, before))| {
+                let integrates = matches!(
+                    def.kind,
+                    ControlKind::Slider(Mode::Speed | Mode::Traveler)
+                        | ControlKind::Knob(Mode::Speed | Mode::Traveler)
+                        | ControlKind::Xy(Mode::Speed | Mode::Traveler)
+                );
+                let after = self.bank.output(index).copied().unwrap_or_default();
+                !integrates
+                    && (0..def.dims()).any(|i| {
+                        let span = (def.max[i] - def.min[i]).abs().max(f32::EPSILON);
+                        (after[i] - before[i]).abs() * scale > span * 1e-4
+                    })
+            })
+    }
+
     /// After control `index` drew: a change from `before` (its target
     /// then), or a new press, becomes an edit.
     fn collect(
@@ -481,6 +533,7 @@ fn rebuild(synced: &SyncedBank) -> Result<Copy, String> {
         bank,
         touched: vec![None; count],
         presses: vec![0; count],
+        before: Vec::with_capacity(count),
     })
 }
 
