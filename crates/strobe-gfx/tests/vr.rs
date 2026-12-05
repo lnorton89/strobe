@@ -148,8 +148,13 @@ fn ray_scene_middle(api: Api, view: Option<Eye>) -> Result<Option<[u8; 4]>> {
     };
     let controls = strobe_scene::control::ControlBank::new(scene.def.controls.clone())?;
     let audio = vec![0.0; strobe_scene::audio::SCALARS.len()];
-    let mut player =
-        strobe_gfx::ScenePlayer::new(gl, &caps, &scene, [16, 16], strobe_gfx::Options::default())?;
+    let mut player = strobe_gfx::ScenePlayer::new(
+        gl,
+        &caps,
+        &scene,
+        [VIEW, VIEW],
+        strobe_gfx::Options::default(),
+    )?;
     player.set_view(view);
     player.render(&strobe_gfx::FrameInputs {
         time: 0.0,
@@ -162,7 +167,7 @@ fn ray_scene_middle(api: Api, view: Option<Eye>) -> Result<Option<[u8; 4]>> {
     if let Some(code) = gl.error() {
         return Err(anyhow!("GL error 0x{code:x}"));
     }
-    pixel(&player.read_output(), [8, 8]).map(Some)
+    pixel(&player.read_output(), [VIEW / 2, VIEW / 2]).map(Some)
 }
 
 #[test]
