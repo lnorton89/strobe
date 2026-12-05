@@ -642,6 +642,23 @@ fn pow_keeps_its_value_in_both_dialects_where_drivers_agree() -> Result<()> {
 }
 
 #[test]
+fn a_pow_in_a_const_initializer_compiles_in_both_dialects() -> Result<()> {
+    // D740: the ES rewrite turned `pow` into a call to `strobe_pow` (D700)
+    // inside a `const` initializer too, which is then not a constant
+    // expression, and the scene failed to compile on ES. sqrt(3) / 4 is
+    // 0.433, red 110.
+    let shader = "const float A = 3.0;\nconst float B = pow(A, 0.5);\n\
+                  vec4 renderMain() { return vec4(B / 4.0, 0.0, 0.0, 1.0); }\n";
+    for api in BOTH {
+        let Some(px) = render_center(api, Options::default(), "{}", shader, 1)? else {
+            continue;
+        };
+        assert!(near(px[0], 110), "{api:?}: sqrt(3) / 4; got {px:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn the_output_is_opaque_and_buffer_passes_keep_their_alpha() -> Result<()> {
     // D192: Synesthesia's `hello_world_start` returns vec4(1, 0, 0, 0) and is
     // meant to be red. The final pass is made opaque; a buffer pass keeps
