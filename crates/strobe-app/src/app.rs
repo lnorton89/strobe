@@ -687,8 +687,8 @@ struct Running {
     /// What the file hovering over a window would do if dropped (D218).
     drop_hint: Option<String>,
     /// A Shadertoy import that becomes a cue after this one when it lands
-    /// (D229).
-    pending_cue_import: Option<(crate::show::edit::At, String)>,
+    /// (D229, D752).
+    pending_cue_import: CueImport,
     /// A dropped folder of scenes still being added (D235).
     pack: Option<intake::Pack>,
     /// Files dropped this frame, acted on together so several exports
@@ -926,6 +926,70 @@ struct Running {
     last_control_draw: Instant,
 }
 
+/// The one Shadertoy import a cue card is waiting for (D229, D752): the
+/// cue it goes after, and the text it was asked for by, which the finished
+/// job is matched on.
+#[derive(Debug, Default)]
+struct CueImport {
+    /// The cue to insert after, or `None` once the playlist it was asked
+    /// for was closed, opened over or reloaded: its row number names
+    /// another cue now, so the import only lands in the library.
+    waiting: Option<(Option<crate::show::edit::At>, String)>,
+}
+
+impl CueImport {
+    /// Whether an import for a cue is still on its way.
+    fn busy(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// Waits for `text` to become a cue after `at`.
+    fn ask(&mut self, at: crate::show::edit::At, text: String) {
+        self.waiting = Some((Some(at), text));
+    }
+
+    /// The worker refused the job, so nothing will finish: forget it.
+    fn refused(&mut self) {
+        self.waiting = None;
+    }
+
+    /// The playlist was replaced: the import still lands, as no cue.
+    fn playlist_changed(&mut self) {
+        if let Some((at, _)) = self.waiting.as_mut() {
+            *at = None;
+        }
+    }
+
+    /// For a finished job: `Some(Some(at))` to insert after `at`,
+    /// `Some(None)` when it was for a playlist since replaced, `None` when
+    /// it was not this one's.
+    fn take_for(&mut self, input: &Input) -> Option<Option<crate::show::edit::At>> {
+        match (&self.waiting, input) {
+            (Some((_, wanted)), Input::Text(text)) if text == wanted => {
+                self.waiting.take().map(|(at, _)| at)
+            }
+            (Some(_) | None, _) => None,
+        }
+    }
+}
+
+/// Where the scene in `dir`, asked for at row `index`, is in `entries` now:
+/// still at `index`, or moved by a rescan, or gone.
+fn pending_entry(
+    entries: &[crate::library::Entry],
+    index: usize,
+    dir: &Path,
+) -> Option<(usize, crate::library::Entry)> {
+    entries
+        .get(index)
+        .filter(|entry| entry.dir == dir)
+        .map(|entry| (index, entry.clone()))
+        .or_else(|| {
+            let moved = entries.iter().position(|entry| entry.dir == dir)?;
+            Some((moved, entries.get(moved)?.clone()))
+        })
+}
+
 /// A scene that did not load, for the banner.
 #[derive(Debug, Clone)]
 struct LoadFailure {
@@ -1149,7 +1213,7 @@ impl Running {
             swap_policy: SwapPolicy::new(finish_mode()),
             control_drive: ControlDrive::default(),
             drop_hint: None,
-            pending_cue_import: None,
+            pending_cue_import: CueImport::default(),
             pack: None,
             pending_drops: Vec::new(),
             watch,
@@ -2476,14 +2540,11 @@ impl Running {
         else {
             return;
         };
-        let Some(entry) = self
-            .library
-            .entries
-            .get(index)
-            .filter(|entry| entry.dir == pending.dir())
-            .cloned()
+        // Found by folder: a rescan meanwhile (an import landing, the drop
+        // folder) may have moved it to another row (D753).
+        let Some((index, entry)) = pending_entry(&self.library.entries, index, pending.dir())
         else {
-            // The library was listed again meanwhile and the scene moved.
+            // The scene has left the library.
             return;
         };
         let finishing = Instant::now();
@@ -3346,6 +3407,7 @@ impl Running {
         self.last_cue = None;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
+        self.pending_cue_import.playlist_changed();
         // The playlist plays its own cues: a scene still loading by hand is
         // not wanted any more.
         self.cancel_loading();
@@ -3360,6 +3422,7 @@ impl Running {
         self.last_cue = None;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
+        self.pending_cue_import.playlist_changed();
     }
 
     /// [`Self::drop_show`], saying why.
@@ -3413,6 +3476,7 @@ impl Running {
                     // path keeps it by following the edited cue instead).
                     if show.rev() != rev {
                         self.playlist_ui.forget_cues();
+                        self.pending_cue_import.playlist_changed();
                     }
                     self.playlist_ui.status = Some((false, format!("Reloaded {}", path.display())));
                     self.playlist_ui.dirty = false;
@@ -3874,10 +3938,17 @@ impl Running {
     }
 
     /// Queues an import on the worker. Never blocks.
-    fn submit_import(&mut self, input: Input, replace: bool) {
+    /// Hands `input` to the import worker; returns whether it took it.
+    fn submit_import(&mut self, input: Input, replace: bool) -> bool {
         match self.import.submit(input.clone(), replace) {
-            Ok(()) => self.import_state.queued(&input),
-            Err(error) => self.import_state.refused(error),
+            Ok(()) => {
+                self.import_state.queued(&input);
+                true
+            }
+            Err(error) => {
+                self.import_state.refused(error);
+                false
+            }
         }
     }
 
@@ -3893,24 +3964,30 @@ impl Running {
             let failed = done.result.as_ref().err().map(ToString::to_string);
             let label = done.input.label();
             // Only the import the cue card asked for becomes a cue.
-            let for_cue = match (&self.pending_cue_import, &done.input) {
-                (Some((_, wanted)), Input::Text(text)) if text == wanted => {
-                    self.pending_cue_import.take().map(|(at, _)| at)
-                }
-                _ => None,
-            };
+            let for_cue = self.pending_cue_import.take_for(&done.input);
             match (self.import_state.finished(done), for_cue) {
-                (Outcome::Imported(dir), Some(at)) => {
+                (Outcome::Imported(dir), Some(Some(at))) => {
                     self.cue_from_import(at, &dir);
                     // Its picture is rendered now (D547).
                     self.thumbnails.add([dir]);
                 }
-                (Outcome::Exists(dir), Some(at)) => {
+                (Outcome::Exists(dir), Some(Some(at))) => {
                     // Wanted for a cue: the copy already in the library
                     // will do, so there is nothing to ask.
                     self.import_state.prompt = None;
                     self.import_state.status = import::Status::Idle;
                     self.cue_from_import(at, &dir);
+                }
+                // Asked for a cue of a playlist that has since been closed,
+                // opened over or reloaded: it stays in the library, and
+                // neither becomes a cue of another playlist nor plays live.
+                (Outcome::Imported(dir), Some(None)) => {
+                    self.import_state.last = Some(dir.clone());
+                    self.thumbnails.add([dir]);
+                }
+                (Outcome::Exists(_), Some(None)) => {
+                    self.import_state.prompt = None;
+                    self.import_state.status = import::Status::Idle;
                 }
                 (Outcome::Imported(dir), None) => {
                     self.import_state.last = Some(dir.clone());
@@ -4867,7 +4944,7 @@ impl Running {
                     // One cue import at a time: a second would take the
                     // first's slot, and the first would then play live on
                     // the output instead of becoming a cue.
-                    if self.pending_cue_import.is_some() {
+                    if self.pending_cue_import.busy() {
                         self.playlist_ui.status = Some((
                             true,
                             "A shader is still being imported for a cue; paste the next \
@@ -4875,8 +4952,12 @@ impl Running {
                                 .to_string(),
                         ));
                     } else {
-                        self.pending_cue_import = Some((at, text.clone()));
-                        self.submit_import(Input::Text(text), false);
+                        self.pending_cue_import.ask(at, text.clone());
+                        // A refused job never finishes: the slot is free
+                        // again, or every later paste would be refused.
+                        if !self.submit_import(Input::Text(text), false) {
+                            self.pending_cue_import.refused();
+                        }
                     }
                 }
                 Action::MacroKey { id, down } => self.macro_key(id, down),
@@ -5072,7 +5153,9 @@ impl Running {
                 Action::SetAudioSpeed(gain) => self.audio.set_speed(gain),
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
-                Action::Import(text) => self.submit_import(Input::Text(text), false),
+                Action::Import(text) => {
+                    self.submit_import(Input::Text(text), false);
+                }
                 Action::Browse(purpose) => {
                     let start = match purpose {
                         crate::picker::Purpose::Playlist => Some(PathBuf::from("playlists")),
@@ -7264,6 +7347,85 @@ impl LanScan {
             self.read = Some(now);
             self.found = scanner.found();
         }
+    }
+}
+
+#[cfg(test)]
+mod pending_entry_tests {
+    use super::pending_entry;
+    use crate::library::Entry;
+    use std::path::PathBuf;
+
+    fn entry(name: &str) -> Entry {
+        Entry::new(
+            name.to_string(),
+            PathBuf::from(format!("/lib/{name}.synScene")),
+        )
+    }
+
+    #[test]
+    fn a_background_load_survives_a_rescan_that_moved_its_scene() {
+        // Clicked at row 1; an import landing meanwhile put a scene before it.
+        let entries = [entry("a"), entry("aa-new"), entry("b")];
+        let dir = PathBuf::from("/lib/b.synScene");
+        let found = pending_entry(&entries, 1, &dir).map(|(index, e)| (index, e.name));
+        assert_eq!(
+            found,
+            Some((2, "b".to_string())),
+            "the scene asked for is installed from its new row"
+        );
+        assert!(
+            pending_entry(&entries, 1, &PathBuf::from("/lib/gone.synScene")).is_none(),
+            "a scene that left the library is not installed"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cue_import_tests {
+    use super::{CueImport, Input};
+    use crate::show::edit::At;
+
+    #[test]
+    fn a_refused_cue_import_frees_the_slot_for_the_next_paste() {
+        let mut slot = CueImport::default();
+        slot.ask(At { section: 0, cue: 2 }, "abc123".to_string());
+        // The worker's queue was full: no job, so nothing will finish.
+        slot.refused();
+        assert!(
+            !slot.busy(),
+            "a refused import must not hold the slot until the app restarts"
+        );
+    }
+
+    #[test]
+    fn a_cue_import_for_a_replaced_playlist_becomes_no_cue() {
+        let mut slot = CueImport::default();
+        slot.ask(At { section: 0, cue: 2 }, "abc123".to_string());
+        slot.playlist_changed();
+        assert_eq!(
+            slot.take_for(&Input::Text("abc123".to_string())),
+            Some(None),
+            "it lands in the library, not after cue 3 of another playlist"
+        );
+        assert!(!slot.busy(), "and the slot is free again");
+    }
+
+    #[test]
+    fn a_cue_import_lands_after_its_cue_and_others_pass_by() {
+        let mut slot = CueImport::default();
+        let at = At { section: 1, cue: 0 };
+        slot.ask(at, "abc123".to_string());
+        assert_eq!(
+            slot.take_for(&Input::Text("other".to_string())),
+            None,
+            "another import is not this one"
+        );
+        assert_eq!(
+            slot.take_for(&Input::Text("abc123".to_string())),
+            Some(Some(at)),
+            "its own job goes after its cue"
+        );
     }
 }
 

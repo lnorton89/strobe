@@ -30,8 +30,9 @@
 //!
 //! Nothing worse than costing the preferences: an unreadable or malformed
 //! file loads as the defaults, the reason goes to the log and the file is
-//! copied to `ui.toml.bak` before it is written over ([`keep_a_copy`],
-//! D352), every field has a default so an old file keeps working, and
+//! copied to `ui.toml.bak` (or the next free `.bak.N`) before it is
+//! written over, and not written over at all if that fails ([`keep_a_copy`],
+//! D352, D750), every field has a default so an old file keeps working, and
 //! unknown keys and panes are ignored so an old build can read a newer
 //! file.
 
@@ -511,25 +512,88 @@ impl Prefs {
     }
 }
 
-/// Copies an unreadable preferences file to `ui.toml.bak` before the app
-/// first writes over it (D352), as `show-control.json` is (D178): the
-/// favourites and layouts in a file with one typo are the operator's, and
-/// the defaults are about to replace them. An older copy is not replaced:
-/// it is the one from before the trouble started.
-pub fn keep_a_copy(path: &Path) {
-    let mut backup = path.as_os_str().to_owned();
-    backup.push(".bak");
-    let backup = PathBuf::from(backup);
-    if path.exists() && !backup.exists() {
-        match std::fs::copy(path, &backup) {
-            Ok(_) => log::warn!(
-                "{} could not be read; the original is kept as {}",
-                path.display(),
-                backup.display()
-            ),
-            Err(error) => log::warn!("could not keep a copy of {}: {error}", path.display()),
+/// Copies an unreadable file to a backup beside it before the app first
+/// writes over it (D352 for `ui.toml`, D178 for `show-control.json`): the
+/// favourites, layouts and mappings in a file with one typo are the
+/// operator's, and the defaults are about to replace them.
+///
+/// The first backup is `<file>.bak`, then `<file>.bak.2` and on: an older
+/// copy is never replaced, since it is from before earlier trouble, and a
+/// copy already holding these bytes is enough (D750). Returns whether the
+/// file's bytes are now kept (or there was no file), which is what makes
+/// writing over it safe; `false` means the file could not be read or no
+/// backup could be written, and the caller must not write over it this run.
+pub fn keep_a_copy(path: &Path) -> bool {
+    /// Backups kept for one file before the operator is asked to clear them.
+    const MOST: u32 = 9;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            not_kept(
+                path,
+                format!("it could not be read to keep a copy ({error})"),
+            );
+            return false;
         }
+    };
+    for n in 1..=MOST {
+        let mut name = path.as_os_str().to_owned();
+        name.push(if n == 1 {
+            ".bak".to_string()
+        } else {
+            format!(".bak.{n}")
+        });
+        let backup = PathBuf::from(name);
+        match std::fs::read(&backup) {
+            Ok(held) if held == bytes => return true,
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => continue,
+        }
+        return match std::fs::write(&backup, &bytes) {
+            Ok(()) => {
+                log::warn!(
+                    "{} could not be read in full; the original is kept as {}",
+                    path.display(),
+                    backup.display()
+                );
+                true
+            }
+            Err(error) => {
+                not_kept(
+                    path,
+                    format!(
+                        "a copy could not be written to {} ({error})",
+                        backup.display()
+                    ),
+                );
+                false
+            }
+        };
     }
+    not_kept(
+        path,
+        format!(
+            "{MOST} older backups of it are already kept; delete the ones not needed beside it"
+        ),
+    );
+    false
+}
+
+/// Tells the operator, not only the log, that a settings file is left
+/// alone this run: their changes until the next start are not saved, and a
+/// notice is the only way they learn it (D750).
+fn not_kept(path: &Path, why: String) {
+    strobe_diag::failure::report(
+        strobe_diag::failure::Failure::new(strobe_diag::failure::Subsystem::Io, "backup")
+            .path(path)
+            .message(format!(
+                "{} could not be read in full and {why}",
+                path.display()
+            ))
+            .action("changes are not saved until it is fixed or a backup is removed"),
+    );
 }
 
 /// Where the preferences file lives.
