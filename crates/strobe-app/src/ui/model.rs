@@ -532,6 +532,9 @@ pub struct CueDraft {
     pub length: String,
     /// The transition's kind.
     pub transition: crate::show::generate::TransitionChoice,
+    /// The shader transition the cue carries, which the card cannot edit:
+    /// shown as it is and written back by Set unless another kind is chosen.
+    pub shader: Option<std::path::PathBuf>,
     /// The transition's length.
     pub transition_length: String,
     /// The preset's name; empty for none.

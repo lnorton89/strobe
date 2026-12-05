@@ -826,7 +826,9 @@ fn sharing(
             Row::new(SPOUT_NAME).description("What a Spout receiver lists. Enter applies it."),
             |ui| {
                 let field = form::field(ui, theme, &mut state.spout_draft, "Strobe", 200.0);
-                if field.lost_focus() && commit(&state.spout_draft, &state.live.spout_name) {
+                if form::escaped(ui, &field) {
+                    state.spout_draft.clone_from(&state.live.spout_name);
+                } else if field.lost_focus() && commit(&state.spout_draft, &state.live.spout_name) {
                     chosen = Some(SharingEdit::SpoutName(state.spout_draft.trim().to_owned()));
                 }
             },
@@ -843,7 +845,11 @@ fn sharing(
                     chosen = Some(SharingEdit::Clean(clean));
                 }
                 let field = form::field(ui, theme, &mut state.clean_draft, "Strobe Clean", 160.0);
-                if field.lost_focus() && commit(&state.clean_draft, &state.live.spout_clean_name) {
+                if form::escaped(ui, &field) {
+                    state.clean_draft.clone_from(&state.live.spout_clean_name);
+                } else if field.lost_focus()
+                    && commit(&state.clean_draft, &state.live.spout_clean_name)
+                {
                     chosen = Some(SharingEdit::CleanName(state.clean_draft.trim().to_owned()));
                 }
             });
@@ -867,7 +873,9 @@ fn sharing(
             ),
             |ui| {
                 let field = form::field(ui, theme, &mut state.ndi_draft, "Strobe", 200.0);
-                if field.lost_focus() && commit(&state.ndi_draft, &state.live.ndi_name) {
+                if form::escaped(ui, &field) {
+                    state.ndi_draft.clone_from(&state.live.ndi_name);
+                } else if field.lost_focus() && commit(&state.ndi_draft, &state.live.ndi_name) {
                     chosen = Some(SharingEdit::NdiName(state.ndi_draft.trim().to_owned()));
                 }
             },
@@ -879,7 +887,9 @@ fn sharing(
             ),
             |ui| {
                 let field = form::field(ui, theme, &mut state.groups_draft, "Public", 200.0);
-                if field.lost_focus() && state.groups_draft.trim() != state.live.ndi_groups {
+                if form::escaped(ui, &field) {
+                    state.groups_draft.clone_from(&state.live.ndi_groups);
+                } else if field.lost_focus() && state.groups_draft.trim() != state.live.ndi_groups {
                     chosen = Some(SharingEdit::NdiGroups(state.groups_draft.trim().to_owned()));
                 }
             },
