@@ -56,16 +56,26 @@ function cellLuminance(set: FrameSet, columns: number, rows: number): Float32Arr
   });
 }
 
-/** Flashes in one cell's luminance over time: pairs of opposing large changes. */
+/**
+ * Flashes in one cell's luminance over time: pairs of opposing large changes.
+ * Until the first change, a change is measured from the lowest and highest
+ * value so far, so a flicker either side of the first sample still counts.
+ * Kept in step with strobe-forge (D562).
+ */
 export function countFlashes(values: readonly number[]): number {
   let transitions = 0;
   let direction = 0;
   let turn = values[0] ?? 0;
+  let low = turn;
+  let high = turn;
   const large = (a: number, b: number) => Math.abs(a - b) >= 0.1 && Math.min(a, b) < 0.8;
   for (const value of values) {
     if (direction === 0) {
-      if (large(value, turn)) {
-        direction = Math.sign(value - turn);
+      low = Math.min(low, value);
+      high = Math.max(high, value);
+      if (value > low && large(value, low)) direction = 1;
+      else if (value < high && large(value, high)) direction = -1;
+      if (direction !== 0) {
         transitions += 1;
         turn = value;
       }
