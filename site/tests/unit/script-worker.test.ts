@@ -198,4 +198,31 @@ describe("the script worker", () => {
     // legacy `inputs` proxy and `uniforms` object exist as they do there.
     expect(next.uniforms).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.25, 0, 0, 0]);
   });
+  it("skips script state in the legacy uniforms object and never faults on it, as natively", () => {
+    // Real scenes keep counters and helpers in `uniforms` (thresholder); the
+    // native host skips them, and a bad entry is a console error, not a fault.
+    const { post } = startWorker();
+    const loaded = post({
+      type: "load",
+      source: `function update() {
+        uniforms.counter = { count: 1 };
+        uniforms.helper = function () {};
+        uniforms.word = "nope";
+        uniforms.level = 0.75;
+      }`,
+      controls: CONTROLS,
+      scalars: SCALARS,
+    });
+    if (loaded?.type !== "loaded") throw new Error("no load came back");
+    expect(loaded.error, "the load faulted").toBeUndefined();
+    expect(loaded.uniforms.map(([name]) => name), "only the number is a uniform").toEqual([
+      "level",
+    ]);
+    for (let i = 1; i <= 4; i += 1) {
+      const next = post(frame(i));
+      if (next?.type !== "frame") throw new Error("no frame came back");
+      expect(next.error, `frame ${i} faulted`).toBeUndefined();
+      expect(next.uniforms).toEqual([0.75, 0, 0, 0]);
+    }
+  });
 });

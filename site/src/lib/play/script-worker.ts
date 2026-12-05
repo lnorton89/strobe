@@ -304,12 +304,35 @@ export function workerMain(): void {
     writeVector("_muvc", m.slice(9, 11), ["x", "y"]);
   }
 
-  /** The deprecated `uniforms` object: every property is a setUniform. */
+  /**
+   * The script's own state kept in `uniforms` rather than a uniform: a
+   * function, or an object with no `x`/`r` component and no `length`. The
+   * native host skips these without a word (`is_script_state`).
+   */
+  function isScriptState(value: unknown): boolean {
+    if (typeof value === "function") return true;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    return !["x", "r", "length"].some((key) => key in value);
+  }
+
+  /**
+   * The deprecated `uniforms` object: every other property is a setUniform.
+   * A bad entry is a console error once, never a fault, as natively.
+   */
   function harvestUniformsObject() {
     const object = scope.uniforms;
     if (object === null || typeof object !== "object") return;
     for (const [name, value] of Object.entries(object as Record<string, unknown>)) {
-      setUniform(name, value);
+      if (isScriptState(value)) continue;
+      if (typeof value !== "number" && typeof value !== "boolean" && typeof value !== "object") {
+        once(`uniforms.${name}: expected a number or a vector, got a ${typeof value}`);
+        continue;
+      }
+      try {
+        setUniform(name, value);
+      } catch (error) {
+        once(`uniforms.${name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
 
