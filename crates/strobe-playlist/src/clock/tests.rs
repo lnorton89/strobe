@@ -1978,3 +1978,90 @@ fn the_playing_cue_that_fails_is_reported_skipped_once() -> Result<()> {
     );
     Ok(())
 }
+
+/// A section loop of sections `a` with `a` cues and `b` with `b` cues, 5 s
+/// each, by cut.
+fn section_loop(a: usize, b: usize) -> Playlist {
+    let mut playlist = Playlist::new("t");
+    playlist.loop_mode = LoopMode::LoopSection;
+    playlist.defaults.transition = Some(TransitionSpec::cut());
+    for (name, count) in [("a", a), ("b", b)] {
+        let mut section = Section::new(name);
+        for i in 0..count {
+            let mut cue = Cue::new(SceneRef::Library(format!("{name}{i}")));
+            cue.settings.duration = Some(sec(5.0));
+            section.cues.push(cue);
+        }
+        playlist.sections.push(section);
+    }
+    playlist
+}
+
+#[test]
+fn a_section_loop_reports_each_failed_cue_once() -> Result<()> {
+    // The scan for somewhere to go walked the whole playlist's length, so in
+    // a section shorter than the playlist it went round the section several
+    // times and reported its other failed cue once a lap.
+    let mut clock = clock_for(&section_loop(2, 3));
+    clock.tick(0.0, &BeatInfo::SILENT);
+    clock.mark_failed(1);
+    clock.drain_events().for_each(drop);
+    clock.mark_failed(0);
+    let events = clock.drain_events().collect::<Vec<_>>();
+    let reports_of_1 = events
+        .iter()
+        .filter(|event| matches!(event, ClockEvent::CueSkipped { index: 1, .. }))
+        .count();
+    assert_eq!(reports_of_1, 1, "cue 1 reported once: {events:?}");
+
+    let mut backward = clock_for(&section_loop(3, 4));
+    backward.tick(0.0, &BeatInfo::SILENT);
+    backward.mark_failed(1);
+    backward.mark_failed(2);
+    backward.drain_events().for_each(drop);
+    assert!(backward.previous_cue(), "previous in a section of failures");
+    let events = backward.drain_events().collect::<Vec<_>>();
+    for index in [1, 2] {
+        let reports = events
+            .iter()
+            .filter(|event| matches!(event, ClockEvent::CueSkipped { index: i, .. } if *i == index))
+            .count();
+        assert_eq!(
+            reports, 1,
+            "cue {index} reported once going back: {events:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn resuming_on_a_cue_that_is_gone_starts_the_next_from_its_start() -> Result<()> {
+    // 170 s into a cue that has since been disabled: the next cue must not
+    // inherit that offset and start at its own end.
+    let mut playlist = show(&[180.0, 30.0], TransitionSpec::cut(), LoopMode::Stop);
+    let point = ResumePoint {
+        identity: 0,
+        section: 0,
+        cue: 0,
+        pass: 0,
+        offset: 170.0,
+    };
+    if let Some(cue) = playlist
+        .sections
+        .first_mut()
+        .and_then(|section| section.cues.first_mut())
+    {
+        cue.enabled = false;
+    }
+    let mut clock = clock_for(&playlist);
+    clock.restore_lenient(&point)?;
+    let mut now = 0.0;
+    run(&mut clock, &mut now, 1.0, Grid::SILENT);
+    assert_eq!(current(&clock)?, 0, "the second cue (timeline 0) plays");
+    assert!(
+        clock.elapsed() < 2.0,
+        "from its start, not 170 s in: {}",
+        clock.elapsed()
+    );
+    Ok(())
+}

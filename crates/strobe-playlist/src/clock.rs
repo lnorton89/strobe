@@ -737,8 +737,13 @@ impl PlaylistClock {
                 Some((_, step)) => (step.index, 0.0),
                 None => return Err(ResumeError::NothingPlayable),
             }
-        } else {
+        } else if self.is_authored_at(wanted, point.section, point.cue) {
             (wanted, point.offset)
+        } else {
+            // The saved cue is disabled or gone, so this is the next one:
+            // the offset was into the other cue, and would start this one
+            // as far in, at worst at its own end (D746).
+            (wanted, 0.0)
         };
         self.begin_cue(index, point.pass, None, offset);
         Ok(())
@@ -1084,6 +1089,30 @@ impl PlaylistClock {
         }
     }
 
+    /// Whether timeline cue `index` is the one authored at `(section, cue)`.
+    fn is_authored_at(&self, index: usize, section: usize, cue: usize) -> bool {
+        self.timeline
+            .cues()
+            .get(index)
+            .is_some_and(|c| (c.resolved.section, c.resolved.cue) == (section, cue))
+    }
+
+    /// How many distinct cues a scan from `from` can reach: the playlist,
+    /// or under a section loop (and not `global`) only `from`'s section.
+    /// A scan past that goes round again and reports its failures twice
+    /// (D746).
+    fn reach(&self, from: usize, global: bool) -> usize {
+        let count = self.timeline.len();
+        match self.timeline.loop_mode() {
+            LoopMode::LoopSection if !global => self
+                .timeline
+                .section_range(self.section_of(from))
+                .len()
+                .min(count),
+            LoopMode::Stop | LoopMode::Loop | LoopMode::LoopSection => count,
+        }
+    }
+
     fn scan_forward(
         &self,
         from: usize,
@@ -1091,9 +1120,8 @@ impl PlaylistClock {
         global: bool,
         want: impl Fn(Step) -> bool,
     ) -> Scan {
-        let count = self.timeline.len();
         let mut tried = 0;
-        for k in 1..=count {
+        for k in 1..=self.reach(from, global) {
             let Some(step) = self.candidate_forward(from, pass, k, global) else {
                 break;
             };
@@ -1109,9 +1137,8 @@ impl PlaylistClock {
     }
 
     fn scan_backward(&self) -> Scan {
-        let count = self.timeline.len();
         let mut tried = 0;
-        for k in 1..=count {
+        for k in 1..=self.reach(self.index, false) {
             let Some(step) = self.candidate_backward(self.index, self.pass, k) else {
                 break;
             };
