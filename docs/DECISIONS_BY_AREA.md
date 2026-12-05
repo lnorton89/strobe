@@ -339,7 +339,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-scene
 
-36 decision(s).
+38 decision(s).
 
 - [D61](decisions/D61.md): audio is the app's, started on a thread, falls back to synthetic by capture state
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
@@ -377,6 +377,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D702](decisions/D702.md): `bang smooth` peaks on the pressed frame and decays at the smoothing step
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
 - [D704](decisions/D704.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
+- [D720](decisions/D720.md): A control write allocates nothing
+- [D721](decisions/D721.md): A scene value too large for an f32 loads as 0, with a warning
 
 ## strobe-script
 
