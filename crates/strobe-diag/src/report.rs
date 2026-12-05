@@ -108,21 +108,36 @@ impl CrashReport {
     }
 }
 
-/// Picks `crash-YYYYMMDD-HHMMSS` (or `…-2`, `…-3`) so that neither the
-/// `.txt` nor the `.dmp` exists yet, creating `dir` if needed.
+/// Claims `crash-YYYYMMDD-HHMMSS` (or `…-2`, `…-3`) so that neither the
+/// `.txt` nor the `.dmp` exists yet, creating `dir` if needed. The claim is
+/// the `.txt` itself, created empty with `create_new`: two crashes in the
+/// same second cannot both pass a check and then write over each other,
+/// because only one `create_new` of a name succeeds and the other takes the
+/// next number. [`write_text`] fills the placeholder in.
 pub fn claim_stem(dir: &Path) -> io::Result<String> {
     fs::create_dir_all(dir)?;
     let base = format!("crash-{}", Utc::now().file_stamp());
     let mut stem = base.clone();
     let mut attempt = 1;
-    while dir.join(format!("{stem}.txt")).exists() || dir.join(format!("{stem}.dmp")).exists() {
+    loop {
+        if !dir.join(format!("{stem}.dmp")).exists() {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(format!("{stem}.txt")))
+            {
+                Ok(_) => return Ok(stem),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
         attempt += 1;
         stem = format!("{base}-{attempt}");
     }
-    Ok(stem)
 }
 
-/// Writes `text` to `dir/<stem>.txt`, returning the path.
+/// Writes `text` to `dir/<stem>.txt`, returning the path. The stem is one
+/// [`claim_stem`] gave out, so the file is this writer's own to fill.
 pub fn write_text(dir: &Path, stem: &str, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{stem}.txt"));
@@ -229,6 +244,19 @@ mod tests {
             ..sample()
         };
         assert!(report.render().contains("minidump"), "no minidump pointer");
+        Ok(())
+    }
+
+    #[test]
+    fn two_claims_before_either_writes_get_different_stems() -> Result<()> {
+        let dir = scratch("claims");
+        let first = claim_stem(&dir)?;
+        let second = claim_stem(&dir)?;
+        fs::remove_dir_all(&dir)?;
+        assert_ne!(
+            first, second,
+            "a claim must hold its stem before anything is written"
+        );
         Ok(())
     }
 

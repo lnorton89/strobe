@@ -22,9 +22,11 @@
 //!    location to stderr);
 //! 5. run the app's notifier.
 //!
-//! A second thread panicking while the first is reporting skips straight to
-//! the previous hook, so reporting never recurses or deadlocks across
-//! threads. A panic inside the hook on the same thread is not caught at
+//! A second thread panicking while the first is reporting waits, for at
+//! most [`SECOND_PANIC_WAIT`], for that report to finish, then runs the
+//! previous hook. Under `panic = "abort"` the process dies as soon as the
+//! second hook returns, so returning at once could cut the first report
+//! short; the bound means reporting never deadlocks across threads. A panic inside the hook on the same thread is not caught at
 //! all: the standard library aborts at once ("panicked while processing
 //! panic"), so the hook must not panic.
 //!
@@ -42,6 +44,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+/// How long a second panicking thread waits for the first one's report.
+const SECOND_PANIC_WAIT: Duration = Duration::from_secs(2);
 
 /// Log records included in a crash report.
 pub const LOG_TAIL: usize = 200;
@@ -89,6 +94,7 @@ pub(crate) fn install_with(dir: impl Fn() -> PathBuf + Send + Sync + 'static) {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
+            wait_until_clear(&REPORTING, SECOND_PANIC_WAIT);
             previous(info);
             return;
         }
@@ -99,6 +105,18 @@ pub(crate) fn install_with(dir: impl Fn() -> PathBuf + Send + Sync + 'static) {
         }
         REPORTING.store(false, Ordering::SeqCst);
     }));
+}
+
+/// Waits until `flag` is false or `limit` passes; true when it cleared.
+fn wait_until_clear(flag: &AtomicBool, limit: Duration) -> bool {
+    let started = Instant::now();
+    while flag.load(Ordering::SeqCst) {
+        if started.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 /// The panic message: the payload when it is a string, otherwise a note.
@@ -162,6 +180,37 @@ mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
     use std::fs;
+
+    #[test]
+    fn a_second_panicker_waits_for_the_first_report_but_not_for_ever() -> Result<()> {
+        static BUSY: AtomicBool = AtomicBool::new(true);
+        let finisher = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(80));
+            BUSY.store(false, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        assert!(
+            wait_until_clear(&BUSY, Duration::from_secs(5)),
+            "it should see the first report finish"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(60),
+            "it returned before the first report was done"
+        );
+        finisher.join().map_err(|_| anyhow!("finisher panicked"))?;
+
+        static STUCK: AtomicBool = AtomicBool::new(true);
+        let started = Instant::now();
+        assert!(
+            !wait_until_clear(&STUCK, Duration::from_millis(100)),
+            "a report that never finishes must not hold the panic for ever"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(100),
+            "it gave up before the bound"
+        );
+        Ok(())
+    }
 
     #[test]
     fn an_old_panic_report_is_not_claimed_by_a_later_native_crash() -> Result<()> {
