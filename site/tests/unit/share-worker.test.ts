@@ -35,8 +35,9 @@ function fakeEnv() {
     async put(
       key: string,
       value: string | Uint8Array,
-      options: { customMetadata?: Record<string, string> },
+      options: { customMetadata?: Record<string, string>; onlyIf?: { etagDoesNotMatch: string } },
     ) {
+      if (options.onlyIf?.etagDoesNotMatch === "*" && objects.has(key)) return null;
       objects.set(key, { bytes: encode(value), meta: options.customMetadata ?? {} });
     },
   };
@@ -98,11 +99,63 @@ describe("the Worker's share routes", () => {
     expect(html).toContain('<meta property="og:image" content="https://strobe.example/play/og-image.jpg"/>');
     expect((await worker.fetch(new Request(`https://strobe.example/api/card/${plain.id}.jpg`), env)).status).toBe(404);
 
-    // The card is not part of the scene: sharing it again with one keeps
-    // the name and fills the picture in.
+    // The card is not part of the scene, so sharing it again keeps the name;
+    // but a card is taken only at the first share (nobody can attach one to
+    // someone else's scene afterwards).
     const again = (await (await worker.fetch(post({ ...SCENE, card: CARD }), env)).json()) as { id: string };
     expect(again.id).toBe(plain.id);
-    expect((await worker.fetch(new Request(`https://strobe.example/api/card/${plain.id}.jpg`), env)).status).toBe(200);
+    expect((await worker.fetch(new Request(`https://strobe.example/api/card/${plain.id}.jpg`), env)).status).toBe(404);
+  });
+
+  it("keeps the first card when two writers race for it", async () => {
+    const { env, objects } = fakeEnv();
+    // A bucket whose head always says "no card yet", as both racers saw.
+    const realHead = env.SCENES.head.bind(env.SCENES);
+    env.SCENES.head = async (key: string) => (key.startsWith("cards/") ? null : realHead(key));
+    const { storeCard } = await import("../../worker/share-card");
+    const first = Uint8Array.from(JPEG);
+    const second = Uint8Array.from([...JPEG, 0xff, 0xd9]);
+    expect(await storeCard(env.SCENES, "abcdefghjk", first)).toBe(true);
+    expect(await storeCard(env.SCENES, "abcdefghjk", second)).toBe(false);
+    expect(objects.get("cards/abcdefghjk.jpg")?.bytes).toEqual(first);
+  });
+
+  it("counts a scene's size in bytes, with no Content-Length", async () => {
+    const { env } = fakeEnv();
+    // 100k three-byte characters: 100k UTF-16 units, 300k bytes.
+    const big = { title: "t", files: { "main.glsl": "€".repeat(100_000) } };
+    const bytes = new TextEncoder().encode(JSON.stringify(big));
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    });
+    const request = new Request("https://strobe.example/api/share", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(request.headers.get("Content-Length")).toBeNull();
+    expect((await worker.fetch(request, env)).status).toBe(413);
+  });
+
+  it("stops reading a body that runs past the limit", async () => {
+    const { readBounded } = await import("../../worker/index");
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(1024));
+      },
+    });
+    const request = new Request("https://strobe.example/x", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(await readBounded(request, 4096)).toBeUndefined();
+    expect(pulled).toBeLessThan(20);
   });
 
   it("shares a scene whose card is not a picture, without the card", async () => {

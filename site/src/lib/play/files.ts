@@ -182,6 +182,38 @@ async function pump(bytes: Uint8Array, stream: CompressionStream | Decompression
 const deflate = (bytes: Uint8Array) => pump(bytes, new CompressionStream("deflate-raw"));
 const inflate = (bytes: Uint8Array) => pump(bytes, new DecompressionStream("deflate-raw"));
 
+/** Most entries a zip may list, and most bytes all its entries may inflate to. */
+export const MAX_ZIP_ENTRIES = 256;
+export const MAX_ZIP_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Inflates `bytes`, reading the output chunk by chunk and giving up with an
+ * error once it passes `limit`, so a deflate bomb never grows past it.
+ */
+async function inflateWithin(bytes: Uint8Array, limit: number): Promise<Uint8Array> {
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      throw new Error("the zip unpacks to too much data");
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return out;
+}
+
 function toBase64Url(bytes: Uint8Array): string {
   let text = "";
   for (const byte of bytes) text += String.fromCharCode(byte);
@@ -219,6 +251,28 @@ export async function decodeShare(fragment: string): Promise<Scene | undefined> 
 /** The scene id a short link's path carries (`/s/<id>`), if it is one. */
 export function sharedIdFromPath(pathname: string): string | undefined {
   return /^\/s\/([2-9a-km-np-z]{10,16})\/?$/.exec(pathname)?.[1];
+}
+
+/**
+ * Where the address should go once the scene on screen is edited, or
+ * undefined when it already names no shared scene. A reload reads the shared
+ * id (or fragment) before local storage, so an address that kept naming the
+ * original would bring it back over the edits the page autosaved.
+ */
+export function addressAfterEdit(pathname: string, hash: string): string | undefined {
+  return hash || sharedIdFromPath(pathname) ? "/play/" : undefined;
+}
+
+/**
+ * A counter for work that can be overtaken: `begin()` starts a job and
+ * `isCurrent(job)` says whether a later one has not started since.
+ */
+export function makeLatest(): { begin(): number; isCurrent(job: number): boolean } {
+  let latest = 0;
+  return {
+    begin: () => (latest += 1),
+    isCurrent: (job) => job === latest,
+  };
 }
 
 /**
@@ -363,9 +417,11 @@ export async function readZip(buffer: ArrayBuffer): Promise<Scene> {
   }
   if (end < 0) throw new Error("not a zip file");
   const count = view.getUint16(end + 10, true);
+  if (count > MAX_ZIP_ENTRIES) throw new Error(`the zip lists more than ${MAX_ZIP_ENTRIES} entries`);
   let at = view.getUint32(end + 16, true);
   const decoder = new TextDecoder();
   const entries = new Map<string, Uint8Array>();
+  let budget = MAX_ZIP_BYTES;
   for (let i = 0; i < count; i += 1) {
     if (view.getUint32(at, true) !== 0x02014b50) throw new Error("a damaged zip directory");
     const method = view.getUint16(at + 10, true);
@@ -380,8 +436,15 @@ export async function readZip(buffer: ArrayBuffer): Promise<Scene> {
     const start =
       local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
     const raw = new Uint8Array(buffer, start, compressed);
-    if (method === 0) entries.set(name, raw);
-    else if (method === 8) entries.set(name, await inflate(raw));
+    if (method === 0) {
+      budget -= raw.byteLength;
+      if (budget < 0) throw new Error("the zip unpacks to too much data");
+      entries.set(name, raw);
+    } else if (method === 8) {
+      const bytes = await inflateWithin(raw, budget);
+      budget -= bytes.byteLength;
+      entries.set(name, bytes);
+    }
   }
   const main = [...entries.keys()]
     .filter((name) => name.split("/").pop() === "main.glsl")

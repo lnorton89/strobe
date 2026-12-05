@@ -45,8 +45,10 @@ export interface Bucket {
     options: {
       httpMetadata: { contentType: string };
       customMetadata: Record<string, string>;
+      /** Write only if no object has the key: R2 answers null when one does. */
+      onlyIf?: { etagDoesNotMatch: string };
     },
-  ): Promise<unknown>;
+  ): Promise<unknown | null>;
 }
 
 /**
@@ -142,25 +144,39 @@ export function isSceneId(id: string): boolean {
 const key = (id: string) => `scenes/${id}.json`;
 
 /**
- * Stores `scene` under its content name and returns that name. An object
- * already there with the same content is left as it is; one with other
- * content (a 50-bit collision) moves this scene to the longer name.
+ * Stores `scene` under its content name and says whether this call wrote
+ * it. An object already there with the same content is left as it is
+ * (`created` false); one with other content (a 50-bit collision) moves
+ * this scene to the longer name. The write is conditional (`onlyIf`), so of
+ * two first shares racing, exactly one sees `created`.
  */
-export async function storeScene(bucket: Bucket, scene: StoredScene): Promise<string> {
+export async function storeSceneOnce(
+  bucket: Bucket,
+  scene: StoredScene,
+): Promise<{ id: string; created: boolean }> {
   const text = canonical(scene);
   const hash = await contentHash(text);
   for (const length of [ID_LENGTH, LONG_ID_LENGTH]) {
     const id = hash.slice(0, length);
     const existing = await bucket.head(key(id));
-    if (existing?.customMetadata?.hash === hash) return id;
+    if (existing?.customMetadata?.hash === hash) return { id, created: false };
     if (existing) continue;
-    await bucket.put(key(id), text, {
+    const written = await bucket.put(key(id), text, {
       httpMetadata: { contentType: "application/json" },
       customMetadata: { hash },
+      onlyIf: { etagDoesNotMatch: "*" },
     });
-    return id;
+    if (written !== null) return { id, created: true };
+    // Someone wrote this name between the head and the put: look again.
+    const raced = await bucket.head(key(id));
+    if (raced?.customMetadata?.hash === hash) return { id, created: false };
   }
   throw new Error("no free name for this scene");
+}
+
+/** Stores `scene` under its content name and returns that name. */
+export async function storeScene(bucket: Bucket, scene: StoredScene): Promise<string> {
+  return (await storeSceneOnce(bucket, scene)).id;
 }
 
 /** The stored scene's JSON text, or undefined for no such scene. */

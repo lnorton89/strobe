@@ -13,6 +13,10 @@ import {
   parseScene,
   presetFile,
   presetName,
+  MAX_ZIP_BYTES,
+  addressAfterEdit,
+  makeLatest,
+  MAX_ZIP_ENTRIES,
   readZip,
   validFileName,
   validImageName,
@@ -124,5 +128,91 @@ describe("the .synScene zip", () => {
     const plain = { title: "plain", files: { "main.glsl": "vec4 renderMain() { return vec4(1.0); }" } };
     const back = await readZip(await writeZip(plain).arrayBuffer());
     expect(back).toEqual(plain);
+  });
+
+  /** A one-entry zip (deflated) whose directory is built by hand. */
+  async function zipOf(names: string[], data: Uint8Array): Promise<ArrayBuffer> {
+    const packed = new Uint8Array(
+      await new Response(new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer(),
+    );
+    const local: Uint8Array[] = [];
+    const central: Uint8Array[] = [];
+    let offset = 0;
+    for (const name of names) {
+      const nameBytes = new TextEncoder().encode(name);
+      const head = new DataView(new ArrayBuffer(30));
+      head.setUint32(0, 0x04034b50, true);
+      head.setUint16(8, 8, true);
+      head.setUint32(18, packed.length, true);
+      head.setUint32(22, data.length, true);
+      head.setUint16(26, nameBytes.length, true);
+      const entry = new Uint8Array(30 + nameBytes.length + packed.length);
+      entry.set(new Uint8Array(head.buffer), 0);
+      entry.set(nameBytes, 30);
+      entry.set(packed, 30 + nameBytes.length);
+      const dir = new DataView(new ArrayBuffer(46));
+      dir.setUint32(0, 0x02014b50, true);
+      dir.setUint16(10, 8, true);
+      dir.setUint32(20, packed.length, true);
+      dir.setUint32(24, data.length, true);
+      dir.setUint16(28, nameBytes.length, true);
+      dir.setUint32(42, offset, true);
+      const cen = new Uint8Array(46 + nameBytes.length);
+      cen.set(new Uint8Array(dir.buffer), 0);
+      cen.set(nameBytes, 46);
+      local.push(entry);
+      central.push(cen);
+      offset += entry.length;
+    }
+    const centralSize = central.reduce((n, c) => n + c.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, names.length, true);
+    end.setUint16(10, names.length, true);
+    end.setUint32(12, centralSize, true);
+    end.setUint32(16, offset, true);
+    const parts = [...local, ...central, new Uint8Array(end.buffer)];
+    const out = new Uint8Array(parts.reduce((n, c) => n + c.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      out.set(part, at);
+      at += part.length;
+    }
+    return out.buffer;
+  }
+
+  it("refuses a zip that unpacks to far more than its size (a deflate bomb)", async () => {
+    // 40 MiB of zeros deflates to about 40 KiB, under the compressed-size skip.
+    const bomb = await zipOf(["main.glsl"], new Uint8Array(MAX_ZIP_BYTES + 8 * 1024 * 1024));
+    await expect(readZip(bomb)).rejects.toThrow(/too much data/);
+  });
+
+  it("refuses a zip that lists too many entries", async () => {
+    const names = Array.from({ length: MAX_ZIP_ENTRIES + 1 }, (_, i) => `f${i}.glsl`);
+    await expect(readZip(await zipOf(names, new Uint8Array(4)))).rejects.toThrow(/entries/);
+  });
+
+  it("still opens a zip of ordinary size built by hand", async () => {
+    const ok = await zipOf(["main.glsl"], new TextEncoder().encode("vec4 renderMain() { return vec4(1.0); }"));
+    const back = await readZip(ok);
+    expect(Object.keys(back.files)).toEqual(["main.glsl"]);
+  });
+});
+
+describe("the address after an edit", () => {
+  it("leaves a shared scene's address, so a reload reads the autosave", () => {
+    expect(addressAfterEdit("/s/abcdefghjk", "")).toBe("/play/");
+    expect(addressAfterEdit("/play/", "#s=abc")).toBe("/play/");
+    expect(addressAfterEdit("/play/", "")).toBeUndefined();
+  });
+});
+
+describe("overtaken work", () => {
+  it("counts only the newest job as current", () => {
+    const latest = makeLatest();
+    const slow = latest.begin();
+    const newer = latest.begin();
+    expect(latest.isCurrent(slow)).toBe(false);
+    expect(latest.isCurrent(newer)).toBe(true);
   });
 });

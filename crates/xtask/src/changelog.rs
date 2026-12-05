@@ -248,8 +248,24 @@ fn workspace_package_value(manifest: &str, key: &str) -> Option<String> {
         if name.trim() != key {
             return None;
         }
-        Some(value.trim().trim_matches('"').to_owned())
+        Some(strip_comment(value).trim().trim_matches('"').to_owned())
     })
+}
+
+/// `value` without a trailing `# comment`; a `#` inside quotes is text.
+fn strip_comment(value: &str) -> &str {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (at, c) in value.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &value[..at],
+            _ => {}
+        }
+    }
+    value
 }
 
 /// The repository URL used for commit and compare links: the workspace
@@ -505,38 +521,50 @@ fn pending_release(version: &str, releases: &[Release], manifest: &str) -> Resul
 /// touch only `CHANGELOG.md`: the changelog commit a release produces
 /// cannot list itself (its hash does not exist while the file is being
 /// generated), so such commits are defined out of every section instead,
-/// which keeps the generate and check paths in exact agreement.
+/// which keeps the generate and check paths in exact agreement. A commit
+/// that changes no file at all is kept: it has a subject worth listing.
 fn commits(range: &str) -> Result<Vec<Commit>> {
-    let format = format!("--format=%H{SEP}%s");
-    // `--full-history` matters: a pathspec switches on git's history
-    // simplification, which is allowed to prune a commit whose
-    // path-limited tree matches a parent's — it silently dropped one of
-    // a duplicate-subject pair from a section when this filter first
-    // landed in rustaman. Full history keeps every commit whose own diff
-    // touches the kept paths, which is the semantics actually wanted:
-    // "skip a commit only when CHANGELOG.md is all it changed".
-    let log = git(&[
-        "log",
-        "--no-merges",
-        "--full-history",
-        &format,
-        range,
-        "--",
-        ".",
-        ":(exclude)CHANGELOG.md",
-    ])?;
+    // No pathspec: one would switch on git's history simplification and,
+    // with an exclusion, drop empty commits, which touch no path. The files
+    // each commit changed are read instead, and judged by `skips`.
+    let format = format!("--format={RECORD}%H{SEP}%s");
+    let log = git(&["log", "--no-merges", &format, "--name-only", range])?;
 
     let corrected = corrections()?;
     let mut commits = Vec::new();
-    for line in log.lines() {
-        let mut fields = line.split(SEP);
+    for (hash, subject) in parse_log(&log) {
+        let subject = corrected
+            .get(&hash)
+            .map_or(subject.as_str(), String::as_str);
+        commits.push(parse_subject(&hash, subject));
+    }
+    Ok(commits)
+}
+
+/// Starts each commit in a `--name-only` log.
+const RECORD: char = '\u{1e}';
+
+/// The (hash, subject) of each commit in a `--name-only` log that is not
+/// a commit of `CHANGELOG.md` alone.
+fn parse_log(log: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for record in log.split(RECORD).filter(|record| !record.trim().is_empty()) {
+        let mut lines = record.lines();
+        let Some(head) = lines.next() else { continue };
+        let mut fields = head.split(SEP);
         let (Some(hash), Some(subject)) = (fields.next(), fields.next()) else {
             continue;
         };
-        let subject = corrected.get(hash).map_or(subject, String::as_str);
-        commits.push(parse_subject(hash, subject));
+        let files: Vec<&str> = lines
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        if !files.is_empty() && files.iter().all(|file| *file == CHANGELOG) {
+            continue;
+        }
+        out.push((hash.to_owned(), subject.to_owned()));
     }
-    Ok(commits)
+    out
 }
 
 /// The file of corrected subjects, at the workspace root.
@@ -1010,6 +1038,37 @@ version = \"not this one\"
                 "- **app:** a window ([`0123456`](https://example.com/r/commit/0123456789abcdef))"
             ),
             "an entry carries its scope and commit link, got:\n{text}"
+        );
+    }
+
+    #[test]
+    fn a_log_keeps_empty_commits_and_drops_changelog_only_ones() {
+        let log = format!(
+            "{RECORD}a{SEP}feat: empty\n\n\
+             {RECORD}b{SEP}docs: changelog\n\nCHANGELOG.md\n\
+             {RECORD}c{SEP}fix: both\n\nCHANGELOG.md\nsrc/lib.rs\n"
+        );
+        let kept: Vec<String> = parse_log(&log).into_iter().map(|(hash, _)| hash).collect();
+        assert_eq!(
+            kept,
+            vec!["a", "c"],
+            "an empty commit stays; only a commit of CHANGELOG.md alone goes"
+        );
+    }
+
+    #[test]
+    fn a_trailing_comment_is_not_part_of_a_manifest_value() {
+        let manifest =
+            "[workspace.package]\nversion = \"1.2.3\" # bump\nlicense = \"MIT # not a comment\"\n";
+        assert_eq!(
+            workspace_package_value(manifest, "version").as_deref(),
+            Some("1.2.3"),
+            "the comment after the quotes is cut"
+        );
+        assert_eq!(
+            workspace_package_value(manifest, "license").as_deref(),
+            Some("MIT # not a comment"),
+            "a # inside quotes is kept"
         );
     }
 }

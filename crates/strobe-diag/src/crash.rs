@@ -496,7 +496,12 @@ impl MonitorHandler {
             None => report::claim_stem(dir)?,
         };
         let path = dir.join(format!("{stem}.dmp"));
-        let file = File::create(&path)?;
+        // The stem was claimed, so no dump has this name; one that does is
+        // not ours to truncate.
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         state.stem = Some(stem);
         Ok((file, path))
     }
