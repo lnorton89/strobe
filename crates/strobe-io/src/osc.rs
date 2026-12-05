@@ -139,6 +139,14 @@ fn walk(bytes: &[u8], offset: usize, depth: usize) -> bool {
         let Ok(size) = usize::try_from(i32::from_be_bytes(*size)) else {
             return false;
         };
+        // OSC 1.0 makes every element a multiple of four bytes. One that is
+        // not starts the next off the grid, where `rosc` pads from the
+        // datagram's start and so reads a nested bundle's elements from
+        // other bytes than this walk would: the guard would check one
+        // structure and `rosc` decode another, unbounded (D745).
+        if size % 4 != 0 {
+            return false;
+        }
         let Some((element, after)) = tail.split_at_checked(size) else {
             return false;
         };
@@ -649,6 +657,52 @@ mod tests {
         negative.extend_from_slice(&(-4_i32).to_be_bytes());
         assert!(!nesting_ok(&negative), "negative size");
         assert!(!nesting_ok(b"#bundle\0\0\0"), "truncated header");
+    }
+
+    /// A bundle nested `levels` deep inside an element that starts one byte
+    /// past a four-byte boundary, laid out so the guard reading it aligned
+    /// and `rosc` reading it padded from the datagram's start disagree: the
+    /// guard sees one plain element, `rosc` the whole chain.
+    fn unaligned_deep_bundle(levels: usize) -> Result<Vec<u8>> {
+        let mut chain = Vec::new();
+        for level in 0..levels {
+            chain.extend_from_slice(b"#bundle\0");
+            chain.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+            let rest = u32::try_from((levels - level - 1) * 20)?;
+            chain.extend_from_slice(&rest.to_be_bytes());
+        }
+        while (chain.len() + 3) % 256 != 0 {
+            chain.push(0);
+        }
+        let inner = u32::try_from(chain.len())?;
+        let seen_by_guard = (inner + 3).to_be_bytes();
+        let mut element = b"#bundle\0".to_vec();
+        element.extend_from_slice(&[0, 0, 0]);
+        element.extend_from_slice(&[0, 0, 0, 0, 0]);
+        element.extend_from_slice(&seen_by_guard[..3]);
+        element.extend_from_slice(&inner.to_be_bytes());
+        element.extend_from_slice(&chain);
+        let mut bytes = b"#bundle\0".to_vec();
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&9_u32.to_be_bytes());
+        bytes.extend_from_slice(b"/a\0\0,\0\0\0X");
+        bytes.extend_from_slice(&u32::try_from(element.len())?.to_be_bytes());
+        bytes.extend_from_slice(&element);
+        Ok(bytes)
+    }
+
+    #[test]
+    fn an_element_off_the_four_byte_grid_cannot_hide_a_deep_bundle() -> Result<()> {
+        // One UDP packet of this shape with a few thousand levels overflowed
+        // the listener thread's stack and aborted the app.
+        let bytes = unaligned_deep_bundle(MAX_DEPTH * 3)?;
+        assert!(!nesting_ok(&bytes), "the hidden nesting is refused");
+        assert_eq!(
+            decode(&bytes),
+            Err(DecodeError::Nesting),
+            "and never reaches rosc"
+        );
+        Ok(())
     }
 
     #[test]
