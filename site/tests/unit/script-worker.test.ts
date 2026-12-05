@@ -174,4 +174,28 @@ describe("the script worker", () => {
     const imports = source.match(/^import (?!type ).*$/gm) ?? [];
     expect(imports).toEqual([]);
   });
+  it("defines the globals the native host adds: syn_PrimeBang, syn_BassExpoCurve, syn_InputLevel, inputs, uniforms (D705)", () => {
+    // Synesthesia defines syn_PrimeBang, syn_BassExpoCurve and syn_InputLevel,
+    // and so does the native host; a script reading one must not throw here.
+    const { post } = startWorker();
+    const loaded = post({
+      type: "load",
+      source: `function update() {
+        setUniform("prime", syn_PrimeBang);
+        setUniform("expo", syn_BassExpoCurve);
+        setUniform("level", inputs.syn_InputLevel);
+        uniforms.legacy = inputs.syn_BassLevel;
+      }`,
+      controls: CONTROLS,
+      scalars: SCALARS,
+    });
+    if (loaded?.type !== "loaded") throw new Error("no load came back");
+    expect(loaded.error, "the load faulted").toBeUndefined();
+    const next = post(frame(1));
+    if (next?.type !== "frame") throw new Error("no frame came back");
+    expect(next.error, "the frame faulted").toBeUndefined();
+    // syn_InputLevel follows syn_Level (0.5 in the frame), as natively; the
+    // legacy `inputs` proxy and `uniforms` object exist as they do there.
+    expect(next.uniforms).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0.25, 0, 0, 0]);
+  });
 });
