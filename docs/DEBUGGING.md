@@ -321,7 +321,11 @@ The control window's layout is `ui.toml` in the data directory (beside the
 logs; `STROBE_DIAG_DIR` moves it). A malformed file is ignored with a warning
 in the log, so deleting it is always safe. Custom themes go in
 `<data dir>/themes/*.toml` (the format is in `crates/strobe-app/assets/themes.toml`).
-`STROBE_REDUCED_MOTION=1` forces reduced motion on.
+*Settings > Appearance > Reduce motion* follows the system's animation
+setting until it is switched there (on Windows, *Show animations in
+Windows*, read once at start-up; macOS and Linux are not read yet, D715).
+`STROBE_REDUCED_MOTION=1` forces reduced motion on for that run and is
+never saved.
 
 To see what the UI looks like without a screen, use
 `strobe --window-size 1280x720 --open-pane browser --screenshot out/shot`
@@ -401,6 +405,13 @@ and Activity shows the last messages and what each did.
   Fader to Jump.
 - **A mapping shows Conflict:** two enabled mappings answer to the same
   source. Replace or delete one.
+- **A macro shows Conflict, Unavailable or Broken** in MAP (D713):
+  *Conflict* means another switched-on macro drives the same
+  value, and the last to move wins; *Unavailable* means the playing scene
+  has none of the controls it names (its row says which names it tried);
+  *Broken* means its entry in `show-control.json` could not be read. It is
+  kept as written, and the log says `macro N: ... (kept as written)`, until
+  you delete it.
 - **`MIDI is not available here: no MIDI service`:** on Linux there is no ALSA
   sequencer (`/dev/snd/seq`; `sudo modprobe snd-seq`; a container usually has
   none). On Windows a driver problem. The app carries on with OSC and the

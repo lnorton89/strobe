@@ -103,7 +103,7 @@ microphone or line-in under **Settings > Audio**. The
 - scenes drawn in several passes, and SSF's library of shader helpers;
 - every control type, with smoothing, speed, bangs and counters;
 - images, cube maps, media (a picture, a folder of pictures or, on Windows,
-  a webcam), and transitions that give a scene a new look
+  a webcam, a Spout sender or an NDI source), and transitions that give a scene a new look
   when a new song starts (or when you press **New song**);
 - the JavaScript API (`setup`, `update`, `setControl`, `setUniform`,
   `meta/` writes, `textureFinalPass`).
@@ -196,7 +196,7 @@ worker process, so the show keeps playing.
 
 ## Architecture
 
-A Cargo workspace of eighteen crates. The rules that matter:
+A Cargo workspace of twenty crates. The rules that matter:
 - **Only the app knows about everything.**
 - **Only `strobe-gfx` touches the GPU.**
 - **Everything that can be tested without a GPU is.**
@@ -209,34 +209,35 @@ flowchart TD
     script["strobe-script<br/>QuickJS: the JS API"]
     audio["strobe-audio<br/>capture, FFT, BPM"]
     io["strobe-io<br/>MIDI and OSC, in and out"]
-    gfx["strobe-gfx<br/>GL, the only unsafe"]
+    gfx["strobe-gfx<br/>GL"]
     scene["strobe-scene<br/>scene.json, controls, shader assembly"]
     ssf["strobe-ssf-lib<br/>the SSF GLSL library, as text"]
     playlist["strobe-playlist<br/>playlists and their clock"]
     remote["strobe-remote<br/>the LAN remote"]
     projector["strobe-projector<br/>projector power"]
     capture["strobe-capture<br/>webcams, no GL"]
+    output["strobe-output<br/>Spout and NDI"]
     diag["strobe-diag<br/>logging, failures, crash capture"]
 
-    app --> shadertoy & autocontrol & script & audio & io & gfx & playlist & remote & projector & capture & diag
+    app --> shadertoy & autocontrol & script & audio & io & gfx & playlist & remote & projector & capture & output & diag
     projector --> diag
-    autocontrol --> shadertoy & gfx
+    autocontrol --> gfx
     shadertoy --> scene & diag
     script & audio & io & gfx --> scene
     scene --> ssf
 ```
 
 Arrows point at what a crate depends on (the main edges; ARCHITECTURE.md
-has every one). `strobe-playlist`, `strobe-remote`, `strobe-capture`
-and `strobe-diag` depend on no other Strobe crate. `strobe-bench`
-(benchmarks), `strobe-web` (the website's sandbox), `strobe-conventions`
+has every one). `strobe-playlist`, `strobe-remote`, `strobe-capture`,
+`strobe-output` and `strobe-diag` depend on no other Strobe crate. `strobe-bench`
+(benchmarks), `strobe-forge` (the scene-from-image checker), `strobe-web` (the website's sandbox), `strobe-conventions`
 (the house rules as tests) and `xtask` (repository tooling) sit beside the
 app, not under it.
 
 | Crate | What it owns |
 |---|---|
 | [`strobe-app`](crates/strobe-app/README.md) | The `strobe` binary. Two windows on one GL context, the frame loop, the egui UI (`ui/`), the show runner (`show/`), the editor, context-loss recovery. Also `strobe-corpus`, the compatibility harness: it loads, compiles and renders every scene of a library, scripts included, in both GL dialects, and writes a report. |
-| [`strobe-gfx`](crates/strobe-gfx/README.md) | The GL boundary (the only `unsafe`, in `gl/`), context providers (native, ANGLE, headless, offscreen), the scene player, compositor, post stage, GPU timing and adaptive resolution. |
+| [`strobe-gfx`](crates/strobe-gfx/README.md) | The GL boundary (its `unsafe` is all in `gl/`), context providers (native, ANGLE, headless, offscreen), the scene player, compositor, post stage, GPU timing and adaptive resolution. |
 | [`strobe-scene`](crates/strobe-scene/README.md) | The SSF model: `scene.json` into a checked `SceneDef`, the control runtime, meta controls, presets, tags, and the shader assembler with its GLSL ES rewrites. No GL, no clock. |
 | [`strobe-ssf-lib`](crates/strobe-ssf-lib/README.md) | The SSF GLSL function library and preambles. |
 | [`strobe-script`](crates/strobe-script/README.md) | The QuickJS host for Synesthesia's JavaScript API, with an interrupt budget and a conformance suite. |
@@ -249,10 +250,12 @@ app, not under it.
 | [`strobe-remote`](crates/strobe-remote/README.md) | LAN control from phones and other Strobe desktops: typed protocol, bounded app bridge, scoped pairing and revocation, phone controller page and optional full desktop UI streaming (trusted networks only). |
 | [`strobe-projector`](crates/strobe-projector/README.md) | Projector power for the show PC: PJLink with a Panasonic NTCONTROL fallback, never a command mid-transition, a token-protected web page for a phone, Settings > Projectors in the app, and `pj` as the CLI and headless service. |
 | [`strobe-capture`](crates/strobe-capture/README.md) | Webcams behind `syn_Media` (Windows, Media Foundation): listing, a capture thread with a watchdog and reconnect by name, and conversion to RGBA. Never touches GL. |
+| [`strobe-output`](crates/strobe-output/README.md) | Sharing the finished picture with other programs by Spout and NDI, and receiving their senders for `syn_Media`. |
+| [`strobe-forge`](crates/strobe-forge/README.md) | The scene forge (D562): `check` renders a scene and judges it against its reference photo, gates and controls; `make` runs the scene-from-image loop with a model. |
 | [`strobe-web`](crates/strobe-web/README.md) | The website's `/play` sandbox engine: the scene player on a browser's WebGL2 canvas and the audio DSP, compiled to wasm. |
 | [`strobe-bench`](crates/strobe-bench/README.md) | Renders every scene in `scenes/`, times it, and writes frames, a contact sheet and `results.md`. |
 | [`strobe-conventions`](crates/strobe-conventions/README.md) | The house rules as tests: file headers, the `unsafe` boundary, the crate layers, the toolchain pin, the docs' links and decision numbers. |
-| [`xtask`](crates/xtask/README.md) | `cargo xtask ci`, `changelog`, `bench`, `corpus`, `symbolicate`, `brand`, `credits`, `decisions`, and the release package's `package`, `package-check` and `rc`. |
+| [`xtask`](crates/xtask/README.md) | `cargo xtask ci`, `changelog`, `bench`, `corpus`, `symbolicate`, `brand`, `credits`, `decisions`, and the release package's `package`, `package-check`, `rc` and `sbom-native`. |
 
 ### Graphics: native OpenGL, ANGLE as the fallback
 
@@ -542,7 +545,7 @@ and saving the transcript to `target/linux-check.txt`. It has run on Ubuntu
 ### Developing
 
 ```bash
-cargo xtask ci     # what CI runs on this host, as lanes: fmt, check, test, deny, generated, render, build, package, lint (D533)
+cargo xtask ci     # what CI runs on this host, as lanes: fmt, check, test, deny, generated, render, build, package, lint, site (D533)
 cargo test --workspace
 ```
 
@@ -553,7 +556,8 @@ covers both dialects. Install it with
 
 Before changing code, read [`CLAUDE.md`](CLAUDE.md) and
 [`CONTRIBUTING.md`](CONTRIBUTING.md). They hold the house rules: file
-headers, no `unwrap` or `panic`, `unsafe` only at the GL boundary, and
+headers, no `unwrap` or `panic`, `unsafe` only at the GL boundary and a few
+named native calls, and
 commit conventions. Decisions and their reasons are in
 [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
