@@ -189,7 +189,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-diag
 
-20 decision(s).
+21 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -211,6 +211,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D556](decisions/D556.md): the computer and display stay awake while the output is fullscreen
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D715](decisions/D715.md): Every focus stop in the control window has a name and a visible ring, reduced motion follows the system, and the theme's text roles are held to WCAG AA
+- [D750](decisions/D750.md): An unreadable settings file is backed up under a free name, and not written over when it cannot be
 
 ## strobe-forge
 
@@ -767,7 +768,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D701](decisions/D701.md): the owner's answers to Q20, Q30 and Q31: blackout stays as it is, imports may read a host `iTime`, and synthetic audio runs on one clock
 - [D710](decisions/D710.md): The control window is drawn with Material 3 widgets from the freeknet egui-material3 fork, coloured by Strobe's own themes
 - [D711](decisions/D711.md): The Shadertoy audio slice takes a Blackman window and the browser's linear smoothing
-- [D750](decisions/D750.md): An unreadable settings file is backed up under a free name, and not written over when it cannot be
+- [D740](decisions/D740.md): on ES, a `pow` in a `const` declaration stays `pow`, because a call to `strobe_pow` is not a constant expression
 - [D751](decisions/D751.md): A macro card in conflict keeps its fader and says its own cause
 - [D752](decisions/D752.md): A cue import outlives neither a refusal nor the playlist it was asked for
 - [D753](decisions/D753.md): A background scene load is matched to the library by folder when it finishes

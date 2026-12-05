@@ -101,7 +101,9 @@ pub fn passindex_float_compares(source: &str) -> Cow<'_, str> {
 ///
 /// Left alone, because no driver disagrees on them: a base that is a plain
 /// unsigned literal, and an exponent that is an integer literal other than
-/// 1 or -1 (`pow(x, 2.0)`), which compilers expand into multiplications.
+/// 1 or -1 (`pow(x, 2.0)`), which compilers expand into multiplications;
+/// and any `pow` in a `const` declaration, whose initializer must be a
+/// constant expression that a call to `strobe_pow` is not (D740).
 /// Nested calls are each rewritten, comments are copied, the arguments keep
 /// their order and no newline is added, so lines still map.
 pub fn pow_as_strobe_pow(source: &str) -> Cow<'_, str> {
@@ -123,6 +125,11 @@ fn rewrite_pows(source: &str) -> String {
     let mut out = String::with_capacity(source.len() + 16);
     let mut copied = 0;
     let mut i = 0;
+    // Inside a `const` declaration, the parentheses opened since its
+    // `const`: its initializer must be a constant expression, which a call
+    // to `strobe_pow` is not, so its `pow`s stay (D740). A `const`
+    // parameter ends at the `)` closing the parameter list.
+    let mut in_const: Option<i32> = None;
     while let Some(&byte) = bytes.get(i) {
         let next = bytes.get(i + 1).copied();
         if byte == b'/' && next == Some(b'/') {
@@ -139,6 +146,10 @@ fn rewrite_pows(source: &str) -> String {
                 i += 1;
             }
             let member = start > 0 && bytes.get(start - 1) == Some(&b'.');
+            if source.get(start..i) == Some("const") && !member {
+                in_const = Some(0);
+                continue;
+            }
             let open = skip_spaces(bytes, i);
             if source.get(start..i) != Some(POW) || member || bytes.get(open) != Some(&b'(') {
                 continue;
@@ -146,6 +157,10 @@ fn rewrite_pows(source: &str) -> String {
             let Some((comma, close)) = two_arguments(bytes, open + 1) else {
                 continue;
             };
+            if in_const.is_some() {
+                i = close + 1;
+                continue;
+            }
             let base = source.get(open + 1..comma).unwrap_or_default();
             let exponent = source.get(comma + 1..close).unwrap_or_default();
             out.push_str(source.get(copied..start).unwrap_or_default());
@@ -165,6 +180,12 @@ fn rewrite_pows(source: &str) -> String {
             i = close + 1;
             copied = i;
         } else {
+            in_const = match (in_const, byte) {
+                (Some(depth), b'(') => Some(depth + 1),
+                (Some(0), b')') | (Some(_), b';' | b'{' | b'}') => None,
+                (Some(depth), b')') => Some(depth - 1),
+                (state, _) => state,
+            };
             i += 1;
         }
     }
@@ -998,6 +1019,37 @@ mod pow_tests {
             fix("x = pow(pow(a, 0.5), 2.0);"),
             "x = pow(strobe_pow(a, 0.5), 2.0);",
             "an integer power keeps pow, and its base is still rewritten"
+        );
+    }
+
+    #[test]
+    fn a_pow_in_a_const_initializer_stays_pow() {
+        // D740: a `const` initializer must be a constant expression, and a
+        // call to `strobe_pow` is not one, so ES refused the scene.
+        for source in [
+            "const float B = pow(A, 0.5);",
+            "const vec2 K = vec2(pow(A, 0.5), pow(pow(A, 1.5), 0.25));",
+            "void f() { const float k = pow(A, 0.5); }",
+        ] {
+            assert!(
+                matches!(pow_as_strobe_pow(source), Cow::Borrowed(_)),
+                "`{source}` should be untouched"
+            );
+        }
+        assert_eq!(
+            fix("const float B = pow(A, 0.5); float c = pow(A, 0.5);"),
+            "const float B = pow(A, 0.5); float c = strobe_pow(A, 0.5);",
+            "the declaration ends at its `;`"
+        );
+        assert_eq!(
+            fix("float f(const float x, const in float y) { return pow(x, y); }"),
+            "float f(const float x, const in float y) { return strobe_pow(x, y); }",
+            "a `const` parameter ends with its parameter list"
+        );
+        assert_eq!(
+            fix("float g(const float x) { return x; }\nfloat h = pow(a, 0.5);"),
+            "float g(const float x) { return x; }\nfloat h = strobe_pow(a, 0.5);",
+            "nothing after a `const` parameter stays pow"
         );
     }
 
