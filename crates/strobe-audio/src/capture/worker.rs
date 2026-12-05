@@ -204,6 +204,11 @@ pub(crate) fn run(
             shared.set_state(CaptureState::Recovering);
             match device::open(&choice) {
                 Ok(opened) => {
+                    // Opening blocks (enumerating devices, a sound server's
+                    // fallback): time the stream from when it is open, or a
+                    // slow open reads as a stall at once and as a stream
+                    // that lasted, defeating the quick-failure backoff.
+                    let now = Instant::now();
                     follow_rate(&mut analyzer, opened.sample_rate);
                     log::info!("capturing `{}` at {} Hz", opened.name, opened.sample_rate);
                     warned = None;
@@ -248,7 +253,7 @@ pub(crate) fn run(
                         status.last_error = Some(error.to_string());
                     }
                     shared.set_state(CaptureState::SilentFallback);
-                    next_retry = now + RETRY_EVERY;
+                    next_retry = Instant::now() + RETRY_EVERY;
                     if let Some(tx) = first_attempt.take() {
                         // The starter stopped waiting (its timeout passed);
                         // the status says why there is no device.
