@@ -1359,7 +1359,7 @@ fn preview_card(
 
 /// The part of a picture `image` pixels big that fills an area `area`
 /// big, keeping its aspect: the middle, as texture coordinates (D540).
-fn cover_uv(area: Vec2, image: [f32; 2]) -> Rect {
+pub(super) fn cover_uv(area: Vec2, image: [f32; 2]) -> Rect {
     let full = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     if area.x <= 0.0 || area.y <= 0.0 || image[0] <= 0.0 || image[1] <= 0.0 {
         return full;

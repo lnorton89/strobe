@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-54 decision(s).
+62 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -86,7 +86,15 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 - [D620](decisions/D620.md): the editor's atomic save cleans up after a failed rename, and backup names cannot climb out
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D712](decisions/D712.md): Shadertoy exports import as a batch, a watched drop folder comes back for exports and scenes, and the import results show each shader's picture and diagnostics
 - [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
+- [D725](decisions/D725.md): a desktop viewer whose control rows are easing asks the app for its next frame
+- [D726](decisions/D726.md): the viewer merges a frame's pointer moves before the worker's queue, and a full queue drops a move
+- [D727](decisions/D727.md): a trusted reconnect starts a new session, without the last one's rows or controls
+- [D728](decisions/D728.md): only the host's answers to the requests made on authentication can say a feature is missing
+- [D729](decisions/D729.md): a new lease, or one that has just asked for the controls, gets an unchanged picture at once
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
 ## strobe-audio
 
@@ -213,7 +221,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-50 decision(s).
+53 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -265,6 +273,9 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
 - [D578](decisions/D578.md): the meta stage follows Synesthesia: stored values, order, methods and names, with old presets converted on load
 - [D650](decisions/D650.md): the adaptive scale does not step up to a size its own drop rule would leave
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D761](decisions/D761.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
+- [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
 ## strobe-io
 
@@ -339,7 +350,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-scene
 
-36 decision(s).
+38 decision(s).
 
 - [D61](decisions/D61.md): audio is the app's, started on a thread, falls back to synthetic by capture state
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
@@ -377,6 +388,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D702](decisions/D702.md): `bang smooth` peaks on the pressed frame and decays at the smoothing step
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
 - [D704](decisions/D704.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
+- [D720](decisions/D720.md): A control write allocates nothing
+- [D721](decisions/D721.md): A scene value too large for an f32 loads as 0, with a warning
 
 ## strobe-script
 
@@ -402,7 +415,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-shadertoy
 
-19 decision(s).
+20 decision(s).
 
 - [D94](decisions/D94.md): dialect normalisation is token-level, dialect-neutral, and stops where types begin
 - [D110](decisions/D110.md): the HTTP client is ureq with rustls and compiled-in roots, behind a `net` feature
@@ -422,6 +435,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D553](decisions/D553.md): Shadertoy cube-map inputs become scene cube maps, the keyboard is 256x3 with every key up, and the Needs-work bin is closed
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D712](decisions/D712.md): Shadertoy exports import as a batch, a watched drop folder comes back for exports and scenes, and the import results show each shader's picture and diagnostics
 - [D714](decisions/D714.md): The cue card is an inheritance inspector over the whole selection, a pasted Shadertoy link becomes a cue, and every editing surface marks unsaved edits
 
 ## strobe-ssf-lib
@@ -447,7 +461,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## xtask
 
-32 decision(s).
+33 decision(s).
 
 - [D50](decisions/D50.md): repository tooling is an `xtask` crate, not examples or scripts
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
@@ -481,10 +495,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D569](decisions/D569.md): the site's `npm ci` skips `onnxruntime-node`'s CUDA download
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## CI and releases
 
-24 decision(s).
+25 decision(s).
 
 - [D52](decisions/D52.md): release flow is draft, build, attest, undraft
 - [D53](decisions/D53.md): PDBs are published separately, and the release build must override `strip`
@@ -510,6 +525,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D549](decisions/D549.md): master's history was rewritten so the owner is its only author, and the docs name the rewritten commits
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D561](decisions/D561.md): Claude Code reviews PRs on the owner's Max plan, with the job's own token
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## Not tied to one crate
 

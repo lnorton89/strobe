@@ -1,0 +1,25 @@
+{
+  "TITLE": "Laser Hall (VR)",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "Made for VR's immersive mode (D761): you stand in a dark, hazy hall inside a ring of laser emitters whose beams sweep, fan and close into a tunnel around you, burning spots into the floor. Each beam is found by the closest approach of two lines, so it is crisp at any distance and cheap. The beat drives the sweeps and the colours, bass hits fatten and brighten the beams (they never blink: a strobe filling a headset is a seizure risk). Every control can be changed from the VR controllers (D762). On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "CONTROLS": [
+    { "NAME": "pattern", "TYPE": "dropdown", "LABELS": ["fan", "tunnel", "cross", "scan"], "VALUES": [0, 1, 2, 3], "DEFAULT": 0, "UI_GROUP": "beams" },
+    { "NAME": "emitters", "TYPE": "dropdown", "LABELS": ["6", "10", "16"], "VALUES": [6, 10, 16], "DEFAULT": 1, "UI_GROUP": "beams" },
+    { "NAME": "speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "beams" },
+    { "NAME": "spread", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.5, "PARAMS": 0.05, "UI_GROUP": "beams" },
+    { "NAME": "beam_width", "TYPE": "slider smooth", "MIN": 0.3, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "beams" },
+    { "NAME": "hall_radius", "TYPE": "slider smooth", "MIN": 3.0, "MAX": 15.0, "DEFAULT": 7.0, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "floor_depth", "TYPE": "slider smooth", "MIN": 0.8, "MAX": 3.0, "DEFAULT": 1.6, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "haze", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "screen_pan", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.3, "PARAMS": 0.05, "UI_GROUP": "space" },
+    { "NAME": "color_a", "TYPE": "color smooth", "DEF_COLOR": [0.1, 1.0, 0.35], "UI_GROUP": "color" },
+    { "NAME": "color_b", "TYPE": "color smooth", "DEF_COLOR": [1.0, 0.1, 0.6], "UI_GROUP": "color" },
+    { "NAME": "color_cycle", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "color" },
+    { "NAME": "brightness", "TYPE": "slider smooth", "MIN": 0.2, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "color" },
+    { "NAME": "hit_flash", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 0.8, "PARAMS": 0.05, "UI_GROUP": "audio" },
+    { "NAME": "reactivity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "audio" }
+  ],
+  "TAGS": ["3d", "vr", "immersive", "lasers", "club", "audio-reactive", "dark"]
+}

@@ -3,7 +3,7 @@
 // Description:  scene.json exactly as written: the raw serde shape, tolerant of
 //               what real scenes contain, before any validation.
 //
-// Dependencies: serde, serde_json
+// Dependencies: serde, serde_json, log
 // ============================================================================
 
 //! The raw `scene.json`.
@@ -22,6 +22,27 @@
 //! this file lists.
 
 use serde::Deserialize;
+
+/// A list of numbers the scene sends to its shader as written, with every
+/// one an `f32` cannot hold replaced by `0.0` (D721).
+///
+/// JSON numbers are read as `f64` and narrowed, so `1e40` arrives here as
+/// an infinite `f32`; kept, it would reach the shader as `inf`. Each entry
+/// keeps its place (a dropdown's labels still line up, a hard transition's
+/// weights stay as listed), and the author gets one warning naming `what`.
+pub(crate) fn finite_values(what: &str, values: &[f32]) -> Vec<f32> {
+    let overflowing = values.iter().filter(|value| !value.is_finite()).count();
+    if overflowing > 0 {
+        log::warn!(
+            "{what}: {overflowing} of {} VALUES too large for a 32-bit float; using 0",
+            values.len()
+        );
+    }
+    values
+        .iter()
+        .map(|value| if value.is_finite() { *value } else { 0.0 })
+        .collect()
+}
 
 /// One number or several: SSF writes `"DEFAULT": 0.5` for a slider and
 /// `"DEFAULT": [0.5, 0.5]` for an xy pad, under the same key.

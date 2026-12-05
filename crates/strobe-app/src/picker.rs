@@ -37,6 +37,8 @@ pub enum Purpose {
     Shadertoy,
     /// One of the library's other scene folders (D538), added at once.
     SceneFolder,
+    /// The watched drop folder (D712), watched at once.
+    DropFolder,
     /// A venue trust file (D294), put in the connect form's field.
     TrustFile,
 }
@@ -56,6 +58,7 @@ impl Purpose {
                 .set_title("Import a Shadertoy export")
                 .add_filter("Shadertoy export", &["json"]),
             Self::SceneFolder => dialog.set_title("Choose a scene folder to add to the library"),
+            Self::DropFolder => dialog.set_title("Choose a folder to watch for new imports"),
             Self::TrustFile => dialog
                 .set_title("Choose the venue trust file")
                 .add_filter("Strobe trust file", &["trust"])
@@ -66,7 +69,7 @@ impl Purpose {
     /// Whether this purpose picks a folder rather than a file.
     const fn folder(self) -> bool {
         match self {
-            Self::SceneFolder => true,
+            Self::SceneFolder | Self::DropFolder => true,
             Self::Playlist | Self::Shadertoy | Self::TrustFile => false,
         }
     }
@@ -153,6 +156,10 @@ mod tests {
     #[test]
     fn only_a_scene_folder_picks_a_folder() {
         assert!(Purpose::SceneFolder.folder(), "a folder");
+        assert!(
+            Purpose::DropFolder.folder(),
+            "the drop folder is a folder too"
+        );
         for purpose in [Purpose::Playlist, Purpose::Shadertoy, Purpose::TrustFile] {
             assert!(!purpose.folder(), "{purpose:?} picks a file");
         }

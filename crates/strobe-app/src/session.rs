@@ -96,6 +96,9 @@ const FINAL_PASS_CALL: &str = "textureFinalPass";
 /// The step the script's load-time frame takes: one frame at 60 Hz.
 const FIRST_FRAME_DT: f32 = 1.0 / 60.0;
 
+/// The next [`Session::id`].
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// The render scales the UI offers.
 pub const RENDER_SCALE: RangeInclusive<f32> = 0.25..=1.0;
 
@@ -275,6 +278,16 @@ pub struct Session {
     transitions: Transitions,
     frame: u64,
     time: SceneClock,
+    /// A number no other session in this process has, so a headset's eye
+    /// players know when the scene they copy was replaced (D761).
+    id: u64,
+    /// The pointer and date this frame was rendered with, for
+    /// [`Self::render_view`].
+    last_mouse: Mouse,
+    last_date: [f32; 4],
+    /// The folder as it was read for this session, for a headset's eye
+    /// players, so they match the bank and player they copy (D761).
+    folder: SceneFolder,
     /// A Shadertoy import's `iTime`, summed in f64 (D701, I-08).
     import_clock: strobe_shadertoy::convert::ImportClock,
 }
@@ -392,7 +405,7 @@ impl Session {
         if let Some(run) = script.as_mut() {
             run.seal_uniforms(player.extras().iter().map(|(name, _)| name.as_str()));
         }
-        let script_source = script.as_ref().and(scene.script);
+        let script_source = script.as_ref().and(scene.script.clone());
         let mut session = Self {
             name: name.to_string(),
             dir: dir.to_path_buf(),
@@ -408,6 +421,10 @@ impl Session {
             transitions,
             frame: 0,
             time: SceneClock::at(start),
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            last_mouse: Mouse::default(),
+            last_date: [0.0; 4],
+            folder: scene,
             import_clock: strobe_shadertoy::convert::ImportClock::default(),
         };
         session.send_script_uniforms();
@@ -746,6 +763,8 @@ impl Session {
         }
         self.player.set_fill(scene_meta.fit_or_fill);
         self.transitions.step(dt);
+        self.last_mouse = mouse;
+        self.last_date = date;
         self.player.set_date(date);
         self.player.set_sample_rate(audio.sample_rate);
         self.player.upload_audio(&AudioTextures {
@@ -763,6 +782,69 @@ impl Session {
         });
         self.frame += 1;
         self.report_asset_problems();
+    }
+
+    /// A number no other session in this process has (D761).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Another player of this scene at `size`, declaring the same script
+    /// uniforms, for a headset eye in VR's immersive mode (D761); `None`
+    /// when the scene never asks for the eye's rays, so it stays flat. The
+    /// passes are compiled again, from the texts this session loaded: two
+    /// eyes need two sets of targets.
+    pub fn view_player(
+        &self,
+        gl: &Gl,
+        caps: &Caps,
+        size: [i32; 2],
+    ) -> Result<Option<ScenePlayer>, LoadError> {
+        // The folder as this session loaded it, not as the disk has it now:
+        // the eyes must declare the same controls and passes as the bank and
+        // player they are fed from.
+        let scene = &self.folder;
+        let asks = std::iter::once(&scene.shader)
+            .chain(&scene.pass_shaders)
+            .any(|text| strobe_gfx::vr::asks_for_rays(text));
+        if !asks {
+            return Ok(None);
+        }
+        let player = ScenePlayer::with_extras(
+            gl,
+            caps,
+            scene,
+            size,
+            Options::default(),
+            self.player.extras(),
+        )?;
+        Ok(Some(player))
+    }
+
+    /// Renders this frame again into `player`, one of [`Self::view_player`]'s,
+    /// with the same clock, audio, controls, transitions, pointer, date and
+    /// script values the scene's own player just had (D761). Advances
+    /// nothing.
+    pub fn render_view(&self, player: &mut ScenePlayer, audio: &mut AudioInput) {
+        let time = self.time.seconds();
+        let audio = audio.frame_at(time);
+        if let Some(run) = self.script.as_ref() {
+            player.set_script_uniforms(run.values());
+        }
+        player.set_date(self.last_date);
+        player.upload_audio(&AudioTextures {
+            spectrum: &audio.spectrum,
+            level_trail: &audio.level_trail,
+            shadertoy: Some(&audio.shadertoy),
+        });
+        player.render(&FrameInputs {
+            time,
+            frame: self.frame.saturating_sub(1),
+            mouse: self.last_mouse,
+            audio: &audio.scalars,
+            controls: &self.controls,
+            transitions: self.transitions.values(),
+        });
     }
 
     /// Hands the script's uniform values to the player, in the order the
