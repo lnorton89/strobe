@@ -168,14 +168,14 @@ Within the GL module:
   drops draws into large targets until a context has drawn into a small
   one (D311). It holds no `unsafe`.
 - `gl/xr.rs`, only with strobe-gfx's off-by-default `xr` feature, is
-  experimental VR output through OpenXR (D577). It has four `unsafe`
+  experimental VR output through OpenXR (D760). It has four `unsafe`
   leaves: the run-time loader, the current WGL device context and context,
   and the session made on them. Each eye's swapchain image gets one of our
   `Framebuffer`s. The app calls it from `scene_frame` after the frame's
   timing, with the show's picture (strobe-app's `vr` feature, `--vr`),
   and while its session runs `xrWaitFrame` paces the loop and the output
   window's vsync is off. `strobe_gfx::vr` draws each eye and is always
-  built. In immersive mode (D578), a scene that calls the preamble's
+  built. In immersive mode (D761), a scene that calls the preamble's
   `strobe_VrOrigin()`/`strobe_VrDir()` is also rendered by two more
   players, one per eye, held in the VR stack and rebuilt when
   `Session::id` changes. `Session::render_view` feeds them the live

@@ -7,7 +7,7 @@
 // Dependencies: anyhow; strobe-gfx (headless context, vr)
 // ============================================================================
 
-//! The VR eye program against a real GLSL compiler (D577).
+//! The VR eye program against a real GLSL compiler (D760).
 //!
 //! `strobe_gfx::vr`'s unit tests prove the geometry on the CPU; this proves
 //! the shader does the same sums. Like `render.rs`, it skips where no

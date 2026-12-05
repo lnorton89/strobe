@@ -1,4 +1,4 @@
-// Orbital Nebula (VR) — Strobe, made for VR's immersive mode (D578).
+// Orbital Nebula (VR) — Strobe, made for VR's immersive mode (D761).
 //
 // strobe_VrOrigin() and strobe_VrDir() give each pixel's ray in metres
 // (-z ahead, +y up, the origin where your head was when the headset

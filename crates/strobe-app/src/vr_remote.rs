@@ -9,7 +9,7 @@
 //               (ControlBank, ControlKind)
 // ============================================================================
 
-//! VR controllers (D579).
+//! VR controllers (D762).
 //!
 //! With a headset on, the control window is out of sight. This turns the
 //! two controllers into a remote for the playing scene's settings, so the

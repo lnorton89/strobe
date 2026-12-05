@@ -3,7 +3,7 @@
   "IMAGE_PATH": "thumbnail.png",
   "CREDIT": "Strobe",
   "LICENSE": "MIT",
-  "DESCRIPTION": "Made for VR's immersive mode (D578): you stand in a hollow chamber inside an endless lattice of gyroid surfaces, iridescent and slowly turning, with veins of light running through them. Each bass hit sends a ring of light out from where you stand through the whole lattice. Its lattice can be a gyroid, Schwarz P or diamond surface, and every control can be changed from the VR controllers (D579). Ray-marched, so it is the heavy one of the VR demos: lower --vr-scale if the headset drops frames. On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "DESCRIPTION": "Made for VR's immersive mode (D761): you stand in a hollow chamber inside an endless lattice of gyroid surfaces, iridescent and slowly turning, with veins of light running through them. Each bass hit sends a ring of light out from where you stand through the whole lattice. Its lattice can be a gyroid, Schwarz P or diamond surface, and every control can be changed from the VR controllers (D762). Ray-marched, so it is the heavy one of the VR demos: lower --vr-scale if the headset drops frames. On a screen it plays through Strobe's forward camera, drifting slowly round.",
   "CONTROLS": [
     { "NAME": "turn", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "motion" },
     { "NAME": "screen_pan", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.3, "PARAMS": 0.05, "UI_GROUP": "motion" },

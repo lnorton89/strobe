@@ -279,14 +279,14 @@ pub struct Session {
     frame: u64,
     time: SceneClock,
     /// A number no other session in this process has, so a headset's eye
-    /// players know when the scene they copy was replaced (D578).
+    /// players know when the scene they copy was replaced (D761).
     id: u64,
     /// The pointer and date this frame was rendered with, for
     /// [`Self::render_view`].
     last_mouse: Mouse,
     last_date: [f32; 4],
     /// The folder as it was read for this session, for a headset's eye
-    /// players, so they match the bank and player they copy (D578).
+    /// players, so they match the bank and player they copy (D761).
     folder: SceneFolder,
 }
 
@@ -763,13 +763,13 @@ impl Session {
         self.report_asset_problems();
     }
 
-    /// A number no other session in this process has (D578).
+    /// A number no other session in this process has (D761).
     pub fn id(&self) -> u64 {
         self.id
     }
 
     /// Another player of this scene at `size`, declaring the same script
-    /// uniforms, for a headset eye in VR's immersive mode (D578); `None`
+    /// uniforms, for a headset eye in VR's immersive mode (D761); `None`
     /// when the scene never asks for the eye's rays, so it stays flat. The
     /// passes are compiled again, from the texts this session loaded: two
     /// eyes need two sets of targets.
@@ -802,7 +802,7 @@ impl Session {
 
     /// Renders this frame again into `player`, one of [`Self::view_player`]'s,
     /// with the same clock, audio, controls, transitions, pointer, date and
-    /// script values the scene's own player just had (D578). Advances
+    /// script values the scene's own player just had (D761). Advances
     /// nothing.
     pub fn render_view(&self, player: &mut ScenePlayer, audio: &mut AudioInput) {
         let time = self.time.seconds();

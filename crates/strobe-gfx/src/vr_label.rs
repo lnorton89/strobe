@@ -7,7 +7,7 @@
 // Dependencies: crate::gl
 // ============================================================================
 
-//! The VR label (D579).
+//! The VR label (D762).
 //!
 //! With a headset on, the control window is out of sight, so a controller
 //! that changes a setting needs to say which setting and where it is. The

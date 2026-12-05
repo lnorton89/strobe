@@ -201,7 +201,7 @@ pub fn fragment(request: &Request<'_>) -> String {
     // Strobe's own additions, behind the reserved `strobe_` prefix: the
     // Shadertoy audio texture (512x2, spectrum then waveform) and `iDate`.
     out.push_str("uniform sampler2D strobe_ShadertoyAudio;\nuniform vec4 strobe_Date;\n");
-    // The eye a headset draws in VR's immersive mode (D578): its position
+    // The eye a headset draws in VR's immersive mode (D761): its position
     // (`w` is 1 while a headset draws), its orientation, and the tangents of
     // its view's edges. With no headset the player sets a plain forward
     // camera, so a scene written for VR also plays on a screen.

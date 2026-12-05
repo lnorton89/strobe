@@ -3,8 +3,8 @@
 Strobe can show its output in a VR headset through OpenXR. It is
 experimental and **not in any release**: you build Strobe yourself with
 the `vr` feature to get it. This page takes a Vive Pro from nothing to a
-scene playing around you. The design is in [D577](decisions/D577.md)
-(screen, dome and sphere) and [D578](decisions/D578.md) (immersive mode),
+scene playing around you. The design is in [D760](decisions/D760.md)
+(screen, dome and sphere) and [D761](decisions/D761.md) (immersive mode),
 and what is left is backlog M-08 in
 [`IMPLEMENTATION_BACKLOG.md`](IMPLEMENTATION_BACKLOG.md).
 
@@ -181,7 +181,7 @@ Strobe can start before SteamVR: it tries the headset again every
 ## Controllers
 
 The controllers change the playing scene's settings while you watch, so
-you never need the control window (D579). Every change buzzes the hand
+you never need the control window (D762). Every change buzzes the hand
 that made it, and a label floats in front of you for a couple of seconds
 with the setting's name, its place in the list (`3/16`) and its value.
 

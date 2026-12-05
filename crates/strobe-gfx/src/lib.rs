@@ -22,7 +22,7 @@
 //!
 //! The `xr` feature (off by default, experimental) adds `gl::xr`, VR output
 //! through OpenXR; [`vr`] draws what each eye sees and is always built, so
-//! its geometry and program are tested everywhere (D577).
+//! its geometry and program are tested everywhere (D760).
 
 pub mod adaptive;
 pub mod assets;

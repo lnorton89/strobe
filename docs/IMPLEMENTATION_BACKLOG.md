@@ -427,12 +427,12 @@
   - The T480's frame time with a 720p feed showing, against none.
 
 ### M-08 VR output (experimental)
-- **Status:** **In progress: screen, dome and sphere (D577), immersive mode with five demo scenes (D578), and controllers that steer any scene without looking (D579), all behind the off-by-default `vr` feature, 2026-11-29; never seen in a headset.** Only in a build made with `--features vr`; no release carries it. Setup for a Vive Pro: [VR.md](VR.md).
+- **Status:** **In progress: screen, dome and sphere (D760), immersive mode with five demo scenes (D761), and controllers that steer any scene without looking (D762), all behind the off-by-default `vr` feature, 2026-11-29; never seen in a headset.** Only in a build made with `--features vr`; no release carries it. Setup for a Vive Pro: [VR.md](VR.md).
   - **Built:**
     - `strobe_gfx::gl::xr`: OpenXR through the `openxr` crate. The loader is found at run time and the session runs on the current WGL context. Each eye has a swapchain wrapped in our framebuffers. Controller actions are bound for the Vive wand, Index and Touch, with haptics, and the view recentres on Strobe's own origin.
     - `strobe_gfx::vr`: one full-screen pass per eye that casts the eye's rays onto a cylindrical screen, a tilted fisheye dome or a mirrored sphere, or copies an eye that rendered itself. A floating label is overlaid in the same pass (`vr_label`: a built-in 5x7 font, uploaded only on change).
-    - Immersive mode (D578): every scene's preamble has `strobe_VrOrigin()`, `strobe_VrDir()` and `strobe_VrActive()`, a forward camera on a screen. A scene that calls them is rendered by two more players, one per eye with its own targets and post stage, fed the live scene's inputs. A Shadertoy shader with `mainVR` imports with both entry points.
-    - Controllers (D579, `strobe_app::vr_remote`):
+    - Immersive mode (D761): every scene's preamble has `strobe_VrOrigin()`, `strobe_VrDir()` and `strobe_VrActive()`, a forward camera on a screen. A scene that calls them is rendered by two more players, one per eye with its own targets and post stage, fed the live scene's inputs. A Shadertoy shader with `mainVR` imports with both entry points.
+    - Controllers (D762, `strobe_app::vr_remote`):
       - The right hand steps through the scene's or the output's settings and changes them with trackpad swipes, clicks and a push-to-max trigger.
       - The left hand steps scenes, recentres and peeks at the selection.
       - Haptic ticks and knocks report each change, and a label names it.

@@ -83,8 +83,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D567](decisions/D567.md): a desktop controller can watch the host's frame timing live, one sample a second, without the picture stream
 - [D568](decisions/D568.md): cargo-deny ignores RUSTSEC-2026-0543, `chrono` unmaintained, until its two calls move
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
-- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
-- [D579](decisions/D579.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
 ## strobe-audio
 
@@ -254,9 +254,9 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D573](decisions/D573.md): Sharing works the way VJ tools do: saved, sized, blacked out, UYVY on the GPU, idle with no receivers
 - [D575](decisions/D575.md): Spout and NDI input are live media sources, `spout:<name>` and `ndi:<name>`, on the webcam's capture path
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
-- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
-- [D578](decisions/D578.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
-- [D579](decisions/D579.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D761](decisions/D761.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
+- [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
 
 ## strobe-io
 
@@ -461,7 +461,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D569](decisions/D569.md): the site's `npm ci` skips `onnxruntime-node`'s CUDA download
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
-- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## CI and releases
 
@@ -491,7 +491,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D549](decisions/D549.md): master's history was rewritten so the owner is its only author, and the docs name the rewritten commits
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D561](decisions/D561.md): Claude Code reviews PRs on the owner's Max plan, with the job's own token
-- [D577](decisions/D577.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 
 ## Not tied to one crate
 

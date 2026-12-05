@@ -172,7 +172,7 @@ struct Compiled {
     time: Loc,
     framecount: Loc,
     date: Loc,
-    /// `strobe_VrEye`, `strobe_VrBasis` and `strobe_VrTan` (D578).
+    /// `strobe_VrEye`, `strobe_VrBasis` and `strobe_VrTan` (D761).
     vr: [Loc; 3],
     passindex: Loc,
     mouse: [Loc; 4],
@@ -247,7 +247,7 @@ pub struct ScenePlayer {
     /// What `strobe_Date` holds, when the host has set it; otherwise the
     /// player reads the wall clock (UTC) each frame.
     date: Option<[f32; 4]>,
-    /// The headset eye this player draws for in VR's immersive mode (D578),
+    /// The headset eye this player draws for in VR's immersive mode (D761),
     /// or `None` for the plain forward camera.
     view: Option<crate::vr::Eye>,
     /// Uniforms a script creates, declared in every pass program.
@@ -844,7 +844,7 @@ impl ScenePlayer {
         self.date = Some(date);
     }
 
-    /// Sets the headset eye this player draws for (D578): `strobe_VrOrigin`
+    /// Sets the headset eye this player draws for (D761): `strobe_VrOrigin`
     /// and `strobe_VrDir` give its rays and `strobe_VrActive` is true. `None`
     /// (the default) is a forward camera at the origin, 60° high, so a scene
     /// written for VR also plays on a screen.

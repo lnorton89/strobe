@@ -9,7 +9,7 @@
 //               WGL context's handles); crate::vr (the eye it reports)
 // ============================================================================
 
-//! OpenXR output (D577; experimental, backlog M-08).
+//! OpenXR output (D760; experimental, backlog M-08).
 //!
 //! Off unless strobe-gfx is built with its `xr` feature, which strobe-app's
 //! `vr` feature turns on; a release never carries it. OpenXR is the standard
@@ -106,7 +106,7 @@ pub struct XrOutput {
     ended: bool,
     /// Both controllers as the last frame read them.
     hands: [Hand; 2],
-    /// Where the viewer last recentred, if they have (D579).
+    /// Where the viewer last recentred, if they have (D762).
     origin: Option<Origin>,
     /// The head this frame, after the recentre: between the eyes.
     head: Option<Origin>,
@@ -114,7 +114,7 @@ pub struct XrOutput {
     summary: String,
 }
 
-/// One controller's buttons and axes, as the last frame read them (D579).
+/// One controller's buttons and axes, as the last frame read them (D762).
 /// Index 0 of [`XrOutput::hands`] is the left hand, 1 the right.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Hand {
@@ -389,7 +389,7 @@ impl XrOutput {
             return Err("no WGL context is current, so OpenXR has none to use".to_string());
         }
         // The controllers' actions and bindings come before the session;
-        // without them VR still shows, it only cannot be steered (D579).
+        // without them VR still shows, it only cannot be steered (D762).
         let input = Input::new(&instance)
             .map_err(|error| log::warn!("VR: no controller input: {error}"))
             .ok();
@@ -463,7 +463,7 @@ impl XrOutput {
     }
 
     /// Makes where the head is now, and the way it faces, the space's origin
-    /// and `-z` from the next frame on (D579). The floor stays level: only
+    /// and `-z` from the next frame on (D762). The floor stays level: only
     /// the turn about the vertical is taken.
     pub fn recentre(&mut self) {
         if let Some(head) = self.raw_head() {
@@ -594,7 +594,7 @@ impl XrOutput {
     /// One headset frame: waits for its display slot, then for each eye calls
     /// `draw` twice with the eye's index, where it is and its image's size:
     /// [`Step::Render`] first, with nothing bound, for an eye that renders a
-    /// picture of its own (immersive mode, D578), then [`Step::Present`] with
+    /// picture of its own (immersive mode, D761), then [`Step::Present`] with
     /// the eye's framebuffer bound, to fill it. The default framebuffer is
     /// bound again afterwards.
     pub fn frame(

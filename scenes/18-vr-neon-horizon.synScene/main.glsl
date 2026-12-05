@@ -1,4 +1,4 @@
-// Neon Horizon (VR) — Strobe, made for VR's immersive mode (D578).
+// Neon Horizon (VR) — Strobe, made for VR's immersive mode (D761).
 //
 // Every pixel is a ray. strobe_VrOrigin() and strobe_VrDir() give it in
 // metres (-z ahead, +y up, the origin where your head was when the headset

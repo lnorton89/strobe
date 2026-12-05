@@ -431,7 +431,7 @@ struct Stack {
     /// The share stage and the Spout sender (D573): bound to this context,
     /// so they sit before it and go with it.
     share: crate::output::GpuShare,
-    /// The experimental VR output's program and session (D577): bound to
+    /// The experimental VR output's program and session (D760): bound to
     /// this context, so they sit before it and go with it.
     #[cfg(feature = "vr")]
     vr: crate::vr::VrGpu,
@@ -881,7 +881,7 @@ struct Running {
     picker: crate::picker::Picker,
     /// The Spout and NDI senders this run has open (D570).
     share: crate::output::Sharing,
-    /// The experimental VR output `--vr` asked for (D577).
+    /// The experimental VR output `--vr` asked for (D760).
     #[cfg(feature = "vr")]
     vr: Option<crate::vr::Vr>,
     desktop_capture: crate::desktop::Capture,
@@ -1592,7 +1592,7 @@ impl Running {
         running.ui_state.thumbs.forget_textures();
         // The Spout sender went with the old context (D573).
         running.share.context_changed();
-        // So did the VR session (D577).
+        // So did the VR session (D760).
         #[cfg(feature = "vr")]
         if let Some(vr) = running.vr.as_mut() {
             vr.context_changed();
@@ -1688,7 +1688,7 @@ impl Running {
         if now >= self.next_output {
             // A minimised output gets no `RedrawRequested`, so while a headset
             // paces the loop its frames run from here as if it were hidden
-            // (D577); otherwise the headset would stall.
+            // (D760); otherwise the headset would stall.
             let size = self.stack.output.window().inner_size();
             let unpaintable = size.width == 0 || size.height == 0;
             if self.output_visible && !(unpaintable && self.vr_paces()) {
@@ -1701,7 +1701,7 @@ impl Running {
                 self.scene_frame(Surface::Control);
                 self.next_output = (self.next_output + hidden_period(self.stack.perf.budget_ms()))
                     .max(Instant::now());
-                // A running headset paces the frame itself, in xrWaitFrame (D577).
+                // A running headset paces the frame itself, in xrWaitFrame (D760).
                 if self.vr_paces() {
                     self.next_output = Instant::now();
                 }
@@ -5354,7 +5354,7 @@ impl Running {
         if size.width == 0 || size.height == 0 {
             // A minimised output: the scene holds its last frame, but a
             // headset that paces the loop still gets one, so it keeps
-            // tracking the head and blocks in xrWaitFrame (D577).
+            // tracking the head and blocks in xrWaitFrame (D760).
             #[cfg(feature = "vr")]
             if self.vr_paces() && self.make_current(surface) {
                 self.vr_frame(false);
@@ -5638,10 +5638,10 @@ impl Running {
     }
 
     /// Draws this frame's picture in the headset when `--vr` asked for it
-    /// (D577): the same picture the senders get, black while the show is
+    /// (D760): the same picture the senders get, black while the show is
     /// blacked out or nothing plays. While the headset paces the loop the
     /// output window's vsync is off, so two clocks do not block one frame.
-    /// Whether a headset paces the frame loop (D577).
+    /// Whether a headset paces the frame loop (D760).
     #[cfg(feature = "vr")]
     fn vr_paces(&self) -> bool {
         self.vr.as_ref().is_some_and(crate::vr::Vr::paces)
@@ -5670,7 +5670,7 @@ impl Running {
             stack.post.output_texture()
         };
         // Immersive mode draws the live scene per eye, but not a transition's
-        // mix of two (D578).
+        // mix of two (D761).
         let live = stack
             .session
             .as_ref()
@@ -5710,7 +5710,7 @@ impl Running {
             }
             stack.perf.set_vsync(vsync);
         }
-        // The controllers steer the playing scene (D579). A scene step goes
+        // The controllers steer the playing scene (D762). A scene step goes
         // through the same action as the transport's buttons.
         let step = vr.steer(
             &mut stack.vr,

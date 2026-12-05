@@ -17,11 +17,11 @@ raw-window-handle = { workspace = true, optional = true }
 thiserror.workspace = true
 log.workspace = true
 image.workspace = true
-# Experimental VR output (D577), the `xr` feature only.
+# Experimental VR output (D760), the `xr` feature only.
 openxr = { workspace = true, optional = true }
 
 # The current WGL context's handles, which OpenXR's OpenGL binding takes
-# (D577); the `xr` feature only.
+# (D760); the `xr` feature only.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, optional = true, features = ["Win32_Graphics_Gdi", "Win32_Graphics_OpenGL"] }
 
@@ -35,7 +35,7 @@ web-sys = { workspace = true, features = ["WebGl2RenderingContext"] }
 # WebGL2 canvas in strobe-web (D524).
 default = ["native"]
 native = ["dep:glutin", "dep:glutin-winit", "dep:winit", "dep:raw-window-handle"]
-# Experimental VR output through OpenXR (D577): `gl::xr`. Off everywhere but
+# Experimental VR output through OpenXR (D760): `gl::xr`. Off everywhere but
 # a build that asks for it (strobe-app's `vr`); a release never carries it.
 xr = ["native", "dep:openxr", "dep:windows-sys"]
 

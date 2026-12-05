@@ -115,7 +115,7 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-msm
 # loaded by grafton-ndi, which needs no SDK at build time.
 libloading = "0.8"
 grafton-ndi = { version = "3.0", default-features = false }
-# Experimental VR output (D577): OpenXR, behind strobe-gfx's `xr` feature and
+# Experimental VR output (D760): OpenXR, behind strobe-gfx's `xr` feature and
 # strobe-app's `vr`, never in a release. `loaded` finds Khronos's loader at run
 # time, so nothing is compiled or linked at build time.
 openxr = { version = "0.22", default-features = false, features = ["loaded"] }

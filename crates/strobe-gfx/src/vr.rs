@@ -8,7 +8,7 @@
 // Dependencies: crate::gl, crate::caps; strobe-scene (assemble)
 // ============================================================================
 
-//! Screen and dome modes for VR output (D577; experimental, backlog M-08).
+//! Screen and dome modes for VR output (D760; experimental, backlog M-08).
 //!
 //! A scene renders as it always does, to a flat picture. This module draws
 //! what each eye of a headset sees when that picture hangs in front of it:
@@ -130,7 +130,7 @@ impl Default for Placement {
 /// Half the vertical view of [`Eye::screen_camera`]: 30°, so 60° high.
 const SCREEN_HALF_HEIGHT: f32 = std::f32::consts::FRAC_PI_6;
 
-/// What `--vr` asks for (D577, D578).
+/// What `--vr` asks for (D760, D761).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// The flat picture hung on a surface.
@@ -168,7 +168,7 @@ impl Mode {
 }
 
 /// Whether a scene's shader asks for the headset eye's rays, so immersive
-/// mode draws it per eye (D578). `text` is a pass's GLSL.
+/// mode draws it per eye (D761). `text` is a pass's GLSL.
 pub fn asks_for_rays(text: &str) -> bool {
     text.contains("strobe_VrDir") || text.contains("strobe_VrOrigin")
 }
@@ -199,7 +199,7 @@ impl Eye {
         }
     }
 
-    /// The camera a scene written for VR sees on a screen (D578): at the
+    /// The camera a scene written for VR sees on a screen (D761): at the
     /// origin, looking down `-z`, 60° high and as wide as `size`'s aspect.
     pub fn screen_camera(size: [i32; 2]) -> Self {
         let up = SCREEN_HALF_HEIGHT.tan();
@@ -363,7 +363,7 @@ struct Locations {
     label_up: Option<glow::UniformLocation>,
 }
 
-/// A label hung in the headset's space (D579): a texture on a flat
+/// A label hung in the headset's space (D762): a texture on a flat
 /// rectangle, faded by `alpha`. `right` and `up` are half the rectangle's
 /// width and height, as vectors in metres.
 #[derive(Debug, Clone, Copy)]
@@ -412,7 +412,7 @@ impl<'a> Overlay<'a> {
     }
 }
 
-/// Where the viewer stood and faced when they last recentred (D579): only
+/// Where the viewer stood and faced when they last recentred (D762): only
 /// the turn about the vertical counts, so the floor stays level.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Origin {
@@ -595,7 +595,7 @@ impl Surround {
 
     /// Fills the framebuffer the caller has bound, `view` pixels in size,
     /// with `picture` as it is, scaled: an eye that immersive mode already
-    /// rendered for itself (D578), with `overlay` over it as `eye` sees it.
+    /// rendered for itself (D761), with `overlay` over it as `eye` sees it.
     pub fn present(
         &self,
         picture: &Texture,

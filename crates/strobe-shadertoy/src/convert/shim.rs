@@ -443,7 +443,7 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
     };
     // A shader with Shadertoy's VR entry point runs it while a headset
     // draws the eye in immersive mode, and `mainImage` everywhere else, as
-    // Shadertoy does (D578). The ray is the assembler's, in metres.
+    // Shadertoy does (D761). The ray is the assembler's, in metres.
     let entry = if image && used("mainVR") {
         "if (strobe_VrActive()) {\n\
          \x20       mainVR(strobe_color, strobe_fragCoord, strobe_VrOrigin(), strobe_VrDir());\n\

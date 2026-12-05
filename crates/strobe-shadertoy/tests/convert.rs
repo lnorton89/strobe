@@ -284,7 +284,7 @@ fn a_main_vr_runs_in_a_headset_and_main_image_everywhere_else() -> Result<()> {
                 "mainVR(strobe_color, strobe_fragCoord, strobe_VrOrigin(), strobe_VrDir());"
             )
             && main.contains("mainImage(strobe_color, strobe_fragCoord);"),
-        "both entry points, chosen by the headset (D578):\n{main}"
+        "both entry points, chosen by the headset (D761):\n{main}"
     );
     assert!(
         strobe_gfx::vr::asks_for_rays(main),

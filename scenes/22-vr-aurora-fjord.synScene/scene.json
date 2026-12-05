@@ -3,7 +3,7 @@
   "IMAGE_PATH": "thumbnail.png",
   "CREDIT": "Strobe",
   "LICENSE": "MIT",
-  "DESCRIPTION": "Made for VR's immersive mode (D578): you stand on the still water of a fjord at night, ringed by snow-capped mountains, under a sky-wide aurora whose curtains ripple and fold overhead and shine back from the water. The aurora is marched through height layers above you, so its curtains have real depth when you look up. The mids move the curtains and brighten them, the bass ripples the water, hits push the colour up the curtain. Every control can be changed from the VR controllers (D579). On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "DESCRIPTION": "Made for VR's immersive mode (D761): you stand on the still water of a fjord at night, ringed by snow-capped mountains, under a sky-wide aurora whose curtains ripple and fold overhead and shine back from the water. The aurora is marched through height layers above you, so its curtains have real depth when you look up. The mids move the curtains and brighten them, the bass ripples the water, hits push the colour up the curtain. Every control can be changed from the VR controllers (D762). On a screen it plays through Strobe's forward camera, drifting slowly round.",
   "CONTROLS": [
     { "NAME": "intensity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.5, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "aurora" },
     { "NAME": "aurora_speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "aurora" },

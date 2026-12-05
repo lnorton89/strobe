@@ -59,7 +59,7 @@ rfd.workspace = true
 
 [features]
 default = []
-# Experimental VR output through OpenXR (D577): `--vr screen|dome|sphere`. Only
+# Experimental VR output through OpenXR (D760): `--vr screen|dome|sphere`. Only
 # for a build made with `--features vr`; a release never turns it on.
 vr = ["strobe-gfx/xr"]
 

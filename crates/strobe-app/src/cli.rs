@@ -159,33 +159,33 @@ pub struct Cli {
     #[arg(long, value_name = "WxH", value_parser = parse_share_size)]
     pub share_size: Option<ShareSize>,
     /// Experimental: show the output in a VR headset through OpenXR (SteamVR),
-    /// hung on a `screen`, a `dome` or a `sphere` (D577), or `immersive`:
-    /// a scene written for VR drawn around you, per eye (D578). Only in a
+    /// hung on a `screen`, a `dome` or a `sphere` (D760), or `immersive`:
+    /// a scene written for VR drawn around you, per eye (D761). Only in a
     /// build made with `--features vr`; needs Khronos's openxr_loader.dll
     /// beside the executable. For this run only.
     #[cfg(feature = "vr")]
     #[arg(long, value_name = "MODE", value_parser = parse_vr_mode)]
     pub vr: Option<strobe_gfx::vr::Mode>,
     /// Immersive mode's eye size against what the runtime recommends
-    /// (default 0.8; lower for a heavy scene, D578).
+    /// (default 0.8; lower for a heavy scene, D761).
     #[cfg(feature = "vr")]
     #[arg(long, value_name = "SCALE", requires = "vr")]
     pub vr_scale: Option<f32>,
     /// The VR surface's distance in metres: the screen's radius, or the
-    /// dome's or sphere's (D577).
+    /// dome's or sphere's (D760).
     #[cfg(feature = "vr")]
     #[arg(long, value_name = "METRES", requires = "vr")]
     pub vr_distance: Option<f32>,
     /// The VR screen's width, as the degrees of the circle round you it
-    /// covers (D577).
+    /// covers (D760).
     #[cfg(feature = "vr")]
     #[arg(long, value_name = "DEGREES", requires = "vr")]
     pub vr_arc: Option<f32>,
-    /// How far the VR dome leans forward, in degrees (D577).
+    /// How far the VR dome leans forward, in degrees (D760).
     #[cfg(feature = "vr")]
     #[arg(long, value_name = "DEGREES", requires = "vr")]
     pub vr_tilt: Option<f32>,
-    /// The VR screen's centre above eye level, in metres (D577).
+    /// The VR screen's centre above eye level, in metres (D760).
     #[cfg(feature = "vr")]
     #[arg(
         long,
@@ -488,7 +488,7 @@ fn parse_share_size(text: &str) -> Result<ShareSize, String> {
     parse_size(text).map(|(w, h)| ShareSize::Fixed(w, h))
 }
 
-/// Parses `screen`, `dome`, `sphere` (D577) or `immersive` (D578).
+/// Parses `screen`, `dome`, `sphere` (D760) or `immersive` (D761).
 #[cfg(feature = "vr")]
 fn parse_vr_mode(text: &str) -> Result<strobe_gfx::vr::Mode, String> {
     strobe_gfx::vr::Mode::from_name(&text.trim().to_ascii_lowercase())
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(
             immersive.vr,
             Some(Mode::Immersive),
-            "or immersive mode (D578)"
+            "or immersive mode (D761)"
         );
         assert_eq!(immersive.vr_scale, Some(0.6), "with its eye scale");
         assert!(

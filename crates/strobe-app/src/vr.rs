@@ -10,15 +10,15 @@
 //               crate::{cli, session, audio}
 // ============================================================================
 
-//! VR output (D577, D578; experimental, backlog M-08).
+//! VR output (D760, D761; experimental, backlog M-08).
 //!
 //! Built only with `cargo build -p strobe-app --features vr`; a release never
 //! carries it. `--vr` turns it on for one run:
 //!
-//! - **`screen`, `dome`, `sphere`** (D577): the show's finished picture, the
+//! - **`screen`, `dome`, `sphere`** (D760): the show's finished picture, the
 //!   one Spout and NDI share, hangs on that surface, and each eye sees it
 //!   from where it is.
-//! - **`immersive`** (D578): a scene that asks for the eye's rays
+//! - **`immersive`** (D761): a scene that asks for the eye's rays
 //!   (`strobe_VrOrigin()` and `strobe_VrDir()`, or a Shadertoy import with
 //!   `mainVR`) is rendered once per eye from that eye's pose, so it surrounds
 //!   the viewer. Each eye has its own copy of the scene ([`Eyes`]: its own
@@ -95,7 +95,7 @@ struct Eyes {
 pub(crate) struct VrGpu {
     output: Option<XrOutput>,
     eyes: Option<Eyes>,
-    /// The label the controllers write to (D579), made on first use.
+    /// The label the controllers write to (D762), made on first use.
     label: Option<Label>,
     surround: Option<Surround>,
 }
@@ -149,7 +149,7 @@ pub(crate) struct Vr {
     pacing: bool,
     /// The output's vsync before the headset took over pacing.
     vsync_before: Option<bool>,
-    /// The controllers as a remote for the scene's settings (D579).
+    /// The controllers as a remote for the scene's settings (D762).
     remote: Remote,
     /// Where the head looked when the label last changed: it hangs there.
     anchor: Option<Origin>,
@@ -202,7 +202,7 @@ impl Vr {
         })
     }
 
-    /// One frame of the controllers against the playing scene (D579), after
+    /// One frame of the controllers against the playing scene (D762), after
     /// the headset frame that read them: settings changed, the view
     /// recentred, vibrations sent, the label drawn again if its words
     /// changed. Returns how many scenes to step the library, if any.
