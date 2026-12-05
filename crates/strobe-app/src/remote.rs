@@ -364,12 +364,15 @@ impl Remote {
             .clone()
             .unwrap_or_else(|| data_dir.join(FILE));
         let loaded = ShowControl::load(&path);
+        // A file with unreadable parts that could not be kept is not
+        // written over this run (D750).
+        let mut kept = true;
         if !loaded.problems.is_empty() {
             for problem in &loaded.problems {
                 log::warn!("{}: {problem}", path.display());
             }
             if !overrides.read_only {
-                keep_a_copy(&path);
+                kept = crate::prefs::keep_a_copy(&path);
             }
         }
         let config = loaded.config;
@@ -398,7 +401,7 @@ impl Remote {
         engine.mappings = config.mappings.clone();
         engine.macros = config.macros.clone();
         engine.builtin_osc = osc.builtin;
-        let writes = !overrides.read_only;
+        let writes = !overrides.read_only && kept;
         let mut feedback = FeedbackOut::default();
         feedback.configure(&osc, overrides.workers);
         let mut midi_feedback = MidiFeedbackOut::default();
@@ -804,24 +807,6 @@ fn layer(state: State, reason: &str) -> Resolution {
     }
 }
 
-/// Keeps `path` as `path.bak` before a file that had unreadable parts is
-/// written over, so a hand edit is never lost to a typo.
-fn keep_a_copy(path: &Path) {
-    let mut backup = path.as_os_str().to_owned();
-    backup.push(".bak");
-    let backup = PathBuf::from(backup);
-    if path.exists() && !backup.exists() {
-        match std::fs::copy(path, &backup) {
-            Ok(_) => log::warn!(
-                "{} had parts that could not be read; the original is kept as {}",
-                path.display(),
-                backup.display()
-            ),
-            Err(error) => log::warn!("could not keep a copy of {}: {error}", path.display()),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -969,6 +954,39 @@ mod tests {
         );
         remote.finish();
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_bad_file_is_kept_even_with_an_older_backup_there() -> Result<()> {
+        let dir = dir("backup2")?;
+        let old = r#"{ "mappings": [ { "source": { "kind": "old" } } ] }"#;
+        let text = r#"{ "mappings": [ { "source": { "kind": "bogus" }, "target": { "kind": "cue", "number": 7 } } ] }"#;
+        std::fs::write(dir.join(format!("{FILE}.bak")), old)?;
+        std::fs::write(dir.join(FILE), text)?;
+        let start = Instant::now();
+        let mut remote = Remote::new(&dir, &quiet(), start);
+        // An edit this run, so the file is written.
+        remote.engine.mappings.push(Mapping::new(
+            Source::Osc {
+                address: "/a".into(),
+            },
+            Target::meta("hue"),
+        ));
+        remote.persist(start + Duration::from_secs(10));
+        remote.finish();
+        let mut kept = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if std::fs::read_to_string(&path).is_ok_and(|held| held == text) {
+                kept.push(path);
+            }
+        }
+        std::fs::remove_dir_all(&dir)?;
+        assert!(
+            !kept.is_empty(),
+            "the mappings in the second bad file are kept somewhere before a rewrite"
+        );
         Ok(())
     }
 

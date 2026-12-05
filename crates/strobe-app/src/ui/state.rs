@@ -431,12 +431,17 @@ impl UiState {
     /// [`Self::load`] from the file at `path`.
     fn load_from(path: std::path::PathBuf) -> Self {
         let (prefs, problem) = Prefs::load(&path);
-        if let Some(problem) = problem {
-            log::warn!("UI preferences not used: {problem}");
-            crate::prefs::keep_a_copy(&path);
-        }
+        // A file that could not be read and could not be kept is not
+        // written over this run (D750).
+        let kept = match problem {
+            Some(problem) => {
+                log::warn!("UI preferences not used: {problem}");
+                crate::prefs::keep_a_copy(&path)
+            }
+            None => true,
+        };
         let mut state = Self::from_prefs(&prefs);
-        state.saver = Some(Saver::start(path));
+        state.saver = kept.then(|| Saver::start(path));
         state
     }
 
@@ -1169,6 +1174,67 @@ mod tests {
         assert!(
             !kept.is_empty(),
             "the unreadable file was written over and nothing kept it"
+        );
+        Ok(())
+    }
+
+    /// Every file in `dir` whose text is `text`.
+    fn holding(dir: &std::path::Path, text: &str) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        let mut kept = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if std::fs::read_to_string(&path).is_ok_and(|held| held == text) {
+                kept.push(path);
+            }
+        }
+        Ok(kept)
+    }
+
+    #[test]
+    fn a_second_unreadable_file_is_kept_beside_the_first_ones_backup() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-ui-bad2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(crate::prefs::FILE);
+        // The backup from trouble months ago, and since then a whole new
+        // set of favourites that a second typo has made unreadable.
+        let first = "[browser]\nfavourites = [\"old\"\n";
+        let second = "[browser]\nfavourites = [\"tunnel\", \"warp\"\n";
+        std::fs::write(dir.join(format!("{}.bak", crate::prefs::FILE)), first)?;
+        std::fs::write(&file, second)?;
+        let mut state = UiState::load_from(file.clone());
+        let start = Instant::now();
+        state.tick(start);
+        state.panes.open(Pane::Settings);
+        state.tick(start + Duration::from_millis(33));
+        state.finish();
+        let kept_first = holding(&dir, first)?;
+        let kept_second = holding(&dir, second)?;
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(kept_first.len(), 1, "the first backup is left as it was");
+        assert!(
+            !kept_second.is_empty(),
+            "the second unreadable file was written over and nothing kept it"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_copied_is_not_written_over() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-ui-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        // Something that exists and cannot be read, as a file another
+        // program holds open on Windows: a folder in its place here.
+        let file = dir.join(crate::prefs::FILE);
+        std::fs::create_dir_all(&file)?;
+        let state = UiState::load_from(file);
+        let saving = state.saver.is_some();
+        state.finish();
+        std::fs::remove_dir_all(&dir)?;
+        assert!(
+            !saving,
+            "a file that could not be kept must not be written over this run"
         );
         Ok(())
     }
