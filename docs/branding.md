@@ -191,7 +191,7 @@ Write like a capable creative tool, not a lifestyle brand. Prefer specific descr
 - [ ] Capture actual application screenshots and real shader output.
 - [x] Add a documented, repeatable asset-generation command. (`cargo xtask brand`, D190)
 - [x] Add CI checks for required files and expected image dimensions. (`cargo xtask brand --check` compares every file byte for byte with a fresh render.)
-- [ ] Check text contrast and keyboard focus states in the application UI.
+- [x] Check text contrast and keyboard focus states in the application UI. (D715: every theme's text roles at WCAG AA, every Tab stop named and ringed, both under test.)
 - [ ] Include a static fallback for animated brand elements.
 
 ## Production note

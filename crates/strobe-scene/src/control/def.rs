@@ -23,6 +23,8 @@
 //!
 //! - A dropdown whose `LABELS` and `VALUES` differ in length keeps the
 //!   options both lists give, with a warning (D412).
+//! - A dropdown value too large for an `f32` (`1e40` reads as infinite)
+//!   becomes `0`, with a warning, so the shader never sees `inf` (D721).
 //!
 //! What *is* rejected is ambiguity a show cannot recover from: an array
 //! with the wrong number of components, a dropdown with no options, a name
@@ -291,7 +293,12 @@ fn components(
 /// Either way the scene keeps playing and the mismatch is logged.
 fn dropdown_options(name: &str, raw: &RawControl) -> Result<(Vec<String>, Vec<f32>), SceneError> {
     let labels = raw.labels.as_ref().filter(|labels| !labels.is_empty());
-    let values = raw.values.as_ref().filter(|values| !values.is_empty());
+    let values = raw
+        .values
+        .as_ref()
+        .filter(|values| !values.is_empty())
+        .map(|values| crate::json::finite_values(&format!("dropdown `{name}`"), values));
+    let values = values.as_ref();
     match (labels, values) {
         (Some(labels), Some(values)) => {
             if labels.len() > values.len() {
@@ -336,6 +343,22 @@ mod tests {
     fn control(json: &str) -> Result<ControlDef> {
         let raw: RawControl = serde_json::from_str(json)?;
         Ok(ControlDef::from_raw(&raw)?)
+    }
+
+    #[test]
+    fn a_dropdown_value_too_big_for_f32_falls_back_to_zero() -> Result<()> {
+        // 1e40 reads as an infinite f32; kept, choosing that option would
+        // send `inf` to the shader (D721).
+        let def = control(
+            r#"{ "NAME": "m", "TYPE": "dropdown", "LABELS": ["a", "b", "c"], "VALUES": [1e40, 2, -1e40] }"#,
+        )?;
+        assert_eq!(
+            def.values,
+            vec![0.0, 2.0, 0.0],
+            "options kept, overflow as 0"
+        );
+        assert_eq!(def.labels.len(), 3, "the labels still line up");
+        Ok(())
     }
 
     #[test]

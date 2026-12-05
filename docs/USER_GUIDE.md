@@ -21,6 +21,7 @@ you build Strobe from source (README, "Linux"; settings and logs are in
    | `strobe.exe` | The app. |
    | `libEGL.dll`, `libGLESv2.dll`, `d3dcompiler_47.dll` | ANGLE: OpenGL ES on Direct3D 11, for machines whose OpenGL driver is broken. These come from an official Electron release, are checked against pinned hashes when the release is built, and are covered by `LICENSES.chromium.html` beside them. Keep them next to `strobe.exe`. |
    | `vulkan-1.dll` | The Vulkan loader from the same Electron release, for `--gl angle-vulkan`. |
+   | `SpoutLibrary.dll` | Spout's library, for sharing the picture with other programs and showing their senders (see *The output*), with its licence in `LICENSE.spout.txt`. |
    | `scenes\` | The seventeen scenes that ship with Strobe. |
    | `README.md`, `LICENSE` | The project and its licence: MIT with the Commons Clause, which lets you run Strobe for pay but not sell Strobe itself. |
    | `THIRD_PARTY.md`, `THIRD-PARTY-NOTICES.txt` | The contributors and every crate in `strobe.exe` with its licence, and those licences' full texts. |
@@ -91,7 +92,10 @@ screen until you ask.
 | Ctrl+L | Switch between the Library and the live scene's Controls |
 | Esc | Close the top pane |
 
-Settings > Shortcuts changes any of them.
+Settings > Shortcuts changes any of them. Tab moves through every control
+in the window, with a ring round the one Enter or Space will press.
+*Settings > Appearance > Reduce motion* turns off the window's animations;
+until you change it, it follows Windows' *Show animations in Windows*.
 
 ## Scenes
 
@@ -201,6 +205,10 @@ Scenes react to sound through the default **recording** device.
 
 ## The output
 
+- **In a VR headset** (experimental, only in a build you make yourself
+  with `--features vr`): see [VR.md](VR.md) for the Vive Pro setup, the
+  screen, dome, sphere and immersive modes, and the three scenes made for
+  VR.
 - **Show output** / F11 as above. **Blackout** (B, or the button) darkens
   the output while the scene keeps running in the preview.
 - For a machine that starts Strobe by itself (a venue PC), put the output
@@ -331,15 +339,21 @@ repository) shows the format.
   library by tag and length. Its *Exclude* field leaves out scenes with a
   tag (`heavy`) or a name, and the preview says which were skipped.
 - Select a cue to change its length, transition, preset or media; the
-  card says where each setting comes from. Ctrl-click several cues to
-  change them together. Drag a scene from Library onto a cue to add it after.
+  card says where each setting comes from: *Overridden* on the cue,
+  *Inherited* (from the section or the playlist), or *Mixed* when the
+  selected cues differ. *Inherit* hands a field back to what it inherits.
+  Ctrl-click several cues to change them together; a mixed field writes
+  only what you type. Drag a scene from Library onto a cue to add it after.
+- **Paste a Shadertoy link** (Ctrl+V with the pointer over the cue list)
+  to import that shader as a new cue after the selected one.
 - A cue can also end on the music: `advance = "audio-drop"`,
   `"audio-breakdown"` or `"audio-song"` (the next track started: a gap
   between tracks, or a new tempo), alone or in a list such as
   `["timer", "audio-song"]` for whichever comes first. They need live
   audio. A DJ mix that keeps one tempo with no gap gives no song change;
   **New song** tells Strobe instead.
-- **Save** writes the file. Comments you wrote in it are kept.
+- **Save** writes the file. Comments you wrote in it are kept. Until then
+  the page and the cue card are marked *Unsaved*.
 - A playlist resumes where it was if Strobe is closed mid-show;
   `--no-resume` starts from the top.
 - If the `--playlist` file cannot be loaded at launch (missing, unreadable
@@ -352,13 +366,19 @@ repository) shows the format.
 choose a port). *Learn* binds the next knob, fader, pad or OSC message to
 whatever you click. **Macros** are named controls that keep working across
 scenes; each can have a reach, a colour, a glide (smoothing) and a
-keyboard key that drives it while held.
+keyboard key that drives it while held. Drag a macro's row, or use its
+arrows, to change the order. Each row says which control it reaches in the
+playing scene, or that the scene has none and it waits for one that does.
+Two macros that drive the same value are marked *Conflict*: both still
+move it, and the last one moved wins. A macro the file could not read is
+kept as *Broken* until you delete it.
 
 With OSC on, nothing needs mapping: `/strobe/control/<name>`,
 `/strobe/cmd/next_scene` and the like work at once. A TouchOSC layout
 made for Synesthesia also works for scene and meta controls (by name or as
-`/controls/global/slider/1`), fav slots and playlist next, previous and
-play; its other addresses are ignored.
+`/controls/global/slider/1`), fav slots, `/presets <name>` (recalls that
+preset) and playlist next, previous and play; its other addresses are
+ignored.
 
 ## Remote control from a phone
 

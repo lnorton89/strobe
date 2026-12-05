@@ -148,6 +148,8 @@ pub struct Prefs {
     pub layouts: BTreeMap<String, Layout>,
     /// The library's other scene folders (D538).
     pub scene_folders: SceneFoldersPref,
+    /// The watched drop folder (D712), off by default.
+    pub drop_folder: DropFolderPref,
     /// The side panel's tab (D283): `controls`, `playlist` or `presets`.
     /// Empty means the default.
     pub side_tab: String,
@@ -270,6 +272,19 @@ pub struct SceneFoldersPref {
     /// The folders, as added; a relative one is found as the library
     /// folder is (`library::resolve`).
     pub folders: Vec<String>,
+}
+
+/// The watched drop folder (D712): the folder as typed, and whether it is
+/// watched. Saved only when the app accepted it. A file from before has
+/// none and watches nothing; D265's old `[watch]` table is not read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DropFolderPref {
+    /// The folder; empty for none. A relative one is found as the library
+    /// folder is (`library::resolve`).
+    pub folder: String,
+    /// Whether it is watched.
+    pub enabled: bool,
 }
 
 impl SceneFoldersPref {
@@ -405,6 +420,7 @@ impl Prefs {
             recent_playlists: Vec::new(),
             layouts: BTreeMap::new(),
             scene_folders: SceneFoldersPref::default(),
+            drop_folder: DropFolderPref::default(),
             side_tab: String::new(),
             library_page: String::new(),
             synesthesia: SynesthesiaPref::default(),
@@ -738,6 +754,10 @@ mod tests {
         prefs.scene_folders = SceneFoldersPref {
             folders: vec!["D:\\VJ\\friends".to_string(), "user-scenes".to_string()],
         };
+        prefs.drop_folder = DropFolderPref {
+            folder: "D:\\Downloads\\shaders".to_string(),
+            enabled: true,
+        };
         prefs.synesthesia = SynesthesiaPref { show: false };
         prefs.prerender = PrerenderPref { enabled: false };
         prefs.remote = RemotePref {
@@ -900,6 +920,11 @@ width = 0.0
         assert!(
             emptied.scene_folders.folders.is_empty(),
             "a list the person emptied stays empty, and the old [watch] table is ignored"
+        );
+        assert_eq!(
+            (prefs.drop_folder.clone(), emptied.drop_folder),
+            (DropFolderPref::default(), DropFolderPref::default()),
+            "no drop folder is watched by a file from before, nor by D265's old table"
         );
         assert!(
             prefs.synesthesia.show,

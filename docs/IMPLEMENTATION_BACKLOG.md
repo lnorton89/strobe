@@ -2,7 +2,7 @@
 
 **Purpose:** one evidence-based register of every known unfinished or not-yet-verified project area. This is the implementation companion to ROADMAP.md, STATUS_AUDIT.md, PLAN.md, UI_IMPLEMENTATION_PLAN.md, GFX_API_RESEARCH.md, and REMOTE_CONTROL_PWA_RESEARCH.md. It consolidates their open work; it does not re-label untested work as complete.
 
-**Last reconciled:** 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
+**Last reconciled:** 2026-12-05 against master after D700-D715 (P-06's remote half, C-07's wording, the execution queue's media line); 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
 
 ## How to use this register
 
@@ -249,7 +249,7 @@
 - **Acceptance:** each documented Synesthesia behaviour is classified supported, intentionally degraded or unsupported with a fixture.
 
 ### C-07 Synesthesia behaviour Strobe still assumes
-- **Status:** In progress. **2026-12-02:** the probe kit's first run (`tools/syn-probes`, Synesthesia 1.25.4 on the T480, signed in) settled Q4 (D702), Q32 (D704), most of Q25 (D705), Q33 and Q6 (R30-R35, D702-D705). New: Q34 (a `FIXED_SIZE` pass under Multipass Scaling). TORNADO T25 (D492) read Synesthesia 1.25.4's install without running it and settled what its files can: the SSF library's real behaviour, the meta controls (Q21, now R16), `_hueSaturationContrastLEGACY` (Q26) and more (OPEN_QUESTIONS "Resolved"). Left are the questions only Synesthesia running can answer, side by side with Strobe: the audio texture layout (Q10), `textureFinalPass`'s size and staleness (Q14), what the two undocumented audio names follow (Q25), whether a family's fade scales with `DURATION` (Q33), and the rest of OPEN_QUESTIONS' "What Synesthesia itself can settle".
+- **Status:** In progress. **2026-12-02:** the probe kit's first run (`tools/syn-probes`, Synesthesia 1.25.4 on the T480, signed in) settled Q4 (D702) and Q32 (D704), and narrowed Q25 (D705), Q33 (D703) and Q6 (R30-R35). New: Q34 (a `FIXED_SIZE` pass under Multipass Scaling). TORNADO T25 (D492) read Synesthesia 1.25.4's install without running it and settled what its files can: the SSF library's real behaviour, the meta controls (Q21, now R16), `_hueSaturationContrastLEGACY` (Q26) and more (OPEN_QUESTIONS "Resolved"). Left are the questions only Synesthesia running can answer, side by side with Strobe: the audio texture layout (Q10), `textureFinalPass`'s size and staleness (Q14), what the two undocumented audio names follow (Q25), whether a family's fade scales with `DURATION` (Q33), and the rest of OPEN_QUESTIONS' "What Synesthesia itself can settle".
 - **Work:** answer each from Synesthesia's own files where they can, and from Synesthesia running, side by side with Strobe, where they cannot; change Strobe where it differs, with a decision each.
 - **Acceptance:** every question moved to Resolved with its evidence, or left open with the exact reason it cannot be answered; COMPATIBILITY.md's Unverified rows follow.
 
@@ -265,7 +265,7 @@
 - **Acceptance:** record one successful import through the browser userscript and one API-by-ID attempt on Windows; if the external API is blocked, record the exact response and preserve the browser route as supported.
 
 ### I-02 File drop and import UX
-- **Status:** Partly done (D218). Built: a drop on either window goes where it belongs (scene folder to the library and played, `.toml` to the playlist loader, a picture or folder of pictures to `syn_Media`, `.json` to the Shadertoy import), and a banner says what the hovering file would do. Batch import (D235): a dropped folder of scene folders adds them all to the library, one a frame, none played, with a summary banner and each refusal in the log and DIAG. The Needs-work bin exists as the LIB "Needs work" filter and DIAG's list of this run's failures with reasons. Imports already record author, source and licence in the scene. A watched drop folder (D240, D265) was built and then removed (D538): Settings now lists other scene folders in place, `user-scenes` by default, with Add and Remove. Left: a real OS drag on Windows and X11 by a person.
+- **Status:** Partly done (D218). Built: a drop on either window goes where it belongs (scene folder to the library and played, `.toml` to the playlist loader, a picture or folder of pictures to `syn_Media`, `.json` to the Shadertoy import), and a banner says what the hovering file would do. Batch import (D235): a dropped folder of scene folders adds them all to the library, one a frame, none played, with a summary banner and each refusal in the log and DIAG. The Needs-work bin exists as the LIB "Needs work" filter and DIAG's list of this run's failures with reasons. Imports already record author, source and licence in the scene. A watched drop folder (D240, D265) was built and then removed (D538): Settings now lists other scene folders in place, `user-scenes` by default, with Add and Remove. The rest is built (D712): several Shadertoy exports dropped together, or a folder of them, import as one batch with nothing played and one summary naming each refusal and its reason; a watched drop folder, off by default and set in Settings > Library, polled every 2 s from housekeeping, imports each new export and lists each new scene folder where it is, once; the Import pane's Results list each shader with its rendered thumbnail and the converter's diagnostics (kind, pass, channel, sentence and advice). Left: a real OS drag on Windows and X11 by a person.
 - **Work:** test actual OS drag/drop on Windows and X11; add thumbnails, a Needs-work bin, richer conversion diagnostics, batch import and an optional watched drop folder.
 - **Acceptance:** file-drop and typed-path paths share the same import pipeline; broken imports remain visible with actionable reasons; original source, attribution and license metadata survive.
 
@@ -354,7 +354,7 @@
 - **Acceptance:** loopback and virtual-device tests verify values, rate limits and no feedback loops; outputs disabled by default and have explicit target/interface settings.
 
 ### P-06 Explicit blackout commands
-- **Status:** Built (D201): `blackout_on` and `blackout_off` beside the toggle, in the command table, the palette, OSC, MIDI mappings and the remote protocol. Left: the remote server itself (L-02 on).
+- **Status:** Built (D201): `blackout_on` and `blackout_off` beside the toggle, in the command table, the palette, OSC, MIDI mappings and the remote protocol. The remote server (L-02) and its controller page send them too: the page's Blackout button sends `blackout_on` or `blackout_off` by the host's state (`controller.html`). Left: a real phone (L-06, L-08).
 - **Work:** add set-blackout-on and set-blackout-off command targets alongside toggle, expose them to OSC/MIDI mappings and the command table, and preserve safe semantics for remote clients.
 - **Acceptance:** repeated on is idempotent; repeated off is idempotent; mappings do not accidentally unblack an already blacked output; UI/remote state converges after reconnect.
 
@@ -460,6 +460,32 @@
   - An NDI source and a third-party Spout sender each shown upright with type 3.
   - Each outage (the sender closed, the network pulled) said once, black, and back without a restart.
   - The T480's frame time with a 720p feed showing, against none.
+
+### M-08 VR output (experimental)
+- **Status:** **In progress: screen, dome and sphere (D760), immersive mode with five demo scenes (D761), and controllers that steer any scene without looking (D762), all behind the off-by-default `vr` feature, 2026-11-29; never seen in a headset.** Only in a build made with `--features vr`; no release carries it. Setup for a Vive Pro: [VR.md](VR.md).
+  - **Built:**
+    - `strobe_gfx::gl::xr`: OpenXR through the `openxr` crate. The loader is found at run time and the session runs on the current WGL context. Each eye has a swapchain wrapped in our framebuffers. Controller actions are bound for the Vive wand, Index and Touch, with haptics, and the view recentres on Strobe's own origin.
+    - `strobe_gfx::vr`: one full-screen pass per eye that casts the eye's rays onto a cylindrical screen, a tilted fisheye dome or a mirrored sphere, or copies an eye that rendered itself. A floating label is overlaid in the same pass (`vr_label`: a built-in 5x7 font, uploaded only on change).
+    - Immersive mode (D761): every scene's preamble has `strobe_VrOrigin()`, `strobe_VrDir()` and `strobe_VrActive()`, a forward camera on a screen. A scene that calls them is rendered by two more players, one per eye with its own targets and post stage, fed the live scene's inputs. A Shadertoy shader with `mainVR` imports with both entry points.
+    - Controllers (D762, `strobe_app::vr_remote`):
+      - The right hand steps through the scene's or the output's settings and changes them with trackpad swipes, clicks and a push-to-max trigger.
+      - The left hand steps scenes, recentres and peeks at the selection.
+      - Haptic ticks and knocks report each change, and a label names it.
+    - Five original immersive scenes, each with a dozen or more settings: 18 Neon Horizon, 19 Orbital Nebula, 20 Gyroid Temple, 21 Laser Hall and 22 Aurora Fjord.
+    - In the app: `--vr screen|dome|sphere|immersive` with `--vr-scale`, `--vr-distance`, `--vr-arc`, `--vr-tilt` and `--vr-lift`. While a session runs the headset paces the loop, the output's vsync is off, and a minimised output still gets headset frames. A failure is reported once per outage and retried every 10 s, but a session the runtime ends is not reopened.
+  - **Verified:**
+    - The build and clippy, with and without the feature.
+    - The geometry, recentre, label and remote unit tests.
+    - The surround shader, the label overlay and the per-eye uniforms on headless GL in both dialects (`tests/vr.rs`).
+    - The `mainVR` import (`tests/convert.rs`).
+    - The five scenes compile and render in both dialects on the RTX 4080 (`strobe-forge check`, 0.3 to 1.1 ms at 1080p) and pass the corpus.
+    - A run with `--vr` on a machine with no OpenXR runtime, which reports the missing loader once while the show plays on.
+- **Work:**
+  1. Run it on the Vive Pro under SteamVR, following [VR.md](VR.md): each mode and demo scene, head movement and the stereo depth, the controllers (bindings, swipe rate, haptic strengths, the label's place), recentring, taking the headset off and putting it back, closing SteamVR mid-show, scene changes in immersive mode, and the frame rate with the output window shown and hidden.
+  2. Compile an immersive scene's eyes beside its own asynchronous load (D555), so going live does not stall the headset. Mirror `syn_Media` to the eye players.
+  3. Then, if the experiment is kept: a Settings page in place of the flags, controller bindings the operator can change, and the loader pinned in `scripts/native-deps.json` if it ever ships.
+- **Acceptance:** 90 Hz without reprojection on the Vive Pro at its recommended size, for a mid-weight library scene in screen mode and for Neon Horizon in immersive mode. Every setting of a VR scene reachable and changeable by feel from the controllers. Each failure said once. A 30-minute session with flat memory.
+- **Dependencies:** the Vive Pro, SteamVR and Khronos's `openxr_loader.dll`.
 
 ## Epic L — LAN remote and PWA
 
@@ -708,7 +734,7 @@
 6. L-02 through L-06 LAN remote MVP; L-07 remains gated on a defensible HTTPS solution.
 7. M-01 through M-03 media selection and resource management; P-01/P-02 audio-event and downbeat work.
 8. G-01 compatibility harness; only then G-02/G-03 and a justified G-04 spike.
-9. R-05/R-06 final release and brand checks; deferred video/webcam and NDI only after their research gates.
+9. R-05/R-06 final release and brand checks; video only after its research gate (webcam, NDI and Spout passed theirs and are built: M-04, M-06, M-07).
 
 ## Definition of project completion
 

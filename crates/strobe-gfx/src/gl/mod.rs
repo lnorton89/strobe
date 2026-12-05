@@ -3,7 +3,8 @@
 // Description:  The only unsafe code in the workspace: safe one-call wrappers
 //               over glow, and owning handles that free GL objects on drop.
 //
-// Dependencies: glow; submodules context, window (glutin context creation)
+// Dependencies: glow; submodules context, window (glutin context creation),
+//               xr (OpenXR, the `xr` feature)
 // ============================================================================
 
 //! The GL boundary.
@@ -61,6 +62,8 @@ pub mod prime;
 pub mod trace;
 #[cfg(feature = "native")]
 pub mod window;
+#[cfg(feature = "xr")]
+pub mod xr;
 
 use glow::HasContext;
 use std::cell::Cell;

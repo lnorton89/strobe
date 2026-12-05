@@ -226,6 +226,15 @@ pub enum Action {
     /// Stop listing the scene folder at this place in Settings' list
     /// (D538). Its scenes stay where they are.
     RemoveSceneFolder(usize),
+    /// Watch this folder for new Shadertoy exports and scene folders, or
+    /// stop (D712). Checked by the app, applied at once and saved only when
+    /// accepted.
+    SetDropFolder {
+        /// The folder, as typed.
+        folder: String,
+        /// Watch it.
+        enabled: bool,
+    },
     /// Quit the app (the control window is the app, D96).
     Quit,
     /// Draw Strobe's title bar (true) or the system's (false).
@@ -410,6 +419,8 @@ pub struct ImportPanel<'a> {
     pub imported: Option<usize>,
     /// A generate-controls worker is running.
     pub generating: bool,
+    /// What the last import or batch did, shader by shader (D712).
+    pub results: &'a [crate::import::ResultItem],
 }
 
 /// A texture of the scene's output, for a preview.
@@ -532,6 +543,9 @@ pub struct CueDraft {
     pub length: String,
     /// The transition's kind.
     pub transition: crate::show::generate::TransitionChoice,
+    /// The shader transition the cue carries, which the card cannot edit:
+    /// shown as it is and written back by Set unless another kind is chosen.
+    pub shader: Option<std::path::PathBuf>,
     /// The transition's length.
     pub transition_length: String,
     /// The preset's name; empty for none.

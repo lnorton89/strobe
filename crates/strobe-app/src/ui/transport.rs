@@ -83,13 +83,21 @@ fn reading_font() -> egui::FontId {
     egui::FontId::monospace(15.0)
 }
 
-/// `mm:ss` for a number of seconds; `--:--` for nonsense.
+/// `mm:ss` (`h:mm:ss` from an hour) for a number of seconds; `--:--` for nonsense.
 pub fn clock(seconds: f32) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
         return "--:--".to_string();
     }
     let total = seconds as u64;
-    format!("{:02}:{:02}", (total / 60) % 100, total % 60)
+    if total >= 3600 {
+        return format!(
+            "{}:{:02}:{:02}",
+            total / 3600,
+            (total / 60) % 60,
+            total % 60
+        );
+    }
+    format!("{:02}:{:02}", total / 60, total % 60)
 }
 
 /// The cue's time as the strip shows it: `-1:23` left, `+0:41` played,
@@ -373,6 +381,8 @@ mod tests {
         assert_eq!(clock(41.9), "00:41");
         assert_eq!(clock(70.0), "01:10");
         assert_eq!(clock(3599.0), "59:59");
+        assert_eq!(clock(3600.0), "1:00:00", "an hour shows hours");
+        assert_eq!(clock(6000.0), "1:40:00", "not wrapped at 100 minutes");
     }
 
     fn cue(remaining: Option<f32>) -> CueTransport<'static> {
@@ -418,6 +428,9 @@ mod tests {
         assert_eq!(clock(f32::NAN), "--:--");
         assert_eq!(clock(-3.0), "--:--");
         assert_eq!(clock(f32::INFINITY), "--:--");
-        assert_eq!(clock(1.0e9).len(), 5, "a very long run still fits");
+        assert!(
+            clock(1.0e9).ends_with(":46:40"),
+            "a very long run counts hours instead of wrapping"
+        );
     }
 }
