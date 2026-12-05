@@ -206,3 +206,91 @@ pub fn install(ctx: &egui::Context, palette: &Palette, density: Density) {
     MaterialTheme::set(ctx, theme);
     MaterialTheme::set_reduce_motion(ctx, crate::motion::reduced());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palette::Catalog;
+
+    /// WCAG 2.2 AA for body text (1.4.3): every label a widget draws is
+    /// body-sized or smaller in this window, so none gets the 3:1 that
+    /// large text is allowed.
+    const AA_TEXT: f32 = 4.5;
+
+    /// The text roles M3's widgets draw, each on the container roles it is
+    /// drawn over (D715). Primary and Error are text too: a text button's
+    /// label and a link are Primary, a field's error line is Error.
+    fn text_pairs() -> Vec<(ColorRole, ColorRole)> {
+        let surfaces = [
+            ColorRole::Surface,
+            ColorRole::SurfaceDim,
+            ColorRole::SurfaceBright,
+            ColorRole::SurfaceVariant,
+            ColorRole::SurfaceContainerLowest,
+            ColorRole::SurfaceContainerLow,
+            ColorRole::SurfaceContainer,
+            ColorRole::SurfaceContainerHigh,
+            ColorRole::SurfaceContainerHighest,
+        ];
+        let mut pairs = vec![
+            (ColorRole::OnBackground, ColorRole::Background),
+            (ColorRole::OnPrimary, ColorRole::Primary),
+            (ColorRole::OnPrimaryContainer, ColorRole::PrimaryContainer),
+            (ColorRole::OnSecondary, ColorRole::Secondary),
+            (
+                ColorRole::OnSecondaryContainer,
+                ColorRole::SecondaryContainer,
+            ),
+            (ColorRole::OnTertiary, ColorRole::Tertiary),
+            (ColorRole::OnTertiaryContainer, ColorRole::TertiaryContainer),
+            (ColorRole::OnError, ColorRole::Error),
+            (ColorRole::OnErrorContainer, ColorRole::ErrorContainer),
+            (ColorRole::InverseOnSurface, ColorRole::InverseSurface),
+        ];
+        for text in [
+            ColorRole::OnSurface,
+            ColorRole::OnSurfaceVariant,
+            ColorRole::Primary,
+            ColorRole::Error,
+        ] {
+            pairs.extend(surfaces.map(|surface| (text, surface)));
+        }
+        pairs
+    }
+
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        Rgb::new(a.r(), a.g(), a.b()).contrast(Rgb::new(b.r(), b.g(), b.b()))
+    }
+
+    #[test]
+    fn every_text_role_reads_on_its_container_in_every_theme() {
+        let mut failures = Vec::new();
+        for palette in Catalog::load().themes() {
+            let colors = scheme(palette);
+            for (text, surface) in text_pairs() {
+                let ratio = contrast(colors.get(text), colors.get(surface));
+                if ratio < AA_TEXT {
+                    failures.push(format!(
+                        "{} ({:?}): {text:?} on {surface:?} is {ratio:.2}:1",
+                        palette.name, palette.mode
+                    ));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "below WCAG AA's {AA_TEXT}:1 for body text:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_catalogue_has_light_and_dark_themes_for_the_contrast_check() {
+        let themes = Catalog::load();
+        let modes: Vec<Mode> = themes.themes().iter().map(|theme| theme.mode).collect();
+        assert!(
+            modes.contains(&Mode::Light) && modes.contains(&Mode::Dark),
+            "the contrast check needs both modes to mean anything: {modes:?}"
+        );
+    }
+}

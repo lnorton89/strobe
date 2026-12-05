@@ -346,14 +346,8 @@ fn rail_at(
             grow + if lit { 7.0 } else { 6.0 },
             theme::rgb(if lit { theme.accent_hover } else { theme.text }),
         );
-        if response.has_focus() {
-            painter.circle_stroke(
-                handle,
-                grow + 9.0,
-                Stroke::new(1.5, theme::rgb(theme.accent)),
-            );
-        }
     }
+    widgets::focus_ring(ui, &response, CornerRadius::same(theme::RADIUS));
     (response, out)
 }
 
@@ -473,6 +467,7 @@ pub fn bar(
 
     let font = egui::TextStyle::Body.resolve(ui.style());
     paint_bar(ui, theme, &response, spec, *value, typing.is_none());
+    egui_material3::a11y::slider(&response, ui.is_enabled(), spec.label, f64::from(*value));
 
     if let Some(mut text) = typing {
         let field = Rect::from_min_max(
@@ -585,7 +580,7 @@ fn paint_bar(
         painter.rect_stroke(
             rect,
             radius,
-            Stroke::new(1.5, theme::rgb(theme.accent)),
+            Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent)),
             egui::StrokeKind::Inside,
         );
     }
@@ -1024,6 +1019,8 @@ fn toggle_row(
         scale,
         switch.x,
         mark_text(&marks).as_deref(),
+        // The row is the switch: Tab stops on it, Space flips it.
+        Sense::click(),
     );
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name.as_str()));
@@ -1081,10 +1078,11 @@ fn property_row(
     scale: Scale,
     widget: f32,
     mark: Option<&str>,
+    sense: Sense,
 ) -> Response {
     let height = scale.bar_height(theme::density());
     let size = Vec2::new(ui.available_width().max(48.0), height);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     let painter = ui.painter_at(rect);
     let radius = CornerRadius::same(BAR_RADIUS);
     painter.rect_filled(
@@ -1102,7 +1100,7 @@ fn property_row(
         painter.rect_stroke(
             rect,
             radius,
-            Stroke::new(1.5, theme::rgb(theme.accent)),
+            Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent)),
             egui::StrokeKind::Inside,
         );
     }
@@ -1233,6 +1231,14 @@ fn bang_row(
             right - label_right - SPACE_SM,
         );
     }
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        &display_name(&def.name),
+        None,
+        radius,
+    );
     pin_menu(&response, def, pins);
     if row_tip(response, def, &marks).clicked() {
         bank.press(index);
@@ -1291,6 +1297,14 @@ fn bang_button_sized(ui: &mut Ui, theme: &Palette, name: &str, height: f32) -> R
         galley,
         theme::rgb(text),
     );
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        name,
+        None,
+        CornerRadius::same(theme::RADIUS),
+    );
     response
 }
 
@@ -1321,6 +1335,8 @@ fn xy_row(
         scale,
         READOUT,
         mark_text(&marks).as_deref(),
+        // The pad below is the Tab stop; the row only carries the menu.
+        Sense::CLICK,
     );
     ui.painter().text(
         egui::pos2(row.rect.right() - SPACE_SM, row.rect.center().y),
@@ -1339,6 +1355,13 @@ fn xy_row(
     let pad = scale.pad_size(ui.available_width());
     let (rect, response) = ui.allocate_exact_size(pad, Sense::click_and_drag());
     let response = describe(response, def);
+    egui_material3::a11y::describe(
+        &response,
+        egui::Role::Slider,
+        ui.is_enabled(),
+        &display_name(&def.name),
+        None,
+    );
     if let Some(pos) = response.interact_pointer_pos() {
         let tx = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         let ty = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
@@ -1375,14 +1398,11 @@ fn xy_row(
     painter.rect_stroke(
         rect,
         CornerRadius::same(theme::RADIUS),
-        Stroke::new(
-            1.0,
-            theme::rgb(if response.has_focus() {
-                theme.accent
-            } else {
-                theme.border
-            }),
-        ),
+        if response.has_focus() {
+            Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent))
+        } else {
+            Stroke::new(1.0, theme::rgb(theme.border))
+        },
         egui::StrokeKind::Inside,
     );
     let at = egui::pos2(
@@ -1423,6 +1443,8 @@ fn color_row(
         scale,
         swatch_size.x + HEX_ROOM,
         mark_text(&marks).as_deref(),
+        // The swatch is the Tab stop; the row only carries the menu.
+        Sense::CLICK,
     );
     let slot = right_slot(row.rect, swatch_size);
     let channel = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -1469,6 +1491,7 @@ pub fn swatch(ui: &mut Ui, theme: &Palette, rgb: &mut [f32; 3], size: Vec2) -> R
         Stroke::new(1.0, theme::rgb(theme.border)),
         egui::StrokeKind::Outside,
     );
+    widgets::focus_ring(ui, &response, CornerRadius::same(2));
     response
 }
 
@@ -1511,7 +1534,16 @@ fn dropdown_row(
     let row = match segment_widths(&natural, room) {
         Some(cells) => {
             let total: f32 = cells.iter().sum();
-            let row = property_row(ui, theme, &name, scale, total, mark.as_deref());
+            let row = property_row(
+                ui,
+                theme,
+                &name,
+                scale,
+                total,
+                mark.as_deref(),
+                // Each segment is a Tab stop; the row only carries the menu.
+                Sense::CLICK,
+            );
             let slot = right_slot(row.rect, Vec2::new(total, height - 2.0));
             if let Some(option) = segments(ui, theme, slot, &def.labels, &cells, selected) {
                 bank.set(index, Some(0), &[option as f32]);
@@ -1520,7 +1552,16 @@ fn dropdown_row(
         }
         None => {
             let width = (ui.available_width() * 0.5).clamp(80.0, 200.0);
-            let row = property_row(ui, theme, &name, scale, width, mark.as_deref());
+            let row = property_row(
+                ui,
+                theme,
+                &name,
+                scale,
+                width,
+                mark.as_deref(),
+                // The select is the Tab stop; the row only carries the menu.
+                Sense::CLICK,
+            );
             let slot = right_slot(row.rect, Vec2::new(width, height - 4.0));
             let options: Vec<(usize, &str)> = def
                 .labels
@@ -1608,11 +1649,13 @@ fn segments(
         };
         painter.rect_filled(cell, CornerRadius::same(BAR_RADIUS - 2), fill);
         if response.has_focus() {
+            // Outside the cell, on the slot's own fill: inside, it would
+            // be the accent on the chosen cell's accent.
             painter.rect_stroke(
                 cell,
                 CornerRadius::same(BAR_RADIUS - 2),
-                Stroke::new(1.5, theme::rgb(theme.accent_hover)),
-                egui::StrokeKind::Inside,
+                Stroke::new(widgets::FOCUS_RING, theme::rgb(theme.accent)),
+                egui::StrokeKind::Outside,
             );
         }
         let ink = if on {

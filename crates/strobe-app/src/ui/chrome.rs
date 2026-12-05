@@ -367,10 +367,12 @@ pub fn title_bar(
 /// Registers the whole bar as a drag surface and double-click-to-maximise.
 fn drag_surface(ui: &mut Ui) {
     let rect = ui.max_rect();
+    // Clicks and drags, but no keyboard focus: the bar is a handle for the
+    // pointer, and a Tab stop on it would be one with nothing to do (U-10).
     let response = ui.interact(
         rect,
         ui.scope_id().with("drag-surface"),
-        Sense::click_and_drag(),
+        Sense::CLICK | Sense::DRAG,
     );
     if response.drag_started() {
         // Hands the drag to the window manager. See the module docs.
@@ -516,6 +518,14 @@ fn readout(
             theme::rgb(theme.text_muted),
         );
     }
+    widgets::accessible(
+        ui,
+        &response,
+        egui::Role::Button,
+        if text.is_empty() { tooltip } else { text },
+        None,
+        CornerRadius::same(theme::RADIUS),
+    );
     Some(response.on_hover_text(tooltip))
 }
 
@@ -729,7 +739,9 @@ fn resize_handles_in(ui: &mut Ui, rect: Rect) {
             .constrain(false)
             .fixed_pos(area.min)
             .show(ui.ctx(), |ui| {
-                let (_, response) = ui.allocate_exact_size(area.size(), Sense::click_and_drag());
+                // Not focusable: the window's border is the pointer's, and
+                // Tab has nothing to do there (U-10).
+                let (_, response) = ui.allocate_exact_size(area.size(), Sense::CLICK | Sense::DRAG);
                 // The eight rectangles are disjoint, so geometric hit testing
                 // is unambiguous and more reliable than asking egui which
                 // widget owns the pointer.

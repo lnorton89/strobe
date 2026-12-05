@@ -24,10 +24,12 @@
 //! - [`crash`]: native crashes (driver access violations, stack overflows,
 //!   aborts) are caught and a minidump is written by a second process.
 //! - [`diag`]: the `--diagnose` report.
+//! - [`accessibility`]: the system's own reduced-motion setting, which the
+//!   control window follows until the operator chooses (D715).
 //!
 //! [`init`] wires up the first four in the right order. The only unsafe
 //! code is in [`native`]: the crash handler's callback, and on Windows the
-//! power request.
+//! power request and the animation setting.
 //!
 //! ## Integration, in order
 //!
@@ -48,6 +50,7 @@
 //! }
 //! ```
 
+pub mod accessibility;
 pub mod buildinfo;
 pub mod clock;
 pub mod context;

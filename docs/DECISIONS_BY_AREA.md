@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-58 decision(s).
+59 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -86,6 +86,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 - [D620](decisions/D620.md): the editor's atomic save cleans up after a failed rename, and backup names cannot climb out
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
+- [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 - [D725](decisions/D725.md): a desktop viewer whose control rows are easing asks the app for its next frame
 - [D726](decisions/D726.md): the viewer merges a frame's pointer moves before the worker's queue, and a full queue drops a move
 - [D727](decisions/D727.md): a trusted reconnect starts a new session, without the last one's rows or controls
@@ -185,7 +186,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-diag
 
-19 decision(s).
+20 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -206,6 +207,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D556](decisions/D556.md): the computer and display stay awake while the output is fullscreen
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
+- [D715](decisions/D715.md): Every focus stop in the control window has a name and a visible ring, reduced motion follows the system, and the theme's text roles are held to WCAG AA
 
 ## strobe-forge
 
@@ -271,7 +273,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-io
 
-6 decision(s).
+7 decision(s).
 
 - [D170](decisions/D170.md): show control is one crate, `strobe-io`, that depends on `strobe-scene` and nothing that draws
 - [D209](decisions/D209.md): OSC feedback sends what changed, on the listener's own addresses, from a thread of its own
@@ -279,6 +281,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D539](decisions/D539.md): property tests over untrusted input, weekly machete and coverage, and the decisions indexed by crate
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
+- [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 
 ## strobe-output
 
@@ -341,7 +344,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-scene
 
-36 decision(s).
+38 decision(s).
 
 - [D61](decisions/D61.md): audio is the app's, started on a thread, falls back to synthetic by capture state
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
@@ -379,6 +382,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D702](decisions/D702.md): `bang smooth` peaks on the pressed frame and decays at the smoothing step
 - [D703](decisions/D703.md): transitions repeat hard values and fade families exponentially, as Synesthesia does
 - [D704](decisions/D704.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
+- [D720](decisions/D720.md): A control write allocates nothing
+- [D721](decisions/D721.md): A scene value too large for an f32 loads as 0, with a warning
 
 ## strobe-script
 
