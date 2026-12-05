@@ -74,7 +74,7 @@ CI's jobs run the very same lanes, `cargo --locked xtask ci --strict
 <lanes>`, so the commands are written once, in `crates/xtask/src/ci.rs`
 (D533): `fmt`, `lint` (the workflows and scripts: actionlint and
 shellcheck on Linux, PSScriptAnalyzer on Windows), `check` (clippy; on
-Linux also three crates without their default features, the browser
+Linux also five crates without their default features, the browser
 engine for wasm32, rustdoc and the Windows cross-check), `test`, `deny`,
 `generated` (the changelog, icon, credits and decisions-index checks),
 `render` (Linux: the app on Xvfb, the scene library in both dialects and
@@ -114,8 +114,9 @@ Lints and `crates/strobe-conventions` fail the build for:
   that doesn't match its path;
 - `unwrap`, `expect`, `panic!`, `todo!`, or `unreachable!` anywhere,
   including tests;
-- `unsafe` outside `crates/strobe-gfx/src/gl/` and
-  `crates/strobe-diag/src/native.rs`, more than one unsafe operation in a
+- `unsafe` outside `crates/strobe-gfx/src/gl/`,
+  `crates/strobe-diag/src/native.rs` and `strobe-output`'s two Spout files
+  (`spout.rs`, `spout_receive.rs`, D571), more than one unsafe operation in a
   function, a `pub unsafe fn`, or unsafe in a test;
 - a crate that depends on one its layer must not (D541);
 - a relative Markdown link that does not resolve, or a cited decision with
@@ -232,7 +233,7 @@ to one commit and works from that SHA throughout, checks the tag
 against `Cargo.toml`, runs all of `ci.yml` on that commit (D521), creates a **draft** release whose notes are the
 changelog section, builds `strobe.exe` on Windows, and packages
 `strobe-<tag>-x86_64-pc-windows-msvc.zip` (the exe, the three ANGLE DLLs and the Vulkan loader for `--gl angle-vulkan`,
-and `LICENSES.chromium.html`, `scenes/`, README, LICENSE, `THIRD_PARTY.md`, and
+and `LICENSES.chromium.html`, Spout's `SpoutLibrary.dll` and `LICENSE.spout.txt` (D576), `scenes/`, README, LICENSE, `THIRD_PARTY.md`, and
 `THIRD-PARTY-NOTICES.txt` with every crate's licence text, written by
 `cargo xtask credits --notices`). Alongside it
 go a separate `-symbols.zip` holding `strobe.pdb` (keep it: it is what

@@ -146,7 +146,8 @@ which backend proved a claim.
   Mesa. NDI was then verified end to end with NDI 6 Tools installed: a
   receiver took 1280x720 at the show's 56 fps, first frame 0.43 s after
   connecting. **Left:** a Spout receiver application on screen, NDI to a
-  second machine, the T480's frame cost, and Spout or NDI input (M-06). A clean Spout feed, the
+  second machine and the T480's frame cost; input is its own entry below
+  (M-07, D575). A clean Spout feed, the
   picture before the post stage and never blacked out, is a second sender
   under its own name (D574). `strobe-bench --share` measures each path: at
   1080p on the RX 580 the NDI path costs the frame 0.54 ms of CPU, against
@@ -232,16 +233,13 @@ which backend proved a claim.
   projector and M26 a lock run out with its line (2026-10-17). Open: the snapshots'
   schedule on the venue machine (about three a day, 18:30-19:10).
 
-- **`pow` of a negative base on ANGLE (2026-10-15, D301), built, and it does
-  NOT fix the bug on hardware (AMD.md Task A15, RX 580): ANGLE gives the same
-  pixels with and without it, because Direct3D's `log2` also takes `|x|`.
-  The rewrite is harmless and stays; the redo (an explicit sign test giving
-  a real NaN) is parked until the owner asks for it:** the ES dialect writes `pow(x, y)` as `exp2(log2(x) * (y))`,
-  the native drivers' sequence, because Direct3D's compiler answers a negative
-  base with `|x|^y` (sprinkles stopped growing, a centre ring after 600 frames)
-  and folds `pow(x, 1.0)` (PLUS black). Integer powers of 2 or more and literal
-  bases keep `pow`; desktop is unchanged. Open: AMD.md Task A15 (the probe,
-  the corpus black lists, sprinkles and PLUS on native and ANGLE) and Q28.
+- **`pow` of a negative base on ANGLE (2026-10-15, D301; redone
+  2026-12-02, D700):** D301's ES spelling `exp2(log2(x) * (y))` did not fix
+  the bug on hardware (AMD.md Task A15, RX 580), because Direct3D folds it
+  back and takes `log2` of `|x|`. The ES dialect now writes `strobe_pow`,
+  which returns a NaN built from its bits for a negative base (R24).
+  `sprinkles` on ANGLE now matches native exactly and `PLUS` draws its grid
+  instead of black; desktop is unchanged. Open: Intel and ANGLE-Vulkan.
 
 - **Six heavy scenes made cheaper for the venue's Vega 3 (2026-10-15, D310),
   measured on the Vega 3 at 1080p (MINIPC.md Task M17, 2026-10-16): 04
@@ -379,12 +377,13 @@ which backend proved a claim.
   from `scenes/` and the website.
 
 - **Perform UI stage 2** (see item 2): the panes built in stage 1 hold the
-  generated-controls review (D202, D219); the full Playlist workspace is
-  still to come.
+  generated-controls review (D202, D219); the Playlist workspace's authoring
+  is built (U-07, D213, D224, D229-D231, D714), left only for a person's
+  80-cue run.
 - **LAN remote v1 (D250-D254), built, not yet on a phone:** an opt-in
   listener in `strobe-remote` on its own threads, serving a one-file
-  controller page and a WebSocket with protocol v1; pairing with a one-use
-  code and desktop approval; rotating per-client tokens kept as digests,
+  controller page and a WebSocket with protocol v1; pairing by name with
+  desktop approval and no code (D468, D469); rotating per-client tokens kept as digests,
   revocable; Host, Origin, size, rate, idle and slow-client limits with
   adversarial tests over real sockets; drained by the app once a frame, with
   "Remote on" and a Stop button in the title bar. Next: real Android and iOS
@@ -420,9 +419,11 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
      and the unavailable, broken, learning and conflict states~~ (built,
      D175; the range and colour editor and pinning from the Inspector are
      built, D210; a shortcut and smoothing per macro are built, D227 and
-     D228);
-   - the Playlist workspace (LIST) with real cues, NEXT and remaining
-     time, and Hold wired to it (the LIST pane is built, D157); ~~the Editor
+     D228; reorder, target resolution and the conflict, unavailable and
+     broken rows, D713);
+   - ~~the Playlist workspace (LIST) with real cues, NEXT and remaining
+     time, and Hold wired to it~~ (built: the LIST pane, D157, real Hold,
+     D150-D158, and its authoring, U-07, D714); ~~the Editor
      (EDIT) workspace~~ (built, D204) and a full Mappings workspace (the MAP pane with MIDI
      and OSC Learn is built, D177);
    - ~~the generated-controls review panel~~ (built: D202, and keep, drop
@@ -480,7 +481,8 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
      the raw energy; D237: song changes, from a gap or a new tempo;
      thresholds still to tune on real sets);
    - the Playlist **workspace** proper: ~~the selected cue's inheritance
-     inspector and its edits~~ (built, D213); ~~multi-select edits, drag
+     inspector and its edits~~ (built, D213, and over the whole selection
+     with mixed fields and unsaved marks, D714); ~~multi-select edits, drag
      from the library, pasted Shadertoy URLs, comment-keeping save~~
      (built, D224, D229-D231);
    - ~~real tags in the scene format, so Generate can pick by tag~~ (built:
@@ -508,8 +510,10 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
      (`crates/strobe-gfx/tests/post.rs`) and under Xvfb with a script
      (`docs/images/post/`). **Its cost on an HD 4000 / the T480 is
      unmeasured.** `Limit Colors` is built and meta values carry across
-     scenes (D207); `Alpha Channel` waits for an output that carries alpha
-     (NDI, Phase 7).
+     scenes (D207); since D578 the stage follows Synesthesia's order,
+     methods and names (C-01). `Alpha Channel` still waits for an output
+     that carries alpha: NDI goes out as UYVY (D570), so it is planned with
+     C-01's media group ([research/c01-media-group.md](research/c01-media-group.md)).
    - [x] `textureFinalPass` through an asynchronous PBO readback, two frames
      late, never a stall (D162, Q14). Checked on llvmpipe, and on the T480
      on native and ANGLE/D3D11 with `strobe-bench --readback` (D245, Task 33).
@@ -542,9 +546,9 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    *Left:*
    - **MIDI on real hardware** (a controller on the T480): port names,
      hot-plug timing, a device another program holds open on WinMM, message
-     rates. Nothing here has seen a controller (D171, Q23);
-   - ~~an OSC **output** for feedback~~ (built, D209); a MIDI output (needs a
-     device to test against);
+     rates. Nothing here has seen a controller (D171, P-04);
+   - ~~an OSC **output** for feedback~~ (built, D209); ~~a MIDI output~~
+     (built, D257; not yet seen on a device, P-05);
    - ~~Synesthesia's OSC address layout~~ (built: its addresses are
      aliases where they mean the same, D234);
    - ~~macro range and colour editors, pinning from the Controls pane~~
@@ -575,7 +579,8 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    story on Android and iOS, because a LAN IP over plain HTTP is not a
    secure context. *Accept:* Phase 0 to 2 of the research doc, including
    real-device tests and a T480 soak with no frame-time regression.
-8. **Media and cubemaps**, then song-change transitions, then NDI out.
+8. **Media and cubemaps**, then song-change transitions, then NDI out
+   (NDI and Spout output and input built since, D570-D575, M-06, M-07).
    *Built (D185, D186), 2026-10-11:* cube maps from six faces or a
    strip/cross picture, with a missing one reading black and reported through
    the failure path; `syn_Media` as a still or an image sequence (a `MEDIA`
@@ -665,9 +670,10 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
      lavapipe). ANGLE's Metal backend is the macOS answer, and needs an EGL
      provider of our own because glutin has no EGL on Apple.
    - See [research/angle-backends.md](research/angle-backends.md).
-   - **Next:** backlog G-05 to G-07 (ANGLE-Vulkan on the T480 and TORNADO,
-     a backend-type choice in `--gl`, ANGLE-Metal on a Mac). A new
-     renderer (G-04) stays deferred.
+   - **Next:** backlog G-07, ANGLE-Metal on a Mac. ANGLE-Vulkan has run on
+     TORNADO and the T480 (G-05) and `--gl angle-d3d11|angle-vulkan|angle-gl`
+     chooses the backend (G-06), both D485. A new renderer (G-04) stays
+     deferred.
 
 ### Auto-generated controls (stage 1 built)
 
@@ -755,10 +761,10 @@ never per frame.
 | 2 | JavaScript API | Integrated (D62). `meta/` writes land in a meta bank (D160) that the output post stage and audio gains read (D180, D184); `textureFinalPass` is an asynchronous readback (D162); late uniforms are refused (D161). |
 | 3 | Audio | Integrated (D61). The bench still uses the synthetic stand-in. |
 | 4 | Shadertoy import | The converter (D90-D95), acquisition (REST client, texture downloader, localhost listener), the Import panel, file drop and the userscript (D110-D117) are built, auto-generated controls with their review in the app (D123-D126, D202, D219), drops routed by kind (D218) and a URL on a playlist cue (D229). batch import (D235); other scene folders listed in place (D538), replacing the watched folder (D240); batch import of exports, a watched drop folder and per-shader results with thumbnails and diagnostics (D712). Open: live-site verification (Q19), a real OS drop by a person. |
-| 5 | Playlists | The pure core (D73-D77), the app integration (D150-D158), cue editing with inheritance shown (D213), media per cue (D217), drag, disable, multi-select, URL import and comment-keeping save (D224, D229-D231), and audio-event advance (D226, D237) are built. Verified on the T480 (Tasks 14, 26). Open: hearing the downbeat estimate (D233) and the audio events on real music. |
-| 6 | Presets, MIDI, OSC, hotkeys | Built (D170-D179): `strobe-io`, presets and fav slots, the MAP pane, macros stage 2, hotkeys, a hotkey editor (D208), OSC feedback (D209), macro reach and colour (D210), the preset media channel (D223), and a glide and a key per macro (D227, D228). Open: a controller on the T480, MIDI output. |
+| 5 | Playlists | The pure core (D73-D77), the app integration (D150-D158), cue editing with inheritance shown (D213), media per cue (D217), drag, disable, multi-select, URL import and comment-keeping save (D224, D229-D231), the inheritance inspector over a selection (D714), and audio-event advance (D226, D237) are built. Verified on the T480 (Tasks 14, 26). Open: hearing the downbeat estimate (D233) and the audio events on real music. |
+| 6 | Presets, MIDI, OSC, hotkeys | Built (D170-D179): `strobe-io`, presets and fav slots, the MAP pane, macros stage 2, hotkeys, a hotkey editor (D208), OSC feedback (D209), macro reach and colour (D210), the preset media channel (D223), a glide and a key per macro (D227, D228), MIDI feedback output (D257) and the macro editor's reorder and target states (D713). Open: a controller on the T480. |
 | 7b | LAN remote / PWA | LAN web remote v1 built (D232, D236, D250-D254): listener, pairing, tokens, revocation, abuse limits, the controller page, the app integration with a kill switch, and the user guide's section. Tested over loopback sockets only. Next: real phones over Wi-Fi, the Windows firewall prompt, the T480 soak; the installed web app (D517) on real phones through the HTTPS proxy. See [REMOTE_CONTROL_PWA_RESEARCH.md](REMOTE_CONTROL_PWA_RESEARCH.md). |
-| 7 | NDI, media input, song-change transitions | Media stills and image sequences (D186), chosen in the Inspector, per cue and per preset (D217, D223), bounded by shrinking (D225); breakdown and drop detection (D226) and song changes (D237) feed playlists. A webcam behind `syn_Media` is built on Windows (D528), not yet seen with a camera; video and NDI are open. `HARD`/`SMOOTH_TRANSITIONS` change on a song change or the `new_song` command (D489); measured against Synesthesia 1.25.4 on 2026-12-02, hard ones now repeat and families fade exponentially (D703). The first probe run (`tools/syn-probes`) also fixed `bang smooth` (D702), dropdown and untyped-control shapes (D704) and two script globals (D705). |
+| 7 | NDI, media input, song-change transitions | Media stills and image sequences (D186), chosen in the Inspector, per cue and per preset (D217, D223), bounded by shrinking (D225); breakdown and drop detection (D226) and song changes (D237) feed playlists. A webcam behind `syn_Media` is built on Windows (D528), not yet seen with a camera; NDI and Spout output and input are built (D570-D575); video is open. `HARD`/`SMOOTH_TRANSITIONS` change on a song change or the `new_song` command (D489); measured against Synesthesia 1.25.4 on 2026-12-02, hard ones now repeat and families fade exponentially (D703). The first probe run (`tools/syn-probes`) also fixed `bang smooth` (D702), dropdown and untyped-control shapes (D704) and two script globals (D705). |
 
 ## Known gaps in what exists
 

@@ -1,6 +1,6 @@
 # Strobe status and gap audit
 
-_Last reconciled: 2026-10-13 against the current roadmap and the comprehensive
+_Last reconciled: 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 
 This is an implementation handoff, not a claim that every platform path
@@ -564,12 +564,22 @@ checked and not committed. Interaction was driven with xdotool.
 - [x] OSC feedback out (D209). Evidence: `strobe-io` `feedback` tests,
   and the app under Xvfb sending its state to a Python listener and
   following a control set over OSC. Not yet: a real TouchOSC layout, and
-  MIDI output.
+  MIDI output on a device (built, D257, P-05).
 - [x] Synesthesia's OSC input addresses where they mean the same (D234):
   `/controls/scene|meta/<name>`, `/controls/global/<type>/<n>`, two or three
   numbers to a whole pad or colour, `/favslots/<n>`, `/playlist/...`.
   Evidence: `strobe-io` `osc` and `engine` tests, and T480 Task 31 over
   UDP, each address with the feedback it produced.
+- [x] Synesthesia's `/presets <name>` recalls a preset (P-08, R23),
+  rewritten to `/strobe/preset/<name>` as it is decoded. Evidence:
+  `strobe-io` `osc` `synesthesias_presets_with_a_name_reaches_strobes_preset`.
+  Not yet: `/scenes`, `/presets/new`, `/playlist/select` and `/media/name`,
+  which have no Strobe target.
+- [x] Audio clocks carry on across a microphone drop (D701, P-09): the
+  synthetic track on one run-wide clock, and every band and beat clock
+  continuous across each switch of source. Evidence: `strobe-app` `audio`
+  `every_clock_carries_on_across_live_to_synthetic_to_live_an_hour_in`. Not
+  yet: a real device unplugged mid-show (R-01).
 - [x] Audio-structure inputs to the playlist (D226, D233, D237): breakdowns
   and drops, a downbeat estimate that moves the bar lines when sure, and
   song changes from a gap or a new tempo. Evidence: `strobe-audio`
@@ -592,6 +602,34 @@ checked and not committed. Interaction was driven with xdotool.
   decisions' tests and the shell's every-size checks; a macro's key and
   glide on the T480 (Task 29). Not yet: a person using them with a MIDI
   controller (P-04, P-07).
+- [x] The Performance Macro editor (D713, U-04): reorder by arrows or a
+  drag in MAP, saved; each row's reach and the name it resolved through;
+  Conflict, Unavailable and Broken rows kept across a restart, and an
+  unreadable macro costing nothing else in `show-control.json`. Evidence:
+  `strobe-io` `macros` and `config` tests, and `strobe-app` `remote` (order
+  and states after a restart). Not yet: the drag and the keyboard path by a
+  person on Windows.
+- [x] The cue card as an inheritance inspector over the selection (D714,
+  U-07): Overridden, Inherited or Mixed per field with an Inherit reset, a
+  Shadertoy link pasted over the cue list imported after the selected cue,
+  and unsaved marks. Evidence: `strobe_playlist::inspect` tests,
+  `show::paste` tests, and `ui::shell_tests`
+  (`a_shadertoy_link_pasted_on_the_cue_list_is_imported_after_the_cue` and
+  the two-cue card scenario at every size). Not yet: the 80-cue,
+  two-minute authoring run by a person.
+- [x] Keyboard focus and reduced motion (D715, U-10): every Tab stop named
+  in egui's AccessKit tree and ringed, reduced motion following Windows'
+  animation setting or `STROBE_REDUCED_MOTION`, and every M3 text role at
+  4.5:1 on its container in every theme. Evidence: `ui::shell_tests`
+  `tab_walks_every_view_and_each_stop_is_named_and_ringed` and
+  `focus_moves_in_reading_order_and_shift_tab_retraces_it`, and `ui::m3`
+  `every_text_role_reads_on_its_container_in_every_theme`. Not yet: a
+  person's keyboard pass on Windows; no screen reader hears it, since the
+  AccessKit platform adapter is off.
+- [x] The control window drawn with Material 3 widgets from the
+  egui-material3 fork in Strobe's theme colours (D710). Evidence: the
+  shell tests at every size, `no_text_is_drawn_over_other_text_at_any_size`
+  among them. Not yet: a person's look on the T480.
 - [x] The UI rebuilt from a screenshot review (2026-10-23 to 2026-10-26,
   docs/UI_REVIEW.md, D464-D484): one form grammar for every pane, Settings
   as pages with search, the rail in words with Controls as a view and no
@@ -806,6 +844,18 @@ they apply, and explicit supported, degraded or unsupported claims.
   kept), and two runs give byte-identical reports. `auto` falls back to the
   window, and says so. Native and ANGLE keep the same 7 controls in the
   same order, with a largest score difference of 0.00008.
+- [x] Shadertoy's clocks and audio as its player gives them (D701, D711,
+  I-08, I-09): `iTime` summed on the host in f64 (`strobe_ImportClock`),
+  `iSampleRate` the analyser's rate (`strobe_SampleRate`, 44100 without
+  one or in a `const`), and the audio slice through a Blackman window with
+  linear 0.8 smoothing. Evidence: `strobe_shadertoy::convert`
+  `the_host_import_clock_keeps_a_slow_speed_hours_in`, `tests/render.rs`
+  `i_sample_rate_is_the_analysers_rate_and_44100_without_one` (both
+  dialects), `tests/convert.rs`
+  `i_sample_rate_reads_the_hosts_rate_except_in_a_const`, and `strobe-audio`
+  `the_blackman_slice_from_the_hann_spectrum_is_a_blackman_transform`. Not
+  yet: side by side with Shadertoy on a track. Imports converted earlier
+  keep their baked clock and 44100 until re-imported.
 - [ ] A real file drop (X11 and Windows). The typed path runs the same job.
 - [x] Generate controls from the app (D202): the Inspector button or the
   palette starts `strobe --generate-controls` as a worker. The show keeps
@@ -886,8 +936,12 @@ survives export.
   as the native drivers run it (`exp2(log2(x) * (y))`), because ANGLE's
   `|x|^y` for a negative base stopped sprinkles growing and its fold of
   `pow(x, 1.0)` turned PLUS black. Unit, assembly and both-dialect render
-  tests pass and llvmpipe's corpus black lists are unchanged; the ANGLE
-  picture itself is unverified until AMD Task A15 runs.
+  tests pass and llvmpipe's corpus black lists are unchanged. AMD Task A15
+  then found Direct3D folds that rewrite back (R24), so **D700
+  (2026-12-02)** writes `strobe_pow` with an explicit NaN instead: on the
+  RX 580 `sprinkles` on ANGLE matches native exactly and `PLUS` draws its
+  grid instead of black ([decisions/D700.md](decisions/D700.md)). Not yet:
+  Intel, and ANGLE-Vulkan.
 - [x] **Synesthesia 1.25.4's own install on TORNADO** (T25, 2026-10-26):
   `cargo xtask corpus` over its 87 `release` scenes and the welcome scene,
   read in place with scripts on: 88 of 88 on native NVIDIA and 88 of 88 on
