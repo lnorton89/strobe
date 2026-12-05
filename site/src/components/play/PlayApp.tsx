@@ -49,6 +49,8 @@ import {
   parseScene,
   presetFile,
   presetName,
+  addressAfterEdit,
+  makeLatest,
   readZip,
   sharedIdFromPath,
   uploadShare,
@@ -217,6 +219,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
 
   const live = useRef<LiveAudio | null>(null);
   const worker = useRef<Worker | null>(null);
+  /** Which compile is newest: a slow one finding it has been overtaken stops. */
+  const compiles = useRef(makeLatest());
   const awaiting = useRef<number | null>(null);
   const controlsDirty = useRef(false);
   /** The script reads the picture, so each frame message carries it. */
@@ -293,6 +297,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       // scene as it then is.
       if (!made || contextLost.current) return;
       stopScript();
+      const mine = compiles.current.begin();
       setScriptError(null);
       readsFinal.current = false;
       let extras: [string, number][] = [];
@@ -330,8 +335,10 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
           if (loaded.error) setScriptError(loaded.error);
         }
       }
-      // The script takes a while to load, and the context can go meanwhile.
-      if (contextLost.current || engine.current !== made) {
+      // The script takes a while to load; the context can go meanwhile, or a
+      // newer compile can start, which owns the scene now. This one's worker
+      // was never kept, so nothing else will stop it.
+      if (contextLost.current || engine.current !== made || !compiles.current.isCurrent(mine)) {
         script?.terminate();
         return;
       }
@@ -705,6 +712,10 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   }, [stopGenerate]);
 
   const edit = useCallback((file: string, text: string) => {
+    // Local edits win over the address: a reload must not bring the shared
+    // scene back over what this browser autosaved.
+    const away = addressAfterEdit(window.location.pathname, window.location.hash);
+    if (away !== undefined) history.replaceState(null, "", away);
     setScene((old) => (old ? { ...old, files: { ...old.files, [file]: text } } : old));
   }, []);
 
