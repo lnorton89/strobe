@@ -172,6 +172,8 @@ struct Compiled {
     time: Loc,
     framecount: Loc,
     date: Loc,
+    /// `strobe_VrEye`, `strobe_VrBasis` and `strobe_VrTan` (D761).
+    vr: [Loc; 3],
     fit_or_fill: Loc,
     import_clock: Loc,
     sample_rate: Loc,
@@ -248,6 +250,9 @@ pub struct ScenePlayer {
     /// What `strobe_Date` holds, when the host has set it; otherwise the
     /// player reads the wall clock (UTC) each frame.
     date: Option<[f32; 4]>,
+    /// The headset eye this player draws for in VR's immersive mode (D761),
+    /// or `None` for the plain forward camera.
+    view: Option<crate::vr::Eye>,
     /// The Fit or Fill meta control (`_Fit_or_Fill`): fill (cover) unless
     /// the host says fit (D578).
     fill: bool,
@@ -576,6 +581,7 @@ impl ScenePlayer {
             problems,
             audio,
             date: None,
+            view: None,
             fill: true,
             import_clock: None,
             sample_rate: 0.0,
@@ -859,6 +865,36 @@ impl ScenePlayer {
     /// this every frame; tests call it to render deterministic frames.
     pub fn set_date(&mut self, date: [f32; 4]) {
         self.date = Some(date);
+    }
+
+    /// Sets the headset eye this player draws for (D761): `strobe_VrOrigin`
+    /// and `strobe_VrDir` give its rays and `strobe_VrActive` is true. `None`
+    /// (the default) is a forward camera at the origin, 60° high, so a scene
+    /// written for VR also plays on a screen.
+    pub fn set_view(&mut self, view: Option<crate::vr::Eye>) {
+        self.view = view;
+    }
+
+    /// The VR eye uniforms for a pass `size` pixels big.
+    fn set_view_uniforms(&self, gl: &Gl, program: &Compiled, size: [i32; 2]) {
+        let [eye, basis, tangents] = &program.vr;
+        if eye.is_none() && basis.is_none() && tangents.is_none() {
+            return;
+        }
+        let view = self
+            .view
+            .unwrap_or_else(|| crate::vr::Eye::screen_camera(size));
+        if let Some(loc) = eye {
+            let [x, y, z] = view.position;
+            let active = if self.view.is_some() { 1.0 } else { 0.0 };
+            gl.uniform_vec4(loc, [x, y, z, active]);
+        }
+        if let Some(loc) = basis {
+            gl.uniform_mat3(loc, &view.basis());
+        }
+        if let Some(loc) = tangents {
+            gl.uniform_vec4(loc, view.tangents);
+        }
     }
 
     /// Sets the Fit or Fill meta control, which `_ratioFix` and the media
@@ -1372,6 +1408,7 @@ impl ScenePlayer {
         if let Some(loc) = &program.date {
             gl.uniform_vec4(loc, self.date.unwrap_or_else(wall_clock_date));
         }
+        self.set_view_uniforms(gl, program, size);
         if let Some(loc) = &program.fit_or_fill {
             gl.uniform_f32(loc, f32::from(u8::from(self.fill)));
         }
@@ -1797,6 +1834,11 @@ fn finish_program(
         time: loc("TIME"),
         framecount: loc("FRAMECOUNT"),
         date: loc("strobe_Date"),
+        vr: [
+            loc("strobe_VrEye"),
+            loc("strobe_VrBasis"),
+            loc("strobe_VrTan"),
+        ],
         fit_or_fill: loc("_Fit_or_Fill"),
         import_clock: loc("strobe_ImportClock"),
         sample_rate: loc("strobe_SampleRate"),

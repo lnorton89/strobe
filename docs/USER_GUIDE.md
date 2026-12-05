@@ -201,6 +201,10 @@ Scenes react to sound through the default **recording** device.
 
 ## The output
 
+- **In a VR headset** (experimental, only in a build you make yourself
+  with `--features vr`): see [VR.md](VR.md) for the Vive Pro setup, the
+  screen, dome, sphere and immersive modes, and the three scenes made for
+  VR.
 - **Show output** / F11 as above. **Blackout** (B, or the button) darkens
   the output while the scene keeps running in the preview.
 - For a machine that starts Strobe by itself (a venue PC), put the output

@@ -239,6 +239,11 @@ impl Performance {
         self.apply_period();
     }
 
+    /// Whether the output's swap waits for vertical blank, as last recorded.
+    pub fn vsync(&self) -> bool {
+        self.vsync
+    }
+
     /// The cadence presented frames are judged against, while missed
     /// refreshes are being watched (D314).
     pub fn cadence_ms(&self) -> Option<f32> {

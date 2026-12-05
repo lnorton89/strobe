@@ -19,6 +19,10 @@
 //! The `native` feature (on by default) adds the context providers and the
 //! [`offscreen`] worker. Without it the crate builds for `wasm32`, where
 //! `gl::Gl::from_webgl2` wraps a browser canvas's context (D524).
+//!
+//! The `xr` feature (off by default, experimental) adds `gl::xr`, VR output
+//! through OpenXR; [`vr`] draws what each eye sees and is always built, so
+//! its geometry and program are tested everywhere (D760).
 
 pub mod adaptive;
 pub mod assets;
@@ -40,6 +44,8 @@ pub mod readback;
 pub mod share;
 pub mod skip;
 pub mod timing;
+pub mod vr;
+pub mod vr_label;
 
 pub use assets::{AssetProblem, MediaRequest};
 pub use caps::{Caps, FloatPrecision};

@@ -82,6 +82,11 @@ is a non-blocking timer-query read (D64).
 | `GpuTimer` | A four-slot ring of `GL_TIME_ELAPSED` queries read without ever waiting. |
 | `adaptive::AdaptiveScale` | Pure controller: GPU milliseconds in, render scale out. |
 | `gl::debug` | `enable_debug_output(&mut Gl, DebugLevel)` routes `KHR_debug` messages to the `log` target `gl_driver`. |
+| `vr` (`Surround`, `Eye`, `Placement`, `Shape`, `Mode`, `surface_uv`, `asks_for_rays`) | What each eye of a headset sees (D760, D761): `Surround::draw` is one full-screen pass per eye that casts the eye's rays onto a cylindrical screen, a tilted fisheye dome or a mirrored sphere; `Surround::present` copies an eye that rendered itself. `Eye::screen_camera` is the forward camera a VR scene sees on a screen; `asks_for_rays` says whether a scene calls `strobe_VrOrigin`/`strobe_VrDir`. `surface_uv` is the surface mapping on the CPU, for tests. Always built; it talks to no headset. |
+| `ScenePlayer::set_view` | The headset eye a player draws for in immersive mode (D761), or `None` for the forward camera: sets `strobe_VrEye`, `strobe_VrBasis` and `strobe_VrTan`, whose locations are resolved at link time. |
+| `gl::xr::XrOutput`, `Frame`, `Step` (the `xr` feature) | Experimental VR output through OpenXR (D760), off unless asked for: `open(&Gl)` loads Khronos's loader at run time and makes a session on the current WGL context with a swapchain per eye; `frame(draw)` waits for the headset's slot (it blocks: that paces a headset), calls `draw` per eye with `Step::Render` and then `Step::Present` with the eye's framebuffer bound, and submits one projection layer. Native WGL only. |
+| `gl::xr::Hand`, `XrOutput::hands`, `pulse`, `recentre`, `head` | The controllers (D762): an action set bound for the Vive wand, Index and Touch, read once a frame into two `Hand`s (trigger, trackpad, touch, click, grip, menu); a haptic pulse per hand; a recentre that draws every eye relative to Strobe's own `vr::Origin`, leaving the poses handed to the compositor untouched. |
+| `vr_label` (`Label`, `rasterize`), `vr::Overlay` | The label the controllers write (D762): two lines and a value bar from a built-in 5x7 font, rasterised on the CPU and uploaded only when its words change, then hung in the headset's space and drawn by `Surround` in the eye pass itself. |
 
 ## Usage
 
@@ -213,6 +218,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   data (Q14) comes from the asynchronous readback (D162), verified on
   llvmpipe in both dialects and on the T480's window context on native and
   ANGLE (C-04, Task 33, D245).
+- VR output (`gl::xr`, the `xr` feature, D760, D761), immersive mode included, is experimental and has not been seen in a headset (backlog M-08).
 - macOS is not built yet: glutin compiles its EGL backend out on Apple
   targets and there is no CGL headless provider (D55; backlog G-07).
 - The audio textures' layout is unverified against real Synesthesia (Q10,

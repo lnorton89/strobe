@@ -431,6 +431,10 @@ struct Stack {
     /// The share stage and the Spout sender (D573): bound to this context,
     /// so they sit before it and go with it.
     share: crate::output::GpuShare,
+    /// The experimental VR output's program and session (D760): bound to
+    /// this context, so they sit before it and go with it.
+    #[cfg(feature = "vr")]
+    vr: crate::vr::VrGpu,
     /// Owns GL timer queries, so it sits before the context in drop order.
     perf: Performance,
     ui: UiHost,
@@ -526,6 +530,8 @@ impl Stack {
             compositor,
             post,
             share: crate::output::GpuShare::default(),
+            #[cfg(feature = "vr")]
+            vr: crate::vr::VrGpu::default(),
             perf,
             ui,
             control,
@@ -560,6 +566,8 @@ impl Stack {
             compositor,
             post,
             share,
+            #[cfg(feature = "vr")]
+            vr,
             mut perf,
             mut ui,
             control,
@@ -584,6 +592,8 @@ impl Stack {
             drop(compositor);
             drop(post);
             share.abandon();
+            #[cfg(feature = "vr")]
+            vr.abandon();
             drop(perf);
             ui.abandon();
         } else {
@@ -595,6 +605,8 @@ impl Stack {
             drop(compositor);
             drop(post);
             drop(share);
+            #[cfg(feature = "vr")]
+            drop(vr);
             perf.release();
             drop(perf);
             ui.destroy();
@@ -880,6 +892,9 @@ struct Running {
     picker: crate::picker::Picker,
     /// The Spout and NDI senders this run has open (D570).
     share: crate::output::Sharing,
+    /// The experimental VR output `--vr` asked for (D760).
+    #[cfg(feature = "vr")]
+    vr: Option<crate::vr::Vr>,
     desktop_capture: crate::desktop::Capture,
     desktop_input: crate::desktop::HostInput,
     desktop_events: Vec<strobe_remote::desktop::Input>,
@@ -1110,6 +1125,8 @@ impl Running {
             lan_scan: LanScan::default(),
             picker: crate::picker::Picker::default(),
             share: crate::output::Sharing::new(),
+            #[cfg(feature = "vr")]
+            vr: crate::vr::Vr::from_cli(cli),
             desktop_capture: crate::desktop::Capture::default(),
             desktop_input: crate::desktop::HostInput::default(),
             desktop_events: Vec::with_capacity(129),
@@ -1597,6 +1614,11 @@ impl Running {
         running.ui_state.thumbs.forget_textures();
         // The Spout sender went with the old context (D573).
         running.share.context_changed();
+        // So did the VR session (D760).
+        #[cfg(feature = "vr")]
+        if let Some(vr) = running.vr.as_mut() {
+            vr.context_changed();
+        }
         running.stack.perf.resume_scale(carried.scale);
         running.refresh_monitors(event_loop);
         if let Some((source, playlist, point)) = reload {
@@ -1689,7 +1711,12 @@ impl Running {
         self.step_thumbnails();
         self.poll_generate();
         if now >= self.next_output {
-            if self.output_visible {
+            // A minimised output gets no `RedrawRequested`, so while a headset
+            // paces the loop its frames run from here as if it were hidden
+            // (D760); otherwise the headset would stall.
+            let size = self.stack.output.window().inner_size();
+            let unpaintable = size.width == 0 || size.height == 0;
+            if self.output_visible && !(unpaintable && self.vr_paces()) {
                 self.stack.output.window().request_redraw();
                 self.next_output = now + OUTPUT_PERIOD;
             } else {
@@ -1699,6 +1726,10 @@ impl Running {
                 self.scene_frame(Surface::Control);
                 self.next_output = (self.next_output + hidden_period(self.stack.perf.budget_ms()))
                     .max(Instant::now());
+                // A running headset paces the frame itself, in xrWaitFrame (D760).
+                if self.vr_paces() {
+                    self.next_output = Instant::now();
+                }
                 if self.rebuild.is_some() {
                     return Instant::now();
                 }
@@ -5634,6 +5665,13 @@ impl Running {
         let shown = surface == Surface::Output;
         let size = self.stack.output.window().inner_size();
         if size.width == 0 || size.height == 0 {
+            // A minimised output: the scene holds its last frame, but a
+            // headset that paces the loop still gets one, so it keeps
+            // tracking the head and blocks in xrWaitFrame (D760).
+            #[cfg(feature = "vr")]
+            if self.vr_paces() && self.make_current(surface) {
+                self.vr_frame(false);
+            }
             return;
         }
         if self.faults.lose_context_due(self.output_frames) {
@@ -5823,6 +5861,9 @@ impl Running {
             }
         }
         self.stats.finish(started.elapsed());
+        // After the frame's timing: the headset's wait is not the frame's cost.
+        #[cfg(feature = "vr")]
+        self.vr_frame(composited);
         if self.check_reset(started, surface) {
             return;
         }
@@ -5909,6 +5950,97 @@ impl Running {
         );
         if changed {
             self.copy_sharing_lines();
+        }
+    }
+
+    /// Draws this frame's picture in the headset when `--vr` asked for it
+    /// (D760): the same picture the senders get, black while the show is
+    /// blacked out or nothing plays. While the headset paces the loop the
+    /// output window's vsync is off, so two clocks do not block one frame.
+    /// Whether a headset paces the frame loop (D760).
+    #[cfg(feature = "vr")]
+    fn vr_paces(&self) -> bool {
+        self.vr.as_ref().is_some_and(crate::vr::Vr::paces)
+    }
+
+    /// Whether a headset paces the frame loop: never, in a build without VR.
+    #[cfg(not(feature = "vr"))]
+    fn vr_paces(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "vr")]
+    fn vr_frame(&mut self, composited: bool) {
+        let Some(vr) = self.vr.as_mut() else {
+            return;
+        };
+        let stack = &mut self.stack;
+        let idle = !composited && stack.session.is_none();
+        let picture = if self.posted && !idle {
+            stack.post.output_texture()
+        } else if composited {
+            stack.compositor.output_texture()
+        } else if let Some(session) = stack.session.as_ref() {
+            session.player.output_texture()
+        } else {
+            stack.post.output_texture()
+        };
+        // Immersive mode draws the live scene per eye, but not a transition's
+        // mix of two (D761).
+        let live = stack
+            .session
+            .as_ref()
+            .filter(|_| !composited && vr.immersive());
+        // The eyes get the output's look too: master, colour, mirrors.
+        let meta = live.map(|session| MetaValues::read(&session.meta));
+        let changed = vr.frame(
+            &mut stack.vr,
+            stack.gfx.gl(),
+            stack.gfx.caps(),
+            crate::vr::Picture {
+                flat: picture,
+                black: self.blackout || idle,
+                live,
+                meta,
+            },
+            &mut self.audio,
+            Instant::now(),
+        );
+        if changed {
+            let paced = vr.paces();
+            // Off while the headset paces; afterwards, back to what the
+            // context had, which is off where the driver refused it.
+            let vsync = if paced {
+                vr.remember_vsync(stack.perf.vsync());
+                false
+            } else {
+                vr.take_vsync().unwrap_or(true)
+            };
+            log::info!(
+                "VR: the headset {} the frame loop; output vsync {}",
+                if paced { "paces" } else { "no longer paces" },
+                if vsync { "on" } else { "off" }
+            );
+            if let Err(error) = stack.gfx.set_vsync(&stack.output, vsync) {
+                log::warn!("output vsync: {error}");
+            }
+            stack.perf.set_vsync(vsync);
+        }
+        // The controllers steer the playing scene (D762). A scene step goes
+        // through the same action as the transport's buttons.
+        let step = vr.steer(
+            &mut stack.vr,
+            stack.gfx.gl(),
+            stack.session.as_mut(),
+            Instant::now(),
+        );
+        if let Some(delta) = step {
+            let mut actions = vec![if delta > 0 {
+                Action::NextScene
+            } else {
+                Action::PrevScene
+            }];
+            self.apply(&mut actions);
         }
     }
 
