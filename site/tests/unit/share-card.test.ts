@@ -30,7 +30,8 @@ function fakeBucket() {
       const bytes = objects.get(key);
       return bytes ? { arrayBuffer: async () => bytes.slice().buffer } : null;
     },
-    async put(key, value) {
+    async put(key, value, options) {
+      if (options.onlyIf && objects.has(key)) return null;
       objects.set(key, value);
     },
   };

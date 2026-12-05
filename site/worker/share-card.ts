@@ -31,8 +31,8 @@ export interface CardBucket {
   put(
     key: string,
     value: Uint8Array,
-    options: { httpMetadata: { contentType: string } },
-  ): Promise<unknown>;
+    options: { httpMetadata: { contentType: string }; onlyIf?: { etagDoesNotMatch: string } },
+  ): Promise<unknown | null>;
 }
 
 const key = (id: string) => `cards/${id}.jpg`;
@@ -112,11 +112,17 @@ export async function hasCard(bucket: CardBucket, id: string): Promise<boolean> 
   return (await bucket.head(key(id))) !== null;
 }
 
-/** Keeps `card` for the scene `id` unless it already has one. True when it was written. */
+/**
+ * Keeps `card` for the scene `id` unless it already has one. True when it
+ * was written. The put is conditional (`onlyIf`, R2's "no object with this
+ * key"), so of two writers racing the first card wins, not the last.
+ */
 export async function storeCard(bucket: CardBucket, id: string, card: Uint8Array): Promise<boolean> {
-  if (await hasCard(bucket, id)) return false;
-  await bucket.put(key(id), card, { httpMetadata: { contentType: "image/jpeg" } });
-  return true;
+  const written = await bucket.put(key(id), card, {
+    httpMetadata: { contentType: "image/jpeg" },
+    onlyIf: { etagDoesNotMatch: "*" },
+  });
+  return written !== null;
 }
 
 /** The card's bytes, or undefined for a scene without one. */

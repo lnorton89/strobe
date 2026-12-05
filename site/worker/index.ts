@@ -16,7 +16,7 @@
 
 import { type ModelBucket, serveModelFile } from "./model-store";
 import { type Ai, readImage } from "./read-image";
-import { type Bucket, MAX_BYTES, isSceneId, loadScene, storeScene, validateScene } from "./scene-store";
+import { type Bucket, MAX_BYTES, isSceneId, loadScene, storeSceneOnce, validateScene } from "./scene-store";
 import {
   CARD_BASE64_CHARS,
   type CardBucket,
@@ -43,6 +43,35 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
+/**
+ * The request's body as bytes, or undefined once it passes `limit`. The
+ * stream is read chunk by chunk and abandoned at the limit, so a body with
+ * no Content-Length (or a false one) is never held whole.
+ */
+export async function readBounded(request: Request, limit: number): Promise<Uint8Array | undefined> {
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return all;
+}
+
 async function share(request: Request, env: Env): Promise<Response> {
   const visitor = request.headers.get("CF-Connecting-IP") ?? "unknown";
   if (env.SHARE_LIMIT && !(await env.SHARE_LIMIT.limit({ key: visitor })).success) {
@@ -53,8 +82,9 @@ async function share(request: Request, env: Env): Promise<Response> {
   const most = MAX_BYTES + CARD_BASE64_CHARS + 64;
   const declared = Number(request.headers.get("Content-Length") ?? "0");
   if (declared > most) return json({ error: "the scene is too large to share" }, 413);
-  const body = await request.text();
-  if (body.length > most) return json({ error: "the scene is too large to share" }, 413);
+  const bytes = await readBounded(request, most);
+  if (bytes === undefined) return json({ error: "the scene is too large to share" }, 413);
+  const body = new TextDecoder().decode(bytes);
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -62,14 +92,19 @@ async function share(request: Request, env: Env): Promise<Response> {
     return json({ error: "not JSON" }, 400);
   }
   const sent = (parsed as { card?: unknown } | null)?.card;
+  // A card is base64, so its characters are its bytes; the rest is measured
+  // in bytes, not UTF-16 units, as the limit's name says.
   const sentLength = typeof sent === "string" ? sent.length : 0;
-  if (body.length - sentLength > MAX_BYTES) {
+  if (bytes.byteLength - sentLength > MAX_BYTES) {
     return json({ error: "the scene is too large to share" }, 413);
   }
   const scene = validateScene(parsed);
   if (typeof scene === "string") return json({ error: scene }, 400);
-  const id = await storeScene(env.SCENES, scene);
-  const picture = readCard(sent);
+  const { id, created } = await storeSceneOnce(env.SCENES, scene);
+  // A scene is public by its name and the site has no accounts, so a card is
+  // taken only from the share that created the scene; re-posting an existing
+  // scene cannot set or replace its card.
+  const picture = created ? readCard(sent) : undefined;
   if (picture) await storeCard(env.SCENES, id, picture);
   return json({ id, url: new URL(`/s/${id}`, request.url).toString() }, 201);
 }
