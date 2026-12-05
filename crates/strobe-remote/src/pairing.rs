@@ -218,7 +218,7 @@ impl Pairing {
         self.code = None;
         // An answered request stays until its connection reads it and
         // forgets it; an expired one reads the same whether kept or not.
-        self.requests.retain(|r| r.decision != Decision::Expired);
+        self.drop_expired();
         self.next_id += 1;
         let id = self.next_id;
         self.requests.push(Request {
@@ -254,7 +254,7 @@ impl Pairing {
         if self.waiting_count() >= MAX_REQUESTS {
             return Err(Refusal::Full);
         }
-        self.requests.retain(|r| r.decision != Decision::Expired);
+        self.drop_expired();
         self.next_id += 1;
         let id = self.next_id;
         self.requests.push(Request {
@@ -265,6 +265,15 @@ impl Pairing {
         });
         self.origins.push((id, origin));
         Ok(id)
+    }
+
+    /// Drops expired requests and their origins: a connection that has
+    /// gone never forgets its own, so they would build up (D748).
+    fn drop_expired(&mut self) {
+        self.requests.retain(|r| r.decision != Decision::Expired);
+        let requests = &self.requests;
+        self.origins
+            .retain(|(id, _)| requests.iter().any(|r| r.id == *id));
     }
 
     fn waiting_count(&self) -> usize {
@@ -530,6 +539,30 @@ mod tests {
         assert!(
             !printed.contains(&code) && !printed.contains(&code.replace(' ', "")),
             "debug: {printed}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn expired_desktop_requests_leave_no_origin_behind() -> Result<()> {
+        // An expired request was dropped from the list, but its origin was
+        // kept until a connection forgot it, which a connection that had
+        // gone never does: a slow leak over a long show.
+        let mut pairing = Pairing::default();
+        let mut now = Instant::now();
+        for round in 0..50_u8 {
+            for host in 1..=u8::try_from(MAX_REQUESTS)? {
+                let origin = IpAddr::from([10, 0, round, host]);
+                pairing
+                    .request(format!("pc {host}"), origin, now)
+                    .map_err(|refusal| anyhow::anyhow!("{refusal:?}"))?;
+            }
+            now += APPROVAL_WAIT;
+        }
+        assert!(
+            pairing.origins.len() <= MAX_REQUESTS,
+            "only the waiting requests' origins are kept: {}",
+            pairing.origins.len()
         );
         Ok(())
     }
