@@ -530,10 +530,9 @@ pub fn keep_a_copy(path: &Path) -> bool {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
         Err(error) => {
-            log::warn!(
-                "{} could not be read to keep a copy ({error}); it will not be written over \
-                 this run",
-                path.display()
+            not_kept(
+                path,
+                format!("it could not be read to keep a copy ({error})"),
             );
             return false;
         }
@@ -562,20 +561,39 @@ pub fn keep_a_copy(path: &Path) -> bool {
                 true
             }
             Err(error) => {
-                log::warn!(
-                    "could not keep a copy of {} ({error}); it will not be written over this run",
-                    path.display()
+                not_kept(
+                    path,
+                    format!(
+                        "a copy could not be written to {} ({error})",
+                        backup.display()
+                    ),
                 );
                 false
             }
         };
     }
-    log::warn!(
-        "{} could not be read in full and {MOST} older backups of it are already kept; delete \
-         the ones not needed. It will not be written over this run",
-        path.display()
+    not_kept(
+        path,
+        format!(
+            "{MOST} older backups of it are already kept; delete the ones not needed beside it"
+        ),
     );
     false
+}
+
+/// Tells the operator, not only the log, that a settings file is left
+/// alone this run: their changes until the next start are not saved, and a
+/// notice is the only way they learn it (D750).
+fn not_kept(path: &Path, why: String) {
+    strobe_diag::failure::report(
+        strobe_diag::failure::Failure::new(strobe_diag::failure::Subsystem::Io, "backup")
+            .path(path)
+            .message(format!(
+                "{} could not be read in full and {why}",
+                path.display()
+            ))
+            .action("changes are not saved until it is fixed or a backup is removed"),
+    );
 }
 
 /// Where the preferences file lives.
