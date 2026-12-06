@@ -222,8 +222,15 @@ pub fn sniff(address: Ipv4Addr, duration: Duration) -> Vec<Client> {
         if socket.set_read_timeout(Some(left)).is_err() {
             break;
         }
-        let Ok((length, _)) = socket.recv_from(&mut buffer) else {
-            break;
+        let length = match socket.recv_from(&mut buffer) {
+            Ok((length, _)) => length,
+            Err(error) if timed_out(&error) => break,
+            Err(error) => {
+                // See `serve`: one bad datagram does not end the listen.
+                log::debug!("DHCP read failed: {error}");
+                std::thread::sleep(READ_RETRY);
+                continue;
+            }
         };
         let Some(request) = buffer.get(..length).and_then(parse) else {
             continue;
@@ -273,6 +280,9 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
     let end = duration.map(|duration| Instant::now() + duration);
     let mut acked = false;
     let mut buffer = [0_u8; 2048];
+    // Failed reads in a row: a stray datagram fails one, a socket that is
+    // gone for good (the adapter removed) fails every one (D747).
+    let mut failures = 0_u32;
     loop {
         let wait = match end {
             None => TICK,
@@ -284,41 +294,87 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
         socket.set_read_timeout(Some(wait))?;
         let length = match socket.recv_from(&mut buffer) {
             Ok((length, _)) => length,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
+            Err(error) if timed_out(&error) => {
+                failures = 0;
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Windows fails a read on a datagram longer than the buffer
+                // (WSAEMSGSIZE) and on an earlier reply's unreachable port
+                // (WSAECONNRESET). Neither ends the server (D747), but a
+                // socket that fails every read is reported, not retried
+                // forever in silence.
+                failures += 1;
+                if failures >= READ_FAILURES_FATAL {
+                    return Err(error);
+                }
+                log::debug!("DHCP read failed: {error}");
+                std::thread::sleep(READ_RETRY);
+                continue;
+            }
         };
+        failures = 0;
         let packet = buffer.get(..length).unwrap_or_default();
-        let Some(request) = parse(packet) else {
-            continue;
-        };
-        let Some(&address) = reserved.get(&request.mac) else {
-            continue;
-        };
-        let reply = match request.kind {
-            Some(kind::DISCOVER) => kind::OFFER,
-            Some(kind::REQUEST) => kind::ACK,
-            Some(_) | None => continue,
-        };
-        socket.send_to(
-            &build_reply(reply, packet, address, server),
-            SocketAddrV4::new(Ipv4Addr::BROADCAST, CLIENT_PORT),
-        )?;
-        let mac = mac_text(&request.mac);
-        let word = if reply == kind::OFFER { "OFFER" } else { "ACK" };
-        log::info!("{word} {mac} -> {address}");
-        if reply == kind::ACK {
-            acked = true;
-            audit.record("dhcp", &mac, "lease", &format!("ACK {address}"));
-        }
+        acked |= answer(&socket, packet, &reserved, server, audit, CLIENT_PORT);
     }
     Ok(acked)
+}
+
+/// How long a read that failed for another reason than a timeout waits
+/// before the next, so a socket that keeps failing does not spin.
+const READ_RETRY: Duration = Duration::from_millis(100);
+
+/// Failed reads in a row, with no timeout or datagram between them, after
+/// which `serve` gives the error back: about five seconds of nothing but
+/// failures is a socket that is gone, not a stray datagram.
+const READ_FAILURES_FATAL: u32 = 50;
+
+/// Whether a read error is only the read timeout running out.
+fn timed_out(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// Answers one datagram `packet` if it is a DISCOVER or REQUEST from a
+/// reserved MAC, broadcasting to `client_port`. Returns whether it was
+/// acknowledged. A reply that cannot be sent (the cable out, the adapter
+/// gone) is logged and the server carries on for the next request (D747).
+fn answer(
+    socket: &UdpSocket,
+    packet: &[u8],
+    reserved: &BTreeMap<[u8; 6], Ipv4Addr>,
+    server: Ipv4Addr,
+    audit: &Audit,
+    client_port: u16,
+) -> bool {
+    let Some(request) = parse(packet) else {
+        return false;
+    };
+    let Some(&address) = reserved.get(&request.mac) else {
+        return false;
+    };
+    let reply = match request.kind {
+        Some(kind::DISCOVER) => kind::OFFER,
+        Some(kind::REQUEST) => kind::ACK,
+        Some(_) | None => return false,
+    };
+    let mac = mac_text(&request.mac);
+    let word = if reply == kind::OFFER { "OFFER" } else { "ACK" };
+    if let Err(error) = socket.send_to(
+        &build_reply(reply, packet, address, server),
+        SocketAddrV4::new(Ipv4Addr::BROADCAST, client_port),
+    ) {
+        log::warn!("DHCP {word} {mac} -> {address} not sent: {error}");
+        return false;
+    }
+    log::info!("{word} {mac} -> {address}");
+    if reply == kind::ACK {
+        audit.record("dhcp", &mac, "lease", &format!("ACK {address}"));
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -357,6 +413,35 @@ mod tests {
             "ip"
         );
         assert_eq!(vendor(&request), "sony", "vendor");
+        Ok(())
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_sent_does_not_end_the_server() -> Result<()> {
+        // `serve` returned the send error, so one reply refused (the cable
+        // out, the adapter gone) stopped the reservation server for good.
+        // A socket without SO_BROADCAST is refused a broadcast send.
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_broadcast(false)?;
+        let mut request = discover();
+        if let Some(kind_byte) = request.get_mut(OPTIONS + 2) {
+            *kind_byte = kind::REQUEST;
+        }
+        let parsed = parse(&request).context("a REQUEST")?;
+        let reserved = BTreeMap::from([(parsed.mac, Ipv4Addr::new(192, 168, 50, 11))]);
+        let acked = answer(
+            &socket,
+            &request,
+            &reserved,
+            Ipv4Addr::LOCALHOST,
+            &Audit::none(),
+            CLIENT_PORT,
+        );
+        assert!(!acked, "a reply not sent is not an acknowledgement");
+        assert!(
+            !timed_out(&std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            "a reset is not a timeout, so the loop logs it and reads on"
+        );
         Ok(())
     }
 
