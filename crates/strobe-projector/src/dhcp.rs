@@ -280,6 +280,9 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
     let end = duration.map(|duration| Instant::now() + duration);
     let mut acked = false;
     let mut buffer = [0_u8; 2048];
+    // Failed reads in a row: a stray datagram fails one, a socket that is
+    // gone for good (the adapter removed) fails every one (D747).
+    let mut failures = 0_u32;
     loop {
         let wait = match end {
             None => TICK,
@@ -291,16 +294,26 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
         socket.set_read_timeout(Some(wait))?;
         let length = match socket.recv_from(&mut buffer) {
             Ok((length, _)) => length,
-            Err(error) if timed_out(&error) => continue,
+            Err(error) if timed_out(&error) => {
+                failures = 0;
+                continue;
+            }
             Err(error) => {
                 // Windows fails a read on a datagram longer than the buffer
                 // (WSAEMSGSIZE) and on an earlier reply's unreachable port
-                // (WSAECONNRESET). Neither ends the server (D747).
+                // (WSAECONNRESET). Neither ends the server (D747), but a
+                // socket that fails every read is reported, not retried
+                // forever in silence.
+                failures += 1;
+                if failures >= READ_FAILURES_FATAL {
+                    return Err(error);
+                }
                 log::debug!("DHCP read failed: {error}");
                 std::thread::sleep(READ_RETRY);
                 continue;
             }
         };
+        failures = 0;
         let packet = buffer.get(..length).unwrap_or_default();
         acked |= answer(&socket, packet, &reserved, server, audit, CLIENT_PORT);
     }
@@ -310,6 +323,11 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
 /// How long a read that failed for another reason than a timeout waits
 /// before the next, so a socket that keeps failing does not spin.
 const READ_RETRY: Duration = Duration::from_millis(100);
+
+/// Failed reads in a row, with no timeout or datagram between them, after
+/// which `serve` gives the error back: about five seconds of nothing but
+/// failures is a socket that is gone, not a stray datagram.
+const READ_FAILURES_FATAL: u32 = 50;
 
 /// Whether a read error is only the read timeout running out.
 fn timed_out(error: &std::io::Error) -> bool {
