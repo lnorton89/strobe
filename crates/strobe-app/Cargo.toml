@@ -71,6 +71,9 @@ embed-resource.workspace = true
 # A host that misbehaves on purpose, for the controller's unsolicited-challenge
 # test (D294): it must answer the WebSocket upgrade itself.
 sha1.workspace = true
+# Counts a UI frame's allocations on the test's own thread, for the steady-state
+# ceiling in ui::shell_tests (D800). Its global allocator is in test builds only.
+allocation-counter.workspace = true
 
 [lints]
 workspace = true

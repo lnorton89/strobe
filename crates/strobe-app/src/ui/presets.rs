@@ -160,7 +160,7 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
     ui.horizontal(|ui| {
         // Tight: eight slots and their label must fit the narrowest drawer
         // on one line, so the slots never land under the tab bar.
-        ui.spacing_mut().item_spacing.x = SPACE_XS;
+        super::cache::spacing_x(ui, SPACE_XS);
         ui.add_sized(
             [FAV_LABEL, 18.0],
             egui::Label::new(
@@ -177,7 +177,10 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
             let fav = panel.remote.favs.get(slot);
             let filled = fav.is_some();
             let here = fav.is_some_and(|f| Some(f.scene.as_str()) == panel.scene_name);
-            let tip = match fav {
+            let band = fav.map(|f| widgets::scene_colour(theme, &f.scene));
+            let response = slot_tile(ui, theme, slot, slot_width, band, here);
+            // Formatted only while it shows (D800).
+            let response = super::help::tooltip_with(response, || match fav {
                 Some(f) => format!(
                     "Slot {}: {}{}. Click to recall. Right-click to store here or clear.",
                     slot + 1,
@@ -190,9 +193,7 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                     "Slot {} is empty. Click to store the playing scene here.",
                     slot + 1
                 ),
-            };
-            let band = fav.map(|f| widgets::scene_colour(theme, &f.scene));
-            let response = slot_tile(ui, theme, slot, slot_width, band, here).on_hover_text(tip);
+            });
             if response.clicked() {
                 actions.push(if filled {
                     Action::RecallFav(slot)
@@ -200,7 +201,7 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                     Action::StoreFav(slot)
                 });
             }
-            response.context_menu(|ui| {
+            widgets::context_menu(&response, |ui| {
                 if widgets::menu_item(ui, None, "Store the playing scene here", true).clicked() {
                     actions.push(Action::StoreFav(slot));
                     ui.close();
@@ -232,15 +233,29 @@ fn slot_tile(
     const HEIGHT: f32 = 24.0;
     const BAND: f32 = 3.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, HEIGHT), Sense::click());
-    let number = (slot + 1).to_string();
+    // The digit is the slot's own text, so a frame formats nothing for it
+    // (D800); past the table it is made as before.
+    const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    let number: std::borrow::Cow<'static, str> = DIGITS
+        .get(slot)
+        .map_or_else(|| (slot + 1).to_string().into(), |digit| (*digit).into());
     let radius = CornerRadius::same(theme::RADIUS);
     // Said as what it is, not as a bare digit (U-10).
-    let name = if band.is_some() {
-        format!("Favourite {number}")
-    } else {
-        format!("Empty favourite {number}")
-    };
-    widgets::accessible(ui, &response, egui::Role::Button, &name, None, radius);
+    let filled = band.is_some();
+    widgets::describe_with(
+        &response,
+        egui::Role::Button,
+        ui.is_enabled(),
+        || {
+            if filled {
+                format!("Favourite {number}")
+            } else {
+                format!("Empty favourite {number}")
+            }
+        },
+        None,
+    );
+    widgets::focus_ring(ui, &response, radius);
     let hovered = response.hovered();
     let painter = ui.painter();
     let (fill, stroke, text, words) = match band {
@@ -252,7 +267,7 @@ fn slot_tile(
                 Stroke::new(1.0, theme::rgb(theme.border_strong))
             },
             theme.text,
-            number.as_str(),
+            &*number,
         ),
         None => (
             widgets::hover_fill(ui, response.id, hovered, theme.panel, theme.raised),
@@ -262,7 +277,7 @@ fn slot_tile(
             } else {
                 theme.text_faint
             },
-            if hovered { "+" } else { number.as_str() },
+            if hovered { "+" } else { &*number },
         ),
     };
     painter.rect_filled(rect, radius, fill);
