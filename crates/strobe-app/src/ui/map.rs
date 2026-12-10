@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     }
     let scene = controls.as_deref();
     let meta = meta.as_deref();
-    let eval = panel.remote.evaluate(scene, meta, panel.presets);
+    let eval = panel.remote.evaluated(scene, meta, panel.presets);
     let presets = panel.presets;
     let remote = &mut *panel.remote;
     let map = &mut *panel.ui;

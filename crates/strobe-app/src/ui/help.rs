@@ -65,7 +65,30 @@ pub fn hovered(response: Response, text: &str) -> Response {
     if response.hovered() {
         say(text);
     }
-    response.on_hover_text(text)
+    tooltip(response, text)
+}
+
+/// `response.on_hover_text(text)`, without its cost on the frames the
+/// tooltip is not shown. egui turns the text into an owned `WidgetText`
+/// before it knows whether the tooltip shows, which is one allocation per
+/// widget per frame for every button with a tooltip (D800); here the label
+/// is made only inside the tooltip. With AccessKit on, egui's own call
+/// also names the widget for a screen reader, so that path is kept.
+pub fn tooltip(response: Response, text: &str) -> Response {
+    tooltip_with(response, || text)
+}
+
+/// [`tooltip`] with the text made by `text`, only on a frame the tooltip
+/// shows (or AccessKit wants it): for a tooltip that is formatted.
+pub fn tooltip_with<T: AsRef<str>>(response: Response, text: impl FnOnce() -> T) -> Response {
+    if response.ctx.has_accesskit_node(response.id) {
+        return response.on_hover_text(text().as_ref());
+    }
+    response.on_hover_ui(|ui| {
+        // As egui's own: a tooltip whose text changes keeps its width.
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.add(egui::Label::new(text().as_ref()));
+    })
 }
 
 /// Puts `text` on the bar for the next frame, unless a control already has

@@ -74,10 +74,29 @@ pub(crate) fn sha256(path: &Path) -> Result<String> {
 /// `strobe.exe`: ANGLE (D536) and Spout's library (D576).
 const BUNDLES: [&str; 2] = ["angle", "spout"];
 
+/// The bundles a manifest pins. ANGLE is in every one; Spout's library
+/// arrived with v0.5.1 (D576), so an older release's manifest, which
+/// `package-check` reads from its tag (D810), has no `spout`. The
+/// checkout's own has both (`the_real_manifest_pins_five_files`).
+fn bundles(manifest: &Value) -> Result<Vec<&'static str>> {
+    if manifest.get("angle").is_none() {
+        bail!("the manifest has no angle bundle");
+    }
+    Ok(BUNDLES
+        .into_iter()
+        .filter(|bundle| manifest.get(*bundle).is_some())
+        .collect())
+}
+
+/// Whether a manifest pins `bundle`.
+pub(crate) fn pins(manifest: &Value, bundle: &str) -> bool {
+    manifest.get(bundle).is_some()
+}
+
 /// The pinned files of every bundle: `(name, sha256)` pairs.
 pub(crate) fn pinned_files(manifest: &Value) -> Result<Vec<(String, String)>> {
     let mut pinned = Vec::new();
-    for bundle in BUNDLES {
+    for bundle in bundles(manifest)? {
         let files = manifest[bundle]["files"]
             .as_array()
             .with_context(|| format!("the manifest has no {bundle}.files"))?;
@@ -99,7 +118,7 @@ pub(crate) fn pinned_files(manifest: &Value) -> Result<Vec<(String, String)>> {
 
 /// The licence file each bundle ships beside its files.
 pub(crate) fn licence_files(manifest: &Value) -> Result<Vec<String>> {
-    BUNDLES
+    bundles(manifest)?
         .iter()
         .map(|bundle| {
             manifest[*bundle]["licence_file"]

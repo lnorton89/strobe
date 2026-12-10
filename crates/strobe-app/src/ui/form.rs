@@ -227,7 +227,7 @@ impl<'a> Row<'a> {
     fn show(&self, ui: &mut Ui, theme: &Palette) {
         // The row's own layout zeroes the horizontal gap; the title and its
         // chip need one.
-        ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS / 2.0);
+        super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS / 2.0), None);
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(self.title).color(theme::rgb(theme.text)));
             if let Some((icon, text, colour)) = self.status {
@@ -275,7 +275,7 @@ pub fn group<R>(
         .inner_margin(theme::margin_xy(SPACE_MD, 0.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
+            super::cache::spacing_y(ui, 0.0);
             let mut group = Group { ui, theme, rows: 0 };
             add(&mut group)
         })
@@ -293,7 +293,7 @@ pub fn inset<R>(ui: &mut Ui, theme: &Palette, add: impl FnOnce(&mut Group<'_>) -
         .inner_margin(theme::margin_xy(SPACE_MD, 0.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
+            super::cache::spacing_y(ui, 0.0);
             let mut group = Group { ui, theme, rows: 0 };
             add(&mut group)
         })
@@ -369,7 +369,7 @@ impl Group<'_> {
         let inner = self
             .ui
             .scope(|ui| {
-                ui.spacing_mut().item_spacing.y = SPACE_XS;
+                super::cache::spacing_y(ui, SPACE_XS);
                 add(ui)
             })
             .inner;
@@ -459,7 +459,7 @@ impl Group<'_> {
                 Vec2::new(width, 0.0),
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
                 |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS);
+                    super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS), None);
                     control(ui)
                 },
             )
@@ -468,7 +468,7 @@ impl Group<'_> {
             // The gap between the words and the control is the scale's largest step.
             let text_width = width - control_width - SPACE_LG;
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
+                super::cache::spacing_x(ui, 0.0);
                 let text = ui
                     .allocate_ui_with_layout(
                         Vec2::new(text_width, 0.0),
@@ -493,7 +493,7 @@ impl Group<'_> {
                     // line inside it rather than spilling left over the words.
                     Layout::right_to_left(Align::Center).with_main_wrap(true),
                     |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(SPACE_SM, SPACE_XS);
+                        super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS), None);
                         ui.set_min_size(Vec2::new(control_width, height));
                         control(ui)
                     },
@@ -566,7 +566,7 @@ pub fn slider(
             slider = slider.step(step as f32);
         }
         let response = ui.add(slider);
-        egui_material3::a11y::slider(&response, ui.is_enabled(), name, f64::from(*value));
+        super::widgets::describe_slider(&response, ui.is_enabled(), name, f64::from(*value));
         super::widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::RADIUS));
         ui.label(format(f64::from(*value)));
         response

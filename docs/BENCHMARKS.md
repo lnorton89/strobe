@@ -65,6 +65,47 @@ GPUs.
 
 ## Results
 
+### 2026-12-10: control-window allocations per frame (D800), cloud container
+
+Heap allocations a steady frame of the control window makes on the UI
+thread, counted by `allocation-counter` around each headless shell pass
+(`ui/shell_tests.rs`, `steady_frames_stay_under_their_allocation_ceilings`):
+1366x768, a scene playing, macros pinned on the strip, frames 20 to 40 of
+40. The debug test build, which is what the ceiling test checks. Steady
+frames vary by 9 (egui's housekeeping); each ceiling is the worst frame
+plus about 20, less than any one cache costs when it stops hitting.
+
+The grouped control sections in responsive columns (D820, merged
+afterwards) add 81 allocations wherever the inspector is drawn. They are
+all egui containers: a boxed `Frame::show` per section card, an
+`allocate_ui_with_layout` per cell, a `horizontal_top` per line. Strobe's
+own code still makes about 6 a frame, and the layout's section cache
+already allocates nothing while it is unchanged. The ceilings are set on
+the new layout. Before is
+master at 7254faa.
+
+| State | Before | After | Ceiling |
+|---|---:|---:|---:|
+| Perform (play view and side panel) | 1335 | 862 (943 with D820) | 970 |
+| Library (grid and side panel) | 1709 | 1186 (1267 with D820) | 1295 |
+| Playlist (timeline and side panel) | 1605 | 1107 (1188 with D820) | 1215 |
+| Settings (Output page) | 1334 | 990 (990 with D820) | 1020 |
+
+The attribution comes from valgrind's DHAT on the same test binary, with
+`FRAMES` in that test raised to 200-400 locally so that start-up is noise:
+
+```bash
+valgrind --tool=dhat --dhat-out-file=dhat.json \
+  target/debug/deps/strobe_app-<hash> --exact \
+  ui::shell_tests::steady_frames_stay_under_their_allocation_ceilings --test-threads=1
+```
+
+In Perform, about 70 of the 1335 were Strobe's own `format!`, `collect`
+and `replace`; most of the rest were egui work that Strobe asked for
+needlessly. Now Strobe's own are a handful. The rest is egui's per-widget
+cost: an owned string per label, a layout job per text, a child `Ui` per
+scope, an `Area` per resize handle, egui-material3's tabs and buttons.
+
 ### 2026-12-01: the meta stage after D578, RX 580 (LIGHTNING)
 
 `strobe-bench --context window --gl native|angle --size 1920x1080 --post`,

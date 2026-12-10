@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-65 decision(s).
+66 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -98,6 +98,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D763](decisions/D763.md): a phone sees the playlist, the library, presets, favourites and macros, and acts on them by index or name
 - [D765](decisions/D765.md): a phone can watch a small preview of the output, about six frames a second, only while it looks
 - [D767](decisions/D767.md): the phone shows scene pictures, asked for by row and made off the frame
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
 
 ## strobe-audio
 
@@ -118,7 +119,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-autocontrol
 
-12 decision(s).
+13 decision(s).
 
 - [D123](decisions/D123.md): auto-generated controls are their own crate, `strobe-autocontrol`
 - [D140](decisions/D140.md): the offscreen context runner lives in strobe-gfx, and auto-controls use it
@@ -132,6 +133,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D485](decisions/D485.md): `--gl angle-*` chooses ANGLE's backend, and checks it got it
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
+- [D840](decisions/D840.md): Generate controls in the sandbox measures cube maps and a still MEDIA picture with the page's pictures
 
 ## strobe-bench
 
@@ -175,7 +177,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-conventions
 
-12 decision(s).
+13 decision(s).
 
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
 - [D54](decisions/D54.md): actions pinned by SHA, permissions declared, both enforced by a test
@@ -189,10 +191,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D555](decisions/D555.md): a hand-loaded scene compiles in the background where the driver can, and the output plays on meanwhile
 - [D571](decisions/D571.md): The Spout sender calls the installed library's C++ ABI
 - [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
 
 ## strobe-diag
 
-21 decision(s).
+24 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -215,6 +218,9 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D715](decisions/D715.md): Every focus stop in the control window has a name and a visible ring, reduced motion follows the system, and the theme's text roles are held to WCAG AA
 - [D750](decisions/D750.md): An unreadable settings file is backed up under a free name, and not written over when it cannot be
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
+- [D812](decisions/D812.md): the native crash path asks for the dump first and allocates nothing
+- [D813](decisions/D813.md): a crash report's claim is its temporary file, renamed into place
 
 ## strobe-forge
 
@@ -225,7 +231,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-53 decision(s).
+55 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -280,10 +286,12 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D761](decisions/D761.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
 - [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
+- [D841](decisions/D841.md): the sandbox runs the app's meta stage, and its presets carry the meta and media channels
 
 ## strobe-io
 
-9 decision(s).
+10 decision(s).
 
 - [D170](decisions/D170.md): show control is one crate, `strobe-io`, that depends on `strobe-scene` and nothing that draws
 - [D209](decisions/D209.md): OSC feedback sends what changed, on the listener's own addresses, from a thread of its own
@@ -294,6 +302,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 - [D745](decisions/D745.md): The OSC nesting guard refuses a bundle element whose size is not a multiple of four
 - [D784](decisions/D784.md): The macro inspection is cached until the macros or the controls change
+- [D800](decisions/D800.md): The control window caches what it derives, and a steady frame has an allocation ceiling
 
 ## strobe-output
 
@@ -364,7 +373,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-scene
 
-38 decision(s).
+39 decision(s).
 
 - [D61](decisions/D61.md): audio is the app's, started on a thread, falls back to synthetic by capture state
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
@@ -404,6 +413,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D704](decisions/D704.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
 - [D720](decisions/D720.md): A control write allocates nothing
 - [D721](decisions/D721.md): A scene value too large for an f32 loads as 0, with a warning
+- [D841](decisions/D841.md): the sandbox runs the app's meta stage, and its presets carry the meta and media channels
 
 ## strobe-script
 
@@ -462,7 +472,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-web
 
-8 decision(s).
+12 decision(s).
 
 - [D524](decisions/D524.md): the website's `/play` sandbox runs Strobe's own player as wasm on WebGL2, scripts in a worker, with no server
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
@@ -472,10 +482,14 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D559](decisions/D559.md): /play rebuilds its engine when the WebGL context comes back
 - [D564](decisions/D564.md): the sandbox plays cube maps and a still MEDIA picture the visitor adds
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
+- [D840](decisions/D840.md): Generate controls in the sandbox measures cube maps and a still MEDIA picture with the page's pictures
+- [D841](decisions/D841.md): the sandbox runs the app's meta stage, and its presets carry the meta and media channels
+- [D842](decisions/D842.md): after a lost WebGL context the sandbox keeps its controls and rebinds, rather than replaying values into a new engine
 
 ## xtask
 
-33 decision(s).
+34 decision(s).
 
 - [D50](decisions/D50.md): repository tooling is an `xtask` crate, not examples or scripts
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
@@ -510,6 +524,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D569](decisions/D569.md): the site's `npm ci` skips `onnxruntime-node`'s CUDA download
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D810](decisions/D810.md): package-check and rc expect what the zip's own release declared
 
 ## CI and releases
 
@@ -543,7 +558,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-247 decision(s).
+248 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -792,3 +807,4 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D783](decisions/D783.md): A macro row's move buttons have the macro's id, so keyboard focus moves with it
 - [D785](decisions/D785.md): A paste over the cue list is ignored only when a text field has the focus
 - [D786](decisions/D786.md): A cue import follows its anchor cue through hand edits to the playlist
+- [D820](decisions/D820.md): The scene's controls are titled sections, sorted by kind when the scene names no groups, flowed into responsive columns

@@ -179,6 +179,9 @@ struct Scenario {
     /// diagnostics, one already there, one refused with a long reason and
     /// one still waiting (D712).
     import_results: bool,
+    /// The playing scene is a long one, as community scenes are: two dozen
+    /// controls, most of them with no `UI_GROUP` (D820).
+    long_scene: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -232,6 +235,7 @@ const BASE: Scenario = Scenario {
     credits_open: false,
     preview_paused: false,
     import_results: false,
+    long_scene: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -295,6 +299,17 @@ fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "the controls view",
+            panes: CONTROLS,
+            ..BASE
+        },
+        Scenario {
+            name: "a long scene in the side panel",
+            long_scene: true,
+            ..BASE
+        },
+        Scenario {
+            name: "a long scene in the controls view",
+            long_scene: true,
             panes: CONTROLS,
             ..BASE
         },
@@ -1007,6 +1022,41 @@ fn controls() -> Result<ControlBank> {
     Ok(ControlBank::new(SceneDef::parse(json, "t")?.controls)?)
 }
 
+/// A long scene in the shape community Synesthesia scenes have (D820): two
+/// dozen controls of every kind, two named groups and the rest with no
+/// `UI_GROUP`, in the order an author adds them.
+fn long_controls() -> Result<ControlBank> {
+    let json = r#"{ "CONTROLS": [
+        { "NAME": "speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 0.7 },
+        { "NAME": "zoom", "TYPE": "slider smooth", "MIN": 0.5, "MAX": 4.0, "DEFAULT": 1.0 },
+        { "NAME": "base_color", "TYPE": "color", "DEF_COLOR": [1.0, 0.2, 0.6] },
+        { "NAME": "invert", "TYPE": "toggle" },
+        { "NAME": "rotation", "TYPE": "slider speed", "MIN": -1.0, "MAX": 1.0, "DEFAULT": 0.1 },
+        { "NAME": "flash", "TYPE": "bang" },
+        { "NAME": "accent_color", "TYPE": "color", "DEF_COLOR": [0.1, 0.9, 1.0] },
+        { "NAME": "warp", "TYPE": "knob" },
+        { "NAME": "mirror", "TYPE": "toggle" },
+        { "NAME": "centre", "TYPE": "xy" },
+        { "NAME": "strobe", "TYPE": "bang counter" },
+        { "NAME": "grain", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.2 },
+        { "NAME": "palette", "TYPE": "dropdown", "LABELS": ["neon", "ember", "ice"], "VALUES": [0, 1, 2] },
+        { "NAME": "glow_color", "TYPE": "color", "DEF_COLOR": [1.0, 0.8, 0.2] },
+        { "NAME": "trails", "TYPE": "toggle" },
+        { "NAME": "blur", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.0 },
+        { "NAME": "jump", "TYPE": "bang" },
+        { "NAME": "bass_kick", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "Audio" },
+        { "NAME": "mid_lift", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "Audio" },
+        { "NAME": "high_sparkle", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 0.5, "UI_GROUP": "Audio" },
+        { "NAME": "beat_sync", "TYPE": "toggle", "UI_GROUP": "Audio" },
+        { "NAME": "feedback", "TYPE": "slider", "MIN": 0.0, "MAX": 0.99, "DEFAULT": 0.6, "UI_GROUP": "Feedback" },
+        { "NAME": "feedback_zoom", "TYPE": "slider", "MIN": 0.9, "MAX": 1.1, "DEFAULT": 1.01, "UI_GROUP": "Feedback" },
+        { "NAME": "feedback_spin", "TYPE": "slider", "MIN": -0.1, "MAX": 0.1, "DEFAULT": 0.0, "UI_GROUP": "Feedback" },
+        { "NAME": "feedback_hue", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.0, "UI_GROUP": "Feedback" },
+        { "NAME": "clear", "TYPE": "bang", "UI_GROUP": "Feedback" }
+    ] }"#;
+    Ok(ControlBank::new(SceneDef::parse(json, "long")?.controls)?)
+}
+
 /// A three-cue show over `library`, never compiled: its second scene is in
 /// the library, its third is not (so one row is drawn as skipped).
 fn sample_show(library: &Library, shader_cue: bool) -> Result<crate::show::Show> {
@@ -1045,6 +1095,8 @@ struct Drawn {
     textures: egui::TexturesDelta,
     /// Each widget keyboard focus landed on, in order (U-10).
     stops: Vec<Stop>,
+    /// The heap allocations each frame's pass made on this thread (D800).
+    allocations: Vec<u64>,
 }
 
 /// A widget that held keyboard focus at the end of a frame (U-10).
@@ -1161,7 +1213,11 @@ fn draw_events_with(
             }
         })
         .collect();
-    let mut bank = controls()?;
+    let mut bank = if scenario.long_scene {
+        long_controls()?
+    } else {
+        controls()?
+    };
     let mut meta_bank = strobe_scene::meta::bank()?;
     let console = Console::default();
     let stats = FrameStats::default();
@@ -1384,6 +1440,7 @@ fn draw_events_with(
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(size.0, size.1));
     let mut stops: Vec<(egui::Id, Stop)> = Vec::new();
     let mut last_focus = None;
+    let mut allocations = Vec::with_capacity(frames.len());
     for events in frames {
         actions.clear();
         if let Some(entry) = scenario.focus_card.and_then(|i| library.entries.get(i)) {
@@ -1549,12 +1606,20 @@ fn draw_events_with(
                 form: &mut projector_form,
             },
         };
-        let pass = crate::ui::testing::run_keeping(
-            &ctx,
-            crate::ui::testing::input(screen.size(), events),
-            |ui| show(ui, &mut shell_state, &mut model, &mut actions),
-            &mut textures,
-        );
+        let input = crate::ui::testing::input(screen.size(), events);
+        let mut ran = None;
+        let counted = allocation_counter::measure(|| {
+            ran = Some(crate::ui::testing::run_keeping(
+                &ctx,
+                input,
+                |ui| show(ui, &mut shell_state, &mut model, &mut actions),
+                &mut textures,
+            ));
+        });
+        let Some(pass) = ran else {
+            anyhow::bail!("the pass did not run");
+        };
+        allocations.push(counted.count_total);
         // A Tab moves the focus at the end of a pass, so the widget draws
         // itself focused (its ring) only in the passes after the focus
         // first shows here.
@@ -1600,6 +1665,7 @@ fn draw_events_with(
         main: ui_state.panes.shown_in(crate::workspace::Dock::Main),
         textures,
         stops: stops.into_iter().map(|(_, stop)| stop).collect(),
+        allocations,
     })
 }
 
@@ -1639,6 +1705,99 @@ fn every_state_draws_at_every_size_without_overflowing_the_window() -> Result<()
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// The control window's main states with a scene playing and macros on
+/// the strip, and the most heap allocations a steady frame of each may make
+/// on the UI thread (D800).
+///
+/// The ceilings are what the states measured once Strobe's own per-frame
+/// allocations were gone, on the grouped sections of D820 (docs/BENCHMARKS.md,
+/// 2026-12-10): the worst steady frame plus about 20. That is less than any
+/// one cache costs when it stops hitting (a spacing style is about 14 a row
+/// that sets one, the display names two a row, the strip's evaluation about
+/// 70),
+/// so a cache that misses every frame fails here. Nearly all of what is
+/// left is egui's own: an owned string per label, a layout job per piece of
+/// text, a child `Ui` per scope. A new `format!`, `collect` or cloned list
+/// on the paint path shows up here first. A ceiling that an egui upgrade
+/// breaks is re-measured with
+/// `cargo test -p strobe-app --lib steady_frames -- --nocapture` and the
+/// new numbers recorded in BENCHMARKS.md, not raised blindly.
+const STEADY_STATES: [(&str, Scenario, u64); 4] = [
+    (
+        "Perform",
+        Scenario {
+            name: "perform, steady",
+            panes: &[Pane::Inspector],
+            mapped: true,
+            ..BASE
+        },
+        970,
+    ),
+    (
+        "Library",
+        Scenario {
+            name: "library, steady",
+            mapped: true,
+            ..BASE
+        },
+        1295,
+    ),
+    (
+        "Playlist",
+        Scenario {
+            name: "playlist, steady",
+            panes: &[Pane::Inspector, Pane::Playlist],
+            playlist: true,
+            mapped: true,
+            ..BASE
+        },
+        1215,
+    ),
+    (
+        "Settings",
+        Scenario {
+            name: "settings, steady",
+            panes: &[Pane::Settings],
+            mapped: true,
+            ..BASE
+        },
+        1020,
+    ),
+];
+
+#[test]
+fn steady_frames_stay_under_their_allocation_ceilings() -> Result<()> {
+    // The first frames build fonts, caches and egui's memory; the ones
+    // after the warm-up must all be alike.
+    const FRAMES: usize = 40;
+    const WARM: usize = 20;
+    for (state, scenario, ceiling) in STEADY_STATES {
+        let drawn = draw(scenario, (1366.0, 768.0), FRAMES)?;
+        let steady = drawn.allocations.get(WARM..).unwrap_or_default();
+        let most = steady.iter().copied().max().unwrap_or(0);
+        let least = steady.iter().copied().min().unwrap_or(0);
+        eprintln!("{state}: {least}..={most} allocations a steady frame (ceiling {ceiling})");
+        assert_eq!(steady.len(), FRAMES - WARM, "{state}: every frame counted");
+        assert!(
+            most <= ceiling,
+            "{state}: a steady frame made {most} heap allocations, over its ceiling of \
+             {ceiling}. Something on the paint path allocates every frame again \
+             (D800): find it with valgrind's DHAT (docs/BENCHMARKS.md)."
+        );
+        // Steady means steady: a frame that allocates more each time is a
+        // list that grows. egui does some housekeeping every few frames (9
+        // allocations when measured), so the spread has a fixed allowance,
+        // not one that scales with the count.
+        const SPREAD: u64 = 24;
+        assert!(
+            most - least <= SPREAD,
+            "{state}: steady frames ranged {least} to {most} allocations, more \
+             than {SPREAD} apart"
+        );
     }
     Ok(())
 }
@@ -2294,6 +2453,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         main: None,
         textures,
         stops: Vec::new(),
+        allocations: Vec::new(),
     })
 }
 
@@ -3718,6 +3878,221 @@ fn a_macro_another_macro_also_drives_keeps_its_fader_on_the_strip() -> Result<()
     assert!(
         hue > speed + 4,
         "Speed's card draws its fader under the warning, not only a sentence: {lines:?}"
+    );
+    Ok(())
+}
+
+/// The section headers [`long_controls`] gives, as drawn (D820).
+const LONG_SECTIONS: [&str; 7] = [
+    "SLIDERS",
+    "SWITCHES AND TRIGGERS",
+    "COLOURS",
+    "LISTS",
+    "XY PADS",
+    "AUDIO",
+    "FEEDBACK",
+];
+
+/// Text rows cut at the side by their clip rect: the part of a row that a
+/// pane's edge hides, as opposed to a row scrolled out of view.
+fn cut_at_the_side(drawn: &Drawn) -> Vec<String> {
+    let icon = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c) || c >= '\u{F0000}';
+    let mut out = Vec::new();
+    for clipped in &drawn.shapes {
+        let egui::Shape::Text(text) = &clipped.shape else {
+            continue;
+        };
+        for row in &text.galley.rows {
+            if row.glyphs.is_empty() || row.glyphs.iter().all(|g| icon(g.chr)) {
+                continue;
+            }
+            let rect = row
+                .rect_without_leading_space()
+                .translate(text.pos.to_vec2());
+            let shown = rect.intersect(clipped.clip_rect);
+            // Only rows that are on screen at all, and wholly in their clip
+            // from top to bottom: a row half scrolled out is not cut.
+            if !shown.is_positive()
+                || rect.top() < clipped.clip_rect.top()
+                || rect.bottom() > clipped.clip_rect.bottom()
+            {
+                continue;
+            }
+            if shown.width() + 0.5 < rect.width() {
+                out.push(row.glyphs.iter().map(|g| g.chr).collect());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_long_scene_is_sectioned_into_columns_that_fit_every_size() -> Result<()> {
+    let view = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let panel = Scenario {
+        long_scene: true,
+        ..BASE
+    };
+    for size in SIZES.iter().copied().chain(SMALL_SIZES) {
+        for scenario in [view, panel] {
+            let drawn = draw(scenario, size, 3)?;
+            let cut = cut_at_the_side(&drawn);
+            assert!(
+                cut.is_empty(),
+                "{} at {size:?}: rows cut at the side: {cut:?}",
+                scenario.name
+            );
+            for (_, line, rect) in texts(&drawn) {
+                assert!(
+                    rect.right() <= size.0 + 0.5 && rect.left() >= -0.5,
+                    "{} at {size:?}: {line:?} leaves the window at {rect:?}",
+                    scenario.name
+                );
+            }
+        }
+    }
+    // On the page the sections spread into columns as the width allows.
+    for (size, least) in [
+        ((1920.0, 1080.0), 3),
+        ((1366.0, 768.0), 2),
+        ((1280.0, 720.0), 2),
+    ] {
+        let drawn = draw(view, size, 3)?;
+        let mut lefts: Vec<f32> = texts(&drawn)
+            .into_iter()
+            .filter(|(_, line, _)| LONG_SECTIONS.contains(&line.as_str()))
+            .map(|(_, _, rect)| rect.left().round())
+            .collect();
+        lefts.sort_by(f32::total_cmp);
+        lefts.dedup();
+        assert!(
+            lefts.len() >= least,
+            "{least} columns of sections at {size:?}, found headers at {lefts:?}"
+        );
+    }
+    // A wide side panel takes two.
+    let drawn = draw(panel, (1920.0, 1080.0), 3)?;
+    let mut lefts: Vec<f32> = texts(&drawn)
+        .into_iter()
+        .filter(|(_, line, _)| LONG_SECTIONS.contains(&line.as_str()))
+        .map(|(_, _, rect)| rect.left().round())
+        .collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup();
+    assert!(
+        lefts.len() == 2,
+        "two columns in a 1920-wide window's panel, found headers at {lefts:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scene_with_no_groups_is_shown_in_sections_by_kind() -> Result<()> {
+    let drawn = draw(
+        Scenario {
+            long_scene: true,
+            panes: CONTROLS,
+            ..BASE
+        },
+        (1920.0, 1080.0),
+        3,
+    )?;
+    let rows = texts(&drawn);
+    for section in LONG_SECTIONS {
+        assert!(
+            rows.iter().any(|(_, line, _)| line == section),
+            "a {section} section on the page"
+        );
+    }
+    // The three switches and three bangs share lines: two cells a line.
+    // The topmost: the macro strip names Invert too.
+    let at = |name: &str| {
+        rows.iter()
+            .filter(|(_, line, _)| line == name)
+            .map(|(_, _, rect)| rect.center())
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+    };
+    let (Some(invert), Some(flash)) = (at("Invert"), at("FLASH")) else {
+        anyhow::bail!("Invert and FLASH are drawn");
+    };
+    assert!(
+        (invert.y - flash.y).abs() < 2.0 && flash.x > invert.x,
+        "a toggle and a bang share a line: {invert:?} {flash:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_perform_essentials_stay_in_view_beside_a_long_scene() -> Result<()> {
+    for size in [(1366.0, 768.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+        let drawn = draw(
+            Scenario {
+                long_scene: true,
+                ..BASE
+            },
+            size,
+            3,
+        )?;
+        let rows = texts(&drawn);
+        let shown = |want: &dyn Fn(&str) -> bool| {
+            rows.iter().any(|(_, line, rect)| {
+                want(line)
+                    && rect.left() >= 0.0
+                    && rect.right() <= size.0
+                    && rect.top() >= 0.0
+                    && rect.bottom() <= size.1
+            })
+        };
+        assert!(
+            shown(&|l| l == "BLACKOUT"),
+            "transport's BLACKOUT at {size:?}"
+        );
+        assert!(shown(&|l| l == "NOW"), "the cue now at {size:?}");
+        assert!(
+            shown(&|l| l == "Speed") && shown(&|l| l == "Trigger"),
+            "the macro strip at {size:?}"
+        );
+        assert!(
+            shown(&|l| l.ends_with("BPM")),
+            "the audio meter's tempo at {size:?}"
+        );
+        assert!(
+            shown(&|l| l == "02-scene-1"),
+            "the scene browser at {size:?}"
+        );
+        assert!(
+            shown(&|l| l == "SLIDERS"),
+            "and the first section of controls at {size:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_click_on_a_section_header_collapses_it() -> Result<()> {
+    let scenario = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let size = (1920.0, 1080.0);
+    let header = text_at(scenario, size, "SLIDERS")?;
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(header));
+    frames.extend(std::iter::repeat_n(Vec::new(), 3));
+    let drawn = draw_events(scenario, size, frames)?;
+    let rows = texts(&drawn);
+    assert!(
+        rows.iter().any(|(_, line, _)| line == "SLIDERS"),
+        "the header stays"
+    );
+    assert!(
+        !rows.iter().any(|(_, line, _)| line == "Blur"),
+        "its rows go"
     );
     Ok(())
 }

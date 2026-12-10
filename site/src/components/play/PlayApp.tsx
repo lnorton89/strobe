@@ -28,11 +28,13 @@
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeEditor, { type LineError } from "@/components/play/CodeEditor";
+import Disclosure from "@/components/Disclosure";
 import ControlsPanel from "@/components/play/ControlsPanel";
 import GeneratePanel, { type GenerateState } from "@/components/play/GeneratePanel";
 import { type LiveAudio, openFile, openMicrophone } from "@/lib/play/audio";
 import { cardFromCanvas } from "@/lib/play/card";
 import { type ControlJson, type Engine, controlDims, loadEngine } from "@/lib/play/engine";
+import { applyWrite, metaInfo } from "@/lib/play/meta";
 import {
   BLANK,
   MAX_IMAGE_BYTES,
@@ -182,6 +184,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const [error, setError] = useState<string | null>(null);
   const [scriptError, setScriptError] = useState<string | null>(null);
   const [controls, setControls] = useState<ControlJson[]>([]);
+  const [metaControls, setMetaControls] = useState<ControlJson[]>([]);
   const [consoleLines, setConsoleLines] = useState<ConsoleLine[]>([]);
   const [playing, setPlaying] = useState(true);
   const [autoCompile, setAutoCompile] = useState(true);
@@ -252,8 +255,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         if (cancelled || !canvas.current) return;
         const made = new bindings.Engine(canvas.current, 48_000);
         engine.current = made;
+        // Each visit draws its own sequence of looks, as the app seeds from
+        // the clock.
+        made.setSeed(Date.now());
         scalarNames.current = JSON.parse(bindings.Engine.scalarNames()) as string[];
         setRenderer(made.renderer());
+        setMetaControls(JSON.parse(made.metaJson()) as ControlJson[]);
       } catch (caught) {
         setFatal(String(caught));
         return;
@@ -320,6 +327,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
               type: "load",
               source,
               controls: declaredControls(next.files["scene.json"]),
+              meta: metaInfo(JSON.parse(made.metaJson()) as ControlJson[]),
               scalars: scalarNames.current,
             };
             script?.postMessage(message);
@@ -349,7 +357,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         const startup = next.files[presetFile("default")];
         if (fresh && startup !== undefined) {
           try {
-            const problems = JSON.parse(made.applyPreset(startup)) as string[];
+            const problems = JSON.parse(made.applyPreset(startup, imageBytes(next))) as string[];
             if (problems.length > 0) setNotice(`Preset default: ${problems.join("; ")}`);
             json = made.controlsJson();
           } catch (caught) {
@@ -357,6 +365,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
           }
         }
         setControls(JSON.parse(json) as ControlJson[]);
+        setMetaControls(JSON.parse(made.metaJson()) as ControlJson[]);
         setNotes(JSON.parse(made.notesJson()) as string[]);
         setAuthored(made.authoredControls());
         setCompiledOnce(true);
@@ -368,15 +377,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             if (data.type !== "frame" || !engine.current) return;
             awaiting.current = null;
             engine.current.setScriptUniforms(new Float32Array(data.uniforms));
-            for (const write of data.writes) {
-              if (write.op === "set") {
-                const values = new Float32Array(write.values);
-                if (write.normalized) engine.current.setControlNormalized(write.name, values);
-                else engine.current.setControl(write.name, values);
-              } else if (write.op === "default") {
-                engine.current.defaultControl(write.name);
-              }
-            }
+            for (const write of data.writes) applyWrite(engine.current, write);
             // The panel catches up with script writes at most ten times a
             // second, from the frame loop: a script that writes every frame
             // would otherwise re-render the page every frame.
@@ -518,6 +519,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             frame: c.frame,
             audio: Array.from(made.audioScalars()),
             controls: JSON.parse(made.controlOutputsJson()) as Record<string, number[]>,
+            meta: JSON.parse(made.metaOutputsJson()) as Record<string, number[]>,
             mouse: mouseValues,
           };
           // The readback lags the picture by two frames, as in the app
@@ -540,6 +542,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         controlsDirty.current = false;
         panelAt = now;
         setControls(JSON.parse(made.controlsJson()) as ControlJson[]);
+        setMetaControls(JSON.parse(made.metaJson()) as ControlJson[]);
       }
 
       frames += 1;
@@ -625,33 +628,24 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
 
   // The browser can take the WebGL context at any time: a driver reset, a phone
   // putting the tab away, too many contexts open. Everything the engine holds on
-  // the GPU is gone with it, so a new engine is built on the context that comes
-  // back and given the scene again, with the controls as they were (D559).
+  // the GPU is gone with it; the rest stays. The engine drops the GPU half when
+  // the context goes and draws on it again when it comes back, and the scene is
+  // compiled again, which takes its controls up where they were: values,
+  // smoothing, speed and bang counts, with no bang pressed (D559, D842).
   useEffect(() => {
     const element = canvas.current;
     if (!element) return;
 
     const rebuild = async () => {
-      const old = engine.current;
-      if (!old) return;
-      const values = JSON.parse(old.controlsJson()) as ControlJson[];
-      const bindings = await loadEngine();
-      if (engine.current !== old) return;
-      let made: Engine;
+      const made = engine.current;
+      if (!made) return;
       try {
-        old.free();
-        made = new bindings.Engine(element, 48_000);
+        made.rebind(element);
       } catch (caught) {
         engine.current = null;
+        made.free();
         setFatal(String(caught));
         return;
-      }
-      engine.current = made;
-      if (live.current) {
-        made.setSampleRate(live.current.sampleRate);
-        made.setAudioSource("live");
-      } else {
-        made.setAudioSource(audioRef.current === "silent" ? "silent" : "synthetic");
       }
       setRenderer(made.renderer());
       clock.current.last = 0;
@@ -662,10 +656,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       if (good) {
         await compile(good);
         if (engine.current !== made) return;
-        for (const control of values) {
-          if (control.VALUE) made.setControl(control.NAME, new Float32Array(control.VALUE));
-        }
         setControls(JSON.parse(made.controlsJson()) as ControlJson[]);
+        setMetaControls(JSON.parse(made.metaJson()) as ControlJson[]);
       }
       const current = sceneRef.current;
       if (current && !(good && sameSources(good, current))) await compile(current);
@@ -677,6 +669,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       contextLost.current = true;
       setLostContext(true);
       stopScript();
+      engine.current?.lose();
       if (generating.current) {
         generating.current = null;
         engine.current?.generateCancel();
@@ -698,6 +691,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
 
   const open = useCallback((next: Scene) => {
     stopGenerate();
+    // A preset's picture behind syn_Media belonged to the scene before.
+    engine.current?.forgetMedia();
     setGenerate(null);
     opened.current = null;
     clock.current.time = 0;
@@ -724,6 +719,13 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
     if (!made) return;
     made.setControl(name, new Float32Array(values));
     setControls(JSON.parse(made.controlsJson()) as ControlJson[]);
+  }, []);
+
+  const setMeta = useCallback((name: string, values: number[]) => {
+    const made = engine.current;
+    if (!made) return;
+    made.setMeta(name, new Float32Array(values));
+    setMetaControls(JSON.parse(made.metaJson()) as ControlJson[]);
   }, []);
 
   async function share() {
@@ -849,10 +851,11 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   function applyPreset(file: string) {
     const made = engine.current;
     const text = scene?.files[file];
-    if (!made || text === undefined) return;
+    if (!made || !scene || text === undefined) return;
     try {
-      const problems = JSON.parse(made.applyPreset(text)) as string[];
+      const problems = JSON.parse(made.applyPreset(text, imageBytes(scene))) as string[];
       setControls(JSON.parse(made.controlsJson()) as ControlJson[]);
+      setMetaControls(JSON.parse(made.metaJson()) as ControlJson[]);
       setNotice(
         problems.length > 0
           ? `Preset ${presetName(file)}: ${problems.join("; ")}`
@@ -1190,6 +1193,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             />
           ) : null}
           <ControlsPanel controls={controls} set={setControl} />
+          {/* The app's meta controls: output-wide, kept across scenes (D841). */}
+          <Disclosure summary="Meta" className="border-b border-hairline">
+            <div data-testid="play-meta">
+              <ControlsPanel controls={metaControls} set={setMeta} prefix="meta" />
+            </div>
+          </Disclosure>
         </div>
       </section>
 

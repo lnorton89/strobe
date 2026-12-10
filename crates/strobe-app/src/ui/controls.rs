@@ -151,6 +151,11 @@ impl Scale {
         }
     }
 
+    /// The xy pad's height under a row `width` wide.
+    pub fn pad_height(self, width: f32) -> f32 {
+        self.pad_size(width).y
+    }
+
     /// A bang button's height at `density`.
     pub const fn button_height(self, density: Density) -> f32 {
         match (self, density) {
@@ -467,7 +472,7 @@ pub fn bar(
 
     let font = egui::TextStyle::Body.resolve(ui.style());
     paint_bar(ui, theme, &response, spec, *value, typing.is_none());
-    egui_material3::a11y::slider(&response, ui.is_enabled(), spec.label, f64::from(*value));
+    super::widgets::describe_slider(&response, ui.is_enabled(), spec.label, f64::from(*value));
 
     if let Some(mut text) = typing {
         let field = Rect::from_min_max(
@@ -760,13 +765,12 @@ pub struct Extras<'a> {
     pub marks: &'a [Vec<Mark>],
 }
 
-/// The marks of the control at `index`, copied out so the row can still
-/// take the extras mutably for its menu: none without extras.
-fn marks_of(pins: &Option<&mut Extras<'_>>, index: usize) -> Vec<Mark> {
-    pins.as_deref()
-        .and_then(|extras| extras.marks.get(index))
-        .cloned()
-        .unwrap_or_default()
+/// The marks of the control at `index`, borrowed for the extras' lifetime
+/// rather than the borrow of `pins`, so the row can still take the extras
+/// mutably for its menu: none without extras.
+fn marks_of<'a>(pins: &Option<&mut Extras<'a>>, index: usize) -> &'a [Mark] {
+    let marks: &'a [Vec<Mark>] = pins.as_deref().map_or(&[], |extras| extras.marks);
+    marks.get(index).map_or(&[], Vec::as_slice)
 }
 
 /// Gives `response` (a control's name or button) the pin menu.
@@ -775,7 +779,7 @@ fn pin_menu(response: &Response, def: &ControlDef, pins: &mut Option<&mut Extras
         return;
     };
     let pinned = pins.pinned.contains(&def.name);
-    response.context_menu(|ui| {
+    widgets::context_menu(response, |ui| {
         let (label, pin) = if pinned {
             ("Unpin the macro", false)
         } else {
@@ -832,26 +836,29 @@ fn control(
     pins: &mut Option<&mut Extras<'_>>,
     scale: Scale,
 ) -> Option<Rect> {
-    let def = bank.defs().get(index).cloned()?;
+    // A handle, not a copy: the row reads the definition while it writes
+    // the bank (D800).
+    let defs = bank.shared_defs();
+    let def = defs.get(index)?;
     let target = bank.target(index).copied().unwrap_or_default();
     let output = bank.output(index).copied().unwrap_or_default();
     let drawn = ui.push_id(index, |ui| match def.kind {
         ControlKind::Slider(mode) | ControlKind::Knob(mode) => {
             let values = (target[0], output[0], mode);
-            slider_row(ui, theme, bank, index, &def, values, pins, scale);
+            slider_row(ui, theme, bank, index, def, values, pins, scale);
         }
         ControlKind::Toggle { .. } => {
-            toggle_row(ui, theme, bank, index, &def, target[0], pins, scale);
+            toggle_row(ui, theme, bank, index, def, target[0], pins, scale);
         }
         ControlKind::Bang(kind) => {
-            bang_row(ui, theme, bank, index, &def, (kind, output[0]), pins, scale);
+            bang_row(ui, theme, bank, index, def, (kind, output[0]), pins, scale);
         }
-        ControlKind::Xy(_) => xy_row(ui, theme, bank, index, &def, target, pins, scale),
+        ControlKind::Xy(_) => xy_row(ui, theme, bank, index, def, target, pins, scale),
         ControlKind::Color { .. } => {
-            color_row(ui, theme, bank, index, &def, target, pins, scale);
+            color_row(ui, theme, bank, index, def, target, pins, scale);
         }
         ControlKind::Dropdown { .. } => {
-            dropdown_row(ui, theme, bank, index, &def, target[0], pins, scale);
+            dropdown_row(ui, theme, bank, index, def, target[0], pins, scale);
         }
     });
     Some(drawn.response.rect)
@@ -911,7 +918,7 @@ fn row_menu(
     pins: &mut Option<&mut Extras<'_>>,
 ) -> bool {
     let mut reset = false;
-    response.context_menu(|ui| {
+    widgets::context_menu(response, |ui| {
         if widgets::menu_item(
             ui,
             Some(crate::icon::Icon::Reset),
@@ -965,12 +972,12 @@ fn slider_row(
         Mode::Plain | Mode::Smooth => (Some(output), ""),
         Mode::Speed | Mode::Traveler => (None, " /s"),
     };
-    let name = display_name(&def.name);
+    let name = super::cache::display_name(&def.name);
     let pinned = pins
         .as_deref()
         .is_some_and(|pins| pins.pinned.contains(&def.name));
     let marks = marks_of(pins, index);
-    let mark = mark_text(&marks);
+    let mark = mark_text(marks);
     let spec = Bar {
         label: &name,
         min,
@@ -984,7 +991,7 @@ fn slider_row(
     };
     let modified = (value - default).abs() > (max - min).abs() * 0.001;
     let (response, out) = bar(ui, theme, index, &spec, &mut value);
-    let response = bar_tip(response, def, &spec, &marks);
+    let response = bar_tip(response, def, &spec, marks);
     if row_menu(&response, def, modified, pins) || out.reset {
         bank.set_default(index);
     } else if out.changed {
@@ -1009,7 +1016,7 @@ fn toggle_row(
     // A property row with the switch at its right end (D510); a click
     // anywhere on the row flips it.
     let on = def.normalize(0, v) >= 0.5;
-    let name = display_name(&def.name);
+    let name = super::cache::display_name(&def.name);
     let switch = switch_size(scale.bar_height(theme::density()));
     let marks = marks_of(pins, index);
     let response = property_row(
@@ -1018,12 +1025,11 @@ fn toggle_row(
         &name,
         scale,
         switch.x,
-        mark_text(&marks).as_deref(),
+        mark_text(marks).as_deref(),
         // The row is the switch: Tab stops on it, Space flips it.
         Sense::click(),
     );
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name.as_str()));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &name));
     let rect = right_slot(response.rect, switch);
     // The switch's slide has an id of its own: the row's hover fill is
     // keyed by `response.id`, and one animation under both drew the switch
@@ -1049,7 +1055,7 @@ fn toggle_row(
         half - 2.0,
         theme::rgb(theme.text.lerp(theme.text_on_accent, t)),
     );
-    let response = row_tip(response, def, &marks);
+    let response = row_tip(response, def, marks);
     let at_default = (def.normalize(0, def.default[0]) >= 0.5) == on;
     if row_menu(&response, def, !at_default, pins) {
         bank.set_default(index);
@@ -1193,8 +1199,13 @@ fn bang_row(
         theme.text
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
+    // The name is cached (D800); the one copy left is the owned `String`
+    // every egui text layout takes (`layout_no_wrap`, `layout_job`: there is
+    // no borrowed form), as a label's is. Keeping the galley itself across
+    // frames was ruled out in D800: one kept over a font-atlas rebuild draws
+    // stale glyphs.
     let label = painter.layout_no_wrap(
-        display_name(&def.name).to_uppercase(),
+        super::cache::uppercase(&super::cache::display_name(&def.name)).to_string(),
         super::fonts::strong(font.size),
         theme::rgb(ink),
     );
@@ -1220,7 +1231,7 @@ fn bang_row(
     }
     // The mark at the right end, clear of the name in the middle.
     let marks = marks_of(pins, index);
-    if let Some(mark) = mark_text(&marks) {
+    if let Some(mark) = mark_text(marks) {
         // Where the mark ends is not needed: nothing is drawn left of it.
         let _ = paint_mark(
             ui,
@@ -1235,12 +1246,12 @@ fn bang_row(
         ui,
         &response,
         egui::Role::Button,
-        &display_name(&def.name),
+        &super::cache::display_name(&def.name),
         None,
         radius,
     );
     pin_menu(&response, def, pins);
-    if row_tip(response, def, &marks).clicked() {
+    if row_tip(response, def, marks).clicked() {
         bank.press(index);
     }
 }
@@ -1326,7 +1337,7 @@ fn xy_row(
     // pad under it, the rows' full width (D510).
     const READOUT: f32 = 96.0;
     let modified = def.default[0] != v[0] || def.default[1] != v[1];
-    let name = display_name(&def.name);
+    let name = super::cache::display_name(&def.name);
     let marks = marks_of(pins, index);
     let row = property_row(
         ui,
@@ -1334,7 +1345,7 @@ fn xy_row(
         &name,
         scale,
         READOUT,
-        mark_text(&marks).as_deref(),
+        mark_text(marks).as_deref(),
         // The pad below is the Tab stop; the row only carries the menu.
         Sense::CLICK,
     );
@@ -1349,17 +1360,17 @@ fn xy_row(
             theme.text_muted
         }),
     );
-    if row_menu(&row_tip(row, def, &marks), def, modified, pins) {
+    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
         bank.set_default(index);
     }
     let pad = scale.pad_size(ui.available_width());
     let (rect, response) = ui.allocate_exact_size(pad, Sense::click_and_drag());
     let response = describe(response, def);
-    egui_material3::a11y::describe(
+    super::widgets::describe(
         &response,
         egui::Role::Slider,
         ui.is_enabled(),
-        &display_name(&def.name),
+        &super::cache::display_name(&def.name),
         None,
     );
     if let Some(pos) = response.interact_pointer_pos() {
@@ -1432,41 +1443,47 @@ fn color_row(
     // A property row with the swatch at its right end and the hex value
     // before it (D510). The swatch opens the picker.
     const HEX_ROOM: f32 = 64.0;
+    // A grid cell (D820) is too narrow for the hex value as well as the
+    // name: the swatch alone, and the hex in its picker.
+    const HEX_FROM: f32 = 220.0;
+    let hex = ui.available_width() >= HEX_FROM;
     let height = scale.bar_height(theme::density());
     let swatch_size = Vec2::new((height * 1.6).round(), height - 8.0);
-    let name = display_name(&def.name);
+    let name = super::cache::display_name(&def.name);
     let marks = marks_of(pins, index);
     let row = property_row(
         ui,
         theme,
         &name,
         scale,
-        swatch_size.x + HEX_ROOM,
-        mark_text(&marks).as_deref(),
+        swatch_size.x + if hex { HEX_ROOM } else { 0.0 },
+        mark_text(marks).as_deref(),
         // The swatch is the Tab stop; the row only carries the menu.
         Sense::CLICK,
     );
     let slot = right_slot(row.rect, swatch_size);
     let channel = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-    ui.painter().text(
-        egui::pos2(slot.left() - SPACE_SM, row.rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        format!(
-            "#{:02X}{:02X}{:02X}",
-            channel(v[0]),
-            channel(v[1]),
-            channel(v[2])
-        ),
-        egui::TextStyle::Small.resolve(ui.style()),
-        theme::rgb(theme.text_muted),
-    );
+    if hex {
+        ui.painter().text(
+            egui::pos2(slot.left() - SPACE_SM, row.rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format!(
+                "#{:02X}{:02X}{:02X}",
+                channel(v[0]),
+                channel(v[1]),
+                channel(v[2])
+            ),
+            egui::TextStyle::Small.resolve(ui.style()),
+            theme::rgb(theme.text_muted),
+        );
+    }
     let mut rgb = v;
     let picked = ui.put(slot, |ui: &mut Ui| swatch(ui, theme, &mut rgb, swatch_size));
     if describe(picked, def).changed() {
         bank.set(index, None, &rgb);
     }
     let modified = (0..3).any(|c| def.default[c] != v[c]);
-    if row_menu(&row_tip(row, def, &marks), def, modified, pins) {
+    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
         bank.set_default(index);
     }
 }
@@ -1481,7 +1498,8 @@ fn color_row(
 pub fn swatch(ui: &mut Ui, theme: &Palette, rgb: &mut [f32; 3], size: Vec2) -> Response {
     let response = ui
         .scope(|ui| {
-            ui.spacing_mut().interact_size = size;
+            let item = ui.spacing().item_spacing;
+            super::cache::spacing(ui, item, Some(size));
             ui.color_edit_button_rgb(rgb)
         })
         .inner;
@@ -1513,9 +1531,9 @@ fn dropdown_row(
     // there are few enough and they fit (D563), or a combo box (D510).
     let selected = (v.round().max(0.0) as usize).min(def.labels.len().saturating_sub(1));
     let height = scale.bar_height(theme::density());
-    let name = display_name(&def.name);
+    let name = super::cache::display_name(&def.name);
     let marks = marks_of(pins, index);
-    let mark = mark_text(&marks);
+    let mark = mark_text(marks);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let natural: Vec<f32> = def
         .labels
@@ -1581,7 +1599,7 @@ fn dropdown_row(
         }
     };
     let modified = (def.default[0] - v).abs() > f32::EPSILON;
-    if row_menu(&row_tip(row, def, &marks), def, modified, pins) {
+    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
         bank.set_default(index);
     }
 }

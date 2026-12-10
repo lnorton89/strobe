@@ -295,24 +295,74 @@ pub fn rewrite_chosen(folder: &SceneFolder, choices: &[Choice]) -> Result<Genera
     })
 }
 
-/// `folder`'s `IMAGES` pictures from `asset`, which answers a picture by its
-/// file name: by the entry's whole path, then by its last part (a page keeps
-/// no folders, D554). An entry it has no picture for is left out.
-pub fn images_from(
-    folder: &SceneFolder,
-    asset: impl Fn(&str) -> Option<Vec<u8>>,
-) -> Vec<(usize, Vec<u8>)> {
-    folder
+/// A cube map's faces, each by the path its `CUBEMAPS` entry writes.
+pub type Faces = Vec<(String, Vec<u8>)>;
+
+/// The pictures a host with no scene folder behind it holds for a scene
+/// (D554, D564, D840): its `IMAGES` entries, its `CUBEMAPS` faces and a still
+/// `MEDIA` picture, so a [`Job`] measures the scene with what it shows when
+/// played. The app's `generate` needs none: its rigs read the folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pictures {
+    /// `IMAGES` entry index and the picture's encoded bytes.
+    pub images: Vec<(usize, Vec<u8>)>,
+    /// `CUBEMAPS` entry index and every face, by the path the entry writes.
+    /// A cube with a face missing is left out and reads black.
+    pub cubemaps: Vec<(usize, Faces)>,
+    /// The `MEDIA` picture's encoded bytes, a still.
+    pub media: Option<Vec<u8>>,
+}
+
+impl Pictures {
+    /// Whether there is nothing to give the rigs.
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.cubemaps.is_empty() && self.media.is_none()
+    }
+}
+
+/// A path's last part: a page keeps no folders, so `images/sky.png` (or
+/// `images\sky.png`, written on Windows) is found as `sky.png` too.
+fn base_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// `folder`'s pictures from `asset`, which answers a picture by its file
+/// name: by the path the scene writes, then by its last part (a page keeps no
+/// folders, D554). The sandbox finds what it plays the same way. An entry it
+/// has no picture for is left out, so it reads black, as when played.
+pub fn pictures_from(folder: &SceneFolder, asset: impl Fn(&str) -> Option<Vec<u8>>) -> Pictures {
+    let find = |path: &str| asset(path).or_else(|| asset(base_name(path)));
+    let images = folder
         .def
         .images
         .iter()
         .enumerate()
-        .filter_map(|(index, image)| {
-            let base = image.path.rsplit('/').next().unwrap_or(&image.path);
-            let bytes = asset(&image.path).or_else(|| asset(base))?;
-            Some((index, bytes))
+        .filter_map(|(index, image)| Some((index, find(&image.path)?)))
+        .collect();
+    let cubemaps = folder
+        .def
+        .cubemaps
+        .iter()
+        .enumerate()
+        .filter_map(|(index, cube)| {
+            let faces = cube
+                .paths
+                .iter()
+                .map(|path| Some((path.clone(), find(path)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some((index, faces))
         })
-        .collect()
+        .collect();
+    let media = folder
+        .def
+        .media
+        .as_ref()
+        .and_then(|media| find(&media.path));
+    Pictures {
+        images,
+        cubemaps,
+        media,
+    }
 }
 
 /// Parses control lines and appends them to a copy of `base`'s controls.
@@ -613,8 +663,8 @@ pub struct Job {
     sources: Sources,
     candidates: Vec<Candidate>,
     options: Options,
-    /// Pictures for `IMAGES` entries, by index (D554).
-    images: Vec<(usize, Vec<u8>)>,
+    /// The pictures a host with no folder holds (D554, D840).
+    pictures: Pictures,
     rows: Vec<CandidateReport>,
     report: Report,
     /// The original's picture, once rendered.
@@ -694,7 +744,7 @@ impl Job {
             sources: Sources::from_folder(folder),
             candidates,
             options: *options,
-            images: Vec::new(),
+            pictures: Pictures::default(),
             rows,
             report,
             original: Vec::new(),
@@ -705,12 +755,13 @@ impl Job {
         })
     }
 
-    /// Gives the job pictures for the scene's `IMAGES`, for a host with no
-    /// scene folder behind it (see [`images_from`]). Every render then reads
-    /// what the scene reads when played.
+    /// Gives the job the scene's pictures, for a host with no scene folder
+    /// behind it (see [`pictures_from`]): `IMAGES`, cube faces and a still
+    /// `MEDIA` picture. Every render then reads what the scene reads when
+    /// played.
     #[must_use]
-    pub fn with_images(mut self, images: Vec<(usize, Vec<u8>)>) -> Self {
-        self.images = images;
+    pub fn with_pictures(mut self, pictures: Pictures) -> Self {
+        self.pictures = pictures;
         self
     }
 
@@ -916,8 +967,14 @@ impl Job {
     /// A finished build, with the job's pictures uploaded.
     fn finish_rig(&self, pending: PendingRig) -> Result<Rig, ScoreError> {
         let mut rig = pending.finish(&self.caps)?;
-        for (index, bytes) in &self.images {
+        for (index, bytes) in &self.pictures.images {
             rig.replace_image(*index, bytes);
+        }
+        for (index, faces) in &self.pictures.cubemaps {
+            rig.replace_cubemap(*index, faces);
+        }
+        if let Some(bytes) = &self.pictures.media {
+            rig.replace_media_still(bytes);
         }
         Ok(rig)
     }
@@ -1228,4 +1285,63 @@ pub fn generate_from(
     options: &Options,
 ) -> Result<Generated, GenerateError> {
     Job::from_analysis(gl, caps, folder, analysis, options)?.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hosts_pictures_are_found_by_path_then_file_name() -> anyhow::Result<()> {
+        assert_eq!(
+            base_name(r"images\sky.png"),
+            "sky.png",
+            "written on Windows"
+        );
+        let json = r#"{
+            "IMAGES": [ { "NAME": "a", "PATH": "images/a.png" }, { "NAME": "b", "PATH": "b.png" } ],
+            "CUBEMAPS": [ { "NAME": "room", "PATHS": ["px.png", "nx.png", "py.png", "ny.png", "pz.png", "nz.png"] },
+                          { "NAME": "short", "PATHS": ["px.png", "nx.png", "py.png", "ny.png", "pz.png", "gone.png"] } ],
+            "MEDIA": { "PATH": "media/still.png" }
+        }"#;
+        let main = "vec4 renderMain() { return vec4(1.0); }";
+        let folder = SceneFolder::from_files("pictures", |name| match name {
+            "scene.json" => Some(json.to_string()),
+            "main.glsl" => Some(main.to_string()),
+            _ => None,
+        })?;
+        let held = [
+            "a.png",
+            "px.png",
+            "nx.png",
+            "py.png",
+            "ny.png",
+            "pz.png",
+            "nz.png",
+            "still.png",
+        ];
+        let pictures = pictures_from(&folder, |name| {
+            held.contains(&name).then(|| name.as_bytes().to_vec())
+        });
+        assert_eq!(
+            pictures.images,
+            vec![(0, b"a.png".to_vec())],
+            "`images/a.png` is found by its file name; `b.png` is not held"
+        );
+        assert_eq!(
+            pictures.cubemaps.len(),
+            1,
+            "a cube short of a face is left out"
+        );
+        let faces = pictures.cubemaps.first().map(|(_, faces)| faces.len());
+        assert_eq!(faces, Some(6), "every face, by the path the entry writes");
+        assert_eq!(
+            pictures.media.as_deref(),
+            Some(&b"still.png"[..]),
+            "a MEDIA picture in a folder is found by its file name"
+        );
+        assert!(!pictures.is_empty(), "there is something to give");
+        assert!(Pictures::default().is_empty(), "and nothing by default");
+        Ok(())
+    }
 }
