@@ -108,7 +108,10 @@ fn logged() -> String {
 fn limits() -> Limits {
     Limits {
         tick: Duration::from_millis(10),
-        command_timeout: Duration::from_millis(500),
+        // Long enough that the fake app answers on a loaded machine: at
+        // 500 ms a phone's ordinary command was sometimes refused as timed
+        // out. The tests about the timeout set their own, shorter one.
+        command_timeout: Duration::from_secs(3),
         ..Limits::default()
     }
 }
