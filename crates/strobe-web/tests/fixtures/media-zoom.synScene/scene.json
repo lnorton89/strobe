@@ -1,0 +1,3 @@
+{ "TITLE": "Sandbox: media zoom", "CREDIT": "Strobe",
+  "DESCRIPTION": "Tiles a still MEDIA picture, so Generate controls finds a scale whose effect is only seen when the picture is there.",
+  "MEDIA": { "PATH": "still.png" } }

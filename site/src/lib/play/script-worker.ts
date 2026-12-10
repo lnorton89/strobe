@@ -53,6 +53,9 @@ export function workerMain(): void {
   ];
 
   let controls: ControlInfo[] = [];
+  /** The meta controls and their latest outputs (D841). */
+  let metaControls: ControlInfo[] = [];
+  let metaValues: Record<string, number[]> = {};
   let scalars: string[] = [];
   let consoleLines: ConsoleLine[] = [];
   let writes: ControlWrite[] = [];
@@ -144,46 +147,108 @@ export function workerMain(): void {
     staged.set(name, numbers);
   }
 
-  function findControl(fn: string, name: unknown): ControlInfo | undefined {
+  /** The engine's name matching: case, spaces, `_` and `-` do not count. */
+  function normalize(name: string): string {
+    return name.replace(/[\s_-]/g, "").toLowerCase();
+  }
+
+  /** A leading `meta/` and the rest, as the native host splits it. */
+  function splitMeta(name: string): [boolean, string] {
+    const trimmed = name.trim();
+    return trimmed.slice(0, 5).toLowerCase() === "meta/"
+      ? [true, trimmed.slice(5).trim()]
+      : [false, trimmed];
+  }
+
+  /** `{ bank }` from an options object: "meta", "scene" or nothing. */
+  function bankOf(fn: string, options: unknown): "meta" | "scene" | undefined {
+    if (options === null || typeof options !== "object" || Array.isArray(options)) return undefined;
+    const bank = (options as { bank?: unknown }).bank;
+    if (bank === undefined) return undefined;
+    const text = String(bank).trim().toLowerCase();
+    if (text === "meta" || text === "scene") return text;
+    throw new TypeError(`${fn}: \`bank\` must be "scene" or "meta", not "${text}"`);
+  }
+
+  function findMeta(fn: string, name: string): ControlInfo | undefined {
+    const key = normalize(name);
+    const control =
+      metaControls.find((c) => c.name === name) ??
+      metaControls.find((c) => normalize(c.name) === key) ??
+      metaControls.find((c) => (c.aliases ?? []).some((alias) => normalize(alias) === key));
+    if (!control) once(`${fn}: no meta control named \`${name}\``);
+    return control;
+  }
+
+  /** The control a call names, in the bank it names, and that bank. */
+  function resolve(
+    fn: string,
+    name: unknown,
+    options?: unknown,
+  ): [ControlInfo, "scene" | "meta"] | undefined {
     if (typeof name !== "string") throw new TypeError(`${fn}: the name must be a string`);
+    const [prefixed, rest] = splitMeta(name);
+    const bank = prefixed ? "meta" : (bankOf(fn, options) ?? "scene");
+    if (bank === "meta") {
+      const control = findMeta(fn, rest);
+      return control ? [control, "meta"] : undefined;
+    }
     const control = controls.find((c) => c.name === name);
     if (!control) once(`${fn}: no control named "${name}"`);
-    return control;
+    return control ? [control, "scene"] : undefined;
   }
 
   function setter(fn: string, normalized: boolean) {
     return (name: unknown, ...values: unknown[]) => {
-      const control = findControl(fn, name);
-      if (!control) return;
-      // An options object ({ dimension, bank }) as the last argument is read
-      // by the native host; the sandbox has no meta bank and sets all
-      // components unless one dimension is named.
+      // An options object ({ dimension, bank }) may come last; with no
+      // dimension named, every component is set.
       const last = values.at(-1);
+      let options: unknown;
       let dimension: number | undefined;
       if (values.length > 1 && last !== null && typeof last === "object" && !Array.isArray(last)) {
-        const options = last as { dimension?: unknown };
-        if (options.dimension !== undefined) dimension = Math.floor(finite(options.dimension));
+        options = last;
+        const { dimension: wanted } = last as { dimension?: unknown };
+        if (wanted !== undefined) dimension = Math.floor(finite(wanted));
         values = values.slice(0, -1);
       }
+      const found = resolve(fn, name, options);
+      if (!found) return;
+      const [control, bank] = found;
       let numbers = components(values, control.dims, true);
       if (dimension !== undefined) {
-        const current = currentControl(control);
+        const current = bank === "meta" ? currentMeta(control) : currentControl(control);
         numbers = current.map((value, i) => (i === dimension ? (numbers[0] ?? value) : value));
       }
-      writes.push({ op: "set", name: control.name, values: numbers, normalized });
+      writes.push({
+        op: "set",
+        name: control.name,
+        values: numbers,
+        normalized,
+        ...(bank === "meta" ? { bank } : {}),
+      });
     };
   }
 
   function operator(fn: string, op: "default" | "randomize") {
-    return (name: unknown) => {
-      const control = findControl(fn, name);
-      if (control) writes.push({ op, name: control.name });
+    return (name: unknown, options?: unknown) => {
+      const found = resolve(fn, name, options);
+      if (!found) return;
+      const [control, bank] = found;
+      writes.push({ op, name: control.name, ...(bank === "meta" ? { bank } : {}) });
     };
   }
 
   function groupOperator(fn: string, op: "default" | "randomize") {
-    return (group: unknown) => {
+    return (group: unknown, options?: unknown) => {
       if (typeof group !== "string") throw new TypeError(`${fn}: the group must be a string`);
+      const [prefixed, rest] = splitMeta(group);
+      if (prefixed || bankOf(fn, options) === "meta") {
+        const key = normalize(rest);
+        const members = metaControls.filter((c) => normalize(c.group ?? "") === key);
+        if (members.length === 0) once(`${fn}: no meta control group named \`${rest}\``);
+        for (const control of members) writes.push({ op, name: control.name, bank: "meta" });
+        return;
+      }
       const members = controls.filter((c) => c.group === group);
       if (members.length === 0) once(`${fn}: no group named "${group}"`);
       for (const control of members) writes.push({ op, name: control.name });
@@ -261,6 +326,12 @@ export function workerMain(): void {
     return keys.slice(0, control.dims).map((key) => vector[key] ?? 0);
   }
 
+  /** The current output of a meta control, from the page's last frame. */
+  function currentMeta(control: ControlInfo): number[] {
+    const values = metaValues[control.name] ?? [];
+    return Array.from({ length: control.dims }, (_, i) => values[i] ?? 0);
+  }
+
   /** A vector global, created once and overwritten in place each frame. */
   function vector(name: string, keys: string[]): Vector {
     let object = scope[name] as Vector | undefined;
@@ -285,6 +356,7 @@ export function workerMain(): void {
     scope.TIME = message.time;
     scope.FRAMECOUNT = message.frame;
     finalPass = message.finalPass;
+    if (message.meta) metaValues = message.meta;
     scalars.forEach((name, i) => {
       scope[name] = message.audio[i] ?? 0;
     });
@@ -429,6 +501,7 @@ export function workerMain(): void {
     consoleLines = [];
     if (message.type === "load") {
       controls = message.controls;
+      metaControls = message.meta ?? [];
       scalars = message.scalars;
       install();
       let error: string | undefined;

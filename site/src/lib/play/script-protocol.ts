@@ -14,19 +14,26 @@ export type ControlInfo = {
   /** Components: 1 for a slider, 2 for an xy pad, 3 for a colour. */
   dims: number;
   group?: string;
+  /** Other names that reach it: a meta control's names before D578. */
+  aliases?: string[];
 };
 
 export type ConsoleLine = { level: "log" | "warn" | "error"; text: string };
 
+/** Which bank a write is for: a scene control, or a meta control (D841). */
+export type Bank = "scene" | "meta";
+
 export type ControlWrite =
-  | { op: "set"; name: string; values: number[]; normalized: boolean }
-  | { op: "default" | "randomize"; name: string };
+  | { op: "set"; name: string; values: number[]; normalized: boolean; bank?: Bank }
+  | { op: "default" | "randomize"; name: string; bank?: Bank };
 
 export type ToWorker =
   | {
       type: "load";
       source: string;
       controls: ControlInfo[];
+      /** The meta controls, reached by `meta/` or `bank: "meta"` (D841). */
+      meta?: ControlInfo[];
       scalars: string[];
     }
   | {
@@ -36,6 +43,8 @@ export type ToWorker =
       frame: number;
       audio: number[];
       controls: Record<string, number[]>;
+      /** Every meta control's output, for a write to one component. */
+      meta?: Record<string, number[]>;
       /** _mouse x, y, click x, click y; _click l, r, m; _muv; _muvc. */
       mouse: number[];
       /**

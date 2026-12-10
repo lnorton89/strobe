@@ -424,6 +424,9 @@ pub struct UiState {
     pub layout_name: String,
     /// The Settings pane's page and search. Not saved: it opens on Output.
     pub settings: super::settings::SettingsUi,
+    /// The sections and columns of the controls, built once per scene and
+    /// width (D820). Not saved.
+    pub control_layouts: super::control_layout::Layouts,
     theme_id: String,
     /// The operator's reduced-motion switch; `None` follows the system.
     reduced_motion: Option<bool>,
@@ -552,6 +555,7 @@ impl UiState {
             unknown_prefs: prefs.unknown.clone(),
             layout_name: String::new(),
             settings: super::settings::SettingsUi::default(),
+            control_layouts: super::control_layout::Layouts::default(),
             last_scene: prefs.last_scene.clone(),
             recent_playlists: prefs.recent_playlists.clone(),
             theme_id: prefs.theme.clone(),
@@ -735,7 +739,8 @@ impl UiState {
         self.recent_playlists.retain(|known| known != path);
     }
 
-    /// Whether the inspector group `name` is collapsed.
+    /// Whether the inspector group `name` is collapsed. A scene's sections
+    /// are keyed by the scene and the section's title (D820).
     pub fn is_collapsed(&self, name: &str) -> bool {
         self.collapsed_groups.iter().any(|group| group == name)
     }
@@ -744,7 +749,21 @@ impl UiState {
     pub fn set_collapsed(&mut self, name: &str, collapsed: bool) {
         let at = self.collapsed_groups.iter().position(|group| group == name);
         match (collapsed, at) {
-            (true, None) => self.collapsed_groups.push(name.to_string()),
+            (true, None) => {
+                // Each scene keeps its own (D820), so the list would grow
+                // with the library: past the cap the oldest scene's key
+                // goes, never a window-wide one such as "Output (meta)".
+                const KEPT: usize = 512;
+                if self.collapsed_groups.len() >= KEPT
+                    && let Some(oldest) = self
+                        .collapsed_groups
+                        .iter()
+                        .position(|group| group.contains(super::control_layout::KEY_SEPARATOR))
+                {
+                    self.collapsed_groups.remove(oldest);
+                }
+                self.collapsed_groups.push(name.to_string());
+            }
             (false, Some(at)) => {
                 self.collapsed_groups.remove(at);
             }
@@ -1362,6 +1381,23 @@ mod tests {
             !state.reduced_motion(),
             "a saved choice still wins at the next start"
         );
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_scene_key_and_never_the_output_key() {
+        let mut state = UiState::ephemeral();
+        state.set_collapsed("Output (meta)", true);
+        let key = |n: usize| format!("scene-{n}\u{1f}Sliders");
+        for n in 0..600 {
+            state.set_collapsed(&key(n), true);
+        }
+        assert!(
+            state.is_collapsed("Output (meta)"),
+            "the window-wide key is kept"
+        );
+        assert!(state.collapsed_groups.len() <= 512, "capped");
+        assert!(!state.is_collapsed(&key(0)), "the oldest scene key went");
+        assert!(state.is_collapsed(&key(599)), "the newest is kept");
     }
 
     #[test]

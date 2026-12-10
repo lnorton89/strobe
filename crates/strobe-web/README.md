@@ -70,13 +70,15 @@ IDs given here; a gap with no ID is by design, with its decision named.
   scenes compile and play, an edit's error marks its line, a scripted scene
   runs in the worker, share links round-trip. Other browsers and phones are
   not yet tried (backlog W-02).
-- A `MEDIA` folder (an image sequence) and the meta controls are not in the
-  browser; `IMAGES`, `#include`, `textureFinalPass` and presets are (D554),
-  cube maps and a still `MEDIA` picture from pictures the visitor adds
-  (D564), and the Shadertoy audio texture from live audio (D577). An include
-  of lygia or hg_sdf works only when the scene holds the file, and Generate
-  controls measures a cube-map or still-`MEDIA` scene without its pictures
-  (backlog W-01).
+- A `MEDIA` folder (an image sequence) plays in the app only, by design
+  (D564). An include of lygia or hg_sdf works only when the scene holds the
+  file, by design, since the browser has no library path (D554). These are
+  in the browser: `IMAGES`, `#include`, `textureFinalPass` and presets
+  (D554); cube maps and a still `MEDIA` picture from pictures the visitor
+  adds (D564), which Generate controls measures too (D840); the Shadertoy
+  audio texture from live audio (D577); the app's meta stage, with presets'
+  meta and media channels (D841); and a context restore that keeps the
+  controls' state and presses no bang (D842).
 - The native tests skip where there is no headless EGL, as on Windows; CI's
   Linux job runs them, and its `check` lane clippies this crate and
   strobe-gfx for `wasm32-unknown-unknown` (D544, D552). CI's `site` job

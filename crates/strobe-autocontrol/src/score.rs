@@ -151,7 +151,16 @@ impl PendingRig {
     /// Reads how the build went and allocates the targets, waiting for the
     /// driver if it is not done.
     pub fn finish(self, caps: &Caps) -> Result<Rig, ScoreError> {
+        /// How long a rig waits for its scene's first `MEDIA` picture.
+        const MEDIA_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
         let mut player = self.pending.finish(&self.gl, caps)?;
+        // A scene's own `MEDIA` decodes on a thread; without waiting, a probe
+        // would read black or the picture depending on the disk's speed, and
+        // a host that hands the picture over at once (the browser, D840)
+        // would measure something else. Only the first picture is awaited,
+        // and only for so long: a still is then whole, and a video or a
+        // folder of pictures does not stall every rig for its whole decode.
+        player.finish_first_media(MEDIA_WAIT);
         // The wall clock would make a scene that reads the date render
         // differently from one probe to the next.
         player.set_date(FIXED_DATE);
@@ -211,6 +220,29 @@ impl Rig {
     pub fn replace_image(&mut self, index: usize, encoded: &[u8]) {
         if let Err(error) = self.player.replace_image(index, encoded) {
             log::warn!("image {index} while measuring: {error}");
+        }
+    }
+
+    /// Gives `CUBEMAPS` entry `index` its faces, each by the path the entry
+    /// writes (D840). Faces that do not cut into a cube read black, as they
+    /// do when played.
+    pub fn replace_cubemap(&mut self, index: usize, faces: &[(String, Vec<u8>)]) {
+        let face = |path: &str| {
+            faces
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|(_, bytes)| bytes.clone())
+        };
+        if let Err(error) = self.player.replace_cubemap(index, face) {
+            log::warn!("cube map {index} while measuring: {error}");
+        }
+    }
+
+    /// Shows the still picture in `encoded` behind `syn_Media`, as the scene's
+    /// `MEDIA` (D840). A picture that does not decode reads black.
+    pub fn replace_media_still(&mut self, encoded: &[u8]) {
+        if let Err(error) = self.player.replace_media_still(encoded) {
+            log::warn!("MEDIA while measuring: {error}");
         }
     }
 

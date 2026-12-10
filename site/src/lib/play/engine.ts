@@ -36,12 +36,30 @@ export interface Engine {
   finalPass(out: Uint8Array): boolean;
   /** The controls as the text of presets/<name>.json; throws for a bad name. */
   capturePreset(name: string): string;
-  /** Applies a preset's text; returns what could not be applied, as JSON. */
-  applyPreset(text: string): string;
+  /**
+   * Applies a preset's text, meta channel included, and shows its media
+   * channel's picture from `assets`; returns what could not be applied, as JSON.
+   */
+  applyPreset(text: string, assets: Record<string, Uint8Array>): string;
   controlsJson(): string;
   controlOutputsJson(): string;
   extrasJson(): string;
   setControl(name: string, values: Float32Array): boolean;
+  /** The meta controls (D841), in controlsJson's form. */
+  metaJson(): string;
+  /** Every meta control's output by name, for the script worker. */
+  metaOutputsJson(): string;
+  setMeta(name: string, values: Float32Array): boolean;
+  setMetaNormalized(name: string, values: Float32Array): boolean;
+  defaultMeta(name: string): boolean;
+  /** The seed each scene's song transitions are drawn with. */
+  setSeed(seed: number): void;
+  /** A different scene is opening: a preset's picture behind syn_Media goes. */
+  forgetMedia(): void;
+  /** The context was lost: drops what was on it, keeps the controls (D842). */
+  lose(): void;
+  /** The context came back: draws on it; load the scene again after. */
+  rebind(canvas: HTMLCanvasElement): void;
   setControlNormalized(name: string, values: Float32Array): boolean;
   defaultControl(name: string): boolean;
   setScriptUniforms(flat: Float32Array): void;
@@ -98,6 +116,8 @@ export type ControlJson = {
   VALUES?: number[];
   UI_GROUP?: string;
   DESCRIPTION?: string;
+  /** A meta control's names before D578, which still reach it. */
+  ALIASES?: string[];
 };
 
 /** Components a control's TYPE carries. */

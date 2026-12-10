@@ -59,8 +59,9 @@ pub mod suggest;
 pub use analyze::{Analysis, analyze};
 pub use candidate::{Candidate, Group, Kind, Site, ValueType};
 pub use generate::{
-    Choice, ChoiceError, FIDELITY_LIMIT, GenerateError, Generated, Job, Options, Phase, Progress,
-    authored_controls, generate, generate_from, images_from, is_authored, rewrite_chosen,
+    Choice, ChoiceError, FIDELITY_LIMIT, Faces, GenerateError, Generated, Job, Options, Phase,
+    Pictures, Progress, authored_controls, generate, generate_from, is_authored, pictures_from,
+    rewrite_chosen,
 };
 pub use output::{OutputError, rewritten_files, write_scene};
 pub use report::{Kept, Report};

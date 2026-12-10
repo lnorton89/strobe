@@ -4,8 +4,9 @@
 //               from the editor's files, keeps its controls and audio, and
 //               draws a frame.
 //
-// Dependencies: strobe-gfx (player), strobe-scene (scene, controls,
-//               presets, synthetic audio), strobe-audio (analyser),
+// Dependencies: strobe-gfx (player, post stage), strobe-scene (scene,
+//               controls, meta controls, presets, transitions, synthetic
+//               audio), strobe-audio (analyser),
 //               strobe-autocontrol (Generate controls), serde_json
 // ============================================================================
 
@@ -49,17 +50,33 @@
 //!   nothing: [`Sandbox::generate_apply`] returns the rewritten files for
 //!   the page to put in its editor, where they autosave, share and export
 //!   like any edit.
+//! - **The meta controls are the app's** (D841). A bank of
+//!   [`strobe_scene::meta`] controls lives beside the scene's and outlives
+//!   it, as the operator's do in the app. Each frame runs the app's order:
+//!   reactivity and audio speed scale the live analyser, Transition fires
+//!   the scene's song transitions, Fit or Fill reaches `_ratioFix`, and the
+//!   picture goes through the app's own post stage ([`Post`]) unless every
+//!   value is neutral. A preset carries the meta channel, and its media
+//!   channel shows a picture the page holds behind `syn_Media`.
+//! - **A lost context costs the GPU's half only** (D842). [`Sandbox::lose`]
+//!   drops what lived on the GPU and keeps the rest; [`Sandbox::rebind`]
+//!   takes the context that comes back, and the next [`Sandbox::load`] of
+//!   the scene picks its controls up where they were: targets, smoothed
+//!   outputs, speed positions and bang counts, with no bang pressed.
 
 use serde_json::{Value, json};
 use strobe_audio::analyzer::Analyzer;
-use strobe_autocontrol::{Choice, Job, Options as GenerateOptions, Phase, images_from};
+use strobe_autocontrol::{Choice, Job, Options as GenerateOptions, Phase, pictures_from};
 use strobe_gfx::gl::Gl;
-use strobe_gfx::{AudioTextures, Caps, FrameInputs, Mouse, Options, ScenePlayer};
+use strobe_gfx::{AudioTextures, Caps, FrameInputs, Mouse, Options, Post, ScenePlayer};
 use strobe_scene::assemble::ExtraType;
 use strobe_scene::audio::SCALARS;
-use strobe_scene::control::ControlBank;
+use strobe_scene::control::{ControlBank, ControlKind};
 use strobe_scene::load::SceneFolder;
+use strobe_scene::meta::MetaValues;
 use strobe_scene::preset::{self, Channels, Preset};
+use strobe_scene::scene::{HardTransition, SceneDef, SmoothTransition, TransitionUniform};
+use strobe_scene::transition::Transitions;
 
 /// Where the audio uniforms come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,11 +101,36 @@ impl AudioSource {
     }
 }
 
+/// What a scene's song transitions are made of: two scenes with the same
+/// can share their [`Transitions`] state.
+type TransitionKey = (
+    Vec<TransitionUniform>,
+    Vec<HardTransition>,
+    Vec<SmoothTransition>,
+);
+
+fn transition_key(def: &SceneDef) -> TransitionKey {
+    (
+        def.transition_uniforms.clone(),
+        def.hard_transitions.clone(),
+        def.smooth_transitions.clone(),
+    )
+}
+
+/// What a scene keeps through a lost context: everything that is not on the
+/// GPU (D842).
+struct Held {
+    controls: ControlBank,
+    transitions: Transitions,
+    key: TransitionKey,
+}
+
 /// A loaded scene and what it keeps between frames.
 struct Loaded {
     player: ScenePlayer,
     controls: ControlBank,
-    transitions: Vec<f32>,
+    transitions: Transitions,
+    transition_key: TransitionKey,
     extras: Vec<(String, ExtraType)>,
     extra_values: Vec<[f32; 4]>,
     /// What the scene names that the page did not supply, or that the
@@ -133,6 +175,24 @@ impl Audio {
             level_trail: vec![[0.0; 4]; TRAIL_TEXELS],
             shadertoy: Vec::new(),
         }
+    }
+
+    /// The meta controls' reactivity and audio speed on the live analyser,
+    /// as the app sets them on its capture (D184): the audio panel's gain,
+    /// which the sandbox does not have and so is 1, times the meta's,
+    /// clamped to the analyser's range. The synthetic track ignores them, as
+    /// in the app.
+    fn set_gains(&mut self, reactivity: f32, speed: f32) {
+        const MAX_GAIN: f32 = 4.0;
+        let clean = |gain: f32| {
+            if gain.is_finite() {
+                gain.clamp(0.0, MAX_GAIN)
+            } else {
+                1.0
+            }
+        };
+        self.analyzer.set_reactivity(clean(reactivity));
+        self.analyzer.set_audio_speed(clean(speed));
     }
 
     /// Advances the chosen source by `dt` to `time`.
@@ -204,6 +264,21 @@ pub struct Sandbox {
     audio: Audio,
     /// A Generate controls in progress. Dropping it cancels it.
     generating: Option<Job>,
+    /// The meta controls, which outlive a scene as the operator's do (D841).
+    meta: Option<ControlBank>,
+    /// The output post stage, made the first time a meta value needs it.
+    post: Option<Post>,
+    /// The post stage failed once; the picture is shown as drawn after.
+    post_failed: bool,
+    /// The last frame went through the post stage.
+    posted: bool,
+    /// Picks each scene's sequence of looks (`Transitions::new`).
+    seed: u64,
+    /// A scene's controls and transitions kept through a lost context.
+    held: Option<Held>,
+    /// The picture a preset's media channel put behind `syn_Media`, by its
+    /// file name, shown again when the scene is compiled again.
+    media_choice: Option<String>,
 }
 
 /// How the sandbox measures: exactly as the app does, so the same scene
@@ -233,7 +308,58 @@ impl Sandbox {
             scene: None,
             audio: Audio::new(sample_rate),
             generating: None,
+            meta: meta_bank(),
+            post: None,
+            post_failed: false,
+            posted: false,
+            seed: 0,
+            held: None,
+            media_choice: None,
         }
+    }
+
+    /// The seed each scene's song transitions are drawn with from now on, so
+    /// two visits change alike only if the page asks (the app seeds from the
+    /// clock).
+    pub fn set_seed(&mut self, seed: u64) {
+        self.seed = seed;
+    }
+
+    /// The context is lost: drops everything that lived on it and keeps the
+    /// rest (D842). A generation stops. The scene's controls and transitions
+    /// wait for the next [`Self::load`]; the meta controls, audio and media
+    /// choice stay where they are. Deleting objects of a lost WebGL context
+    /// does nothing, so nothing here touches the driver.
+    pub fn lose(&mut self) {
+        self.generating = None;
+        self.post = None;
+        self.posted = false;
+        if let Some(scene) = self.scene.take() {
+            self.held = Some(Held {
+                controls: scene.controls,
+                transitions: scene.transitions,
+                key: scene.transition_key,
+            });
+        }
+    }
+
+    /// Draws on `gl` from now on: the context that came back after a loss, or
+    /// a new one. What was on the old one is dropped first ([`Self::lose`]);
+    /// the page then loads the scene again, which takes its controls up where
+    /// they were, with no bang pressed and no smoothing started over.
+    pub fn rebind(&mut self, gl: Gl) {
+        const MAX: i32 = 8192;
+        self.lose();
+        self.caps = Caps::from_info(gl.info());
+        self.limit = self.caps.info.max_texture_size.clamp(1, MAX);
+        self.gl = gl;
+        self.post_failed = false;
+    }
+
+    /// A different scene is being opened: the picture a preset chose for
+    /// `syn_Media` goes, as a new scene in the app starts on its own media.
+    pub fn forget_media(&mut self) {
+        self.media_choice = None;
     }
 
     /// What the context is, for the page's status line.
@@ -261,15 +387,19 @@ impl Sandbox {
         let scene = SceneFolder::from_files(title, file).map_err(|e| e.to_string())?;
         let mut controls =
             ControlBank::new(scene.def.controls.clone()).map_err(|e| e.to_string())?;
-        if let Some(old) = &self.scene {
-            controls.carry_unchanged_from(&old.controls);
+        // The scene playing, or the one a lost context took (D842).
+        if let Some(old) = self.controls() {
+            controls.carry_unchanged_from(old);
         }
-        let transitions = scene
-            .def
-            .transition_uniforms
-            .iter()
-            .map(|t| t.initial)
-            .collect();
+        let key = transition_key(&scene.def);
+        let transitions = self
+            .held
+            .as_ref()
+            .filter(|held| held.key == key)
+            .map_or_else(
+                || Transitions::new(&scene.def, self.seed),
+                |held| held.transitions.clone(),
+            );
         let mut player = ScenePlayer::with_extras(
             &self.gl,
             &self.caps,
@@ -290,12 +420,18 @@ impl Sandbox {
                 .enable_final_pass_readback()
                 .map_err(|e| e.to_string())?;
         }
-        let notes = attach_images(&mut player, &scene, &asset);
+        let mut notes = attach_images(&mut player, &scene, &asset);
+        if let Some(name) = &self.media_choice {
+            notes.extend(show_media_choice(&mut player, name, &asset));
+        }
         let extra_values = vec![[0.0; 4]; extras.len()];
+        self.held = None;
+        self.posted = false;
         self.scene = Some(Loaded {
             player,
             controls,
             transitions,
+            transition_key: key,
             extras,
             extra_values,
             notes,
@@ -331,125 +467,176 @@ impl Sandbox {
             .and_then(|scene| scene.player.final_pass_pixels())
     }
 
-    /// The scene's controls as a preset named `name`, as the text of
-    /// `presets/<name>.json`, in the app's own format
-    /// (`strobe_scene::preset`). The sandbox has no meta controls, so the
-    /// preset covers the scene's alone.
+    /// The scene's controls and the meta controls as a preset named `name`,
+    /// as the text of `presets/<name>.json`, in the app's own format
+    /// (`strobe_scene::preset`) with the app's channels: scene and meta, and
+    /// media while a preset's picture shows behind `syn_Media` (D841).
     pub fn capture_preset(&self, name: &str) -> Result<String, String> {
         if !preset::valid_name(name) {
             return Err(preset::PresetError::BadName(name.to_string()).to_string());
         }
         let scene = self.scene.as_ref().ok_or("no scene is loaded")?;
-        let meta = ControlBank::new(Vec::new()).map_err(|e| e.to_string())?;
-        let channels = Channels {
-            scene: true,
-            meta: false,
-            media: false,
-        };
-        Preset::capture(name, &scene.controls, &meta, channels)
+        let media = self.media_choice.as_deref().map(std::path::Path::new);
+        let none = ControlBank::new(Vec::new()).map_err(|e| e.to_string())?;
+        let meta = self.meta.as_ref().unwrap_or(&none);
+        Preset::capture(name, &scene.controls, meta, Channels::default())
+            .with_media(std::path::Path::new(""), media)
             .to_text()
             .map_err(|e| e.to_string())
     }
 
-    /// Applies a preset's text to the scene's controls as targets, as the
-    /// app does (a smoothed control eases to it). Returns what could not be
-    /// applied, one line each. Its meta and media channels are ignored: the
-    /// sandbox has no meta controls and no media picker.
-    pub fn apply_preset(&mut self, text: &str) -> Result<Vec<String>, String> {
-        let mut preset = Preset::from_text(text).map_err(|e| format!("preset: {e}"))?;
-        preset.channels.meta = false;
+    /// Applies a preset's text as the app does: the scene's controls and the
+    /// meta controls as targets (a smoothed control eases to it), and, with
+    /// its media channel on, the picture it names behind `syn_Media`, found
+    /// among the page's pictures by `asset` (D841). Returns what could not be
+    /// applied, one line each.
+    pub fn apply_preset(
+        &mut self,
+        text: &str,
+        asset: impl Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<Vec<String>, String> {
+        let preset = Preset::from_text(text).map_err(|e| format!("preset: {e}"))?;
         let scene = self.scene.as_mut().ok_or("no scene is loaded")?;
-        let mut meta = ControlBank::new(Vec::new()).map_err(|e| e.to_string())?;
-        Ok(preset.apply(&mut scene.controls, &mut meta))
+        let mut none = ControlBank::new(Vec::new()).map_err(|e| e.to_string())?;
+        let meta = self.meta.as_mut().unwrap_or(&mut none);
+        let mut problems = preset.apply(&mut scene.controls, meta);
+        if let Some(path) = preset.media.as_deref().filter(|_| preset.channels.media) {
+            // The app shows it whatever else was chosen (D223); the page keeps
+            // pictures by file name.
+            let name = base_name(path).to_string();
+            problems.extend(show_media_choice(&mut scene.player, &name, &asset));
+            self.media_choice = Some(name);
+        }
+        Ok(problems)
     }
 
     /// The scene's controls as a JSON array: each control's `scene.json`
     /// form (`ControlDef::to_json`) with its current target as `VALUE`.
     /// `[]` with no scene.
     pub fn controls_json(&self) -> String {
-        let Some(scene) = &self.scene else {
+        self.controls().map_or_else(|| "[]".to_string(), bank_json)
+    }
+
+    /// The meta controls in [`Self::controls_json`]'s form (D841), each with
+    /// the names it answered to before D578 as `ALIASES`, so the script
+    /// worker resolves a `meta/` name as the engine does.
+    pub fn meta_json(&self) -> String {
+        let Some(meta) = self.meta.as_ref() else {
             return "[]".to_string();
         };
-        let controls: Vec<Value> = scene
-            .controls
-            .defs()
-            .iter()
-            .enumerate()
-            .map(|(index, def)| {
-                let mut out = def.to_json();
-                let values = scene.controls.target(index).copied().unwrap_or_default();
-                if let Value::Object(map) = &mut out {
-                    map.insert("VALUE".into(), json!(values.get(..def.dims())));
-                }
-                out
-            })
-            .collect();
-        Value::Array(controls).to_string()
+        let mut controls: Value = serde_json::from_str(&bank_json(meta)).unwrap_or_default();
+        for control in controls.as_array_mut().into_iter().flatten() {
+            let name = control["NAME"].as_str().unwrap_or_default().to_string();
+            let aliases: Vec<&str> = strobe_scene::meta::ALIASES
+                .iter()
+                .filter(|(_, target)| *target == name)
+                .map(|(alias, _)| *alias)
+                .collect();
+            if let Value::Object(map) = control {
+                map.insert("ALIASES".into(), json!(aliases));
+            }
+        }
+        controls.to_string()
+    }
+
+    /// Every meta control's current output by name, as
+    /// [`Self::control_outputs_json`] gives the scene's.
+    pub fn meta_outputs_json(&self) -> String {
+        self.meta
+            .as_ref()
+            .map_or_else(|| "{}".to_string(), outputs_json)
+    }
+
+    /// Sets a meta control's target in its stored units, or presses a bang
+    /// (Transition). `false` when no meta control has that name; the names
+    /// used before D578 still reach theirs.
+    pub fn set_meta(&mut self, name: &str, values: &[f32]) -> bool {
+        self.meta
+            .as_mut()
+            .is_some_and(|meta| write(meta, name, values))
+    }
+
+    /// Sets a meta control's target from `0..1` per component.
+    pub fn set_meta_normalized(&mut self, name: &str, values: &[f32]) -> bool {
+        let Some(meta) = self.meta.as_mut() else {
+            return false;
+        };
+        let Some(index) = meta.find(name) else {
+            return false;
+        };
+        meta.set_normalized(index, None, values);
+        true
+    }
+
+    /// Puts a meta control back to its default.
+    pub fn default_meta(&mut self, name: &str) -> bool {
+        let Some(meta) = self.meta.as_mut() else {
+            return false;
+        };
+        let Some(index) = meta.find(name) else {
+            return false;
+        };
+        meta.set_default(index);
+        true
     }
 
     /// Every control's current output by name, for the script worker's
     /// globals: `{"name": [v, ...]}`.
     pub fn control_outputs_json(&self) -> String {
-        let Some(scene) = &self.scene else {
-            return "{}".to_string();
-        };
-        let map: serde_json::Map<String, Value> = scene
-            .controls
-            .defs()
-            .iter()
-            .enumerate()
-            .map(|(index, def)| {
-                let values = scene.controls.output(index).copied().unwrap_or_default();
-                (def.name.clone(), json!(values.get(..def.dims())))
-            })
-            .collect();
-        Value::Object(map).to_string()
+        self.controls()
+            .map_or_else(|| "{}".to_string(), outputs_json)
+    }
+
+    /// The scene's controls: the playing scene's, or, while the context is
+    /// gone and until the scene is loaded again, the ones held for it
+    /// ([`Self::lose`]), so a press in that window waits for the scene rather
+    /// than being dropped (D842).
+    fn controls(&self) -> Option<&ControlBank> {
+        match (&self.scene, &self.held) {
+            (Some(scene), _) => Some(&scene.controls),
+            (None, Some(held)) => Some(&held.controls),
+            (None, None) => None,
+        }
+    }
+
+    /// [`Self::controls`], to write.
+    fn controls_mut(&mut self) -> Option<&mut ControlBank> {
+        match (&mut self.scene, &mut self.held) {
+            (Some(scene), _) => Some(&mut scene.controls),
+            (None, Some(held)) => Some(&mut held.controls),
+            (None, None) => None,
+        }
     }
 
     /// Sets a control's target, in its own units. A bang is pressed
     /// instead. `false` when no control has that name.
     pub fn set_control(&mut self, name: &str, values: &[f32]) -> bool {
-        let Some(scene) = &mut self.scene else {
-            return false;
-        };
-        let Some(index) = scene.controls.find(name) else {
-            return false;
-        };
-        let bang = scene
-            .controls
-            .defs()
-            .get(index)
-            .is_some_and(|def| matches!(def.kind, strobe_scene::control::ControlKind::Bang(_)));
-        if bang {
-            scene.controls.press(index);
-        } else {
-            scene.controls.set(index, None, values);
-        }
-        true
+        self.controls_mut()
+            .is_some_and(|controls| write(controls, name, values))
     }
 
     /// Sets a control's target from `0..1` per component, as a script's
     /// `setControlNormalized` does.
     pub fn set_control_normalized(&mut self, name: &str, values: &[f32]) -> bool {
-        let Some(scene) = &mut self.scene else {
+        let Some(controls) = self.controls_mut() else {
             return false;
         };
-        let Some(index) = scene.controls.find(name) else {
+        let Some(index) = controls.find(name) else {
             return false;
         };
-        scene.controls.set_normalized(index, None, values);
+        controls.set_normalized(index, None, values);
         true
     }
 
     /// Puts a control back to its default.
     pub fn default_control(&mut self, name: &str) -> bool {
-        let Some(scene) = &mut self.scene else {
+        let Some(controls) = self.controls_mut() else {
             return false;
         };
-        let Some(index) = scene.controls.find(name) else {
+        let Some(index) = controls.find(name) else {
             return false;
         };
-        scene.controls.set_default(index);
+        controls.set_default(index);
         true
     }
 
@@ -523,10 +710,10 @@ impl Sandbox {
     ) -> Result<String, String> {
         self.generating = None;
         let folder = SceneFolder::from_files(title, file).map_err(|e| e.to_string())?;
-        let images = images_from(&folder, asset);
+        let pictures = pictures_from(&folder, asset);
         let job = Job::new(&self.gl, &self.caps, &folder, &generate_options())
             .map_err(|e| e.to_string())?
-            .with_images(images);
+            .with_pictures(pictures);
         let progress = progress_json(&job);
         self.generating = Some(job);
         Ok(progress)
@@ -627,7 +814,12 @@ impl Sandbox {
     /// Advances audio and controls and draws one frame to the default
     /// framebuffer. Nothing is drawn but black without a scene.
     pub fn frame(&mut self, request: &FrameRequest) {
+        // The app's order (D184, D841): the gains the meta controls held
+        // last frame scale this frame's listening.
+        let heard = meta_values(self.meta.as_ref());
+        self.audio.set_gains(heard.reactivity, heard.audio_speed);
         self.audio.advance(request.time, request.dt);
+        self.posted = false;
         let Some(scene) = &mut self.scene else {
             self.gl.bind_framebuffer(None);
             self.gl.viewport(self.size[0], self.size[1]);
@@ -635,6 +827,18 @@ impl Sandbox {
             return;
         };
         scene.controls.tick(request.dt);
+        if let Some(meta) = self.meta.as_mut() {
+            meta.tick(request.dt);
+        }
+        // Two meta controls act on the scene rather than the pixels, as in
+        // the app's session: Transition fires the song transitions (D489) and
+        // Fit or Fill reaches `_ratioFix` (D578).
+        let meta = meta_values(self.meta.as_ref());
+        if meta.transition && scene.transitions.can_change() {
+            scene.transitions.fire();
+        }
+        scene.player.set_fill(meta.fit_or_fill);
+        scene.transitions.step(request.dt);
         scene
             .player
             .set_date(strobe_scene::date::from_unix_seconds(request.unix_seconds));
@@ -650,18 +854,44 @@ impl Sandbox {
             mouse,
             audio: &self.audio.scalars,
             controls: &scene.controls,
-            transitions: &scene.transitions,
+            transitions: scene.transitions.values(),
         });
-        scene.player.present(self.size);
+        // The app's post stage, skipped at neutral (D180, D578).
+        if !meta.post_is_neutral() && !self.post_failed {
+            if self.post.is_none() {
+                match Post::new(&self.gl, &self.caps, scene.player.render_size()) {
+                    Ok(post) => self.post = Some(post),
+                    Err(error) => {
+                        log::warn!("the meta stage failed, showing the frame as drawn: {error}");
+                        self.post_failed = true;
+                    }
+                }
+            }
+            if let Some(post) = &mut self.post {
+                match post.apply(scene.player.output_texture(), &meta) {
+                    Ok(drew) => self.posted = drew,
+                    Err(error) => {
+                        log::warn!("the meta stage failed, showing the frame as drawn: {error}");
+                        self.post_failed = true;
+                    }
+                }
+            }
+        }
+        match (&self.post, self.posted) {
+            (Some(post), true) => post.present(self.size),
+            (None, _) | (Some(_), false) => scene.player.present(self.size),
+        }
     }
 
     /// The finished frame as RGBA8, top row first: the native tests' look at
     /// the picture (the page takes its thumbnails from the canvas). Empty
     /// with no scene.
     pub fn read_output(&self) -> Vec<u8> {
-        self.scene
-            .as_ref()
-            .map_or_else(Vec::new, |scene| scene.player.read_output())
+        match (&self.post, &self.scene) {
+            (_, None) => Vec::new(),
+            (Some(post), Some(_)) if self.posted => post.read_output(),
+            (Some(_) | None, Some(scene)) => scene.player.read_output(),
+        }
     }
 
     /// The picture's size in pixels.
@@ -671,6 +901,88 @@ impl Sandbox {
             .map_or(fit_size(self.size, self.limit), |scene| {
                 scene.player.render_size()
             })
+    }
+}
+
+/// A meta bank as the app makes it. The definitions are a fixed list the
+/// scene crate's tests hold valid, so this does not fail in practice; if it
+/// did, the sandbox plays on with no meta controls, which read as neutral.
+fn meta_bank() -> Option<ControlBank> {
+    strobe_scene::meta::bank()
+        .inspect_err(|error| log::warn!("no meta controls: {error}"))
+        .ok()
+}
+
+/// The meta values `meta` holds, neutral without a bank.
+fn meta_values(meta: Option<&ControlBank>) -> MetaValues {
+    meta.map_or_else(MetaValues::default, MetaValues::read)
+}
+
+/// A bank's controls as a JSON array: each one's `scene.json` form with its
+/// current target as `VALUE`.
+fn bank_json(bank: &ControlBank) -> String {
+    let controls: Vec<Value> = bank
+        .defs()
+        .iter()
+        .enumerate()
+        .map(|(index, def)| {
+            let mut out = def.to_json();
+            let values = bank.target(index).copied().unwrap_or_default();
+            if let Value::Object(map) = &mut out {
+                map.insert("VALUE".into(), json!(values.get(..def.dims())));
+            }
+            out
+        })
+        .collect();
+    Value::Array(controls).to_string()
+}
+
+/// A bank's current outputs by name: `{"name": [v, ...]}`.
+fn outputs_json(bank: &ControlBank) -> String {
+    let map: serde_json::Map<String, Value> = bank
+        .defs()
+        .iter()
+        .enumerate()
+        .map(|(index, def)| {
+            let values = bank.output(index).copied().unwrap_or_default();
+            (def.name.clone(), json!(values.get(..def.dims())))
+        })
+        .collect();
+    Value::Object(map).to_string()
+}
+
+/// Sets control `name`'s target in `bank`, or presses it if it is a bang.
+fn write(bank: &mut ControlBank, name: &str, values: &[f32]) -> bool {
+    let Some(index) = bank.find(name) else {
+        return false;
+    };
+    let bang = bank
+        .defs()
+        .get(index)
+        .is_some_and(|def| matches!(def.kind, ControlKind::Bang(_)));
+    if bang {
+        bank.press(index);
+    } else {
+        bank.set(index, None, values);
+    }
+    true
+}
+
+/// Shows the page's picture `name` behind `syn_Media`, as a preset's media
+/// channel asks (D841). Returns what went wrong, if anything.
+fn show_media_choice(
+    player: &mut ScenePlayer,
+    name: &str,
+    asset: &impl Fn(&str) -> Option<Vec<u8>>,
+) -> Option<String> {
+    match asset(name) {
+        Some(bytes) => player
+            .choose_media_still(name, &bytes)
+            .err()
+            .map(|error| format!("preset media: {error}")),
+        None => Some(format!(
+            "a preset shows {name} behind syn_Media, which is not in the scene: add it with Add image"
+        )),
     }
 }
 
