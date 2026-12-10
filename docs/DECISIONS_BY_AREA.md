@@ -280,7 +280,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-io
 
-8 decision(s).
+9 decision(s).
 
 - [D170](decisions/D170.md): show control is one crate, `strobe-io`, that depends on `strobe-scene` and nothing that draws
 - [D209](decisions/D209.md): OSC feedback sends what changed, on the listener's own addresses, from a thread of its own
@@ -290,6 +290,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
 - [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 - [D745](decisions/D745.md): The OSC nesting guard refuses a bundle element whose size is not a multiple of four
+- [D784](decisions/D784.md): The macro inspection is cached until the macros or the controls change
 
 ## strobe-output
 
@@ -535,7 +536,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-241 decision(s).
+247 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -777,4 +778,10 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D751](decisions/D751.md): A macro card in conflict keeps its fader and says its own cause
 - [D752](decisions/D752.md): A cue import outlives neither a refusal nor the playlist it was asked for
 - [D753](decisions/D753.md): A background scene load is matched to the library by folder when it finishes
+- [D780](decisions/D780.md): ui.toml keeps keys it does not know, and one bad value costs only itself
+- [D781](decisions/D781.md): The watched drop folder is read on a thread of its own, capped before any stat
+- [D782](decisions/D782.md): A batch takes a re-taken export again, counts each one left out once, and says when it is full
+- [D783](decisions/D783.md): A macro row's move buttons have the macro's id, so keyboard focus moves with it
+- [D785](decisions/D785.md): A paste over the cue list is ignored only when a text field has the focus
+- [D786](decisions/D786.md): A cue import follows its anchor cue through hand edits to the playlist
 - [D830](decisions/D830.md): egui 0.38, and the fork's desktop components replace Strobe's stand-ins
