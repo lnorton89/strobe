@@ -147,11 +147,11 @@ wasm-bindgen = "0.2.129"
 js-sys = "0.3.106"
 web-sys = "0.3.106"
 
-egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
-egui_glow = { version = "0.37", features = ["winit"] }
-egui-winit = { version = "0.37", default-features = false, features = ["links", "clipboard", "wayland", "x11"] }
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui_glow = { version = "0.38", features = ["winit"] }
+egui-winit = { version = "0.38", default-features = false, features = ["links", "clipboard", "wayland", "x11"] }
 # The control window's Material 3 widgets: the freeknet fork, pinned to a rev; deny.toml allows the source (D710).
-egui-material3 = { git = "https://github.com/freeknet/egui-material3", rev = "ce84fab", default-features = false }
+egui-material3 = { git = "https://github.com/freeknet/egui-material3", rev = "4bfadab", default-features = false }
 
 [workspace.lints.rust]
 warnings = "deny"

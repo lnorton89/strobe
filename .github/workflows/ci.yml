@@ -198,8 +198,8 @@ jobs:
     # CHANGELOG.md is generated from the git history by `cargo xtask
     # changelog`, so a released section that disagrees with the tags is a
     # mistake, not a style choice. The icon PNGs and THIRD_PARTY.md (D491)
-    # are generated too, as is docs/DECISIONS_BY_AREA.md (D539), and the
-    # `generated` lane checks all four.
+    # are generated too, and the `generated` lane checks all three. The
+    # decisions index is written on demand and not committed (D851).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

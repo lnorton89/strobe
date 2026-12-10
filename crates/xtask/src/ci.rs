@@ -29,7 +29,7 @@
 //! | `check` | clippy `-D warnings` over the workspace; on Linux also `strobe-io`, `strobe-audio`, `strobe-shadertoy` and `strobe-forge` each without its default feature, `strobe-web` and `strobe-gfx` for `wasm32-unknown-unknown` (D544, D552), rustdoc with `-D warnings`, and the Windows cross-check (D541); on macOS the portable crates only | each platform job |
 //! | `test` | `cargo test --workspace --all-features`; on macOS the portable crates | each platform job |
 //! | `deny` | `cargo deny --locked check` | `cargo-deny` |
-//! | `generated` | the changelog, icon, credits and decisions checks | `changelog` |
+//! | `generated` | the changelog, icon and credits checks | `changelog` |
 //! | `render` | Linux: the app on Xvfb, auto-controls on a window context, the scene library in both GLSL dialects, the corpus gate (D534) | `linux` |
 //! | `build` | Windows: the `release-fast` binaries, and with `--shipping` the fat-LTO `release` ones | `windows` |
 //! | `package` | Windows: the release zip from that build, unpacked outside the checkout and checked (D537) | `windows` |
@@ -156,7 +156,7 @@ enum Lane {
     Test,
     /// cargo-deny.
     Deny,
-    /// The changelog, icon, credits and decisions checks.
+    /// The changelog, icon and credits checks.
     Generated,
     /// The app, auto-controls and scene library on a real GL driver (Linux).
     Render,
@@ -252,8 +252,6 @@ enum Action {
     Brand,
     /// The in-process package and package check (D537).
     Package,
-    /// The in-process decisions index check (D539).
-    Decisions,
     /// The in-process credits check.
     Credits,
     /// These files exist and are not empty.
@@ -505,7 +503,6 @@ fn plan(lanes: &[Lane], args: &Args, machine: &Machine, tree: Option<String>) ->
                 steps.push(Step::new(*lane, "changelog", Action::Changelog));
                 steps.push(Step::new(*lane, "brand", Action::Brand));
                 steps.push(Step::new(*lane, "credits", Action::Credits));
-                steps.push(Step::new(*lane, "decisions", Action::Decisions));
             }
             Lane::Render => render_lane(&mut steps, args, machine),
             Lane::Build => build_lane(&mut steps, args, machine),
@@ -1273,7 +1270,6 @@ fn report_doctor(steps: &[Step], strict: bool) -> Result<()> {
             | Action::Changelog
             | Action::Brand
             | Action::Credits
-            | Action::Decisions
             | Action::Package
             | Action::Nonempty(_)
             | Action::CleanTree(_) => println!("ready    {name:<28} {}", describe(&step.action)),
@@ -1303,7 +1299,6 @@ fn describe(action: &Action) -> String {
         Action::Changelog => "cargo xtask changelog --check".to_owned(),
         Action::Brand => "cargo xtask brand --check".to_owned(),
         Action::Credits => "cargo xtask credits --check".to_owned(),
-        Action::Decisions => "cargo xtask decisions --check".to_owned(),
         Action::Package => {
             "cargo xtask package --profile release-fast --out target/dist, then package-check"
                 .to_owned()
@@ -1332,7 +1327,6 @@ fn execute(action: &Action, timeout: Option<Duration>, strict: bool) -> Outcome 
         Action::Changelog => checked(changelog::run(true, None)),
         Action::Brand => checked(brand::run(true)),
         Action::Credits => checked(credits::run(true, None)),
-        Action::Decisions => checked(crate::decisions::run(true)),
         Action::Package => checked(package_and_check()),
         Action::Nonempty(files) => {
             let empty: Vec<&str> = files
