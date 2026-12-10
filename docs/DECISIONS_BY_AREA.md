@@ -99,7 +99,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-audio
 
-12 decision(s).
+13 decision(s).
 
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
 - [D75](decisions/D75.md): beat-locked ends: fix the length at cue start, end on the next downbeat
@@ -113,10 +113,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D541](decisions/D541.md): the crate graph, `unsafe`, feature configurations, rustdoc, workflows and scripts are checked, and the build names its profile
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
+- [D854](decisions/D854.md): CI's tests build with line tables only, the auto-control engine optimised, and its library test in four shards
 
 ## strobe-autocontrol
 
-13 decision(s).
+14 decision(s).
 
 - [D123](decisions/D123.md): auto-generated controls are their own crate, `strobe-autocontrol`
 - [D140](decisions/D140.md): the offscreen context runner lives in strobe-gfx, and auto-controls use it
@@ -131,6 +132,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
 - [D840](decisions/D840.md): Generate controls in the sandbox measures cube maps and a still MEDIA picture with the page's pictures
+- [D854](decisions/D854.md): CI's tests build with line tables only, the auto-control engine optimised, and its library test in four shards
 
 ## strobe-bench
 

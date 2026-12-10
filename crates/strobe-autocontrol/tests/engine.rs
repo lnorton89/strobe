@@ -461,12 +461,42 @@ fn every_shadertoy_fixture_gets_controls_in_both_dialects_or_a_documented_reason
     Ok(())
 }
 
+/// How many tests share the library: one test held every scene, ran for
+/// about three minutes on CI's llvmpipe and set the Linux job's length on
+/// its own (D854). Shards run in parallel under nextest.
+const LIBRARY_SHARDS: usize = 4;
+
 #[test]
-fn every_library_scene_with_its_controls_stripped_gets_controls_in_both_dialects() -> Result<()> {
+fn library_scenes_shard_0_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(0)
+}
+
+#[test]
+fn library_scenes_shard_1_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(1)
+}
+
+#[test]
+fn library_scenes_shard_2_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(2)
+}
+
+#[test]
+fn library_scenes_shard_3_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(3)
+}
+
+/// Every `LIBRARY_SHARDS`th library scene from `shard`, with its controls
+/// stripped, gets controls in both dialects, and the same ones in each.
+fn library_shard(shard: usize) -> Result<()> {
     let options = Options::default();
     let mut outcomes = Vec::new();
     let mut ran_any = false;
-    for dir in library_scenes()? {
+    for dir in library_scenes()?
+        .into_iter()
+        .skip(shard)
+        .step_by(LIBRARY_SHARDS)
+    {
         let name = strobe_scene::load::folder_title(&dir);
         let folder = strip_controls(&dir, &name)?;
         let mut kept_by_dialect = Vec::new();
@@ -491,7 +521,7 @@ fn every_library_scene_with_its_controls_stripped_gets_controls_in_both_dialects
         }
     }
     if ran_any {
-        write_results("results-library", &outcomes)?;
+        write_results(&format!("results-library-{shard}"), &outcomes)?;
     }
     Ok(())
 }
