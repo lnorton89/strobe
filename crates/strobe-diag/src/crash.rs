@@ -507,12 +507,16 @@ impl MonitorHandler {
     }
 }
 
+/// Adds `text` to the end of the report at `path`, replacing the file
+/// whole ([`report::replace`]) so a reader never sees half a line.
 fn append(path: &Path, text: &str) {
-    if let Ok(mut file) = OpenOptions::new().append(true).open(path) {
-        // The crash path must not fail; the report file exists and has what
-        // was written before.
-        file.write_all(text.as_bytes()).ok();
-    }
+    let Ok(mut bytes) = fs::read(path) else {
+        return;
+    };
+    bytes.extend_from_slice(text.as_bytes());
+    // The monitor must not fail here; the report it would have added to is
+    // still whole.
+    report::replace(path, &bytes).ok();
 }
 
 impl ServerHandler for MonitorHandler {
