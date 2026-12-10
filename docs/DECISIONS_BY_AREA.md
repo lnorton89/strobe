@@ -467,7 +467,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## xtask
 
-33 decision(s).
+34 decision(s).
 
 - [D50](decisions/D50.md): repository tooling is an `xtask` crate, not examples or scripts
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
@@ -502,6 +502,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D569](decisions/D569.md): the site's `npm ci` skips `onnxruntime-node`'s CUDA download
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D810](decisions/D810.md): package-check and rc expect what the zip's own release declared
 
 ## CI and releases
 

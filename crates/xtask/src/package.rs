@@ -18,18 +18,26 @@
 //! nothing it runs can find a file the user would not have), and checks:
 //!
 //! - **the file list**: the program, the native DLLs (ANGLE's four and
-//!   Spout's library, D576) and each bundle's licence file, the scene library (every scene in `scenes/`), README, LICENSE,
+//!   Spout's library, D576) and each bundle's licence file, the scene
+//!   library (every scene in the release's `scenes/`), README, LICENSE,
 //!   THIRD_PARTY.md and the full notices, and nothing else at the top
 //!   level (inside `scenes/` only the library's scenes are looked for);
 //! - **the native DLLs** against `scripts/native-deps.json` (D536);
 //! - **the notices** are the generated file, not an empty one;
-//! - **the version resource** on `strobe.exe` names the workspace version,
-//!   so Explorer's Properties says which build it is (D244);
+//! - **the version resource** on `strobe.exe` names the version in the
+//!   zip's name, so Explorer's Properties says which build it is (D244);
 //! - **the symbols**: the `.pdb` in the symbols zip has the GUID the
 //!   program's CodeView record names, so a minidump from this program
 //!   symbolicates against it and against nothing else;
 //! - **it runs**: `strobe.exe --diagnose` from the unpacked folder exits,
 //!   prints its report, and says the DLLs beside it match the pin.
+//!
+//! The scene library, the DLL pins and the licence files expected are the
+//! ones the zip's own release declared: for `strobe-v0.5.0-….zip`, the
+//! v0.5.0 tag's `scenes/` and manifest, so an older release checks clean
+//! from a newer checkout (D810). A dev package, or a candidate for the
+//! checkout's own version before its tag exists, is checked against the
+//! checkout.
 //!
 //! Windows only: the package is a Windows package, built with Windows'
 //! own `tar.exe` (bsdtar, which writes and reads zip).
@@ -388,12 +396,29 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
         root: root.clone(),
         ..Checked::default()
     };
-    let manifest = native::manifest()?;
-    let files = native_files(&manifest)?;
+    // What this zip should hold is what its own release declared, not what
+    // the checkout running the check holds now (D810).
+    let workspace = crate::workspace_root()?;
+    let zip_name = args
+        .zip
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let declared = Declared::read(
+        &workspace,
+        &source_for(zip_name, env!("CARGO_PKG_VERSION"), |tag| {
+            tag_exists(&workspace, tag)
+        })?,
+    )?;
+    checked
+        .passed
+        .push(format!("the expected contents are {}'s", declared.source));
+    let manifest = &declared.manifest;
+    let files = native_files(manifest)?;
 
     // The file list, both ways.
     let mut expected: Vec<String> = vec!["strobe.exe".to_owned(), "scenes".to_owned()];
-    expected.extend(native::licence_files(&manifest)?);
+    expected.extend(native::licence_files(manifest)?);
     expected.extend(files.iter().map(|(name, _)| name.clone()));
     expected.extend(DOCS.iter().map(|d| (*d).to_owned()));
     let present: Vec<String> = std::fs::read_dir(root)?
@@ -408,12 +433,7 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
         format!("the file list ({} entries)", expected.len()),
         format!("missing {missing:?}, unexpected {extra:?}"),
     );
-    let library = crate::workspace_root()?.join("scenes");
-    let scenes: Vec<String> = std::fs::read_dir(&library)?
-        .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
+    let scenes = &declared.scenes;
     let absent: Vec<&String> = scenes
         .iter()
         .filter(|scene| !root.join("scenes").join(scene).join("main.glsl").is_file())
@@ -454,11 +474,7 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
     // release from any checkout (D544).
     let exe = root.join("strobe.exe");
     let version = file_version(&exe).unwrap_or_else(|error| format!("unreadable ({error:#})"));
-    let named = args
-        .zip
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(version_in_name);
+    let named = version_in_name(zip_name);
     let expected = named.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
     note(
         &mut checked,
@@ -540,16 +556,19 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
             );
             // The program itself must find Spout's library beside it, as
             // Spout output and input do (D576): a package without it passed
-            // every check for v0.5.0.
-            let spout = report
-                .lines()
-                .any(|line| line.contains("spout") && line.contains("matches the pin"));
-            note(
-                &mut checked,
-                spout,
-                "`strobe --diagnose` found the pinned Spout library beside it".to_owned(),
-                format!("`strobe --diagnose` did not find the pinned Spout library:\n{report}"),
-            );
+            // every check for v0.5.0. A release from before Spout neither
+            // ships nor looks for it (D810).
+            if native::pins(manifest, "spout") {
+                let spout = report
+                    .lines()
+                    .any(|line| line.contains("spout") && line.contains("matches the pin"));
+                note(
+                    &mut checked,
+                    spout,
+                    "`strobe --diagnose` found the pinned Spout library beside it".to_owned(),
+                    format!("`strobe --diagnose` did not find the pinned Spout library:\n{report}"),
+                );
+            }
             checked.diagnose = Some(report);
         }
         Err(error) => checked
@@ -557,6 +576,143 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
             .push(format!("`strobe --diagnose` failed: {error:#}")),
     }
     Ok(checked)
+}
+
+/// Where a check takes what a package should hold from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Source {
+    /// The checkout running the check: a dev package, or a candidate for a
+    /// release that has no tag yet.
+    Checkout,
+    /// The release tag the zip's name gives, as it was tagged.
+    Tag(String),
+}
+
+/// The release tag a package's name says it is, `v0.2.1` for
+/// `strobe-v0.2.1-x86_64-pc-windows-msvc.zip`, or `None` for a dev package
+/// (`strobe-v0.2.1-dev-…`) or a name that is not a package's.
+fn release_tag(name: &str) -> Option<String> {
+    let version = version_in_name(name)?;
+    let rest = name
+        .strip_prefix("strobe-v")?
+        .strip_prefix(version.as_str())?;
+    let triple = rest.strip_prefix('-')?;
+    (!triple.starts_with("dev")).then(|| format!("v{version}"))
+}
+
+/// Where the expectations for the zip called `name` come from. A release
+/// is checked against its own tag, as its version already was (D544): the
+/// scene library, the DLL pins and the licence files change between
+/// releases, so checking v0.5.0 from a later checkout failed on Spout's
+/// library, which v0.5.0 never shipped (D810). A release with no tag here
+/// is a candidate only when it is this checkout's version; any other is an
+/// error, since nothing here says what it should hold.
+fn source_for(name: &str, workspace: &str, tagged: impl Fn(&str) -> bool) -> Result<Source> {
+    let Some(tag) = release_tag(name) else {
+        return Ok(Source::Checkout);
+    };
+    if tagged(&tag) {
+        return Ok(Source::Tag(tag));
+    }
+    if tag.strip_prefix('v') == Some(workspace) {
+        return Ok(Source::Checkout);
+    }
+    bail!(
+        "{name} is {tag}, which this checkout neither is (it is v{workspace}) nor has a tag for; \
+         `git fetch --tags` and check again"
+    )
+}
+
+/// Whether the repository at `root` has the tag `tag`.
+fn tag_exists(root: &Path, tag: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--quiet", "--verify"])
+        .arg(format!("refs/tags/{tag}^{{commit}}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// What a package should hold: the native manifest and the scene library
+/// of the release it is (D810).
+#[derive(Debug)]
+struct Declared {
+    /// Where these came from, for the report: `v0.5.0` or `this checkout`.
+    source: String,
+    /// `scripts/native-deps.json` as that release had it.
+    manifest: serde_json::Value,
+    /// The folders in that release's `scenes/`.
+    scenes: Vec<String>,
+}
+
+impl Declared {
+    /// Reads the expectations from `source`, in the repository at `root`.
+    fn read(root: &Path, source: &Source) -> Result<Self> {
+        match source {
+            Source::Checkout => {
+                let text = std::fs::read_to_string(root.join(native::MANIFEST))
+                    .with_context(|| format!("cannot read {}", native::MANIFEST))?;
+                let mut scenes: Vec<String> = std::fs::read_dir(root.join("scenes"))?
+                    .filter_map(Result::ok)
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                scenes.sort();
+                Ok(Self {
+                    source: "this checkout".to_owned(),
+                    manifest: serde_json::from_str(&text)
+                        .with_context(|| format!("{} is not JSON", native::MANIFEST))?,
+                    scenes,
+                })
+            }
+            Source::Tag(tag) => {
+                let text = git_output(root, &["show", &format!("{tag}:{}", native::MANIFEST)])
+                    .with_context(|| {
+                        format!(
+                            "{tag} has no {}, so its DLL pins are unknown; package-check covers v0.3.0 and later",
+                            native::MANIFEST
+                        )
+                    })?;
+                // `ls-tree` of the release's `scenes` tree: one
+                // `<mode> <type> <hash>\t<name>` line per entry.
+                let listing = git_output(root, &["ls-tree", &format!("{tag}:scenes")])?;
+                let mut scenes: Vec<String> = listing
+                    .lines()
+                    .filter_map(|line| line.split_once('\t'))
+                    .filter(|(meta, _)| meta.split_whitespace().nth(1) == Some("tree"))
+                    .map(|(_, name)| name.to_owned())
+                    .collect();
+                scenes.sort();
+                Ok(Self {
+                    source: tag.clone(),
+                    manifest: serde_json::from_str(&text)
+                        .with_context(|| format!("{tag}'s {} is not JSON", native::MANIFEST))?,
+                    scenes,
+                })
+            }
+        }
+    }
+}
+
+/// `git -C root <args>`'s output, or its error.
+fn git_output(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .context("failed to run git")?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The `MAJOR.MINOR.PATCH` in a package's name, `strobe-v0.2.1-<triple>.zip`
@@ -1039,6 +1195,109 @@ mod tests {
             "a dev package's suffix is not in the resource"
         );
         assert_eq!(version_in_name("other.zip"), None, "no version in the name");
+        Ok(())
+    }
+
+    #[test]
+    fn a_release_is_checked_against_its_own_tag() -> Result<()> {
+        let zip = "strobe-v0.5.0-x86_64-pc-windows-msvc.zip";
+        assert_eq!(release_tag(zip).as_deref(), Some("v0.5.0"), "a release");
+        assert_eq!(
+            release_tag("strobe-v0.6.0-dev-x86_64-pc-windows-msvc.zip"),
+            None,
+            "a dev package is the checkout's"
+        );
+        assert_eq!(release_tag("other.zip"), None, "not a package's name");
+        let tagged = |tag: &str| tag == "v0.5.0";
+        assert_eq!(
+            source_for(zip, "0.6.0", tagged)?,
+            Source::Tag("v0.5.0".to_owned()),
+            "an older release, from a newer checkout"
+        );
+        assert_eq!(
+            source_for("strobe-v0.6.0-x86_64-pc-windows-msvc.zip", "0.6.0", tagged)?,
+            Source::Checkout,
+            "a candidate for this checkout's version, not tagged yet"
+        );
+        assert_eq!(
+            source_for(
+                "strobe-v0.6.0-dev-x86_64-pc-windows-msvc.zip",
+                "0.6.0",
+                |_| true
+            )?,
+            Source::Checkout,
+            "CI's dev package, even when the version has a tag"
+        );
+        let unknown = source_for("strobe-v0.4.0-x86_64-pc-windows-msvc.zip", "0.6.0", tagged);
+        assert!(
+            unknown.is_err_and(|e| e.to_string().contains("git fetch --tags")),
+            "a release this checkout knows nothing about is an error, not the checkout's"
+        );
+        Ok(())
+    }
+
+    /// The scene list and DLL pins come from the release's tag, not from
+    /// the checkout running the check (R-09): a checkout that has since
+    /// added a scene and Spout's library still expects neither in the old
+    /// release.
+    #[test]
+    fn the_declared_contents_are_the_tags_not_the_checkouts() -> Result<()> {
+        let repo = Scratch::new("declared")?;
+        let root = repo.path();
+        let git = |args: &[&str]| -> Result<()> {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !status.success() {
+                bail!("git {} failed", args.join(" "));
+            }
+            Ok(())
+        };
+        let angle = r#""angle": {"licence_file": "LICENSES.chromium.html", "files": [{"name": "libEGL.dll", "sha256": "aa"}]}"#;
+        let spout = r#""spout": {"licence_file": "LICENSE.spout.txt", "files": [{"name": "SpoutLibrary.dll", "sha256": "bb"}]}"#;
+        git(&["init", "-q"])?;
+        std::fs::create_dir_all(root.join("scripts"))?;
+        std::fs::create_dir_all(root.join("scenes").join("01-old"))?;
+        std::fs::write(root.join("scenes").join("01-old").join("main.glsl"), "x")?;
+        std::fs::write(root.join(native::MANIFEST), format!("{{{angle}}}"))?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "v0.5.0"])?;
+        git(&["tag", "v0.5.0"])?;
+        // The checkout moves on: a scene and Spout's library arrive.
+        std::fs::create_dir_all(root.join("scenes").join("02-new"))?;
+        std::fs::write(root.join("scenes").join("02-new").join("main.glsl"), "y")?;
+        std::fs::write(root.join(native::MANIFEST), format!("{{{angle}, {spout}}}"))?;
+        git(&["add", "."])?;
+        git(&["commit", "-q", "-m", "later"])?;
+
+        let zip = "strobe-v0.5.0-x86_64-pc-windows-msvc.zip";
+        let source = source_for(zip, "0.6.0", |tag| tag_exists(root, tag))?;
+        let old = Declared::read(root, &source)?;
+        assert_eq!(old.source, "v0.5.0", "read from the tag");
+        assert_eq!(old.scenes, ["01-old"], "the release's scenes only");
+        assert_eq!(
+            native_files(&old.manifest)?,
+            [("libEGL.dll".to_owned(), "aa".to_owned())],
+            "the release's pins only"
+        );
+        assert_eq!(
+            native::licence_files(&old.manifest)?,
+            ["LICENSES.chromium.html"],
+            "and its licence files"
+        );
+        assert!(
+            !native::pins(&old.manifest, "spout"),
+            "no Spout to look for"
+        );
+
+        let now = Declared::read(root, &Source::Checkout)?;
+        assert_eq!(now.scenes, ["01-old", "02-new"], "the checkout's scenes");
+        assert_eq!(native_files(&now.manifest)?.len(), 2, "and its pins");
         Ok(())
     }
 
