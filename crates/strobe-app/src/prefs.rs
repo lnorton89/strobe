@@ -28,13 +28,15 @@
 //!
 //! ## What a bad file does
 //!
-//! Nothing worse than costing the preferences: an unreadable or malformed
-//! file loads as the defaults, the reason goes to the log and the file is
-//! copied to `ui.toml.bak` (or the next free `.bak.N`) before it is
-//! written over, and not written over at all if that fails ([`keep_a_copy`],
-//! D352, D750), every field has a default so an old file keeps working, and
-//! unknown keys and panes are ignored so an old build can read a newer
-//! file.
+//! Nothing worse than costing the values that are wrong: a value that does
+//! not fit its field is dropped, named in the log, and takes its default,
+//! and the rest of the file is used (D780); only text that is not TOML at
+//! all loads the defaults. Either way the file is copied to `ui.toml.bak`
+//! (or the next free `.bak.N`) before it is written over, and not written
+//! over at all if that fails ([`keep_a_copy`], D352, D750). Every field has
+//! a default so an old file keeps working, and keys this build does not
+//! know are kept and written back as they were, so going back to an older
+//! build and forward again loses nothing (D780). Unknown panes are ignored.
 
 use crate::workspace::{Pane, Panes};
 use serde::{Deserialize, Serialize};
@@ -167,6 +169,12 @@ pub struct Prefs {
     /// Controlling another Strobe (D294): the trust file's path and this
     /// laptop's controller id.
     pub remote: RemotePref,
+    /// Keys this build does not know, at any depth, as read: a newer
+    /// build's settings, written back as they were so going back to an
+    /// older build and forward again loses nothing (D780). Known keys are
+    /// this build's to write; these are only added where it wrote nothing.
+    #[serde(skip)]
+    pub unknown: toml::Table,
 }
 
 /// What the "Control another Strobe" form remembers (D294). The trust
@@ -427,6 +435,7 @@ impl Prefs {
             prerender: PrerenderPref::default(),
             sharing: SharingPref::default(),
             remote: RemotePref::default(),
+            unknown: toml::Table::new(),
         }
     }
 
@@ -440,17 +449,53 @@ impl Prefs {
         .to_panes()
     }
 
-    /// Serialises to TOML text.
+    /// Serialises to TOML text, with the keys this build did not know put
+    /// back where they were (D780).
     pub fn to_text(&self) -> Result<String, String> {
-        toml::to_string_pretty(self).map_err(|e| format!("encoding preferences: {e}"))
+        let encoding = |e: toml::ser::Error| format!("encoding preferences: {e}");
+        let mut table = toml::Table::try_from(self).map_err(encoding)?;
+        add_missing(&mut table, &self.unknown);
+        toml::to_string_pretty(&table).map_err(encoding)
     }
 
-    /// Parses TOML text, bringing an older version's up to date.
+    /// Parses TOML text, bringing an older version's up to date. A value
+    /// that does not fit its field is dropped (and logged) and the field
+    /// takes its default; the rest of the file is kept (D780).
     pub fn from_text(text: &str) -> Result<Self, String> {
-        let mut prefs: Self =
-            toml::from_str(text).map_err(|e| format!("parsing preferences: {e}"))?;
-        prefs.migrate();
+        let (prefs, dropped) = Self::parse(text)?;
+        for key in &dropped {
+            log::warn!("UI preferences: `{key}` did not fit and takes its default");
+        }
         Ok(prefs)
+    }
+
+    /// [`Self::from_text`], returning the dotted paths of the values
+    /// dropped instead of logging them.
+    ///
+    /// Only text that is not TOML at all fails. Otherwise each value is
+    /// tried alone, in a file that holds nothing else (every struct here
+    /// takes `#[serde(default)]`, so a file of one value parses exactly
+    /// when that value fits). A table that does not fit is searched the
+    /// same way for the values inside it that do not, and only those go;
+    /// anything else that does not fit (a scalar, an array) goes whole.
+    /// Start-up only, on a file of a few kilobytes.
+    pub fn parse(text: &str) -> Result<(Self, Vec<String>), String> {
+        let mut table: toml::Table =
+            toml::from_str(text).map_err(|e| format!("parsing preferences: {e}"))?;
+        let mut dropped = Vec::new();
+        drop_misfits(&mut table, &mut Vec::new(), &mut dropped);
+        let mut prefs: Self = table
+            .clone()
+            .try_into()
+            .map_err(|e| format!("parsing preferences: {e}"))?;
+        // What this build would write of what it read; the rest it does
+        // not know. Taken before `migrate`, so a key it retires (an old
+        // `library_page`) counts as known and is not written back.
+        let known =
+            toml::Table::try_from(&prefs).map_err(|e| format!("parsing preferences: {e}"))?;
+        prefs.unknown = not_in(&table, &known);
+        prefs.migrate();
+        Ok((prefs, dropped))
     }
 
     /// Brings a file from an older version up to this one. Version 1's
@@ -491,12 +536,22 @@ impl Prefs {
         self.version = VERSION;
     }
 
-    /// Loads the file, or the defaults. The second value says why the
-    /// defaults were used when a file existed but could not be read.
+    /// Loads the file, or the defaults. The second value says what was not
+    /// used when a file existed: why the defaults were used when it could
+    /// not be read, or which values were dropped (D780). Either way the
+    /// caller keeps a copy before writing over it.
     pub fn load(path: &Path) -> (Self, Option<String>) {
         match std::fs::read_to_string(path) {
-            Ok(text) => match Self::from_text(&text) {
-                Ok(prefs) => (prefs, None),
+            Ok(text) => match Self::parse(&text) {
+                Ok((prefs, dropped)) if dropped.is_empty() => (prefs, None),
+                Ok((prefs, dropped)) => (
+                    prefs,
+                    Some(format!(
+                        "{}: kept the rest, but these took their defaults: {}",
+                        path.display(),
+                        dropped.join(", ")
+                    )),
+                ),
                 Err(error) => (
                     Self::default(),
                     Some(format!("{}: {error}", path.display())),
@@ -508,6 +563,72 @@ impl Prefs {
                 Self::default(),
                 Some(format!("reading {}: {error}", path.display())),
             ),
+        }
+    }
+}
+
+/// Whether `value` at `path` fits [`Prefs`] in a file holding nothing else.
+fn fits(path: &[String], value: &toml::Value) -> bool {
+    let mut value = value.clone();
+    for key in path.iter().rev() {
+        let mut table = toml::Table::new();
+        table.insert(key.clone(), value);
+        value = toml::Value::Table(table);
+    }
+    value.try_into::<Prefs>().is_ok()
+}
+
+/// Removes from `table` (found at `path` in the file) the values that do
+/// not fit, recording each one's dotted path in `dropped`.
+fn drop_misfits(table: &mut toml::Table, path: &mut Vec<String>, dropped: &mut Vec<String>) {
+    let keys: Vec<String> = table.keys().cloned().collect();
+    for key in keys {
+        path.push(key.clone());
+        if !table.get(&key).is_some_and(|value| fits(path, value)) {
+            if let Some(toml::Value::Table(inner)) = table.get_mut(&key) {
+                drop_misfits(inner, path, dropped);
+            }
+            if !table.get(&key).is_some_and(|value| fits(path, value)) {
+                table.remove(&key);
+                dropped.push(path.join("."));
+            }
+        }
+        path.pop();
+    }
+}
+
+/// The keys of `read`, at any depth, that `known` does not have.
+fn not_in(read: &toml::Table, known: &toml::Table) -> toml::Table {
+    let mut unknown = toml::Table::new();
+    for (key, value) in read {
+        match (value, known.get(key)) {
+            (_, None) => {
+                unknown.insert(key.clone(), value.clone());
+            }
+            (toml::Value::Table(read), Some(toml::Value::Table(known))) => {
+                let inner = not_in(read, known);
+                if !inner.is_empty() {
+                    unknown.insert(key.clone(), toml::Value::Table(inner));
+                }
+            }
+            (_, Some(_)) => {}
+        }
+    }
+    unknown
+}
+
+/// Adds the keys of `unknown` that `table` does not have, at any depth.
+/// A key this build wrote keeps this build's value.
+fn add_missing(table: &mut toml::Table, unknown: &toml::Table) {
+    for (key, value) in unknown {
+        match (table.get_mut(key), value) {
+            (None, _) => {
+                table.insert(key.clone(), value.clone());
+            }
+            (Some(toml::Value::Table(ours)), toml::Value::Table(theirs)) => {
+                add_missing(ours, theirs);
+            }
+            (Some(_), _) => {}
         }
     }
 }
@@ -964,6 +1085,109 @@ width = 0.0
         for pane in Pane::ALL {
             assert!(!panes.is_open(pane), "{pane:?} opened by an unknown key");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_newer_files_unknown_keys_are_written_back_as_they_were() -> Result<()> {
+        let text = "version = 9\ntheme = \"void\"\nhologram = 3\n\
+                    [sharing]\nspout = true\nlaser = \"on\"\n\
+                    [future_table]\nx = [1, 2]\n";
+        let prefs = Prefs::from_text(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(prefs.theme, "void", "the known keys are read");
+        let saved = prefs.to_text().map_err(anyhow::Error::msg)?;
+        let table: toml::Table = toml::from_str(&saved)?;
+        assert_eq!(
+            table.get("hologram").and_then(toml::Value::as_integer),
+            Some(3),
+            "a top-level key: {saved}"
+        );
+        assert_eq!(
+            table
+                .get("sharing")
+                .and_then(|sharing| sharing.get("laser"))
+                .and_then(toml::Value::as_str),
+            Some("on"),
+            "a key inside a known table: {saved}"
+        );
+        assert!(
+            table
+                .get("future_table")
+                .and_then(|t| t.get("x"))
+                .is_some_and(|x| x.as_array().is_some_and(|x| x.len() == 2)),
+            "a whole unknown table: {saved}"
+        );
+        let again = Prefs::from_text(&saved).map_err(anyhow::Error::msg)?;
+        assert_eq!(again, prefs, "and they survive another round");
+        Ok(())
+    }
+
+    #[test]
+    fn a_retired_key_is_not_written_back_as_unknown() -> Result<()> {
+        let prefs =
+            Prefs::from_text("version = 2\nreduced_motion = false\nlibrary_page = \"scenes\"\n")
+                .map_err(anyhow::Error::msg)?;
+        let saved = prefs.to_text().map_err(anyhow::Error::msg)?;
+        assert!(
+            !saved.contains("library_page") && !saved.contains("reduced_motion"),
+            "keys this build reads and retires are its own: {saved}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn one_bad_value_takes_its_default_and_the_rest_is_kept() -> Result<()> {
+        let text = "theme = \"void\"\ncustom_title_bar = \"yes\"\n\
+                    [browser]\nquery = \"tunnel\"\nfilter = 7\nfavourites = [\"a\"]\n\
+                    [panes.browser]\nopen = true\nwidth = \"wide\"\n";
+        let (prefs, dropped) = Prefs::parse(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(prefs.theme, "void", "a good top-level value is kept");
+        assert_eq!(
+            prefs.custom_title_bar,
+            default_custom_title_bar(),
+            "the bad one takes its default"
+        );
+        assert_eq!(
+            prefs.browser.query, "tunnel",
+            "a good value beside a bad one"
+        );
+        assert_eq!(prefs.browser.favourites, ["a"], "and another");
+        assert_eq!(
+            prefs.browser.filter, "all",
+            "the struct's own default, not \"\""
+        );
+        assert!(
+            prefs.panes.get("browser").is_some_and(|pane| pane.open),
+            "the pane stays open though its width was bad"
+        );
+        let mut dropped = dropped;
+        dropped.sort();
+        assert_eq!(
+            dropped,
+            ["browser.filter", "custom_title_bar", "panes.browser.width"],
+            "each dropped value is named"
+        );
+        let saved = prefs.to_text().map_err(anyhow::Error::msg)?;
+        assert!(
+            !saved.contains("wide"),
+            "a dropped value is not written back: {saved}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_with_a_bad_value_is_reported_so_a_copy_is_kept() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-prefs-one-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(FILE);
+        std::fs::write(&file, "theme = \"void\"\ndensity = 3\n")?;
+        let (prefs, problem) = Prefs::load(&file);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(prefs.theme, "void", "the rest is used");
+        assert!(
+            problem.is_some_and(|problem| problem.contains("density")),
+            "the dropped field is named, so the caller keeps a copy"
+        );
         Ok(())
     }
 

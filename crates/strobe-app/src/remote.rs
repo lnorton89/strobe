@@ -41,12 +41,14 @@ use crate::prefs::{Debounce, Saver};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use strobe_io::config::{FILE, MidiSettings, OscSettings, ShowControl};
 use strobe_io::mapping::conflicting;
 use strobe_io::target::{Resolution, Scope, State, resolve};
 use strobe_io::{
-    DeviceInfo, Engine, Event, Hub, InputEvent, Mapping, Outcome, Output, Source, Status, Target,
+    DeviceInfo, Engine, Event, Hub, InputEvent, Macro, MacroSet, Mapping, Outcome, Output, Source,
+    Status, Target,
 };
 use strobe_scene::control::ControlBank;
 use strobe_scene::preset::FavSlots;
@@ -172,8 +174,8 @@ pub struct Evaluated {
     /// One per macro (pinned or not), in order.
     pub macros: Vec<Resolution>,
     /// One per macro, in order: what it reaches and which macros fight it
-    /// for the same control (D713).
-    pub inspections: Vec<strobe_io::macros::Inspection>,
+    /// for the same control (D713). Shared with the remote's cache (D784).
+    pub inspections: Arc<Vec<strobe_io::macros::Inspection>>,
 }
 
 /// Show control.
@@ -217,6 +219,50 @@ pub struct Remote {
     debounce: Debounce,
     saver: Option<Saver>,
     events: Vec<Event>,
+    /// The last macro inspection, kept while nothing it reads changes.
+    inspected: InspectCache,
+}
+
+/// The last [`strobe_io::macros::inspect`] and what it was made from
+/// (D784). The strip and the MAP pane evaluate every frame, and the
+/// inspection compares every macro with every other, building names as it
+/// goes; it is made again only when the macros or either bank's controls
+/// change. Checking that is one comparison of each, with nothing built.
+#[derive(Debug, Default)]
+struct InspectCache {
+    /// The macros it was made from.
+    macros: Vec<Macro>,
+    /// The scene's controls it was made against.
+    scene: Option<Vec<strobe_scene::control::ControlDef>>,
+    /// The meta controls it was made against.
+    meta: Option<Vec<strobe_scene::control::ControlDef>>,
+    /// The result, shared with each [`Evaluated`].
+    result: Arc<Vec<strobe_io::macros::Inspection>>,
+    /// How many times it was made, for the tests.
+    runs: u64,
+}
+
+impl InspectCache {
+    /// The inspection of `macros` against `scene` and `meta`, made again
+    /// only when one of them differs from last time.
+    fn get(
+        &mut self,
+        macros: &MacroSet,
+        scene: Option<&ControlBank>,
+        meta: Option<&ControlBank>,
+    ) -> Arc<Vec<strobe_io::macros::Inspection>> {
+        let fresh = self.macros.as_slice() == macros.all()
+            && self.scene.as_deref() == scene.map(ControlBank::defs)
+            && self.meta.as_deref() == meta.map(ControlBank::defs);
+        if !fresh {
+            self.result = Arc::new(strobe_io::macros::inspect(macros, scene, meta));
+            self.macros = macros.all().to_vec();
+            self.scene = scene.map(|bank| bank.defs().to_vec());
+            self.meta = meta.map(|bank| bank.defs().to_vec());
+            self.runs += 1;
+        }
+        Arc::clone(&self.result)
+    }
 }
 
 /// OSC feedback out (D209): what changed, sent on a thread of its own.
@@ -430,6 +476,7 @@ impl Remote {
             snapshot: config,
             debounce: Debounce::default(),
             events: Vec::with_capacity(MAX_PER_FRAME),
+            inspected: InspectCache::default(),
         }
     }
 
@@ -633,7 +680,7 @@ impl Remote {
     /// top: disabled, learning, conflict. Nothing is guessed: a name that is
     /// not there is unavailable.
     pub fn evaluate(
-        &self,
+        &mut self,
         scene: Option<&ControlBank>,
         meta: Option<&ControlBank>,
         presets: &[String],
@@ -647,8 +694,8 @@ impl Remote {
             presets,
             command_known: &known,
         };
+        let inspections = self.inspected.get(&self.engine.macros, scene, meta);
         let conflicts = conflicting(&self.engine.mappings);
-        let inspections = strobe_io::macros::inspect(&self.engine.macros, scene, meta);
         let mappings = self
             .engine
             .mappings
@@ -1013,6 +1060,43 @@ mod tests {
     }
 
     #[test]
+    fn the_macro_inspection_is_made_again_only_when_what_it_reads_changes() -> Result<()> {
+        let dir = dir("inspect-cache")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        remote
+            .engine
+            .macros
+            .add(Macro::new("Speed", Target::control("speed")));
+        let raw: strobe_scene::json::RawControl =
+            serde_json::from_str(r#"{ "NAME": "speed", "TYPE": "slider" }"#)?;
+        let scene = ControlBank::new(vec![strobe_scene::control::ControlDef::from_raw(&raw)?])?;
+        for _ in 0..10 {
+            remote.evaluate(Some(&scene), None, &[]);
+        }
+        assert_eq!(remote.inspected.runs, 1, "ten frames, one inspection");
+        let rival = remote
+            .engine
+            .macros
+            .add(Macro::new("Also speed", Target::control("speed")));
+        let eval = remote.evaluate(Some(&scene), None, &[]);
+        assert_eq!(remote.inspected.runs, 2, "a new macro is inspected");
+        assert!(
+            eval.inspections
+                .first()
+                .is_some_and(|i| i.conflicts == [rival]),
+            "and the new conflict is seen: {:?}",
+            eval.inspections
+        );
+        remote.evaluate(None, None, &[]);
+        assert_eq!(remote.inspected.runs, 3, "a scene change is inspected");
+        remote.evaluate(None, None, &[]);
+        assert_eq!(remote.inspected.runs, 3, "and kept");
+        remote.finish();
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn a_remote_without_workers_drains_nothing_and_does_not_fail() -> Result<()> {
         let dir = dir("noworkers")?;
         let mut remote = Remote::new(&dir, &quiet(), Instant::now());
@@ -1053,7 +1137,7 @@ mod tests {
         remote.engine.macros.move_to(rival, 0);
         remote.finish();
 
-        let remote = Remote::new(&dir, &quiet(), Instant::now());
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
         let names: Vec<&str> = remote
             .engine
             .macros

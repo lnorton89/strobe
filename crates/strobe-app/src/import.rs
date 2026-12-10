@@ -64,7 +64,7 @@
 //! Replace sends the same input again with `replace` set (D113). The
 //! userscript gets a 409 and asks the same question in the browser.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -602,12 +602,17 @@ pub struct Batch {
     in_flight: usize,
     /// One per input, in the order taken.
     items: Vec<(Input, ResultItem)>,
-    /// Exports left out past [`MAX_BATCH`].
-    cut: usize,
+    /// Exports left out past [`MAX_BATCH`], each counted once however
+    /// often the watched folder offers it again (D782).
+    cut: BTreeSet<PathBuf>,
+    /// Exports taken again while on the worker (a file fixed and re-taken
+    /// mid-import, D782): sent again once the first read finishes.
+    again: Vec<Input>,
     /// Exports finished, so [`Self::progress`] costs nothing per frame.
     done: usize,
-    /// The progress last shown, so the line is rebuilt only on a change.
-    shown: Option<(usize, usize)>,
+    /// The progress last shown, with the count left out, so the line is
+    /// rebuilt only on a change.
+    shown: Option<(usize, usize, usize)>,
 }
 
 impl Batch {
@@ -619,18 +624,29 @@ impl Batch {
     }
 
     /// Adds more exports (another drop, a new arrival in the watched
-    /// folder). One taken already is not taken twice; past [`MAX_BATCH`]
-    /// they are counted, left out and returned, so the watched folder can
-    /// offer them again once the batch is done.
+    /// folder). One still waiting is not taken twice; one taken again after
+    /// it finished (the watched folder saw the file change: a refused
+    /// half-copy completed) is imported again, and one taken again while
+    /// on the worker is sent again once that read finishes (D782). Past
+    /// [`MAX_BATCH`] they are left out, counted once each, and returned, so
+    /// the watched folder can offer them again once the batch is done.
     pub fn extend(&mut self, files: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
         let mut left_out = Vec::new();
         for file in files {
             let input = Input::Text(file.display().to_string());
-            if self.items.iter().any(|(taken, _)| *taken == input) {
+            if let Some((_, slot)) = self.items.iter_mut().find(|(taken, _)| *taken == input) {
+                if !matches!(slot.outcome, ItemOutcome::Waiting) {
+                    slot.outcome = ItemOutcome::Waiting;
+                    slot.thumbnail = None;
+                    self.done = self.done.saturating_sub(1);
+                    self.waiting.push_back(input);
+                } else if !self.waiting.contains(&input) && !self.again.contains(&input) {
+                    self.again.push(input);
+                }
                 continue;
             }
             if self.items.len() >= MAX_BATCH {
-                self.cut += 1;
+                self.cut.insert(file.clone());
                 left_out.push(file);
                 continue;
             }
@@ -650,11 +666,31 @@ impl Batch {
     /// The progress, when it differs from what was last shown; marks it
     /// shown.
     pub fn progress_changed(&mut self) -> Option<(usize, usize)> {
-        let now = self.progress();
+        let (finished, total) = self.progress();
+        let now = (finished, total, self.cut.len());
         (self.shown != Some(now)).then(|| {
             self.shown = Some(now);
-            now
+            (finished, total)
         })
+    }
+
+    /// How many exports were left out past [`MAX_BATCH`], each once.
+    pub fn cut(&self) -> usize {
+        self.cut.len()
+    }
+
+    /// The pane's line while the batch runs: its progress, and the cap
+    /// when it was hit (D782).
+    pub fn progress_line(&self) -> String {
+        let (finished, total) = self.progress();
+        let mut line = format!("Importing {finished} of {total} shaders…");
+        if !self.cut.is_empty() {
+            line.push_str(&format!(
+                " {} more left out: at most {MAX_BATCH} at once.",
+                self.cut.len()
+            ));
+        }
+        line
     }
 
     /// The next input to send to the worker, while fewer than
@@ -701,6 +737,13 @@ impl Batch {
             }
             ItemOutcome::Refused(why) => log::warn!("batch import: {} refused: {why}", item.label),
             ItemOutcome::Waiting => {}
+        }
+        if let Some(at) = self.again.iter().position(|again| again == input) {
+            // Taken again while this read ran: the file changed under it,
+            // so this outcome is stale and the export goes round once more.
+            self.again.swap_remove(at);
+            self.waiting.push_back(input.clone());
+            return None;
         }
         match self.items.iter_mut().find(|(taken, _)| taken == input) {
             Some((_, slot)) => {
@@ -788,10 +831,10 @@ impl Batch {
                 refused.join("; ")
             ));
         }
-        if self.cut > 0 {
+        if !self.cut.is_empty() {
             parts.push(format!(
                 "{} left out (at most {MAX_BATCH} at once)",
-                self.cut
+                self.cut.len()
             ));
         }
         format!("{}.", parts.join("; "))
@@ -1251,6 +1294,67 @@ mod tests {
             "{}",
             batch.summary()
         );
+    }
+
+    #[test]
+    fn an_export_offered_again_past_the_bound_is_counted_once_and_shown() {
+        let files: Vec<PathBuf> = (0..MAX_BATCH + 3)
+            .map(|n| PathBuf::from(format!("{n}.json")))
+            .collect();
+        let mut batch = Batch::new(files.clone());
+        assert!(
+            batch.progress_line().contains("3 more left out"),
+            "the cap is on screen while it runs: {}",
+            batch.progress_line()
+        );
+        // The watched folder offers what was given back, poll after poll.
+        for _ in 0..4 {
+            let left_out = batch.extend(files[MAX_BATCH..].to_vec());
+            assert_eq!(left_out.len(), 3, "still left out, still given back");
+        }
+        assert_eq!(batch.cut(), 3, "each file counted once");
+        assert!(
+            batch.summary().contains("3 left out"),
+            "{}",
+            batch.summary()
+        );
+    }
+
+    #[test]
+    fn a_refused_export_taken_again_mid_batch_is_imported_again() {
+        let file = PathBuf::from("half.json");
+        let input = Input::Text(file.display().to_string());
+        let mut batch = Batch::new([file.clone(), PathBuf::from("other.json")]);
+        let first = batch.next_input();
+        assert_eq!(first.as_ref(), Some(&input), "sent");
+        batch.finished(&input, &Err(ImportError::Input("cut short".to_string())));
+        assert_eq!(batch.refused().count(), 1, "refused half-written");
+        assert!(batch.extend([file.clone()]).is_empty(), "taken again");
+        assert_eq!(batch.refused().count(), 0, "no longer refused: waiting");
+        let mut sent = Vec::new();
+        while let Some(next) = batch.next_input() {
+            sent.push(next.clone());
+            batch.finished(&next, &Ok(imported(false, 0)));
+        }
+        assert!(sent.contains(&input), "sent to the worker again: {sent:?}");
+        assert_eq!(batch.progress(), (2, 2), "two exports, both finished once");
+        assert!(batch.is_done(), "and the batch ends");
+    }
+
+    #[test]
+    fn an_export_taken_again_while_on_the_worker_is_read_again_after() {
+        let file = PathBuf::from("half.json");
+        let input = Input::Text(file.display().to_string());
+        let mut batch = Batch::new([file.clone()]);
+        let sent = batch.next_input();
+        assert_eq!(sent.as_ref(), Some(&input), "on the worker");
+        batch.extend([file]);
+        batch.finished(&input, &Err(ImportError::Input("cut short".to_string())));
+        assert!(!batch.is_done(), "the stale read does not end the batch");
+        let again = batch.next_input();
+        assert_eq!(again.as_ref(), Some(&input), "read again");
+        batch.finished(&input, &Ok(imported(false, 0)));
+        assert!(batch.is_done() && batch.refused().count() == 0, "imported");
     }
 
     #[test]

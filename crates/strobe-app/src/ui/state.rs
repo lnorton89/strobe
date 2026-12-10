@@ -439,6 +439,9 @@ pub struct UiState {
     debounce: Debounce,
     last_fingerprint: u64,
     rng: u64,
+    /// The preference keys this build did not know, written back as read
+    /// (D780).
+    unknown_prefs: toml::Table,
 }
 
 impl UiState {
@@ -455,7 +458,7 @@ impl UiState {
         // written over this run (D750).
         let kept = match problem {
             Some(problem) => {
-                log::warn!("UI preferences not used: {problem}");
+                log::warn!("UI preferences: {problem}");
                 crate::prefs::keep_a_copy(&path)
             }
             None => true,
@@ -549,6 +552,7 @@ impl UiState {
                 note: String::new(),
             },
             remote: prefs.remote.clone(),
+            unknown_prefs: prefs.unknown.clone(),
             layout_name: String::new(),
             settings: super::settings::SettingsUi::default(),
             control_layouts: super::control_layout::Layouts::default(),
@@ -606,6 +610,7 @@ impl UiState {
         };
         prefs.sharing.clone_from(&self.sharing.saved);
         prefs.remote.clone_from(&self.remote);
+        prefs.unknown.clone_from(&self.unknown_prefs);
         prefs
     }
 
@@ -857,6 +862,19 @@ mod tests {
                 .map(|n| Entry::new((*n).to_string(), PathBuf::from(n)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_newer_builds_preferences_survive_this_builds_save() -> anyhow::Result<()> {
+        let prefs = Prefs::from_text("theme = \"void\"\nhologram = 3\n[sharing]\nlaser = true\n")
+            .map_err(anyhow::Error::msg)?;
+        let state = UiState::from_prefs_forcing(&prefs, false, false);
+        let saved = state.to_prefs().to_text().map_err(anyhow::Error::msg)?;
+        assert!(
+            saved.contains("hologram = 3") && saved.contains("laser = true"),
+            "the keys this build does not know are written back: {saved}"
+        );
+        Ok(())
     }
 
     #[test]
