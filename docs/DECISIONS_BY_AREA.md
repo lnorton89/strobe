@@ -191,7 +191,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-diag
 
-22 decision(s).
+24 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -215,6 +215,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D715](decisions/D715.md): Every focus stop in the control window has a name and a visible ring, reduced motion follows the system, and the theme's text roles are held to WCAG AA
 - [D750](decisions/D750.md): An unreadable settings file is backed up under a free name, and not written over when it cannot be
 - [D811](decisions/D811.md): the player announces each pass through an observer the app sets
+- [D812](decisions/D812.md): the native crash path asks for the dump first and allocates nothing
+- [D813](decisions/D813.md): a crash report's claim is its temporary file, renamed into place
 
 ## strobe-forge
 

@@ -43,6 +43,14 @@ which backend proved a claim.
 
 ### In flight
 
+- **The R-04 and R-09 review findings are fixed (2026-12-10, D810-D813).**
+  The native crash path asks for the dump first and sends its notes after,
+  allocating nothing; reports are renamed into place whole; reports carry
+  the pass being drawn; `package-check` and `rc` check a release against
+  its own tag; the lint lane, staging folders and scratch folders fail or
+  clean up instead of passing silently. Tested on Linux, including real
+  crashes; the Windows crash path waits for CI's Windows job and the next
+  `cargo xtask rc`.
 - **Experimental VR output, built only on request (2026-11-29, D760-D762,
   M-08).** `cargo build -p strobe-app --features vr` adds
   `--vr screen|dome|sphere|immersive`, through OpenXR (SteamVR's OpenGL
