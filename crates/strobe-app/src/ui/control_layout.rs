@@ -191,8 +191,10 @@ pub struct Item {
 pub struct Section {
     /// Its title as drawn: the `UI_GROUP`, or a family's name.
     pub title: String,
-    /// The key its collapsed state is saved under: the scene's key and the
-    /// title, so each scene remembers its own sections.
+    /// The key its collapsed state is saved under: the scene's key (its
+    /// folder's full path) and the title, marked apart for a section Strobe
+    /// made, so each scene remembers its own sections and no two sections
+    /// share a key. Also the salt of the header's egui id.
     pub collapse_key: String,
     /// Its controls, in the scene's order.
     pub items: Vec<Item>,
@@ -363,9 +365,17 @@ fn fingerprint(scene: &str, defs: &[ControlDef]) -> u64 {
     hasher.finish()
 }
 
-/// The key a section's collapsed state is saved under.
-fn collapse_key(scene: &str, title: &str) -> String {
-    format!("{scene}\u{1f}{title}")
+/// The separator between a collapse key's scene and its section: a
+/// control character no folder path or group name holds.
+pub const KEY_SEPARATOR: char = '\u{1f}';
+
+/// The key a section's collapsed state is saved under: the scene's, then the
+/// section's title, a named group's as it is and a section Strobe made with
+/// a `*` before it, so a scene with a `UI_GROUP` called "Sliders" and
+/// ungrouped sliders keeps the two apart.
+fn collapse_key(scene: &str, title: &str, named: bool) -> String {
+    let made = if named { "" } else { "*" };
+    format!("{scene}{KEY_SEPARATOR}{made}{title}")
 }
 
 /// Builds the sections of a scene (see the module docs).
@@ -385,7 +395,7 @@ fn sections(scene: &str, defs: &[ControlDef]) -> Vec<Section> {
         if named_any && ungrouped.len() <= GENERAL_MAX {
             out.push(Section {
                 title: "General".to_string(),
-                collapse_key: collapse_key(scene, "General"),
+                collapse_key: collapse_key(scene, "General", false),
                 items: ungrouped.iter().copied().map(item).collect(),
                 named: false,
             });
@@ -400,7 +410,7 @@ fn sections(scene: &str, defs: &[ControlDef]) -> Vec<Section> {
                 if !items.is_empty() {
                     out.push(Section {
                         title: family.title().to_string(),
-                        collapse_key: collapse_key(scene, family.title()),
+                        collapse_key: collapse_key(scene, family.title(), false),
                         items,
                         named: false,
                     });
@@ -419,7 +429,7 @@ fn sections(scene: &str, defs: &[ControlDef]) -> Vec<Section> {
             Some(section) => section.items.push(item((index, def))),
             None => out.push(Section {
                 title: group.clone(),
-                collapse_key: collapse_key(scene, group),
+                collapse_key: collapse_key(scene, group, true),
                 items: vec![item((index, def))],
                 named: true,
             }),
@@ -509,6 +519,43 @@ mod tests {
         two.refresh("two", &controls);
         let key = |l: &Layout| l.sections().first().map(|s| s.collapse_key.clone());
         assert_ne!(key(&one), key(&two), "the scene is part of the key");
+        Ok(())
+    }
+
+    #[test]
+    fn a_group_named_like_a_made_section_keeps_its_own_key() -> Result<()> {
+        // A group called "Sliders" beside seven ungrouped sliders, and one
+        // called "General" beside two ungrouped controls.
+        let sliders = r#"{ "CONTROLS": [
+            { "NAME": "a", "TYPE": "slider" },
+            { "NAME": "b", "TYPE": "slider" },
+            { "NAME": "c", "TYPE": "slider" },
+            { "NAME": "d", "TYPE": "slider" },
+            { "NAME": "e", "TYPE": "slider" },
+            { "NAME": "f", "TYPE": "slider" },
+            { "NAME": "g", "TYPE": "slider" },
+            { "NAME": "h", "TYPE": "slider", "UI_GROUP": "Sliders" }
+        ] }"#;
+        let general = r#"{ "CONTROLS": [
+            { "NAME": "a", "TYPE": "slider" },
+            { "NAME": "b", "TYPE": "toggle" },
+            { "NAME": "c", "TYPE": "slider", "UI_GROUP": "General" }
+        ] }"#;
+        for (json, title) in [(sliders, "Sliders"), (general, "General")] {
+            let mut layout = Layout::default();
+            layout.refresh("s", &defs(json)?);
+            let same: Vec<&Section> = layout
+                .sections()
+                .iter()
+                .filter(|s| s.title == title)
+                .collect();
+            assert_eq!(same.len(), 2, "a made and a named {title} section");
+            let keys: Vec<&str> = same.iter().map(|s| s.collapse_key.as_str()).collect();
+            assert!(
+                keys.first() != keys.get(1),
+                "their collapse keys differ: {keys:?}"
+            );
+        }
         Ok(())
     }
 

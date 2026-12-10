@@ -746,10 +746,16 @@ impl UiState {
         match (collapsed, at) {
             (true, None) => {
                 // Each scene keeps its own (D820), so the list would grow
-                // with the library: the oldest go first past the cap.
+                // with the library: past the cap the oldest scene's key
+                // goes, never a window-wide one such as "Output (meta)".
                 const KEPT: usize = 512;
-                if self.collapsed_groups.len() >= KEPT {
-                    self.collapsed_groups.remove(0);
+                if self.collapsed_groups.len() >= KEPT
+                    && let Some(oldest) = self
+                        .collapsed_groups
+                        .iter()
+                        .position(|group| group.contains(super::control_layout::KEY_SEPARATOR))
+                {
+                    self.collapsed_groups.remove(oldest);
                 }
                 self.collapsed_groups.push(name.to_string());
             }
@@ -1357,6 +1363,23 @@ mod tests {
             !state.reduced_motion(),
             "a saved choice still wins at the next start"
         );
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_scene_key_and_never_the_output_key() {
+        let mut state = UiState::ephemeral();
+        state.set_collapsed("Output (meta)", true);
+        let key = |n: usize| format!("scene-{n}\u{1f}Sliders");
+        for n in 0..600 {
+            state.set_collapsed(&key(n), true);
+        }
+        assert!(
+            state.is_collapsed("Output (meta)"),
+            "the window-wide key is kept"
+        );
+        assert!(state.collapsed_groups.len() <= 512, "capped");
+        assert!(!state.is_collapsed(&key(0)), "the oldest scene key went");
+        assert!(state.is_collapsed(&key(599)), "the newest is kept");
     }
 
     #[test]

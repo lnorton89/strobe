@@ -298,12 +298,15 @@ pub fn show(
                 chosen: None,
                 marks: &meta_marks,
             };
-            // The key each scene's sections are remembered by (D820): the
-            // library folder's name, or the title for a scene from outside.
+            // The folder's full path, so two libraries' folders of one name
+            // keep their own (D820); its name where the path is not UTF-8,
+            // and the title for a scene from outside the library.
             let scene_key = model
                 .playing
                 .and_then(|i| model.library.entries.get(i))
-                .map_or(model.scene_title, |e| e.name.as_str());
+                .map_or(model.scene_title, |e| {
+                    e.dir.to_str().unwrap_or(e.name.as_str())
+                });
             let ui_state = &mut *model.ui;
             let meta = model.meta.as_deref_mut();
             match model.controls.as_deref_mut() {
@@ -1073,7 +1076,13 @@ fn scene_section(
 ) {
     card(ui, theme, |ui| {
         let collapsed = state.is_collapsed(&section.collapse_key);
-        match group_header(ui, theme, &section.title, collapsed, section.items.len()) {
+        match group_header(
+            ui,
+            theme,
+            (&section.title, &section.collapse_key),
+            collapsed,
+            section.items.len(),
+        ) {
             HeaderAction::None => {}
             HeaderAction::Toggle => state.set_collapsed(&section.collapse_key, !collapsed),
             HeaderAction::Default => {
@@ -1366,14 +1375,16 @@ enum HeaderAction {
 fn group_header(
     ui: &mut Ui,
     theme: &Palette,
-    name: &str,
+    (name, key): (&str, &str),
     collapsed: bool,
     count: usize,
 ) -> HeaderAction {
     let mut action = HeaderAction::None;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), Sense::click());
-    let id = ui.scope_id().with(("group-header", name));
+    // Salted by the collapse key, which no two sections share (a made
+    // "Sliders" and a scene's own are apart).
+    let id = ui.scope_id().with(("group-header", key));
     let near = ui.rect_contains_pointer(rect);
     let color = widgets::hover_fill(ui, response.id, near, theme.text_muted, theme.text);
     // Collapsed points right; open points down: a quarter turn.
