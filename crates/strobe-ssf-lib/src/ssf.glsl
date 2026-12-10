@@ -308,12 +308,14 @@ vec4 _diChrome(vec4 c, vec3 dark, vec3 light) { return _dichrome(c, dark, light)
 
 bool _isMediaActive() { return syn_MediaType > 0.5; }
 
-// "Cover" fit: a picture of `size` fills the frame without stretching.
+// A picture of `size` in the frame without stretching, as the Fit or Fill
+// meta control says (R18, D578), the same choice `_ratioFix` makes: on, it
+// covers the frame; off, it fits inside it, and the rest is outside 0..1.
 vec2 _correctImageCoords(vec2 size, vec2 uv) {
     float frameAspect = RENDERSIZE.x / RENDERSIZE.y;
     float mediaAspect = size.x / max(size.y, 1.0);
     vec2 c = uv - 0.5;
-    if (frameAspect > mediaAspect) {
+    if ((frameAspect > mediaAspect) == (_Fit_or_Fill > 0.5)) {
         c.y *= mediaAspect / frameAspect;
     } else {
         c.x *= frameAspect / mediaAspect;
