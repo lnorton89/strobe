@@ -7,7 +7,8 @@
 //
 // Dependencies: egui; strobe-scene (ControlBank); strobe-io (MacroSet,
 //               Engine and BankId for the rows' mapping marks);
-//               super::{controls, model, theme, widgets, state}, crate::script
+//               super::{control_layout, controls, model, theme, widgets,
+//               state}, crate::script
 // ============================================================================
 
 //! The control inspector (UI_DESIGN sections 9 to 11, UI_IMPLEMENTATION_PLAN
@@ -36,11 +37,19 @@
 //! Generate controls, and the button to the Editor.
 //!
 //! It also draws the library view's **Controls page** (D291), [`Part::Page`]:
-//! the same groups, the same widgets and the same writes as the Controls
-//! tab, laid out for the main view. The groups flow into as many columns as
-//! [`PAGE_COLUMN`] fits (at most [`PAGE_COLUMNS_MAX`]), each to the
-//! shortest column so far, and the rows are drawn at
+//! the same sections, the same widgets and the same writes as the Controls
+//! tab, laid out for the main view, with the rows drawn at
 //! [`controls::Scale::Touch`].
+//!
+//! **Sections and columns (D820).** The controls are laid out by
+//! [`super::control_layout`]: a section per `UI_GROUP`, and the ungrouped
+//! controls sorted by kind (Sliders, Switches and triggers, Colours, Lists,
+//! XY pads) when there are many of them or the scene names no groups. Each
+//! section is a filled card with its header, collapsed per scene. The
+//! sections flow into columns, one or two in the side panel and up to three
+//! on the page, each to the column the cached placement chose; toggles,
+//! bangs and colours pack into a grid of cells. The layout is rebuilt only
+//! when the scene or the column width changes.
 //!
 //! **Generated controls live where they are missing (D488).** For a scene
 //! with no controls a person wrote, the Controls tab and view offer
@@ -49,15 +58,14 @@
 //! or discards them). A scene with authored controls gets *Add generated
 //! controls* in the Scene tab, as before (D202).
 //!
-//! Every group is a **header over its rows** (D512, which replaced D477's
-//! cards): a hairline under the chevron, name and count, and the rows
-//! (value bars, D510) under it. The bars are themselves raised surfaces,
-//! so a card around them was a box around boxes, and its padding cost a
-//! fifth of the side panel's width. The output controls are a section of
-//! their own under the scene's, a heading with Reset output and a rule,
-//! then a titled group each (master, colour, mirror, audio, limit colours)
-//! that flows into the same columns on the page.
+//! Each section's header is D512's: a chevron, the name in capitals, the
+//! count and the Default and Random actions over a hairline, now inside the
+//! section's card (D820), whose surface sits between the panel and the
+//! rows' raised bars. The output controls are a section of their own under
+//! the scene's, a heading with Reset output and a rule, then a titled card
+//! each (master, colour, mirror, audio, limit colours) in the same columns.
 
+use super::control_layout::{self, CARD_PAD, Item, Layout, Section, Shape};
 use super::controls;
 use super::form;
 use super::icon as icons;
@@ -86,20 +94,6 @@ pub enum Part {
     /// The library view's Controls page (D291): what the Controls tab
     /// shows, in columns and at touch size.
     Page,
-}
-
-/// The width one column of the Controls page aims for.
-pub const PAGE_COLUMN: f32 = 340.0;
-
-/// The most columns the Controls page uses.
-pub const PAGE_COLUMNS_MAX: usize = 3;
-
-/// How many columns of groups the Controls page has at `width`.
-pub fn page_columns(width: f32) -> usize {
-    if !width.is_finite() || width <= 0.0 {
-        return 1;
-    }
-    ((width / PAGE_COLUMN).floor() as usize).clamp(1, PAGE_COLUMNS_MAX)
 }
 
 /// Draws the tab's contents.
@@ -304,6 +298,15 @@ pub fn show(
                 chosen: None,
                 marks: &meta_marks,
             };
+            // The folder's full path, so two libraries' folders of one name
+            // keep their own (D820); its name where the path is not UTF-8,
+            // and the title for a scene from outside the library.
+            let scene_key = model
+                .playing
+                .and_then(|i| model.library.entries.get(i))
+                .map_or(model.scene_title, |e| {
+                    e.dir.to_str().unwrap_or(e.name.as_str())
+                });
             let ui_state = &mut *model.ui;
             let meta = model.meta.as_deref_mut();
             match model.controls.as_deref_mut() {
@@ -316,13 +319,23 @@ pub fn show(
                         ui_state,
                         &mut scene_pins,
                         &mut meta_pins,
-                        scale,
+                        (scale, scene_key),
                     );
                 }
                 Some(_) => {
                     // The empty state and Generate controls are above.
                     if let Some(meta) = meta {
-                        meta_section(ui, theme, meta, ui_state, &mut meta_pins, scale);
+                        let mut layouts = std::mem::take(&mut ui_state.control_layouts);
+                        meta_section(
+                            ui,
+                            theme,
+                            meta,
+                            ui_state,
+                            &mut layouts.meta,
+                            &mut meta_pins,
+                            scale,
+                        );
+                        ui_state.control_layouts = layouts;
                     }
                 }
                 None => widgets::empty_state(
@@ -1013,23 +1026,23 @@ fn groups(
     state: &mut super::state::UiState,
     pins: &mut controls::Extras<'_>,
     meta_pins: &mut controls::Extras<'_>,
-    scale: controls::Scale,
+    (scale, scene): (controls::Scale, &str),
 ) {
-    let groups = controls::group_order(bank.defs());
+    // The layouts are taken out of the state for the frame, so the rows can
+    // still write collapse state; a move, not a copy (D820).
+    let mut layouts = std::mem::take(&mut state.control_layouts);
+    layouts.scene.refresh(scene, bank.defs());
     // The pane's one scroll area is around everything below its header.
     ui.scope(|ui| {
-        flow(ui, "scene-groups", scale, &groups, |ui, (name, members)| {
-            group(
-                ui,
-                theme,
-                bank,
-                state,
-                pins,
-                name.as_deref(),
-                members,
-                scale,
-            );
-        });
+        sections(
+            ui,
+            "scene-groups",
+            scale,
+            &mut layouts.scene,
+            |ui, section| {
+                scene_section(ui, theme, bank, state, pins, section, scale);
+            },
+        );
         // Bangs are left alone by default and random; say so once, near
         // the end, only if the scene has any.
         let has_bang = bank
@@ -1044,118 +1057,158 @@ fn groups(
             );
         }
         if let Some(meta) = meta {
-            meta_section(ui, theme, meta, state, meta_pins, scale);
+            meta_section(ui, theme, meta, state, &mut layouts.meta, meta_pins, scale);
         }
     });
+    state.control_layouts = layouts;
 }
 
-/// One group: its header (none for the ungrouped controls, `name` `None`)
-/// and, unless collapsed, its rows.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a group's whole context; both layouts call it the same way"
-)]
-fn group(
+/// One section of the scene's controls (D820): a card with its header and,
+/// unless collapsed, its rows. Collapse is remembered per scene.
+fn scene_section(
     ui: &mut Ui,
     theme: &Palette,
     bank: &mut ControlBank,
     state: &mut super::state::UiState,
     pins: &mut controls::Extras<'_>,
-    name: Option<&str>,
-    members: &[usize],
+    section: &Section,
     scale: controls::Scale,
 ) {
-    match name {
-        None => controls::rows(ui, theme, bank, members, Some(&mut *pins), scale),
-        Some(name) => {
-            let collapsed = state.is_collapsed(name);
-            match group_header(ui, theme, name, collapsed, members.len()) {
-                HeaderAction::None => {}
-                HeaderAction::Toggle => state.set_collapsed(name, !collapsed),
-                HeaderAction::Default => {
-                    for &index in members {
-                        bank.set_default(index);
-                    }
-                }
-                HeaderAction::Random => {
-                    for &index in members {
-                        bank.randomize(index, || state.random_unit());
-                    }
+    card(ui, theme, |ui| {
+        let collapsed = state.is_collapsed(&section.collapse_key);
+        match group_header(
+            ui,
+            theme,
+            (&section.title, &section.collapse_key),
+            collapsed,
+            section.items.len(),
+        ) {
+            HeaderAction::None => {}
+            HeaderAction::Toggle => state.set_collapsed(&section.collapse_key, !collapsed),
+            HeaderAction::Default => {
+                for index in section.indices() {
+                    bank.set_default(index);
                 }
             }
-            if !collapsed {
-                ui.add_space(SPACE_XS);
-                controls::rows(ui, theme, bank, members, Some(&mut *pins), scale);
+            HeaderAction::Random => {
+                for index in section.indices() {
+                    bank.randomize(index, || state.random_unit());
+                }
             }
         }
-    }
-    group_gap(ui, scale);
-}
-
-/// Adds the space under a group, before the next one's header: the rule over
-/// each header is what separates groups now that they have no card
-/// (D512), so the gap is a little wider on the page.
-fn group_gap(ui: &mut Ui, scale: controls::Scale) {
-    match scale {
-        controls::Scale::Panel => ui.add_space(SPACE_SM),
-        controls::Scale::Touch => ui.add_space(SPACE_MD),
-    }
-}
-
-/// Lays `items` out as the scale wants: one under another in the side
-/// panel; on the page, into as many columns as fit, each item to the
-/// column with the fewest rows so far (a fixed array, so the layout
-/// allocates nothing). `salt` keeps two flows' columns apart: the scene's
-/// rows and the output's share row ids by index.
-fn flow(
-    ui: &mut Ui,
-    salt: &str,
-    scale: controls::Scale,
-    items: &[(Option<String>, Vec<usize>)],
-    mut draw: impl FnMut(&mut Ui, &(Option<String>, Vec<usize>)),
-) {
-    let columns = match scale {
-        controls::Scale::Touch => page_columns(ui.available_width()),
-        controls::Scale::Panel => 1,
-    };
-    ui.push_id(salt, |ui| {
-        if columns <= 1 {
-            for item in items {
-                draw(ui, item);
-            }
-        } else {
-            columns_of(ui, columns, items, &mut draw);
+        if !collapsed {
+            ui.add_space(SPACE_XS);
+            packed(ui, theme, bank, pins, &section.items, scale);
         }
     });
 }
 
-/// [`flow`]'s columns.
-fn columns_of(
+/// A section's card (D820): a filled surface a step above the panel
+/// (the M3 surface container), under the rows' raised surface, with a
+/// small inset; the gap to the next section under it.
+fn card(ui: &mut Ui, theme: &Palette, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(theme::rgb(theme.panel.lerp(theme.raised, 0.5)))
+        .corner_radius(egui::CornerRadius::same(theme::RADIUS_LG))
+        .inner_margin(theme::margin_xy(CARD_PAD, CARD_PAD))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+    // SECTION_GAP, as the placement estimates it.
+    ui.add_space(SPACE_SM);
+}
+
+/// A section's rows (D820): a slider, list or pad on a row of its own, and
+/// each run of toggles, bangs and colours packed into a grid of equal
+/// cells, as many to a line as fit.
+fn packed(
     ui: &mut Ui,
-    columns: usize,
-    items: &[(Option<String>, Vec<usize>)],
-    draw: &mut impl FnMut(&mut Ui, &(Option<String>, Vec<usize>)),
+    theme: &Palette,
+    bank: &mut ControlBank,
+    pins: &mut controls::Extras<'_>,
+    items: &[Item],
+    scale: controls::Scale,
 ) {
-    // A wide gutter between columns, as the rules under the headers would
-    // otherwise run into each other; the rows inside keep the usual gaps.
-    let inner = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = theme::SPACE_LG;
-    ui.columns(columns, |cols| {
-        for col in cols.iter_mut() {
-            col.spacing_mut().item_spacing.x = inner;
-        }
-        let mut load = [0_usize; PAGE_COLUMNS_MAX];
-        for item in items {
-            let slot = (0..columns)
-                .min_by_key(|c| load.get(*c).copied().unwrap_or(usize::MAX))
-                .unwrap_or(0);
-            if let Some(rows) = load.get_mut(slot) {
-                *rows += item.1.len() + 1;
+    let width = ui.available_width();
+    for (start, end) in control_layout::runs(items) {
+        let Some(run) = items.get(start..end) else {
+            continue;
+        };
+        let cells = run.first().is_some_and(|item| item.shape == Shape::Cell);
+        if !cells {
+            for item in run {
+                let one = std::slice::from_ref(&item.index);
+                controls::rows(ui, theme, bank, one, Some(&mut *pins), scale);
             }
-            if let Some(col) = cols.get_mut(slot) {
-                draw(col, item);
-            }
+            continue;
         }
+        let per = control_layout::cells_per_line(scale, width, run.len());
+        let cell = ((width - SPACE_XS * (per as f32 - 1.0)) / per as f32).max(0.0);
+        let height = scale.bar_height(theme::density());
+        for line in run.chunks(per) {
+            // Top-aligned: a centred line put each cell after the first
+            // lower, by half of the line's growing height.
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_XS;
+                for item in line {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(cell, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(cell);
+                            let one = std::slice::from_ref(&item.index);
+                            controls::rows(ui, theme, bank, one, Some(&mut *pins), scale);
+                        },
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// Lays a layout's sections out in columns (D820): as many as
+/// [`control_layout::columns_for`] fits, each section in the column the
+/// cached placement chose, top to bottom in reading order. Focus walks a
+/// column before the next.
+fn sections(
+    ui: &mut Ui,
+    salt: &str,
+    scale: controls::Scale,
+    layout: &mut Layout,
+    mut draw: impl FnMut(&mut Ui, &Section),
+) {
+    let width = ui.available_width();
+    let columns = control_layout::columns_for(scale, width);
+    let column_width = control_layout::column_width(width, columns);
+    layout.place(columns, column_width, scale, theme::density());
+    let layout = &*layout;
+    ui.push_id(salt, |ui| {
+        let origin = ui.cursor().min;
+        let mut bottom = origin.y;
+        for column in 0..columns {
+            let x = origin.x + column as f32 * (column_width + control_layout::GUTTER);
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(x, origin.y),
+                egui::pos2(x + column_width, f32::INFINITY),
+            );
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(column)
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            for (section, at) in layout.sections().iter().zip(layout.columns()) {
+                if usize::from(*at) == column {
+                    draw(&mut child, section);
+                }
+            }
+            bottom = bottom.max(child.min_rect().bottom());
+        }
+        ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+            origin,
+            egui::pos2(origin.x + width, bottom),
+        ));
     });
 }
 
@@ -1244,6 +1297,7 @@ fn meta_section(
     theme: &Palette,
     meta: &mut ControlBank,
     state: &mut super::state::UiState,
+    layout: &mut Layout,
     pins: &mut controls::Extras<'_>,
     scale: controls::Scale,
 ) {
@@ -1294,20 +1348,15 @@ fn meta_section(
         return;
     }
     ui.add_space(SPACE_SM);
-    let groups = controls::group_order(meta.defs());
-    flow(
-        ui,
-        "output-groups",
-        scale,
-        &groups,
-        |ui, (name, members)| {
-            if let Some(name) = name {
-                group_title(ui, theme, &controls::display_name(name));
-            }
-            controls::rows(ui, theme, meta, members, Some(&mut *pins), scale);
-            group_gap(ui, scale);
-        },
-    );
+    // The output's groups are cards in the same columns, titled but with no
+    // chevron or actions: Reset output above is their one action.
+    layout.refresh("output", meta.defs());
+    sections(ui, "output-groups", scale, layout, |ui, section| {
+        card(ui, theme, |ui| {
+            group_title(ui, theme, &controls::display_name(&section.title));
+            packed(ui, theme, meta, pins, &section.items, scale);
+        });
+    });
 }
 
 /// What a group header's click did.
@@ -1326,14 +1375,16 @@ enum HeaderAction {
 fn group_header(
     ui: &mut Ui,
     theme: &Palette,
-    name: &str,
+    (name, key): (&str, &str),
     collapsed: bool,
     count: usize,
 ) -> HeaderAction {
     let mut action = HeaderAction::None;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), Sense::click());
-    let id = ui.scope_id().with(("group-header", name));
+    // Salted by the collapse key, which no two sections share (a made
+    // "Sliders" and a scene's own are apart).
+    let id = ui.scope_id().with(("group-header", key));
     let near = ui.rect_contains_pointer(rect);
     let color = widgets::hover_fill(ui, response.id, near, theme.text_muted, theme.text);
     // Collapsed points right; open points down: a quarter turn.

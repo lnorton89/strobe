@@ -60,6 +60,7 @@ pub mod audio;
 pub mod browser;
 pub mod chrome;
 pub mod command_palette;
+pub mod control_layout;
 pub mod controls;
 pub mod credits;
 pub mod diagnostics;
