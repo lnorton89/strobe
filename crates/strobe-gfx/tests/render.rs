@@ -57,6 +57,18 @@ fn render_center(
     shader: &str,
     frames: u64,
 ) -> Result<Option<[u8; 4]>> {
+    render_center_fill(api, options, json, shader, frames, true)
+}
+
+/// [`render_center`] with the Fit or Fill meta control set to `fill`.
+fn render_center_fill(
+    api: Api,
+    options: Options,
+    json: &str,
+    shader: &str,
+    frames: u64,
+    fill: bool,
+) -> Result<Option<[u8; 4]>> {
     let Some(headless) = context(api)? else {
         return Ok(None);
     };
@@ -72,6 +84,7 @@ fn render_center(
         .collect();
     let audio = vec![0.0; SCALARS.len()];
     let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], options)?;
+    player.set_fill(fill);
     for frame in 0..frames {
         player.render(&FrameInputs {
             time: frame as f32 / 60.0,
@@ -211,6 +224,62 @@ fn ssf_helpers_compute_what_synesthesias_engine_computes() -> Result<()> {
                 "{api:?}: {what}: got {got:?}, expected {expected:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// `_correctImageCoords` (and so every media helper) follows Fit or Fill as
+/// `_ratioFix` does (R18, D578): on, the picture covers the frame; off, it
+/// fits inside, letterboxed. It always covered.
+#[test]
+fn image_coords_follow_fit_or_fill() -> Result<()> {
+    // A 64x18 picture in the 32x18 frame, twice as wide in aspect. Covering
+    // halves x about the centre; fitting doubles y. The offset from the
+    // centre is magnified 8 times so the two read far apart.
+    let shader = "vec4 renderMain() { vec2 c = (_correctImageCoords(vec2(64.0, 18.0)) - 0.5) * 8.0 + 0.5; \
+                  return vec4(c, 0.0, 1.0); }";
+    let (x, y) = (16.5_f64 / 32.0 - 0.5, 8.5_f64 / 18.0 - 0.5);
+    let byte = |v: f64| ((v * 8.0 + 0.5) * 255.0).round() as u8;
+    let cover = [byte(x * 0.5), byte(y)];
+    let fit = [byte(x), byte(y * 2.0)];
+    for api in BOTH {
+        for (fill, expected) in [(true, cover), (false, fit)] {
+            let Some(px) = render_center_fill(api, Options::default(), "{}", shader, 1, fill)?
+            else {
+                continue;
+            };
+            assert!(
+                near(px[0], expected[0]) && near(px[1], expected[1]),
+                "{api:?}, fill {fill}: got {px:?}, expected {expected:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `_smin` stays finite wherever its inputs are: the exponential smooth
+/// minimum is the log of a sum of exponentials, which in 32-bit floats
+/// underflows to `log(0)` a few units from both surfaces at the usual
+/// `k = 32` and overflows inside them, so a raymarcher saw infinity.
+#[test]
+fn smin_stays_finite_far_from_and_inside_both_surfaces() -> Result<()> {
+    // 5 - ln 2 / 32, -5 - ln 2 / 32 and -ln(e^-1.6 + e^-2.4) / 8, each
+    // scaled into 0..1 (a value too large to store reads 255).
+    let shader = "vec4 renderMain() { return vec4(_smin(5.0, 5.0, 32.0) / 8.0, \
+                  -_smin(-5.0, -5.0, 32.0) / 8.0, _smin(0.2, 0.3, 8.0), 1.0); }";
+    let far = (5.0 - std::f64::consts::LN_2 / 32.0) / 8.0;
+    let inside = (5.0 + std::f64::consts::LN_2 / 32.0) / 8.0;
+    let near_both = -((-1.6_f64).exp() + (-2.4_f64).exp()).ln() / 8.0;
+    let expected = [far, inside, near_both].map(|v| (v * 255.0).round() as u8);
+    for api in BOTH {
+        let Some(px) = render_center(api, Options::default(), "{}", shader, 1)? else {
+            continue;
+        };
+        let got = [px[0], px[1], px[2]];
+        assert!(
+            got.iter().zip(expected).all(|(a, b)| near(*a, b)),
+            "{api:?}: got {got:?}, expected {expected:?}"
+        );
     }
     Ok(())
 }
