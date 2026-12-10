@@ -47,6 +47,10 @@ anyhow = "1"
 # (D539). Test-only; no fork or timeout support (no `rusty-fork`), and the
 # `std` feature for regex strategies and file-backed regressions.
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+# Counts the current thread's heap allocations in a test: strobe-diag
+# proves its native crash path allocates nothing (R-04). Test-only; it
+# replaces the global allocator of the test binaries that link it.
+allocation-counter = "0.8"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

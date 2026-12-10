@@ -147,6 +147,9 @@ pub struct Logger {
     /// Whether the session header is mirrored to stderr: see
     /// [`header_on_stderr`].
     header_on_stderr: bool,
+    /// The acknowledgement channel the crash flush reuses, made in advance
+    /// because making one allocates ([`Logger::flush_for_crash`]).
+    crash_ack: (SyncSender<()>, Mutex<Receiver<()>>),
 }
 
 impl std::fmt::Debug for Message {
@@ -190,7 +193,9 @@ impl Logger {
             None
         };
 
+        let (crash_ack, crash_acked) = sync_channel(1);
         let logger = Self {
+            crash_ack: (crash_ack, Mutex::new(crash_acked)),
             header_on_stderr: header_on_stderr(&config.filter),
             filter: config.filter,
             ring: Mutex::new(VecDeque::with_capacity(RING_LINES)),
@@ -238,6 +243,58 @@ impl Logger {
             return true;
         };
         request_flush(sink, timeout)
+    }
+
+    /// [`Logger::flush_within`] for the native crash path: allocates
+    /// nothing (the acknowledgement channel was made with the logger) and
+    /// waits on no lock, polling for the acknowledgement until `timeout`
+    /// (R-04). Returns whether the writer confirmed.
+    pub fn flush_for_crash(&self, timeout: Duration) -> bool {
+        const RETRY: Duration = Duration::from_millis(2);
+        let Some(sink) = &self.sink else {
+            return true;
+        };
+        let (ack, acked) = &self.crash_ack;
+        let Ok(acked) = acked.try_lock() else {
+            return false;
+        };
+        // An acknowledgement a timed-out flush left behind is not this one.
+        while acked.try_recv().is_ok() {}
+        let deadline = Instant::now() + timeout;
+        let mut message = Message::Flush(ack.clone());
+        loop {
+            match sink.try_send(message) {
+                Ok(()) => break,
+                Err(TrySendError::Full(back)) if Instant::now() < deadline => {
+                    message = back;
+                    std::thread::sleep(RETRY);
+                }
+                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => return false,
+            }
+        }
+        while Instant::now() < deadline {
+            if acked.try_recv().is_ok() {
+                return true;
+            }
+            std::thread::sleep(RETRY);
+        }
+        false
+    }
+
+    /// The newest `count` records within `cap` bytes, written to `out`
+    /// without allocating; `false` when another thread holds the ring.
+    pub(crate) fn try_write_recent(
+        &self,
+        count: usize,
+        cap: usize,
+        out: &mut impl std::fmt::Write,
+    ) -> bool {
+        let Ok(ring) = self.ring.try_lock() else {
+            return false;
+        };
+        let skip = ring.len().saturating_sub(count);
+        crate::fixed::newest_within(ring.range(skip..), "\n", cap, out);
+        true
     }
 
     /// Records pushed since the logger started, including those the ring
@@ -494,8 +551,10 @@ fn handle(message: Message, file: Option<&mut SessionFile>, stderr: bool) {
             if let Some(file) = file {
                 file.flush();
             }
-            // The flusher stopped waiting; the flush happened anyway.
-            ack.send(()).ok();
+            // The flusher stopped waiting, or an ack is already waiting
+            // for it (the crash flush's channel is reused); the flush
+            // happened anyway, and this must never block the writer.
+            ack.try_send(()).ok();
         }
     }
 }
@@ -556,6 +615,27 @@ pub fn try_recent_lines(count: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The newest `count` log records within `cap` bytes, one per line, written
+/// to `out` without allocating: for the native crash path (R-04). `false`
+/// before [`init`] or while another thread holds the ring.
+pub(crate) fn try_write_recent_lines(
+    count: usize,
+    cap: usize,
+    out: &mut impl std::fmt::Write,
+) -> bool {
+    LOGGER
+        .get()
+        .is_some_and(|logger| logger.try_write_recent(count, cap, out))
+}
+
+/// [`flush`] for the native crash path: allocates nothing and waits on no
+/// lock ([`Logger::flush_for_crash`]).
+pub fn flush_for_crash(timeout: Duration) -> bool {
+    LOGGER
+        .get()
+        .is_none_or(|logger| logger.flush_for_crash(timeout))
+}
+
 /// Flushes the session file, waiting up to `timeout`. Returns whether the
 /// writer confirmed. For crash paths and clean shutdown.
 pub fn flush(timeout: Duration) -> bool {
@@ -605,6 +685,54 @@ mod tests {
             stderr: false,
             max_file_bytes: MAX_FILE_BYTES,
         })
+    }
+
+    /// The crash path reads the log tail and flushes the file without the
+    /// allocator: the crash may be inside it with its lock held (R-04).
+    #[test]
+    fn the_crash_flush_and_log_tail_do_not_allocate() -> Result<()> {
+        let dir = scratch("crash-flush");
+        let logger = Logger::new(LoggerConfig {
+            filter: Filter::parse("info", LevelFilter::Info),
+            dir: Some(dir.clone()),
+            stderr: false,
+            max_file_bytes: MAX_FILE_BYTES,
+        });
+        for index in 0..50 {
+            emit(
+                &logger,
+                Level::Info,
+                "t",
+                &format!("line {index}\nsecond half"),
+            );
+        }
+        let mut buffer = Vec::with_capacity(4096);
+        // The first flush makes no channel either; a second finds the
+        // first one's acknowledgement already read.
+        let mut flushed = [false; 2];
+        let mut wrote = false;
+        let info = allocation_counter::measure(|| {
+            let mut out = crate::fixed::Fixed::new(&mut buffer);
+            wrote = logger.try_write_recent(10, 4096, &mut out);
+            flushed[0] = logger.flush_for_crash(Duration::from_secs(5));
+            flushed[1] = logger.flush_for_crash(Duration::from_secs(5));
+        });
+        let text = String::from_utf8_lossy(&buffer).into_owned();
+        drop(logger);
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(info.count_total, 0, "the crash path allocated: {info:?}");
+        assert!(wrote, "the tail was written");
+        let last = text.rfind("t: line ").map(|at| &text[at..]).unwrap_or("");
+        assert!(
+            last.starts_with("t: line 49"),
+            "the newest record last: {text}"
+        );
+        assert!(
+            text.contains("t: line 40") && !text.contains("t: line 39"),
+            "ten only: {text}"
+        );
+        assert_eq!(flushed, [true, true], "the writer confirmed both flushes");
+        Ok(())
     }
 
     fn emit(logger: &Logger, level: Level, target: &str, message: &str) {

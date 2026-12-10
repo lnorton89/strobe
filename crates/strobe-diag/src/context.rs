@@ -22,9 +22,10 @@
 //! Conventional keys have constants ([`GL_RENDERER`], [`SCENE`], …) so the
 //! app and the reports agree on spelling.
 
+use crate::fixed::OneLine;
 use crate::{buildinfo, clock};
 use std::collections::BTreeMap;
-use std::fmt::Display;
+use std::fmt::{Display, Write};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
@@ -106,6 +107,34 @@ pub fn try_snapshot() -> Option<Vec<(String, String)>> {
         Err(TryLockError::WouldBlock) => return None,
     };
     Some(assemble(&facts))
+}
+
+/// [`try_snapshot`] written to `out` as `key=value` lines, values on one
+/// line each, allocating nothing: the native crash path writes it into a
+/// buffer reserved in advance (R-04). `false`, writing nothing, when
+/// another thread holds the facts.
+pub(crate) fn try_write_pairs(out: &mut impl Write) -> bool {
+    let facts = match FACTS.try_lock() {
+        Ok(facts) => facts,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    // A full buffer cuts the text; what fits is still worth sending.
+    out.write_str("build=").ok();
+    // As above: a cut line is still sent.
+    buildinfo::write_summary(&mut OneLine(out)).ok();
+    write!(out, "\nuptime={:.1}s", clock::uptime().as_secs_f64()).ok();
+    write!(out, "\nframe={}", FRAME.load(Ordering::Relaxed)).ok();
+    let pass = PASS.load(Ordering::Relaxed);
+    if pass != NO_PASS {
+        write!(out, "\npass={pass}").ok();
+    }
+    for (key, value) in facts.iter() {
+        write!(out, "\n{key}=").ok();
+        // A full buffer cuts the value; the keys before it are sent.
+        OneLine(out).write_str(value).ok();
+    }
+    true
 }
 
 fn assemble(facts: &BTreeMap<String, String>) -> Vec<(String, String)> {
