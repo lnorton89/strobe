@@ -65,16 +65,35 @@ pub fn last_report() -> Option<PathBuf> {
     fresh(LAST_REPORT.try_lock().ok()?.as_ref()?, Instant::now())
 }
 
+/// [`last_report`]'s path written to `out`, allocating nothing, for the
+/// native crash path (R-04). `false`, writing nothing, when there is no
+/// recent report or another thread holds it.
+pub(crate) fn try_write_last_report(out: &mut impl std::fmt::Write) -> bool {
+    let Ok(last) = LAST_REPORT.try_lock() else {
+        return false;
+    };
+    match last.as_ref() {
+        Some((path, written))
+            if Instant::now().saturating_duration_since(*written) <= REPORT_RECENT =>
+        {
+            write!(out, "{}", path.display()).is_ok()
+        }
+        Some(_) | None => false,
+    }
+}
+
 /// The report's path when it was written recently enough to be the panic
 /// a native abort now follows.
 fn fresh(entry: &(PathBuf, Instant), now: Instant) -> Option<PathBuf> {
-    // Under `panic = "abort"` the abort follows the report at once. A dev
-    // build can catch a panic and run on; a native crash hours later is
-    // not that panic's, and must get its own report and notice.
-    const RECENT: Duration = Duration::from_secs(30);
     let (path, written) = entry;
-    (now.saturating_duration_since(*written) <= RECENT).then(|| path.clone())
+    (now.saturating_duration_since(*written) <= REPORT_RECENT).then(|| path.clone())
 }
+
+/// How recent a panic report must be to belong to a native abort now.
+/// Under `panic = "abort"` the abort follows the report at once. A dev
+/// build can catch a panic and run on; a native crash hours later is not
+/// that panic's, and must get its own report and notice.
+const REPORT_RECENT: Duration = Duration::from_secs(30);
 
 /// Installs the panic hook, chaining to whatever hook was set before.
 /// Calling it again does nothing.

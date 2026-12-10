@@ -22,10 +22,11 @@
 //! Conventional keys have constants ([`GL_RENDERER`], [`SCENE`], …) so the
 //! app and the reports agree on spelling.
 
+use crate::fixed::OneLine;
 use crate::{buildinfo, clock};
 use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::fmt::{Display, Write};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, TryLockError};
 
 /// `GL_VENDOR`.
@@ -47,6 +48,22 @@ const NO_PASS: u32 = u32::MAX;
 static FACTS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 static FRAME: AtomicU64 = AtomicU64::new(0);
 static PASS: AtomicU32 = AtomicU32::new(NO_PASS);
+/// The thread that noted [`PASS`] ([`this_thread`]), or 0: only that thread
+/// clears it, so a preview player on another thread finishing its frame
+/// does not wipe the pass the output thread is in (R-04).
+static PASS_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// A byte per thread whose address names the thread: a `const`
+    /// thread-local with no destructor, so reading it never allocates or
+    /// registers anything, on any platform.
+    static MARK: u8 = const { 0 };
+}
+
+/// A number unique to the calling thread while it lives, never 0.
+fn this_thread() -> usize {
+    MARK.with(|mark| std::ptr::from_ref(mark).addr())
+}
 
 /// Records a fact, replacing any earlier value for `key`.
 ///
@@ -78,14 +95,23 @@ pub fn note_frame(count: u64) {
     FRAME.store(count, Ordering::Relaxed);
 }
 
-/// Records the pass being rendered. One relaxed atomic store.
+/// Records the pass the calling thread is rendering. Two relaxed atomic
+/// stores.
 pub fn note_pass(index: u32) {
+    PASS_THREAD.store(this_thread(), Ordering::Relaxed);
     PASS.store(index, Ordering::Relaxed);
 }
 
-/// Records that no pass is being rendered (between frames).
+/// Records that the calling thread is between frames. A pass another
+/// thread noted since is that thread's, and stays.
 pub fn clear_pass() {
-    PASS.store(NO_PASS, Ordering::Relaxed);
+    let me = this_thread();
+    if PASS_THREAD
+        .compare_exchange(me, 0, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        PASS.store(NO_PASS, Ordering::Relaxed);
+    }
 }
 
 /// Everything known, sorted for stable reports: build, uptime, frame and
@@ -106,6 +132,34 @@ pub fn try_snapshot() -> Option<Vec<(String, String)>> {
         Err(TryLockError::WouldBlock) => return None,
     };
     Some(assemble(&facts))
+}
+
+/// [`try_snapshot`] written to `out` as `key=value` lines, values on one
+/// line each, allocating nothing: the native crash path writes it into a
+/// buffer reserved in advance (R-04). `false`, writing nothing, when
+/// another thread holds the facts.
+pub(crate) fn try_write_pairs(out: &mut impl Write) -> bool {
+    let facts = match FACTS.try_lock() {
+        Ok(facts) => facts,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    // A full buffer cuts the text; what fits is still worth sending.
+    out.write_str("build=").ok();
+    // As above: a cut line is still sent.
+    buildinfo::write_summary(&mut OneLine(out)).ok();
+    write!(out, "\nuptime={:.1}s", clock::uptime().as_secs_f64()).ok();
+    write!(out, "\nframe={}", FRAME.load(Ordering::Relaxed)).ok();
+    let pass = PASS.load(Ordering::Relaxed);
+    if pass != NO_PASS {
+        write!(out, "\npass={pass}").ok();
+    }
+    for (key, value) in facts.iter() {
+        write!(out, "\n{key}=").ok();
+        // A full buffer cuts the value; the keys before it are sent.
+        OneLine(out).write_str(value).ok();
+    }
+    true
 }
 
 fn assemble(facts: &BTreeMap<String, String>) -> Vec<(String, String)> {
@@ -186,6 +240,22 @@ mod tests {
         assert_eq!(during, "2", "active pass");
         clear_pass();
         assert_eq!(value(&snapshot(), "pass"), None, "no pass after clear");
+        // One test, not two: the pass is process-wide and tests run in
+        // parallel. A player on another thread finishing its frame must
+        // not clear this thread's pass (R-04); it used to.
+        note_pass(7);
+        std::thread::spawn(clear_pass)
+            .join()
+            .map_err(|_| anyhow!("the clearing thread panicked"))?;
+        let kept = value(&snapshot(), "pass");
+        clear_pass();
+        let cleared = value(&snapshot(), "pass");
+        assert_eq!(
+            kept.as_deref(),
+            Some("7"),
+            "another thread cleared this one's pass"
+        );
+        assert_eq!(cleared, None, "the owning thread clears its pass");
         Ok(())
     }
 
