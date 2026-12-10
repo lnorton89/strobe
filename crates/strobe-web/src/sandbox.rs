@@ -52,7 +52,7 @@
 
 use serde_json::{Value, json};
 use strobe_audio::analyzer::Analyzer;
-use strobe_autocontrol::{Choice, Job, Options as GenerateOptions, Phase, images_from};
+use strobe_autocontrol::{Choice, Job, Options as GenerateOptions, Phase, pictures_from};
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{AudioTextures, Caps, FrameInputs, Mouse, Options, ScenePlayer};
 use strobe_scene::assemble::ExtraType;
@@ -523,10 +523,10 @@ impl Sandbox {
     ) -> Result<String, String> {
         self.generating = None;
         let folder = SceneFolder::from_files(title, file).map_err(|e| e.to_string())?;
-        let images = images_from(&folder, asset);
+        let pictures = pictures_from(&folder, asset);
         let job = Job::new(&self.gl, &self.caps, &folder, &generate_options())
             .map_err(|e| e.to_string())?
-            .with_images(images);
+            .with_pictures(pictures);
         let progress = progress_json(&job);
         self.generating = Some(job);
         Ok(progress)

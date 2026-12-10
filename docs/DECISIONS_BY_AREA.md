@@ -115,7 +115,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-autocontrol
 
-12 decision(s).
+13 decision(s).
 
 - [D123](decisions/D123.md): auto-generated controls are their own crate, `strobe-autocontrol`
 - [D140](decisions/D140.md): the offscreen context runner lives in strobe-gfx, and auto-controls use it
@@ -129,6 +129,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D485](decisions/D485.md): `--gl angle-*` chooses ANGLE's backend, and checks it got it
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
+- [D840](decisions/D840.md): Generate controls in the sandbox measures cube maps and a still MEDIA picture with the page's pictures
 
 ## strobe-bench
 
@@ -454,7 +455,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-web
 
-8 decision(s).
+9 decision(s).
 
 - [D524](decisions/D524.md): the website's `/play` sandbox runs Strobe's own player as wasm on WebGL2, scripts in a worker, with no server
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
@@ -464,6 +465,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D559](decisions/D559.md): /play rebuilds its engine when the WebGL context comes back
 - [D564](decisions/D564.md): the sandbox plays cube maps and a still MEDIA picture the visitor adds
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
+- [D840](decisions/D840.md): Generate controls in the sandbox measures cube maps and a still MEDIA picture with the page's pictures
 
 ## xtask
 

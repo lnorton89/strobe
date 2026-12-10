@@ -1211,3 +1211,100 @@ fn a_review_drops_renames_and_re_ranges_and_refuses_a_changed_scene() -> Result<
     );
     Ok(())
 }
+
+/// Runs Generate controls in the sandbox on the scene in `dir` with the
+/// pictures in `held`, to the end, and returns the review.
+fn generate_held(
+    sandbox: &mut Sandbox,
+    dir: &std::path::Path,
+    held: &[(String, Vec<u8>)],
+) -> Result<Value> {
+    let texts = folder_files(dir)?;
+    let file = |name: &str| {
+        texts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, text)| text.clone())
+    };
+    let asset = |name: &str| {
+        held.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, bytes)| bytes.clone())
+    };
+    sandbox
+        .generate_start("fixture", file, asset)
+        .map_err(|e| anyhow!(e))?;
+    for _ in 0..50_000_000_u64 {
+        let answer: Value =
+            serde_json::from_str(&sandbox.generate_step().map_err(|e| anyhow!(e))?)?;
+        if answer["state"] == "done" {
+            return Ok(answer);
+        }
+    }
+    bail!("the generation never finished")
+}
+
+/// What the app's `generate` proposes for the folder in `dir`, in the
+/// review's own fields, for comparing with the sandbox's whole.
+fn app_review(gl: &strobe_gfx::gl::Gl, dir: &std::path::Path) -> Result<Value> {
+    let caps = Caps::from_info(gl.info());
+    let app = generate(
+        gl,
+        &caps,
+        &SceneFolder::load(dir)?,
+        &GenerateOptions {
+            merge: true,
+            ..GenerateOptions::default()
+        },
+    )?;
+    let report = &app.report;
+    let review = json!({
+        "candidates": report.candidates.len(),
+        "fidelity": report.fidelity,
+        "kept": report.kept_controls(),
+        "suggestions": report.suggestion_lines(),
+    });
+    // Written as text and read back, as the sandbox's review is: serde_json's
+    // reading of a float can differ from its value in the last place.
+    Ok(serde_json::from_str(&review.to_string())?)
+}
+
+/// The fields of a sandbox review that [`app_review`] gives.
+fn measured(review: &Value) -> Value {
+    json!({
+        "candidates": review["candidates"],
+        "fidelity": review["fidelity"],
+        "kept": review["kept"],
+        "suggestions": review["suggestions"],
+    })
+}
+
+/// D840: a scene that reads a cube map or a still `MEDIA` picture is measured
+/// with the pictures the page holds, as the app's `generate` measures it with
+/// the folder's: the same candidates, scores, names and fidelity. Without
+/// them the scores differ, so the pictures are what made it the same.
+#[test]
+fn generate_measures_cube_faces_and_a_media_still_as_the_app_does() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    for name in ["cube-faces.synScene", "media-zoom.synScene"] {
+        let dir = own_fixture(name);
+        let app = app_review(gl, &dir)?;
+        assert!(
+            app["kept"].as_array().is_some_and(|kept| !kept.is_empty()),
+            "{name}: the app proposes controls: {app}"
+        );
+        let mut sandbox = Sandbox::new(gl.clone(), SIZE, 48_000);
+        let held = folder_pictures(&dir)?;
+        let with = measured(&generate_held(&mut sandbox, &dir, &held)?);
+        assert_eq!(with, app, "{name}: the same proposal, scores and all");
+        let without = measured(&generate_held(&mut sandbox, &dir, &[])?);
+        assert_ne!(
+            without, app,
+            "{name}: measured black, the proposal is not the app's"
+        );
+    }
+    Ok(())
+}
