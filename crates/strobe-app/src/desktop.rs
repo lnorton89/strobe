@@ -2204,6 +2204,12 @@ fn control(
                     }
                 }
                 ServerMessage::Pong {} => pongs += 1,
+                // A desktop controller never asks for the phone surface.
+                ServerMessage::Show { .. }
+                | ServerMessage::Live { .. }
+                | ServerMessage::Preview { .. }
+                | ServerMessage::Hosts { .. }
+                | ServerMessage::Thumb { .. } => {}
                 ServerMessage::State { .. } | ServerMessage::CommandResult { .. } => {}
             }
         }
@@ -3136,7 +3142,9 @@ mod tests {
         };
         let server = Server::start(config, remote, Clients::in_memory())?;
         let mut controller = Controller::default();
-        controller.approval_limit = Duration::from_millis(400);
+        // Long enough to still be waiting when the test looks: at 400 ms a
+        // loaded machine had already given up before the first check.
+        controller.approval_limit = Duration::from_secs(2);
         controller.address = server.addr().to_string();
         controller.code = server.open_pairing()?;
         controller.connect();

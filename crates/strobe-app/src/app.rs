@@ -154,7 +154,8 @@ use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::{Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, WindowedContext};
 use strobe_io::{Banks, Output};
 use strobe_playlist::{Command, Playlist, ResumePoint};
-use strobe_remote::bridge::Answer;
+use strobe_remote::RemoteCommand;
+use strobe_remote::bridge::{Answer, Order};
 use strobe_scene::meta::MetaValues;
 use strobe_shadertoy::listener::{Listener, ListenerConfig, Token};
 use winit::application::ApplicationHandler;
@@ -882,6 +883,12 @@ struct Running {
     lan: Lan,
     /// The controls as data for a controlling Strobe (D513).
     controls_sync: crate::remote_controls::Publisher,
+    /// The phone's show lists, rebuilt only when they change (D763).
+    show_feed: crate::lan_show::ShowFeed,
+    /// The phone's output preview, while one watches (D765).
+    preview_feed: crate::lan_preview::PreviewFeed,
+    /// The phone's scene pictures (D767): a worker, started on first ask.
+    thumb_feed: crate::lan_thumbs::ThumbFeed,
     /// Projector power and its web page (D502).
     projectors: crate::projectors::Projectors,
     desktop_controller: crate::desktop::Controller,
@@ -1178,6 +1185,9 @@ impl Running {
             ),
             remote_out: Vec::new(),
             controls_sync: crate::remote_controls::Publisher::default(),
+            show_feed: crate::lan_show::ShowFeed::default(),
+            preview_feed: crate::lan_preview::PreviewFeed::default(),
+            thumb_feed: crate::lan_thumbs::ThumbFeed::default(),
             lan: Lan::new(
                 data_dir.clone(),
                 cli.remote_bind,
@@ -5400,26 +5410,18 @@ impl Running {
             ready,
             can_step: step.is_some(),
         };
+        // Pads the last phone holding let go (D852), ahead of the queue so a
+        // full queue cannot leave one held.
+        for id in self.lan.take_pad_releases() {
+            self.macro_key(id, false);
+        }
         for _ in 0..lan::MAX_PER_FRAME {
             let Some(incoming) = self.lan.next_command() else {
                 break;
             };
-            let command = incoming.command;
-            let action = CommandId::from_id(command.id())
-                .filter(|c| c.mappable())
-                .and_then(|c| command_action(c, self.blackout));
-            let answer = match (lan::refusal(command, situation), action) {
-                (None, Some(action)) => {
-                    let mut actions = vec![action];
-                    self.apply(&mut actions);
-                    log::info!("remote: ran {}", command.id());
-                    Answer::Accepted
-                }
-                (Some(reason), _) => {
-                    log::info!("remote: refused {}: {reason}", command.id());
-                    Answer::Rejected(reason.to_string())
-                }
-                (None, None) => Answer::Rejected("not available here".to_string()),
+            let answer = match &incoming.order {
+                Order::Command(command) => self.lan_command(*command, situation),
+                Order::Act(act) => self.lan_act(act),
             };
             incoming.answer(answer);
         }
@@ -5440,6 +5442,7 @@ impl Running {
         if !self.lan.publish_due(now) {
             return;
         }
+        self.publish_show_surface(now);
         let entries = &self.library.entries;
         let playing_name = self
             .playing
@@ -5471,6 +5474,127 @@ impl Running {
             self.output_visible,
             lan::audio_status(self.audio.is_live(), self.audio.can_capture()),
         );
+    }
+
+    /// Runs a phone's version 1 command if [`lan::refusal`] allows it now.
+    fn lan_command(&mut self, command: RemoteCommand, situation: Situation) -> Answer {
+        let action = CommandId::from_id(command.id())
+            .filter(|c| c.mappable())
+            .and_then(|c| command_action(c, self.blackout));
+        match (lan::refusal(command, situation), action) {
+            (None, Some(action)) => {
+                let mut actions = vec![action];
+                self.apply(&mut actions);
+                log::info!("remote: ran {}", command.id());
+                Answer::Accepted
+            }
+            (Some(reason), _) => {
+                log::info!("remote: refused {}: {reason}", command.id());
+                Answer::Rejected(reason.to_string())
+            }
+            (None, None) => Answer::Rejected("not available here".to_string()),
+        }
+    }
+
+    /// Runs a phone's action with an argument (D763) if
+    /// [`crate::lan_show::act_check`] allows it now.
+    fn lan_act(&mut self, act: &strobe_remote::show::Act) -> Answer {
+        use crate::lan_show::{ActContext, ActPlan, act_check};
+        let session = self.stack.session.as_ref();
+        let context = ActContext {
+            show: self
+                .stack
+                .show
+                .as_ref()
+                .map(|show| (show, show.phase() == Phase::Ready)),
+            scenes: &self.library.entries,
+            presets: session.map(|s| s.preset_names.as_slice()),
+            favs: &self.remote.favs,
+            macros: &self.remote.engine.macros,
+        };
+        match act_check(act, context) {
+            ActPlan::Run(action) => {
+                let mut actions = vec![action];
+                self.apply(&mut actions);
+                log::info!("remote: ran {}", act.name());
+                Answer::Accepted
+            }
+            ActPlan::Meta(name, value) => {
+                let set = self.stack.session.as_mut().and_then(|session| {
+                    let index = session.meta.find(name)?;
+                    session.meta.set(index, None, &[value]);
+                    Some(())
+                });
+                if set.is_some() {
+                    Answer::Accepted
+                } else {
+                    Answer::Rejected("no scene is playing".to_string())
+                }
+            }
+            ActPlan::Refuse(reason) => {
+                log::info!("remote: refused {}: {reason}", act.name());
+                Answer::Rejected(reason.to_string())
+            }
+        }
+    }
+
+    /// Publishes the show surface (D763) while a phone has it open: the
+    /// lists when they may have changed, the live numbers at the state rate.
+    fn publish_show_surface(&mut self, now: Instant) {
+        if !self.lan.show_wanted() {
+            self.show_feed.reset();
+            return;
+        }
+        let session = self.stack.session.as_ref();
+        let sources = crate::lan_show::Sources {
+            library: &self.library.entries,
+            show: self.stack.show.as_ref(),
+            presets: session.map_or(&[], |s| s.preset_names.as_slice()),
+            favs: &self.remote.favs,
+            macros: &self.remote.engine.macros,
+            palette: self.ui_state.palette(),
+        };
+        if let Some(lists) = self.show_feed.lists(sources, now) {
+            self.lan.publish_show(lists);
+        }
+        // Scene pictures a phone asked for, to the worker (D767). The lists
+        // were built from this same library, so an index names the same
+        // scene in both.
+        if let Some((generation, wanted, sink)) = self.lan.thumbs_wanted() {
+            self.thumb_feed
+                .ask(generation, &wanted, &self.library.entries, &sink);
+        }
+        let meta = |name: &str| {
+            session
+                .and_then(|s| s.meta.find(name).and_then(|i| s.meta.target(i)))
+                .map_or(0.0, |values| values[0])
+        };
+        let cue = self.stack.show.as_ref().map(|show| {
+            let playing = self
+                .playing
+                .and_then(|i| self.library.entries.get(i))
+                .map(|e| e.name.as_str());
+            show_transport(show, playing, 0.0, self.blackout).cue
+        });
+        let cue = cue.flatten();
+        let bpm = self.audio.bpm();
+        self.lan.publish_live(strobe_remote::show::LiveState {
+            cue: cue.and_then(|c| u32::try_from(c.index).ok()),
+            scene: self.playing.and_then(|i| u32::try_from(i).ok()),
+            preset: session.and_then(|s| s.active_preset.clone()),
+            progress: cue.and_then(|c| {
+                let total = c.elapsed + c.remaining?;
+                (total > 0.0).then(|| c.elapsed / total)
+            }),
+            bpm: (bpm > 0.0).then_some(bpm),
+            level: self.audio.input_rms(),
+            meta: strobe_remote::show::MetaLevels {
+                master: meta("master"),
+                brightness: meta("brightness"),
+                reactivity: meta("reactivity"),
+                speed: meta("audio_speed"),
+            },
+        });
     }
 
     /// Runs a command from the command table by its id (a mapping, a macro
@@ -5907,6 +6031,7 @@ impl Running {
         let composited = self.stack.show.as_ref().is_some_and(Show::composited);
         self.posted = self.apply_post(composited);
         self.share_picture(composited);
+        self.preview_picture(composited);
         if self.stack.session.is_some() || composited {
             if shown {
                 gl.plain_state();
@@ -6018,6 +6143,35 @@ impl Running {
                 false
             }
         }
+    }
+
+    /// Takes the phone's preview of the output (D765) while one watches:
+    /// the picture the senders get, meta controls included. With nothing
+    /// playing there is nothing to show, and the feed keeps its last frame.
+    fn preview_picture(&mut self, composited: bool) {
+        let wanted = self.lan.preview_wanted();
+        if !wanted {
+            self.preview_feed.stop();
+            return;
+        }
+        let stack = &self.stack;
+        let texture = if self.posted {
+            Some(stack.post.output_texture())
+        } else if composited {
+            Some(stack.compositor.output_texture())
+        } else {
+            stack.session.as_ref().map(|s| s.player.output_texture())
+        };
+        let Some(texture) = texture else {
+            return;
+        };
+        self.preview_feed.frame(
+            stack.gfx.gl(),
+            texture,
+            self.lan.preview_sink(),
+            wanted,
+            Instant::now(),
+        );
     }
 
     /// Hands this frame's finished picture to the senders that are on

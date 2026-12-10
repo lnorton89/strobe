@@ -625,6 +625,12 @@ impl AudioInput {
         &self.label
     }
 
+    /// The input's RMS in the latest frame, as the Audio panel's meter
+    /// shows it (the phone's level meter too, D763).
+    pub fn input_rms(&self) -> f32 {
+        self.frame.energy[0]
+    }
+
     /// The tempo in the latest frame, in BPM.
     pub fn bpm(&self) -> f32 {
         self.bpm_index

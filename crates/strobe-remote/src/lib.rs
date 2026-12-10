@@ -22,7 +22,11 @@
 //! - **Pairing** ([`pairing`]), **paired clients** ([`clients`]) and their
 //!   **secrets** ([`secret`]) (D251).
 //! - The **performance feed** ([`perf`], D567): one sample a second of the
-//!   host's frame timing, for a desktop controller that asks.
+//!   host's frame timing, for a controller that asks (a phone too, D766).
+//! - The **show surface** ([`show`], D763): the lists a phone browses (cues,
+//!   scenes, presets, favourites, macros), the live numbers, and the
+//!   actions that take an argument; plus the output preview (D765) and the
+//!   host list for the picker (D764).
 //! - **Discovery** ([`discovery`], D468): a host with the remote on answers
 //!   a LAN broadcast, so a controller can list it instead of typing it.
 //! - The **listener** ([`server`], D250, D252, D253): opt-in, bound to a
@@ -43,6 +47,7 @@ pub mod pairing;
 pub mod perf;
 pub mod secret;
 pub mod server;
+pub mod show;
 pub mod trust;
 
 use serde::{Deserialize, Serialize};
@@ -185,6 +190,34 @@ pub enum ClientMessage {
     PerfOpen {},
     /// Stop the performance feed on this connection.
     PerfClose {},
+    /// Ask for the show surface (D763): the host answers with `show` now
+    /// and whenever its lists change, and `live` at the state rate. A host
+    /// from before D763 answers `invalid_request`, and the page carries on
+    /// with version 1's controls.
+    ShowOpen {},
+    /// Request one action that takes an argument (D763), answered with a
+    /// `command_result` like a `command`.
+    Act {
+        /// Caller-generated id used to correlate the result.
+        request_id: String,
+        /// The action.
+        act: show::Act,
+    },
+    /// Ask for the output preview (D765): small JPEG frames a few times a
+    /// second while open.
+    PreviewOpen {},
+    /// Stop the preview on this connection.
+    PreviewClose {},
+    /// Ask for the other Strobes this host finds on the LAN (D764): the
+    /// host answers with `hosts` now and whenever the list changes.
+    HostsOpen {},
+    /// Ask for the pictures of these library scenes (D767), at most
+    /// [`show::MAX_THUMBS`] indices into the last `show`'s scenes. Each is
+    /// answered with a `thumb` once the host has it.
+    Thumbs {
+        /// Indices into the scene list.
+        indices: Vec<u32>,
+    },
 }
 
 /// Commands intentionally exposed to a paired phone or tablet.
@@ -365,6 +398,44 @@ pub enum ServerMessage {
         /// The window's numbers.
         sample: perf::PerfSample,
     },
+    /// The show's lists (D763), to a connection that sent `show_open`:
+    /// sent then and whenever they change.
+    Show {
+        /// Moves with every change.
+        revision: u64,
+        /// The lists.
+        show: show::ShowLists,
+    },
+    /// The show's moving numbers (D763), at the state rate while they move.
+    Live {
+        /// Moves with every change.
+        revision: u64,
+        /// The numbers.
+        live: show::LiveState,
+    },
+    /// One frame of the output preview (D765), to a connection that sent
+    /// `preview_open`.
+    Preview {
+        /// Moves with every frame.
+        revision: u64,
+        /// The frame's size in pixels.
+        size: [u32; 2],
+        /// Standard base64 JPEG data.
+        jpeg: String,
+    },
+    /// The Strobes this host finds on the LAN, itself first (D764).
+    Hosts {
+        /// At most [`show::MAX_HOSTS`].
+        hosts: Vec<show::HostEntry>,
+    },
+    /// One library scene's picture (D767), answering `thumbs`: a small
+    /// JPEG, or `None` when it has none that reads.
+    Thumb {
+        /// The scene's index in the `show` it was asked from.
+        index: u32,
+        /// Standard base64 JPEG data.
+        jpeg: Option<String>,
+    },
 }
 
 /// Audio state as displayed by the remote.
@@ -443,6 +514,16 @@ pub fn decode_client(text: &str) -> Result<ClientMessage, ErrorCode> {
         ClientMessage::DesktopControlsOpen {} => true,
         ClientMessage::DesktopControl { edits } => desktop::valid_edits(edits),
         ClientMessage::PerfOpen {} | ClientMessage::PerfClose {} => true,
+        ClientMessage::ShowOpen {}
+        | ClientMessage::PreviewOpen {}
+        | ClientMessage::PreviewClose {}
+        | ClientMessage::HostsOpen {} => true,
+        ClientMessage::Act { request_id, act } => valid_request_id(request_id) && act.valid(),
+        ClientMessage::Thumbs { indices } => {
+            !indices.is_empty()
+                && indices.len() <= show::MAX_THUMBS
+                && indices.iter().all(|&i| (i as usize) < show::MAX_SCENES)
+        }
     };
     if valid {
         Ok(message)
@@ -784,6 +865,59 @@ mod tests {
         for bad in [
             r#"{"type":"perf_open","rate":10}"#,
             r#"{"type":"perf_close","x":1}"#,
+        ] {
+            assert_eq!(
+                decode_client(bad).err(),
+                Some(ErrorCode::InvalidRequest),
+                "{bad}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The show surface, preview and picker (D763-D765), frozen like the
+    /// others.
+    const SHOW_CLIENT: [&str; 9] = [
+        r#"{"type":"show_open"}"#,
+        r#"{"type":"act","request_id":"r3","act":{"kind":"cue","index":4}}"#,
+        r#"{"type":"act","request_id":"r4","act":{"kind":"preset","name":"Warm"}}"#,
+        r#"{"type":"act","request_id":"r5","act":{"kind":"macro","id":7,"down":true}}"#,
+        r#"{"type":"act","request_id":"r6","act":{"kind":"meta","key":"master","value":0.75}}"#,
+        r#"{"type":"preview_open"}"#,
+        r#"{"type":"preview_close"}"#,
+        r#"{"type":"hosts_open"}"#,
+        r#"{"type":"thumbs","indices":[0,1,7]}"#,
+    ];
+
+    const SHOW_SERVER: [&str; 6] = [
+        r##"{"type":"show","revision":2,"show":{"playlist":"Friday","cues":[{"section":"Intro","scene":"Aurora","length_ms":30000}],"scenes":[{"name":"Aurora","cover":["#00e5ff","#8a55f7"],"picture":true},{"name":"Orbit","cover":["#3382f6","#ec4b99"],"picture":false}],"presets":["Warm"],"favs":["Aurora",null],"macros":[{"id":7,"name":"Flash","color":"#ff0080"}]}}"##,
+        r#"{"type":"live","revision":9,"live":{"cue":0,"scene":1,"preset":null,"progress":0.5,"bpm":124.0,"level":0.25,"meta":{"master":1.0,"brightness":0.5,"reactivity":0.5,"speed":0.5}}}"#,
+        r#"{"type":"preview","revision":3,"size":[256,144],"jpeg":"/9j/"}"#,
+        r#"{"type":"hosts","hosts":[{"name":"MINIPC","addr":"10.1.10.155","port":47812,"this":true}]}"#,
+        r#"{"type":"thumb","index":0,"jpeg":"/9j/"}"#,
+        r#"{"type":"thumb","index":1,"jpeg":null}"#,
+    ];
+
+    #[test]
+    fn show_messages_read_and_write_byte_for_byte_and_are_validated() -> Result<()> {
+        for text in SHOW_CLIENT {
+            let message = decode_client(text).map_err(|e| anyhow::anyhow!("{text}: {e:?}"))?;
+            assert_eq!(serde_json::to_string(&message)?, text, "client {text}");
+        }
+        for text in SHOW_SERVER {
+            let message: ServerMessage = serde_json::from_str(text)?;
+            assert_eq!(serde_json::to_string(&message)?, text, "server {text}");
+        }
+        for bad in [
+            r#"{"type":"act","request_id":"has space","act":{"kind":"cue","index":1}}"#,
+            r#"{"type":"act","request_id":"r","act":{"kind":"meta","key":"master","value":2.0}}"#,
+            r#"{"type":"act","request_id":"r","act":{"kind":"meta","key":"gamma","value":0.5}}"#,
+            r#"{"type":"act","request_id":"r","act":{"kind":"scene","path":"C:/x"}}"#,
+            r#"{"type":"show_open","x":1}"#,
+            r#"{"type":"preview_open","fps":60}"#,
+            r#"{"type":"thumbs","indices":[]}"#,
+            r#"{"type":"thumbs","indices":[1000]}"#,
+            r#"{"type":"thumbs","indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]}"#,
         ] {
             assert_eq!(
                 decode_client(bad).err(),
