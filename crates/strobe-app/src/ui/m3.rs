@@ -288,6 +288,47 @@ mod tests {
     }
 
     #[test]
+    fn the_library_focus_ring_stands_out_from_every_m3_surface() {
+        // The library rings a focused field, select, number field and
+        // slider in its Secondary role (`with_focus_rings`, D830), drawn
+        // over whichever surface container the widget sits on. WCAG 2.2
+        // asks 3:1 for a focus indicator, as Strobe's own ring does
+        // (`the_focus_ring_stands_out_from_every_surface_it_can_sit_on`).
+        const FOCUS: f32 = 3.0;
+        let surfaces = [
+            ColorRole::Background,
+            ColorRole::Surface,
+            ColorRole::SurfaceDim,
+            ColorRole::SurfaceBright,
+            ColorRole::SurfaceVariant,
+            ColorRole::SurfaceContainerLowest,
+            ColorRole::SurfaceContainerLow,
+            ColorRole::SurfaceContainer,
+            ColorRole::SurfaceContainerHigh,
+            ColorRole::SurfaceContainerHighest,
+        ];
+        let mut failures = Vec::new();
+        for palette in Catalog::load().themes() {
+            let colors = scheme(palette);
+            let ring = colors.get(ColorRole::Secondary);
+            for surface in surfaces {
+                let ratio = contrast(ring, colors.get(surface));
+                if ratio < FOCUS {
+                    failures.push(format!(
+                        "{} ({:?}): the ring on {surface:?} is {ratio:.2}:1",
+                        palette.name, palette.mode
+                    ));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "the library's focus ring is below {FOCUS}:1:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
     fn the_catalogue_has_light_and_dark_themes_for_the_contrast_check() {
         let themes = Catalog::load();
         let modes: Vec<Mode> = themes.themes().iter().map(|theme| theme.mode).collect();
