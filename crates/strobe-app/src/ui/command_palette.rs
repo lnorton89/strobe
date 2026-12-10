@@ -324,7 +324,7 @@ fn rows(
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::CLICK);
         let active = Some(row) == selected;
-        egui_material3::a11y::describe(
+        super::widgets::describe(
             &response,
             egui::Role::ListBoxOption,
             item.unavailable.is_none(),

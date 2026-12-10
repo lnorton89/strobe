@@ -721,6 +721,33 @@ impl ScenePlayer {
         Ok(())
     }
 
+    /// Shows the still picture in `encoded` behind `syn_Media` in place of
+    /// the scene's own, as [`Self::choose_media`] shows a file the operator
+    /// chose: sampled as the scene's `MEDIA` slot says, upright, decoded and
+    /// uploaded at once with no thread. The browser sandbox's way to show a
+    /// preset's media channel (D841); `label` is the picture's name, which
+    /// [`Self::media_request`] then reports. A problem reported for
+    /// `syn_Media` (the scene's own `MEDIA` missing, say) is withdrawn. On an
+    /// error the old picture stays.
+    pub fn choose_media_still(&mut self, label: &str, encoded: &[u8]) -> Result<(), PlayerError> {
+        let (wrap, filter) = self.def.media_sampling;
+        let request = MediaRequest {
+            wrap,
+            filter,
+            ..MediaRequest::for_path(label)
+        };
+        let frame = assets::decode_frame_bytes(encoded, request.vflip)
+            .map_err(|e| PlayerError::Resource(format!("{label}: {e}")))?;
+        let mut still = Media::still(&self.gl, request, frame);
+        if let Some((message, _)) = still.take_failure() {
+            return Err(PlayerError::Resource(format!("{label}: {message}")));
+        }
+        self.media = still;
+        self.incoming = None;
+        self.problems.retain(|problem| problem.asset != "syn_Media");
+        Ok(())
+    }
+
     /// Shows `request` (a picture, or a folder of pictures) behind
     /// `syn_Media` in place of the scene's own. It decodes on a thread of
     /// its own; the old picture stays up until the first new one has landed,
@@ -805,6 +832,21 @@ impl ScenePlayer {
         }
         self.promote_incoming();
         self.media.finish(&gl);
+        self.collect_media_failure();
+    }
+
+    /// Waits up to `bound` for `syn_Media`'s first picture, without waiting
+    /// for the rest of a video or a folder of pictures. A still is then
+    /// complete. For measuring (strobe-autocontrol's rigs, D840), whose
+    /// probes must not read black or the picture depending on the disk, and
+    /// which must not stall for a long sequence's whole decode.
+    pub fn finish_first_media(&mut self, bound: std::time::Duration) {
+        let gl = self.gl.clone();
+        if let Some(incoming) = self.incoming.as_mut() {
+            incoming.finish_first(&gl, bound);
+        }
+        self.promote_incoming();
+        self.media.finish_first(&gl, bound);
         self.collect_media_failure();
     }
 

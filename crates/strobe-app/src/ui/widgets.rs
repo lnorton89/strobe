@@ -149,8 +149,47 @@ pub fn accessible(
     selected: Option<bool>,
     radius: CornerRadius,
 ) {
-    egui_material3::a11y::describe(response, role, ui.is_enabled(), name, selected);
+    describe(response, role, ui.is_enabled(), name, selected);
     focus_ring(ui, response, radius);
+}
+
+/// Tells AccessKit and egui's output events what `response` is.
+///
+/// `egui_material3::a11y::describe`, without its copy of `name` on every
+/// frame: egui asks for the description only when an event fires or
+/// AccessKit is on, so the name is borrowed until then (D800).
+pub fn describe(
+    response: &Response,
+    role: egui::Role,
+    enabled: bool,
+    name: &str,
+    selected: Option<bool>,
+) {
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(role, enabled, name);
+        info.selected = selected;
+        info
+    });
+}
+
+/// [`describe`] with the name made by `name`, only when egui asks for it.
+pub fn describe_with(
+    response: &Response,
+    role: egui::Role,
+    enabled: bool,
+    name: impl Fn() -> String,
+    selected: Option<bool>,
+) {
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(role, enabled, name());
+        info.selected = selected;
+        info
+    });
+}
+
+/// `egui_material3::a11y::slider`, borrowing `name` as [`describe`] does.
+pub fn describe_slider(response: &Response, enabled: bool, name: &str, value: f64) {
+    response.widget_info(|| egui::WidgetInfo::slider(enabled, value, name));
 }
 
 /// Scrolls `response` into view the frame it gains keyboard focus. egui
@@ -531,6 +570,29 @@ pub fn text_button(ui: &mut Ui, icon: Option<Icon>, label: &str) -> Response {
         button = button.leading_icon(super::m3::symbol(icon).0);
     }
     in_view(ui.add(button)).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Whether the popup egui keeps for `response` is open.
+fn popup_open(response: &Response) -> bool {
+    egui::Popup::is_id_open(&response.ctx, egui::Popup::default_response_id(response))
+}
+
+/// `response.context_menu(add)`, built only on the frames it can show:
+/// the one it is opened (a secondary click) and those it is open. egui
+/// builds the popup, its style on the heap among it, on every frame it is
+/// asked, open or not, and every row and card asks (D800).
+pub fn context_menu(response: &Response, add: impl FnOnce(&mut Ui)) {
+    if response.secondary_clicked() || popup_open(response) {
+        response.context_menu(add);
+    }
+}
+
+/// `egui::Popup::menu(button).show(add)`, built only on the frames it can
+/// show: the one the button toggles it and those it is open (D800).
+pub fn button_menu(button: &Response, add: impl FnOnce(&mut Ui)) {
+    if button.clicked() || popup_open(button) {
+        egui::Popup::menu(button).show(add);
+    }
 }
 
 /// An entry in a context menu or popup menu: M3's menu item, the menu's full

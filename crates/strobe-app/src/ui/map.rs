@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     }
     let scene = controls.as_deref();
     let meta = meta.as_deref();
-    let eval = panel.remote.evaluate(scene, meta, panel.presets);
+    let eval = panel.remote.evaluated(scene, meta, panel.presets);
     let presets = panel.presets;
     let remote = &mut *panel.remote;
     let map = &mut *panel.ui;
@@ -638,16 +638,19 @@ fn macros_group(
                     remove = Some(id);
                 }
                 // Right to left: later, then earlier, so they read up, down.
-                ui.add_enabled_ui(position < last, |ui| {
-                    if widgets::icon_button(ui, theme, Icon::ArrowDown, "Move later").clicked() {
-                        moved = Some((id, position + 2));
-                    }
-                });
-                ui.add_enabled_ui(position > 0, |ui| {
-                    if widgets::icon_button(ui, theme, Icon::ArrowUp, "Move earlier").clicked() {
-                        moved = Some((id, position.saturating_sub(1)));
-                    }
-                });
+                if move_button(
+                    ui,
+                    theme,
+                    id,
+                    Icon::ArrowDown,
+                    "Move later",
+                    position < last,
+                ) {
+                    moved = Some((id, position + 2));
+                }
+                if move_button(ui, theme, id, Icon::ArrowUp, "Move earlier", position > 0) {
+                    moved = Some((id, position.saturating_sub(1)));
+                }
                 if widgets::tool_button(
                     ui,
                     theme,
@@ -743,6 +746,32 @@ fn macros_group(
             remote.engine.arm_new(target);
         }
     }
+}
+
+/// One of a macro row's arrows. Its id is the macro's, not the row's
+/// (D783): pressed from the keyboard, the focus moves with the macro, so a
+/// second Enter moves the same macro on instead of swapping the pair back.
+fn move_button(
+    ui: &mut Ui,
+    theme: &Palette,
+    id: u32,
+    icon: Icon,
+    tip: &'static str,
+    enabled: bool,
+) -> bool {
+    let scope = egui::UiBuilder::new().scope_id(move_button_id(id, tip));
+    ui.scope_builder(scope, |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            widgets::icon_button(ui, theme, icon, tip).clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
+/// The scope of macro `id`'s arrow `tip`, the same wherever its row is.
+fn move_button_id(id: u32, tip: &str) -> egui::Id {
+    egui::Id::unique(("macro-move", id, tip))
 }
 
 /// A macro being dragged to a new place in the list (D713).
@@ -1674,6 +1703,93 @@ mod tests {
             "earlier rows stay"
         );
         assert_eq!(shifted_after_remove(None, 1), None, "nothing stays nothing");
+        Ok(())
+    }
+
+    #[test]
+    fn enter_twice_on_a_macros_move_later_moves_it_two_places() -> Result<()> {
+        use strobe_io::Macro;
+        let dir = std::env::temp_dir().join(format!("strobe-map-reorder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let overrides = crate::remote::Overrides {
+            workers: false,
+            read_only: true,
+            ..crate::remote::Overrides::default()
+        };
+        let mut remote = Remote::new(&dir, &overrides, std::time::Instant::now());
+        for name in ["A", "B", "C"] {
+            remote
+                .engine
+                .macros
+                .add(Macro::new(name, Target::control(name)));
+        }
+        let names = |remote: &Remote| -> Vec<String> {
+            remote
+                .engine
+                .macros
+                .all()
+                .iter()
+                .map(|m| m.name.clone())
+                .collect()
+        };
+        let ctx = egui::Context::default();
+        let theme = theme::palette();
+        let size = egui::vec2(900.0, 700.0);
+        let mut map = MapUi::default();
+        let bindings = crate::commands::Bindings::default();
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut frame = |remote: &mut Remote, events: Vec<egui::Event>| {
+            testing::run(&ctx, testing::input(size, events), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let eval = remote.evaluate(None, None, &[]);
+                    macros_group(ui, &theme, remote, &mut map, &eval, &bindings);
+                });
+            })
+        };
+        ctx.enable_accesskit();
+        let first = frame(&mut remote, Vec::new());
+        // The top row's "Move later", focused as Tab or a screen reader
+        // would leave it.
+        let tree = first
+            .accesskit
+            .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+        let later = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("Move later"))
+            .min_by(|(_, a), (_, b)| {
+                let top = |node: &egui::accesskit::Node| node.bounds().map_or(f64::MAX, |b| b.y0);
+                top(a).total_cmp(&top(b))
+            })
+            .map(|(id, _)| *id)
+            .ok_or_else(|| anyhow::anyhow!("no Move later button"))?;
+        frame(
+            &mut remote,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_node: later,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    data: None,
+                },
+            )],
+        );
+        frame(&mut remote, vec![key(egui::Key::Enter)]);
+        assert_eq!(names(&remote), ["B", "A", "C"], "Enter moves A one place");
+        frame(&mut remote, Vec::new());
+        frame(&mut remote, vec![key(egui::Key::Enter)]);
+        assert_eq!(
+            names(&remote),
+            ["B", "C", "A"],
+            "the focus moved with A, so Enter again moves it on, not B back"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 

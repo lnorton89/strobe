@@ -424,6 +424,9 @@ pub struct UiState {
     pub layout_name: String,
     /// The Settings pane's page and search. Not saved: it opens on Output.
     pub settings: super::settings::SettingsUi,
+    /// The sections and columns of the controls, built once per scene and
+    /// width (D820). Not saved.
+    pub control_layouts: super::control_layout::Layouts,
     theme_id: String,
     /// The operator's reduced-motion switch; `None` follows the system.
     reduced_motion: Option<bool>,
@@ -436,6 +439,9 @@ pub struct UiState {
     debounce: Debounce,
     last_fingerprint: u64,
     rng: u64,
+    /// The preference keys this build did not know, written back as read
+    /// (D780).
+    unknown_prefs: toml::Table,
 }
 
 impl UiState {
@@ -452,7 +458,7 @@ impl UiState {
         // written over this run (D750).
         let kept = match problem {
             Some(problem) => {
-                log::warn!("UI preferences not used: {problem}");
+                log::warn!("UI preferences: {problem}");
                 crate::prefs::keep_a_copy(&path)
             }
             None => true,
@@ -546,8 +552,10 @@ impl UiState {
                 note: String::new(),
             },
             remote: prefs.remote.clone(),
+            unknown_prefs: prefs.unknown.clone(),
             layout_name: String::new(),
             settings: super::settings::SettingsUi::default(),
+            control_layouts: super::control_layout::Layouts::default(),
             last_scene: prefs.last_scene.clone(),
             recent_playlists: prefs.recent_playlists.clone(),
             theme_id: prefs.theme.clone(),
@@ -602,6 +610,7 @@ impl UiState {
         };
         prefs.sharing.clone_from(&self.sharing.saved);
         prefs.remote.clone_from(&self.remote);
+        prefs.unknown.clone_from(&self.unknown_prefs);
         prefs
     }
 
@@ -730,7 +739,8 @@ impl UiState {
         self.recent_playlists.retain(|known| known != path);
     }
 
-    /// Whether the inspector group `name` is collapsed.
+    /// Whether the inspector group `name` is collapsed. A scene's sections
+    /// are keyed by the scene and the section's title (D820).
     pub fn is_collapsed(&self, name: &str) -> bool {
         self.collapsed_groups.iter().any(|group| group == name)
     }
@@ -739,7 +749,21 @@ impl UiState {
     pub fn set_collapsed(&mut self, name: &str, collapsed: bool) {
         let at = self.collapsed_groups.iter().position(|group| group == name);
         match (collapsed, at) {
-            (true, None) => self.collapsed_groups.push(name.to_string()),
+            (true, None) => {
+                // Each scene keeps its own (D820), so the list would grow
+                // with the library: past the cap the oldest scene's key
+                // goes, never a window-wide one such as "Output (meta)".
+                const KEPT: usize = 512;
+                if self.collapsed_groups.len() >= KEPT
+                    && let Some(oldest) = self
+                        .collapsed_groups
+                        .iter()
+                        .position(|group| group.contains(super::control_layout::KEY_SEPARATOR))
+                {
+                    self.collapsed_groups.remove(oldest);
+                }
+                self.collapsed_groups.push(name.to_string());
+            }
             (false, Some(at)) => {
                 self.collapsed_groups.remove(at);
             }
@@ -838,6 +862,19 @@ mod tests {
                 .map(|n| Entry::new((*n).to_string(), PathBuf::from(n)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn a_newer_builds_preferences_survive_this_builds_save() -> anyhow::Result<()> {
+        let prefs = Prefs::from_text("theme = \"void\"\nhologram = 3\n[sharing]\nlaser = true\n")
+            .map_err(anyhow::Error::msg)?;
+        let state = UiState::from_prefs_forcing(&prefs, false, false);
+        let saved = state.to_prefs().to_text().map_err(anyhow::Error::msg)?;
+        assert!(
+            saved.contains("hologram = 3") && saved.contains("laser = true"),
+            "the keys this build does not know are written back: {saved}"
+        );
+        Ok(())
     }
 
     #[test]
@@ -1344,6 +1381,23 @@ mod tests {
             !state.reduced_motion(),
             "a saved choice still wins at the next start"
         );
+    }
+
+    #[test]
+    fn the_cap_drops_the_oldest_scene_key_and_never_the_output_key() {
+        let mut state = UiState::ephemeral();
+        state.set_collapsed("Output (meta)", true);
+        let key = |n: usize| format!("scene-{n}\u{1f}Sliders");
+        for n in 0..600 {
+            state.set_collapsed(&key(n), true);
+        }
+        assert!(
+            state.is_collapsed("Output (meta)"),
+            "the window-wide key is kept"
+        );
+        assert!(state.collapsed_groups.len() <= 512, "capped");
+        assert!(!state.is_collapsed(&key(0)), "the oldest scene key went");
+        assert!(state.is_collapsed(&key(599)), "the newest is kept");
     }
 
     #[test]

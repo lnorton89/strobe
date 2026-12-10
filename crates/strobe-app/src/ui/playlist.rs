@@ -1189,7 +1189,7 @@ pub(super) fn timeline(
     }
     let current = show.clock().current();
     let next = show.clock().peek_next();
-    ui.spacing_mut().item_spacing.y = 0.0;
+    super::cache::spacing_y(ui, 0.0);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("playlist-timeline")
         .auto_shrink([false, false]);
@@ -1218,7 +1218,7 @@ pub(super) fn timeline(
 /// (D229, D714). Anything else says why in the pane's status line.
 fn paste_onto_list(ui: &Ui, model: &mut Model<'_>, show: &Show, actions: &mut Vec<Action>) {
     use crate::show::paste::{self, Pasted};
-    if ui.ctx().egui_wants_keyboard_input() {
+    if paste_belongs_to_a_field(ui.ctx()) {
         return;
     }
     let pasted: Vec<String> = ui.input(|input| {
@@ -1469,5 +1469,60 @@ fn cue_row(
     }
     if response.double_clicked() && failure.is_none() {
         actions.push(Action::JumpToCue(row.index));
+    }
+}
+
+/// Whether a paste this frame goes to a text field, not to the cue list
+/// (D785). Only a focused text field takes it: a button or a row Tab left
+/// focused (any widget with keyboard focus, which is all
+/// `egui_wants_keyboard_input` asks) does nothing with text.
+fn paste_belongs_to_a_field(ctx: &egui::Context) -> bool {
+    ctx.text_edit_focused()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::testing;
+    use anyhow::Result;
+
+    #[test]
+    fn a_paste_goes_to_the_list_unless_a_text_field_has_the_focus() -> Result<()> {
+        let ctx = egui::Context::default();
+        let size = egui::vec2(400.0, 200.0);
+        let mut text = String::new();
+        // Draws a button and a text field, giving `focus` the keyboard
+        // first; returns their ids.
+        let mut frame = |focus: Option<egui::Id>| {
+            if let Some(id) = focus {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            let mut ids = (egui::Id::NULL, egui::Id::NULL);
+            testing::run(&ctx, testing::input(size, Vec::new()), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ids = (ui.button("Play").id, ui.text_edit_singleline(&mut text).id);
+                });
+            });
+            ids
+        };
+        let (button, field) = frame(None);
+        assert!(!paste_belongs_to_a_field(&ctx), "nothing focused");
+        frame(Some(button));
+        frame(None);
+        assert!(
+            ctx.egui_wants_keyboard_input(),
+            "the button has the keyboard focus"
+        );
+        assert!(
+            !paste_belongs_to_a_field(&ctx),
+            "a focused button does not take a paste: the list does"
+        );
+        frame(Some(field));
+        frame(None);
+        assert!(
+            paste_belongs_to_a_field(&ctx),
+            "a focused text field takes it"
+        );
+        Ok(())
     }
 }

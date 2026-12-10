@@ -47,10 +47,6 @@ anyhow = "1"
 # (D539). Test-only; no fork or timeout support (no `rusty-fork`), and the
 # `std` feature for regex strategies and file-backed regressions.
 proptest = { version = "1.12", default-features = false, features = ["std"] }
-# Counts the current thread's heap allocations in a test: strobe-diag
-# proves its native crash path allocates nothing (R-04). Test-only; it
-# replaces the global allocator of the test binaries that link it.
-allocation-counter = "0.8"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -97,6 +93,10 @@ getrandom = "0.4"
 # SHA-1). Same RustCrypto family and `digest` version as sha2, so it adds
 # one crate and no new transitive ones (D250).
 sha1 = "0.11"
+# Test builds only: counts the allocations a closure makes on its own thread,
+# for the control window's allocation ceiling (D800) and strobe-diag's
+# allocation-free native crash path (R-04, D812).
+allocation-counter = "0.8"
 # The venue trust file's challenge-response (D288): HMAC-SHA256 over the
 # same `digest` 0.11 as sha2 and sha1, with a constant-time tag comparison
 # (`subtle`, already in the tree). It adds this one crate.
