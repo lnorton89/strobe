@@ -91,6 +91,25 @@ pub(crate) fn reopen_delay(quick_failures: u32) -> Duration {
         .min(RETRY_EVERY)
 }
 
+/// Runs `open` and returns its outcome with the instant it returned, read
+/// from `clock` (a fake in tests). A device open can block for seconds, so
+/// the stream is timed from this instant, not from the start of the pass.
+fn timed<T>(clock: impl Fn() -> Instant, open: impl FnOnce() -> T) -> (T, Instant) {
+    let outcome = open();
+    (outcome, clock())
+}
+
+/// The count of quick failures in a row after a stream that opened at
+/// `opened_at` failed at `failed_at`: one more when it lasted less than
+/// [`STABLE_AFTER`], none when it ran long enough to count as working.
+fn failures_after(opened_at: Instant, failed_at: Instant, quick_failures: u32) -> u32 {
+    if failed_at.saturating_duration_since(opened_at) < STABLE_AFTER {
+        quick_failures.saturating_add(1)
+    } else {
+        0
+    }
+}
+
 /// Sample rate of the silent analyser used while no device is open.
 const FALLBACK_RATE: u32 = 48_000;
 
@@ -154,7 +173,9 @@ pub(crate) fn run(
     let mut watchdog = Watchdog::new(Instant::now());
 
     while !shared.stop.load(Ordering::Acquire) {
-        let now = Instant::now();
+        // When this pass runs from. An open moves it on (below), so the
+        // rest of the pass agrees with the stream it opened.
+        let mut now = Instant::now();
 
         let requested = shared
             .pending_choice
@@ -172,11 +193,7 @@ pub(crate) fn run(
             .as_ref()
             .is_some_and(|l| l.failed.load(Ordering::Acquire))
         {
-            if now.duration_since(opened_at) < STABLE_AFTER {
-                quick_failures = quick_failures.saturating_add(1);
-            } else {
-                quick_failures = 0;
-            }
+            quick_failures = failures_after(opened_at, now, quick_failures);
             let delay = reopen_delay(quick_failures);
             if quick_failures <= 1 {
                 log::warn!("audio device failed; recovering");
@@ -202,13 +219,16 @@ pub(crate) fn run(
 
         if live.is_none() && now >= next_retry {
             shared.set_state(CaptureState::Recovering);
-            match device::open(&choice) {
+            // Opening blocks (enumerating devices, a sound server's
+            // fallback): time the stream from when it is open, or a slow
+            // open reads as a stall at once and as a stream that lasted,
+            // defeating the quick-failure backoff. The rest of the pass
+            // (the watchdog, the retry timer, the analyser's step) runs
+            // from that instant too, never from before the stream existed.
+            let (outcome, returned) = timed(Instant::now, || device::open(&choice));
+            now = returned;
+            match outcome {
                 Ok(opened) => {
-                    // Opening blocks (enumerating devices, a sound server's
-                    // fallback): time the stream from when it is open, or a
-                    // slow open reads as a stall at once and as a stream
-                    // that lasted, defeating the quick-failure backoff.
-                    let now = Instant::now();
                     follow_rate(&mut analyzer, opened.sample_rate);
                     log::info!("capturing `{}` at {} Hz", opened.name, opened.sample_rate);
                     warned = None;
@@ -253,7 +273,7 @@ pub(crate) fn run(
                         status.last_error = Some(error.to_string());
                     }
                     shared.set_state(CaptureState::SilentFallback);
-                    next_retry = Instant::now() + RETRY_EVERY;
+                    next_retry = now + RETRY_EVERY;
                     if let Some(tx) = first_attempt.take() {
                         // The starter stopped waiting (its timeout passed);
                         // the status says why there is no device.
@@ -364,6 +384,46 @@ mod tests {
     use super::*;
     use crate::{fixtures, offline};
     use anyhow::{Result, anyhow};
+    use std::cell::Cell;
+
+    #[test]
+    fn a_slow_open_times_the_stream_from_when_the_open_returned() -> Result<()> {
+        // An open that blocks for six seconds, then a stream that fails a
+        // second later: that stream failed quickly and must back off. Timed
+        // from the start of the pass it would look like seven seconds of
+        // working audio, and a device that keeps doing this would be
+        // reopened at once forever.
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let ((), opened_at) = timed(|| clock.get(), || clock.set(start + Duration::from_secs(6)));
+        assert_eq!(
+            opened_at,
+            start + Duration::from_secs(6),
+            "the stream is timed from when the open returned"
+        );
+        let failed_at = start + Duration::from_secs(7);
+        assert_eq!(
+            failures_after(opened_at, failed_at, 0),
+            1,
+            "a stream that lasted one second failed quickly"
+        );
+        assert_eq!(
+            failures_after(start, failed_at, 0),
+            0,
+            "timed from the pass's start, the same stream would read as stable"
+        );
+        assert_eq!(
+            failures_after(opened_at, opened_at + STABLE_AFTER, 3),
+            0,
+            "a stream that ran STABLE_AFTER worked, and the count resets"
+        );
+        assert_eq!(
+            failures_after(opened_at, start, 2),
+            3,
+            "a failure stamped before the open (a stale instant) is still quick, never a panic"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_device_at_another_rate_keeps_the_clocks_and_the_tapped_tempo() -> Result<()> {
