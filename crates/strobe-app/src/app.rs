@@ -953,6 +953,15 @@ impl CueImport {
         self.waiting = None;
     }
 
+    /// A hand edit was made to the cue at `edited` of the same playlist:
+    /// the anchor follows its cue, not its row (D786). A deleted anchor
+    /// leaves the import to land in the library, as no cue.
+    fn cue_edited(&mut self, edited: crate::show::edit::At, edit: &crate::show::edit::CueEdit) {
+        if let Some((at, _)) = self.waiting.as_mut() {
+            *at = at.and_then(|anchor| crate::show::edit::follow(anchor, edited, edit));
+        }
+    }
+
     /// The playlist was replaced: the import still lands, as no cue.
     fn playlist_changed(&mut self) {
         if let Some((at, _)) = self.waiting.as_mut() {
@@ -3532,6 +3541,7 @@ impl Running {
         match crate::show::edit::apply(show.playlist(), at, edit) {
             Ok((playlist, landed)) => {
                 show.replace_playlist(playlist, &self.library);
+                self.pending_cue_import.cue_edited(at, edit);
                 self.playlist_ui.dirty = true;
                 self.playlist_ui.status = None;
                 // Rows may have moved; a multi-selection would point at
@@ -7427,6 +7437,33 @@ mod cue_import_tests {
             "it lands in the library, not after cue 3 of another playlist"
         );
         assert!(!slot.busy(), "and the slot is free again");
+    }
+
+    #[test]
+    fn a_hand_edit_during_a_cue_import_keeps_its_anchor_on_the_same_cue() {
+        use crate::show::edit::CueEdit;
+        let text = || Input::Text("abc123".to_string());
+        let mut slot = CueImport::default();
+        slot.ask(At { section: 0, cue: 2 }, "abc123".to_string());
+        // A cue above it deleted: it is the second cue now.
+        slot.cue_edited(At { section: 0, cue: 0 }, &CueEdit::Delete);
+        // Its neighbour above moved down past it: it is the first.
+        slot.cue_edited(At { section: 0, cue: 0 }, &CueEdit::MoveDown);
+        // A duplicate of it, and an edit in another section, move nothing.
+        slot.cue_edited(At { section: 0, cue: 0 }, &CueEdit::Duplicate);
+        slot.cue_edited(At { section: 1, cue: 0 }, &CueEdit::Delete);
+        assert_eq!(
+            slot.take_for(&text()),
+            Some(Some(At { section: 0, cue: 0 })),
+            "it goes after the cue it was asked after, wherever that is now"
+        );
+        slot.ask(At { section: 0, cue: 1 }, "abc123".to_string());
+        slot.cue_edited(At { section: 0, cue: 1 }, &CueEdit::Delete);
+        assert_eq!(
+            slot.take_for(&text()),
+            Some(None),
+            "its cue deleted: it lands in the library, after no other cue"
+        );
     }
 
     #[test]
