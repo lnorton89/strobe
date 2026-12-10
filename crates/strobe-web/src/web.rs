@@ -66,6 +66,30 @@ fn asset_bytes(assets: &JsValue, name: &str) -> Option<Vec<u8>> {
         .map(|bytes| bytes.to_vec())
 }
 
+/// A WebGL2 context on `canvas` (no antialiasing, since the player blits its
+/// output to the default framebuffer, which WebGL refuses into a multisampled
+/// one). Asked again after a loss, the browser hands back the same context.
+fn webgl2(canvas: &HtmlCanvasElement) -> Result<Gl, String> {
+    let options = js_sys::Object::new();
+    for (key, value) in [
+        ("antialias", false),
+        ("alpha", false),
+        ("depth", false),
+        ("stencil", false),
+        ("preserveDrawingBuffer", true),
+    ] {
+        js_sys::Reflect::set(&options, &key.into(), &value.into())
+            .map_err(|_| "could not build the context options".to_string())?;
+    }
+    let context = canvas
+        .get_context_with_context_options("webgl2", &options)
+        .map_err(|_| "this browser refused a WebGL2 context".to_string())?
+        .ok_or_else(|| "this browser has no WebGL2".to_string())?
+        .dyn_into::<WebGl2RenderingContext>()
+        .map_err(|_| "the canvas's context is not WebGL2".to_string())?;
+    Ok(Gl::from_webgl2(context))
+}
+
 /// The sandbox on one canvas.
 #[wasm_bindgen]
 pub struct Engine {
@@ -81,27 +105,69 @@ impl Engine {
     #[wasm_bindgen(constructor)]
     pub fn new(canvas: HtmlCanvasElement, sample_rate: u32) -> Result<Engine, String> {
         init_logging();
-        let options = js_sys::Object::new();
-        for (key, value) in [
-            ("antialias", false),
-            ("alpha", false),
-            ("depth", false),
-            ("stencil", false),
-            ("preserveDrawingBuffer", true),
-        ] {
-            js_sys::Reflect::set(&options, &key.into(), &value.into())
-                .map_err(|_| "could not build the context options".to_string())?;
-        }
-        let context = canvas
-            .get_context_with_context_options("webgl2", &options)
-            .map_err(|_| "this browser refused a WebGL2 context".to_string())?
-            .ok_or_else(|| "this browser has no WebGL2".to_string())?
-            .dyn_into::<WebGl2RenderingContext>()
-            .map_err(|_| "the canvas's context is not WebGL2".to_string())?;
         let size = [canvas.width() as i32, canvas.height() as i32];
         Ok(Self {
-            sandbox: Sandbox::new(Gl::from_webgl2(context), size, sample_rate),
+            sandbox: Sandbox::new(webgl2(&canvas)?, size, sample_rate),
         })
+    }
+
+    /// The canvas's context was lost: drops what lived on it and keeps the
+    /// scene's controls, the meta controls and the audio for [`Self::rebind`]
+    /// (D842).
+    pub fn lose(&mut self) {
+        self.sandbox.lose();
+    }
+
+    /// The canvas's context came back: draws on it from now on. The page
+    /// loads the scene again, which takes its controls up where they were,
+    /// with no bang pressed (D842).
+    pub fn rebind(&mut self, canvas: HtmlCanvasElement) -> Result<(), String> {
+        self.sandbox.rebind(webgl2(&canvas)?);
+        Ok(())
+    }
+
+    /// The seed for each scene's song transitions (the page passes the
+    /// clock, as the app does).
+    #[wasm_bindgen(js_name = setSeed)]
+    pub fn set_seed(&mut self, seed: f64) {
+        self.sandbox.set_seed(seed as u64);
+    }
+
+    /// A different scene is opening: a preset's picture behind `syn_Media`
+    /// goes.
+    #[wasm_bindgen(js_name = forgetMedia)]
+    pub fn forget_media(&mut self) {
+        self.sandbox.forget_media();
+    }
+
+    /// The meta controls with their current values, as JSON (D841).
+    #[wasm_bindgen(js_name = metaJson)]
+    pub fn meta_json(&self) -> String {
+        self.sandbox.meta_json()
+    }
+
+    /// Every meta control's output by name, as JSON, for the script worker.
+    #[wasm_bindgen(js_name = metaOutputsJson)]
+    pub fn meta_outputs_json(&self) -> String {
+        self.sandbox.meta_outputs_json()
+    }
+
+    /// Sets a meta control in its stored units (Transition is pressed).
+    #[wasm_bindgen(js_name = setMeta)]
+    pub fn set_meta(&mut self, name: &str, values: &[f32]) -> bool {
+        self.sandbox.set_meta(name, values)
+    }
+
+    /// Sets a meta control from `0..1` per component.
+    #[wasm_bindgen(js_name = setMetaNormalized)]
+    pub fn set_meta_normalized(&mut self, name: &str, values: &[f32]) -> bool {
+        self.sandbox.set_meta_normalized(name, values)
+    }
+
+    /// Puts a meta control back to its default.
+    #[wasm_bindgen(js_name = defaultMeta)]
+    pub fn default_meta(&mut self, name: &str) -> bool {
+        self.sandbox.default_meta(name)
     }
 
     /// The renderer and GL version, for the status line.
@@ -209,12 +275,15 @@ impl Engine {
         self.sandbox.capture_preset(name)
     }
 
-    /// Applies a preset's text; returns what could not be applied as a JSON
-    /// array of lines, and throws for text that is not a preset.
+    /// Applies a preset's text, its meta channel included, and its media
+    /// channel from `assets` (the page's pictures); returns what could not be
+    /// applied as a JSON array of lines, and throws for text that is not a
+    /// preset.
     #[wasm_bindgen(js_name = applyPreset)]
-    pub fn apply_preset(&mut self, text: &str) -> Result<String, String> {
+    pub fn apply_preset(&mut self, text: &str, assets: JsValue) -> Result<String, String> {
+        let asset = |name: &str| asset_bytes(&assets, name);
         self.sandbox
-            .apply_preset(text)
+            .apply_preset(text, asset)
             .map(|problems| serde_json::json!(problems).to_string())
     }
 
