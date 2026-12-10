@@ -224,6 +224,12 @@ debug = "line-tables-only"
 [profile.test.package.strobe-audio]
 opt-level = 2
 
+# The same for the auto-control engine: its tests score every library
+# scene's candidate controls frame by frame, and that scoring is Rust, so
+# unoptimised it set the Linux job's length (D854).
+[profile.test.package.strobe-autocontrol]
+opt-level = 2
+
 # The optimised build to iterate with (D487): `cargo run --profile
 # release-fast -p strobe-app`. Same opt-level, panic and symbols as
 # `release`, but no LTO and incremental, so an edit rebuilds in seconds

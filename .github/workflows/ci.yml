@@ -40,6 +40,11 @@ env:
   # runner: it only makes the cache bigger and slower to save and restore
   # (D504). It also overrides `release-fast`'s `incremental = true`.
   CARGO_INCREMENTAL: "0"
+  # The workspace's own crates build with line tables only, as the
+  # dependencies already do (Cargo.toml): file:line in a failing test's
+  # backtrace, without the full debug info whose PDBs made linking the test
+  # binaries most of Windows' 3.5-minute test build (D854).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # Every job runs `cargo --locked xtask ci --strict <lanes>` (D533). The
 # commands, their flags and each platform's exclusions live in
