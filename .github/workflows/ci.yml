@@ -23,10 +23,12 @@ on:
 # A release's run is keyed by its commit instead: called from release.yml,
 # `github.ref` is the caller's, and a dispatched release shares it with
 # master's pushes, which would cancel the release's tests (or be cancelled
-# by them).
+# by them). Master's runs are never cancelled: only they save the caches
+# every pull request restores (D853), so a run cut short by the next merge
+# leaves pull requests compiling cold (D855). A newer master push waits.
 concurrency:
   group: ci-${{ inputs.ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 # Least privilege by default: nothing in this workflow writes to the
 # repository, so the token it runs with can only read it. A job that needs
