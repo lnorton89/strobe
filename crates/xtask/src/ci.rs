@@ -1453,9 +1453,15 @@ fn target_installed(triple: &str) -> bool {
 /// glob, such as `*.sh`, or why git could not say. An error, not an empty
 /// list: the lint lane linted nothing and passed when git failed (R-09).
 fn tracked(root: &Path, glob: &str) -> Result<Vec<String>> {
+    tracked_with(root, glob, &[])
+}
+
+/// [`tracked`] with extra environment for git, for tests.
+fn tracked_with(root: &Path, glob: &str, env: &[(&str, &Path)]) -> Result<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
+        .envs(env.iter().copied())
         .args(["ls-files", "--", glob])
         .output()
         .context("failed to run git")?;
@@ -1970,7 +1976,15 @@ mod tests {
     #[test]
     fn listing_the_scripts_outside_a_repository_is_an_error() -> Result<()> {
         let outside = crate::package::Scratch::new("not-a-repo")?;
-        let listed = tracked(outside.path(), "*.sh");
+        // The temp folder can itself be inside a repository (a checkout
+        // under /tmp, a home folder under git): stop git's search for one
+        // at the folder's parent, so it sees no repository at all.
+        let ceiling = outside.path().parent().unwrap_or(outside.path());
+        let listed = tracked_with(
+            outside.path(),
+            "*.sh",
+            &[("GIT_CEILING_DIRECTORIES", ceiling)],
+        );
         assert!(
             listed.is_err(),
             "an empty list is not an answer: {listed:?}"

@@ -57,7 +57,8 @@ use strobe_scene::scene::{Filter, ImageDef, PassDef, SceneDef, Wrap};
 /// driver fault happened in; this crate cannot call it itself, since the
 /// browser build takes the renderer without strobe-diag. A plain function
 /// pointer, called with no allocation, so the per-frame cost is one load
-/// and one call per pass.
+/// and one call per pass. Players on several threads all call it; the
+/// app's observer clears only a pass the calling thread noted.
 pub type PassObserver = fn(Option<u32>);
 
 /// The process's pass observer, set once.

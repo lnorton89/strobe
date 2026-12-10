@@ -512,7 +512,8 @@ impl MonitorHandler {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Gives the notes `notes_patience` after a dump request, then stops the
+    /// Gives the notes `notes_patience` once the dump is done (or could not
+    /// be started), then stops the
     /// server with whatever arrived. A thread in the monitor, which is
     /// healthy; if it cannot be made, the notes are read until the app's
     /// connection closes, which the crashed app's death does.
@@ -571,9 +572,6 @@ fn append(path: &Path, text: &str) {
 
 impl ServerHandler for MonitorHandler {
     fn create_minidump_file(&self) -> Result<(File, PathBuf), std::io::Error> {
-        // The notes follow the dump; from here they have a deadline, even
-        // when the dump itself fails.
-        self.wait_for_notes();
         let mut state = self.state();
         // `minidumper` never calls `on_minidump_created` when this fails,
         // so the failure is recorded here or the crash leaves no trace.
@@ -583,6 +581,8 @@ impl ServerHandler for MonitorHandler {
                 "the dump file could not be made in {}: {error}",
                 self.dir.display()
             )));
+            // No dump follows, so the notes' deadline starts now.
+            self.wait_for_notes();
         }
         created
     }
@@ -602,6 +602,9 @@ impl ServerHandler for MonitorHandler {
             Err(error) => Err(error.to_string()),
         };
         self.state().dump = Some(outcome);
+        // The notes follow the dump, so their deadline starts once it is
+        // written: a slow dump must not use up their time (R-04).
+        self.wait_for_notes();
         LoopAction::Continue
     }
 
@@ -1368,6 +1371,9 @@ mod tests {
         fs::create_dir_all(&dir)?;
         let handler = monitor(dir.clone(), Duration::from_millis(50));
         let created = handler.create_minidump_file();
+        let after_dump = handler.on_minidump_created(Err(minidumper::Error::ProtocolError(
+            "a stand-in for the dump",
+        )));
         let started = Instant::now();
         while !handler.shutdown.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(5)
         {
@@ -1376,6 +1382,68 @@ mod tests {
         let stopped = handler.shutdown.load(Ordering::SeqCst);
         drop(created);
         fs::remove_dir_all(&dir)?;
+        assert!(
+            after_dump == LoopAction::Continue,
+            "the notes follow the dump"
+        );
+        assert!(stopped, "the deadline never stopped the server");
+        Ok(())
+    }
+
+    /// A dump slower than the notes' patience must not use it up: the
+    /// deadline starts when the dump is written, not when it is asked for.
+    /// It used to start in `create_minidump_file`, so a slow dump stopped
+    /// the server before the notes were read.
+    #[test]
+    fn a_slow_dump_does_not_use_up_the_notes_deadline() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-slow", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let patience = Duration::from_millis(50);
+        let handler = monitor(dir.clone(), patience);
+        let created = handler.create_minidump_file();
+        // The dump takes several times the patience.
+        std::thread::sleep(patience * 6);
+        let during_dump = handler.shutdown.load(Ordering::SeqCst);
+        handler.on_minidump_created(Err(minidumper::Error::ProtocolError(
+            "a stand-in for the dump",
+        )));
+        let right_after = handler.shutdown.load(Ordering::SeqCst);
+        let started = Instant::now();
+        while !handler.shutdown.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = handler.shutdown.load(Ordering::SeqCst);
+        drop(created);
+        fs::remove_dir_all(&dir)?;
+        assert!(!during_dump, "the dump used up the notes' deadline");
+        assert!(!right_after, "the notes got no time after the dump");
+        assert!(
+            stopped,
+            "the deadline never stopped the server after the dump"
+        );
+        Ok(())
+    }
+
+    /// A dump file that cannot be made still gives the notes a deadline:
+    /// `minidumper` calls nothing more for that crash.
+    #[test]
+    fn a_failed_dump_file_still_starts_the_notes_deadline() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-nofile", std::process::id()));
+        // A file where the folder should be: the dump file cannot be made.
+        fs::write(&dir, b"not a folder")?;
+        let handler = monitor(dir.clone(), Duration::from_millis(50));
+        let created = handler.create_minidump_file();
+        let started = Instant::now();
+        while !handler.shutdown.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = handler.shutdown.load(Ordering::SeqCst);
+        fs::remove_file(&dir)?;
+        assert!(created.is_err(), "the dump file was made inside a file");
         assert!(stopped, "the deadline never stopped the server");
         Ok(())
     }

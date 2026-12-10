@@ -105,8 +105,15 @@ enum Message {
     Line(Arc<str>),
     /// A line for the file only, never mirrored to stderr.
     FileLine(Arc<str>),
-    Flush(SyncSender<()>),
+    /// Flush, then send the number back: it tells the crash flush's
+    /// acknowledgement from one a timed-out flush left late.
+    Flush(SyncSender<u64>, u64),
 }
+
+/// Room in the crash flush's reused acknowledgement channel, so that late
+/// acknowledgements from earlier timed-out flushes do not crowd out the
+/// current one.
+const CRASH_ACKS: usize = 4;
 
 /// Asks the writer behind `sink` to flush and waits up to `timeout` for it.
 fn request_flush(sink: &SyncSender<Message>, timeout: Duration) -> bool {
@@ -116,7 +123,8 @@ fn request_flush(sink: &SyncSender<Message>, timeout: Duration) -> bool {
     // A full queue is the log storm before a crash, or the burst before a
     // clean exit: the writer is behind, so wait for room until the
     // deadline rather than give up with thousands of lines unwritten.
-    let mut message = Message::Flush(ack_tx);
+    // A fresh channel per flush: whatever arrives on it is this flush's.
+    let mut message = Message::Flush(ack_tx, 0);
     loop {
         match sink.try_send(message) {
             Ok(()) => break,
@@ -128,7 +136,7 @@ fn request_flush(sink: &SyncSender<Message>, timeout: Duration) -> bool {
         }
     }
     match ack_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(()) => true,
+        Ok(_) => true,
         Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => false,
     }
 }
@@ -149,7 +157,9 @@ pub struct Logger {
     header_on_stderr: bool,
     /// The acknowledgement channel the crash flush reuses, made in advance
     /// because making one allocates ([`Logger::flush_for_crash`]).
-    crash_ack: (SyncSender<()>, Mutex<Receiver<()>>),
+    crash_ack: (SyncSender<u64>, Mutex<Receiver<u64>>),
+    /// The number of the last crash flush: only its acknowledgement counts.
+    crash_flushes: AtomicU64,
 }
 
 impl std::fmt::Debug for Message {
@@ -157,7 +167,7 @@ impl std::fmt::Debug for Message {
         match self {
             Self::Line(_) => f.write_str("Line"),
             Self::FileLine(_) => f.write_str("FileLine"),
-            Self::Flush(_) => f.write_str("Flush"),
+            Self::Flush(_, number) => write!(f, "Flush({number})"),
         }
     }
 }
@@ -193,13 +203,14 @@ impl Logger {
             None
         };
 
-        let (crash_ack, crash_acked) = sync_channel(1);
+        let (crash_ack, crash_acked) = sync_channel(CRASH_ACKS);
         let crash_acked = Mutex::new(crash_acked);
         // On macOS std boxes a mutex's pthread lock on its first lock, a
         // 64-byte allocation: take it now, not first in a crash (R-04).
         drop(crash_acked.lock());
         let logger = Self {
             crash_ack: (crash_ack, crash_acked),
+            crash_flushes: AtomicU64::new(0),
             header_on_stderr: header_on_stderr(&config.filter),
             filter: config.filter,
             ring: Mutex::new(VecDeque::with_capacity(RING_LINES)),
@@ -262,10 +273,12 @@ impl Logger {
         let Ok(acked) = acked.try_lock() else {
             return false;
         };
-        // An acknowledgement a timed-out flush left behind is not this one.
+        // Acknowledgements timed-out flushes left behind are not this one,
+        // nor are any that arrive later: each flush has its own number.
         while acked.try_recv().is_ok() {}
+        let number = self.crash_flushes.fetch_add(1, Ordering::Relaxed) + 1;
         let deadline = Instant::now() + timeout;
-        let mut message = Message::Flush(ack.clone());
+        let mut message = Message::Flush(ack.clone(), number);
         loop {
             match sink.try_send(message) {
                 Ok(()) => break,
@@ -277,10 +290,12 @@ impl Logger {
             }
         }
         while Instant::now() < deadline {
-            if acked.try_recv().is_ok() {
-                return true;
+            match acked.try_recv() {
+                Ok(acknowledged) if acknowledged == number => return true,
+                // A late acknowledgement of an earlier flush: skip it.
+                Ok(_) => continue,
+                Err(_) => std::thread::sleep(RETRY),
             }
-            std::thread::sleep(RETRY);
         }
         false
     }
@@ -551,14 +566,14 @@ fn handle(message: Message, file: Option<&mut SessionFile>, stderr: bool) {
                 file.line(&text);
             }
         }
-        Message::Flush(ack) => {
+        Message::Flush(ack, number) => {
             if let Some(file) = file {
                 file.flush();
             }
             // The flusher stopped waiting, or an ack is already waiting
             // for it (the crash flush's channel is reused); the flush
             // happened anyway, and this must never block the writer.
-            ack.try_send(()).ok();
+            ack.try_send(number).ok();
         }
     }
 }
@@ -662,8 +677,8 @@ mod tests {
             // The writer catches up: the queued line, then the flush.
             for message in lines.iter() {
                 match message {
-                    Message::Flush(ack) => {
-                        let _ = ack.send(());
+                    Message::Flush(ack, number) => {
+                        let _ = ack.send(number);
                         return;
                     }
                     Message::Line(_) | Message::FileLine(_) => {}
@@ -736,6 +751,44 @@ mod tests {
             "ten only: {text}"
         );
         assert_eq!(flushed, [true, true], "the writer confirmed both flushes");
+        Ok(())
+    }
+
+    /// A crash flush that timed out can be acknowledged late, after the
+    /// next one has drained the channel; that acknowledgement must not
+    /// pass for the next flush's (R-04). The stand-in writer answers the
+    /// second flush with the first one's acknowledgement only.
+    #[test]
+    fn a_late_acknowledgement_does_not_pass_for_a_later_flush() -> Result<()> {
+        let mut logger = memory_logger("info");
+        let (sink, queue) = sync_channel(4);
+        logger.sink = Some(sink);
+        let writer = std::thread::spawn(move || {
+            let mut first = None;
+            for message in queue.iter() {
+                match message {
+                    Message::Flush(ack, number) => match first.take() {
+                        // The first flush goes unanswered until the second.
+                        None => first = Some((ack, number)),
+                        Some((late, late_number)) => {
+                            let _ = late.try_send(late_number);
+                            drop((ack, number));
+                        }
+                    },
+                    Message::Line(_) | Message::FileLine(_) => {}
+                }
+            }
+        });
+        let first = logger.flush_for_crash(Duration::from_millis(30));
+        let second = logger.flush_for_crash(Duration::from_millis(200));
+        // Closing the queue ends the stand-in writer.
+        logger.sink = None;
+        let _ = writer.join();
+        assert!(!first, "nothing acknowledged the first flush");
+        assert!(
+            !second,
+            "the first flush's late ack passed for the second's"
+        );
         Ok(())
     }
 
