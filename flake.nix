@@ -118,9 +118,13 @@
           version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
 
           src = pkgs.lib.cleanSource ./.;
-          # Every dependency is a crates.io one, so the lock file is enough.
-          # A git dependency would need `outputHashes` here.
-          cargoLock.lockFile = ./Cargo.lock;
+          # One dependency is a git one, the egui-material3 fork (D710). The
+          # lock file pins its commit, so Nix's builtin git fetch vendors it
+          # without an `outputHashes` entry to keep in step with each bump.
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+            allowBuiltinFetchGit = true;
+          };
 
           # The app and the benchmark, built together so they share one
           # feature resolution and one compile of the dependency tree.
