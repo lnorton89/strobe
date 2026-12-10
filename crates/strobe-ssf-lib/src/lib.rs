@@ -172,19 +172,46 @@ mod tests {
             "_textureMedia(",
             "_textureImage(",
         ];
-        let offenders: Vec<(usize, &str)> = LIBRARY
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| {
-                let code = line.split("//").next().unwrap_or_default();
-                code.split_once('?')
-                    .is_some_and(|(_, arms)| GRADIENT.iter().any(|token| arms.contains(token)))
-            })
-            .map(|(index, line)| (index + 1, line))
-            .collect();
+        let offenders = ternary_arm_offenders(LIBRARY, GRADIENT);
         assert!(
             offenders.is_empty(),
             "a texture read or derivative inside a ternary arm: {offenders:?}"
+        );
+    }
+
+    /// The statements of `source` (comments dropped, split at `;`, `{` and
+    /// `}`) that read one of `tokens` after a `?`. By statement, not by line,
+    /// so a ternary whose arms run onto the next lines is still seen.
+    fn ternary_arm_offenders(source: &str, tokens: &[&str]) -> Vec<String> {
+        let code: String = source
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        code.split([';', '{', '}'])
+            .filter(|statement| {
+                statement
+                    .split_once('?')
+                    .is_some_and(|(_, arms)| tokens.iter().any(|token| arms.contains(token)))
+            })
+            .map(|statement| statement.trim().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_ternary_arm_on_the_next_line_is_still_seen() {
+        let source =
+            "float a = x > 0.5\n    ? 1.0\n    : texture(t, uv).r; // read\nfloat b = 2.0;";
+        let offenders = ternary_arm_offenders(source, &["texture("]);
+        assert_eq!(
+            offenders.len(),
+            1,
+            "the split ternary is caught: {offenders:?}"
+        );
+        let clean = "vec4 c = texture(t, uv);\nfloat a = x > 0.5\n    ? c.r\n    : 0.0;";
+        assert!(
+            ternary_arm_offenders(clean, &["texture("]).is_empty(),
+            "a read before the choice is fine"
         );
     }
 }
