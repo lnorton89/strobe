@@ -280,7 +280,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-io
 
-8 decision(s).
+9 decision(s).
 
 - [D170](decisions/D170.md): show control is one crate, `strobe-io`, that depends on `strobe-scene` and nothing that draws
 - [D209](decisions/D209.md): OSC feedback sends what changed, on the listener's own addresses, from a thread of its own
@@ -290,6 +290,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
 - [D713](decisions/D713.md): Macros are reordered by drag or arrows, say what they reach, and are never dropped by the loader
 - [D745](decisions/D745.md): The OSC nesting guard refuses a bundle element whose size is not a multiple of four
+- [D800](decisions/D800.md): The control window caches what it derives, and a steady frame has an allocation ceiling
 
 ## strobe-output
 

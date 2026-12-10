@@ -65,6 +65,37 @@ GPUs.
 
 ## Results
 
+### 2026-12-10: control-window allocations per frame (D800), cloud container
+
+Heap allocations a steady frame of the control window makes on the UI
+thread, counted by `allocation-counter` around each headless shell pass
+(`ui/shell_tests.rs`, `steady_frames_stay_under_their_allocation_ceilings`):
+1366x768, a scene playing, macros pinned on the strip, frames 20 to 40 of
+40. The debug test build, which is what the ceiling test checks. Before is
+master at 7254faa.
+
+| State | Before | After | Ceiling |
+|---|---:|---:|---:|
+| Perform (play view and side panel) | 1335 | 862 | 950 |
+| Library (grid and side panel) | 1709 | 1186 | 1300 |
+| Playlist (timeline and side panel) | 1605 | 1107 | 1220 |
+| Settings (Output page) | 1334 | 990 | 1090 |
+
+The attribution comes from valgrind's DHAT on the same test binary, with
+`FRAMES` in that test raised to 200-400 locally so that start-up is noise:
+
+```bash
+valgrind --tool=dhat --dhat-out-file=dhat.json \
+  target/debug/deps/strobe_app-<hash> --exact \
+  ui::shell_tests::steady_frames_stay_under_their_allocation_ceilings --test-threads=1
+```
+
+In Perform, about 70 of the 1335 were Strobe's own `format!`, `collect`
+and `replace`; most of the rest were egui work that Strobe asked for
+needlessly. Now Strobe's own are a handful. The rest is egui's per-widget
+cost: an owned string per label, a layout job per text, a child `Ui` per
+scope, an `Area` per resize handle, egui-material3's tabs and buttons.
+
 ### 2026-12-01: the meta stage after D578, RX 580 (LIGHTNING)
 
 `strobe-bench --context window --gl native|angle --size 1920x1080 --post`,
