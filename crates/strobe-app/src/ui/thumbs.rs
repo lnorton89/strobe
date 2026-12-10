@@ -103,7 +103,7 @@ impl Thumbs {
         match self.slots.get_mut(path) {
             Some(Slot::Ready(texture, used)) => {
                 *used = frame;
-                let [w, h] = texture.size();
+                let [w, h] = texture.resolution();
                 Some((texture.id(), [w as f32, h as f32]))
             }
             Some(Slot::Pending | Slot::Missing) => None,
@@ -283,7 +283,7 @@ mod tests {
             anyhow::bail!("a JPEG named .png did not decode");
         };
         assert_eq!(
-            picture.size,
+            picture.resolution(),
             [MAX_SIZE[0] as usize, MAX_SIZE[1] as usize],
             "a square picture is cropped to fill, not letterboxed"
         );

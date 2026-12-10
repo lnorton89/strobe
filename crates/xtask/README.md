@@ -35,7 +35,7 @@ type is still taken from where you typed it.
 | `cargo xtask bench -- <args>` | `cargo run --release -p strobe-bench -- <args>`. |
 | `cargo xtask corpus [--profile p] -- <args>` | Builds `strobe-corpus` and runs it over a folder of scenes (D195, D534). |
 | `cargo xtask symbolicate <dump>` | A minidump as a stack with function names and `file:line`. |
-| `cargo xtask brand`, `credits`, `decisions` | The icons from `assets/brand/*.svg` (D190), `THIRD_PARTY.md` and the release's notices (D491), and `docs/DECISIONS_BY_AREA.md` (D539); each takes `--check`. |
+| `cargo xtask brand`, `credits`, `decisions` | The icons from `assets/brand/*.svg` (D190), `THIRD_PARTY.md` and the release's notices (D491), and `docs/DECISIONS_BY_AREA.md` (D539, written on demand and not committed, D851); each takes `--check`. |
 | `cargo xtask package`, `package-check`, `rc`, `sbom-native` | The release zip and its symbols zip, the checks on an unpacked zip, the release-candidate harness for a real Windows machine (D537), and the native DLLs added to the SBOM (D536). |
 
 The code is in `src/main.rs` (the clap `Cli`) and one module per command:

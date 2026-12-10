@@ -1,8 +1,9 @@
 // ============================================================================
 // Module:       strobe_app::ui::fonts
-// Description:  The control window's typefaces: Segoe UI (regular and
+// Description:  The control window's typefaces: the bundled Roboto and
+//               Material Symbols everywhere, and Segoe UI (regular and
 //               semibold) and Consolas from the system where Windows has
-//               them, egui's bundled faces everywhere else.
+//               them.
 //
 // Dependencies: egui (FontDefinitions); std::fs at start-up only
 // ============================================================================
@@ -18,9 +19,11 @@
 //! the operating system's.
 //!
 //! Where a file is missing or unreadable (macOS, Linux, a stripped-down
-//! Windows image), egui's own faces stay, and [`strong`] falls back to the
-//! proportional family. A caller therefore never names a family the
-//! context does not have, and the window looks as it did before.
+//! Windows image), the bundled Roboto stands in for Segoe UI. The bundled
+//! faces, Roboto and the Material Symbols the icons are drawn in (D710),
+//! are installed everywhere (D830). Before [`install`] runs (tests),
+//! [`strong`] names the proportional family, so a caller never names a
+//! family the context does not have.
 //!
 //! The choice is per thread, as the theme's is (`theme::palette`): egui is
 //! single-threaded per context, and the control window's is the only one
@@ -42,22 +45,52 @@ thread_local! {
     static STRONG_FAMILY: RefCell<FontFamily> = const { RefCell::new(FontFamily::Proportional) };
 }
 
-/// Reads the system's faces and installs them on `ctx`. Call once, at
-/// start-up: it reads about a megabyte from disk. Does nothing, and leaves
-/// egui's faces, where the files are not there.
+/// Installs the control window's faces on `ctx`: the bundled Roboto and
+/// Material Symbols everywhere (D710), and Segoe UI and Consolas from the
+/// system where Windows has them. Call once, at start-up: it reads about a
+/// megabyte from disk on Windows.
 pub fn install(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let system = system_faces(&mut fonts);
+    // Roboto in front of the proportional faces, Roboto Medium for
+    // headings, and the Material Symbols. These are bundled, so they are
+    // installed whether or not the system faces were found: without them
+    // every icon is a missing-glyph box (D830).
+    super::m3::add_fonts(&mut fonts);
+    let mut strong = vec!["Roboto-Medium".to_owned()];
+    if system {
+        strong.push("segoe-ui-semibold".to_owned());
+    }
+    strong.extend(
+        fonts
+            .families
+            .get(&FontFamily::Proportional)
+            .into_iter()
+            .flatten()
+            .cloned(),
+    );
+    fonts
+        .families
+        .insert(FontFamily::Name(STRONG.into()), strong);
+    ctx.set_fonts(fonts);
+    STRONG_FAMILY.with(|family| family.replace(FontFamily::Name(STRONG.into())));
+}
+
+/// Adds Segoe UI (regular and semibold) and Consolas from the system's
+/// font folder to `fonts`, in front of egui's faces. Returns whether Segoe
+/// UI was found; `false` off Windows or where its files are missing.
+fn system_faces(fonts: &mut FontDefinitions) -> bool {
     let Some(dir) = system_fonts() else {
-        return;
+        return false;
     };
     let read = |name: &str| std::fs::read(dir.join(name)).ok();
     let (Some(regular), Some(semibold)) = (read("segoeui.ttf"), read("seguisb.ttf")) else {
         log::info!(
-            "UI fonts: Segoe UI not found in {}; using egui's",
+            "UI fonts: Segoe UI not found in {}; using the bundled faces",
             dir.display()
         );
-        return;
+        return false;
     };
-    let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "segoe-ui".to_owned(),
         Arc::new(FontData::from_owned(regular)),
@@ -67,13 +100,11 @@ pub fn install(ctx: &egui::Context) {
         Arc::new(FontData::from_owned(semibold)),
     );
     // egui's faces stay behind Segoe in each list, for the glyphs it lacks.
-    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
-    proportional.insert(0, "segoe-ui".to_owned());
-    let mut strong = vec!["segoe-ui-semibold".to_owned()];
-    strong.extend(proportional.iter().cloned());
     fonts
         .families
-        .insert(FontFamily::Name(STRONG.into()), strong);
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "segoe-ui".to_owned());
     if let Some(mono) = read("consola.ttf") {
         fonts
             .font_data
@@ -84,15 +115,8 @@ pub fn install(ctx: &egui::Context) {
             .or_default()
             .insert(0, "consolas".to_owned());
     }
-    // Roboto in front of the proportional faces, Roboto Medium for
-    // headings, and the Material Symbols.
-    super::m3::add_fonts(&mut fonts);
-    if let Some(strong) = fonts.families.get_mut(&FontFamily::Name(STRONG.into())) {
-        strong.insert(0, "Roboto-Medium".to_owned());
-    }
-    ctx.set_fonts(fonts);
-    STRONG_FAMILY.with(|family| family.replace(FontFamily::Name(STRONG.into())));
     log::info!("UI fonts: Segoe UI from {}", dir.display());
+    true
 }
 
 /// The system's font folder on Windows; `None` elsewhere.
