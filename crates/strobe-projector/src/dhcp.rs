@@ -254,8 +254,6 @@ pub fn sniff(address: Ipv4Addr, duration: Duration) -> Vec<Client> {
 /// address) until `duration` passes, or forever with `None`. Returns
 /// whether any was acknowledged.
 pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std::io::Result<bool> {
-    /// How long one wait for a packet lasts with no end set.
-    const TICK: Duration = Duration::from_secs(5);
     let server: Ipv4Addr = config.network.ethernet_ip.parse().map_err(|_| {
         std::io::Error::other(format!(
             "network.ethernet_ip '{}' is not an IPv4 address",
@@ -278,6 +276,44 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
         listed.join(", ")
     );
     let end = duration.map(|duration| Instant::now() + duration);
+    read_loop(
+        end,
+        READ_RETRY,
+        |buffer, wait| {
+            socket.set_read_timeout(Some(wait))?;
+            socket.recv_from(buffer).map(|(length, _)| length)
+        },
+        |packet| {
+            answer(
+                packet,
+                &reserved,
+                server,
+                audit,
+                CLIENT_PORT,
+                |reply, to| socket.send_to(reply, to),
+            )
+        },
+    )
+}
+
+/// The server's read loop: waits for a datagram with `receive` (given a
+/// buffer and how long to wait, it returns the datagram's length) and hands
+/// each to `handle`, until `end` passes, or forever with `None`. Returns
+/// whether `handle` acknowledged any.
+///
+/// A read that fails for another reason than a timeout is logged, and the
+/// loop waits `pause` and reads on: one bad datagram does not end the
+/// server. [`READ_FAILURES_FATAL`] failures in a row, with no timeout or
+/// datagram between them, return the last error: that socket is gone
+/// (D747). Separate from the socket so the policy is tested without one.
+fn read_loop(
+    end: Option<Instant>,
+    pause: Duration,
+    mut receive: impl FnMut(&mut [u8], Duration) -> std::io::Result<usize>,
+    mut handle: impl FnMut(&[u8]) -> bool,
+) -> std::io::Result<bool> {
+    /// How long one wait for a packet lasts with no end set.
+    const TICK: Duration = Duration::from_secs(5);
     let mut acked = false;
     let mut buffer = [0_u8; 2048];
     // Failed reads in a row: a stray datagram fails one, a socket that is
@@ -291,9 +327,8 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
                 Some(_) | None => break,
             },
         };
-        socket.set_read_timeout(Some(wait))?;
-        let length = match socket.recv_from(&mut buffer) {
-            Ok((length, _)) => length,
+        let length = match receive(&mut buffer, wait) {
+            Ok(length) => length,
             Err(error) if timed_out(&error) => {
                 failures = 0;
                 continue;
@@ -309,13 +344,13 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
                     return Err(error);
                 }
                 log::debug!("DHCP read failed: {error}");
-                std::thread::sleep(READ_RETRY);
+                std::thread::sleep(pause);
                 continue;
             }
         };
         failures = 0;
         let packet = buffer.get(..length).unwrap_or_default();
-        acked |= answer(&socket, packet, &reserved, server, audit, CLIENT_PORT);
+        acked |= handle(packet);
     }
     Ok(acked)
 }
@@ -338,16 +373,17 @@ fn timed_out(error: &std::io::Error) -> bool {
 }
 
 /// Answers one datagram `packet` if it is a DISCOVER or REQUEST from a
-/// reserved MAC, broadcasting to `client_port`. Returns whether it was
-/// acknowledged. A reply that cannot be sent (the cable out, the adapter
-/// gone) is logged and the server carries on for the next request (D747).
+/// reserved MAC, broadcasting to `client_port` with `send` (the socket's
+/// `send_to`). Returns whether it was acknowledged. A reply that cannot be
+/// sent (the cable out, the adapter gone) is logged and the server carries
+/// on for the next request (D747).
 fn answer(
-    socket: &UdpSocket,
     packet: &[u8],
     reserved: &BTreeMap<[u8; 6], Ipv4Addr>,
     server: Ipv4Addr,
     audit: &Audit,
     client_port: u16,
+    send: impl FnOnce(&[u8], SocketAddrV4) -> std::io::Result<usize>,
 ) -> bool {
     let Some(request) = parse(packet) else {
         return false;
@@ -362,7 +398,7 @@ fn answer(
     };
     let mac = mac_text(&request.mac);
     let word = if reply == kind::OFFER { "OFFER" } else { "ACK" };
-    if let Err(error) = socket.send_to(
+    if let Err(error) = send(
         &build_reply(reply, packet, address, server),
         SocketAddrV4::new(Ipv4Addr::BROADCAST, client_port),
     ) {
@@ -416,31 +452,156 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn a_reply_that_cannot_be_sent_does_not_end_the_server() -> Result<()> {
-        // `serve` returned the send error, so one reply refused (the cable
-        // out, the adapter gone) stopped the reservation server for good.
-        // A socket without SO_BROADCAST is refused a broadcast send.
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
-        socket.set_broadcast(false)?;
+    /// Reserved addresses by MAC, as `serve` holds them.
+    type Reserved = BTreeMap<[u8; 6], Ipv4Addr>;
+
+    /// A REQUEST from the Sony's MAC and the reservation that answers it.
+    fn reserved_request() -> Result<(Vec<u8>, Reserved)> {
         let mut request = discover();
-        if let Some(kind_byte) = request.get_mut(OPTIONS + 2) {
-            *kind_byte = kind::REQUEST;
-        }
+        let kind_byte = request.get_mut(OPTIONS + 2).context("the kind option")?;
+        *kind_byte = kind::REQUEST;
         let parsed = parse(&request).context("a REQUEST")?;
         let reserved = BTreeMap::from([(parsed.mac, Ipv4Addr::new(192, 168, 50, 11))]);
-        let acked = answer(
-            &socket,
+        Ok((request, reserved))
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_sent_is_not_an_acknowledgement() -> Result<()> {
+        // `serve` returned the send error, so one reply refused (the cable
+        // out, the adapter gone) stopped the reservation server for good.
+        let (request, reserved) = reserved_request()?;
+        let refused = answer(
             &request,
             &reserved,
             Ipv4Addr::LOCALHOST,
             &Audit::none(),
             CLIENT_PORT,
+            |_, _| Err(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable)),
         );
-        assert!(!acked, "a reply not sent is not an acknowledgement");
+        assert!(!refused, "a reply not sent is not an acknowledgement");
+
+        let mut sent_to = None;
+        let acked = answer(
+            &request,
+            &reserved,
+            Ipv4Addr::LOCALHOST,
+            &Audit::none(),
+            CLIENT_PORT,
+            |reply, to| {
+                sent_to = Some(to);
+                Ok(reply.len())
+            },
+        );
+        assert!(acked, "a REQUEST from a reserved MAC is acknowledged");
+        assert_eq!(
+            sent_to,
+            Some(SocketAddrV4::new(Ipv4Addr::BROADCAST, CLIENT_PORT)),
+            "the ACK is broadcast to the client port"
+        );
+        Ok(())
+    }
+
+    /// What a scripted read returns.
+    enum Read {
+        /// A datagram of this many bytes.
+        Datagram(usize),
+        /// The read timeout ran out.
+        Timeout,
+        /// A read that fails (WSAECONNRESET on Windows).
+        Reset,
+    }
+
+    /// Runs the read loop with no end on `script`, then on reads that fail
+    /// forever. Returns the loop's result, how many reads it made, and how
+    /// many datagrams it handed on.
+    fn run_script(script: Vec<Read>) -> (std::io::Result<bool>, usize, usize) {
+        let mut script = script.into_iter();
+        let mut reads = 0_usize;
+        let mut handled = 0_usize;
+        let result = read_loop(
+            None,
+            Duration::ZERO,
+            |_, _| {
+                reads += 1;
+                match script.next() {
+                    Some(Read::Datagram(length)) => Ok(length),
+                    Some(Read::Timeout) => Err(std::io::ErrorKind::TimedOut.into()),
+                    Some(Read::Reset) | None => Err(std::io::ErrorKind::ConnectionReset.into()),
+                }
+            },
+            |_| {
+                handled += 1;
+                true
+            },
+        );
+        (result, reads, handled)
+    }
+
+    #[test]
+    fn a_failed_read_does_not_end_the_server() -> Result<()> {
+        let (result, reads, handled) = run_script(vec![Read::Reset, Read::Datagram(300)]);
+        assert_eq!(
+            handled, 1,
+            "the datagram after a failed read is still answered"
+        );
+        assert_eq!(
+            reads,
+            2 + READ_FAILURES_FATAL as usize,
+            "a datagram restarts the count of failures"
+        );
+        assert!(result.is_err(), "the endless failures end it at last");
+        Ok(())
+    }
+
+    #[test]
+    fn a_socket_that_fails_every_read_returns_its_error() -> Result<()> {
+        let (result, reads, handled) = run_script(Vec::new());
+        assert_eq!(
+            reads, READ_FAILURES_FATAL as usize,
+            "the loop gives up after READ_FAILURES_FATAL failures in a row"
+        );
+        assert_eq!(handled, 0, "nothing was received");
+        let Err(error) = result else {
+            anyhow::bail!("a socket that fails every read must return an error");
+        };
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionReset,
+            "the last read's error is returned"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_timeout_restarts_the_count_of_failures() -> Result<()> {
+        let almost = READ_FAILURES_FATAL as usize - 1;
+        let mut script: Vec<Read> = (0..almost).map(|_| Read::Reset).collect();
+        script.push(Read::Timeout);
+        let (result, reads, _) = run_script(script);
+        assert_eq!(
+            reads,
+            almost + 1 + READ_FAILURES_FATAL as usize,
+            "after a timeout it takes READ_FAILURES_FATAL more failures to give up"
+        );
+        assert!(result.is_err(), "the endless failures end it at last");
+        Ok(())
+    }
+
+    #[test]
+    fn the_loop_ends_with_its_time() -> Result<()> {
+        let mut reads = 0_usize;
+        let acked = read_loop(
+            Some(Instant::now()),
+            Duration::ZERO,
+            |_, _| {
+                reads += 1;
+                Ok(0)
+            },
+            |_| true,
+        )?;
         assert!(
-            !timed_out(&std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
-            "a reset is not a timeout, so the loop logs it and reads on"
+            !acked && reads == 0,
+            "a server whose time is up reads nothing"
         );
         Ok(())
     }
