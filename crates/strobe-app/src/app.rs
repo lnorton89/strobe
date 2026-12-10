@@ -3730,9 +3730,28 @@ impl Running {
             .import_state
             .batch
             .get_or_insert_with(import::Batch::default);
+        let cut_before = batch.cut();
         let left_out = batch.extend(files);
+        let cut = batch.cut();
         if open_pane {
             self.ui_state.panes.open(Pane::Import);
+        }
+        // The cap, said when it is hit rather than only in the summary at
+        // the end (D782); counted once per file, so a watched folder that
+        // offers the same exports again says nothing new.
+        if cut > cut_before {
+            let rest = if open_pane {
+                "the rest are left out"
+            } else {
+                "the watched folder offers the rest once this batch is done"
+            };
+            self.say(
+                Tone::Warning,
+                format!(
+                    "A batch imports at most {} shaders at once: {cut} not taken; {rest}.",
+                    import::MAX_BATCH
+                ),
+            );
         }
         self.pump_batch();
         left_out
@@ -3764,9 +3783,8 @@ impl Running {
         }
         if !batch.is_done() {
             // Rebuilt only when a shader finishes, not every frame.
-            if let Some((finished, total)) = batch.progress_changed() {
-                self.import_state.status =
-                    import::Status::Working(format!("Importing {finished} of {total} shaders…"));
+            if batch.progress_changed().is_some() {
+                self.import_state.status = import::Status::Working(batch.progress_line());
                 self.import_state.results = batch.items().cloned().collect();
             }
             return;
@@ -3843,7 +3861,7 @@ impl Running {
         if !exports.is_empty() {
             log::info!("drop folder: {} new export(s)", exports.len());
             let left_out = self.start_batch(exports, false);
-            if let Some(watch) = self.watch.as_mut() {
+            if let Some(watch) = self.watch.as_ref() {
                 watch.release(&left_out);
             }
         }
