@@ -311,7 +311,7 @@
 - **Acceptance:** `make` completes a passing scene from a photo with a real key on each provider; `check` reports both dialects compiled on LIGHTNING; a second run from the same photo reaches a comparable scene.
 
 ### I-09 The analyser's real rate as Shadertoy's `iSampleRate`
-- **Status:** Built (2026-12-04). `AudioFrame::sample_rate` carries the analyser's rate, 0 on the synthetic track. The player uploads it as the built-in `strobe_SampleRate` (`ScenePlayer::set_sample_rate`). The converter's `iSampleRate` reads that uniform, or 44100 when it is 0, as Shadertoy's player gives without an AudioContext. A pass that reads `iSampleRate` in a `const` declaration keeps the 44100 literal, because a uniform is not a constant expression there.
+- **Status:** Built (2026-12-04). `AudioFrame::sample_rate` carries the analyser's rate, 0 on the synthetic track. The player uploads it as the built-in `strobe_SampleRate` (`ScenePlayer::set_sample_rate`). The converter's `iSampleRate` reads that uniform, or 44100 when it is 0, as Shadertoy's player gives without an AudioContext. A pass that reads `iSampleRate` in a `const` declaration, directly or through its own `#define`s, keeps the 44100 literal, because a uniform is not a constant expression there (macro following added 2026-12-10).
 - **Work:** none left. Imports converted before this keep their literal until re-imported.
 - **Acceptance:** met. `render.rs` `i_sample_rate_is_the_analysers_rate_and_44100_without_one` reads 48000 from the host and 44100 without one, in both dialects. `convert.rs` `i_sample_rate_reads_the_hosts_rate_except_in_a_const` checks the const case. The converter goldens are unchanged, since no fixture reads it.
 

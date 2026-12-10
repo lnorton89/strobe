@@ -1472,6 +1472,41 @@ fn tracked(root: &Path, glob: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+/// The PowerShell that lints the `.ps1` files in `files` (each already a
+/// quoted PowerShell string), prints what it found and exits 1 if anything.
+///
+/// Each file is parsed first with PowerShell's own parser. PSScriptAnalyzer
+/// reports a parse error only when `-Severity` is not given or names
+/// `ParseError` (`Engine/ScriptAnalyzer.cs`, 1.25.0), so with
+/// `-Severity Warning,Error` alone a script that does not parse passed.
+/// The parser is checked separately rather than adding `ParseError` to the
+/// list, so the check does not depend on the analyser's version or a
+/// settings file that overrides the severities. With `analyzer` false only
+/// the parse check runs (the tests, where the module may be missing).
+fn script_lint_command(files: &[String], analyzer: bool) -> String {
+    // Every rule at warning and above, but one: these scripts are run by a
+    // person at a console (install, network setup, the ANGLE fetch), and
+    // what they print is meant for that person, which is what Write-Host
+    // is for.
+    let rules = if analyzer {
+        "Invoke-ScriptAnalyzer -Path $f -Severity Warning,Error -ExcludeRule PSAvoidUsingWriteHost"
+    } else {
+        ""
+    };
+    format!(
+        "$found = @(foreach ($f in @({files})) {{ \
+           $tokens = $errors = $null; \
+           $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($f); \
+           [void][System.Management.Automation.Language.Parser]::ParseFile($full, [ref]$tokens, [ref]$errors); \
+           foreach ($e in $errors) {{ [pscustomobject]@{{ ScriptName = $f; Line = $e.Extent.StartLineNumber; RuleName = 'ParseError'; Message = $e.Message }} }}; \
+           {rules} \
+         }}); \
+         $found | Format-Table -AutoSize ScriptName, Line, RuleName, Message | Out-String -Width 220; \
+         if ($found.Count -gt 0) {{ exit 1 }}",
+        files = files.join(", ")
+    )
+}
+
 /// The workflows and the scripts, each with the linter for its language
 /// (D541): actionlint, which also runs shellcheck over every `run:` block,
 /// and shellcheck over the tracked `.sh` files, on Linux; PSScriptAnalyzer
@@ -1537,16 +1572,7 @@ fn lint_lane(steps: &mut Vec<Step>, machine: &Machine) {
                 .iter()
                 .map(|f| crate::package::ps_quote(f))
                 .collect();
-            // Every rule at warning and above, but one: these scripts are
-            // run by a person at a console (install, network setup, the
-            // ANGLE fetch), and what they print is meant for that person,
-            // which is what Write-Host is for.
-            let script = format!(
-                "$found = @(foreach ($f in @({})) {{ Invoke-ScriptAnalyzer -Path $f -Severity Warning,Error -ExcludeRule PSAvoidUsingWriteHost }}); \
-                 $found | Format-Table -AutoSize ScriptName, Line, RuleName, Message | Out-String -Width 220; \
-                 if ($found.Count -gt 0) {{ exit 1 }}",
-                files.join(", ")
-            );
+            let script = script_lint_command(&files, true);
             steps.push(Step::new(
                 LANE,
                 "psscriptanalyzer",
@@ -2159,6 +2185,58 @@ mod tests {
             Some("0.2.129"),
             "the version is read from Cargo.lock's entry"
         );
+    }
+
+    #[test]
+    fn the_powershell_lint_fails_a_script_that_does_not_parse() -> Result<()> {
+        // PSScriptAnalyzer drops parse errors under `-Severity Warning,Error`,
+        // so the lane must parse each script itself.
+        let windows = plan(&[Lane::Lint], &args(&[]), &machine(Host::Windows), None);
+        let lint = windows
+            .iter()
+            .find(|s| s.name == "psscriptanalyzer")
+            .map(command)
+            .unwrap_or_default();
+        assert!(
+            lint.contains("Language.Parser]::ParseFile") && lint.contains("Invoke-ScriptAnalyzer"),
+            "the Windows lint parses each script and runs the analyser: {lint}"
+        );
+
+        // Run the parse check where there is a PowerShell: CI's Windows job,
+        // or a machine with `pwsh`.
+        let dir = std::env::temp_dir().join(format!("xtask-pslint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let broken = dir.join("broken.ps1");
+        let fine = dir.join("fine.ps1");
+        std::fs::write(&broken, "function Broken {\n    if ($true) {\n")?;
+        std::fs::write(&fine, "function Fine {\n    'ok'\n}\n")?;
+        let run = |file: &std::path::Path| {
+            let script =
+                script_lint_command(&[crate::package::ps_quote(&file.to_string_lossy())], false);
+            ["powershell", "pwsh"].into_iter().find_map(|shell| {
+                Command::new(shell)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .output()
+                    .ok()
+            })
+        };
+        let outcome = run(&broken).zip(run(&fine));
+        std::fs::remove_dir_all(&dir)?;
+        let Some((broken, fine)) = outcome else {
+            // No PowerShell here; the plan check above still ran.
+            return Ok(());
+        };
+        let report = String::from_utf8_lossy(&broken.stdout);
+        assert!(
+            !broken.status.success() && report.contains("ParseError"),
+            "a script that does not parse fails the lint: {report}"
+        );
+        assert!(
+            fine.status.success(),
+            "a script that parses passes the parse check: {}",
+            String::from_utf8_lossy(&fine.stdout)
+        );
+        Ok(())
     }
 
     #[test]
