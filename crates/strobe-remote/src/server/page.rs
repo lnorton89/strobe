@@ -125,7 +125,10 @@ pub(super) fn headers(host: &str, proxied: bool) -> Vec<String> {
     } else if proxied {
         format!("'self' wss://{host}")
     } else {
-        format!("'self' ws://{host}")
+        // Plain HTTP on the LAN: the picker connects to other Strobes too
+        // (D764), whose addresses arrive after the page loads. Each of them
+        // checks the origin itself (a LAN page only) and pairs separately.
+        format!("'self' ws://{host} ws://*:*")
     };
     vec![
         format!(

@@ -29,9 +29,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use strobe_remote::bridge::{self, Answer, AppEnd, Snapshot};
+use strobe_remote::bridge::{self, Answer, AppEnd, Order, Snapshot};
 use strobe_remote::clients::Clients;
 use strobe_remote::server::{Limits, Server, ServerConfig, StartError};
+use strobe_remote::show::{Act, Cue, LiveState, SceneItem, ShowLists};
 use strobe_remote::trust::TrustSecret;
 
 // ---------------------------------------------------------------- LAN opt-in
@@ -190,8 +191,61 @@ fn rig_at(
                     fps: 60.0,
                     ..strobe_remote::perf::PerfSample::default()
                 });
+                // The show surface (D763) and preview (D765), done only
+                // while someone looks, as the real app does.
+                if app_end.show_wanted() {
+                    app_end.publish_show(ShowLists {
+                        playlist: Some("Friday".into()),
+                        cues: vec![
+                            Cue {
+                                section: Some("Intro".into()),
+                                scene: "Aurora".into(),
+                                length_ms: Some(30_000),
+                            },
+                            Cue {
+                                section: None,
+                                scene: "Orbit".into(),
+                                length_ms: None,
+                            },
+                        ],
+                        scenes: vec![
+                            SceneItem {
+                                picture: true,
+                                ..SceneItem::named("Aurora")
+                            },
+                            SceneItem::named("Orbit"),
+                        ],
+                        ..ShowLists::default()
+                    });
+                    app_end.publish_live(LiveState {
+                        cue: Some(0),
+                        level: (frames % 10) as f32 / 10.0,
+                        ..LiveState::default()
+                    });
+                }
+                // Pictures: scene 0 has one, scene 1 has none.
+                let (generation, wanted) = app_end.thumbs_wanted();
+                for index in wanted {
+                    app_end.thumb_sink().publish(
+                        generation,
+                        index,
+                        (index == 0).then(|| "thumb0".to_string()),
+                    );
+                }
+                if app_end.preview_wanted() && frames.is_multiple_of(4) {
+                    app_end
+                        .preview_sink()
+                        .publish([16, 9], format!("frame{frames}"));
+                }
                 while let Some(incoming) = app_end.next() {
-                    incoming.answer(Answer::Accepted);
+                    // An act is checked against the app's own lists.
+                    let answer = match &incoming.order {
+                        Order::Act(Act::Cue { index }) if *index >= 2 => {
+                            Answer::Rejected("no such cue".into())
+                        }
+                        Order::Act(_) | Order::Command(_) => Answer::Accepted,
+                    };
+                    incoming.answer(answer);
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -658,16 +712,17 @@ fn until_pong(ws: &mut Ws) -> Result<Vec<String>> {
 }
 
 #[test]
-fn only_a_desktop_controller_that_asks_gets_the_perf_feed_and_closing_stops_it() -> Result<()> {
+fn a_controller_that_asks_gets_the_perf_feed_and_closing_stops_it() -> Result<()> {
     let rig = rig()?;
     rig.desktop.enable(true);
-    // A phone is refused: its pairing is for show commands only.
+    // A phone gets it too since D766, for its Diagnostics tab: the numbers
+    // are read-only.
     let (_, _, mut phone) = pair(&rig)?;
     phone.send(&json!({"type":"perf_open"}))?;
     assert_eq!(
-        phone.until("error")?["code"],
-        "unauthorized",
-        "a phone is refused the feed"
+        phone.until("perf")?["sample"]["fps"],
+        60.0,
+        "a phone that asks gets the feed"
     );
     // A desktop controller that has not asked gets nothing, however many
     // samples the app publishes: an older controller would close the
@@ -700,6 +755,112 @@ fn only_a_desktop_controller_that_asks_gets_the_perf_feed_and_closing_stops_it()
         !after.iter().any(|kind| kind == "perf"),
         "nothing after perf_close: {after:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_phone_opens_the_show_surface_acts_and_watches_the_preview() -> Result<()> {
+    let rig = rig()?;
+    let (_, _, mut phone) = pair(&rig)?;
+    // Nothing unasked: an older page would not know these messages.
+    std::thread::sleep(Duration::from_millis(100));
+    let unasked = until_pong(&mut phone)?;
+    assert!(
+        !unasked
+            .iter()
+            .any(|kind| ["show", "live", "preview", "hosts"].contains(&kind.as_str())),
+        "nothing unasked: {unasked:?}"
+    );
+    phone.send(&json!({"type":"show_open"}))?;
+    let show = phone.until("show")?;
+    assert_eq!(
+        show["show"]["cues"][1]["scene"], "Orbit",
+        "the cues: {show}"
+    );
+    let live = phone.until("live")?;
+    assert_eq!(live["live"]["cue"], 0, "the live numbers: {live}");
+    // An act goes to the app and its answer comes back.
+    phone.send(&json!({"type":"act","request_id":"a1","act":{"kind":"cue","index":1}}))?;
+    let done = phone.until("command_result")?;
+    assert_eq!(
+        (done["request_id"].as_str(), done["accepted"].as_bool()),
+        (Some("a1"), Some(true)),
+        "accepted: {done}"
+    );
+    phone.send(&json!({"type":"act","request_id":"a2","act":{"kind":"cue","index":7}}))?;
+    let refused = phone.until("command_result")?;
+    assert_eq!(
+        refused["reason"], "no such cue",
+        "the app's refusal: {refused}"
+    );
+    // Out of bounds never reaches the app.
+    phone.send(
+        &json!({"type":"act","request_id":"a3","act":{"kind":"meta","key":"master","value":4}}),
+    )?;
+    assert_eq!(
+        phone.until("error")?["code"],
+        "invalid_request",
+        "a value out of range is refused at the door"
+    );
+    // The preview, then the picker, which lists this host first.
+    phone.send(&json!({"type":"preview_open"}))?;
+    let frame = phone.until("preview")?;
+    assert_eq!(frame["size"], json!([16, 9]), "a frame: {frame}");
+    phone.send(&json!({"type":"preview_close"}))?;
+    until_pong(&mut phone)?;
+    std::thread::sleep(Duration::from_millis(100));
+    let after = until_pong(&mut phone)?;
+    assert!(
+        !after.iter().any(|kind| kind == "preview"),
+        "nothing after preview_close: {after:?}"
+    );
+    phone.send(&json!({"type":"hosts_open"}))?;
+    let hosts = phone.until("hosts")?;
+    assert_eq!(hosts["hosts"][0]["this"], true, "this host first: {hosts}");
+    assert_eq!(
+        hosts["hosts"][0]["port"],
+        rig.server.addr().port(),
+        "with its port: {hosts}"
+    );
+    // Scene pictures: one that exists, one that does not.
+    phone.send(&json!({"type":"thumbs","indices":[0, 1]}))?;
+    let mut thumbs = std::collections::BTreeMap::new();
+    while thumbs.len() < 2 {
+        let thumb = phone.until("thumb")?;
+        thumbs.insert(thumb["index"].to_string(), thumb["jpeg"].clone());
+    }
+    assert_eq!(
+        thumbs.get("0"),
+        Some(&json!("thumb0")),
+        "scene 0's picture: {thumbs:?}"
+    );
+    assert_eq!(
+        thumbs.get("1"),
+        Some(&json!(null)),
+        "scene 1 has none: {thumbs:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_show_surface_needs_a_paired_device() -> Result<()> {
+    let rig = rig()?;
+    let host = rig.host();
+    let mut ws = open_as(rig.addr(), &host, Some(&format!("http://{host}")))?;
+    ws.hello()?;
+    for message in [
+        json!({"type":"show_open"}),
+        json!({"type":"preview_open"}),
+        json!({"type":"hosts_open"}),
+        json!({"type":"act","request_id":"a1","act":{"kind":"scene","index":0}}),
+    ] {
+        ws.send(&message)?;
+        assert_eq!(
+            ws.until("error")?["code"],
+            "unauthorized",
+            "refused before pairing: {message}"
+        );
+    }
     Ok(())
 }
 
@@ -1337,13 +1498,19 @@ fn another_origin_cannot_open_the_socket() -> Result<()> {
     for origin in [
         Some("http://evil.example".to_string()),
         Some(format!("https://{host}")),
-        Some(format!("http://127.0.0.1:{}", port.wrapping_add(1))),
+        Some(format!("http://8.8.8.8:{port}")),
+        Some(format!("http://localhost:{port}")),
         Some("null".to_string()),
         None,
     ] {
         let response = http(rig.addr(), &upgrade_request(&host, origin.as_deref()))?;
         assert_eq!(status(&response), 403, "Origin {origin:?}: {response:.120}");
     }
+    // Another Strobe's page on the LAN may (D764): the picker connects from
+    // the Strobe that served it. It still has to pair here.
+    let lan_page = format!("http://127.0.0.1:{}", port.wrapping_add(1));
+    let response = http(rig.addr(), &upgrade_request(&host, Some(&lan_page)))?;
+    assert_eq!(status(&response), 101, "Origin {lan_page}: {response:.120}");
     let mut bad_version = upgrade_request(&host, Some(&format!("http://{host}")));
     bad_version = bad_version.replace("Sec-WebSocket-Version: 13", "Sec-WebSocket-Version: 8");
     let response = http(rig.addr(), &bad_version)?;

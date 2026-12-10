@@ -57,8 +57,10 @@ pub const RGB_BYTES: usize = (WIDTH as usize) * (HEIGHT as usize) * 3;
 /// has usually finished.
 pub const RING: usize = 3;
 
-/// Bytes of the RGBA8 image a readback writes.
-const RGBA_BYTES: usize = (WIDTH as usize) * (HEIGHT as usize) * 4;
+/// The largest size [`FinalPassReader::with_target`] reads back, per axis:
+/// enough for the remote's preview (D765), small enough that the ring stays
+/// a few hundred kilobytes.
+pub const MAX_TARGET: i32 = 640;
 
 /// One step of the downsample chain.
 #[derive(Debug)]
@@ -81,6 +83,11 @@ struct Slot {
 /// up) while it is more than twice the target and then jumps to the target,
 /// so no step shrinks by more than 2:1 on either axis.
 pub fn chain_sizes(source: [i32; 2]) -> Vec<[i32; 2]> {
+    chain_sizes_to(source, [WIDTH, HEIGHT])
+}
+
+/// As [`chain_sizes`], down to `target` instead of [`WIDTH`] x [`HEIGHT`].
+pub fn chain_sizes_to(source: [i32; 2], target: [i32; 2]) -> Vec<[i32; 2]> {
     let next = |size: i32, target: i32| {
         if size > 2 * target {
             (size + 1) / 2
@@ -90,14 +97,14 @@ pub fn chain_sizes(source: [i32; 2]) -> Vec<[i32; 2]> {
     };
     let mut sizes = Vec::new();
     let mut current = [source[0].max(1), source[1].max(1)];
-    while current != [WIDTH, HEIGHT] {
-        current = [next(current[0], WIDTH), next(current[1], HEIGHT)];
+    while current != target {
+        current = [next(current[0], target[0]), next(current[1], target[1])];
         sizes.push(current);
     }
     if sizes.is_empty() {
-        // A source that is already 64x36 still goes through one blit, so
-        // the readback never reads the live final pass directly.
-        sizes.push([WIDTH, HEIGHT]);
+        // A source that is already the target size still goes through one
+        // blit, so the readback never reads the live final pass directly.
+        sizes.push(target);
     }
     sizes
 }
@@ -107,6 +114,9 @@ pub fn chain_sizes(source: [i32; 2]) -> Vec<[i32; 2]> {
 pub struct FinalPassReader {
     gl: Gl,
     source_size: [i32; 2],
+    /// The size read back: [`WIDTH`] x [`HEIGHT`] unless built
+    /// [`FinalPassReader::with_target`].
+    target: [i32; 2],
     steps: Vec<Step>,
     slots: Vec<Slot>,
     /// The slot the next capture writes.
@@ -116,6 +126,8 @@ pub struct FinalPassReader {
     ready: bool,
     /// Reads that were not collected before their buffer was needed again.
     dropped: u64,
+    /// Pictures collected.
+    arrivals: u64,
     /// Whether a failure has been logged (once, not every frame).
     reported: bool,
 }
@@ -124,8 +136,21 @@ impl FinalPassReader {
     /// Allocates the downsample chain for a `source_size` final pass and the
     /// ring of buffers. Do this at scene load or resize, never per frame.
     pub fn new(gl: &Gl, source_size: [i32; 2]) -> Result<Self, String> {
+        Self::with_target(gl, source_size, [WIDTH, HEIGHT])
+    }
+
+    /// As [`FinalPassReader::new`], reading back at `target` (each axis
+    /// 1 to [`MAX_TARGET`]) instead of [`WIDTH`] x [`HEIGHT`]: the remote's
+    /// preview (D765).
+    pub fn with_target(gl: &Gl, source_size: [i32; 2], target: [i32; 2]) -> Result<Self, String> {
+        let target = [
+            target[0].clamp(1, MAX_TARGET),
+            target[1].clamp(1, MAX_TARGET),
+        ];
+        let texels = (target[0] as usize) * (target[1] as usize);
+        let rgba_bytes = texels * 4;
         let mut steps = Vec::new();
-        for size in chain_sizes(source_size) {
+        for size in chain_sizes_to(source_size, target) {
             let texture = gl.texture_2d(
                 size[0],
                 size[1],
@@ -143,22 +168,35 @@ impl FinalPassReader {
         let mut slots = Vec::with_capacity(RING);
         for _ in 0..RING {
             slots.push(Slot {
-                buffer: gl.pack_buffer(RGBA_BYTES)?,
+                buffer: gl.pack_buffer(rgba_bytes)?,
                 pending: None,
             });
         }
         Ok(Self {
             gl: gl.clone(),
             source_size,
+            target,
             steps,
             slots,
             next: 0,
-            rgba: vec![0; RGBA_BYTES],
-            rgb: vec![0; RGB_BYTES],
+            rgba: vec![0; rgba_bytes],
+            rgb: vec![0; texels * 3],
             ready: false,
             dropped: 0,
+            arrivals: 0,
             reported: false,
         })
+    }
+
+    /// The size read back.
+    pub fn target(&self) -> [i32; 2] {
+        self.target
+    }
+
+    /// Pictures that have arrived so far: a caller that wants each one once
+    /// compares this with the count it saw last.
+    pub fn arrivals(&self) -> u64 {
+        self.arrivals
     }
 
     /// The final pass size this reader was built for.
@@ -166,7 +204,7 @@ impl FinalPassReader {
         self.source_size
     }
 
-    /// The newest downsample that has arrived: [`WIDTH`] x [`HEIGHT`] RGB8,
+    /// The newest downsample that has arrived: [`FinalPassReader::target`] RGB8,
     /// rows from the bottom up (the orientation of `_uv`). `None` until the
     /// first read lands.
     pub fn pixels(&self) -> Option<&[u8]> {
@@ -213,7 +251,7 @@ impl FinalPassReader {
             self.dropped += 1;
         }
         self.gl
-            .read_pixels_into(from, &slot.buffer, WIDTH, HEIGHT)?;
+            .read_pixels_into(from, &slot.buffer, self.target[0], self.target[1])?;
         slot.pending = Some(self.gl.fence()?);
         Ok(())
     }
@@ -242,6 +280,7 @@ impl FinalPassReader {
                         *rgb = [*r, *g, *b];
                     }
                     self.ready = true;
+                    self.arrivals += 1;
                 } else {
                     self.dropped += 1;
                 }

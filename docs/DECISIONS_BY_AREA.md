@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-62 decision(s).
+65 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -95,6 +95,9 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D729](decisions/D729.md): a new lease, or one that has just asked for the controls, gets an unchanged picture at once
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
+- [D763](decisions/D763.md): a phone sees the playlist, the library, presets, favourites and macros, and acts on them by index or name
+- [D765](decisions/D765.md): a phone can watch a small preview of the output, about six frames a second, only while it looks
+- [D767](decisions/D767.md): the phone shows scene pictures, asked for by row and made off the frame
 
 ## strobe-audio
 
@@ -332,7 +335,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-remote
 
-20 decision(s).
+24 decision(s).
 
 - [D232](decisions/D232.md): the remote's bridge to the app thread is a bounded queue with a reply per request
 - [D250](decisions/D250.md): the LAN remote speaks its own small HTTP and WebSocket on std threads, with sha1 the only new crate
@@ -354,6 +357,10 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D567](decisions/D567.md): a desktop controller can watch the host's frame timing live, one sample a second, without the picture stream
 - [D747](decisions/D747.md): The projector DHCP reservation server outlives a failed read or reply
 - [D748](decisions/D748.md): Pairing drops an expired request's origin with it
+- [D763](decisions/D763.md): a phone sees the playlist, the library, presets, favourites and macros, and acts on them by index or name
+- [D765](decisions/D765.md): a phone can watch a small preview of the output, about six frames a second, only while it looks
+- [D766](decisions/D766.md): a paired phone may watch the performance feed
+- [D767](decisions/D767.md): the phone shows scene pictures, asked for by row and made off the frame
 
 ## strobe-scene
 
@@ -536,7 +543,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-246 decision(s).
+247 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -778,6 +785,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D751](decisions/D751.md): A macro card in conflict keeps its fader and says its own cause
 - [D752](decisions/D752.md): A cue import outlives neither a refusal nor the playlist it was asked for
 - [D753](decisions/D753.md): A background scene load is matched to the library by folder when it finishes
+- [D764](decisions/D764.md): the phone page lists the Strobes on its network and switches between them
 - [D780](decisions/D780.md): ui.toml keeps keys it does not know, and one bad value costs only itself
 - [D781](decisions/D781.md): The watched drop folder is read on a thread of its own, capped before any stat
 - [D782](decisions/D782.md): A batch takes a re-taken export again, counts each one left out once, and says when it is full

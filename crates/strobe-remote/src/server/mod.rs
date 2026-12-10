@@ -65,6 +65,7 @@
 //! threads finish on their own within a tick. Stopping
 //! twice is harmless.
 
+mod hosts;
 mod http;
 pub mod net;
 mod page;
@@ -274,6 +275,8 @@ struct Shared {
     conns: Mutex<Vec<Conn>>,
     next_conn: AtomicU64,
     active: AtomicUsize,
+    /// The other Strobes on the LAN, for the page's picker (D764).
+    hosts: hosts::HostScan,
 }
 
 /// The venue trust file's secret and the failed-proof limiter (D288).
@@ -421,6 +424,13 @@ impl Server {
             conns: Mutex::new(Vec::new()),
             next_conn: AtomicU64::new(1),
             active: AtomicUsize::new(0),
+            hosts: hosts::HostScan::new(
+                config
+                    .advertise
+                    .as_deref()
+                    .map_or_else(|| "This Strobe".to_string(), crate::discovery::display_name),
+                addr,
+            ),
         });
         let accept = {
             let shared = Arc::clone(&shared);

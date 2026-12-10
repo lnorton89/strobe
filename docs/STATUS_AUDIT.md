@@ -12,6 +12,21 @@ tracks every known unfinished implementation and validation task across the proj
 
 ## Current baseline
 
+- [x] The phone page as an app (2026-12-09, D763-D766), on LIGHTNING in a
+  desktop browser at phone size (375x812, and 812x375 landscape). Against a
+  release-fast build on loopback with the example playlist: the page
+  authenticated, the Cues tab listed the playlist's eleven cues under their
+  sections with the current cue marked, Scenes loaded `03-kaleido-tunnel`
+  (answered "Done", the name and next scene followed), the output preview
+  updated 14 times in 3 s, and the Master fader dimmed the output, as the
+  preview showed. Stats showed the host's sample. Against a mock older host
+  the page fell back to the Show tab alone. `tests/server.rs` covers the
+  show surface, acts, the preview and the perf feed over real sockets.
+- [ ] The same on Android Chrome and iOS Safari over Wi-Fi, against a host
+  that is not this computer (L-06, L-07).
+- [ ] The preview's cost: the T480's `perf:` line with a phone on the Show
+  tab against the same minute with none (D765).
+
 - [x] Full desktop remote implementation (2026-10-13, D275) is wired into
   Settings > Remote and the ordinary host egui pass. Evidence:
   `desktop::tests::native_controller_pairs_decodes_edits_host_files_and_reconnects_in_memory`

@@ -2208,6 +2208,12 @@ fn control(
                     }
                 }
                 ServerMessage::Pong {} => pongs += 1,
+                // A desktop controller never asks for the phone surface.
+                ServerMessage::Show { .. }
+                | ServerMessage::Live { .. }
+                | ServerMessage::Preview { .. }
+                | ServerMessage::Hosts { .. }
+                | ServerMessage::Thumb { .. } => {}
                 ServerMessage::State { .. } | ServerMessage::CommandResult { .. } => {}
             }
         }

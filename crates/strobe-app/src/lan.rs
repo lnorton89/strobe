@@ -634,6 +634,45 @@ impl Lan {
         app_end.publish(snapshot);
     }
 
+    /// Whether a connected phone has the show surface open (D763).
+    pub fn show_wanted(&self) -> bool {
+        self.app_end.as_ref().is_some_and(AppEnd::show_wanted)
+    }
+
+    /// Whether a connected phone is watching the preview (D765).
+    pub fn preview_wanted(&self) -> bool {
+        self.app_end.as_ref().is_some_and(AppEnd::preview_wanted)
+    }
+
+    /// Publishes the show's lists (D763); sent only if they changed.
+    pub fn publish_show(&self, lists: strobe_remote::show::ShowLists) {
+        if let Some(app_end) = self.app_end.as_ref() {
+            app_end.publish_show(lists);
+        }
+    }
+
+    /// Publishes the show's live numbers (D763); sent only if they changed.
+    pub fn publish_live(&self, live: strobe_remote::show::LiveState) {
+        if let Some(app_end) = self.app_end.as_ref() {
+            app_end.publish_live(live);
+        }
+    }
+
+    /// The scene pictures phones asked for since the last call (D767), for
+    /// which list, and where to publish them; `None` while nobody asked or
+    /// the remote is off.
+    pub fn thumbs_wanted(&self) -> Option<(u64, Vec<u32>, bridge::ThumbSink)> {
+        let app_end = self.app_end.as_ref()?;
+        let (generation, wanted) = app_end.thumbs_wanted();
+        (!wanted.is_empty()).then(|| (generation, wanted, app_end.thumb_sink()))
+    }
+
+    /// Where the preview's encoder publishes frames (D765), while the
+    /// remote runs.
+    pub fn preview_sink(&self) -> Option<bridge::PreviewSink> {
+        self.app_end.as_ref().map(AppEnd::preview_sink)
+    }
+
     /// Approves or denies a waiting phone.
     pub fn decide(&self, id: u64, approve: bool) {
         if let Some(server) = &self.server {

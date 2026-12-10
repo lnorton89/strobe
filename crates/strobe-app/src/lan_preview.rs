@@ -1,0 +1,274 @@
+// ============================================================================
+// Module:       strobe_app::lan_preview
+// Description:  The remote's output preview (D765): while a phone watches,
+//               the output picture downsampled and read back a few times a
+//               second without a stall, and JPEG encoded on a worker thread.
+//
+// Dependencies: strobe-gfx (FinalPassReader, Gl, Texture, Framebuffer),
+//               strobe-remote (PreviewSink, encode_image), image (JPEG)
+// ============================================================================
+
+//! The phone's picture of the show (D765).
+//!
+//! The research note left "a low-rate thumbnail" as a separate, measured
+//! feature; this is it. Nothing here runs unless a connection sent
+//! `preview_open`, and it stops (freeing its GL objects and its thread) when
+//! the last one closes or leaves.
+//!
+//! - **On the frame thread**, every [`PERIOD`]: the output texture (what
+//!   the output window shows, meta controls included) is downsampled to
+//!   [`WIDTH`] wide and read back through the same pixel-buffer ring and
+//!   fences as `textureFinalPass` ([`FinalPassReader`]), so it never waits
+//!   for the GPU and asks the driver nothing. A picture that has arrived is
+//!   copied into a buffer the worker gave back, so the frame thread does not
+//!   allocate once the pool is full.
+//! - **On the worker**: flip, JPEG at [`QUALITY`], base64, publish. One
+//!   picture waits at most; if the worker is still busy the next is skipped.
+//!
+//! The reader is rebuilt only when the output's size changes. The output
+//! texture itself changes every frame for a scene with feedback (the player
+//! alternates two final targets) and when a transition starts or ends, so
+//! a framebuffer is kept for each texture seen, at most [`MAX_TEXTURES`]:
+//! made once, then reused, never per frame.
+
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use strobe_gfx::gl::{Framebuffer, Gl, Texture};
+use strobe_gfx::readback::FinalPassReader;
+use strobe_remote::bridge::PreviewSink;
+
+/// How often a picture is taken while a phone watches: about six a second.
+pub const PERIOD: Duration = Duration::from_millis(150);
+
+/// The preview's width in pixels; the height follows the output's aspect.
+pub const WIDTH: i32 = 320;
+
+/// JPEG quality: small on the air, fine on a phone held at arm's length.
+pub const QUALITY: u8 = 70;
+
+/// One picture for the worker: RGB8 rows from the bottom up, and its size.
+struct Picture {
+    rgb: Vec<u8>,
+    size: [u32; 2],
+}
+
+/// The encoding thread and its two channels.
+struct Worker {
+    pictures: SyncSender<Picture>,
+    spare: Receiver<Vec<u8>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start(sink: PreviewSink) -> Option<Self> {
+        let (pictures, inbox) = sync_channel::<Picture>(1);
+        let (give_back, spare) = sync_channel::<Vec<u8>>(2);
+        let thread = std::thread::Builder::new()
+            .name("remote preview".to_string())
+            .spawn(move || encode_loop(&inbox, &give_back, &sink))
+            .map_err(|error| log::warn!("remote: no preview thread: {error}"))
+            .ok()?;
+        Some(Self {
+            pictures,
+            spare,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Closing the channel ends the loop; the thread is not joined on the
+        // frame thread, it finishes its one picture and exits.
+        drop(self.thread.take());
+    }
+}
+
+/// How many output textures keep a framebuffer: the player's two final
+/// targets, the compositor's and the post stage's.
+const MAX_TEXTURES: usize = 4;
+
+/// The reader for one output size, and a framebuffer around each texture
+/// the output has shown at that size.
+struct Source {
+    size: [i32; 2],
+    fbos: Vec<(egui_glow::glow::Texture, Framebuffer)>,
+    reader: FinalPassReader,
+}
+
+/// The framebuffer around `texture` in `fbos`, made the first time it is
+/// seen. The oldest is let go past [`MAX_TEXTURES`].
+fn fbo_for<'a>(
+    fbos: &'a mut Vec<(egui_glow::glow::Texture, Framebuffer)>,
+    gl: &Gl,
+    texture: &Texture,
+) -> Option<&'a Framebuffer> {
+    let raw = texture.raw();
+    if !fbos.iter().any(|(t, _)| *t == raw) {
+        match gl.framebuffer(texture) {
+            Ok(fbo) => {
+                if fbos.len() >= MAX_TEXTURES {
+                    fbos.remove(0);
+                }
+                fbos.push((raw, fbo));
+            }
+            Err(error) => {
+                log::warn!("remote: no preview of the output: {error}");
+                return None;
+            }
+        }
+    }
+    fbos.iter().find(|(t, _)| *t == raw).map(|(_, fbo)| fbo)
+}
+
+/// The preview while it runs; empty while nobody watches.
+#[derive(Default)]
+pub struct PreviewFeed {
+    source: Option<Source>,
+    worker: Option<Worker>,
+    last: Option<Instant>,
+    seen: u64,
+}
+
+impl std::fmt::Debug for PreviewFeed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewFeed")
+            .field("running", &self.source.is_some())
+            .field("seen", &self.seen)
+            .finish()
+    }
+}
+
+impl PreviewFeed {
+    /// Stops taking pictures and lets go of the GL objects and the thread.
+    /// Cheap when already stopped.
+    pub fn stop(&mut self) {
+        if self.source.is_some() || self.worker.is_some() {
+            log::info!("remote: preview stopped");
+            *self = Self::default();
+        }
+    }
+
+    /// Called once per output frame after the picture is drawn, with the
+    /// texture the output shows, whether a phone watches, and where frames
+    /// go. Stops everything when nobody watches.
+    pub fn frame(
+        &mut self,
+        gl: &Gl,
+        texture: &Texture,
+        sink: Option<PreviewSink>,
+        wanted: bool,
+        now: Instant,
+    ) {
+        let Some(sink) = sink.filter(|_| wanted) else {
+            self.stop();
+            return;
+        };
+        if self
+            .last
+            .is_some_and(|at| now.saturating_duration_since(at) < PERIOD)
+        {
+            return;
+        }
+        self.last = Some(now);
+        if self.worker.is_none() {
+            log::info!("remote: preview started");
+            self.worker = Worker::start(sink);
+        }
+        let size = [texture.width(), texture.height()];
+        let stale = self.source.as_ref().is_none_or(|s| s.size != size);
+        if stale {
+            self.source = make_source(gl, size);
+            self.seen = 0;
+        }
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        let Some(fbo) = fbo_for(&mut source.fbos, gl, texture) else {
+            return;
+        };
+        source.reader.capture(fbo);
+        if source.reader.arrivals() == self.seen {
+            return;
+        }
+        self.seen = source.reader.arrivals();
+        let (Some(pixels), Some(worker)) = (source.reader.pixels(), self.worker.as_ref()) else {
+            return;
+        };
+        let target = source.reader.target();
+        let mut rgb = worker.spare.try_recv().unwrap_or_default();
+        rgb.clear();
+        rgb.extend_from_slice(pixels);
+        let picture = Picture {
+            rgb,
+            size: [target[0].unsigned_abs(), target[1].unsigned_abs()],
+        };
+        match worker.pictures.try_send(picture) {
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => self.worker = None,
+        }
+    }
+}
+
+/// A reader from an output of `size` down to [`WIDTH`] wide.
+fn make_source(gl: &Gl, size: [i32; 2]) -> Option<Source> {
+    let height = preview_height(size);
+    match FinalPassReader::with_target(gl, size, [WIDTH, height]) {
+        Ok(reader) => Some(Source {
+            size,
+            fbos: Vec::with_capacity(MAX_TEXTURES),
+            reader,
+        }),
+        Err(error) => {
+            log::warn!("remote: no preview of the output: {error}");
+            None
+        }
+    }
+}
+
+/// The preview's height for an output of `size`: its aspect at [`WIDTH`],
+/// even, at least 2.
+fn preview_height(size: [i32; 2]) -> i32 {
+    let aspect = size[1].max(1) as f32 / size[0].max(1) as f32;
+    let height = (WIDTH as f32 * aspect).round() as i32;
+    (height.clamp(2, WIDTH * 2) / 2) * 2
+}
+
+/// The worker: each picture flipped, encoded, published, and its buffer
+/// given back.
+fn encode_loop(inbox: &Receiver<Picture>, give_back: &SyncSender<Vec<u8>>, sink: &PreviewSink) {
+    let mut flipped = Vec::new();
+    let mut jpeg = Vec::new();
+    while let Ok(picture) = inbox.recv() {
+        let [width, height] = picture.size;
+        let row = width as usize * 3;
+        flipped.clear();
+        for line in picture.rgb.chunks_exact(row.max(1)).rev() {
+            flipped.extend_from_slice(line);
+        }
+        jpeg.clear();
+        let encoded = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, QUALITY)
+            .encode(&flipped, width, height, image::ExtendedColorType::Rgb8);
+        match encoded {
+            Ok(()) => sink.publish(picture.size, strobe_remote::client::encode_image(&jpeg)),
+            Err(error) => log::warn!("remote: a preview frame did not encode: {error}"),
+        }
+        // A full pool just drops the buffer.
+        let _ = give_back.try_send(picture.rgb);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_keeps_the_outputs_aspect_at_an_even_height() {
+        assert_eq!(preview_height([1920, 1080]), 180, "16:9");
+        assert_eq!(preview_height([1024, 768]), 240, "4:3");
+        assert_eq!(preview_height([1080, 1920]), 568, "portrait, even");
+        assert_eq!(preview_height([0, 0]), 320, "a zero size is square");
+        assert_eq!(preview_height([100_000, 1]), 2, "never below 2");
+    }
+}

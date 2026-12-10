@@ -296,7 +296,12 @@ fn session(
             | ServerMessage::DesktopFrame { .. }
             | ServerMessage::DesktopClipboard { .. }
             | ServerMessage::DesktopControls { .. }
-            | ServerMessage::DesktopLayout { .. } => {}
+            | ServerMessage::DesktopLayout { .. }
+            | ServerMessage::Show { .. }
+            | ServerMessage::Live { .. }
+            | ServerMessage::Preview { .. }
+            | ServerMessage::Hosts { .. }
+            | ServerMessage::Thumb { .. } => {}
         }
     }
 }
