@@ -265,6 +265,9 @@ enum Action {
     /// The step applies here but a prerequisite is missing: why, and the
     /// command that would fix it.
     Missing { why: String, fix: String },
+    /// The step applies here and cannot be run as it should: it fails, for
+    /// this reason, rather than pass having checked nothing.
+    Fail(String),
 }
 
 /// One line of the plan.
@@ -343,8 +346,9 @@ struct Machine {
     shellcheck: bool,
     /// PowerShell has the PSScriptAnalyzer module.
     script_analyzer: bool,
-    /// The tracked shell scripts and PowerShell scripts, for the lint lane.
-    scripts: (Vec<String>, Vec<String>),
+    /// The tracked shell scripts and PowerShell scripts, for the lint lane,
+    /// or why git could not list them.
+    scripts: Result<(Vec<String>, Vec<String>), String>,
     /// Running under CI (`CI` is set).
     ci: bool,
     /// The headless GL requirement was already set by the caller.
@@ -392,7 +396,9 @@ impl Machine {
                         "if (Get-Module -ListAvailable PSScriptAnalyzer) { exit 0 } else { exit 1 }",
                     ],
                 ),
-            scripts: (tracked("*.sh"), tracked("*.ps1")),
+            scripts: tracked(&crate::workspace_root()?, "*.sh")
+                .and_then(|shell| Ok((shell, tracked(&crate::workspace_root()?, "*.ps1")?)))
+                .map_err(|error| format!("{error:#}")),
             ci: std::env::var_os("CI").is_some(),
             require_gl_set: std::env::var_os(REQUIRE_GL).is_some(),
             lan_set: std::env::var_os(LAN_TESTS).is_some(),
@@ -1099,10 +1105,11 @@ fn package_lane(steps: &mut Vec<Step>, machine: &Machine) {
 
 /// Builds the `release-fast` package into `target/dist` and checks it.
 fn package_and_check() -> Result<()> {
-    use crate::package::{CheckArgs, PackageArgs, check, package, scratch};
+    use crate::package::{CheckArgs, PackageArgs, Scratch, check, package};
     let out = crate::workspace_root()?.join("target").join("dist");
     let (zip, symbols) = package(&PackageArgs::for_lane("release-fast", out))?;
-    let checked = check(&CheckArgs::new(zip, Some(symbols)), &scratch("ci-package"))?;
+    let work = Scratch::new("ci-package")?;
+    let checked = check(&CheckArgs::new(zip, Some(symbols)), work.path())?;
     for line in &checked.passed {
         println!("    ok  {line}");
     }
@@ -1258,6 +1265,10 @@ fn report_doctor(steps: &[Step], strict: bool) -> Result<()> {
                 missing += 1;
                 println!("MISSING  {name:<28} {why}: `{fix}`");
             }
+            Action::Fail(why) => {
+                missing += 1;
+                println!("BROKEN   {name:<28} {why}");
+            }
             Action::Run { .. }
             | Action::Changelog
             | Action::Brand
@@ -1272,7 +1283,7 @@ fn report_doctor(steps: &[Step], strict: bool) -> Result<()> {
         println!("\nEverything that applies to this host can run here.");
         return Ok(());
     }
-    println!("\n{missing} step(s) cannot run here until their prerequisite is installed.");
+    println!("\n{missing} step(s) cannot run here until a prerequisite is installed or fixed.");
     if strict {
         bail!("{missing} prerequisite(s) missing");
     }
@@ -1301,6 +1312,7 @@ fn describe(action: &Action) -> String {
         Action::CleanTree(_) => "git status is what it was before the run".to_owned(),
         Action::NotHere(why) => format!("does not apply here ({why})"),
         Action::Missing { why, fix } => format!("missing: {why} (`{fix}`)"),
+        Action::Fail(why) => format!("fails: {why}"),
     }
 }
 
@@ -1316,6 +1328,7 @@ fn execute(action: &Action, timeout: Option<Duration>, strict: bool) -> Outcome 
             Outcome::Failed(format!("missing prerequisite: {why} (`{fix}`)"))
         }
         Action::Missing { why, fix } => Outcome::Missing(format!("{why} (`{fix}`)")),
+        Action::Fail(why) => Outcome::Failed(why.clone()),
         Action::Changelog => checked(changelog::run(true, None)),
         Action::Brand => checked(brand::run(true)),
         Action::Credits => checked(credits::run(true, None)),
@@ -1436,21 +1449,33 @@ fn target_installed(triple: &str) -> bool {
         .is_some_and(|dir| Path::new(dir.trim()).is_dir())
 }
 
-/// The tracked files matching a git pathspec glob, such as `*.sh`; none
-/// when git cannot say.
-fn tracked(glob: &str) -> Vec<String> {
-    Command::new("git")
+/// The tracked files in the repository at `root` matching a git pathspec
+/// glob, such as `*.sh`, or why git could not say. An error, not an empty
+/// list: the lint lane linted nothing and passed when git failed (R-09).
+fn tracked(root: &Path, glob: &str) -> Result<Vec<String>> {
+    tracked_with(root, glob, &[])
+}
+
+/// [`tracked`] with extra environment for git, for tests.
+fn tracked_with(root: &Path, glob: &str, env: &[(&str, &Path)]) -> Result<Vec<String>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .envs(env.iter().copied())
         .args(["ls-files", "--", glob])
         .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+        .context("failed to run git")?;
+    if !output.status.success() {
+        bail!(
+            "`git ls-files -- {glob}` failed in {}: {}",
+            root.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The PowerShell that lints the `.ps1` files in `files` (each already a
@@ -1495,7 +1520,23 @@ fn script_lint_command(files: &[String], analyzer: bool) -> String {
 /// runs them.
 fn lint_lane(steps: &mut Vec<Step>, machine: &Machine) {
     const LANE: Lane = Lane::Lint;
-    let (shell, powershell) = &machine.scripts;
+    let (shell, powershell) = match &machine.scripts {
+        Ok(scripts) => scripts,
+        Err(why) => {
+            // Linting an empty list passes, which would say the scripts
+            // are clean when nothing looked at them.
+            let applies = matches!(machine.host, Host::Linux | Host::Windows);
+            if applies {
+                steps.push(Step::new(
+                    LANE,
+                    "scripts",
+                    Action::Fail(format!("cannot list the scripts to lint: {why}")),
+                ));
+                return;
+            }
+            &(Vec::new(), Vec::new())
+        }
+    };
     match machine.host {
         Host::Linux => {
             steps.push(Step::new(
@@ -1715,10 +1756,10 @@ mod tests {
             actionlint: true,
             shellcheck: true,
             script_analyzer: true,
-            scripts: (
+            scripts: Ok((
                 vec!["scripts/check-linux.sh".to_owned()],
                 vec!["scripts/fetch-angle.ps1".to_owned()],
-            ),
+            )),
             ci: false,
             require_gl_set: false,
             lan_set: false,
@@ -1898,6 +1939,63 @@ mod tests {
             matches!(execute(&not_here, None, true), Outcome::NotHere(_)),
             "a lane that does not apply is never a failure"
         );
+    }
+
+    /// When git cannot list the scripts, the lint lane fails instead of
+    /// linting an empty list and passing (R-09).
+    #[test]
+    fn a_script_list_git_could_not_make_fails_the_lint_lane() -> Result<()> {
+        for host in [Host::Linux, Host::Windows] {
+            let mut broken = machine(host);
+            broken.scripts = Err("fatal: not a git repository".to_owned());
+            let steps = plan(&[Lane::Lint], &args(&[Lane::Lint]), &broken, None);
+            let [step] = steps.as_slice() else {
+                bail!("{host:?}: one step expected, got {:?}", names(&steps));
+            };
+            assert!(
+                matches!(&step.action, Action::Fail(why) if why.contains("not a git repository")),
+                "{host:?}: the step fails with git's reason: {:?}",
+                step.action
+            );
+            assert!(
+                matches!(execute(&step.action, None, false), Outcome::Failed(_)),
+                "{host:?}: it fails even without --strict"
+            );
+        }
+        let elsewhere = machine(Host::MacOs);
+        let mut broken = elsewhere.clone();
+        broken.scripts = Err("no git".to_owned());
+        let steps = plan(&[Lane::Lint], &args(&[Lane::Lint]), &broken, None);
+        assert!(
+            steps.iter().all(|s| matches!(s.action, Action::NotHere(_))),
+            "a host the lane does not apply to is not failed by it"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn listing_the_scripts_outside_a_repository_is_an_error() -> Result<()> {
+        let outside = crate::package::Scratch::new("not-a-repo")?;
+        // The temp folder can itself be inside a repository (a checkout
+        // under /tmp, a home folder under git): stop git's search for one
+        // at the folder's parent, so it sees no repository at all.
+        let ceiling = outside.path().parent().unwrap_or(outside.path());
+        let listed = tracked_with(
+            outside.path(),
+            "*.sh",
+            &[("GIT_CEILING_DIRECTORIES", ceiling)],
+        );
+        assert!(
+            listed.is_err(),
+            "an empty list is not an answer: {listed:?}"
+        );
+        let root = crate::workspace_root()?;
+        let scripts = tracked(&root, "*.sh")?;
+        assert!(
+            scripts.iter().any(|path| path.ends_with(".sh")),
+            "the checkout's shell scripts are listed: {scripts:?}"
+        );
+        Ok(())
     }
 
     #[test]

@@ -150,6 +150,12 @@ fn main() -> ExitCode {
     }
     // 5. Held until `main` returns; dropping it detaches the handler.
     let _crash_capture = strobe_diag::crash::start_monitor();
+    // The renderer says which pass it is drawing, so a crash report has a
+    // `pass` line (D811). One relaxed store per pass, nothing allocated.
+    strobe_gfx::player::observe_passes(|pass| match pass {
+        Some(index) => strobe_diag::context::note_pass(index),
+        None => strobe_diag::context::clear_pass(),
+    });
 
     let outcome = run(cli);
     strobe_diag::logger::flush(FLUSH_TIMEOUT);

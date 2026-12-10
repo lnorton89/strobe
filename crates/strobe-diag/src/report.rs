@@ -110,40 +110,96 @@ impl CrashReport {
 
 /// Claims `crash-YYYYMMDD-HHMMSS` (or `…-2`, `…-3`) so that neither the
 /// `.txt` nor the `.dmp` exists yet, creating `dir` if needed. The claim is
-/// the `.txt` itself, created empty with `create_new`: two crashes in the
-/// same second cannot both pass a check and then write over each other,
+/// the report's temporary file, `<stem>.txt.tmp`, created with
+/// `create_new`: two crashes in the same second cannot both take a stem,
 /// because only one `create_new` of a name succeeds and the other takes the
-/// next number. [`write_text`] fills the placeholder in.
+/// next number. [`write_text`] fills the temporary file and renames it to
+/// the `.txt`, so the claim is held until the report is in place and no
+/// reader ever sees an empty or half-written `.txt` (R-04). The claim comes
+/// before the check for a finished `.txt` or `.dmp`: a writer renames its
+/// claim away only after its `.txt` exists, so whoever claims next sees it.
 pub fn claim_stem(dir: &Path) -> io::Result<String> {
     fs::create_dir_all(dir)?;
     let base = format!("crash-{}", Utc::now().file_stamp());
     let mut stem = base.clone();
     let mut attempt = 1;
     loop {
-        if !dir.join(format!("{stem}.dmp")).exists() {
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(dir.join(format!("{stem}.txt")))
-            {
-                Ok(_) => return Ok(stem),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
+        let claim = claim_path(dir, &stem);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&claim)
+        {
+            Ok(_) => {
+                let taken = ["txt", "dmp"]
+                    .iter()
+                    .any(|extension| dir.join(format!("{stem}.{extension}")).exists());
+                if !taken {
+                    return Ok(stem);
+                }
+                // Ours, and of no use: the stem is a finished crash's.
+                fs::remove_file(&claim).ok();
             }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
         attempt += 1;
         stem = format!("{base}-{attempt}");
     }
 }
 
+/// The claim on `stem`, which is also its report's temporary file.
+fn claim_path(dir: &Path, stem: &str) -> PathBuf {
+    dir.join(format!("{stem}.txt.{PARTIAL}"))
+}
+
 /// Writes `text` to `dir/<stem>.txt`, returning the path. The stem is one
-/// [`claim_stem`] gave out, so the file is this writer's own to fill.
+/// [`claim_stem`] gave out, so its temporary file is this writer's own to
+/// fill; the text goes in whole, then is renamed into place.
 pub fn write_text(dir: &Path, stem: &str, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{stem}.txt"));
-    fs::write(&path, text)?;
+    write_through(&claim_path(dir, stem), &path, text.as_bytes())?;
     Ok(path)
 }
+
+/// The suffix of a report still being written.
+const PARTIAL: &str = "tmp";
+
+/// Replaces an existing report's contents with `bytes` so that a reader
+/// sees the old file or the new one, never part of the new one. For a
+/// report that is already in place (the monitor adding the dump's name to
+/// a panic report); a new one goes through [`write_text`].
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.{PARTIAL}", std::process::id()));
+    write_through(&path.with_file_name(name), path, bytes)
+}
+
+/// Writes `bytes` to `partial`, flushes it to disk and renames it over
+/// `path`. Writing in place let the notifier, an agent or a person opening
+/// the folder read a report cut off mid-line, and a crash of the writer
+/// left it that way (R-04). A temporary file a writer died with ends in
+/// `.tmp`, which [`prune_crashes`] clears.
+fn write_through(partial: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let written = (|| {
+        let mut file = fs::File::create(partial)?;
+        io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(partial, path)
+    })();
+    if written.is_err() {
+        // The error is what matters; a temporary file left behind is
+        // cleared by the next start-up's prune.
+        fs::remove_file(partial).ok();
+    }
+    written
+}
+
+/// How old a temporary report must be before a prune removes it: one that
+/// young may belong to a monitor still writing it.
+const PARTIAL_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Deletes all but the newest `keep` crash pairs in `dir`, returning how many
 /// files were removed. A pair is every `crash-<stem>.txt` / `.dmp` sharing a
@@ -156,7 +212,14 @@ pub fn prune_crashes(dir: &Path, keep: usize) -> usize {
         return 0;
     };
     let mut pairs: Vec<(String, SystemTime)> = Vec::new();
+    let mut removed = 0;
     for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
+        if is_stale_partial(&path) {
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+            continue;
+        }
         let Some(stem) = crash_stem(&path) else {
             continue;
         };
@@ -166,7 +229,6 @@ pub fn prune_crashes(dir: &Path, keep: usize) -> usize {
             None => pairs.push((stem, time)),
         }
     }
-    let mut removed = 0;
     for stem in rotate::beyond_newest(pairs, keep) {
         for extension in ["dmp", "txt"] {
             let path = dir.join(format!("{stem}.{extension}"));
@@ -176,6 +238,22 @@ pub fn prune_crashes(dir: &Path, keep: usize) -> usize {
         }
     }
     removed
+}
+
+/// Whether `path` is a report a writer died before renaming into place,
+/// old enough that no writer is still at it.
+fn is_stale_partial(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    name.starts_with("crash-")
+        && path
+            .extension()
+            .is_some_and(|extension| extension == PARTIAL)
+        && SystemTime::now()
+            .duration_since(rotate::modified(path))
+            .is_ok_and(|age| age >= PARTIAL_AGE)
 }
 
 /// `crash-…` for a `crash-….txt` or `crash-….dmp` path.
@@ -272,6 +350,104 @@ mod tests {
             "second crash in the same second reused a stem"
         );
         assert!(first.starts_with("crash-"), "stem was {first}");
+        Ok(())
+    }
+
+    /// No reader sees a report before it is whole: a claimed stem has no
+    /// `.txt` until the report is renamed into place (R-04). The empty
+    /// placeholder a claim used to be was read as a report by anything
+    /// that looked in the folder while the monitor was still writing.
+    #[test]
+    fn a_claimed_report_is_invisible_until_it_is_whole() -> Result<()> {
+        let dir = scratch("atomic");
+        let stem = claim_stem(&dir)?;
+        let early = dir.join(format!("{stem}.txt")).exists();
+        let path = write_text(&dir, &stem, "the whole report\n")?;
+        let now = fs::read_to_string(&path)?;
+        let left = names(&dir)?;
+        fs::remove_dir_all(&dir)?;
+        assert!(!early, "an empty report was visible while it was written");
+        assert_eq!(now, "the whole report\n", "the path holds the report");
+        assert_eq!(left, [format!("{stem}.txt")], "the claim is gone");
+        Ok(())
+    }
+
+    /// Adding to a report in place wrote under a reader holding it open;
+    /// the new text is renamed over it instead. On Unix the reader's handle
+    /// keeps the file it opened, so it shows exactly what an in-place write
+    /// would have changed under it.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_report_is_not_written_under_its_reader() -> Result<()> {
+        use std::io::Read as _;
+        let dir = scratch("atomic-replace");
+        let stem = claim_stem(&dir)?;
+        let path = write_text(&dir, &stem, "first\n")?;
+        let mut reader = fs::File::open(&path)?;
+        replace(&path, b"first\nsecond\n")?;
+        let mut seen = String::new();
+        reader.read_to_string(&mut seen)?;
+        let now = fs::read_to_string(&path)?;
+        let left = names(&dir)?;
+        fs::remove_dir_all(&dir)?;
+        assert_eq!(seen, "first\n", "the open report changed under its reader");
+        assert_eq!(now, "first\nsecond\n", "the path holds the new text");
+        assert_eq!(left, [format!("{stem}.txt")], "no temporary file is left");
+        Ok(())
+    }
+
+    #[test]
+    fn a_claim_never_takes_a_finished_crashs_stem() -> Result<()> {
+        let dir = scratch("claim-finished");
+        let first = claim_stem(&dir)?;
+        write_text(&dir, &first, "one")?;
+        let dumped = claim_stem(&dir)?;
+        fs::write(dir.join(format!("{dumped}.dmp")), b"MDMP")?;
+        write_text(&dir, &dumped, "two")?;
+        let third = claim_stem(&dir)?;
+        fs::remove_dir_all(&dir)?;
+        assert_ne!(third, first, "a finished report's stem");
+        assert_ne!(third, dumped, "a finished dump's stem");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_report_and_leaves_nothing_behind() -> Result<()> {
+        let dir = scratch("atomic-fail");
+        fs::create_dir_all(&dir)?;
+        let report = dir.join("crash-20261010-000000.txt");
+        fs::write(&report, "the first version\n")?;
+        // A folder where the temporary file would go: creating it fails.
+        let mut name = report.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{}.{PARTIAL}", std::process::id()));
+        fs::create_dir_all(report.with_file_name(name))?;
+        let outcome = replace(&report, b"half");
+        let kept = fs::read_to_string(&report)?;
+        fs::remove_dir_all(&dir)?;
+        assert!(outcome.is_err(), "the write cannot happen");
+        assert_eq!(kept, "the first version\n", "the old report is whole");
+        Ok(())
+    }
+
+    #[test]
+    fn a_prune_clears_a_temporary_report_a_dead_writer_left() -> Result<()> {
+        let dir = scratch("prune-partial");
+        fs::create_dir_all(&dir)?;
+        touch(&dir, "crash-20261001-000000.txt.4242.tmp", 600)?;
+        touch(&dir, "crash-20261001-000001.txt.4243.tmp", 1)?;
+        touch(&dir, "crash-20261001-000002.txt", 10)?;
+        let removed = prune_crashes(&dir, KEEP_CRASHES);
+        let left = names(&dir)?;
+        fs::remove_dir_all(&dir)?;
+        assert_eq!(removed, 1, "only the old temporary file: {left:?}");
+        assert_eq!(
+            left,
+            [
+                "crash-20261001-000001.txt.4243.tmp",
+                "crash-20261001-000002.txt"
+            ],
+            "a young one may still be written: {left:?}"
+        );
         Ok(())
     }
 

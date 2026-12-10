@@ -58,6 +58,7 @@ pub mod crash;
 pub mod diag;
 pub mod failure;
 pub mod filter;
+mod fixed;
 pub mod logger;
 #[expect(
     unsafe_code,

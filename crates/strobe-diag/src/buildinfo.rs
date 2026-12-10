@@ -38,8 +38,17 @@ pub const PROFILE: &str = env!("STROBE_BUILD_PROFILE");
 /// One line naming the build, such as
 /// `0.1.0 (3f9a1c2b4d5e+dirty, release, x86_64-pc-windows-msvc)`.
 pub fn summary() -> String {
+    let mut line = String::new();
+    // Writing to a String cannot fail.
+    write_summary(&mut line).ok();
+    line
+}
+
+/// [`summary`] written to `out`, allocating nothing: for the native crash
+/// path, which must not touch the allocator (R-04).
+pub fn write_summary(out: &mut impl std::fmt::Write) -> std::fmt::Result {
     let dirty = if GIT_DIRTY { "+dirty" } else { "" };
-    format!("{VERSION} ({GIT_HASH}{dirty}, {PROFILE}, {TARGET})")
+    write!(out, "{VERSION} ({GIT_HASH}{dirty}, {PROFILE}, {TARGET})")
 }
 
 #[cfg(test)]

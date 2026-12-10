@@ -172,6 +172,15 @@ impl Failure {
 
 impl Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.render(f, None)
+    }
+}
+
+impl Failure {
+    /// The text, with a `repeated=N` line among the details when the
+    /// failure was reported `N` times. Writes straight to the formatter, so
+    /// the native crash path can show a failure without allocating.
+    fn render(&self, f: &mut fmt::Formatter<'_>, repeated: Option<u32>) -> fmt::Result {
         f.write_str(self.subsystem.tag())?;
         let line = |key: &str, value: &str, f: &mut fmt::Formatter<'_>| -> fmt::Result {
             f.write_char('\n')?;
@@ -189,6 +198,10 @@ impl Display for Failure {
         line("phase", &self.phase, f)?;
         for (key, value) in &self.details {
             line(key, value, f)?;
+        }
+        if let Some(times) = repeated {
+            f.write_str("\nrepeated=")?;
+            write!(f, "{times}")?;
         }
         line("message", &self.message, f)?;
         if let Some(action) = &self.action {
@@ -213,6 +226,14 @@ impl Kept {
         } else {
             self.failure.clone()
         }
+    }
+}
+
+/// A kept failure as [`Kept::shown`] shows it, formatted in place.
+impl Display for Kept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.failure
+            .render(f, (self.times > 1).then_some(self.times))
     }
 }
 
@@ -257,6 +278,24 @@ pub fn try_recent(count: usize) -> Vec<Failure> {
     };
     let skip = recent.len().saturating_sub(count);
     recent.iter().skip(skip).map(Kept::shown).collect()
+}
+
+/// The newest `count` failures, oldest first and separated by
+/// `separator`, written to `out` within `cap` bytes without allocating:
+/// for the native crash path (R-04). `false` when another thread holds the
+/// list.
+pub(crate) fn try_write_recent(
+    count: usize,
+    separator: &str,
+    cap: usize,
+    out: &mut impl fmt::Write,
+) -> bool {
+    let Ok(recent) = RECENT.try_lock() else {
+        return false;
+    };
+    let skip = recent.len().saturating_sub(count);
+    crate::fixed::newest_within(recent.range(skip..), separator, cap, out);
+    true
 }
 
 #[cfg(test)]

@@ -21,22 +21,42 @@
 //!   -----------                              ---------------
 //!   start_monitor() ── spawns exe ─────────▶ run_monitor_if_requested()
 //!   attach CrashHandler                       minidumper Server on a local socket
+//!   connect twice: dump + notes
 //!   (signal handler / exception filter)
 //!        │  crash!
-//!        ├─ send context, failures, log ───▶ stores them
-//!        └─ request_dump(CrashContext) ────▶ reads the app's memory,
-//!                                            writes crash-*.dmp
-//!   (waits for the ack) ◀──── ack ─────────  lets the app go
-//!   dies                                     writes crash-*.txt,
-//!                                            runs the notifier (message box)
+//!        ├─ request_dump (dump link) ──────▶ reads the app's memory,
+//!        │                                    writes crash-*.dmp
+//!        │  (waits for the ack) ◀── ack ────  drops the dump link
+//!        ├─ crash info, context, failures,
+//!        │  log, panic report, end ────────▶ keeps reading the notes link
+//!   dies                                     until "end", the app's death
+//!                                            or a deadline; then writes
+//!                                            crash-*.txt and runs the
+//!                                            notifier (message box)
 //! ```
 //!
-//! The order matters. The crashed app sits inside its crash handler until
-//! the monitor acknowledges the dump, and `minidumper` sends that ack only
-//! after its `on_minidump_created` callback returns. The report and the
-//! notice are therefore left until the server loop has returned: a message
-//! box that waits for a click must never keep a hung, frozen app on the
-//! projector, or stop a launcher from seeing it exit.
+//! **The dump comes first (R-04).** The crashed process may have faulted
+//! inside the allocator with its lock held, so anything it does after the
+//! fault may stall; the dump is what must not be lost. The crash path asks
+//! for it before anything else, then sends what the report needs. It never
+//! allocates: every message is formatted into one buffer reserved when
+//! capture is armed, read from the registries with `try_lock` only. It
+//! never waits without a bound: the old `ping` before the dump is gone, the
+//! log flush polls until its timeout, and the one remaining wait is the
+//! dump's own acknowledgement, which the monitor sends or its death breaks.
+//!
+//! `minidumper`'s server stops reading a connection once it has answered a
+//! dump request on it, so the notes travel on a second connection that it
+//! keeps reading. The monitor's handler does not stop the server after the
+//! dump; it stops it when the notes end, when the app disconnects, or
+//! [`NOTES_PATIENCE`] after the dump, whichever comes first.
+//!
+//! The crashed app sits inside its crash handler until the monitor
+//! acknowledges the dump, and `minidumper` sends that ack only after its
+//! `on_minidump_created` callback returns. The report and the notice are
+//! therefore left until the server loop has returned: a message box that
+//! waits for a click must never keep a hung, frozen app on the projector,
+//! or stop a launcher from seeing it exit.
 //!
 //! The monitor is the same executable started as
 //! `strobe.exe --strobe-crash-monitor <socket>`. It never opens a window or
@@ -77,6 +97,7 @@
 //! before the abort.
 
 use crate::failure::{Failure, Subsystem};
+use crate::fixed::Fixed;
 use crate::notify::{self, CrashKind, CrashNotice};
 use crate::report::{self, CrashReport};
 use crate::{context, failure, logger, native, panic_hook, paths};
@@ -137,18 +158,18 @@ const KIND_FAILURES: u32 = 2;
 const KIND_LOG: u32 = 3;
 const KIND_PANIC_REPORT: u32 = 4;
 const KIND_CRASH_INFO: u32 = 5;
+/// The last note: the monitor need not wait for more.
+const KIND_NOTES_END: u32 = 6;
+
+/// How long the monitor keeps reading the notes after the dump. The crash
+/// path sends them at once, so this is for a crashed process that stalls
+/// part-way: the report is written with what arrived.
+const NOTES_PATIENCE: Duration = Duration::from_secs(5);
 
 // ----------------------------------------------------------------- the wire
 
-/// `key=value` per line, values flattened to one line.
-fn encode_pairs(pairs: &[(String, String)]) -> String {
-    pairs
-        .iter()
-        .map(|(key, value)| format!("{key}={}", value.replace(['\n', '\r'], " ")))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
+/// The context note's `key=value` lines ([`context::try_write_pairs`]
+/// writes them, each value on one line).
 fn decode_pairs(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| line.split_once('='))
@@ -181,6 +202,7 @@ impl Received {
             KIND_LOG => self.log = text.lines().map(str::to_string).collect(),
             KIND_PANIC_REPORT => self.panic_report = Some(PathBuf::from(text.as_ref())),
             KIND_CRASH_INFO => self.info = Some(text.into_owned()),
+            // KIND_NOTES_END carries nothing; the handler acts on it.
             _ => {}
         }
     }
@@ -374,6 +396,8 @@ fn run_monitor(name: &str) {
         dir: dir.clone(),
         connected,
         state: Arc::clone(&state),
+        shutdown: Arc::clone(&shutdown),
+        notes_patience: NOTES_PATIENCE,
     };
     if let Err(error) = server.run(Box::new(handler), &shutdown, None) {
         write_stderr(&format!("strobe crash monitor: server stopped: {error}"));
@@ -476,11 +500,38 @@ struct MonitorHandler {
     dir: PathBuf,
     connected: Arc<AtomicBool>,
     state: Arc<Mutex<MonitorState>>,
+    /// Stops the server loop: set when the notes end, or by the deadline
+    /// [`MonitorHandler::wait_for_notes`] starts.
+    shutdown: Arc<AtomicBool>,
+    /// How long the notes may take after the dump ([`NOTES_PATIENCE`]).
+    notes_patience: Duration,
 }
 
 impl MonitorHandler {
     fn state(&self) -> std::sync::MutexGuard<'_, MonitorState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives the notes `notes_patience` once the dump is done (or could not
+    /// be started), then stops the
+    /// server with whatever arrived. A thread in the monitor, which is
+    /// healthy; if it cannot be made, the notes are read until the app's
+    /// connection closes, which the crashed app's death does.
+    fn wait_for_notes(&self) {
+        let shutdown = Arc::clone(&self.shutdown);
+        let patience = self.notes_patience;
+        let spawned = std::thread::Builder::new()
+            .name("strobe-monitor-notes".to_string())
+            .spawn(move || {
+                std::thread::sleep(patience);
+                shutdown.store(true, Ordering::SeqCst);
+            });
+        if let Err(error) = spawned {
+            write_trouble(
+                &self.dir,
+                &format!("strobe crash monitor: no deadline for the notes: {error}"),
+            );
+        }
     }
 
     /// Claims the dump's stem (the panic report's, when one came first)
@@ -507,12 +558,16 @@ impl MonitorHandler {
     }
 }
 
+/// Adds `text` to the end of the report at `path`, replacing the file
+/// whole ([`report::replace`]) so a reader never sees half a line.
 fn append(path: &Path, text: &str) {
-    if let Ok(mut file) = OpenOptions::new().append(true).open(path) {
-        // The crash path must not fail; the report file exists and has what
-        // was written before.
-        file.write_all(text.as_bytes()).ok();
-    }
+    let Ok(mut bytes) = fs::read(path) else {
+        return;
+    };
+    bytes.extend_from_slice(text.as_bytes());
+    // The monitor must not fail here; the report it would have added to is
+    // still whole.
+    report::replace(path, &bytes).ok();
 }
 
 impl ServerHandler for MonitorHandler {
@@ -526,11 +581,14 @@ impl ServerHandler for MonitorHandler {
                 "the dump file could not be made in {}: {error}",
                 self.dir.display()
             )));
+            // No dump follows, so the notes' deadline starts now.
+            self.wait_for_notes();
         }
         created
     }
 
-    /// Records the outcome and stops the server. The report and the notice
+    /// Records the outcome and keeps the server reading: the crashed app
+    /// sends its notes after the dump (R-04). The report and the notice
     /// wait for [`run_monitor`]: `minidumper` acknowledges the dump only
     /// after this returns, and the crashed app waits for that ack.
     fn on_minidump_created(&self, result: Result<MinidumpBinary, minidumper::Error>) -> LoopAction {
@@ -544,10 +602,18 @@ impl ServerHandler for MonitorHandler {
             Err(error) => Err(error.to_string()),
         };
         self.state().dump = Some(outcome);
-        LoopAction::Exit
+        // The notes follow the dump, so their deadline starts once it is
+        // written: a slow dump must not use up their time (R-04).
+        self.wait_for_notes();
+        LoopAction::Continue
     }
 
     fn on_message(&self, kind: u32, buffer: Vec<u8>) {
+        if kind == KIND_NOTES_END {
+            // Everything the report needs has arrived.
+            self.shutdown.store(true, Ordering::SeqCst);
+            return;
+        }
         self.state().received.apply(kind, &buffer);
     }
 
@@ -573,7 +639,26 @@ pub struct MonitorHandle {
     child: Arc<Mutex<Child>>,
     /// Dropping this stops the watcher thread; see [`watch_monitor`].
     stop_watch: Option<Sender<()>>,
-    client: Arc<OnceLock<Client>>,
+    client: Arc<OnceLock<Link>>,
+}
+
+/// The app's two connections to its monitor. `minidumper`'s server stops
+/// reading a connection once it has answered a dump request on it, so the
+/// notes sent after the dump need a connection of their own.
+struct Link {
+    /// The dump request goes here.
+    dump: Client,
+    /// The crash's notes go here, after the dump. `None` when the second
+    /// connection could not be made: the dump is still captured.
+    notes: Option<Client>,
+}
+
+/// What the crash path has, set up before any crash: the link, once the
+/// connector has made it, and a buffer reserved for one message at a time,
+/// so formatting the notes never asks the allocator for memory (R-04).
+struct CrashPath {
+    link: Arc<OnceLock<Link>>,
+    buffer: Mutex<Vec<u8>>,
 }
 
 impl MonitorHandle {
@@ -634,11 +719,13 @@ pub fn start_monitor() -> Option<MonitorHandle> {
         .map_err(|error| log::warn!("native crash capture off: cannot start monitor: {error}"))
         .ok()?;
 
-    let client: Arc<OnceLock<Client>> = Arc::new(OnceLock::new());
-    let for_crash = Arc::clone(&client);
-    let attached = CrashHandler::attach(native::crash_event(move |crash| {
-        on_crash(&for_crash, crash)
-    }));
+    let client: Arc<OnceLock<Link>> = Arc::new(OnceLock::new());
+    let path = CrashPath {
+        link: Arc::clone(&client),
+        buffer: Mutex::new(Vec::with_capacity(MESSAGE_CAP)),
+    };
+    prime(&path.buffer);
+    let attached = CrashHandler::attach(native::crash_event(move |crash| on_crash(&path, crash)));
     let handler = match attached {
         Ok(handler) => handler,
         Err(error) => {
@@ -763,8 +850,9 @@ fn hide_console(command: &mut Command) {
 #[cfg(not(windows))]
 fn hide_console(_command: &mut Command) {}
 
-/// Connects to the monitor in the background so startup never waits.
-fn spawn_connector(slot: Arc<OnceLock<Client>>, name: String) {
+/// Connects to the monitor in the background so startup never waits: the
+/// dump link, then the notes link ([`Link`]).
+fn spawn_connector(slot: Arc<OnceLock<Link>>, name: String) {
     let spawned = std::thread::Builder::new()
         .name("strobe-crash-connect".to_string())
         .spawn(move || {
@@ -774,9 +862,21 @@ fn spawn_connector(slot: Arc<OnceLock<Client>>, name: String) {
             let mut failures = 0_u32;
             while started.elapsed() < CONNECT_BUDGET {
                 match socket(&name, Client::with_name) {
-                    Ok(client) => {
+                    Ok(dump) => {
+                        // The monitor is listening now, so the second
+                        // connection is made at once or not at all. The
+                        // first is never dropped for it: a monitor whose
+                        // last client leaves exits.
+                        let notes = socket(&name, Client::with_name)
+                            .map_err(|error| {
+                                log::warn!(
+                                    "crash monitor notes link failed ({error}); a crash will leave a dump with no report context"
+                                );
+                            })
+                            // Logged above; the dump link alone still works.
+                            .ok();
                         // First connection wins; there is only ever one.
-                        slot.set(client).ok();
+                        slot.set(Link { dump, notes }).ok();
                         log::info!(
                             "connected to crash monitor after {:?} ({})",
                             started.elapsed(),
@@ -821,90 +921,90 @@ fn spawn_connector(slot: Arc<OnceLock<Client>>, name: String) {
     }
 }
 
-/// The newest of `parts` joined by `separator` (old behaviour: all).
-fn newest_within(parts: &[String], separator: &str, cap: usize) -> String {
-    // Oldest parts go first; the newest is what the crash is about.
-    let mut kept = 0_usize;
-    let mut bytes = 0_usize;
-    for part in parts.iter().rev() {
-        let more = part.len() + if kept == 0 { 0 } else { separator.len() };
-        if bytes + more > cap {
-            break;
-        }
-        bytes += more;
-        kept += 1;
-    }
-    if kept == 0 {
-        // One part bigger than the cap: its end, cut on a char boundary.
-        let Some(last) = parts.last() else {
-            return String::new();
-        };
-        let mut start = last.len().saturating_sub(cap);
-        while !last.is_char_boundary(start) {
-            start += 1;
-        }
-        return last[start..].to_string();
-    }
-    parts[parts.len() - kept..].join(separator)
-}
-
-/// Runs in the compromised context. Sends what the monitor needs to write
-/// a useful report, then asks it for the minidump. It takes no lock it
-/// might have to wait for (`try_*` everywhere), and never logs. It does
-/// allocate (formatting, the snapshots) and `ping` waits for the monitor
-/// without a timeout: a crash inside the allocator with its lock held
-/// would stop here before the dump is asked for. Asking first would lose
-/// the report's context, which the monitor reads before it dumps.
-fn on_crash(client: &OnceLock<Client>, crash: &CrashContext) -> CrashEventResult {
-    let Some(client) = client.get() else {
+/// Runs in the compromised context. Asks the monitor for the dump first,
+/// then sends the notes the report is made from (R-04): the dump is what a
+/// crash inside the allocator must not cost. Allocates nothing (every note
+/// is formatted into the buffer reserved at start-up), takes no lock it
+/// might wait for (`try_lock` everywhere), never logs, and waits without a
+/// bound only for the dump's acknowledgement, which the monitor sends or
+/// its death breaks.
+fn on_crash(path: &CrashPath, crash: &CrashContext) -> CrashEventResult {
+    let Some(link) = path.link.get() else {
         return CrashEventResult::Handled(false);
     };
-    // Inside the crash handler: nothing can be done if the monitor has gone,
-    // and the dump is still asked for.
-    client.send_message(KIND_CRASH_INFO, describe(crash)).ok();
-    if let Some(pairs) = context::try_snapshot() {
-        // Inside the crash handler: each message is best effort.
-        client.send_message(KIND_CONTEXT, encode_pairs(&pairs)).ok();
+    let dumped = link.dump.request_dump(crash).is_ok();
+    if let (Some(notes), Ok(mut buffer)) = (&link.notes, path.buffer.try_lock()) {
+        write_notes(
+            &mut buffer,
+            |kind, bytes| {
+                // Inside the crash handler: each note is best effort.
+                notes.send_message(kind, bytes).ok();
+            },
+            |out| describe(crash, out),
+        );
     }
-    let failures: Vec<String> = failure::try_recent(FAILURE_TAIL)
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    // Inside the crash handler: each message is best effort.
-    client
-        .send_message(
-            KIND_FAILURES,
-            newest_within(&failures, &FAILURE_SEPARATOR.to_string(), MESSAGE_CAP),
-        )
-        .ok();
-    // Inside the crash handler: each message is best effort.
-    client
-        .send_message(
-            KIND_LOG,
-            newest_within(
-                &logger::try_recent_lines(panic_hook::LOG_TAIL),
-                "\n",
-                MESSAGE_CAP,
-            ),
-        )
-        .ok();
-    if let Some(path) = panic_hook::last_report() {
-        // Inside the crash handler: each message is best effort.
-        client
-            .send_message(KIND_PANIC_REPORT, path.to_string_lossy().as_bytes())
-            .ok();
+    logger::flush_for_crash(logger::CRASH_FLUSH_TIMEOUT);
+    CrashEventResult::Handled(dumped)
+}
+
+/// Runs the crash path's notes once, sending nothing, when capture is
+/// armed, so whatever it initialises lazily is initialised now and not
+/// first in a crash. On macOS std boxes each mutex's pthread lock the first
+/// time it is locked (`try_lock` too), a 64-byte allocation per mutex: the
+/// buffer's, the facts', the failures', the log ring's and the panic
+/// report's are all locked here (R-04, D812).
+fn prime(buffer: &Mutex<Vec<u8>>) {
+    let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+    write_notes(&mut buffer, |_, _| {}, |_| {});
+}
+
+/// Formats each note into `buffer` (whose capacity was reserved) and hands
+/// it to `send`, then sends the end marker. Allocates nothing:
+/// `crash_path_notes_do_not_allocate` measures it.
+fn write_notes(
+    buffer: &mut Vec<u8>,
+    mut send: impl FnMut(u32, &[u8]),
+    describe: impl FnOnce(&mut Fixed<'_>),
+) {
+    {
+        let mut out = Fixed::new(buffer);
+        describe(&mut out);
+        send(KIND_CRASH_INFO, out.bytes());
     }
-    // Messages and the dump request travel separately on some platforms;
-    // a ping makes sure the messages above are processed first.
-    client.ping().ok();
-    logger::flush(logger::CRASH_FLUSH_TIMEOUT);
-    CrashEventResult::Handled(client.request_dump(crash).is_ok())
+    {
+        let mut out = Fixed::new(buffer);
+        if context::try_write_pairs(&mut out) {
+            send(KIND_CONTEXT, out.bytes());
+        }
+    }
+    {
+        let mut out = Fixed::new(buffer);
+        let mut separator = [0_u8; 4];
+        let separator = FAILURE_SEPARATOR.encode_utf8(&mut separator);
+        if failure::try_write_recent(FAILURE_TAIL, separator, MESSAGE_CAP, &mut out) {
+            send(KIND_FAILURES, out.bytes());
+        }
+    }
+    {
+        let mut out = Fixed::new(buffer);
+        if logger::try_write_recent_lines(panic_hook::LOG_TAIL, MESSAGE_CAP, &mut out) {
+            send(KIND_LOG, out.bytes());
+        }
+    }
+    {
+        let mut out = Fixed::new(buffer);
+        if panic_hook::try_write_last_report(&mut out) {
+            send(KIND_PANIC_REPORT, out.bytes());
+        }
+    }
+    send(KIND_NOTES_END, &[]);
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn describe(crash: &CrashContext) -> String {
+fn describe(crash: &CrashContext, out: &mut impl std::fmt::Write) {
     let signal = crash.siginfo.ssi_signo;
-    format!("native crash: {} ({signal})", signal_name(signal))
+    // A full buffer cuts the text; the rest is still sent.
+    write!(out, "native crash: {} ({signal})", signal_name(signal)).ok();
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -921,17 +1021,21 @@ fn signal_name(signal: u32) -> &'static str {
 }
 
 #[cfg(windows)]
-fn describe(crash: &CrashContext) -> String {
-    // The cast reinterprets the NTSTATUS bits for hex display.
-    format!(
+fn describe(crash: &CrashContext, out: &mut impl std::fmt::Write) {
+    // The cast reinterprets the NTSTATUS bits for hex display. A full
+    // buffer cuts the text; the rest is still sent.
+    write!(
+        out,
         "native crash: exception code 0x{:08X}",
         crash.exception_code as u32
     )
+    .ok();
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
-fn describe(_crash: &CrashContext) -> String {
-    "native crash: mach exception".to_string()
+fn describe(_crash: &CrashContext, out: &mut impl std::fmt::Write) {
+    // A full buffer cuts the text; the rest is still sent.
+    out.write_str("native crash: mach exception").ok();
 }
 
 #[cfg(test)]
@@ -941,18 +1045,38 @@ mod tests {
 
     #[test]
     fn pairs_survive_the_wire_and_lose_newlines() -> Result<()> {
-        let pairs = vec![
-            ("scene.name".to_string(), "a=b".to_string()),
-            ("note".to_string(), "line one\nline two".to_string()),
-        ];
-        let decoded = decode_pairs(&encode_pairs(&pairs));
+        context::set("test.wire.equals", "a=b");
+        context::set("test.wire.note", "line one\nline two");
+        let mut buffer = Vec::with_capacity(MESSAGE_CAP);
+        let mut out = Fixed::new(&mut buffer);
+        // Other tests share the facts lock; it frees within a few tries.
+        let written = (0..10_000).any(|_| {
+            std::thread::yield_now();
+            context::try_write_pairs(&mut out)
+        });
+        let decoded = decode_pairs(&String::from_utf8_lossy(out.bytes()));
+        context::remove("test.wire.equals");
+        context::remove("test.wire.note");
+        assert!(written, "the facts were written");
+        let value = |key: &str| {
+            decoded
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
         assert_eq!(
-            decoded,
-            vec![
-                ("scene.name".to_string(), "a=b".to_string()),
-                ("note".to_string(), "line one line two".to_string()),
-            ],
-            "decoded pairs"
+            value("test.wire.equals").as_deref(),
+            Some("a=b"),
+            "an = in a value"
+        );
+        assert_eq!(
+            value("test.wire.note").as_deref(),
+            Some("line one line two"),
+            "a value stays on its line"
+        );
+        assert!(
+            value("build").is_some() && value("frame").is_some(),
+            "{decoded:?}"
         );
         Ok(())
     }
@@ -1035,11 +1159,7 @@ mod tests {
         fs::create_dir_all(&dir)?;
         let panic_txt = dir.join("crash-20261008-120000.txt");
         fs::write(&panic_txt, "panic report\n")?;
-        let handler = MonitorHandler {
-            dir: dir.clone(),
-            connected: Arc::new(AtomicBool::new(false)),
-            state: Arc::new(Mutex::new(MonitorState::default())),
-        };
+        let handler = monitor(dir.clone(), Duration::from_secs(60));
         handler.on_message(
             KIND_PANIC_REPORT,
             panic_txt.to_string_lossy().as_bytes().to_vec(),
@@ -1147,11 +1267,7 @@ mod tests {
         // A file where the crashes folder should be: nothing can go in it.
         let blocker = base.join("not-a-dir");
         fs::write(&blocker, b"")?;
-        let handler = MonitorHandler {
-            dir: blocker.join("crashes"),
-            connected: Arc::new(AtomicBool::new(true)),
-            state: Arc::new(Mutex::new(MonitorState::default())),
-        };
+        let handler = monitor(blocker.join("crashes"), Duration::from_secs(60));
         handler
             .state()
             .received
@@ -1189,30 +1305,209 @@ mod tests {
         Ok(())
     }
 
+    /// A monitor handler writing into `dir`, with `patience` for the notes.
+    fn monitor(dir: PathBuf, patience: Duration) -> MonitorHandler {
+        MonitorHandler {
+            dir,
+            connected: Arc::new(AtomicBool::new(true)),
+            state: Arc::new(Mutex::new(MonitorState::default())),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            notes_patience: patience,
+        }
+    }
+
+    /// The crashed app asks for the dump first and sends its notes after,
+    /// on its second connection; the monitor must keep reading after the
+    /// dump and put them in the report (R-04). It used to stop the server
+    /// as soon as the dump was written.
     #[test]
-    fn a_crash_message_keeps_the_newest_parts_within_the_cap() -> Result<()> {
-        let lines: Vec<String> = (0..200)
-            .map(|i| format!("{i:04} {}", "x".repeat(1019)))
-            .collect();
-        let text = newest_within(&lines, "\n", MESSAGE_CAP);
+    fn the_monitor_keeps_reading_the_notes_after_the_dump() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-notes", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let handler = monitor(dir.clone(), Duration::from_secs(60));
+        let (_file, dump) = handler.create_minidump_file()?;
+        let after_dump = handler.on_minidump_created(Err(minidumper::Error::ProtocolError(
+            "a stand-in for the dump",
+        )));
+        // The server drops the dump link after answering on it.
+        let after_link = handler.on_client_disconnected(1);
+        let early = handler.shutdown.load(Ordering::SeqCst);
+        handler.on_message(KIND_CRASH_INFO, b"native crash: SIGSEGV (11)".to_vec());
+        handler.on_message(KIND_CONTEXT, b"scene.name=cathedral\nframe=900".to_vec());
+        handler.on_message(KIND_NOTES_END, Vec::new());
+        let ended = handler.shutdown.load(Ordering::SeqCst);
+        let notice = handler.state().finish(&dir);
+        let report = notice
+            .as_ref()
+            .and_then(|notice| notice.report.as_deref())
+            .map(fs::read_to_string)
+            .transpose()?
+            .unwrap_or_default();
+        fs::remove_dir_all(&dir)?;
         assert!(
-            text.len() <= MESSAGE_CAP,
-            "{} bytes is over the cap",
-            text.len()
+            after_dump == LoopAction::Continue,
+            "the notes follow the dump"
         );
         assert!(
-            text.ends_with(lines[199].as_str()),
-            "the newest line is kept"
+            after_link == LoopAction::Continue,
+            "the notes link is still up"
         );
-        assert!(text.starts_with("0"), "whole lines only: {}", &text[..8]);
-        let small = newest_within(&lines[..2], "\n", MESSAGE_CAP);
+        assert!(!early, "nothing stopped the server before the notes");
+        assert!(ended, "the end of the notes stops the server");
+        assert!(dump.extension().is_some_and(|x| x == "dmp"), "a dump file");
+        for needle in ["SIGSEGV", "cathedral", "900"] {
+            assert!(report.contains(needle), "missing `{needle}` in:\n{report}");
+        }
+        Ok(())
+    }
+
+    /// A crashed app that stalls before its notes are done does not keep
+    /// the monitor waiting: the report is written with what arrived.
+    #[test]
+    fn the_notes_have_a_deadline_after_the_dump() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-deadline", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let handler = monitor(dir.clone(), Duration::from_millis(50));
+        let created = handler.create_minidump_file();
+        let after_dump = handler.on_minidump_created(Err(minidumper::Error::ProtocolError(
+            "a stand-in for the dump",
+        )));
+        let started = Instant::now();
+        while !handler.shutdown.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = handler.shutdown.load(Ordering::SeqCst);
+        drop(created);
+        fs::remove_dir_all(&dir)?;
+        assert!(
+            after_dump == LoopAction::Continue,
+            "the notes follow the dump"
+        );
+        assert!(stopped, "the deadline never stopped the server");
+        Ok(())
+    }
+
+    /// A dump slower than the notes' patience must not use it up: the
+    /// deadline starts when the dump is written, not when it is asked for.
+    /// It used to start in `create_minidump_file`, so a slow dump stopped
+    /// the server before the notes were read.
+    #[test]
+    fn a_slow_dump_does_not_use_up_the_notes_deadline() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-slow", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let patience = Duration::from_millis(50);
+        let handler = monitor(dir.clone(), patience);
+        let created = handler.create_minidump_file();
+        // The dump takes several times the patience.
+        std::thread::sleep(patience * 6);
+        let during_dump = handler.shutdown.load(Ordering::SeqCst);
+        handler.on_minidump_created(Err(minidumper::Error::ProtocolError(
+            "a stand-in for the dump",
+        )));
+        let right_after = handler.shutdown.load(Ordering::SeqCst);
+        let started = Instant::now();
+        while !handler.shutdown.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = handler.shutdown.load(Ordering::SeqCst);
+        drop(created);
+        fs::remove_dir_all(&dir)?;
+        assert!(!during_dump, "the dump used up the notes' deadline");
+        assert!(!right_after, "the notes got no time after the dump");
+        assert!(
+            stopped,
+            "the deadline never stopped the server after the dump"
+        );
+        Ok(())
+    }
+
+    /// A dump file that cannot be made still gives the notes a deadline:
+    /// `minidumper` calls nothing more for that crash.
+    #[test]
+    fn a_failed_dump_file_still_starts_the_notes_deadline() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-nofile", std::process::id()));
+        // A file where the folder should be: the dump file cannot be made.
+        fs::write(&dir, b"not a folder")?;
+        let handler = monitor(dir.clone(), Duration::from_millis(50));
+        let created = handler.create_minidump_file();
+        let started = Instant::now();
+        while !handler.shutdown.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = handler.shutdown.load(Ordering::SeqCst);
+        fs::remove_file(&dir)?;
+        assert!(created.is_err(), "the dump file was made inside a file");
+        assert!(stopped, "the deadline never stopped the server");
+        Ok(())
+    }
+
+    /// Everything the crash path formats goes into the buffer reserved at
+    /// start-up: no allocation, so a crash inside the allocator still gets
+    /// its notes sent (R-04).
+    #[test]
+    fn crash_path_notes_do_not_allocate() -> Result<()> {
+        let _turn = crate::test_turns::failures();
+        context::set("test.notes.scene", "cathedral");
+        failure::report(
+            Failure::new(Subsystem::Shader, "link").message("a failure the crash should carry"),
+        );
+        // As `start_monitor` does when it arms capture.
+        let buffer = Mutex::new(Vec::with_capacity(MESSAGE_CAP));
+        prime(&buffer);
+        let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+        // What was sent, copied into memory reserved before measuring.
+        let mut sent: Vec<(u32, usize)> = Vec::with_capacity(16);
+        let mut copy: Vec<u8> = Vec::with_capacity(8 * MESSAGE_CAP);
+        let info = allocation_counter::measure(|| {
+            write_notes(
+                &mut buffer,
+                |kind, bytes| {
+                    if sent.len() < sent.capacity() && copy.len() + bytes.len() <= copy.capacity() {
+                        sent.push((kind, bytes.len()));
+                        copy.extend_from_slice(bytes);
+                    }
+                },
+                |out| {
+                    std::fmt::Write::write_fmt(
+                        out,
+                        format_args!("native crash: {} ({})", "SIGSEGV", 11),
+                    )
+                    .ok();
+                },
+            );
+        });
+        context::remove("test.notes.scene");
+        let text = String::from_utf8_lossy(&copy).into_owned();
+        assert_eq!(info.count_total, 0, "the crash path allocated: {info:?}");
+        let kinds: Vec<u32> = sent.iter().map(|(kind, _)| *kind).collect();
         assert_eq!(
-            small,
-            format!("{}\n{}", lines[0], lines[1]),
-            "under the cap, all of it"
+            kinds.first(),
+            Some(&KIND_CRASH_INFO),
+            "the headline first: {kinds:?}"
         );
-        let one = newest_within(&["y".repeat(MESSAGE_CAP + 10)], "\n", MESSAGE_CAP);
-        assert!(one.len() <= MESSAGE_CAP, "one huge part is cut to the cap");
+        assert_eq!(
+            kinds.last(),
+            Some(&KIND_NOTES_END),
+            "the end marker last: {kinds:?}"
+        );
+        for needle in [
+            "SIGSEGV (11)",
+            "cathedral",
+            "a failure the crash should carry",
+        ] {
+            assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+        }
+        assert!(
+            sent.iter().all(|(_, len)| *len <= MESSAGE_CAP),
+            "every note within the socket's limit: {sent:?}"
+        );
         Ok(())
     }
 
