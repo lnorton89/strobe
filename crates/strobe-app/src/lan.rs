@@ -1222,7 +1222,11 @@ mod tests {
         let clients = lan.clients();
         assert!(lan.view_at(Instant::now()).clients.is_empty(), "none yet");
         let saving = std::thread::spawn(move || clients.pair("iPhone at 192.168.1.23").is_ok());
-        // Let the save reach the disk that does not answer.
+        // Let the save reach the disk that does not answer. A fixed pause
+        // is all that can be done here: opening the FIFO to watch for the
+        // writer would answer it, and no code under test signals that it
+        // is about to block. A slow runner only makes the test weaker (the
+        // frame may run before the save starts), never a false failure.
         std::thread::sleep(Duration::from_millis(200));
         let release = {
             let fifo = fifo.clone();

@@ -1232,7 +1232,7 @@ fn a_code_paired_desktop_reconnecting_takes_back_its_own_dead_lease_only() -> Re
     // lease, until its idle timeout (D407).
     // Longer than authenticating takes when the whole suite runs at once, so
     // the old connection is still live while the fresh one asks.
-    let dead_lease = Duration::from_millis(1000);
+    let dead_lease = Duration::from_millis(1500);
     let rig = rig_with(
         Limits {
             dead_lease,

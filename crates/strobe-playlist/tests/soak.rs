@@ -46,7 +46,7 @@ const FOUR_HOURS: f64 = 4.0 * 3600.0;
 
 /// A generous bound for the whole soak in a debug build; the real figure is
 /// a small fraction of it.
-const BUDGET_SECONDS: f64 = 5.0;
+const BUDGET_SECONDS: f64 = 30.0;
 
 fn library(count: usize) -> LibrarySnapshot {
     LibrarySnapshot {

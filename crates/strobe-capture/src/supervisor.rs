@@ -408,7 +408,7 @@ mod tests {
         Timing {
             tick: Duration::from_millis(5),
             retry: Duration::from_millis(20),
-            stall: Duration::from_millis(150),
+            stall: Duration::from_millis(500),
         }
     }
 
@@ -661,7 +661,8 @@ mod tests {
         let fake = Fake::new(false, &[Behaviour::Pictures]);
         let sink = Recorder::new();
         spawn(fake.clone(), quick(), CAMERA.to_string(), sink.clone());
-        // Several retries go by.
+        wait_for("the first failure to be said", || !sink.causes().is_empty())?;
+        // Several more retries go by; it must not say it again.
         std::thread::sleep(Duration::from_millis(120));
         assert_eq!(sink.causes(), vec![Cause::NotFound], "said once");
         assert_eq!(pictures(&sink), 0, "nothing to show");
@@ -723,8 +724,11 @@ mod tests {
         let fake = Fake::new(true, &[Behaviour::Hang]);
         let sink = Recorder::new();
         spawn(fake.clone(), quick(), CAMERA.to_string(), sink.clone());
-        // Long enough for many stalls if nothing capped them.
-        std::thread::sleep(quick().stall * 8);
+        wait_for("the readers to reach the cap", || {
+            fake.with(|s| s.opened) >= MAX_ABANDONED
+        })?;
+        // Long enough for more stalls if nothing capped them.
+        std::thread::sleep(quick().stall * 4);
         let opened = fake.with(|s| s.opened);
         assert_eq!(opened, MAX_ABANDONED, "capped at {MAX_ABANDONED}: {opened}");
         assert_eq!(sink.causes(), vec![Cause::Stalled], "said once");

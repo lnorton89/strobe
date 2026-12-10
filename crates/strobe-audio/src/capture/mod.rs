@@ -415,7 +415,13 @@ mod tests {
             layout: Layout::default(),
         };
         let capture = Capture::start_resilient(config)?;
-        std::thread::sleep(Duration::from_millis(50));
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < until
+            && (capture.state() != CaptureState::SilentFallback
+                || capture.status().last_error.is_none())
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(
             capture.state(),
             CaptureState::SilentFallback,
@@ -439,7 +445,13 @@ mod tests {
         capture.nudge_bpm(2.0);
         capture.clear_manual_tempo();
         capture.select_device(DeviceChoice::ById("still-no-such-device".to_owned()));
-        std::thread::sleep(Duration::from_millis(50));
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < until
+            && (capture.state() != CaptureState::SilentFallback
+                || capture.status().last_error.is_none())
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         let mut copy = AudioFrame::silent(Layout::default());
         capture.snapshot_into(&mut copy);

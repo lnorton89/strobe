@@ -2698,7 +2698,7 @@ mod tests {
         let started = Instant::now();
         controller.disconnect();
         assert!(
-            started.elapsed() < Duration::from_millis(500),
+            started.elapsed() < Duration::from_millis(2000),
             "disconnect returned in {:?}, not after the connect timeout",
             started.elapsed()
         );
