@@ -28,6 +28,7 @@
 //!   on a copy of the mappings and macros, compared each frame.
 //! - [`spacing`]: the style the spacing is set on (again by pointer, held
 //!   strongly) and the spacing itself.
+//! - [`small_text`]: the style it is set on, the same way.
 
 use super::controls::{self, Mark};
 use egui::{Style, Ui, Vec2};
@@ -43,7 +44,7 @@ use strobe_scene::control::{ControlBank, ControlDef};
 /// control of a few scenes, and their group titles.
 const MAX_TEXTS: usize = 1024;
 
-/// The most derived styles [`spacing`] keeps.
+/// The most derived styles [`spacing`] and [`small_text`] each keep.
 const MAX_STYLES: usize = 64;
 
 /// A style with its spacing set, by the style it was derived from.
@@ -67,6 +68,7 @@ thread_local! {
     static UPPER: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
     static MARKS: RefCell<Vec<Marks>> = const { RefCell::new(Vec::new()) };
     static STYLES: RefCell<Vec<Derived>> = const { RefCell::new(Vec::new()) };
+    static SMALL: RefCell<Vec<(Arc<Style>, Arc<Style>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// `text` through `make`, from `cache` once it has been made.
@@ -175,6 +177,29 @@ pub fn spacing(ui: &mut Ui, item: Vec2, interact: Option<Vec2>) {
             key,
             style: Arc::clone(&style),
         });
+        style
+    });
+    ui.set_style(derived);
+}
+
+/// Sets `ui`'s text to the small face (`TextStyle::Small`) for what it
+/// draws next: a display chip's label (D830). As with [`spacing`], the
+/// derived style is made once per base style and shared, rather than the
+/// whole `Style` copied every frame by `style_mut`.
+pub fn small_text(ui: &mut Ui) {
+    let base = Arc::clone(ui.style());
+    let derived = SMALL.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, kept)) = cache.iter().find(|(from, _)| Arc::ptr_eq(from, &base)) {
+            return Arc::clone(kept);
+        }
+        if cache.len() >= MAX_STYLES {
+            cache.clear();
+        }
+        let mut style = (*base).clone();
+        style.override_text_style = Some(egui::TextStyle::Small);
+        let style = Arc::new(style);
+        cache.push((base, Arc::clone(&style)));
         style
     });
     ui.set_style(derived);

@@ -443,7 +443,7 @@ fn visuals(theme: &Palette) -> egui::Visuals {
     visuals.menu_corner_radius = CornerRadius::same(RADIUS);
     visuals.faint_bg_color = rgb(theme.raised);
     visuals.extreme_bg_color = rgb(theme.app);
-    visuals.code_bg_color = rgb(theme.raised);
+    visuals.code.bg_color = rgb(theme.raised);
     visuals.hyperlink_color = rgb(theme.accent);
     visuals.warn_fg_color = rgb(theme.warning);
     visuals.error_fg_color = rgb(theme.danger);
