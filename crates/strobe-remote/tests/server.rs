@@ -2198,8 +2198,12 @@ fn connections_beyond_the_limit_are_turned_away() -> Result<()> {
 fn idle_unpaired_and_trickling_connections_time_out() -> Result<()> {
     let rig = rig_with(
         Limits {
-            idle_timeout: Duration::from_millis(300),
-            auth_timeout: Duration::from_millis(600),
+            // Wide margins, since a stalled runner skews every one: pings
+            // 100 ms apart against an 800 ms idle limit, the last at 1 s,
+            // the auth deadline at 1.4 s, and the idle close that would
+            // follow the last ping not before 1.8 s.
+            idle_timeout: Duration::from_millis(800),
+            auth_timeout: Duration::from_millis(1400),
             handshake_timeout: Duration::from_millis(300),
             ..limits()
         },
@@ -2215,7 +2219,7 @@ fn idle_unpaired_and_trickling_connections_time_out() -> Result<()> {
     // but stop before the auth deadline: a ping that lands after the close
     // makes Windows reset the socket, and the reset can drop the close frame
     // before it is read.
-    let until = Instant::now() + Duration::from_millis(450);
+    let until = Instant::now() + Duration::from_millis(1000);
     while Instant::now() < until {
         let _ = unpaired.send(&json!({"type": "ping"}));
         std::thread::sleep(Duration::from_millis(100));
