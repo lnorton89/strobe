@@ -142,7 +142,7 @@ jobs:
       # block; shellcheck also reads the tracked `.sh` scripts. The pinned
       # install-action has no actionlint, so it is built from its tag with
       # Go, whose checksum database verifies the source.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: shellcheck@0.11.0
       - name: Install actionlint
@@ -165,7 +165,7 @@ jobs:
           toolchain: "1.98.0"
       # A prebuilt, pinned cargo-deny: the version moves deliberately, in a
       # reviewed commit, like an action's SHA.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-deny@0.20.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -244,7 +244,7 @@ jobs:
       # The nextest pilot (D535): Windows is the longest job, and its test
       # step the longest part of it, so this is where per-test times,
       # timeouts and scheduling across test binaries are measured.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-nextest@0.9.151
       # The `package` lane downloads the pinned Electron archive for ANGLE
@@ -427,12 +427,12 @@ jobs:
       # The CLI must be the version of the wasm-bindgen crate in Cargo.lock
       # (build-engine.mjs refuses any other); strobe-conventions' `toolchain`
       # tests fail the build when this line and the lock disagree.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: wasm-bindgen@0.2.129
       # The Node release in site/.nvmrc, with npm's download cache keyed by
       # the lockfile; `npm ci` then installs exactly package-lock.json.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: site/.nvmrc
           cache: npm
