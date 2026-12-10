@@ -7,7 +7,8 @@
 //
 // Dependencies: egui; strobe-scene (ControlBank); strobe-io (MacroSet,
 //               Engine and BankId for the rows' mapping marks);
-//               super::{controls, model, theme, widgets, state}, crate::script
+//               super::{control_layout, controls, model, theme, widgets,
+//               state}, crate::script
 // ============================================================================
 
 //! The control inspector (UI_DESIGN sections 9 to 11, UI_IMPLEMENTATION_PLAN
@@ -36,11 +37,19 @@
 //! Generate controls, and the button to the Editor.
 //!
 //! It also draws the library view's **Controls page** (D291), [`Part::Page`]:
-//! the same groups, the same widgets and the same writes as the Controls
-//! tab, laid out for the main view. The groups flow into as many columns as
-//! [`PAGE_COLUMN`] fits (at most [`PAGE_COLUMNS_MAX`]), each to the
-//! shortest column so far, and the rows are drawn at
+//! the same sections, the same widgets and the same writes as the Controls
+//! tab, laid out for the main view, with the rows drawn at
 //! [`controls::Scale::Touch`].
+//!
+//! **Sections and columns (D820).** The controls are laid out by
+//! [`super::control_layout`]: a section per `UI_GROUP`, and the ungrouped
+//! controls sorted by kind (Sliders, Switches and triggers, Colours, Lists,
+//! XY pads) when there are many of them or the scene names no groups. Each
+//! section is a filled card with its header, collapsed per scene. The
+//! sections flow into columns, one or two in the side panel and up to three
+//! on the page, each to the column the cached placement chose; toggles,
+//! bangs and colours pack into a grid of cells. The layout is rebuilt only
+//! when the scene or the column width changes.
 //!
 //! **Generated controls live where they are missing (D488).** For a scene
 //! with no controls a person wrote, the Controls tab and view offer
@@ -49,14 +58,12 @@
 //! or discards them). A scene with authored controls gets *Add generated
 //! controls* in the Scene tab, as before (D202).
 //!
-//! Every group is a **header over its rows** (D512, which replaced D477's
-//! cards): a hairline under the chevron, name and count, and the rows
-//! (value bars, D510) under it. The bars are themselves raised surfaces,
-//! so a card around them was a box around boxes, and its padding cost a
-//! fifth of the side panel's width. The output controls are a section of
-//! their own under the scene's, a heading with Reset output and a rule,
-//! then a titled group each (master, colour, mirror, audio, limit colours)
-//! that flows into the same columns on the page.
+//! Each section's header is D512's: a chevron, the name in capitals, the
+//! count and the Default and Random actions over a hairline, now inside the
+//! section's card (D820), whose surface sits between the panel and the
+//! rows' raised bars. The output controls are a section of their own under
+//! the scene's, a heading with Reset output and a rule, then a titled card
+//! each (master, colour, mirror, audio, limit colours) in the same columns.
 
 use super::control_layout::{self, CARD_PAD, Item, Layout, Section, Shape};
 use super::controls;

@@ -190,7 +190,7 @@ The side panel is Synesthesia's right column (D283), top to bottom:
 3. The eight fav slots, in reach from every tab as Synesthesia keeps them: an empty slot is a faint outline, a filled one a tile with its scene's colour (D478). A panel under 360 points high moves them to the top of the Presets tab.
 4. Icon tabs, with their names in the tooltips and beside the icons when the panel is wide:
    - Playlist: the loaded show's cues, double-click to jump;
-   - Controls: the scene's controls, a card per UI_GROUP, then the output controls (D477);
+   - Controls: the scene's controls in titled section cards (a card per UI_GROUP, the ungrouped ones sorted by kind), in two columns when the panel is 560 points or wider, then the output controls (D820);
    - Presets: a card of the scene's presets and a Save the controls card (D484);
    - Scene: tags, picture, media, Generate controls and Open in Editor (D471).
 
@@ -204,7 +204,18 @@ While the main view is the Controls view and the panel is docked beside it, the 
 
 ### The Controls view (D291, D477, D479)
 
-The live scene's controls, laid out for the main view and for a finger as much as a mouse: the same groups, rows and actions as the panel's Controls tab (one implementation, `inspector::show` with `Part::Page`), each group a ruled header over its rows (D512), flowed into up to three columns of at least 340 points, 20 points apart, with 30-point value bars and chips (24 at Compact, D510), and larger bangs and XY pad. The output controls follow under their heading, a titled group each in the same columns. The preview, the status strip and the fav slots stay in the side panel beside it.
+The live scene's controls, laid out for the main view and for a finger as much as a mouse: the same sections, rows and actions as the panel's Controls tab (one implementation, `inspector::show` with `Part::Page`), each section a filled card with its header (D820), flowed into up to three columns of at least 340 points, 8 points apart, with 30-point value bars and chips (24 at Compact, D510), and larger bangs and XY pad. The output controls follow under their heading, a titled card each in the same columns. The preview, the status strip and the fav slots stay in the side panel beside it.
+
+### Sections and columns (D820)
+
+How the controls are laid out, in the side panel and on the Controls page alike (`ui::control_layout`):
+
+- **Sections.** One per `UI_GROUP`, in the order the scene names them. Ungrouped controls come first: sorted by kind into Sliders, Switches and triggers, Colours, Lists and XY pads when the scene names no groups (most community scenes) or has more than six ungrouped controls, otherwise one General section. The scene's order is kept inside a section.
+- **Cards.** Each section is a filled card, the M3 surface container a step above the panel and under the rows' raised bars, 8 points of inset, with the header (chevron, name, count, Default, Random) at its top. A click on the header collapses it; collapse is remembered per scene.
+- **Columns.** At least 270 points a column in the side panel (two at most) and 340 on the page (three at most). Each section goes to the column whose estimated height, as if every section were open, is least so far, so collapsing one never moves another. Tab walks a column, then the next.
+- **Grids.** A run of toggles, bangs and colours packs into equal cells (124 points at least in the panel, 156 on the page). A colour cell is the name and a swatch that opens the picker; the hex value shows from 220 points.
+- **No per-frame layout work.** The sections are rebuilt when the scene changes and the placement when the column count or width changes; both live in `UiState`, unsaved.
+- **The essentials never scroll.** Transport, BLACKOUT and the macro strip are the bottom bars; preview, audio meter and fav slots sit above the panel's tabs; the library is the main view. The shell tests check them in view beside a long scene at 1366x768, 1280x720 and 1920x1080.
 
 ## 8. Performance Macros
 
@@ -376,7 +387,7 @@ Do not create a four-button toolbar beside every control.
 
 Descriptions remain hidden until hover/focus/help mode.
 
-As built (D471, D512): each group is a header over its rows, with no card: chevron, name in semibold capitals, count, then Default and a die for Random (dimmed until the pointer is over the header), over a hairline. D477's cards were removed once the rows became value bars, which are raised surfaces themselves. Lock and undo are not built.
+As built (D471, D512, D820): each group is a section card with its header at the top, its rows under it (D820 brought the card back, at 8 points of inset, so sections read apart in columns): chevron, name in semibold capitals, count, then Default and a die for Random (dimmed until the pointer is over the header), over a hairline. D477's cards were removed once the rows became value bars, which are raised surfaces themselves. Lock and undo are not built.
 
 ## 12. Scene library
 
