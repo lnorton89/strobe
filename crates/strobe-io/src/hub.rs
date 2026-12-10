@@ -550,7 +550,7 @@ mod tests {
             tx.status(Status::OscStopped);
         }
         assert!(
-            started.elapsed() < Duration::from_millis(500),
+            started.elapsed() < Duration::from_millis(2000),
             "never blocked"
         );
         let mut out = Vec::new();

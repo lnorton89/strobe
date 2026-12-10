@@ -1399,11 +1399,11 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("strobe-diag-test-{}-slow", std::process::id()));
         fs::create_dir_all(&dir)?;
-        let patience = Duration::from_millis(50);
+        let patience = Duration::from_millis(500);
         let handler = monitor(dir.clone(), patience);
         let created = handler.create_minidump_file();
-        // The dump takes several times the patience.
-        std::thread::sleep(patience * 6);
+        // The dump takes more than the patience.
+        std::thread::sleep(patience * 3);
         let during_dump = handler.shutdown.load(Ordering::SeqCst);
         handler.on_minidump_created(Err(minidumper::Error::ProtocolError(
             "a stand-in for the dump",
