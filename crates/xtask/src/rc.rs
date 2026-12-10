@@ -96,16 +96,18 @@ pub(crate) fn run(args: &Args) -> Result<()> {
             "the release candidate is a Windows package; run this on the Windows machine under test"
         );
     }
-    // Each run's evidence starts empty; absent is fine.
-    let _ = std::fs::remove_dir_all(&args.out);
-    std::fs::create_dir_all(&args.out)?;
+    // Each run's evidence starts empty: an earlier run's that cannot be
+    // removed would be mistaken for this one's.
+    package::fresh_dir(&args.out)?;
     let mut failures = 0;
 
     println!("==> checking the package");
-    let work = package::scratch("rc");
+    // Deleted when the run ends, however it ends; the program inside it
+    // runs until the crash step is done.
+    let work = package::Scratch::new("rc")?;
     let checked = package::check(
         &CheckArgs::new(args.zip.clone(), Some(args.symbols.clone())),
-        &work,
+        work.path(),
     )?;
     failures += checked.problems.len();
     for line in &checked.problems {
@@ -140,7 +142,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
         json!({ "run": false })
     } else {
         println!("==> an injected crash, symbolicated");
-        let pdb = find_pdb(&work)?;
+        let pdb = find_pdb(work.path())?;
         let result = crash(&exe, &args.out.join("crash"), &pdb)?;
         failures += usize::from(result["ok"] != json!(true));
         result
@@ -258,8 +260,7 @@ fn gl_line(log: &str) -> Option<String> {
 
 /// The PDB from the unpacked symbols zip, beside the package's work folder.
 fn find_pdb(work: &Path) -> Result<PathBuf> {
-    let symbols = PathBuf::from(format!("{}-symbols", work.display()));
-    let mut pending = vec![symbols];
+    let mut pending = vec![package::unpacked_symbols(work)];
     while let Some(folder) = pending.pop() {
         for entry in std::fs::read_dir(&folder)?.filter_map(Result::ok) {
             let path = entry.path();

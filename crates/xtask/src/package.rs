@@ -158,8 +158,7 @@ pub(crate) fn package(args: &PackageArgs) -> Result<(PathBuf, PathBuf)> {
     let symbols = args.out.join(format!("{name}-symbols"));
     for folder in [&staging, &symbols] {
         // A leftover from an earlier run must not slip into this package.
-        let _ = std::fs::remove_dir_all(folder);
-        std::fs::create_dir_all(folder)?;
+        fresh_dir(folder)?;
     }
 
     copy(&bin_dir.join("strobe.exe"), &staging.join("strobe.exe"))?;
@@ -195,8 +194,9 @@ pub(crate) fn package(args: &PackageArgs) -> Result<(PathBuf, PathBuf)> {
     let zip = args.out.join(format!("{name}.zip"));
     let symbols_zip = args.out.join(format!("{name}-symbols.zip"));
     for (folder, archive) in [(&name, &zip), (&format!("{name}-symbols"), &symbols_zip)] {
-        // tar adds to an existing archive; absent is as good as removed.
-        let _ = std::fs::remove_file(archive);
+        // tar adds to an existing archive, so one that cannot be removed
+        // would carry the last package's files into this one.
+        remove_file_if_present(archive)?;
         tar(&["-a", "-c", "-f"], archive, &args.out, Some(folder))?;
     }
     Ok((zip, symbols_zip))
@@ -206,6 +206,40 @@ pub(crate) fn package(args: &PackageArgs) -> Result<(PathBuf, PathBuf)> {
 /// Spout's library (D576).
 fn native_files(manifest: &serde_json::Value) -> Result<Vec<(String, String)>> {
     native::pinned_files(manifest)
+}
+
+/// Makes `dir` an empty folder, removing whatever an earlier run left
+/// there. A leftover that cannot be removed (a file still open in another
+/// program, on Windows) is an error: reusing the folder would put the
+/// earlier run's files into this one's package.
+pub(crate) fn fresh_dir(dir: &Path) -> Result<()> {
+    fresh_dir_with(dir, |dir| std::fs::remove_dir_all(dir))
+}
+
+/// [`fresh_dir`] with the removal given, so a test can make it fail.
+fn fresh_dir_with(dir: &Path, remove: impl Fn(&Path) -> std::io::Result<()>) -> Result<()> {
+    match remove(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => bail!(
+            "cannot clear {} from an earlier run ({error}); close whatever has a file in it open, or remove it by hand",
+            dir.display()
+        ),
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))
+}
+
+/// Removes `file`, which may not exist; one that exists and stays is an
+/// error.
+fn remove_file_if_present(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => bail!(
+            "cannot remove {} from an earlier run ({error})",
+            file.display()
+        ),
+    }
 }
 
 /// Copies one file, naming it on failure.
@@ -262,7 +296,8 @@ pub(crate) struct Checked {
 
 /// `cargo xtask package-check`: fails on any problem.
 pub(crate) fn run_check(args: &CheckArgs) -> Result<()> {
-    let checked = check(args, &scratch("package-check"))?;
+    let work = Scratch::new("package-check")?;
+    let checked = check(args, work.path())?;
     for line in &checked.passed {
         println!("ok       {line}");
     }
@@ -280,12 +315,53 @@ pub(crate) fn run_check(args: &CheckArgs) -> Result<()> {
     Ok(())
 }
 
-/// A fresh folder in the system temp directory, outside the checkout.
-pub(crate) fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("strobe-{name}-{}", std::process::id()));
-    // Fresh each time; a leftover from a crashed run is not this run's.
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+/// A folder of its own in the system temp directory, outside the checkout,
+/// deleted when this is dropped: at the end of the check, or on the way out
+/// of an error. `package-check` and `rc` unpack a whole release into one,
+/// and used to leave every one of them behind.
+pub(crate) struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    /// A new, empty folder named after `name`, this process and the time,
+    /// so neither a leftover from a crashed run nor another check running
+    /// at the same moment shares it.
+    pub(crate) fn new(name: &str) -> Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let path =
+            std::env::temp_dir().join(format!("strobe-{name}-{}-{nanos:x}", std::process::id()));
+        fresh_dir(&path)?;
+        Ok(Self { path })
+    }
+
+    /// The folder.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A drop cannot fail the run, so a folder that stays is said, with
+        // where it is, rather than left without a word.
+        if let Err(error) = std::fs::remove_dir_all(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "warning: could not delete the temporary folder {} ({error})",
+                self.path.display()
+            );
+        }
+    }
+}
+
+/// Where in a check's work folder the package, its symbols and the
+/// `--diagnose` run go: one folder, so one [`Scratch`] deletes all three.
+pub(crate) fn unpacked_symbols(work: &Path) -> PathBuf {
+    work.join("symbols")
 }
 
 /// Unpacks `args.zip` (and its symbols) into `work` and checks it.
@@ -293,10 +369,11 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
     if !cfg!(windows) {
         bail!("the package is a Windows package; check it on Windows");
     }
-    std::fs::create_dir_all(work)?;
-    tar(&["-x", "-f"], &args.zip, work, None)
+    let package = work.join("package");
+    fresh_dir(&package)?;
+    tar(&["-x", "-f"], &args.zip, &package, None)
         .with_context(|| format!("cannot unpack {}", args.zip.display()))?;
-    let tops: Vec<PathBuf> = std::fs::read_dir(work)?
+    let tops: Vec<PathBuf> = std::fs::read_dir(&package)?
         .filter_map(Result::ok)
         .map(|e| e.path())
         .collect();
@@ -421,10 +498,8 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
 
     // The symbols belong to this program.
     if let Some(symbols) = &args.symbols {
-        let unpacked = PathBuf::from(format!("{}-symbols", work.display()));
-        // A leftover from an earlier check is not this one's; absent is fine.
-        let _ = std::fs::remove_dir_all(&unpacked);
-        std::fs::create_dir_all(&unpacked)?;
+        let unpacked = unpacked_symbols(work);
+        fresh_dir(&unpacked)?;
         tar(&["-x", "-f"], symbols, &unpacked, None)
             .with_context(|| format!("cannot unpack {}", symbols.display()))?;
         let pdb = find(&unpacked, "strobe.pdb");
@@ -451,7 +526,7 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
     }
 
     // It runs, from where a user would unpack it.
-    let diag = PathBuf::from(format!("{}-diag", work.display()));
+    let diag = work.join("diag");
     match run_diagnose(&exe, &diag) {
         Ok(report) => {
             let pinned = report
@@ -881,16 +956,73 @@ mod tests {
 
     #[test]
     fn a_file_that_is_not_a_pe_or_a_pdb_is_refused() -> Result<()> {
-        let dir = scratch("not-pe");
-        std::fs::create_dir_all(&dir)?;
-        let file = dir.join("x.bin");
+        let dir = Scratch::new("not-pe")?;
+        let file = dir.path().join("x.bin");
         std::fs::write(&file, b"MZ but nothing else")?;
         let not_pe = codeview(&file).is_err();
         let not_pdb = pdb_guid(&file).is_err();
-        // Scratch space; a leftover is harmless.
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(not_pe, "a short file is not a PE");
         assert!(not_pdb, "nor a PDB");
+        Ok(())
+    }
+
+    /// The folders `package-check` and `rc` unpack into are deleted when
+    /// the check is done, and when it fails part-way (R-09).
+    #[test]
+    fn a_scratch_folder_is_deleted_even_when_the_check_fails() -> Result<()> {
+        fn failing_check(work: &Path) -> Result<()> {
+            std::fs::create_dir_all(work.join("package").join("strobe"))?;
+            std::fs::write(work.join("package").join("strobe").join("strobe.exe"), b"x")?;
+            bail!("a problem part-way through")
+        }
+        let kept = {
+            let work = Scratch::new("guard")?;
+            let path = work.path().to_path_buf();
+            let outcome = failing_check(work.path());
+            assert!(outcome.is_err(), "the stand-in check fails");
+            path
+        };
+        assert!(!kept.exists(), "{} was left behind", kept.display());
+        Ok(())
+    }
+
+    #[test]
+    fn two_scratch_folders_never_share_a_path() -> Result<()> {
+        let first = Scratch::new("unique")?;
+        let second = Scratch::new("unique")?;
+        assert_ne!(first.path(), second.path(), "each check has its own");
+        Ok(())
+    }
+
+    /// A staging folder that cannot be cleared is an error, not a folder
+    /// silently reused with the last package's files in it (R-09).
+    #[test]
+    fn a_staging_folder_that_cannot_be_cleared_fails_the_package() -> Result<()> {
+        let dir = Scratch::new("stuck")?;
+        let staging = dir.path().join("strobe-v0.0.0-x86_64-pc-windows-msvc");
+        std::fs::create_dir_all(&staging)?;
+        std::fs::write(staging.join("stale.dll"), b"from an earlier run")?;
+        let refused = |_: &Path| -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "in use by another process",
+            ))
+        };
+        let outcome = fresh_dir_with(&staging, refused);
+        let error = match outcome {
+            Ok(()) => bail!("a folder that could not be cleared was reused"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(
+            error.contains("cannot clear") && error.contains("in use"),
+            "the error says what and why: {error}"
+        );
+        // Absent is as good as cleared, and a cleared folder is empty.
+        fresh_dir(&staging)?;
+        assert_eq!(std::fs::read_dir(&staging)?.count(), 0, "empty after");
+        let gone = dir.path().join("never-made");
+        fresh_dir(&gone)?;
+        assert!(gone.is_dir(), "an absent folder is made");
         Ok(())
     }
 
