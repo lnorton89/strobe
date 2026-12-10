@@ -119,11 +119,14 @@ struct Card {
     hover: Option<String>,
 }
 
+/// The cards drawn from one evaluation, with it.
+type KeptCards = (Rc<Evaluated>, Rc<[Card]>);
+
 thread_local! {
     /// The cards drawn from one [`Remote::evaluated`]: rebuilt only when
     /// that is (a new handle), so a frame with nothing changed copies no
     /// macro and formats no tooltip (D800).
-    static CARDS: std::cell::RefCell<Option<(Rc<Evaluated>, Rc<[Card]>)>> =
+    static CARDS: std::cell::RefCell<Option<KeptCards>> =
         const { std::cell::RefCell::new(None) };
 }
 

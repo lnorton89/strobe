@@ -972,7 +972,7 @@ fn slider_row(
         .as_deref()
         .is_some_and(|pins| pins.pinned.contains(&def.name));
     let marks = marks_of(pins, index);
-    let mark = mark_text(&marks);
+    let mark = mark_text(marks);
     let spec = Bar {
         label: &name,
         min,
@@ -986,7 +986,7 @@ fn slider_row(
     };
     let modified = (value - default).abs() > (max - min).abs() * 0.001;
     let (response, out) = bar(ui, theme, index, &spec, &mut value);
-    let response = bar_tip(response, def, &spec, &marks);
+    let response = bar_tip(response, def, &spec, marks);
     if row_menu(&response, def, modified, pins) || out.reset {
         bank.set_default(index);
     } else if out.changed {
@@ -1020,7 +1020,7 @@ fn toggle_row(
         &name,
         scale,
         switch.x,
-        mark_text(&marks).as_deref(),
+        mark_text(marks).as_deref(),
         // The row is the switch: Tab stops on it, Space flips it.
         Sense::click(),
     );
@@ -1050,7 +1050,7 @@ fn toggle_row(
         half - 2.0,
         theme::rgb(theme.text.lerp(theme.text_on_accent, t)),
     );
-    let response = row_tip(response, def, &marks);
+    let response = row_tip(response, def, marks);
     let at_default = (def.normalize(0, def.default[0]) >= 0.5) == on;
     if row_menu(&response, def, !at_default, pins) {
         bank.set_default(index);
@@ -1221,7 +1221,7 @@ fn bang_row(
     }
     // The mark at the right end, clear of the name in the middle.
     let marks = marks_of(pins, index);
-    if let Some(mark) = mark_text(&marks) {
+    if let Some(mark) = mark_text(marks) {
         // Where the mark ends is not needed: nothing is drawn left of it.
         let _ = paint_mark(
             ui,
@@ -1241,7 +1241,7 @@ fn bang_row(
         radius,
     );
     pin_menu(&response, def, pins);
-    if row_tip(response, def, &marks).clicked() {
+    if row_tip(response, def, marks).clicked() {
         bank.press(index);
     }
 }
@@ -1335,7 +1335,7 @@ fn xy_row(
         &name,
         scale,
         READOUT,
-        mark_text(&marks).as_deref(),
+        mark_text(marks).as_deref(),
         // The pad below is the Tab stop; the row only carries the menu.
         Sense::CLICK,
     );
@@ -1350,7 +1350,7 @@ fn xy_row(
             theme.text_muted
         }),
     );
-    if row_menu(&row_tip(row, def, &marks), def, modified, pins) {
+    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
         bank.set_default(index);
     }
     let pad = scale.pad_size(ui.available_width());
@@ -1443,7 +1443,7 @@ fn color_row(
         &name,
         scale,
         swatch_size.x + HEX_ROOM,
-        mark_text(&marks).as_deref(),
+        mark_text(marks).as_deref(),
         // The swatch is the Tab stop; the row only carries the menu.
         Sense::CLICK,
     );
@@ -1467,7 +1467,7 @@ fn color_row(
         bank.set(index, None, &rgb);
     }
     let modified = (0..3).any(|c| def.default[c] != v[c]);
-    if row_menu(&row_tip(row, def, &marks), def, modified, pins) {
+    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
         bank.set_default(index);
     }
 }
@@ -1517,7 +1517,7 @@ fn dropdown_row(
     let height = scale.bar_height(theme::density());
     let name = super::cache::display_name(&def.name);
     let marks = marks_of(pins, index);
-    let mark = mark_text(&marks);
+    let mark = mark_text(marks);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let natural: Vec<f32> = def
         .labels
@@ -1583,7 +1583,7 @@ fn dropdown_row(
         }
     };
     let modified = (def.default[0] - v).abs() > f32::EPSILON;
-    if row_menu(&row_tip(row, def, &marks), def, modified, pins) {
+    if row_menu(&row_tip(row, def, marks), def, modified, pins) {
         bank.set_default(index);
     }
 }

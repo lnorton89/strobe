@@ -54,6 +54,9 @@ const MAX_STYLES: usize = 64;
 /// them.
 pub type Groups = [(Option<String>, Vec<usize>)];
 
+/// One bank's group order, by the definitions it was worked out from.
+type KeptGroups = (Arc<[ControlDef]>, Rc<Groups>);
+
 /// A style with its spacing set, by the style it was derived from.
 struct Derived {
     base: Arc<Style>,
@@ -73,7 +76,7 @@ struct Marks {
 thread_local! {
     static NAMES: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
     static UPPER: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
-    static GROUPS: RefCell<Vec<(Arc<[ControlDef]>, Rc<Groups>)>> = const { RefCell::new(Vec::new()) };
+    static GROUPS: RefCell<Vec<KeptGroups>> = const { RefCell::new(Vec::new()) };
     static MARKS: RefCell<Vec<Marks>> = const { RefCell::new(Vec::new()) };
     static STYLES: RefCell<Vec<Derived>> = const { RefCell::new(Vec::new()) };
 }
