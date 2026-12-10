@@ -151,4 +151,40 @@ mod tests {
             "integer literal in a float context: {offenders:?}"
         );
     }
+
+    #[test]
+    fn no_ternary_arm_reads_a_texture_or_takes_a_derivative() {
+        // Only one arm of `?:` runs, so a quad that straddles the condition
+        // (a picture's edge) takes a derivative, or the implicit one a
+        // `texture()` read takes for its mip level, in divergent flow, where
+        // GLSL leaves it undefined and FXC (ANGLE's D3D11 path) may refuse or
+        // flatten it. Read first, then choose.
+        const GRADIENT: &[&str] = &[
+            "texture(",
+            "dFdx(",
+            "dFdy(",
+            "fwidth(",
+            "_edgeDetect",
+            "strobe_tap(",
+            "strobe_mediaAt(",
+            "_loadMedia(",
+            "_loadImage(",
+            "_textureMedia(",
+            "_textureImage(",
+        ];
+        let offenders: Vec<(usize, &str)> = LIBRARY
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let code = line.split("//").next().unwrap_or_default();
+                code.split_once('?')
+                    .is_some_and(|(_, arms)| GRADIENT.iter().any(|token| arms.contains(token)))
+            })
+            .map(|(index, line)| (index + 1, line))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "a texture read or derivative inside a ternary arm: {offenders:?}"
+        );
+    }
 }
