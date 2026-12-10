@@ -48,6 +48,7 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Rect, Response, Sense, Stroke, StrokeKind, TextStyle,
     Ui, Vec2,
 };
+use std::sync::Arc;
 
 /// How far a hover animation has progressed, 0..=1, eased.
 #[must_use]
@@ -704,7 +705,7 @@ const STATUS_TINT: u8 = 38;
 /// label in the small face: a filled `fill` pill, or a status wash.
 fn display_chip(ui: &mut Ui, chip: egui_material3::MaterialChip<'_>) -> Response {
     ui.scope(|ui| {
-        ui.style_mut().override_text_style = Some(TextStyle::Small);
+        super::cache::small_text(ui);
         ui.add(chip)
     })
     .inner
@@ -745,12 +746,12 @@ pub fn status_chip(ui: &mut Ui, icon: Icon, text: &str, color: Rgb) -> Response 
 /// that has no room rather than draw it under its neighbours.
 #[must_use]
 pub fn status_chip_width(ui: &mut Ui, text: &str) -> f32 {
-    let saved = ui.style().override_text_style.clone();
-    ui.style_mut().override_text_style = Some(TextStyle::Small);
+    let saved = Arc::clone(ui.style());
+    super::cache::small_text(ui);
     let width = status_material_chip(Icon::Info, text, Rgb::new(0, 0, 0))
         .desired_size(ui)
         .x;
-    ui.style_mut().override_text_style = saved;
+    ui.set_style(saved);
     width
 }
 
