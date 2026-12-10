@@ -1194,6 +1194,11 @@ fn bang_row(
         theme.text
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
+    // The name is cached (D800); the one copy left is the owned `String`
+    // every egui text layout takes (`layout_no_wrap`, `layout_job`: there is
+    // no borrowed form), as a label's is. Keeping the galley itself across
+    // frames was ruled out in D800: one kept over a font-atlas rebuild draws
+    // stale glyphs.
     let label = painter.layout_no_wrap(
         super::cache::uppercase(&super::cache::display_name(&def.name)).to_string(),
         super::fonts::strong(font.size),

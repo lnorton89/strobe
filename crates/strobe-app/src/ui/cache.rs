@@ -92,6 +92,9 @@ fn interned(
         if let Some(kept) = cache.get(text) {
             return Rc::clone(kept);
         }
+        // Full: start again rather than track which strings are in use. A
+        // refill costs one frame its names; a show uses a few hundred, so it
+        // fills only across many scenes, and never grows without bound.
         if cache.len() >= MAX_TEXTS {
             cache.clear();
         }
@@ -231,6 +234,50 @@ mod tests {
         assert_eq!(&*first, "Vertical mirror", "the display form");
         assert!(Rc::ptr_eq(&first, &again), "the same string, not a copy");
         assert_eq!(&*uppercase("Feedback"), "FEEDBACK", "capitals");
+        Ok(())
+    }
+
+    #[test]
+    fn the_marks_are_kept_until_a_mapping_changes() -> Result<()> {
+        let raw: strobe_scene::json::RawControl =
+            serde_json::from_str(r#"{ "NAME": "speed", "TYPE": "slider" }"#)?;
+        let bank = ControlBank::new(vec![ControlDef::from_raw(&raw)?])?;
+        let mut engine = Engine::default();
+        let mut made = 0;
+        let mut marks = |engine: &Engine| {
+            mapping_marks(engine, BankId::Scene, Some(&bank), |bank| {
+                made += 1;
+                vec![Vec::new(); bank.defs().len()]
+            })
+        };
+        let first = marks(&engine);
+        let again = marks(&engine);
+        assert!(
+            Rc::ptr_eq(&first, &again),
+            "nothing changed: the same marks"
+        );
+        engine.mappings.push(strobe_io::Mapping::new(
+            strobe_io::Source::MidiCc {
+                device: None,
+                channel: 1,
+                controller: 21,
+            },
+            strobe_io::Target::control("speed"),
+        ));
+        let mapped = marks(&engine);
+        assert!(
+            !Rc::ptr_eq(&first, &mapped),
+            "a new mapping makes them again"
+        );
+        if let Some(mapping) = engine.mappings.first_mut() {
+            mapping.enabled = false;
+        }
+        let switched_off = marks(&engine);
+        assert!(
+            !Rc::ptr_eq(&mapped, &switched_off),
+            "switching a mapping off makes them again"
+        );
+        assert_eq!(made, 3, "made three times, for three different engines");
         Ok(())
     }
 

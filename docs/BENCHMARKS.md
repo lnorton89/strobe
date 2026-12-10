@@ -71,15 +71,17 @@ Heap allocations a steady frame of the control window makes on the UI
 thread, counted by `allocation-counter` around each headless shell pass
 (`ui/shell_tests.rs`, `steady_frames_stay_under_their_allocation_ceilings`):
 1366x768, a scene playing, macros pinned on the strip, frames 20 to 40 of
-40. The debug test build, which is what the ceiling test checks. Before is
+40. The debug test build, which is what the ceiling test checks. Steady
+frames vary by 9 (egui's housekeeping); each ceiling is the worst frame
+plus about 20, less than any one cache costs when it stops hitting. Before is
 master at 7254faa.
 
 | State | Before | After | Ceiling |
 |---|---:|---:|---:|
-| Perform (play view and side panel) | 1335 | 862 | 950 |
-| Library (grid and side panel) | 1709 | 1186 | 1300 |
-| Playlist (timeline and side panel) | 1605 | 1107 | 1220 |
-| Settings (Output page) | 1334 | 990 | 1090 |
+| Perform (play view and side panel) | 1335 | 862 | 890 |
+| Library (grid and side panel) | 1709 | 1186 | 1215 |
+| Playlist (timeline and side panel) | 1605 | 1107 | 1135 |
+| Settings (Output page) | 1334 | 990 | 1020 |
 
 The attribution comes from valgrind's DHAT on the same test binary, with
 `FRAMES` in that test raised to 200-400 locally so that start-up is noise:

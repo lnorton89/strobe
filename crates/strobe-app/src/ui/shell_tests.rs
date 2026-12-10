@@ -1660,12 +1660,15 @@ fn every_state_draws_at_every_size_without_overflowing_the_window() -> Result<()
 /// on the UI thread (D800).
 ///
 /// The ceilings are what the states measured once Strobe's own per-frame
-/// allocations were gone (docs/BENCHMARKS.md, 2026-12-10), plus about a
-/// tenth for drift between platforms and egui patch releases. Nearly all of
-/// what is left is egui's own: an owned string per label, a layout job per
-/// piece of text, a child `Ui` per scope. A new `format!`, `collect` or
-/// cloned list on the paint path shows up here first. A ceiling that an
-/// egui upgrade breaks is re-measured with
+/// allocations were gone (docs/BENCHMARKS.md, 2026-12-10): the worst steady
+/// frame plus about 20. That is less than any one cache costs when it stops
+/// hitting (a spacing style is about 14 a row that sets one, the group order
+/// about 30, the display names two a row, the strip's evaluation about 70),
+/// so a cache that misses every frame fails here. Nearly all of what is
+/// left is egui's own: an owned string per label, a layout job per piece of
+/// text, a child `Ui` per scope. A new `format!`, `collect` or cloned list
+/// on the paint path shows up here first. A ceiling that an egui upgrade
+/// breaks is re-measured with
 /// `cargo test -p strobe-app --lib steady_frames -- --nocapture` and the
 /// new numbers recorded in BENCHMARKS.md, not raised blindly.
 const STEADY_STATES: [(&str, Scenario, u64); 4] = [
@@ -1677,7 +1680,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        950,
+        890,
     ),
     (
         "Library",
@@ -1686,7 +1689,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1300,
+        1215,
     ),
     (
         "Playlist",
@@ -1697,7 +1700,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1220,
+        1135,
     ),
     (
         "Settings",
@@ -1707,7 +1710,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1090,
+        1020,
     ),
 ];
 
@@ -1731,10 +1734,14 @@ fn steady_frames_stay_under_their_allocation_ceilings() -> Result<()> {
              (D800): find it with valgrind's DHAT (docs/BENCHMARKS.md)."
         );
         // Steady means steady: a frame that allocates more each time is a
-        // cache that never hits, or a list that grows.
+        // list that grows. egui does some housekeeping every few frames (9
+        // allocations when measured), so the spread has a fixed allowance,
+        // not one that scales with the count.
+        const SPREAD: u64 = 24;
         assert!(
-            most - least <= most / 20,
-            "{state}: steady frames ranged {least} to {most} allocations"
+            most - least <= SPREAD,
+            "{state}: steady frames ranged {least} to {most} allocations, more \
+             than {SPREAD} apart"
         );
     }
     Ok(())

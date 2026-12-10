@@ -1141,6 +1141,42 @@ mod tests {
             !std::rc::Rc::ptr_eq(&added, &with_presets),
             "new preset names are a change"
         );
+        remote.engine.arm_new(Target::Macro {
+            id: remote.engine.macros.all().first().map_or(0, |m| m.id),
+        });
+        let armed = remote.evaluated(Some(&other_scene), None, &presets);
+        assert!(
+            !std::rc::Rc::ptr_eq(&with_presets, &armed),
+            "arming learn is a change"
+        );
+        assert_eq!(
+            armed.macros.first().map(|r| r.state),
+            Some(State::Learning),
+            "and the macro shows it is learning"
+        );
+        remote.engine.cancel_learn();
+        let unarmed = remote.evaluated(Some(&other_scene), None, &presets);
+        assert!(
+            !std::rc::Rc::ptr_eq(&armed, &unarmed),
+            "cancelling learn is a change"
+        );
+        remote.favs.set(
+            0,
+            strobe_scene::preset::Fav {
+                scene: "aurora".into(),
+                preset: None,
+            },
+        );
+        let with_fav = remote.evaluated(Some(&other_scene), None, &presets);
+        assert!(
+            !std::rc::Rc::ptr_eq(&unarmed, &with_fav),
+            "a fav slot filled is a change"
+        );
+        let still = remote.evaluated(Some(&other_scene), None, &presets);
+        assert!(
+            std::rc::Rc::ptr_eq(&with_fav, &still),
+            "and with nothing more changed, kept again"
+        );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
