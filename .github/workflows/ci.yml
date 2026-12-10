@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    # `master` is the default branch; agent work lands on claude/*
-    # branches first, which must be checked on every push too.
-    branches: [master, "claude/**"]
+    # `master` is the default branch. A branch is checked by its pull
+    # request: a push trigger for it too ran the whole workflow twice for
+    # every push, once per event, in two concurrency groups (D850).
+    branches: [master]
   pull_request:
   workflow_dispatch:
   # release.yml runs this whole workflow on the tagged commit before it
@@ -66,6 +67,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
       site: ${{ steps.diff.outputs.site }}
+      package: ${{ steps.diff.outputs.package }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +81,7 @@ jobs:
         shell: bash
         run: |
           if [ "$EVENT" != "pull_request" ]; then
-            { echo "code=true"; echo "site=true"; } >> "$GITHUB_OUTPUT"; exit 0
+            { echo "code=true"; echo "site=true"; echo "package=true"; } >> "$GITHUB_OUTPUT"; exit 0
           fi
           changed=$(git diff --name-only "$BASE...$HEAD")
           printf '%s\n' "$changed"
@@ -95,6 +97,16 @@ jobs:
             echo "site=true" >> "$GITHUB_OUTPUT"
           else
             echo "site=false" >> "$GITHUB_OUTPUT"
+          fi
+          # What the package is made from beyond the code clippy and the
+          # tests already compile: the packager, the app's resources and
+          # build script, the pinned native files, the toolchain and the
+          # workflows. Only then does a pull request build and check the
+          # release zip; master builds it on every push (D850).
+          if printf '%s\n' "$changed" | grep -qE '^(crates/xtask/|crates/strobe-app/(build\.rs|Cargo\.toml)$|assets/|scripts/|scenes/|\.github/workflows/|\.config/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|THIRD_PARTY\.md$|LICENSE|README\.md$)'; then
+            echo "package=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "package=false" >> "$GITHUB_OUTPUT"
           fi
 
   docs:
@@ -281,11 +293,17 @@ jobs:
         env:
           STROBE_REQUIRE_RESOURCES: "1"
           SHIPPING: ${{ !inputs.ref && ((github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch') }}
+          PACKAGE: ${{ needs.changes.outputs.package }}
         run: |
           if [ "$SHIPPING" = "true" ]; then
             cargo --locked xtask ci --strict lint check test build package --nextest --shipping
-          else
+          elif [ "$PACKAGE" = "true" ]; then
             cargo --locked xtask ci --strict lint check test build package --nextest
+          else
+            # The optimised build and the release zip are about half this
+            # job; a change none of whose files feed the package skips them
+            # (D850). Master's push still builds and checks both.
+            cargo --locked xtask ci --strict lint check test --nextest
           fi
       # Where the time went: each test's duration (JUnit) and each crate's
       # build (cargo's timings report), kept for comparing runs (D535).
@@ -348,6 +366,11 @@ jobs:
         with:
           key: linux-fast
           save-if: ${{ !inputs.ref }}
+      # nextest runs every test binary's tests in parallel where `cargo
+      # test` runs the binaries one after another (D850, after D535's pilot).
+      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-nextest@0.9.151
       # Mesa's software rasteriser behind surfaceless EGL: a real GLSL
       # compiler for both desktop GL 3.3 core (the native path) and GLES 3.0
       # (the dialect the ANGLE path speaks), with no display and no GPU,
@@ -362,7 +385,7 @@ jobs:
       # rasterisation, so results.md's timings are not a GPU's, but the
       # images are a pure function of time, so a reviewer can open the
       # contact sheet from any pull request.
-      - run: cargo --locked xtask ci --strict check test render
+      - run: cargo --locked xtask ci --strict check test render --nextest
       # `!cancelled()` rather than the default success(): a run where one
       # scene broke is exactly the run whose other frames you want to see.
       - name: Upload frames (desktop GL)
