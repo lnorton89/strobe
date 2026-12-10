@@ -101,14 +101,22 @@ function XyPad({
   );
 }
 
-function Control({ control, set }: { control: ControlJson; set: SetControl }) {
+function Control({
+  control,
+  set,
+  prefix,
+}: {
+  control: ControlJson;
+  set: SetControl;
+  prefix: string;
+}) {
   const type = control.TYPE.split(" ")[0] ?? "slider";
   const dims = controlDims(control.TYPE);
   const value = control.VALUE ?? list(control.DEFAULT, dims, 0);
   const min = list(control.MIN, dims, 0);
   const max = list(control.MAX, dims, 1);
   const name = control.NAME;
-  const id = `control-${name}`;
+  const id = `${prefix}-${name}`;
   const title = control.DESCRIPTION;
 
   switch (type) {
@@ -216,9 +224,12 @@ function Control({ control, set }: { control: ControlJson; set: SetControl }) {
 export default function ControlsPanel({
   controls,
   set,
+  prefix = "control",
 }: {
   controls: ControlJson[];
   set: SetControl;
+  /** Keeps element ids apart when two panels can name the same control. */
+  prefix?: string;
 }) {
   if (controls.length === 0) {
     return (
@@ -240,7 +251,7 @@ export default function ControlsPanel({
         <section key={group || "-"} className="border-b border-hairline px-4 py-2">
           {group ? <h3 className={`${LABEL} mb-1 text-bright`}>{group}</h3> : null}
           {members.map((control) => (
-            <Control key={control.NAME} control={control} set={set} />
+            <Control key={control.NAME} control={control} set={set} prefix={prefix} />
           ))}
         </section>
       ))}

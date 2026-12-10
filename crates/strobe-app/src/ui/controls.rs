@@ -151,6 +151,11 @@ impl Scale {
         }
     }
 
+    /// The xy pad's height under a row `width` wide.
+    pub fn pad_height(self, width: f32) -> f32 {
+        self.pad_size(width).y
+    }
+
     /// A bang button's height at `density`.
     pub const fn button_height(self, density: Density) -> f32 {
         match (self, density) {
@@ -1438,6 +1443,10 @@ fn color_row(
     // A property row with the swatch at its right end and the hex value
     // before it (D510). The swatch opens the picker.
     const HEX_ROOM: f32 = 64.0;
+    // A grid cell (D820) is too narrow for the hex value as well as the
+    // name: the swatch alone, and the hex in its picker.
+    const HEX_FROM: f32 = 220.0;
+    let hex = ui.available_width() >= HEX_FROM;
     let height = scale.bar_height(theme::density());
     let swatch_size = Vec2::new((height * 1.6).round(), height - 8.0);
     let name = super::cache::display_name(&def.name);
@@ -1447,25 +1456,27 @@ fn color_row(
         theme,
         &name,
         scale,
-        swatch_size.x + HEX_ROOM,
+        swatch_size.x + if hex { HEX_ROOM } else { 0.0 },
         mark_text(marks).as_deref(),
         // The swatch is the Tab stop; the row only carries the menu.
         Sense::CLICK,
     );
     let slot = right_slot(row.rect, swatch_size);
     let channel = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-    ui.painter().text(
-        egui::pos2(slot.left() - SPACE_SM, row.rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        format!(
-            "#{:02X}{:02X}{:02X}",
-            channel(v[0]),
-            channel(v[1]),
-            channel(v[2])
-        ),
-        egui::TextStyle::Small.resolve(ui.style()),
-        theme::rgb(theme.text_muted),
-    );
+    if hex {
+        ui.painter().text(
+            egui::pos2(slot.left() - SPACE_SM, row.rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            format!(
+                "#{:02X}{:02X}{:02X}",
+                channel(v[0]),
+                channel(v[1]),
+                channel(v[2])
+            ),
+            egui::TextStyle::Small.resolve(ui.style()),
+            theme::rgb(theme.text_muted),
+        );
+    }
     let mut rgb = v;
     let picked = ui.put(slot, |ui: &mut Ui| swatch(ui, theme, &mut rgb, swatch_size));
     if describe(picked, def).changed() {

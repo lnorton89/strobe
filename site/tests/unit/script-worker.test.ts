@@ -226,3 +226,80 @@ describe("the script worker", () => {
     }
   });
 });
+
+describe("meta controls in the script worker (D841)", () => {
+  const META = [
+    { name: "brightness", dims: 1, group: "color", aliases: [] },
+    { name: "hue", dims: 1, group: "color", aliases: [] },
+    { name: "vert_mirror", dims: 1, group: "mirror", aliases: ["horizontal_mirror"] },
+    { name: "low_color", dims: 3, group: "limit colors", aliases: ["limit_low"] },
+  ];
+
+  it("routes meta/ names and bank: meta to the meta bank, as the native host does", () => {
+    const { post } = startWorker();
+    post({
+      type: "load",
+      source: `function update() {
+        setControl("meta/brightness", 0.25);
+        setControl("hue", 0.8, { bank: "meta" });
+        setControlNormalized("meta/Vert Mirror", 1);
+        setControl("meta/Horizontal Mirror", 1);
+        setControl("meta/low_color", 0.9, { dimension: 1 });
+        defaultControl("meta/brightness");
+        defaultGroup("meta/color");
+        setControl("glow", 0.1);
+      }`,
+      controls: CONTROLS,
+      meta: META,
+      scalars: SCALARS,
+    });
+    const next = post(frame(1, { meta: { low_color: [0.1, 0.2, 0.3] } }));
+    if (next?.type !== "frame") throw new Error("no frame came back");
+    expect(next.writes).toEqual([
+      { op: "set", name: "brightness", values: [0.25], normalized: false, bank: "meta" },
+      { op: "set", name: "hue", values: [0.8], normalized: false, bank: "meta" },
+      { op: "set", name: "vert_mirror", values: [1], normalized: true, bank: "meta" },
+      { op: "set", name: "vert_mirror", values: [1], normalized: false, bank: "meta" },
+      { op: "set", name: "low_color", values: [0.1, 0.9, 0.3], normalized: false, bank: "meta" },
+      { op: "default", name: "brightness", bank: "meta" },
+      { op: "default", name: "brightness", bank: "meta" },
+      { op: "default", name: "hue", bank: "meta" },
+      { op: "set", name: "glow", values: [0.1], normalized: false },
+    ]);
+    expect(next.error).toBeUndefined();
+  });
+
+  it("says once that a meta name reaches nothing, and refuses a bank that is neither", () => {
+    const { post } = startWorker();
+    // The first update() runs with the load, so the warnings come with it.
+    const loaded = post({
+      type: "load",
+      source: `function update() { setControl("meta/sparkle", 1); defaultGroup("meta/nope"); }`,
+      controls: CONTROLS,
+      meta: META,
+      scalars: SCALARS,
+    });
+    if (loaded?.type !== "loaded") throw new Error("not loaded");
+    expect(loaded.console.map((line) => line.text)).toEqual([
+      "setControl: no meta control named `sparkle`",
+      "defaultGroup: no meta control group named `nope`",
+    ]);
+    expect(loaded.error).toBeUndefined();
+    const again = post(frame(1));
+    if (again?.type !== "frame") throw new Error("no frame came back");
+    expect(again.writes).toEqual([]);
+    expect(again.console).toEqual([]);
+
+    const bad = startWorker();
+    bad.post({
+      type: "load",
+      source: `function update() { setControl("glow", 1, { bank: "output" }); }`,
+      controls: CONTROLS,
+      meta: META,
+      scalars: SCALARS,
+    });
+    const refused = bad.post(frame(1));
+    if (refused?.type !== "frame") throw new Error("no frame came back");
+    expect(refused.error).toMatch(/`bank` must be "scene" or "meta", not "output"/);
+  });
+});

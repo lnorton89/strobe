@@ -329,6 +329,24 @@ the test that holds it.
 | HTTPS through the operator's own reverse proxy | Unverified | [D258](decisions/D258.md), `tests/server.rs` `an_https_proxy_on_this_computer_is_accepted_by_its_name_only` | `--remote-proxy NAME`. The proxy and its certificate are the operator's. Not yet tried on a phone. |
 | Installable PWA over HTTPS | Unverified | [D517](decisions/D517.md), [L-07](IMPLEMENTATION_BACKLOG.md), [D258](decisions/D258.md) | The remote and projector pages serve a manifest, icons and a network-first service worker. The worker runs only in a secure context (the operator's HTTPS proxy), so over plain HTTP a page installs as a home-screen shortcut that needs Strobe reachable. Not yet tried on a real phone. |
 
+## 11. The website's `/play` sandbox
+
+The sandbox runs the app's own player, compiled to wasm on WebGL2 (D524). Its
+native tests run the engine on Mesa's headless GLES 3.0 and compare its frames
+with the app's byte for byte. Its Playwright specs run the page in Chromium on
+SwiftShader. Other browsers and phones are not yet tried
+([W-02](IMPLEMENTATION_BACKLOG.md)).
+
+| Feature | Status | Evidence | Notes |
+|---|---|---|---|
+| `IMAGES`, `#include`, `textureFinalPass`, presets as files | Supported | [D554](decisions/D554.md), strobe-web `tests/sandbox.rs`, `play-parity.spec.ts` | Pictures are files the visitor adds. lygia and hg_sdf resolve only when the scene holds their files. |
+| Cube maps and a still `MEDIA` picture | Supported | [D564](decisions/D564.md), `cube_faces_the_page_adds_draw_as_the_scene_folders_files_do`, `a_media_picture_the_page_adds_shows_as_the_scene_folders_file_does`, `play-parity.spec.ts` | From pictures the visitor adds. |
+| A `MEDIA` folder (an image sequence) | Unsupported | [D564](decisions/D564.md) | Plays in the app only, and the page says so. |
+| Generate controls | Supported | [D558](decisions/D558.md), [D840](decisions/D840.md), `the_sandbox_proposes_and_writes_what_the_apps_engine_does`, `generate_measures_cube_faces_and_a_media_still_as_the_app_does`, `play-generate.spec.ts` | Measured with every picture the scene reads, as the app's `generate` measures it from the folder. |
+| Meta controls, with presets' meta and media channels and scripts' `meta/` writes | Supported | [D841](decisions/D841.md), `the_meta_stage_draws_what_the_apps_post_stage_draws`, `fit_or_fill_and_transition_act_on_the_scene_as_in_the_app`, `reactivity_and_audio_speed_scale_the_live_analyser_as_the_apps_capture`, `a_presets_media_channel_shows_the_pages_picture_as_the_app_shows_the_file`, `play-meta.spec.ts` | The app's bank and post stage, in the app's order. As in the app, Alpha Channel and the media group are missing (D578). |
+| The Shadertoy audio texture | Supported | [D577](decisions/D577.md), `live_audio_gives_shadertoy_scenes_the_analysers_own_bytes` | The analyser's own bytes with live audio. |
+| A lost WebGL context | Unverified | [D559](decisions/D559.md), [D842](decisions/D842.md), `a_lost_context_comes_back_with_the_controls_as_they_were_and_no_bang_pressed`, `play-context.spec.ts` | Comes back with the controls' state whole (values, smoothing, speed, bang counts) and no bang pressed. Forced with `WEBGL_lose_context` in Chromium; no real driver reset seen ([W-02](IMPLEMENTATION_BACKLOG.md)). |
+
 ## Keeping this file true
 
 - Change a row only with evidence: a test, a decision, or a hardware

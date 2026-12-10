@@ -49,7 +49,7 @@
 //! - [`keys`] turns key events into commands under the focus rule.
 //! - [`host`] runs egui on the control window.
 //! - [`cache`] keeps what the panes derive from data that rarely changes
-//!   (names, group order, mapping marks, spacing styles), so a frame that
+//!   (names, mapping marks, spacing styles), so a frame that
 //!   changes nothing allocates nothing for it (D800).
 //!
 //! ## Rules the tests enforce
@@ -64,6 +64,7 @@ pub mod browser;
 pub mod cache;
 pub mod chrome;
 pub mod command_palette;
+pub mod control_layout;
 pub mod controls;
 pub mod credits;
 pub mod diagnostics;

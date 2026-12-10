@@ -1,9 +1,9 @@
 // ============================================================================
 // Module:       strobe_app::ui::cache
 // Description:  What the control window derives from data that rarely
-//               changes, kept between frames: display names, a bank's group
-//               order, the mapping marks on its rows, and the spacing styles
-//               the panes set.
+//               changes, kept between frames: display names, the mapping
+//               marks on a bank's rows, and the spacing styles the panes
+//               set.
 //
 // Dependencies: egui; strobe-io (Engine, MacroSet, Mapping); strobe-scene
 //               (ControlBank, ControlDef); super::controls
@@ -22,7 +22,7 @@
 //! a leak. What each is keyed on:
 //!
 //! - [`display_name`] and [`uppercase`]: the text itself.
-//! - [`group_order`] and [`mapping_marks`]: the bank's shared definitions
+//! - [`mapping_marks`]: the bank's shared definitions
 //!   (`ControlBank::shared_defs`), compared by pointer while the cache holds
 //!   a strong handle, so a pointer is never reused under it; the marks also
 //!   on a copy of the mappings and macros, compared each frame.
@@ -40,22 +40,11 @@ use strobe_io::target::BankId;
 use strobe_scene::control::{ControlBank, ControlDef};
 
 /// The most strings [`display_name`] and [`uppercase`] each keep: every
-/// control of a few scenes, and the groups.
+/// control of a few scenes, and their group titles.
 const MAX_TEXTS: usize = 1024;
-
-/// The most banks [`group_order`] keeps: the scene, the meta controls, and
-/// a scene being swapped in.
-const MAX_BANKS: usize = 4;
 
 /// The most derived styles [`spacing`] keeps.
 const MAX_STYLES: usize = 64;
-
-/// Control indices bucketed by group, as [`controls::group_order`] gives
-/// them.
-pub type Groups = [(Option<String>, Vec<usize>)];
-
-/// One bank's group order, by the definitions it was worked out from.
-type KeptGroups = (Arc<[ControlDef]>, Rc<Groups>);
 
 /// A style with its spacing set, by the style it was derived from.
 struct Derived {
@@ -76,7 +65,6 @@ struct Marks {
 thread_local! {
     static NAMES: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
     static UPPER: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
-    static GROUPS: RefCell<Vec<KeptGroups>> = const { RefCell::new(Vec::new()) };
     static MARKS: RefCell<Vec<Marks>> = const { RefCell::new(Vec::new()) };
     static STYLES: RefCell<Vec<Derived>> = const { RefCell::new(Vec::new()) };
 }
@@ -112,24 +100,6 @@ pub fn display_name(name: &str) -> Rc<str> {
 /// `text` in capitals, made once per text.
 pub fn uppercase(text: &str) -> Rc<str> {
     interned(&UPPER, text, str::to_uppercase)
-}
-
-/// [`controls::group_order`] for `bank`, worked out once per set of
-/// definitions.
-pub fn group_order(bank: &ControlBank) -> Rc<Groups> {
-    let defs = bank.shared_defs();
-    GROUPS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((_, groups)) = cache.iter().find(|(kept, _)| Arc::ptr_eq(kept, &defs)) {
-            return Rc::clone(groups);
-        }
-        if cache.len() >= MAX_BANKS {
-            cache.remove(0);
-        }
-        let groups: Rc<Groups> = controls::group_order(&defs).into();
-        cache.push((defs, Rc::clone(&groups)));
-        groups
-    })
 }
 
 /// The marks of the mappings that drive each control of `bank` (D563), from
