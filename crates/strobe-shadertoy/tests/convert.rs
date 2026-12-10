@@ -315,6 +315,34 @@ fn i_sample_rate_reads_the_hosts_rate_except_in_a_const() -> Result<()> {
         main.contains("#define iSampleRate 44100.0") && !main.contains("strobe_SampleRate >"),
         "a const initialiser needs a constant expression, so it keeps the literal"
     );
+    // Through the author's macros, two deep and one of them in Common: the
+    // const still reads the uniform once the macros expand.
+    let through_macro = "#define NYQ (RATE * 0.5)
+                         const float NYQUIST = NYQ;
+                         void mainImage(out vec4 c, in vec2 p) { c = vec4(NYQUIST / 48000.0); }";
+    let common = "#define RATE \\\n    iSampleRate\n";
+    let converted = convert(
+        &shader(json!([
+            pass("common", "Common", common, json!([])),
+            image(through_macro)
+        ]))?,
+        &Options::default(),
+    )?;
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains("#define iSampleRate 44100.0") && !main.contains("strobe_SampleRate >"),
+        "a const that reaches iSampleRate through macros keeps the literal"
+    );
+    // A macro that names it beside an unrelated const is not a const read.
+    let beside = "#define RATE iSampleRate
+                  const float K = 0.5;
+                  void mainImage(out vec4 c, in vec2 p) { c = vec4(K * RATE / 96000.0); }";
+    let converted = convert(&shader(json!([image(beside)]))?, &Options::default())?;
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains("strobe_SampleRate > 0.0 ? strobe_SampleRate : 44100.0"),
+        "a const beside a macro that reads the rate keeps the host's rate"
+    );
     Ok(())
 }
 
