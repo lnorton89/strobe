@@ -46,7 +46,7 @@ pub(crate) fn run(check: bool) -> Result<()> {
     if check {
         let committed = std::fs::read_to_string(&path).unwrap_or_default();
         if committed.replace("\r\n", "\n") != text {
-            bail!("{INDEX} is out of date; run `cargo xtask decisions` and commit it");
+            bail!("{INDEX} is out of date; run `cargo xtask decisions`");
         }
         return Ok(());
     }
