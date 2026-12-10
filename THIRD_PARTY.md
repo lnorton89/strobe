@@ -22,7 +22,7 @@ The release zip carries these next to the program. Their notices are in `LICENSE
 
 ## Crates
 
-Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 266 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
+Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 267 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
 
 | Crate | Licence | Source |
 |---|---|---|
@@ -92,6 +92,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | fax | MIT | https://github.com/pdf-rs/fax |
 | fdeflate | MIT OR Apache-2.0 | https://github.com/image-rs/fdeflate |
 | fearless_simd | Apache-2.0 OR MIT | https://github.com/linebender/fearless_simd |
+| fearless_simd_macros | Apache-2.0 OR MIT | https://github.com/linebender/fearless_simd |
 | flate2 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs |
 | flume | Apache-2.0 OR MIT | https://github.com/zesterer/flume |
 | foldhash | Zlib | https://github.com/orlp/foldhash |
@@ -245,7 +246,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | typenum | MIT OR Apache-2.0 | https://github.com/paholg/typenum |
 | unicode-general-category | Apache-2.0 | https://github.com/yeslogic/unicode-general-category |
 | unicode-ident | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
-| unicode-properties | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-properties |
+| unicode-properties | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/unicode-rs/unicode-properties |
 | unicode-segmentation | MIT OR Apache-2.0 | https://github.com/unicode-rs/unicode-segmentation |
 | untrusted | ISC | https://github.com/briansmith/untrusted |
 | ureq | MIT OR Apache-2.0 | https://github.com/algesten/ureq |

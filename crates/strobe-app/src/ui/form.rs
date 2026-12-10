@@ -555,23 +555,22 @@ pub fn slider(
     step: Option<f64>,
     format: impl Fn(f64) -> String,
 ) -> Response {
-    /// Room for the value box beside the track.
-    const VALUE: f32 = 64.0;
-    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        let width = (ui.available_width() - VALUE).max(SPACE_LG * 3.0);
-        let mut slider = egui_material3::MaterialSlider::new(value, range)
-            .width(width)
-            .show_value(false);
-        if let Some(step) = step {
-            slider = slider.step(step as f32);
-        }
-        let response = ui.add(slider);
-        super::widgets::describe_slider(&response, ui.is_enabled(), name, f64::from(*value));
-        super::widgets::focus_ring(ui, &response, egui::CornerRadius::same(theme::RADIUS));
-        ui.label(format(f64::from(*value)));
-        response
-    })
-    .inner
+    /// Room for the value beside the track, the library's 16 dp gap
+    /// included.
+    const VALUE: f32 = 80.0;
+    // The library's slider draws the value, follows the theme's density and
+    // rings itself when focused (D830).
+    let width = (ui.available_width() - VALUE).max(SPACE_LG * 3.0);
+    let mut slider = egui_material3::MaterialSlider::new(value, range)
+        .width(width)
+        .value_width(VALUE)
+        .value_format(move |value| format(f64::from(value)))
+        .accessible_label(name)
+        .enabled(ui.is_enabled());
+    if let Some(step) = step {
+        slider = slider.step(step as f32);
+    }
+    widgets::in_view(ui.add(slider))
 }
 
 #[cfg(test)]

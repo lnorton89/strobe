@@ -738,17 +738,42 @@ mod tests {
         Ok(())
     }
 
+    /// How many times [`counting_list`] has listed a folder.
+    static LISTINGS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// [`list_dir`], counted, so a test can wait for the thread's first
+    /// listing instead of guessing how long it takes.
+    fn counting_list(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let listed = list_dir(dir);
+        LISTINGS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        listed
+    }
+
     #[test]
     fn the_watch_thread_delivers_what_settles() -> Result<()> {
         let scratch = Scratch::new("thread")?;
         let dir = &scratch.0;
-        let mut watch =
-            Watch::start_with(dir, Instant::now(), Duration::from_millis(20), list_dir)?;
+        // Written before the watch starts, so it is fresh when the thread
+        // first lists the folder however slow that is, and not taken as
+        // already there; aged only once that listing has happened, so it
+        // settles. A fixed sleep here lost the race on a loaded machine.
         let file = dir.join("new.json");
         std::fs::write(&file, "{}")?;
-        // Fresh when the thread first lists the folder, so not taken as
-        // already there; aged after, so it settles.
-        std::thread::sleep(Duration::from_millis(200));
+        let before = LISTINGS.load(std::sync::atomic::Ordering::SeqCst);
+        let mut watch = Watch::start_with(
+            dir,
+            Instant::now(),
+            Duration::from_millis(20),
+            counting_list,
+        )?;
+        let listed_by = Instant::now() + Duration::from_secs(10);
+        // Two listings: the starting one, then the first scan, which only
+        // begins once the starting pass has read every entry's age.
+        while LISTINGS.load(std::sync::atomic::Ordering::SeqCst) < before + 2
+            && Instant::now() < listed_by
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         age(&file)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut arrived = Vec::new();

@@ -553,7 +553,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-247 decision(s).
+248 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -802,3 +802,4 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D785](decisions/D785.md): A paste over the cue list is ignored only when a text field has the focus
 - [D786](decisions/D786.md): A cue import follows its anchor cue through hand edits to the playlist
 - [D820](decisions/D820.md): The scene's controls are titled sections, sorted by kind when the scene names no groups, flowed into responsive columns
+- [D830](decisions/D830.md): egui 0.38, and the fork's desktop components replace Strobe's stand-ins
