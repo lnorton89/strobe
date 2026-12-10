@@ -1106,6 +1106,7 @@ impl Gl {
         let texture = Texture {
             gl: self.clone(),
             raw,
+            serial: next_texture_serial(),
             target: glow::TEXTURE_2D,
             width,
             height,
@@ -1139,6 +1140,7 @@ impl Gl {
         let texture = Texture {
             gl: self.clone(),
             raw,
+            serial: next_texture_serial(),
             target: glow::TEXTURE_1D,
             width,
             height: 1,
@@ -1184,6 +1186,7 @@ impl Gl {
         let texture = Texture {
             gl: self.clone(),
             raw,
+            serial: next_texture_serial(),
             target: glow::TEXTURE_CUBE_MAP,
             width: size,
             height: size,
@@ -2022,13 +2025,28 @@ impl Drop for Program {
 pub struct Texture {
     gl: Gl,
     raw: glow::Texture,
+    serial: u64,
     target: u32,
     width: i32,
     height: i32,
     format: Format,
 }
 
+/// A number no other texture of this process has had. GL reuses names after
+/// a delete, so a cache keyed by [`Texture::raw`] can mistake a new texture
+/// for a dead one; this does not repeat.
+fn next_texture_serial() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Texture {
+    /// This texture's serial: unique for the life of the process, unlike
+    /// [`Self::raw`], whose name GL may give to a later texture.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
     /// Width in texels.
     pub fn width(&self) -> i32 {
         self.width

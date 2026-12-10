@@ -48,19 +48,34 @@
 //! connection. A connection that is not authenticated within
 //! [`super::Limits::auth_timeout`], or sends nothing for
 //! [`super::Limits::idle_timeout`], is closed.
+//!
+//! Once authenticated, a client may also open the show surface
+//! (`show_open`, then `act`; D763), the output preview (`preview_open`,
+//! D765), the host list for the picker (`hosts_open`, D764) and the
+//! performance feed (`perf_open`, D567, phones too since D766). Each is
+//! sent only to a connection that asked, and only when it changed.
 
+use super::hosts::HostsWatch;
 use super::http::{self, Head, HeadError, Response};
 use super::ws::{self, Message, Reader, close};
 use super::{Shared, net, page};
-use crate::bridge::Answer;
+use crate::bridge::{Answer, Pending, Watch};
 use crate::clients::{Device, TrustedRefusal};
 use crate::pairing::{Decision, Refusal};
+use crate::show::{Act, HostEntry};
 use crate::trust::{Challenge, Verdict};
 use crate::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage, decode_client, negotiate};
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The most scene pictures one connection waits for (D767): about four
+/// screens of rows.
+const MAX_PENDING_THUMBS: usize = 96;
+
+/// How often a connection with the picker open looks at the host list.
+const HOSTS_EVERY: Duration = Duration::from_secs(1);
 
 /// Failed pairing or authentication attempts one connection may make.
 const MAX_FAILURES: u32 = 5;
@@ -176,7 +191,7 @@ fn route(
             );
             Ok(())
         }
-        "/ws" => upgrade(stream, head, &format!("{scheme}://{host}")),
+        "/ws" => upgrade(stream, head, &format!("{scheme}://{host}"), proxied),
         path => {
             // The web app's manifest, worker and icons (D517): the same
             // Host check as the page, GET only, nothing secret in any.
@@ -204,14 +219,43 @@ fn route(
     }
 }
 
-/// Validates a WebSocket upgrade and answers it with 101.
-fn upgrade(stream: &mut TcpStream, head: &Head, own: &str) -> Result<(), Response<'static>> {
+/// Whether `origin` is another Strobe's remote page on this LAN (D764):
+/// `http://`, an IPv4 literal that is private, link-local or loopback, and a
+/// port. A website on the internet has a name or a public address for an
+/// origin, so it is still refused; a page on the LAN may only ask to pair,
+/// which this host's operator approves, or use a token it was given.
+fn lan_page_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let Some((ip, port)) = rest.rsplit_once(':') else {
+        return false;
+    };
+    let Ok(ip) = ip.parse::<Ipv4Addr>() else {
+        return false;
+    };
+    port.parse::<u16>().is_ok_and(|port| port != 0)
+        && matches!(
+            net::scope(IpAddr::V4(ip)),
+            net::Scope::Private | net::Scope::LinkLocal | net::Scope::Loopback
+        )
+}
+
+/// Validates a WebSocket upgrade and answers it with 101. The origin must
+/// be this page's own, or, unless the request came through the HTTPS proxy,
+/// another Strobe's page on the LAN (D764).
+fn upgrade(
+    stream: &mut TcpStream,
+    head: &Head,
+    own: &str,
+    proxied: bool,
+) -> Result<(), Response<'static>> {
     if head.method != "GET" {
         return Err(Response::text(405, "GET only."));
     }
-    let origin_ok = head
-        .header("origin")
-        .is_some_and(|origin| origin.eq_ignore_ascii_case(own));
+    let origin_ok = head.header("origin").is_some_and(|origin| {
+        origin.eq_ignore_ascii_case(own) || (!proxied && lan_page_origin(origin))
+    });
     if !origin_ok {
         log::warn!("remote: refused a WebSocket from another origin");
         return Err(Response::text(
@@ -344,6 +388,8 @@ struct Session<'a> {
     phase: Phase,
     bucket: Bucket,
     failures: u32,
+    /// Pads this connection holds down (D852), released when it ends.
+    held_macros: Vec<u32>,
     heard: Instant,
     since_auth_wait: Instant,
     sent_revision: Option<u64>,
@@ -360,6 +406,21 @@ struct Session<'a> {
     /// sample last sent on it.
     perf_open: bool,
     perf_revision: Option<u64>,
+    /// The show surface (D763): held while open, with the revisions of the
+    /// lists and the live numbers last sent.
+    show_watch: Option<Watch>,
+    show_revision: Option<u64>,
+    live_revision: Option<u64>,
+    /// The preview (D765): held while open, and the frame last sent.
+    preview_watch: Option<Watch>,
+    preview_revision: Option<u64>,
+    /// The picker (D764): held while open, the list last sent and when it
+    /// was last looked at.
+    hosts_watch: Option<HostsWatch<'a>>,
+    hosts_sent: Vec<HostEntry>,
+    hosts_checked: Instant,
+    /// Scene pictures this connection asked for and has not had (D767).
+    thumbs_pending: Vec<u32>,
     desktop_open: bool,
     desktop_pairing: bool,
     desktop_authorized: bool,
@@ -404,6 +465,7 @@ impl<'a> Session<'a> {
                 last: now,
             },
             failures: 0,
+            held_macros: Vec::new(),
             heard: now,
             since_auth_wait: now,
             sent_revision: None,
@@ -414,6 +476,15 @@ impl<'a> Session<'a> {
             controls_asked: false,
             perf_open: false,
             perf_revision: None,
+            show_watch: None,
+            show_revision: None,
+            live_revision: None,
+            preview_watch: None,
+            preview_revision: None,
+            hosts_watch: None,
+            hosts_sent: Vec::new(),
+            hosts_checked: now,
+            thumbs_pending: Vec::new(),
             desktop_open: false,
             desktop_pairing: false,
             desktop_authorized: false,
@@ -430,6 +501,7 @@ impl<'a> Session<'a> {
             }
         };
         self.shared.remote.desktop.release(self.conn);
+        self.release_macros();
         if let Some(id) = self.trusted_client.take() {
             self.shared.clients.forget_trusted(&id);
         } else if let Phase::Authenticated(id) = &self.phase {
@@ -862,6 +934,10 @@ impl<'a> Session<'a> {
             self.push_controls()?;
         }
         self.push_perf()?;
+        self.push_show()?;
+        self.push_preview()?;
+        self.push_hosts()?;
+        self.push_thumbs()?;
         let (revision, snapshot) = self.shared.remote.snapshot();
         if self.sent_revision == Some(revision) {
             return Ok(());
@@ -887,6 +963,136 @@ impl<'a> Session<'a> {
         self.send(&ServerMessage::Perf { revision, sample })?;
         self.perf_revision = Some(revision);
         Ok(())
+    }
+
+    /// Sends the show's lists and live numbers (D763) that this connection
+    /// has not had, if it opened the show surface. Nothing is sent before the
+    /// app first publishes (revision 0).
+    fn push_show(&mut self) -> Result<(), End> {
+        if self.show_watch.is_none() {
+            return Ok(());
+        }
+        let (revision, lists) = self.shared.remote.show();
+        if revision > 0 && self.show_revision != Some(revision) {
+            self.send(&ServerMessage::Show {
+                revision,
+                show: (*lists).clone(),
+            })?;
+            self.show_revision = Some(revision);
+        }
+        let (revision, live) = self.shared.remote.live();
+        if revision > 0 && self.live_revision != Some(revision) {
+            self.send(&ServerMessage::Live { revision, live })?;
+            self.live_revision = Some(revision);
+        }
+        Ok(())
+    }
+
+    /// Sends the newest preview frame (D765) if this connection opened the
+    /// preview and has not had it.
+    fn push_preview(&mut self) -> Result<(), End> {
+        if self.preview_watch.is_none() {
+            return Ok(());
+        }
+        let Some((revision, size, jpeg)) = self.shared.remote.preview() else {
+            return Ok(());
+        };
+        if self.preview_revision == Some(revision) {
+            return Ok(());
+        }
+        self.send(&ServerMessage::Preview {
+            revision,
+            size,
+            jpeg: (*jpeg).clone(),
+        })?;
+        self.preview_revision = Some(revision);
+        Ok(())
+    }
+
+    /// Sends the host list (D764) when it changed, looking at most every
+    /// [`HOSTS_EVERY`], if this connection opened the picker.
+    fn push_hosts(&mut self) -> Result<(), End> {
+        if self.hosts_watch.is_none() {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if !self.hosts_sent.is_empty()
+            && now.saturating_duration_since(self.hosts_checked) < HOSTS_EVERY
+        {
+            return Ok(());
+        }
+        self.hosts_checked = now;
+        let hosts = self.shared.hosts.list();
+        if hosts == self.hosts_sent {
+            return Ok(());
+        }
+        self.send(&ServerMessage::Hosts {
+            hosts: hosts.clone(),
+        })?;
+        self.hosts_sent = hosts;
+        Ok(())
+    }
+
+    /// Sends each scene picture this connection asked for that the app has
+    /// made since (D767).
+    fn push_thumbs(&mut self) -> Result<(), End> {
+        let mut at = 0;
+        while let Some(&index) = self.thumbs_pending.get(at) {
+            let Some(jpeg) = self.shared.remote.thumb(index) else {
+                at += 1;
+                continue;
+            };
+            self.thumbs_pending.swap_remove(at);
+            self.send(&ServerMessage::Thumb {
+                index,
+                jpeg: jpeg.map(|j| (*j).clone()),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Waits for a submitted request's answer and sends it as a
+    /// `command_result`, for `command` and `act` alike.
+    fn answer(
+        &mut self,
+        request_id: String,
+        submitted: Result<Pending, ErrorCode>,
+    ) -> Result<(), End> {
+        let reply = match submitted {
+            Ok(pending) => pending.wait(self.shared.limits.command_timeout),
+            Err(code) => Err(code),
+        };
+        let result = match reply {
+            Ok(Answer::Accepted) => (true, None),
+            Ok(Answer::Rejected(reason)) => (false, Some(reason)),
+            Err(ErrorCode::Busy) => (false, Some("Strobe is busy; try again".to_string())),
+            Err(ErrorCode::Unavailable) => {
+                // If the error cannot be sent, the read loop ends this
+                // connection on its next turn.
+                let _ = self.send(&ServerMessage::error(
+                    ErrorCode::Unavailable,
+                    "the remote was switched off",
+                ));
+                return Err(End::Close(close::GOING_AWAY, "the remote was switched off"));
+            }
+            Err(other) => (false, Some(format!("{other:?}"))),
+        };
+        self.send_result(request_id, result.0, result.1)
+    }
+
+    /// Sends a command's result, then the state.
+    fn send_result(
+        &mut self,
+        request_id: String,
+        accepted: bool,
+        reason: Option<String>,
+    ) -> Result<(), End> {
+        self.send(&ServerMessage::CommandResult {
+            request_id,
+            accepted,
+            reason,
+        })?;
+        self.push_state()
     }
 
     /// Sends the host's controls if a newer publication is out (D513). A
@@ -926,11 +1132,41 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Lets go of every pad this connection holds (D852). A phone that
+    /// sleeps, loses signal or is closed with a pad down would otherwise
+    /// leave its macro held on the host. Pads are counted per holder: the
+    /// host releases one only when the last phone holding it lets go, and
+    /// that release goes by a path a full command queue cannot refuse.
+    fn release_macros(&mut self) {
+        for id in std::mem::take(&mut self.held_macros) {
+            self.shared.remote.let_go_pad(id);
+        }
+    }
+
+    /// Refuses an attempt from an address that has failed too often across
+    /// its connections (D852).
+    fn gate(&mut self) -> Result<(), End> {
+        let blocked = super::lock(&self.shared.attempts).blocked(self.peer.ip(), Instant::now());
+        let Some(wait) = blocked else {
+            return Ok(());
+        };
+        // The close that follows ends the connection either way.
+        let _ = self.send(&ServerMessage::error(
+            ErrorCode::Busy,
+            &format!(
+                "too many failed attempts; try again in {} s",
+                wait.as_secs() + 1
+            ),
+        ));
+        Err(End::Close(close::POLICY, "too many failed attempts"))
+    }
+
     /// A failed pairing or authentication attempt; too many end it.
     fn failed(&mut self, code: ErrorCode, why: &str) -> Result<(), End> {
         self.failures += 1;
+        let over = super::lock(&self.shared.attempts).failure(self.peer.ip(), Instant::now());
         self.send(&ServerMessage::error(code, why))?;
-        if self.failures >= MAX_FAILURES {
+        if self.failures >= MAX_FAILURES || over {
             log::warn!("remote: {} failed {MAX_FAILURES} times; dropped", self.peer);
             return Err(End::Close(close::POLICY, "too many failed attempts"));
         }
@@ -1022,22 +1258,16 @@ impl<'a> Session<'a> {
                 }
             }
             (Phase::Authenticated(_), ClientMessage::PerfOpen {}) => {
-                // A desktop controller's pairing, approved or trusted, may
-                // watch; a phone's is limited to show commands (D567). No
-                // lease is needed, so watching never takes control.
-                if self.desktop_authorized {
-                    if !self.perf_open {
-                        log::info!("remote: {} is watching the performance feed", self.peer);
-                    }
-                    self.perf_open = true;
-                    self.perf_revision = None;
-                    self.push_state()
-                } else {
-                    self.send(&ServerMessage::error(
-                        ErrorCode::Unauthorized,
-                        "only a desktop controller gets the performance feed",
-                    ))
+                // Any paired controller may watch (D567); a phone too since
+                // D766, for its Diagnostics tab: the numbers are read-only
+                // and change nothing. No lease is needed, so watching never
+                // takes control.
+                if !self.perf_open {
+                    log::info!("remote: {} is watching the performance feed", self.peer);
                 }
+                self.perf_open = true;
+                self.perf_revision = None;
+                self.push_state()
             }
             (Phase::Authenticated(_), ClientMessage::PerfClose {}) => {
                 self.perf_open = false;
@@ -1086,6 +1316,7 @@ impl<'a> Session<'a> {
                 Err(End::Close(close::POLICY, "say hello first"))
             }
             (Phase::Unauthenticated, ClientMessage::Authenticate { token }) => {
+                self.gate()?;
                 match self
                     .shared
                     .clients
@@ -1139,8 +1370,15 @@ impl<'a> Session<'a> {
                     | ClientMessage::RequestDesktop { .. }
                     | ClientMessage::RequestPair { .. }
                     | ClientMessage::PerfOpen {}
-                    | ClientMessage::PerfClose {} => return Err(End::Gone),
+                    | ClientMessage::PerfClose {}
+                    | ClientMessage::ShowOpen {}
+                    | ClientMessage::Act { .. }
+                    | ClientMessage::PreviewOpen {}
+                    | ClientMessage::PreviewClose {}
+                    | ClientMessage::HostsOpen {}
+                    | ClientMessage::Thumbs { .. } => return Err(End::Gone),
                 };
+                self.gate()?;
                 if desktop && !self.shared.remote.desktop.enabled() {
                     return self.send(&ServerMessage::error(
                         ErrorCode::Unavailable,
@@ -1214,32 +1452,88 @@ impl<'a> Session<'a> {
                     command,
                 },
             ) => {
-                let reply = match self.shared.remote.submit(&request_id, command) {
-                    Ok(pending) => pending.wait(self.shared.limits.command_timeout),
-                    Err(code) => Err(code),
+                let submitted = self.shared.remote.submit(&request_id, command);
+                self.answer(request_id, submitted)
+            }
+            (Phase::Authenticated(_), ClientMessage::Act { request_id, act }) => {
+                let held = match &act {
+                    Act::Macro { id, down } => Some((*id, *down)),
+                    Act::Cue { .. }
+                    | Act::Scene { .. }
+                    | Act::Preset { .. }
+                    | Act::Fav { .. }
+                    | Act::Meta { .. } => None,
                 };
-                let result = match reply {
-                    Ok(Answer::Accepted) => (true, None),
-                    Ok(Answer::Rejected(reason)) => (false, Some(reason)),
-                    Err(ErrorCode::Busy) => (false, Some("Strobe is busy; try again".to_string())),
-                    Err(ErrorCode::Unavailable) => {
-                        // If the error cannot be sent, the read loop ends
-                        // this connection on its next turn.
-                        let _ = self.send(&ServerMessage::error(
-                            ErrorCode::Unavailable,
-                            "the remote was switched off",
-                        ));
-                        return Err(End::Close(close::GOING_AWAY, "the remote was switched off"));
-                    }
-                    Err(other) => (false, Some(format!("{other:?}"))),
-                };
-                self.send(&ServerMessage::CommandResult {
-                    request_id,
-                    accepted: result.0,
-                    reason: result.1,
-                })?;
+                // A release by a phone that holds the pad goes through the
+                // host's holder count, not the command queue: it cannot be
+                // refused for a full queue, and it lets the pad go only
+                // when no other phone holds it.
+                if let Some((id, false)) = held
+                    && self.held_macros.contains(&id)
+                {
+                    self.held_macros.retain(|held| *held != id);
+                    self.shared.remote.let_go_pad(id);
+                    return self.send_result(request_id, true, None);
+                }
+                let submitted = self.shared.remote.submit_act(&request_id, act);
+                if let (Some((id, true)), Ok(_)) = (held, &submitted)
+                    && !self.held_macros.contains(&id)
+                    && self.held_macros.len() < crate::show::MAX_MACROS
+                {
+                    self.held_macros.push(id);
+                    self.shared.remote.hold_pad(id);
+                }
+                self.answer(request_id, submitted)
+            }
+            (Phase::Authenticated(_), ClientMessage::ShowOpen {}) => {
+                if self.show_watch.is_none() {
+                    self.show_watch = Some(self.shared.remote.watch_show());
+                }
+                self.show_revision = None;
+                self.live_revision = None;
                 self.push_state()
             }
+            (Phase::Authenticated(_), ClientMessage::PreviewOpen {}) => {
+                if self.preview_watch.is_none() {
+                    log::info!("remote: {} is watching the preview", self.peer);
+                    self.preview_watch = Some(self.shared.remote.watch_preview());
+                }
+                self.preview_revision = None;
+                self.push_state()
+            }
+            (Phase::Authenticated(_), ClientMessage::PreviewClose {}) => {
+                self.preview_watch = None;
+                Ok(())
+            }
+            (Phase::Authenticated(_), ClientMessage::HostsOpen {}) => {
+                if self.hosts_watch.is_none() {
+                    self.hosts_watch = Some(self.shared.hosts.open());
+                }
+                self.hosts_sent.clear();
+                self.push_state()
+            }
+            (Phase::Authenticated(_), ClientMessage::Thumbs { indices }) => {
+                // The newest rows first: a phone scrolling fast wants what it
+                // shows now, not what it flew past.
+                self.thumbs_pending.retain(|i| !indices.contains(i));
+                self.thumbs_pending.extend(&indices);
+                let excess = self.thumbs_pending.len().saturating_sub(MAX_PENDING_THUMBS);
+                self.thumbs_pending.drain(..excess);
+                self.shared.remote.want_thumbs(&indices);
+                self.push_thumbs()
+            }
+            (
+                Phase::Unauthenticated | Phase::Approval(_),
+                ClientMessage::Act { .. }
+                | ClientMessage::ShowOpen {}
+                | ClientMessage::PreviewOpen {}
+                | ClientMessage::PreviewClose {}
+                | ClientMessage::HostsOpen {}
+                | ClientMessage::Thumbs { .. },
+            ) => self.send(&ServerMessage::error(
+                ErrorCode::Unauthorized,
+                "pair this device first",
+            )),
             (
                 Phase::Unauthenticated | Phase::Approval(_) | Phase::Authenticated(_),
                 ClientMessage::Hello { .. },
@@ -1264,6 +1558,30 @@ impl<'a> Session<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_another_strobe_page_on_the_lan_may_connect_from_elsewhere() {
+        for good in [
+            "http://10.1.10.124:47812",
+            "http://192.168.1.20:8080",
+            "http://169.254.3.4:47812",
+            "http://127.0.0.1:47812",
+        ] {
+            assert!(lan_page_origin(good), "{good}");
+        }
+        for bad in [
+            "https://10.1.10.124:47812",
+            "http://8.8.8.8:47812",
+            "http://evil.example:47812",
+            "http://10.1.10.124",
+            "http://10.1.10.124:0",
+            "http://[fd00::1]:47812",
+            "null",
+            "http://10.1.10.124:47812/path",
+        ] {
+            assert!(!lan_page_origin(bad), "{bad}");
+        }
+    }
 
     fn head(agent: &str) -> Head {
         Head {

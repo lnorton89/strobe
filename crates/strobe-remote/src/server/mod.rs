@@ -65,6 +65,8 @@
 //! threads finish on their own within a tick. Stopping
 //! twice is harmless.
 
+mod attempts;
+mod hosts;
 mod http;
 pub mod net;
 mod page;
@@ -269,11 +271,15 @@ struct Shared {
     remote: Remote,
     clients: Clients,
     pairing: Mutex<Pairing>,
+    /// Failed pairing and authentication attempts by address (D852).
+    attempts: Mutex<attempts::Attempts>,
     trust: Option<TrustState>,
     stop: AtomicBool,
     conns: Mutex<Vec<Conn>>,
     next_conn: AtomicU64,
     active: AtomicUsize,
+    /// The other Strobes on the LAN, for the page's picker (D764).
+    hosts: hosts::HostScan,
 }
 
 /// The venue trust file's secret and the failed-proof limiter (D288).
@@ -413,6 +419,7 @@ impl Server {
             remote,
             clients,
             pairing: Mutex::new(Pairing::default()),
+            attempts: Mutex::new(attempts::Attempts::default()),
             trust: config.trust.map(|secret| TrustState {
                 secret,
                 limiter: Mutex::new(Limiter::default()),
@@ -421,6 +428,13 @@ impl Server {
             conns: Mutex::new(Vec::new()),
             next_conn: AtomicU64::new(1),
             active: AtomicUsize::new(0),
+            hosts: hosts::HostScan::new(
+                config
+                    .advertise
+                    .as_deref()
+                    .map_or_else(|| "This Strobe".to_string(), crate::discovery::display_name),
+                addr,
+            ),
         });
         let accept = {
             let shared = Arc::clone(&shared);

@@ -382,9 +382,27 @@ ignored.
 
 ## Remote control from a phone
 
-A phone or tablet on the same Wi-Fi can run the show: Next and Previous,
-Hold, Restart, +30 s, Skip section, Tap tempo and Blackout, with the
-current and next scene and the cue's time left. It is a web page that
+A phone or tablet on the same Wi-Fi can run the show. The page is laid out
+like a phone app, with tabs along the bottom:
+
+- **Show**: a small live picture of the output, the current and next scene,
+  the cue's time left, Next and Previous, Hold, Restart, +30 s, Skip
+  section, Tap tempo and Blackout.
+- **Cues**: the playlist. Tap a cue, then **Jump**.
+- **Scenes**: the library as a grid of pictures, with a search box. A scene
+  with no picture shows the same coloured cover as on the desktop. Tap a
+  scene, then **Load**.
+- **Pads**: your favourite slots, pinned macros (a macro plays while you
+  hold it) and the playing scene's presets.
+- **Mix**: faders for master, brightness, reactivity and audio speed, the
+  input level and the tempo.
+- **Stats**: the frame rate, GPU and CPU time and dropped frames, as
+  Strobe measures them.
+
+If more than one Strobe runs on the network, tap the name at the top to
+pick another; each one approves the phone on its own screen the first
+time. A Strobe from before this version shows the Show tab's buttons
+only. It is a web page that
 Strobe serves itself; there is nothing to install, and no account or
 internet connection is involved. **It has not yet been tried on real
 phones**; please report what you find.
