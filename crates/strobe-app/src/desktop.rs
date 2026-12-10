@@ -1686,11 +1686,7 @@ impl Controller {
                     ));
                 }
             }
-            view.image = Some(Arc::new(egui::ColorImage {
-                size,
-                source_size: Vec2::new(size[0] as f32, size[1] as f32),
-                pixels,
-            }));
+            view.image = Some(Arc::new(egui::ColorImage::new(size, pixels)));
             view.size = [size[0] as u32, size[1] as u32];
             view.revision = 1;
         }
@@ -2826,6 +2822,7 @@ mod tests {
                     }
                 }
                 egui::Shape::Noop
+                | egui::Shape::Clear(_)
                 | egui::Shape::Circle(_)
                 | egui::Shape::Ellipse(_)
                 | egui::Shape::LineSegment { .. }
@@ -3361,7 +3358,7 @@ mod tests {
             .take()
             .ok_or_else(|| anyhow::anyhow!("decoded host image missing"))?;
         assert_eq!(
-            image.size,
+            image.resolution(),
             [32, 32],
             "native worker decoded the host capture"
         );
@@ -4592,7 +4589,7 @@ mod tests {
             &strobe_remote::client::encode_image(&encoded.jpeg),
         )?;
         assert_eq!(
-            decoded.size,
+            decoded.resolution(),
             [encoded.size[0] as usize, encoded.size[1] as usize],
             "the viewer reads the size that was sent"
         );
@@ -4705,7 +4702,8 @@ mod tests {
         let jpeg = strobe_remote::client::encode_image(&bytes);
         let decoded = decode([32, 32], &jpeg)?;
         assert!(
-            decoded.pixels[0].b() > 200 && decoded.pixels[31 * 32].r() > 200,
+            decoded.pixels().first().is_some_and(|p| p.b() > 200)
+                && decoded.pixels().get(31 * 32).is_some_and(|p| p.r() > 200),
             "top and bottom are flipped"
         );
         assert!(

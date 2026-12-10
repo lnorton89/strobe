@@ -2053,6 +2053,7 @@ mod tests {
                     }
                 }
                 egui::Shape::Noop
+                | egui::Shape::Clear(_)
                 | egui::Shape::Circle(_)
                 | egui::Shape::Ellipse(_)
                 | egui::Shape::LineSegment { .. }
@@ -2190,6 +2191,7 @@ mod tests {
                     }
                 }
                 egui::Shape::Noop
+                | egui::Shape::Clear(_)
                 | egui::Shape::Rect(_)
                 | egui::Shape::Circle(_)
                 | egui::Shape::Ellipse(_)

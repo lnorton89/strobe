@@ -3187,6 +3187,7 @@ fn ringed(shapes: &[egui::epaint::ClippedShape], rect: Rect) -> bool {
                 egui::epaint::ColorMode::UV(_) => {}
             },
             egui::Shape::Noop
+            | egui::Shape::Clear(_)
             | egui::Shape::Circle(_)
             | egui::Shape::Ellipse(_)
             | egui::Shape::Text(_)
