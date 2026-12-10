@@ -113,17 +113,14 @@ fn disabled_cues(
     if count == 0 {
         return;
     }
-    egui::CollapsingHeader::new(
-        egui::RichText::new(if dirty {
-            format!("Disabled cues ({count}) · unsaved")
-        } else {
-            format!("Disabled cues ({count})")
-        })
-        .small()
-        .color(theme::rgb(theme.text_muted)),
-    )
-    .id_salt("disabled-cues")
-    .show(ui, |ui| {
+    // M3's collapsible section (D830): a header row with its chevron, one
+    // Tab stop, announced with its expanded state.
+    let title = if dirty {
+        format!("Disabled cues ({count}) · unsaved")
+    } else {
+        format!("Disabled cues ({count})")
+    };
+    egui_material3::MaterialExpansion::new("disabled-cues", title).show(ui, |ui| {
         for (s, section) in sections.iter().enumerate() {
             for (c, cue) in section
                 .cues

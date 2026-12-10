@@ -576,11 +576,9 @@ pub fn select_with_placeholder<T: PartialEq + Clone>(
     if !placeholder.is_empty() {
         select = select.placeholder(placeholder);
     }
-    // M3's filled field marks focus with its 2 px underline only; Strobe's
-    // ring goes round it as round every other control (D243, D715).
-    let response = ui.add(select);
-    focus_ring(ui, &response, CornerRadius::same(RADIUS));
-    response
+    // The theme turns on the library's focus ring for fields (D830), so a
+    // focused select is ringed as every other control is (D243, D715).
+    in_view(ui.add(select))
 }
 
 /// One cell of a [`segmented`] switch: its icon, its label and its
@@ -636,39 +634,62 @@ pub fn keycap(ui: &mut Ui, theme: &Palette, text: &str, colour: Rgb) -> Response
         .response
 }
 
-/// A small labelled pill: a count, a source badge.
+/// How strongly a status colour tints its chip: a wash behind text drawn in
+/// the same hue at full strength.
+const STATUS_TINT: u8 = 38;
+
+/// Draws an M3 chip that shows information and is not a button (D830), its
+/// label in the small face: a filled `fill` pill, or a status wash.
+fn display_chip(ui: &mut Ui, chip: egui_material3::MaterialChip<'_>) -> Response {
+    ui.scope(|ui| {
+        ui.style_mut().override_text_style = Some(TextStyle::Small);
+        ui.add(chip)
+    })
+    .inner
+}
+
+/// The chip [`status_chip`] draws.
+fn status_material_chip(
+    icon: Icon,
+    text: &str,
+    color: Rgb,
+) -> egui_material3::MaterialChip<'static> {
+    egui_material3::MaterialChip::assist(text)
+        .leading_icon(super::m3::symbol(icon).0)
+        .container_color(theme::translucent(color, STATUS_TINT))
+        .content_color(theme::rgb(color))
+        .display_only(true)
+}
+
+/// A small labelled pill: a count, a source badge. An M3 chip that shows
+/// information (D830), filled with `fill`.
 pub fn chip(ui: &mut Ui, text: &str, fill: Rgb, text_color: Rgb) -> Response {
-    let font = TextStyle::Small.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font, theme::rgb(text_color));
-    let size = galley.size() + Vec2::new(SPACE_SM * 2.0, SPACE_XS * 1.5);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), theme::rgb(fill));
-    painter.galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        theme::rgb(text_color),
-    );
-    response
+    display_chip(
+        ui,
+        egui_material3::MaterialChip::assist(text)
+            .container_color(theme::rgb(fill))
+            .content_color(theme::rgb(text_color))
+            .display_only(true),
+    )
 }
 
 /// A chip carrying a **status**: an icon, a word, and the status colour as a
-/// wash behind them.
+/// wash behind them. An M3 chip that shows information (D830).
 pub fn status_chip(ui: &mut Ui, icon: Icon, text: &str, color: Rgb) -> Response {
-    status_chip_over(ui, icon, text, color, None)
+    display_chip(ui, status_material_chip(icon, text, color))
 }
 
 /// The width [`status_chip`] takes for `text`, so a row can leave out a chip
 /// that has no room rather than draw it under its neighbours.
 #[must_use]
-pub fn status_chip_width(ui: &Ui, text: &str) -> f32 {
-    let font = TextStyle::Small.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font, egui::Color32::PLACEHOLDER);
-    galley.size().x + icons::DISCLOSURE + SPACE_XS + SPACE_SM * 2.0
+pub fn status_chip_width(ui: &mut Ui, text: &str) -> f32 {
+    let saved = ui.style().override_text_style.clone();
+    ui.style_mut().override_text_style = Some(TextStyle::Small);
+    let width = status_material_chip(Icon::Info, text, Rgb::new(0, 0, 0))
+        .desired_size(ui)
+        .x;
+    ui.style_mut().override_text_style = saved;
+    width
 }
 
 /// [`status_chip`] for a chip that sits over a picture: `plate` is the

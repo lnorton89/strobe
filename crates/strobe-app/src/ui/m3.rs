@@ -202,7 +202,10 @@ pub fn install(ctx: &egui::Context, palette: &Palette, density: Density) {
         ..MaterialTheme::baseline(dark)
     }
     .with_density(egui_material3::Density::new(density_steps(density)))
-    .with_type_scale(density.body() / M3_LABEL_SIZE);
+    .with_type_scale(density.body() / M3_LABEL_SIZE)
+    // Fields, selects and sliders ring themselves when focused, as every
+    // other control does (D243, D830).
+    .with_focus_rings(true);
     MaterialTheme::set(ctx, theme);
     MaterialTheme::set_reduce_motion(ctx, crate::motion::reduced());
 }
