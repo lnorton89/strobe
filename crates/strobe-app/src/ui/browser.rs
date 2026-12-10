@@ -275,7 +275,7 @@ fn filter_group(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
         Vec2::new(WIDTH, 30.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            super::cache::spacing_x(ui, 2.0);
             sort_controls(ui, model, theme);
             show_control(ui, model);
         },
@@ -720,7 +720,7 @@ fn grid(
     visible: &[usize],
     actions: &mut Vec<Action>,
 ) {
-    ui.spacing_mut().item_spacing.y = 0.0;
+    super::cache::spacing_y(ui, 0.0);
     model.ui.thumbs.pump(ui.ctx());
     let size = model.ui.browser.cards;
     // The scroll bar's room is kept out of the width, so a row never
@@ -1049,14 +1049,16 @@ fn card(
             StrokeKind::Inside,
         );
     }
-    egui_material3::a11y::describe(
+    widgets::describe_with(
         &response,
         egui::Role::Button,
         ui.is_enabled(),
-        &if playing {
-            format!("{}, playing", entry.name)
-        } else {
-            entry.name.clone()
+        || {
+            if playing {
+                format!("{}, playing", entry.name)
+            } else {
+                entry.name.clone()
+            }
         },
         Some(selected),
     );
@@ -1138,8 +1140,8 @@ fn card(
             ui.close();
         }
     };
-    response.context_menu(&mut menu);
-    egui::Popup::menu(&dots_response).show(&mut menu);
+    widgets::context_menu(&response, &mut menu);
+    widgets::button_menu(&dots_response, &mut menu);
     match menu_choice {
         Some(Menu::Reload) => actions.push(Action::Reload),
         Some(Menu::Preview) => actions.push(Action::Preview(index)),

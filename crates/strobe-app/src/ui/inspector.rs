@@ -634,15 +634,22 @@ fn media_words(media: MediaPanel<'_>) -> (String, String) {
 /// drives as a whole (not one component).
 /// The marks of the mappings that drive each control of `bank` (D563):
 /// the source's short name for the row, and in full, with its kind and
-/// device, for the tooltip. Empty with no bank.
+/// device, for the tooltip. Empty with no bank. Kept between frames until
+/// a mapping, a macro or the bank changes (D800).
 fn mapping_marks(
     engine: &strobe_io::Engine,
     which: BankId,
     bank: Option<&ControlBank>,
+) -> std::rc::Rc<[Vec<controls::Mark>]> {
+    super::cache::mapping_marks(engine, which, bank, |bank| make_marks(engine, which, bank))
+}
+
+/// [`mapping_marks`], worked out.
+fn make_marks(
+    engine: &strobe_io::Engine,
+    which: BankId,
+    bank: &ControlBank,
 ) -> Vec<Vec<controls::Mark>> {
-    let Some(bank) = bank else {
-        return Vec::new();
-    };
     engine
         .sources_by_control(which, bank)
         .iter()
@@ -1150,7 +1157,7 @@ fn packed(
             // Top-aligned: a centred line put each cell after the first
             // lower, by half of the line's growing height.
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = SPACE_XS;
+                super::cache::spacing_x(ui, SPACE_XS);
                 for item in line {
                     ui.allocate_ui_with_layout(
                         Vec2::new(cell, height),
@@ -1353,7 +1360,7 @@ fn meta_section(
     layout.refresh("output", meta.defs());
     sections(ui, "output-groups", scale, layout, |ui, section| {
         card(ui, theme, |ui| {
-            group_title(ui, theme, &controls::display_name(&section.title));
+            group_title(ui, theme, &super::cache::display_name(&section.title));
             packed(ui, theme, meta, pins, &section.items, scale);
         });
     });
