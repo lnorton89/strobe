@@ -41,6 +41,7 @@ use crate::prefs::{Debounce, Saver};
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use strobe_io::config::{FILE, MidiSettings, OscSettings, ShowControl};
 use strobe_io::mapping::conflicting;
@@ -172,8 +173,8 @@ pub struct Evaluated {
     /// One per macro (pinned or not), in order.
     pub macros: Vec<Resolution>,
     /// One per macro, in order: what it reaches and which macros fight it
-    /// for the same control (D713).
-    pub inspections: Vec<strobe_io::macros::Inspection>,
+    /// for the same control (D713). Shared with the remote's cache (D784).
+    pub inspections: Arc<Vec<strobe_io::macros::Inspection>>,
 }
 
 /// Show control.
@@ -219,11 +220,16 @@ pub struct Remote {
     events: Vec<Event>,
     /// The last [`Remote::evaluated`] and what it was worked out from.
     evaluated: Option<EvalCache>,
+    /// How many times [`Remote::evaluated`] worked it out, for the tests.
+    evaluations: u64,
 }
 
 /// An [`Evaluated`] kept with a copy of everything it depends on, so the
 /// strip and the MAP pane redo the work (and its strings) only when one of
-/// them changes, not every frame (D800).
+/// them changes, not every frame (D800). It is the one cache of the
+/// evaluation: it also covers the macro inspection D784 kept on its own
+/// (every macro compared with every other), whose inputs, the macros and
+/// both banks' definitions, are part of this key.
 ///
 /// Comparing the copy is a walk with no allocation. The banks are compared
 /// by their shared definitions (`ControlBank::shared_defs`): a bank built
@@ -464,6 +470,7 @@ impl Remote {
             debounce: Debounce::default(),
             events: Vec::with_capacity(MAX_PER_FRAME),
             evaluated: None,
+            evaluations: 0,
         }
     }
 
@@ -684,6 +691,7 @@ impl Remote {
             return std::rc::Rc::clone(&kept.evaluated);
         }
         let evaluated = std::rc::Rc::new(self.evaluate(scene, meta, presets));
+        self.evaluations += 1;
         self.evaluated = Some(EvalCache {
             mappings: self.engine.mappings.clone(),
             macros: self.engine.macros.clone(),
@@ -716,8 +724,8 @@ impl Remote {
             presets,
             command_known: &known,
         };
+        let inspections = Arc::new(strobe_io::macros::inspect(&self.engine.macros, scene, meta));
         let conflicts = conflicting(&self.engine.mappings);
-        let inspections = strobe_io::macros::inspect(&self.engine.macros, scene, meta);
         let mappings = self
             .engine
             .mappings
@@ -880,7 +888,7 @@ fn layer(state: State, reason: &str) -> Resolution {
 mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
-    use strobe_io::{Mapping, Target};
+    use strobe_io::{Macro, Mapping, Target};
 
     fn dir(tag: &str) -> Result<PathBuf> {
         let dir = std::env::temp_dir().join(format!("strobe-remote-{tag}-{}", std::process::id()));
@@ -1077,6 +1085,43 @@ mod tests {
         remote.persist(start + Duration::from_secs(10));
         remote.finish();
         assert!(!dir.join(FILE).exists(), "nothing written");
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_macro_inspection_is_made_again_only_when_what_it_reads_changes() -> Result<()> {
+        let dir = dir("inspect-cache")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        remote
+            .engine
+            .macros
+            .add(Macro::new("Speed", Target::control("speed")));
+        let raw: strobe_scene::json::RawControl =
+            serde_json::from_str(r#"{ "NAME": "speed", "TYPE": "slider" }"#)?;
+        let scene = ControlBank::new(vec![strobe_scene::control::ControlDef::from_raw(&raw)?])?;
+        for _ in 0..10 {
+            remote.evaluated(Some(&scene), None, &[]);
+        }
+        assert_eq!(remote.evaluations, 1, "ten frames, one inspection");
+        let rival = remote
+            .engine
+            .macros
+            .add(Macro::new("Also speed", Target::control("speed")));
+        let eval = remote.evaluated(Some(&scene), None, &[]);
+        assert_eq!(remote.evaluations, 2, "a new macro is inspected");
+        assert!(
+            eval.inspections
+                .first()
+                .is_some_and(|i| i.conflicts == [rival]),
+            "and the new conflict is seen: {:?}",
+            eval.inspections
+        );
+        remote.evaluated(None, None, &[]);
+        assert_eq!(remote.evaluations, 3, "a scene change is inspected");
+        remote.evaluated(None, None, &[]);
+        assert_eq!(remote.evaluations, 3, "and kept");
+        remote.finish();
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

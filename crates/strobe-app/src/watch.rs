@@ -1,10 +1,10 @@
 // ============================================================================
 // Module:       strobe_app::watch
-// Description:  The watched drop folder: polled at a low rate from the app's
-//               housekeeping, it reports each new Shadertoy export or scene
+// Description:  The watched drop folder: read at a low rate on a thread of
+//               its own, it reports each new Shadertoy export or scene
 //               folder once, after it has stopped changing.
 //
-// Dependencies: std (collections, fs, time); crate::intake
+// Dependencies: std (collections, fs, sync, thread, time); crate::intake
 // ============================================================================
 
 //! The watched drop folder (backlog I-02, D712).
@@ -15,12 +15,14 @@
 //! lists the scene where it is, as the library's other scene folders are
 //! (D538), so nothing is copied into the library folder.
 //!
-//! - **Polled, not watched.** [`Watch::due`] says when [`POLL`] has passed;
-//!   the app asks from its housekeeping (`schedule`), never from a scene
-//!   frame. A poll is one `read_dir`, a stat of at most [`MAX_LOOKS`] new
-//!   entries, and a bounded walk ([`MAX_WALK`] files) of each folder among
-//!   them. No watcher crate or thread: the playlist watch
-//!   polls for the same reasons (D158).
+//! - **Polled, on a thread of its own (D781).** The folder is read every
+//!   [`POLL`] on the watch's thread, which finds what has settled; the app
+//!   collects that from its housekeeping (`schedule`, [`Watch::due`],
+//!   [`Watch::poll`]) without touching the disk, so a big Downloads folder
+//!   or a network share that stops answering never holds up a frame. A
+//!   scan is one `read_dir`, a stat of at most [`MAX_LOOKS`] entries, and a
+//!   bounded walk ([`MAX_WALK`] files) of each folder among them. No
+//!   watcher crate: the playlist watch polls for the same reasons (D158).
 //! - **Only what is new.** What is in the folder when watching starts is
 //!   taken as seen, and each entry is reported once a run, by its path.
 //! - **Settled before taken.** An entry is reported when its fingerprint
@@ -34,13 +36,15 @@
 //!   again once it has changed and settled again, so an export that was
 //!   refused half-written is retried when its copy completes.
 //! - **Bounded per poll.** The listing is read whole, but at most
-//!   [`MAX_LOOKS`] new entries are examined on one poll; the rest wait for
-//!   the next, so a large folder never stalls the frame loop and nothing is
-//!   skipped for good. What the app cannot take yet it gives back
+//!   [`MAX_LOOKS`] entries are statted on one poll, chosen before any is:
+//!   those waiting to settle, then new ones, then taken files in turn
+//!   (D781). The rest wait for the next poll, and nothing is skipped for
+//!   good. What the app cannot take yet it gives back
 //!   ([`Watch::release`]) and is offered again.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How often the folder is read.
@@ -51,8 +55,8 @@ pub const POLL: Duration = Duration::from_secs(2);
 /// one.
 pub const SETTLE_AGE: Duration = Duration::from_secs(5);
 
-/// The most new entries examined on one poll; the rest are examined on the
-/// following polls.
+/// The most entries examined (statted, or walked for a folder) on one
+/// poll; the rest are examined on the following polls.
 pub const MAX_LOOKS: usize = 64;
 
 /// The most files counted in one folder entry's fingerprint. A folder that
@@ -93,34 +97,144 @@ pub struct Seen {
     pub arrival: Option<Arrival>,
 }
 
-/// The watched folder and what is known of it (see the module docs).
+/// How the folder's entries are listed: [`list_dir`], or a stand-in in the
+/// tests.
+type Lister = fn(&Path) -> std::io::Result<Vec<PathBuf>>;
+
+/// The watched folder, read on a thread of its own (D781): the app's
+/// thread only collects what has arrived and hands back what it could not
+/// take, so a large folder or a network share that stops answering never
+/// holds up a frame.
 #[derive(Debug)]
 pub struct Watch {
     dir: PathBuf,
-    /// Entries reported or left alone, with a file's fingerprint when it
-    /// was taken: a file whose fingerprint later changes waits afresh. A
-    /// folder's is `None`; folders are not looked at again this run.
-    seen: HashMap<PathBuf, Option<Fingerprint>>,
-    /// Entries waiting to settle, with their fingerprint on the last poll.
-    settling: HashMap<PathBuf, Fingerprint>,
-    /// When the next poll is due.
+    /// Paths given back ([`Self::release`]) on their way to the scanner.
+    releases: Sender<Vec<PathBuf>>,
+    /// What the scanner found settled, a poll's worth at a time.
+    arrivals: Receiver<Vec<Arrival>>,
+    /// When the next collection is due.
     next: Instant,
 }
 
 impl Watch {
     /// Starts watching `dir`, taking everything in it now as seen, except
     /// what was modified in the last [`SETTLE_AGE`]: that may be arriving
-    /// still, and waits to settle like anything new.
+    /// still, and waits to settle like anything new. The folder is opened
+    /// here, to say at once when it cannot be; the entries are read on the
+    /// watch's thread.
     ///
     /// # Errors
     ///
-    /// The folder cannot be read.
+    /// The folder cannot be read, or the thread cannot be started.
     pub fn start(dir: &Path, now: Instant) -> std::io::Result<Self> {
+        std::fs::read_dir(dir)?;
+        Self::start_with(dir, now, POLL, list_dir)
+    }
+
+    /// [`Self::start`], reading every `period` with `list`.
+    fn start_with(
+        dir: &Path,
+        now: Instant,
+        period: Duration,
+        list: Lister,
+    ) -> std::io::Result<Self> {
+        let (releases, released) = channel::<Vec<PathBuf>>();
+        let (found, arrivals) = channel();
+        let folder = dir.to_path_buf();
+        std::thread::Builder::new()
+            .name("drop-folder".to_string())
+            .spawn(move || {
+                let mut scanner = Scanner::starting(folder, list);
+                let mut next = Instant::now() + period;
+                loop {
+                    match released.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                        Ok(paths) => scanner.release(&paths),
+                        Err(RecvTimeoutError::Timeout) => {
+                            let arrived = scanner.scan();
+                            next = Instant::now() + period;
+                            if !arrived.is_empty() && found.send(arrived).is_err() {
+                                return;
+                            }
+                        }
+                        // The watch was dropped: switched off, or the app
+                        // is closing.
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            })?;
+        // The thread is not joined: one stuck on a share that stopped
+        // answering ends when the system gives up on the read, and the app
+        // must not wait for that.
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            releases,
+            arrivals,
+            next: now + POLL,
+        })
+    }
+
+    /// The folder watched.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Whether collecting arrivals is due at `now`.
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    /// Gives back arrivals the app could not take now (a batch already
+    /// full): they are forgotten as seen, so they settle and are offered
+    /// again on later polls.
+    pub fn release(&self, paths: &[PathBuf]) {
+        if !paths.is_empty() {
+            // A scanner that has stopped has nothing to offer again.
+            let _ = self.releases.send(paths.to_vec());
+        }
+    }
+
+    /// What has arrived and settled since the last call, without touching
+    /// the folder. The next call is due [`POLL`] after `now`.
+    pub fn poll(&mut self, now: Instant) -> Vec<Arrival> {
+        self.next = now + POLL;
+        let mut arrived: Vec<Arrival> = self.arrivals.try_iter().flatten().collect();
+        arrived.sort_by(|a, b| arrival_path(a).cmp(arrival_path(b)));
+        arrived.dedup();
+        arrived
+    }
+}
+
+/// What is known of the folder, kept on the watch's thread (see the module
+/// docs).
+#[derive(Debug)]
+struct Scanner {
+    dir: PathBuf,
+    list: Lister,
+    /// Entries reported or left alone, with a file's fingerprint when it
+    /// was taken: a file whose fingerprint later changes waits afresh. A
+    /// folder's is `None`; folders are not looked at again this run.
+    seen: HashMap<PathBuf, Option<Fingerprint>>,
+    /// Entries waiting to settle, with their fingerprint on the last poll.
+    settling: HashMap<PathBuf, Fingerprint>,
+    /// The last taken file looked at again, so the next poll goes on from
+    /// there and every taken file is looked at in turn.
+    rechecked: Option<PathBuf>,
+    /// Entries statted or walked on the last scan, for the tests.
+    looked: usize,
+}
+
+impl Scanner {
+    /// Takes everything in `dir` now as seen, except what was modified in
+    /// the last [`SETTLE_AGE`]. A folder that cannot be read starts with
+    /// nothing seen: what is in it when it comes back waits to settle and
+    /// is taken.
+    fn starting(dir: PathBuf, list: Lister) -> Self {
         let wall = SystemTime::now();
-        let seen = std::fs::read_dir(dir)?
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let meta = entry.metadata().ok()?;
+        let seen = list(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| {
+                let meta = std::fs::symlink_metadata(&path).ok()?;
                 let recent = meta
                     .modified()
                     .ok()
@@ -134,92 +248,96 @@ impl Watch {
                     bytes: meta.len(),
                     newest: meta.modified().ok(),
                 });
-                Some((entry.path(), print))
+                Some((path, print))
             })
             .collect();
-        Ok(Self {
-            dir: dir.to_path_buf(),
+        Self {
+            dir,
+            list,
             seen,
             settling: HashMap::new(),
-            next: now + POLL,
-        })
+            rechecked: None,
+            looked: 0,
+        }
     }
 
-    /// The folder watched.
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Whether a poll is due at `now`.
-    pub fn due(&self, now: Instant) -> bool {
-        now >= self.next
-    }
-
-    /// Gives back arrivals the app could not take now (a batch already
-    /// full): they are forgotten as seen, so they settle and are offered
-    /// again on later polls.
-    pub fn release(&mut self, paths: &[PathBuf]) {
+    /// Forgets `paths` as seen (see [`Watch::release`]).
+    fn release(&mut self, paths: &[PathBuf]) {
         for path in paths {
             self.seen.remove(path);
         }
     }
 
     /// Reads the folder and returns what has arrived and settled since the
-    /// last poll. The next poll is due [`POLL`] after `now`. A folder that
-    /// cannot be read (a drive unplugged) reports nothing and is read again
-    /// next time.
-    pub fn poll(&mut self, now: Instant) -> Vec<Arrival> {
-        self.next = now + POLL;
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+    /// last scan. The listing is read whole, but at most [`MAX_LOOKS`]
+    /// entries are statted: those waiting to settle first, then new ones,
+    /// then taken files in turn, each chosen before any is statted. A
+    /// folder that cannot be read reports nothing and is read again next
+    /// time.
+    fn scan(&mut self) -> Vec<Arrival> {
+        self.looked = 0;
+        let Ok(entries) = (self.list)(&self.dir) else {
             return Vec::new();
         };
-        let mut paths: Vec<PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                !path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with('.'))
-            })
-            .filter(|path| match self.seen.get(path) {
-                None => true,
-                // A taken file is looked at again only if it may have
-                // changed: one stat, no walk.
-                Some(Some(_)) => true,
-                Some(None) => false,
-            })
-            .collect();
-        // Waiting entries first, so a settle is never starved by new ones.
-        paths.sort_by_key(|path| (!self.settling.contains_key(path), path.clone()));
-        let current: Vec<Seen> = paths
+        let (mut waiting, mut fresh, mut taken) = (Vec::new(), Vec::new(), Vec::new());
+        for path in entries {
+            if path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+            {
+                continue;
+            }
+            match self.seen.get(&path) {
+                Some(None) => {}
+                // A taken file that changed waits to settle again, first.
+                Some(Some(_)) | None if self.settling.contains_key(&path) => waiting.push(path),
+                Some(Some(_)) => taken.push(path),
+                None => fresh.push(path),
+            }
+        }
+        waiting.sort();
+        fresh.sort();
+        taken.sort();
+        // Taken files go on from the one looked at last, round to the start.
+        let from = self
+            .rechecked
+            .as_ref()
+            .map_or(0, |last| taken.partition_point(|path| path <= last));
+        taken.rotate_left(from);
+        let chosen: Vec<PathBuf> = waiting
             .into_iter()
-            .filter_map(|path| {
-                if let Some(Some(taken)) = self.seen.get(&path) {
-                    let now = file_print(&path)?;
-                    if now == *taken {
-                        return None;
-                    }
-                }
-                Some(path)
-            })
+            .chain(fresh)
+            .chain(taken)
             .take(MAX_LOOKS)
-            .filter_map(|path| {
-                look(&path).map(|(fingerprint, arrival)| Seen {
+            .collect();
+        let mut current = Vec::with_capacity(chosen.len());
+        for path in chosen {
+            self.looked += 1;
+            if let Some(Some(taken)) = self.seen.get(&path) {
+                self.rechecked = Some(path.clone());
+                // A taken file is looked at again only if it changed: one
+                // stat, no walk.
+                if file_print(&path).is_none_or(|now| now == *taken) {
+                    continue;
+                }
+            }
+            if let Some((fingerprint, arrival)) = look(&path) {
+                current.push(Seen {
                     path,
                     fingerprint,
                     arrival,
-                })
-            })
-            .collect();
+                });
+            }
+        }
         self.observe(current, SystemTime::now())
     }
 
-    /// [`Self::poll`]'s rules on entries already read at wall time `wall`:
+    /// [`Self::scan`]'s rules on entries already read at wall time `wall`:
     /// each one not seen, or a taken file whose fingerprint changed, is
     /// reported when its fingerprint matches the last poll's, is not empty
     /// and is at least [`SETTLE_AGE`] old; entries that have gone stop
     /// waiting. Sorted by path, so a burst arrives in name order.
-    pub fn observe(&mut self, current: Vec<Seen>, wall: SystemTime) -> Vec<Arrival> {
+    fn observe(&mut self, current: Vec<Seen>, wall: SystemTime) -> Vec<Arrival> {
         let mut arrived = Vec::new();
         let mut still = HashMap::new();
         for entry in current {
@@ -258,6 +376,14 @@ impl Watch {
         arrived.sort_by(|a, b| arrival_path(a).cmp(arrival_path(b)));
         arrived
     }
+}
+
+/// The folder's entries, unsorted. One `read_dir`, no stat.
+fn list_dir(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    Ok(std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect())
 }
 
 fn arrival_path(arrival: &Arrival) -> &Path {
@@ -348,8 +474,8 @@ mod tests {
         }
     }
 
-    impl Watch {
-        /// [`Watch::observe`] at the present wall time.
+    impl Scanner {
+        /// [`Scanner::observe`] at the present wall time.
         fn observe_now(&mut self, current: Vec<Seen>) -> Vec<Arrival> {
             self.observe(current, SystemTime::now())
         }
@@ -365,12 +491,14 @@ mod tests {
         Ok(())
     }
 
-    fn empty_watch() -> Watch {
-        Watch {
+    fn empty_watch() -> Scanner {
+        Scanner {
             dir: PathBuf::from("drop"),
+            list: list_dir,
             seen: HashMap::new(),
             settling: HashMap::new(),
-            next: Instant::now(),
+            rechecked: None,
+            looked: 0,
         }
     }
 
@@ -521,10 +649,7 @@ mod tests {
         let dir = &scratch.0;
         std::fs::write(dir.join("old.json"), "{}")?;
         age(&dir.join("old.json"))?;
-        let start = Instant::now();
-        let mut watch = Watch::start(dir, start)?;
-        assert!(!watch.due(start), "not due at once");
-        assert!(watch.due(start + POLL), "due after the poll period");
+        let mut scanner = Scanner::starting(dir.clone(), list_dir);
 
         std::fs::write(dir.join("new.json"), "{}")?;
         std::fs::write(dir.join(".partial.json"), "{")?;
@@ -539,8 +664,8 @@ mod tests {
             age(&dir.join(file))?;
         }
         age(&scene.join("main.glsl"))?;
-        assert!(watch.poll(start).is_empty(), "first sighting: waiting");
-        let arrived = watch.poll(start + POLL);
+        assert!(scanner.scan().is_empty(), "first sighting: waiting");
+        let arrived = scanner.scan();
         assert_eq!(
             arrived,
             [
@@ -549,9 +674,92 @@ mod tests {
             ],
             "the new export and scene, not the old file, a hidden one or a stray scene.json"
         );
+        assert!(scanner.scan().is_empty(), "nothing is reported twice");
+        Ok(())
+    }
+
+    #[test]
+    fn a_scan_of_a_big_folder_stats_at_most_the_cap_and_rechecks_every_file_in_turn() -> Result<()>
+    {
+        let scratch = Scratch::new("cap")?;
+        let dir = &scratch.0;
+        let count = MAX_LOOKS * 2 + 5;
+        for n in 0..count {
+            let file = dir.join(format!("{n:04}.json"));
+            std::fs::write(&file, "{}")?;
+            age(&file)?;
+        }
+        let mut scanner = Scanner::starting(dir.clone(), list_dir);
+        assert_eq!(scanner.seen.len(), count, "all taken as seen at the start");
+        // The last file by name changes, as a re-taken export does.
+        let last = dir.join(format!("{:04}.json", count - 1));
+        std::fs::write(&last, "{\"fixed\": true}")?;
+        age(&last)?;
+        let mut found = Vec::new();
+        for _ in 0..(count / MAX_LOOKS + 3) {
+            found.extend(scanner.scan());
+            assert!(
+                scanner.looked <= MAX_LOOKS,
+                "{} entries statted on one scan; the cap is {MAX_LOOKS}",
+                scanner.looked
+            );
+        }
+        assert_eq!(
+            found,
+            [Arrival::Export(last)],
+            "a changed file past the cap is still looked at again in turn"
+        );
+        Ok(())
+    }
+
+    /// A listing that takes three seconds, as a share that stopped
+    /// answering does.
+    fn stuck(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        std::thread::sleep(Duration::from_secs(3));
+        list_dir(dir)
+    }
+
+    #[test]
+    fn a_folder_that_stops_answering_never_holds_up_the_caller() -> Result<()> {
+        let scratch = Scratch::new("stuck")?;
+        let dir = &scratch.0;
+        let start = Instant::now();
+        let mut watch = Watch::start_with(dir, start, Duration::from_millis(10), stuck)?;
+        let asked = Instant::now();
+        for _ in 0..5 {
+            assert!(watch.poll(Instant::now()).is_empty(), "nothing yet");
+            watch.release(&[dir.join("a.json")]);
+        }
         assert!(
-            watch.poll(start + POLL * 2).is_empty(),
-            "nothing is reported twice"
+            asked.elapsed() < Duration::from_secs(1),
+            "polling took {:?}: the folder is read on the watch's own thread",
+            asked.elapsed()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_watch_thread_delivers_what_settles() -> Result<()> {
+        let scratch = Scratch::new("thread")?;
+        let dir = &scratch.0;
+        let mut watch =
+            Watch::start_with(dir, Instant::now(), Duration::from_millis(20), list_dir)?;
+        let file = dir.join("new.json");
+        std::fs::write(&file, "{}")?;
+        // Fresh when the thread first lists the folder, so not taken as
+        // already there; aged after, so it settles.
+        std::thread::sleep(Duration::from_millis(200));
+        age(&file)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut arrived = Vec::new();
+        while arrived.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            arrived = watch.poll(Instant::now());
+        }
+        assert_eq!(
+            arrived,
+            [Arrival::Export(file)],
+            "found and settled off-thread"
         );
         Ok(())
     }

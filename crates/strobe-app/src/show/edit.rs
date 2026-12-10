@@ -164,6 +164,39 @@ pub fn apply_many(playlist: &Playlist, ats: &[At], edit: &CueEdit) -> Result<Pla
     Ok(next)
 }
 
+/// Where the cue that was at `anchor` is after `edit` was made to the cue
+/// at `edited` (D786), or `None` when the edit deleted it. It is the same
+/// cue, followed through the edit, not the same row: a cue inserted,
+/// duplicated or deleted above it moves it by one, and a move swaps it with
+/// its neighbour. Setting edits move nothing, and an edit in another
+/// section leaves it where it was.
+pub fn follow(anchor: At, edited: At, edit: &CueEdit) -> Option<At> {
+    if anchor.section != edited.section {
+        return Some(anchor);
+    }
+    let (a, e) = (anchor.cue, edited.cue);
+    let cue = match edit {
+        CueEdit::MoveUp if a == e => a.checked_sub(1)?,
+        CueEdit::MoveUp if e > 0 && a == e - 1 => e,
+        CueEdit::MoveDown if a == e => a + 1,
+        CueEdit::MoveDown if a == e + 1 => e,
+        CueEdit::Duplicate | CueEdit::InsertAfter(_) if a > e => a + 1,
+        CueEdit::Delete if a == e => return None,
+        CueEdit::Delete if a > e => a - 1,
+        CueEdit::MoveUp
+        | CueEdit::MoveDown
+        | CueEdit::Duplicate
+        | CueEdit::InsertAfter(_)
+        | CueEdit::Delete
+        | CueEdit::SetDuration(_)
+        | CueEdit::SetTransition(_)
+        | CueEdit::SetPreset(_)
+        | CueEdit::SetMedia(_)
+        | CueEdit::SetEnabled(_) => a,
+    };
+    Some(At { cue, ..anchor })
+}
+
 /// The cue at `index` in `section`.
 fn cue_at(section: &mut strobe_playlist::Section, index: usize) -> Result<&mut Cue, String> {
     section
@@ -177,6 +210,54 @@ mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
     use strobe_playlist::Section;
+
+    #[test]
+    fn a_cue_is_followed_through_each_edit() {
+        let at = |cue| At { section: 0, cue };
+        let scene = || SceneRef::Library("x".to_string());
+        let cases = [
+            (at(2), at(0), CueEdit::Delete, Some(at(1)), "deleted above"),
+            (at(2), at(2), CueEdit::Delete, None, "deleted itself"),
+            (at(2), at(3), CueEdit::Delete, Some(at(2)), "deleted below"),
+            (at(2), at(2), CueEdit::MoveUp, Some(at(1)), "moved up"),
+            (at(2), at(3), CueEdit::MoveUp, Some(at(3)), "swapped down"),
+            (at(2), at(2), CueEdit::MoveDown, Some(at(3)), "moved down"),
+            (at(2), at(1), CueEdit::MoveDown, Some(at(1)), "swapped up"),
+            (at(2), at(1), CueEdit::Duplicate, Some(at(3)), "copy above"),
+            (at(2), at(2), CueEdit::Duplicate, Some(at(2)), "copy of it"),
+            (
+                at(2),
+                at(1),
+                CueEdit::InsertAfter(scene()),
+                Some(at(3)),
+                "insert above",
+            ),
+            (
+                at(2),
+                at(2),
+                CueEdit::InsertAfter(scene()),
+                Some(at(2)),
+                "insert after it",
+            ),
+            (
+                at(2),
+                at(0),
+                CueEdit::SetEnabled(false),
+                Some(at(2)),
+                "a setting",
+            ),
+            (
+                at(2),
+                At { section: 1, cue: 0 },
+                CueEdit::Delete,
+                Some(at(2)),
+                "another section",
+            ),
+        ];
+        for (anchor, edited, edit, expected, what) in cases {
+            assert_eq!(follow(anchor, edited, &edit), expected, "{what}");
+        }
+    }
 
     fn playlist() -> Playlist {
         let mut playlist = Playlist::new("show");
