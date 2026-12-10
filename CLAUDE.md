@@ -35,7 +35,7 @@ cargo xtask symbolicate <crash.dmp>                       # minidump -> stack wi
 cargo run --profile release-fast -p strobe-forge -- check <scene> --reference <photo>   # frames, gates, timing, controls (D562)
 cargo xtask brand [--check]                               # icon PNGs + .ico from assets/brand/*.svg
 cargo xtask credits [--check]                             # THIRD_PARTY.md (About's credits) from git + Cargo.lock (D491)
-cargo xtask decisions [--check]                           # docs/DECISIONS_BY_AREA.md, the decisions by crate (D539)
+cargo xtask decisions                                     # docs/DECISIONS_BY_AREA.md, the decisions by crate; not committed (D539, D851)
 cargo xtask rc --zip <zip> --symbols <symbols.zip>        # release-candidate harness on a real Windows machine (D537)
 cargo run --profile release-fast -p strobe-app            # optimised and incremental: iterate with this, not --release (D487)
 cargo test --workspace --all-features                     # everything
@@ -57,7 +57,7 @@ so `cargo xtask ci` runs the same commands: the lanes `fmt`, `lint`
 `strobe-shadertoy` and `strobe-forge` without their default features,
 `strobe-web` and `strobe-gfx` for wasm32, rustdoc and the Windows
 cross-check), `test`, `deny`, `generated`
-(changelog, brand, credits, decisions), `render` (Linux: Xvfb, the scene
+(changelog, brand, credits), `render` (Linux: Xvfb, the scene
 library and the corpus gate, D534), `build` (Windows: the optimised
 binaries), `package` (Windows: the release zip, unpacked and checked,
 D537) and `site` (the website: lint, types, unit tests, the static build
