@@ -223,7 +223,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-53 decision(s).
+54 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -278,6 +278,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D761](decisions/D761.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
 - [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
+- [D841](decisions/D841.md): the sandbox runs the app's meta stage, and its presets carry the meta and media channels
 
 ## strobe-io
 
@@ -357,7 +358,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-scene
 
-38 decision(s).
+39 decision(s).
 
 - [D61](decisions/D61.md): audio is the app's, started on a thread, falls back to synthetic by capture state
 - [D73](decisions/D73.md): the playlist model is authored data, resolved once into a flat view
@@ -397,6 +398,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D704](decisions/D704.md): a dropdown's extra labels send its last value, and an untyped three-number control is a slider
 - [D720](decisions/D720.md): A control write allocates nothing
 - [D721](decisions/D721.md): A scene value too large for an f32 loads as 0, with a warning
+- [D841](decisions/D841.md): the sandbox runs the app's meta stage, and its presets carry the meta and media channels
 
 ## strobe-script
 
@@ -455,7 +457,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-web
 
-9 decision(s).
+11 decision(s).
 
 - [D524](decisions/D524.md): the website's `/play` sandbox runs Strobe's own player as wasm on WebGL2, scripts in a worker, with no server
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
@@ -466,6 +468,8 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D564](decisions/D564.md): the sandbox plays cube maps and a still MEDIA picture the visitor adds
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
 - [D840](decisions/D840.md): Generate controls in the sandbox measures cube maps and a still MEDIA picture with the page's pictures
+- [D841](decisions/D841.md): the sandbox runs the app's meta stage, and its presets carry the meta and media channels
+- [D842](decisions/D842.md): after a lost WebGL context the sandbox keeps its controls and rebinds, rather than replaying values into a new engine
 
 ## xtask
 

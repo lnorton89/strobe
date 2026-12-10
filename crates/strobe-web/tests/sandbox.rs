@@ -749,12 +749,14 @@ fn a_preset_captures_the_controls_and_brings_them_back() -> Result<()> {
     let saved = strobe_scene::preset::Preset::from_text(&text)?;
     assert_eq!(saved.name, "quiet", "named: {text}");
     assert!(
-        saved.scene.contains_key("level") && !saved.channels.meta,
-        "the scene's control, no meta channel: {text}"
+        saved.scene.contains_key("level") && saved.channels.meta && !saved.channels.media,
+        "the scene's control and the meta channel, as the app saves (D841): {text}"
     );
 
     sandbox.set_control("level", &[1.0]);
-    let problems = sandbox.apply_preset(&text).map_err(|e| anyhow!(e))?;
+    let problems = sandbox
+        .apply_preset(&text, no_assets)
+        .map_err(|e| anyhow!(e))?;
     assert!(problems.is_empty(), "everything applied: {problems:?}");
     let controls: serde_json::Value = serde_json::from_str(&sandbox.controls_json())?;
     let level = controls[0]["VALUE"][0].as_f64();
@@ -764,18 +766,29 @@ fn a_preset_captures_the_controls_and_brings_them_back() -> Result<()> {
     );
 
     let foreign = r#"{"name":"x","scene":{"gone":1.0},"meta":{"brightness":0.2}}"#;
-    let problems = sandbox.apply_preset(foreign).map_err(|e| anyhow!(e))?;
+    let problems = sandbox
+        .apply_preset(foreign, no_assets)
+        .map_err(|e| anyhow!(e))?;
     assert_eq!(
         problems.len(),
         1,
-        "a control the scene lacks is reported; meta is not the sandbox's: {problems:?}"
+        "a control the scene lacks is reported; the meta value is taken: {problems:?}"
+    );
+    let meta: serde_json::Value = serde_json::from_str(&sandbox.meta_json())?;
+    let brightness = meta
+        .as_array()
+        .and_then(|all| all.iter().find(|c| c["NAME"] == "brightness"))
+        .and_then(|c| c["VALUE"][0].as_f64());
+    assert!(
+        brightness.is_some_and(|v| (v - 0.5).abs() > 0.01),
+        "an old preset's brightness is converted and applied (D578): {meta}"
     );
     assert!(
         sandbox.capture_preset("../escape").is_err(),
         "a name that is no file name is refused"
     );
     assert!(
-        sandbox.apply_preset("{ nope").is_err(),
+        sandbox.apply_preset("{ nope", no_assets).is_err(),
         "bad JSON is an error"
     );
     Ok(())
@@ -1306,5 +1319,395 @@ fn generate_measures_cube_faces_and_a_media_still_as_the_app_does() -> Result<()
             "{name}: measured black, the proposal is not the app's"
         );
     }
+    Ok(())
+}
+
+/// What the app's session and its output post stage draw for `folder` after
+/// `frames` frames, with the meta controls written by `meta` before the first
+/// and silent audio: the order of `Session::advance` and `App::apply_post`
+/// (D184, D489, D578), with transitions seeded as the sandbox seeds them.
+fn app_meta_frame(
+    gl: &strobe_gfx::gl::Gl,
+    folder: &SceneFolder,
+    meta_writes: &[(&str, &[f32])],
+    frames: u64,
+    media: Option<std::path::PathBuf>,
+) -> Result<Vec<u8>> {
+    let caps = Caps::from_info(gl.info());
+    let mut player =
+        strobe_gfx::ScenePlayer::new(gl, &caps, folder, SIZE, strobe_gfx::Options::default())
+            .map_err(|e| anyhow!("{e}"))?;
+    if let Some(path) = media {
+        player.choose_media(Some(strobe_gfx::MediaRequest::for_path(path)));
+    }
+    player.finish_media_loading();
+    let mut controls = strobe_scene::control::ControlBank::new(folder.def.controls.clone())?;
+    let mut meta = strobe_scene::meta::bank()?;
+    for (name, values) in meta_writes {
+        let index = meta
+            .find(name)
+            .ok_or_else(|| anyhow!("no meta control `{name}`"))?;
+        if meta
+            .defs()
+            .get(index)
+            .is_some_and(|def| matches!(def.kind, strobe_scene::control::ControlKind::Bang(_)))
+        {
+            meta.press(index);
+        } else {
+            meta.set(index, None, values);
+        }
+    }
+    let mut transitions = strobe_scene::transition::Transitions::new(&folder.def, 0);
+    let audio: Vec<f32> = strobe_scene::audio::SCALARS
+        .iter()
+        .map(|name| strobe_scene::audio::silent_value(name))
+        .collect();
+    let mut post = strobe_gfx::Post::new(gl, &caps, SIZE).map_err(|e| anyhow!("{e}"))?;
+    let mut posted = false;
+    let dt = 1.0 / 60.0;
+    for frame in 0..frames {
+        controls.tick(dt);
+        meta.tick(dt);
+        let values = strobe_scene::meta::MetaValues::read(&meta);
+        if values.transition && transitions.can_change() {
+            transitions.fire();
+        }
+        player.set_fill(values.fit_or_fill);
+        transitions.step(dt);
+        player.render(&strobe_gfx::FrameInputs {
+            time: frame as f32 / 60.0,
+            frame,
+            mouse: strobe_gfx::Mouse::default(),
+            audio: &audio,
+            controls: &controls,
+            transitions: transitions.values(),
+        });
+        posted = post
+            .apply(player.output_texture(), &values)
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    Ok(if posted {
+        post.read_output()
+    } else {
+        player.read_output()
+    })
+}
+
+/// The sandbox's picture after `frames` frames of `pairs`, with the meta
+/// controls written before the first.
+fn sandbox_meta_frame(
+    sandbox: &mut Sandbox,
+    pairs: &[(&str, &str)],
+    meta_writes: &[(&str, &[f32])],
+    frames: u64,
+) -> Result<Vec<u8>> {
+    sandbox.set_audio_source(AudioSource::Silent);
+    sandbox
+        .load("meta", files(pairs), no_assets, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+    for (name, values) in meta_writes {
+        assert!(sandbox.set_meta(name, values), "a meta control `{name}`");
+    }
+    for frame in 0..frames {
+        draw(sandbox, frame);
+    }
+    Ok(sandbox.read_output())
+}
+
+/// An asymmetric picture, so a mirror, a hue turn or Limit Colors each change
+/// it.
+const RAMP: &str =
+    "vec4 renderMain() { return vec4(_uv.x, _uv.y, 0.3 + 0.4 * _uv.x * _uv.y, 1.0); }";
+
+#[test]
+fn the_meta_stage_draws_what_the_apps_post_stage_draws() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let pairs = [("main.glsl", RAMP)];
+    let folder = SceneFolder::from_files("meta", files(&pairs))?;
+    let looks: [&[(&str, &[f32])]; 4] = [
+        &[],
+        &[("invert", &[1.0]), ("vert_mirror", &[1.0])],
+        &[
+            ("hue", &[0.75]),
+            ("saturation", &[0.3]),
+            ("brightness", &[0.7]),
+        ],
+        &[
+            ("limit_colors", &[1.0]),
+            ("hor_mirror", &[1.0]),
+            ("contrast", &[0.6]),
+            ("gamma", &[0.4]),
+            ("master", &[0.8]),
+        ],
+    ];
+    let mut seen = Vec::new();
+    for look in looks {
+        let app = app_meta_frame(gl, &folder, look, 3, None)?;
+        let mut sandbox = Sandbox::new(gl.clone(), SIZE, 48_000);
+        let ours = sandbox_meta_frame(&mut sandbox, &pairs, look, 3)?;
+        assert_eq!(ours, app, "{look:?}: byte for byte the app's picture");
+        seen.push(ours);
+    }
+    for (index, picture) in seen.iter().enumerate().skip(1) {
+        assert_ne!(
+            Some(picture),
+            seen.first(),
+            "look {index} changes the picture"
+        );
+    }
+    // A name used before D578 still reaches its control.
+    let mut sandbox = Sandbox::new(gl.clone(), SIZE, 48_000);
+    let old = sandbox_meta_frame(&mut sandbox, &pairs, &[("horizontal_mirror", &[1.0])], 1)?;
+    let new = app_meta_frame(gl, &folder, &[("vert_mirror", &[1.0])], 1, None)?;
+    assert_eq!(old, new, "`horizontal_mirror` is `vert_mirror`");
+    Ok(())
+}
+
+#[test]
+fn fit_or_fill_and_transition_act_on_the_scene_as_in_the_app() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let json =
+        r#"{ "HARD_TRANSITIONS": [ { "UNIFORM": "look", "VALUES": [0.1, 0.4, 0.7, 1.0] } ] }"#;
+    let shader = "vec4 renderMain() { return vec4(_Fit_or_Fill, look, 0.5, 1.0); }";
+    let pairs = [("main.glsl", shader), ("scene.json", json)];
+    let folder = SceneFolder::from_files("meta", files(&pairs))?;
+    let mut pictures = Vec::new();
+    for look in [
+        &[][..],
+        &[("fit_or_fill", &[0.0][..])][..],
+        &[("transition", &[][..])][..],
+    ] {
+        let app = app_meta_frame(gl, &folder, look, 2, None)?;
+        let mut sandbox = Sandbox::new(gl.clone(), SIZE, 48_000);
+        let ours = sandbox_meta_frame(&mut sandbox, &pairs, look, 2)?;
+        assert_eq!(ours, app, "{look:?}: byte for byte the app's picture");
+        pictures.push(ours);
+    }
+    let red = |p: &Vec<u8>| p.first().copied();
+    let green = |p: &Vec<u8>| p.get(1).copied();
+    assert_eq!(red(&pictures[0]), Some(255), "Fill is on by default");
+    assert_eq!(
+        red(&pictures[1]),
+        Some(0),
+        "Fit or Fill off reaches the scene"
+    );
+    assert_ne!(
+        green(&pictures[2]),
+        green(&pictures[0]),
+        "Transition jumped the hard transition to another value"
+    );
+    Ok(())
+}
+
+#[test]
+fn reactivity_and_audio_speed_scale_the_live_analyser_as_the_apps_capture() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let rate = 48_000_u32;
+    let tone: Vec<f32> = (0..rate as usize / 60)
+        .map(|i| 0.5 * (std::f32::consts::TAU * 110.0 * i as f32 / rate as f32).sin())
+        .collect();
+    let mut sandbox = Sandbox::new(headless.gl().clone(), SIZE, rate);
+    sandbox
+        .load(
+            "audio",
+            files(&[("main.glsl", RAMP)]),
+            no_assets,
+            Vec::new(),
+        )
+        .map_err(|e| anyhow!(e))?;
+    sandbox.set_audio_source(AudioSource::Live);
+    assert!(sandbox.set_meta("reactivity", &[0.25]), "reactivity");
+    assert!(sandbox.set_meta("audio_speed", &[1.0]), "audio speed");
+    // The app's capture runs the analyser with the panel's gain (1) times
+    // the meta's, through the curve.
+    let mut app = strobe_audio::analyzer::Analyzer::new(rate);
+    let mut neutral = strobe_audio::analyzer::Analyzer::new(rate);
+    for frame in 0..30 {
+        sandbox.push_samples(&tone);
+        draw(&mut sandbox, frame);
+        if frame == 0 {
+            // The sandbox, like the app, hears last frame's meta values: the
+            // first frame ran at the neutral gains.
+            app.set_reactivity(1.0);
+            app.set_audio_speed(1.0);
+        } else {
+            app.set_reactivity(strobe_scene::meta::curve::gain(0.25));
+            app.set_audio_speed(strobe_scene::meta::curve::gain(1.0));
+        }
+        app.push(&tone);
+        neutral.push(&tone);
+        let expected = app.analyze(1.0 / 60.0);
+        let plain = neutral.analyze(1.0 / 60.0);
+        assert_eq!(
+            sandbox.audio_scalars(),
+            &expected.scalars[..],
+            "frame {frame}: the app's scalars"
+        );
+        if frame == 29 {
+            assert_ne!(
+                &plain.scalars, &expected.scalars,
+                "the gains changed what the scene hears"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_presets_media_channel_shows_the_pages_picture_as_the_app_shows_the_file() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let dir = own_fixture("media-still.synScene");
+    let png = std::fs::read(dir.join("still.png"))?;
+    // A scene with no MEDIA of its own: the preset's picture is the operator's
+    // choice, as in the app.
+    let shader = "vec4 renderMain() { return vec4(texture(syn_Media, _uv).rgb * 0.8 + 0.2 * syn_MediaType, 1.0); }";
+    let pairs = [("main.glsl", shader)];
+    let folder = SceneFolder::from_files("media", files(&pairs))?;
+    let app = app_meta_frame(gl, &folder, &[], 1, Some(dir.join("still.png")))?;
+
+    let mut sandbox = Sandbox::new(gl.clone(), SIZE, 48_000);
+    let held = |name: &str| (name == "still.png").then(|| png.clone());
+    sandbox.set_audio_source(AudioSource::Silent);
+    sandbox
+        .load("media", files(&pairs), held, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+    let preset = r#"{"name":"lit","meta_format":2,"channels":{"scene":true,"meta":true,"media":true},"scene":{},"meta":{},"media":"loops/still.png"}"#;
+    let problems = sandbox.apply_preset(preset, held).map_err(|e| anyhow!(e))?;
+    assert!(problems.is_empty(), "applied: {problems:?}");
+    draw(&mut sandbox, 0);
+    assert_eq!(
+        sandbox.read_output(),
+        app,
+        "the app's picture behind syn_Media"
+    );
+
+    let captured = sandbox.capture_preset("again").map_err(|e| anyhow!(e))?;
+    let saved = strobe_scene::preset::Preset::from_text(&captured)?;
+    assert!(
+        saved.channels.media && saved.media.as_deref() == Some("still.png"),
+        "a preset saved now carries it: {captured}"
+    );
+    // A compile keeps it; a picture the page lacks is named.
+    sandbox
+        .load("media", files(&pairs), held, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+    draw(&mut sandbox, 0);
+    assert_eq!(sandbox.read_output(), app, "still there after a compile");
+    sandbox
+        .load("media", files(&pairs), no_assets, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+    assert!(
+        sandbox.notes_json().contains("still.png"),
+        "the missing picture is named: {}",
+        sandbox.notes_json()
+    );
+    sandbox.forget_media();
+    let plain = sandbox.capture_preset("plain").map_err(|e| anyhow!(e))?;
+    assert!(
+        !strobe_scene::preset::Preset::from_text(&plain)?
+            .channels
+            .media,
+        "a scene opened afresh has no media choice"
+    );
+    Ok(())
+}
+
+/// A scene whose picture shows a smoothed slider mid-ease, a speed control's
+/// position and a bang counter's count, the state a lost context must not
+/// lose (D842).
+const STATEFUL_JSON: &str = r#"{ "CONTROLS": [
+    { "NAME": "level", "TYPE": "slider smooth", "MIN": 0, "MAX": 1, "DEFAULT": 0, "PARAMS": 0.03 },
+    { "NAME": "drift", "TYPE": "slider speed", "MIN": 0, "MAX": 1, "DEFAULT": 0 },
+    { "NAME": "hits", "TYPE": "bang counter", "MIN": 0, "MAX": 1 }
+] }"#;
+const STATEFUL: &str = "vec4 renderMain() { return vec4(level, fract(drift), hits / 8.0, 1.0); }";
+
+#[test]
+fn a_lost_context_comes_back_with_the_controls_as_they_were_and_no_bang_pressed() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let pairs = [("main.glsl", STATEFUL), ("scene.json", STATEFUL_JSON)];
+    let start = |sandbox: &mut Sandbox| -> Result<()> {
+        sandbox.set_audio_source(AudioSource::Silent);
+        sandbox
+            .load("state", files(&pairs), no_assets, Vec::new())
+            .map_err(|e| anyhow!(e))?;
+        sandbox.set_control("level", &[1.0]);
+        sandbox.set_control("drift", &[0.37]);
+        sandbox.set_control("hits", &[]);
+        sandbox.set_meta("invert", &[1.0]);
+        for frame in 0..10 {
+            if frame == 4 {
+                sandbox.set_control("hits", &[]);
+            }
+            draw(sandbox, frame);
+        }
+        Ok(())
+    };
+    let finish = |sandbox: &mut Sandbox| -> Vec<u8> {
+        for frame in 10..14 {
+            draw(sandbox, frame);
+        }
+        sandbox.read_output()
+    };
+
+    let mut alone = Sandbox::new(gl.clone(), SIZE, 48_000);
+    start(&mut alone)?;
+    let wanted_controls = alone.controls_json();
+    let wanted = finish(&mut alone);
+
+    let mut lost = Sandbox::new(gl.clone(), SIZE, 48_000);
+    start(&mut lost)?;
+    lost.lose();
+    assert_eq!(lost.controls_json(), "[]", "nothing is playing meanwhile");
+    lost.rebind(gl.clone());
+    lost.load("state", files(&pairs), no_assets, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+    assert_eq!(
+        lost.controls_json(),
+        wanted_controls,
+        "the targets as they were"
+    );
+    let restored = finish(&mut lost);
+    assert_eq!(
+        restored, wanted,
+        "the same picture: smoothing, speed, count and meta carried, no bang"
+    );
+
+    // What the page did before D842: a new engine, every value replayed
+    // through set_control. The bang counts once more, the smoothing and the
+    // speed start over.
+    let mut replayed = Sandbox::new(gl.clone(), SIZE, 48_000);
+    replayed.set_audio_source(AudioSource::Silent);
+    replayed
+        .load("state", files(&pairs), no_assets, Vec::new())
+        .map_err(|e| anyhow!(e))?;
+    let values: Value = serde_json::from_str(&wanted_controls)?;
+    for control in values.as_array().into_iter().flatten() {
+        let name = control["NAME"].as_str().unwrap_or_default();
+        let numbers: Vec<f32> = control["VALUE"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_f64().map(|v| v as f32))
+            .collect();
+        replayed.set_control(name, &numbers);
+    }
+    replayed.set_meta("invert", &[1.0]);
+    let old_way = finish(&mut replayed);
+    assert_ne!(old_way, wanted, "replaying values is not a restore");
     Ok(())
 }
