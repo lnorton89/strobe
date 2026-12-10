@@ -1045,6 +1045,8 @@ struct Drawn {
     textures: egui::TexturesDelta,
     /// Each widget keyboard focus landed on, in order (U-10).
     stops: Vec<Stop>,
+    /// The heap allocations each frame's pass made on this thread (D800).
+    allocations: Vec<u64>,
 }
 
 /// A widget that held keyboard focus at the end of a frame (U-10).
@@ -1384,6 +1386,7 @@ fn draw_events_with(
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(size.0, size.1));
     let mut stops: Vec<(egui::Id, Stop)> = Vec::new();
     let mut last_focus = None;
+    let mut allocations = Vec::with_capacity(frames.len());
     for events in frames {
         actions.clear();
         if let Some(entry) = scenario.focus_card.and_then(|i| library.entries.get(i)) {
@@ -1549,12 +1552,20 @@ fn draw_events_with(
                 form: &mut projector_form,
             },
         };
-        let pass = crate::ui::testing::run_keeping(
-            &ctx,
-            crate::ui::testing::input(screen.size(), events),
-            |ui| show(ui, &mut shell_state, &mut model, &mut actions),
-            &mut textures,
-        );
+        let input = crate::ui::testing::input(screen.size(), events);
+        let mut ran = None;
+        let counted = allocation_counter::measure(|| {
+            ran = Some(crate::ui::testing::run_keeping(
+                &ctx,
+                input,
+                |ui| show(ui, &mut shell_state, &mut model, &mut actions),
+                &mut textures,
+            ));
+        });
+        let Some(pass) = ran else {
+            anyhow::bail!("the pass did not run");
+        };
+        allocations.push(counted.count_total);
         // A Tab moves the focus at the end of a pass, so the widget draws
         // itself focused (its ring) only in the passes after the focus
         // first shows here.
@@ -1600,6 +1611,7 @@ fn draw_events_with(
         main: ui_state.panes.shown_in(crate::workspace::Dock::Main),
         textures,
         stops: stops.into_iter().map(|(_, stop)| stop).collect(),
+        allocations,
     })
 }
 
@@ -1639,6 +1651,91 @@ fn every_state_draws_at_every_size_without_overflowing_the_window() -> Result<()
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// The control window's main states with a scene playing and macros on
+/// the strip, and the most heap allocations a steady frame of each may make
+/// on the UI thread (D800).
+///
+/// The ceilings are what the states measured once Strobe's own per-frame
+/// allocations were gone (docs/BENCHMARKS.md, 2026-12-10), plus about a
+/// tenth for drift between platforms and egui patch releases. Nearly all of
+/// what is left is egui's own: an owned string per label, a layout job per
+/// piece of text, a child `Ui` per scope. A new `format!`, `collect` or
+/// cloned list on the paint path shows up here first. A ceiling that an
+/// egui upgrade breaks is re-measured with
+/// `cargo test -p strobe-app --lib steady_frames -- --nocapture` and the
+/// new numbers recorded in BENCHMARKS.md, not raised blindly.
+const STEADY_STATES: [(&str, Scenario, u64); 4] = [
+    (
+        "Perform",
+        Scenario {
+            name: "perform, steady",
+            panes: &[Pane::Inspector],
+            mapped: true,
+            ..BASE
+        },
+        950,
+    ),
+    (
+        "Library",
+        Scenario {
+            name: "library, steady",
+            mapped: true,
+            ..BASE
+        },
+        1300,
+    ),
+    (
+        "Playlist",
+        Scenario {
+            name: "playlist, steady",
+            panes: &[Pane::Inspector, Pane::Playlist],
+            playlist: true,
+            mapped: true,
+            ..BASE
+        },
+        1220,
+    ),
+    (
+        "Settings",
+        Scenario {
+            name: "settings, steady",
+            panes: &[Pane::Settings],
+            mapped: true,
+            ..BASE
+        },
+        1090,
+    ),
+];
+
+#[test]
+fn steady_frames_stay_under_their_allocation_ceilings() -> Result<()> {
+    // The first frames build fonts, caches and egui's memory; the ones
+    // after the warm-up must all be alike.
+    const FRAMES: usize = 40;
+    const WARM: usize = 20;
+    for (state, scenario, ceiling) in STEADY_STATES {
+        let drawn = draw(scenario, (1366.0, 768.0), FRAMES)?;
+        let steady = drawn.allocations.get(WARM..).unwrap_or_default();
+        let most = steady.iter().copied().max().unwrap_or(0);
+        let least = steady.iter().copied().min().unwrap_or(0);
+        eprintln!("{state}: {least}..={most} allocations a steady frame (ceiling {ceiling})");
+        assert_eq!(steady.len(), FRAMES - WARM, "{state}: every frame counted");
+        assert!(
+            most <= ceiling,
+            "{state}: a steady frame made {most} heap allocations, over its ceiling of \
+             {ceiling}. Something on the paint path allocates every frame again \
+             (D800): find it with valgrind's DHAT (docs/BENCHMARKS.md)."
+        );
+        // Steady means steady: a frame that allocates more each time is a
+        // cache that never hits, or a list that grows.
+        assert!(
+            most - least <= most / 20,
+            "{state}: steady frames ranged {least} to {most} allocations"
+        );
     }
     Ok(())
 }
@@ -2294,6 +2391,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         main: None,
         textures,
         stops: Vec::new(),
+        allocations: Vec::new(),
     })
 }
 

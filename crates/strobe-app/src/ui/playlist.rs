@@ -1189,7 +1189,7 @@ pub(super) fn timeline(
     }
     let current = show.clock().current();
     let next = show.clock().peek_next();
-    ui.spacing_mut().item_spacing.y = 0.0;
+    super::cache::spacing_y(ui, 0.0);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("playlist-timeline")
         .auto_shrink([false, false]);

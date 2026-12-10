@@ -41,6 +41,7 @@ use crate::control::def::{ControlDef, MAX_DIMENSIONS, Values};
 use crate::control::kind::{Bang, ControlKind, Mode};
 use crate::error::SceneError;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The live state of one control.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,7 +81,10 @@ pub enum UniformValue {
 /// normalised name.
 #[derive(Debug, Clone)]
 pub struct ControlBank {
-    defs: Vec<ControlDef>,
+    /// Shared, and never changed once built: the control window holds a
+    /// handle to them while it lends the bank out to a widget, instead of
+    /// copying a definition each frame (D800).
+    defs: Arc<[ControlDef]>,
     states: Vec<State>,
     by_name: HashMap<String, usize>,
     by_exact: HashMap<String, usize>,
@@ -109,7 +113,7 @@ impl ControlBank {
         }
         let states = defs.iter().map(initial_state).collect();
         Ok(Self {
-            defs,
+            defs: defs.into(),
             states,
             by_name,
             by_exact,
@@ -136,6 +140,15 @@ impl ControlBank {
     /// The definitions, in declaration order.
     pub fn defs(&self) -> &[ControlDef] {
         &self.defs
+    }
+
+    /// The definitions as a shared handle: a reference count, not a copy,
+    /// for a caller that must keep reading a definition while it changes
+    /// the bank. Two banks that answer the same handle (`Arc::ptr_eq`) have
+    /// the same definitions, so it also keys what a caller derives from
+    /// them (D800).
+    pub fn shared_defs(&self) -> Arc<[ControlDef]> {
+        Arc::clone(&self.defs)
     }
 
     /// The index of the control `name` matches, by the JavaScript API's rule.

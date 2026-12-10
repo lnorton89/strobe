@@ -217,6 +217,39 @@ pub struct Remote {
     debounce: Debounce,
     saver: Option<Saver>,
     events: Vec<Event>,
+    /// The last [`Remote::evaluated`] and what it was worked out from.
+    evaluated: Option<EvalCache>,
+}
+
+/// An [`Evaluated`] kept with a copy of everything it depends on, so the
+/// strip and the MAP pane redo the work (and its strings) only when one of
+/// them changes, not every frame (D800).
+///
+/// Comparing the copy is a walk with no allocation. The banks are compared
+/// by their shared definitions (`ControlBank::shared_defs`): a bank built
+/// for another scene answers a different handle. A control's value never
+/// changes a resolution, so values are not part of it.
+struct EvalCache {
+    mappings: Vec<Mapping>,
+    macros: strobe_io::MacroSet,
+    favs: FavSlots,
+    presets: Vec<String>,
+    scene: Option<std::sync::Arc<[strobe_scene::control::ControlDef]>>,
+    meta: Option<std::sync::Arc<[strobe_scene::control::ControlDef]>>,
+    armed: Option<strobe_io::engine::Armed>,
+    evaluated: std::rc::Rc<Evaluated>,
+}
+
+/// Whether two optional banks have the same definitions.
+fn same_defs(
+    kept: Option<&std::sync::Arc<[strobe_scene::control::ControlDef]>>,
+    bank: Option<&ControlBank>,
+) -> bool {
+    match (kept, bank) {
+        (Some(kept), Some(bank)) => std::sync::Arc::ptr_eq(kept, &bank.shared_defs()),
+        (None, None) => true,
+        (Some(_) | None, _) => false,
+    }
 }
 
 /// OSC feedback out (D209): what changed, sent on a thread of its own.
@@ -430,6 +463,7 @@ impl Remote {
             snapshot: config,
             debounce: Debounce::default(),
             events: Vec::with_capacity(MAX_PER_FRAME),
+            evaluated: None,
         }
     }
 
@@ -627,6 +661,41 @@ impl Remote {
     }
 
     // ------------------------------------------------------------- states
+
+    /// [`Self::evaluate`], kept until a mapping, a macro, a fav slot, the
+    /// preset names, learn or either bank's definitions change: what the
+    /// macro strip and the MAP pane draw from every frame (D800). The same
+    /// handle comes back while nothing has changed.
+    pub fn evaluated(
+        &mut self,
+        scene: Option<&ControlBank>,
+        meta: Option<&ControlBank>,
+        presets: &[String],
+    ) -> std::rc::Rc<Evaluated> {
+        if let Some(kept) = &self.evaluated
+            && kept.mappings == self.engine.mappings
+            && kept.macros == self.engine.macros
+            && kept.favs == self.favs
+            && kept.presets.as_slice() == presets
+            && kept.armed.as_ref() == self.engine.armed()
+            && same_defs(kept.scene.as_ref(), scene)
+            && same_defs(kept.meta.as_ref(), meta)
+        {
+            return std::rc::Rc::clone(&kept.evaluated);
+        }
+        let evaluated = std::rc::Rc::new(self.evaluate(scene, meta, presets));
+        self.evaluated = Some(EvalCache {
+            mappings: self.engine.mappings.clone(),
+            macros: self.engine.macros.clone(),
+            favs: self.favs.clone(),
+            presets: presets.to_vec(),
+            scene: scene.map(ControlBank::shared_defs),
+            meta: meta.map(ControlBank::shared_defs),
+            armed: self.engine.armed().cloned(),
+            evaluated: std::rc::Rc::clone(&evaluated),
+        });
+        evaluated
+    }
 
     /// Resolves every mapping and macro against `scene` and `meta` (the
     /// controls that are playing now) and layers the mapper's own states on
@@ -1028,6 +1097,54 @@ mod tests {
         std::fs::remove_dir_all(&dir).map_err(|e| anyhow!(e))?;
         Ok(())
     }
+    #[test]
+    fn the_evaluation_is_kept_until_what_it_depends_on_changes() -> Result<()> {
+        use strobe_io::Macro;
+        let dir = dir("evaluated-cache")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        remote
+            .engine
+            .macros
+            .add(Macro::new("Speed", Target::control("speed")));
+        let raw: strobe_scene::json::RawControl =
+            serde_json::from_str(r#"{ "NAME": "speed", "TYPE": "slider" }"#)?;
+        let def = strobe_scene::control::ControlDef::from_raw(&raw)?;
+        let mut scene = ControlBank::new(vec![def.clone()])?;
+        let first = remote.evaluated(Some(&scene), None, &[]);
+        // A value moving is not a change to what resolves.
+        scene.set(0, Some(0), &[0.7]);
+        let again = remote.evaluated(Some(&scene), None, &[]);
+        assert!(
+            std::rc::Rc::ptr_eq(&first, &again),
+            "nothing it depends on changed, so the same evaluation"
+        );
+        let other_scene = ControlBank::new(vec![def])?;
+        let rebuilt = remote.evaluated(Some(&other_scene), None, &[]);
+        assert!(
+            !std::rc::Rc::ptr_eq(&first, &rebuilt),
+            "another scene's bank is evaluated afresh"
+        );
+        remote
+            .engine
+            .macros
+            .add(Macro::new("Warp", Target::control("warp")));
+        let added = remote.evaluated(Some(&other_scene), None, &[]);
+        assert_eq!(added.macros.len(), 2, "a new macro is evaluated");
+        assert_eq!(
+            added.macros.get(1).map(|r| r.state),
+            Some(State::Unavailable),
+            "and found missing"
+        );
+        let presets = vec!["Peak".to_string()];
+        let with_presets = remote.evaluated(Some(&other_scene), None, &presets);
+        assert!(
+            !std::rc::Rc::ptr_eq(&added, &with_presets),
+            "new preset names are a change"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     #[test]
     fn macro_states_and_order_come_back_after_a_restart() -> Result<()> {
         use strobe_io::Macro;

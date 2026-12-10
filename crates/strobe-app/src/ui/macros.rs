@@ -48,9 +48,10 @@ use super::theme::{self, SPACE_SM, SPACE_XS};
 use super::widgets;
 use crate::icon::Icon;
 use crate::palette::Palette;
-use crate::remote::Remote;
+use crate::remote::{Evaluated, Remote};
 use crate::workspace::Pane;
 use egui::{CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
+use std::rc::Rc;
 use strobe_io::target::{Flat, State, flatten, locate_control};
 use strobe_io::{Macro, Resolution, Target};
 use strobe_scene::control::{ControlBank, ControlKind};
@@ -113,8 +114,81 @@ struct Card {
     resolution: Resolution,
     /// `MIDI` or `OSC`, when a controller drives it.
     tag: Option<String>,
-    /// Which controllers, for the tooltip.
-    tip: String,
+    /// The card's tooltip: which controllers drive it and the reach of a
+    /// fader on it; `None` when there is neither.
+    hover: Option<String>,
+}
+
+thread_local! {
+    /// The cards drawn from one [`Remote::evaluated`]: rebuilt only when
+    /// that is (a new handle), so a frame with nothing changed copies no
+    /// macro and formats no tooltip (D800).
+    static CARDS: std::cell::RefCell<Option<(Rc<Evaluated>, Rc<[Card]>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The pinned macros' cards for `evaluated`, from the last frame's when it
+/// is the same evaluation.
+fn cards(remote: &Remote, evaluated: &Rc<Evaluated>) -> Rc<[Card]> {
+    let kept = CARDS.with(|cards| {
+        cards
+            .borrow()
+            .as_ref()
+            .filter(|(from, _)| Rc::ptr_eq(from, evaluated))
+            .map(|(_, cards)| Rc::clone(cards))
+    });
+    if let Some(cards) = kept {
+        return cards;
+    }
+    let cards: Rc<[Card]> = remote
+        .engine
+        .macros
+        .all()
+        .iter()
+        .zip(&evaluated.macros)
+        .filter(|(found, _)| found.pinned)
+        .map(|(found, resolution)| {
+            let tip = remote
+                .mappings_for_macro(found.id)
+                .map(|m| m.source.label())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Card {
+                tag: remote
+                    .mappings_for_macro(found.id)
+                    .next()
+                    .map(|m| m.source.badge().to_string()),
+                hover: hover_text(&tip, found.range),
+                found: found.clone(),
+                resolution: resolution.clone(),
+            }
+        })
+        .collect();
+    CARDS.with(|kept| {
+        *kept.borrow_mut() = Some((Rc::clone(evaluated), Rc::clone(&cards)));
+    });
+    cards
+}
+
+/// A card's tooltip: the controllers that drive it (`tip`, joined) and a
+/// fader's reach; `None` when there is neither.
+fn hover_text(tip: &str, range: Option<[f32; 2]>) -> Option<String> {
+    let reach = range.map(|[low, high]| {
+        format!(
+            "; a fader reaches {:.0}% to {:.0}% of the range",
+            low * 100.0,
+            high * 100.0
+        )
+    });
+    if tip.is_empty() && reach.is_none() {
+        return None;
+    }
+    let driven = if tip.is_empty() {
+        "No source yet".to_owned()
+    } else {
+        format!("Driven by {tip}")
+    };
+    Some(format!("{driven}{}", reach.unwrap_or_default()))
 }
 
 /// Draws the strip.
@@ -130,28 +204,8 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
         legacy(ui, theme, scene, view);
         return;
     }
-    let evaluated = remote.evaluate(scene.as_deref(), meta.as_deref(), presets);
-    let cards: Vec<Card> = remote
-        .engine
-        .macros
-        .all()
-        .iter()
-        .zip(evaluated.macros)
-        .filter(|(found, _)| found.pinned)
-        .map(|(found, resolution)| Card {
-            tag: remote
-                .mappings_for_macro(found.id)
-                .next()
-                .map(|m| m.source.badge().to_string()),
-            tip: remote
-                .mappings_for_macro(found.id)
-                .map(|m| m.source.label())
-                .collect::<Vec<_>>()
-                .join(", "),
-            found: found.clone(),
-            resolution,
-        })
-        .collect();
+    let evaluated = remote.evaluated(scene.as_deref(), meta.as_deref(), presets);
+    let cards = cards(remote, &evaluated);
     if cards.is_empty() {
         placeholder(
             ui,
@@ -171,7 +225,7 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                for card in &cards {
+                for card in cards.iter() {
                     let reach = Reach {
                         scene: scene.as_deref_mut(),
                         meta: meta.as_deref_mut(),
@@ -243,7 +297,7 @@ fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &m
             let Some(name) = bank
                 .defs()
                 .get(index)
-                .map(|d| controls::display_name(&d.name))
+                .map(|d| super::cache::display_name(&d.name))
             else {
                 continue;
             };
@@ -330,11 +384,11 @@ fn frame(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     child.set_clip_rect(inner.expand(1.0));
-    child.spacing_mut().item_spacing = Vec2::new(SPACE_XS, 2.0);
     // A row is as tall as its text here, not the window's interact height
     // (which density sets): the header, the value and the rail must fit
     // the card at every density, or the rail is clipped off its bottom.
-    child.spacing_mut().interact_size.y = 14.0;
+    let interact = Vec2::new(child.spacing().interact_size.x, 14.0);
+    super::cache::spacing(&mut child, Vec2::new(SPACE_XS, 2.0), Some(interact));
     body(&mut child, inner.width());
     response
 }
@@ -401,10 +455,10 @@ fn cell(
             ui.horizontal(|ui| {
                 crate::ui::icon::show(ui, icon, crate::ui::icon::DISCLOSURE, theme::rgb(colour));
                 let sentence = match state {
-                    State::Unavailable => "unavailable in current scene".to_string(),
-                    State::Disabled => "disabled".to_string(),
-                    State::Broken => "broken".to_string(),
-                    State::Resolved | State::Learning | State::Conflict => String::new(),
+                    State::Unavailable => "unavailable in current scene",
+                    State::Disabled => "disabled",
+                    State::Broken => "broken",
+                    State::Resolved | State::Learning | State::Conflict => "",
                 };
                 ui.label(
                     egui::RichText::new(sentence)
@@ -434,7 +488,7 @@ fn cell(
         let Ok(flat) = flat else { return };
         body(ui, theme, &flat, reach, view, width, actions);
     });
-    response.context_menu(|ui| {
+    widgets::context_menu(&response, |ui| {
         if widgets::menu_item(ui, None, "Learn a MIDI or OSC source", true).clicked() {
             chosen = Some(Intent::Learn);
             ui.close();
@@ -452,20 +506,8 @@ fn cell(
             ui.close();
         }
     });
-    let reach = found.range.map(|[low, high]| {
-        format!(
-            "; a fader reaches {:.0}% to {:.0}% of the range",
-            low * 100.0,
-            high * 100.0
-        )
-    });
-    if !card.tip.is_empty() || reach.is_some() {
-        let driven = if card.tip.is_empty() {
-            "No source yet".to_owned()
-        } else {
-            format!("Driven by {}", card.tip)
-        };
-        response.on_hover_text(format!("{driven}{}", reach.unwrap_or_default()));
+    if let Some(text) = &card.hover {
+        super::help::tooltip(response, text);
     }
     chosen
 }
@@ -537,7 +579,8 @@ fn control_body(
     width: f32,
     view: &mut UiState,
 ) {
-    let Some(def) = bank.defs().get(index).cloned() else {
+    let defs = bank.shared_defs();
+    let Some(def) = defs.get(index) else {
         return;
     };
     let target = bank.target(index).copied().unwrap_or_default();
@@ -570,10 +613,10 @@ fn control_body(
                 max,
                 default,
             );
-            egui_material3::a11y::slider(
+            super::widgets::describe_slider(
                 &rail,
                 ui.is_enabled(),
-                &controls::display_name(&def.name),
+                &super::cache::display_name(&def.name),
                 f64::from(value),
             );
             write_rail(

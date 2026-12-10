@@ -621,15 +621,22 @@ fn media_words(media: MediaPanel<'_>) -> (String, String) {
 /// drives as a whole (not one component).
 /// The marks of the mappings that drive each control of `bank` (D563):
 /// the source's short name for the row, and in full, with its kind and
-/// device, for the tooltip. Empty with no bank.
+/// device, for the tooltip. Empty with no bank. Kept between frames until
+/// a mapping, a macro or the bank changes (D800).
 fn mapping_marks(
     engine: &strobe_io::Engine,
     which: BankId,
     bank: Option<&ControlBank>,
+) -> std::rc::Rc<[Vec<controls::Mark>]> {
+    super::cache::mapping_marks(engine, which, bank, |bank| make_marks(engine, which, bank))
+}
+
+/// [`mapping_marks`], worked out.
+fn make_marks(
+    engine: &strobe_io::Engine,
+    which: BankId,
+    bank: &ControlBank,
 ) -> Vec<Vec<controls::Mark>> {
-    let Some(bank) = bank else {
-        return Vec::new();
-    };
     engine
         .sources_by_control(which, bank)
         .iter()
@@ -1015,7 +1022,7 @@ fn groups(
     meta_pins: &mut controls::Extras<'_>,
     scale: controls::Scale,
 ) {
-    let groups = controls::group_order(bank.defs());
+    let groups = super::cache::group_order(bank);
     // The pane's one scroll area is around everything below its header.
     ui.scope(|ui| {
         flow(ui, "scene-groups", scale, &groups, |ui, (name, members)| {
@@ -1139,10 +1146,10 @@ fn columns_of(
     // A wide gutter between columns, as the rules under the headers would
     // otherwise run into each other; the rows inside keep the usual gaps.
     let inner = ui.spacing().item_spacing.x;
-    ui.spacing_mut().item_spacing.x = theme::SPACE_LG;
+    super::cache::spacing_x(ui, theme::SPACE_LG);
     ui.columns(columns, |cols| {
         for col in cols.iter_mut() {
-            col.spacing_mut().item_spacing.x = inner;
+            super::cache::spacing_x(col, inner);
         }
         let mut load = [0_usize; PAGE_COLUMNS_MAX];
         for item in items {
@@ -1294,7 +1301,7 @@ fn meta_section(
         return;
     }
     ui.add_space(SPACE_SM);
-    let groups = controls::group_order(meta.defs());
+    let groups = super::cache::group_order(meta);
     flow(
         ui,
         "output-groups",
@@ -1302,7 +1309,7 @@ fn meta_section(
         &groups,
         |ui, (name, members)| {
             if let Some(name) = name {
-                group_title(ui, theme, &controls::display_name(name));
+                group_title(ui, theme, &super::cache::display_name(name));
             }
             controls::rows(ui, theme, meta, members, Some(&mut *pins), scale);
             group_gap(ui, scale);
