@@ -179,6 +179,9 @@ struct Scenario {
     /// diagnostics, one already there, one refused with a long reason and
     /// one still waiting (D712).
     import_results: bool,
+    /// The playing scene is a long one, as community scenes are: two dozen
+    /// controls, most of them with no `UI_GROUP` (D820).
+    long_scene: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -232,6 +235,7 @@ const BASE: Scenario = Scenario {
     credits_open: false,
     preview_paused: false,
     import_results: false,
+    long_scene: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -295,6 +299,17 @@ fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "the controls view",
+            panes: CONTROLS,
+            ..BASE
+        },
+        Scenario {
+            name: "a long scene in the side panel",
+            long_scene: true,
+            ..BASE
+        },
+        Scenario {
+            name: "a long scene in the controls view",
+            long_scene: true,
             panes: CONTROLS,
             ..BASE
         },
@@ -1007,6 +1022,41 @@ fn controls() -> Result<ControlBank> {
     Ok(ControlBank::new(SceneDef::parse(json, "t")?.controls)?)
 }
 
+/// A long scene in the shape community Synesthesia scenes have (D820): two
+/// dozen controls of every kind, two named groups and the rest with no
+/// `UI_GROUP`, in the order an author adds them.
+fn long_controls() -> Result<ControlBank> {
+    let json = r#"{ "CONTROLS": [
+        { "NAME": "speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 0.7 },
+        { "NAME": "zoom", "TYPE": "slider smooth", "MIN": 0.5, "MAX": 4.0, "DEFAULT": 1.0 },
+        { "NAME": "base_color", "TYPE": "color", "DEF_COLOR": [1.0, 0.2, 0.6] },
+        { "NAME": "invert", "TYPE": "toggle" },
+        { "NAME": "rotation", "TYPE": "slider speed", "MIN": -1.0, "MAX": 1.0, "DEFAULT": 0.1 },
+        { "NAME": "flash", "TYPE": "bang" },
+        { "NAME": "accent_color", "TYPE": "color", "DEF_COLOR": [0.1, 0.9, 1.0] },
+        { "NAME": "warp", "TYPE": "knob" },
+        { "NAME": "mirror", "TYPE": "toggle" },
+        { "NAME": "centre", "TYPE": "xy" },
+        { "NAME": "strobe", "TYPE": "bang counter" },
+        { "NAME": "grain", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.2 },
+        { "NAME": "palette", "TYPE": "dropdown", "LABELS": ["neon", "ember", "ice"], "VALUES": [0, 1, 2] },
+        { "NAME": "glow_color", "TYPE": "color", "DEF_COLOR": [1.0, 0.8, 0.2] },
+        { "NAME": "trails", "TYPE": "toggle" },
+        { "NAME": "blur", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.0 },
+        { "NAME": "jump", "TYPE": "bang" },
+        { "NAME": "bass_kick", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "Audio" },
+        { "NAME": "mid_lift", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "UI_GROUP": "Audio" },
+        { "NAME": "high_sparkle", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 0.5, "UI_GROUP": "Audio" },
+        { "NAME": "beat_sync", "TYPE": "toggle", "UI_GROUP": "Audio" },
+        { "NAME": "feedback", "TYPE": "slider", "MIN": 0.0, "MAX": 0.99, "DEFAULT": 0.6, "UI_GROUP": "Feedback" },
+        { "NAME": "feedback_zoom", "TYPE": "slider", "MIN": 0.9, "MAX": 1.1, "DEFAULT": 1.01, "UI_GROUP": "Feedback" },
+        { "NAME": "feedback_spin", "TYPE": "slider", "MIN": -0.1, "MAX": 0.1, "DEFAULT": 0.0, "UI_GROUP": "Feedback" },
+        { "NAME": "feedback_hue", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.0, "UI_GROUP": "Feedback" },
+        { "NAME": "clear", "TYPE": "bang", "UI_GROUP": "Feedback" }
+    ] }"#;
+    Ok(ControlBank::new(SceneDef::parse(json, "long")?.controls)?)
+}
+
 /// A three-cue show over `library`, never compiled: its second scene is in
 /// the library, its third is not (so one row is drawn as skipped).
 fn sample_show(library: &Library, shader_cue: bool) -> Result<crate::show::Show> {
@@ -1161,7 +1211,11 @@ fn draw_events_with(
             }
         })
         .collect();
-    let mut bank = controls()?;
+    let mut bank = if scenario.long_scene {
+        long_controls()?
+    } else {
+        controls()?
+    };
     let mut meta_bank = strobe_scene::meta::bank()?;
     let console = Console::default();
     let stats = FrameStats::default();
