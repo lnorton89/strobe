@@ -1211,7 +1211,9 @@ fn desktop_control_requires_pairing_and_opt_in_and_is_exclusive() -> Result<()> 
 fn a_code_paired_desktop_reconnecting_takes_back_its_own_dead_lease_only() -> Result<()> {
     // A Wi-Fi drop leaves the old connection open at the host, holding the
     // lease, until its idle timeout (D407).
-    let dead_lease = Duration::from_millis(300);
+    // Longer than authenticating takes when the whole suite runs at once, so
+    // the old connection is still live while the fresh one asks.
+    let dead_lease = Duration::from_millis(1000);
     let rig = rig_with(
         Limits {
             dead_lease,
@@ -1986,7 +1988,10 @@ fn a_command_the_phone_was_told_is_busy_is_not_run_when_the_app_catches_up() -> 
         ServerConfig {
             bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             limits: Limits {
-                command_timeout: Duration::from_millis(50),
+                // Long enough that the retry is answered on a loaded test
+                // machine; the first command still times out, because
+                // nothing drains it.
+                command_timeout: Duration::from_millis(400),
                 ..limits()
             },
             proxied: None,
@@ -2122,7 +2127,11 @@ fn idle_unpaired_and_trickling_connections_time_out() -> Result<()> {
 
     let mut unpaired = open(&rig)?;
     unpaired.hello()?;
-    let until = Instant::now() + Duration::from_millis(900);
+    // Pings for longer than the idle timeout, so they keep the socket alive,
+    // but stop before the auth deadline: a ping that lands after the close
+    // makes Windows reset the socket, and the reset can drop the close frame
+    // before it is read.
+    let until = Instant::now() + Duration::from_millis(450);
     while Instant::now() < until {
         let _ = unpaired.send(&json!({"type": "ping"}));
         std::thread::sleep(Duration::from_millis(100));
