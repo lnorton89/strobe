@@ -125,7 +125,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: docs
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       - run: cargo --locked xtask ci --strict conventions
 
   format:
@@ -148,7 +148,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: xtask
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       # The `lint` lane's tools (D541): actionlint checks every workflow's
       # expressions and structure, and runs shellcheck over each `run:`
       # block; shellcheck also reads the tracked `.sh` scripts. The pinned
@@ -183,7 +183,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: xtask
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       - run: cargo --locked xtask ci --strict deny
 
   changelog:
@@ -213,7 +213,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: changelog
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       - run: cargo --locked xtask ci --strict generated
 
   windows:
@@ -245,12 +245,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-fast
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       # The `build` lane builds `release-fast` (the shipping settings
       # without fat LTO and one codegen unit). Master and a manual run add
       # the fat-LTO `release` build (D504). Master builds `release-fast`
       # too: GitHub shares only the default branch's cache with pull
-      # requests, so that is what keeps their dependencies warm (D505). A
+      # requests, so that is what keeps their dependencies warm (D505). Only
+      # master saves: rust-cache keeps dependencies, not the workspace, so a
+      # pull request's own save helped only when it changed Cargo.lock, cost
+      # about two minutes on Windows, and pushed master's caches out of the
+      # repository's 10 GB (D853). A
       # release's run (D521) skips the fat-LTO build: release.yml builds
       # exactly that, from the same commit, in its own job.
       # The nextest pilot (D535): Windows is the longest job, and its test
@@ -340,7 +344,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: macos
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       - run: cargo --locked xtask ci --strict check test
 
   linux:
@@ -365,7 +369,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: linux-fast
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       # nextest runs every test binary's tests in parallel where `cargo
       # test` runs the binaries one after another (D850, after D535's pilot).
       - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
@@ -446,7 +450,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: site
-          save-if: ${{ !inputs.ref }}
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       # The CLI must be the version of the wasm-bindgen crate in Cargo.lock
       # (build-engine.mjs refuses any other); strobe-conventions' `toolchain`
       # tests fail the build when this line and the lock disagree.
