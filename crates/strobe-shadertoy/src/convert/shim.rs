@@ -233,23 +233,99 @@ fn comment_text(text: &str) -> String {
         .collect()
 }
 
-/// Whether `name` appears in a `const` declaration of the pass's code or its
-/// Common tab, where only a constant expression may stand.
+/// Whether `name` is read in a `const` declaration of the pass's code or its
+/// Common tab, where only a constant expression may stand: directly, or
+/// through the author's `#define`s (`#define SR iSampleRate` then
+/// `const float N = SR * 0.5;`), followed to any depth.
 fn reads_in_const(pass: &PlannedPass, name: &str) -> bool {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let mentions = |text: &str, word: &str| {
-        text.match_indices(word).any(|(at, _)| {
-            let before = text.get(..at).and_then(|s| s.chars().next_back());
-            let after = text.get(at + word.len()..).and_then(|s| s.chars().next());
-            !before.is_some_and(is_word) && !after.is_some_and(is_word)
-        })
-    };
-    pass.common
+    let codes: Vec<&str> = pass
+        .common
         .iter()
         .map(|common| common.code.as_str())
         .chain(std::iter::once(pass.code.code.as_str()))
+        .collect();
+    let defines: Vec<(&str, String)> = codes.iter().flat_map(|code| defines(code)).collect();
+    // Every name that expands to a mention of `name`.
+    let mut reaching = BTreeSet::from([name.to_string()]);
+    loop {
+        let before = reaching.len();
+        for (macro_name, body) in &defines {
+            if reaching.iter().any(|word| mentions(body, word)) {
+                reaching.insert((*macro_name).to_string());
+            }
+        }
+        if reaching.len() == before {
+            break;
+        }
+    }
+    // Directives are not statements: left in, a `#define` that names the
+    // uniform would run into the next `const` and pin it to 44100.
+    let statements: Vec<String> = codes.iter().map(|code| without_directives(code)).collect();
+    statements
+        .iter()
         .flat_map(|code| code.split([';', '{', '}']))
-        .any(|statement| mentions(statement, "const") && mentions(statement, name))
+        .any(|statement| {
+            mentions(statement, "const") && reaching.iter().any(|word| mentions(statement, word))
+        })
+}
+
+/// `code` without its preprocessor lines (a `\`-continued one whole).
+fn without_directives(code: &str) -> String {
+    let mut kept = String::with_capacity(code.len());
+    let mut continued = false;
+    for line in code.lines() {
+        let directive = continued || line.trim_start().starts_with('#');
+        continued = directive && line.trim_end().ends_with('\\');
+        if !directive {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// Whether `text` mentions `word` as a whole identifier.
+fn mentions(text: &str, word: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(at, _)| {
+        let before = text.get(..at).and_then(|s| s.chars().next_back());
+        let after = text.get(at + word.len()..).and_then(|s| s.chars().next());
+        !before.is_some_and(is_word) && !after.is_some_and(is_word)
+    })
+}
+
+/// The `#define`s in `code`, each as its name and its body (a function-like
+/// macro's parameters included, a `\`-continued line joined).
+fn defines(code: &str) -> Vec<(&str, String)> {
+    let mut found = Vec::new();
+    let mut lines = code.lines();
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.trim_start().strip_prefix('#') else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix("define") else {
+            continue;
+        };
+        if !rest.starts_with([' ', '\t']) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let (macro_name, mut body) = (&rest[..end], rest[end..].to_string());
+        while body.trim_end().ends_with('\\') {
+            let Some(next) = lines.next() else {
+                break;
+            };
+            body.push(' ');
+            body.push_str(next);
+        }
+        if !macro_name.is_empty() {
+            found.push((macro_name, body));
+        }
+    }
+    found
 }
 
 /// The GLSL file for one pass.
@@ -316,7 +392,14 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
         // pass that reads it in a `const` keeps the literal, since a uniform
         // is not a constant expression.
         if reads_in_const(pass, "iSampleRate") {
-            parts.macros.push_str("#define iSampleRate 44100.0\n");
+            if pass.macros.contains("iSampleRate") {
+                // The author's own `#define iSampleRate ...` reads the bare
+                // name: a constant variable keeps their macro a constant
+                // expression, where a second `#define` would not compile.
+                parts.decls.push_str("const float iSampleRate = 44100.0;\n");
+            } else {
+                parts.macros.push_str("#define iSampleRate 44100.0\n");
+            }
         } else {
             parts.define(
                 "iSampleRate",

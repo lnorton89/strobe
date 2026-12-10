@@ -151,4 +151,67 @@ mod tests {
             "integer literal in a float context: {offenders:?}"
         );
     }
+
+    #[test]
+    fn no_ternary_arm_reads_a_texture_or_takes_a_derivative() {
+        // Only one arm of `?:` runs, so a quad that straddles the condition
+        // (a picture's edge) takes a derivative, or the implicit one a
+        // `texture()` read takes for its mip level, in divergent flow, where
+        // GLSL leaves it undefined and FXC (ANGLE's D3D11 path) may refuse or
+        // flatten it. Read first, then choose.
+        const GRADIENT: &[&str] = &[
+            "texture(",
+            "dFdx(",
+            "dFdy(",
+            "fwidth(",
+            "_edgeDetect",
+            "strobe_tap(",
+            "strobe_mediaAt(",
+            "_loadMedia(",
+            "_loadImage(",
+            "_textureMedia(",
+            "_textureImage(",
+        ];
+        let offenders = ternary_arm_offenders(LIBRARY, GRADIENT);
+        assert!(
+            offenders.is_empty(),
+            "a texture read or derivative inside a ternary arm: {offenders:?}"
+        );
+    }
+
+    /// The statements of `source` (comments dropped, split at `;`, `{` and
+    /// `}`) that read one of `tokens` after a `?`. By statement, not by line,
+    /// so a ternary whose arms run onto the next lines is still seen.
+    fn ternary_arm_offenders(source: &str, tokens: &[&str]) -> Vec<String> {
+        let code: String = source
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n");
+        code.split([';', '{', '}'])
+            .filter(|statement| {
+                statement
+                    .split_once('?')
+                    .is_some_and(|(_, arms)| tokens.iter().any(|token| arms.contains(token)))
+            })
+            .map(|statement| statement.trim().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_ternary_arm_on_the_next_line_is_still_seen() {
+        let source =
+            "float a = x > 0.5\n    ? 1.0\n    : texture(t, uv).r; // read\nfloat b = 2.0;";
+        let offenders = ternary_arm_offenders(source, &["texture("]);
+        assert_eq!(
+            offenders.len(),
+            1,
+            "the split ternary is caught: {offenders:?}"
+        );
+        let clean = "vec4 c = texture(t, uv);\nfloat a = x > 0.5\n    ? c.r\n    : 0.0;";
+        assert!(
+            ternary_arm_offenders(clean, &["texture("]).is_empty(),
+            "a read before the choice is fine"
+        );
+    }
 }

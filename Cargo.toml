@@ -66,7 +66,7 @@ rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Windows' power request (SetThreadExecutionState, D556) and its "Show
 # animations" setting (SystemParametersInfoW, D715), behind strobe-diag's one
 # native leaf file. The version egui-winit and rfd already bring.
-windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
 clap = { version = "4", features = ["derive"] }
 # Audio: cpal captures, realfft transforms, rtrb carries samples from the
 # audio callback to the analysis thread, arc-swap publishes the result to
@@ -82,7 +82,7 @@ hound = "3.5"
 midir = "0.11"
 rosc = "0.11"
 
-rquickjs = "0.14"
+rquickjs = "0.15"
 # Shadertoy import (D110): a small blocking HTTP client with rustls (no
 # OpenSSL, no async runtime), SHA-256 for the asset cache's keys, and the OS
 # random source for the listener's token.

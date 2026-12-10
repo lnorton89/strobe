@@ -156,11 +156,32 @@ impl Reader {
             .unwrap_or_else(PoisonError::into_inner) = since;
     }
 
-    fn busy_since(&self) -> Option<Instant> {
-        *self
+    /// Ends a backend call: clears the busy mark and says whether the
+    /// watchdog abandoned this reader meanwhile. Both happen under the lock
+    /// [`Self::abandon_if_stalled`] holds, so a call that returns as the
+    /// watchdog gives up on it is either abandoned (and touches nothing
+    /// more) or not stalled at all, never half of each.
+    fn end_call(&self) -> bool {
+        let mut busy = self
             .busy_since
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner);
+        *busy = None;
+        self.abandoned()
+    }
+
+    /// Abandons the reader if it has been inside one call for `stall`, and
+    /// says whether it did.
+    fn abandon_if_stalled(&self, stall: Duration) -> bool {
+        let busy = self
+            .busy_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let stalled = busy.is_some_and(|since| since.elapsed() >= stall);
+        if stalled {
+            self.abandoned.store(true, Ordering::Release);
+        }
+        stalled
     }
 
     fn abandoned(&self) -> bool {
@@ -231,15 +252,13 @@ fn watch(camera: &Camera) {
             }
             continue;
         };
-        let stalled = reader
-            .busy_since()
-            .is_some_and(|since| since.elapsed() >= camera.timing.stall);
-        if stalled {
+        if reader.abandon_if_stalled(camera.timing.stall) {
+            // Abandoned before it is said, so the reader cannot hand over
+            // a picture, or say it recovered, after the failure.
             camera.reporter.fail(&Problem {
                 cause: Cause::Stalled,
                 detail: format!("no picture for {:.1} s", camera.timing.stall.as_secs_f32()),
             });
-            reader.abandoned.store(true, Ordering::Release);
             left_behind.push(reader);
             if left_behind.len() < MAX_ABANDONED {
                 current = start_reader(camera);
@@ -283,8 +302,7 @@ fn read(camera: &Camera, reader: &Reader) {
     while !stop() {
         reader.set_busy(Some(Instant::now()));
         let opened = open(camera.backend.as_ref(), name, camera.reporter.sink.kind());
-        reader.set_busy(None);
-        if stop() {
+        if reader.end_call() || stop() {
             return;
         }
         let mut stream = match opened {
@@ -306,8 +324,7 @@ fn read(camera: &Camera, reader: &Reader) {
         loop {
             reader.set_busy(Some(Instant::now()));
             let frame = stream.read();
-            reader.set_busy(None);
-            if stop() {
+            if reader.end_call() || stop() {
                 return;
             }
             let frame = match frame {
@@ -404,6 +421,9 @@ mod tests {
         FailAfter(usize),
         /// Block until the test ends.
         Hang,
+        /// Block until the sink is told the camera stalled, then send a
+        /// 4x1 picture, then 2x2 ones.
+        HangUntilStalled,
     }
 
     #[derive(Default)]
@@ -421,6 +441,9 @@ mod tests {
         /// The other ends of the streams' channels, kept so a hung read
         /// blocks until the process ends.
         keep: Mutex<Vec<mpsc::Sender<()>>>,
+        /// The other end for a [`Behaviour::HangUntilStalled`] read, which
+        /// the sink fires when it is told of the stall.
+        release: Arc<Mutex<Option<mpsc::Sender<()>>>>,
     }
 
     impl Fake {
@@ -460,10 +483,14 @@ mod tests {
                 b
             });
             let (tx, rx) = mpsc::channel();
-            self.keep
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(tx);
+            if behaviour == Behaviour::HangUntilStalled {
+                *self.release.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
+            } else {
+                self.keep
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(tx);
+            }
             Ok(Box::new(FakeStream {
                 behaviour,
                 reads: 0,
@@ -502,10 +529,19 @@ mod tests {
                     let _ = self.block.recv();
                     return Err(Problem::from_text("ended"));
                 }
+                Behaviour::HangUntilStalled if self.reads == 1 => {
+                    let _ = self.block.recv();
+                    return Ok(RawFrame {
+                        format: PixelFormat::Yuy2,
+                        width: 4,
+                        height: 1,
+                        data: &self.data,
+                    });
+                }
                 Behaviour::FailAfter(n) if self.reads > n => {
                     return Err(Problem::from_text("device invalidated"));
                 }
-                Behaviour::FailAfter(_) | Behaviour::Pictures => {}
+                Behaviour::FailAfter(_) | Behaviour::Pictures | Behaviour::HangUntilStalled => {}
             }
             std::thread::sleep(Duration::from_millis(2));
             Ok(RawFrame {
@@ -520,6 +556,11 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         pictures: AtomicUsize,
+        /// 4x1 pictures: those a [`Behaviour::HangUntilStalled`] read sent
+        /// after the stall was said.
+        late: AtomicUsize,
+        /// Fired, once, when the sink is told of a stall.
+        release: Arc<Mutex<Option<mpsc::Sender<()>>>>,
         failures: Mutex<Vec<Failure>>,
         recovered: AtomicUsize,
         wanted: AtomicBool,
@@ -551,9 +592,25 @@ mod tests {
             if picture.width == 2 && picture.rgba.len() == 16 {
                 self.pictures.fetch_add(1, Ordering::AcqRel);
             }
+            if picture.width == 4 {
+                self.late.fetch_add(1, Ordering::AcqRel);
+            }
         }
 
         fn failed(&self, failure: &Failure) {
+            // Let a read stuck since before the stall return now, while the
+            // watchdog is still saying so, and give it time to go on.
+            let release = self
+                .release
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if failure.cause == Cause::Stalled
+                && let Some(release) = release
+            {
+                let _ = release.send(());
+                std::thread::sleep(Duration::from_millis(100));
+            }
             self.failures
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -638,6 +695,26 @@ mod tests {
         assert_eq!(sink.recovered.load(Ordering::Acquire), 1, "back once");
         assert_eq!(fake.with(|s| s.opened), 2, "one fresh open");
         sink.wanted.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    #[test]
+    fn a_read_that_returns_as_the_stall_is_said_hands_over_nothing() -> Result<()> {
+        let fake = Fake::new(true, &[Behaviour::HangUntilStalled, Behaviour::Pictures]);
+        let mut sink = Recorder::default();
+        sink.wanted.store(true, Ordering::Release);
+        sink.release = fake.release.clone();
+        let sink = Arc::new(sink);
+        spawn(fake.clone(), quick(), CAMERA.to_string(), sink.clone());
+        wait_for("pictures from a second reader", || pictures(&sink) >= 2)?;
+        sink.wanted.store(false, Ordering::Release);
+        assert_eq!(
+            sink.late.load(Ordering::Acquire),
+            0,
+            "the abandoned reader handed over a picture after the stall was said"
+        );
+        assert_eq!(sink.causes(), vec![Cause::Stalled], "said once");
+        assert_eq!(sink.recovered.load(Ordering::Acquire), 1, "back once");
         Ok(())
     }
 
