@@ -3775,3 +3775,218 @@ fn a_macro_another_macro_also_drives_keeps_its_fader_on_the_strip() -> Result<()
     );
     Ok(())
 }
+
+/// The section headers [`long_controls`] gives, as drawn (D820).
+const LONG_SECTIONS: [&str; 7] = [
+    "SLIDERS",
+    "SWITCHES AND TRIGGERS",
+    "COLOURS",
+    "LISTS",
+    "XY PADS",
+    "AUDIO",
+    "FEEDBACK",
+];
+
+/// Text rows cut at the side by their clip rect: the part of a row that a
+/// pane's edge hides, as opposed to a row scrolled out of view.
+fn cut_at_the_side(drawn: &Drawn) -> Vec<String> {
+    let icon = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c) || c >= '\u{F0000}';
+    let mut out = Vec::new();
+    for clipped in &drawn.shapes {
+        let egui::Shape::Text(text) = &clipped.shape else {
+            continue;
+        };
+        for row in &text.galley.rows {
+            if row.glyphs.is_empty() || row.glyphs.iter().all(|g| icon(g.chr)) {
+                continue;
+            }
+            let rect = row
+                .rect_without_leading_space()
+                .translate(text.pos.to_vec2());
+            let shown = rect.intersect(clipped.clip_rect);
+            // Only rows that are on screen at all, and wholly in their clip
+            // from top to bottom: a row half scrolled out is not cut.
+            if !shown.is_positive()
+                || rect.top() < clipped.clip_rect.top()
+                || rect.bottom() > clipped.clip_rect.bottom()
+            {
+                continue;
+            }
+            if shown.width() + 0.5 < rect.width() {
+                out.push(row.glyphs.iter().map(|g| g.chr).collect());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_long_scene_is_sectioned_into_columns_that_fit_every_size() -> Result<()> {
+    let view = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let panel = Scenario {
+        long_scene: true,
+        ..BASE
+    };
+    for size in SIZES.iter().copied().chain(SMALL_SIZES) {
+        for scenario in [view, panel] {
+            let drawn = draw(scenario, size, 3)?;
+            let cut = cut_at_the_side(&drawn);
+            assert!(
+                cut.is_empty(),
+                "{} at {size:?}: rows cut at the side: {cut:?}",
+                scenario.name
+            );
+            for (_, line, rect) in texts(&drawn) {
+                assert!(
+                    rect.right() <= size.0 + 0.5 && rect.left() >= -0.5,
+                    "{} at {size:?}: {line:?} leaves the window at {rect:?}",
+                    scenario.name
+                );
+            }
+        }
+    }
+    // On the page the sections spread into columns as the width allows.
+    for (size, least) in [
+        ((1920.0, 1080.0), 3),
+        ((1366.0, 768.0), 2),
+        ((1280.0, 720.0), 2),
+    ] {
+        let drawn = draw(view, size, 3)?;
+        let mut lefts: Vec<f32> = texts(&drawn)
+            .into_iter()
+            .filter(|(_, line, _)| LONG_SECTIONS.contains(&line.as_str()))
+            .map(|(_, _, rect)| rect.left().round())
+            .collect();
+        lefts.sort_by(f32::total_cmp);
+        lefts.dedup();
+        assert!(
+            lefts.len() >= least,
+            "{least} columns of sections at {size:?}, found headers at {lefts:?}"
+        );
+    }
+    // A wide side panel takes two.
+    let drawn = draw(panel, (1920.0, 1080.0), 3)?;
+    let mut lefts: Vec<f32> = texts(&drawn)
+        .into_iter()
+        .filter(|(_, line, _)| LONG_SECTIONS.contains(&line.as_str()))
+        .map(|(_, _, rect)| rect.left().round())
+        .collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup();
+    assert!(
+        lefts.len() == 2,
+        "two columns in a 1920-wide window's panel, found headers at {lefts:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scene_with_no_groups_is_shown_in_sections_by_kind() -> Result<()> {
+    let drawn = draw(
+        Scenario {
+            long_scene: true,
+            panes: CONTROLS,
+            ..BASE
+        },
+        (1920.0, 1080.0),
+        3,
+    )?;
+    let rows = texts(&drawn);
+    for section in LONG_SECTIONS {
+        assert!(
+            rows.iter().any(|(_, line, _)| line == section),
+            "a {section} section on the page"
+        );
+    }
+    // The three switches and three bangs share lines: two cells a line.
+    // The topmost: the macro strip names Invert too.
+    let at = |name: &str| {
+        rows.iter()
+            .filter(|(_, line, _)| line == name)
+            .map(|(_, _, rect)| rect.center())
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+    };
+    let (Some(invert), Some(flash)) = (at("Invert"), at("FLASH")) else {
+        anyhow::bail!("Invert and FLASH are drawn");
+    };
+    assert!(
+        (invert.y - flash.y).abs() < 2.0 && flash.x > invert.x,
+        "a toggle and a bang share a line: {invert:?} {flash:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_perform_essentials_stay_in_view_beside_a_long_scene() -> Result<()> {
+    for size in [(1366.0, 768.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+        let drawn = draw(
+            Scenario {
+                long_scene: true,
+                ..BASE
+            },
+            size,
+            3,
+        )?;
+        let rows = texts(&drawn);
+        let shown = |want: &dyn Fn(&str) -> bool| {
+            rows.iter().any(|(_, line, rect)| {
+                want(line)
+                    && rect.left() >= 0.0
+                    && rect.right() <= size.0
+                    && rect.top() >= 0.0
+                    && rect.bottom() <= size.1
+            })
+        };
+        assert!(
+            shown(&|l| l == "BLACKOUT"),
+            "transport's BLACKOUT at {size:?}"
+        );
+        assert!(shown(&|l| l == "NOW"), "the cue now at {size:?}");
+        assert!(
+            shown(&|l| l == "Speed") && shown(&|l| l == "Trigger"),
+            "the macro strip at {size:?}"
+        );
+        assert!(
+            shown(&|l| l.ends_with("BPM")),
+            "the audio meter's tempo at {size:?}"
+        );
+        assert!(
+            shown(&|l| l == "02-scene-1"),
+            "the scene browser at {size:?}"
+        );
+        assert!(
+            shown(&|l| l == "SLIDERS"),
+            "and the first section of controls at {size:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_click_on_a_section_header_collapses_it() -> Result<()> {
+    let scenario = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let size = (1920.0, 1080.0);
+    let header = text_at(scenario, size, "SLIDERS")?;
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(header));
+    frames.extend(std::iter::repeat_n(Vec::new(), 3));
+    let drawn = draw_events(scenario, size, frames)?;
+    let rows = texts(&drawn);
+    assert!(
+        rows.iter().any(|(_, line, _)| line == "SLIDERS"),
+        "the header stays"
+    );
+    assert!(
+        !rows.iter().any(|(_, line, _)| line == "Blur"),
+        "its rows go"
+    );
+    Ok(())
+}
