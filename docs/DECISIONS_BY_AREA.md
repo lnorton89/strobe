@@ -535,7 +535,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## Not tied to one crate
 
-240 decision(s).
+241 decision(s).
 
 - [D1](decisions/D1.md): native OpenGL (glow + glutin), not wgpu
 - [D2](decisions/D2.md): ANGLE as the fallback context, not native-only
@@ -777,3 +777,4 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D751](decisions/D751.md): A macro card in conflict keeps its fader and says its own cause
 - [D752](decisions/D752.md): A cue import outlives neither a refusal nor the playlist it was asked for
 - [D753](decisions/D753.md): A background scene load is matched to the library by folder when it finishes
+- [D830](decisions/D830.md): egui 0.38, and the fork's desktop components replace Strobe's stand-ins
