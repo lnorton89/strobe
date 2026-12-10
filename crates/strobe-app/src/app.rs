@@ -953,6 +953,15 @@ impl CueImport {
         self.waiting = None;
     }
 
+    /// A hand edit was made to the cue at `edited` of the same playlist:
+    /// the anchor follows its cue, not its row (D786). A deleted anchor
+    /// leaves the import to land in the library, as no cue.
+    fn cue_edited(&mut self, edited: crate::show::edit::At, edit: &crate::show::edit::CueEdit) {
+        if let Some((at, _)) = self.waiting.as_mut() {
+            *at = at.and_then(|anchor| crate::show::edit::follow(anchor, edited, edit));
+        }
+    }
+
     /// The playlist was replaced: the import still lands, as no cue.
     fn playlist_changed(&mut self) {
         if let Some((at, _)) = self.waiting.as_mut() {
@@ -3532,6 +3541,7 @@ impl Running {
         match crate::show::edit::apply(show.playlist(), at, edit) {
             Ok((playlist, landed)) => {
                 show.replace_playlist(playlist, &self.library);
+                self.pending_cue_import.cue_edited(at, edit);
                 self.playlist_ui.dirty = true;
                 self.playlist_ui.status = None;
                 // Rows may have moved; a multi-selection would point at
@@ -3730,9 +3740,28 @@ impl Running {
             .import_state
             .batch
             .get_or_insert_with(import::Batch::default);
+        let cut_before = batch.cut();
         let left_out = batch.extend(files);
+        let cut = batch.cut();
         if open_pane {
             self.ui_state.panes.open(Pane::Import);
+        }
+        // The cap, said when it is hit rather than only in the summary at
+        // the end (D782); counted once per file, so a watched folder that
+        // offers the same exports again says nothing new.
+        if cut > cut_before {
+            let rest = if open_pane {
+                "the rest are left out"
+            } else {
+                "the watched folder offers the rest once this batch is done"
+            };
+            self.say(
+                Tone::Warning,
+                format!(
+                    "A batch imports at most {} shaders at once: {cut} not taken; {rest}.",
+                    import::MAX_BATCH
+                ),
+            );
         }
         self.pump_batch();
         left_out
@@ -3764,9 +3793,8 @@ impl Running {
         }
         if !batch.is_done() {
             // Rebuilt only when a shader finishes, not every frame.
-            if let Some((finished, total)) = batch.progress_changed() {
-                self.import_state.status =
-                    import::Status::Working(format!("Importing {finished} of {total} shaders…"));
+            if batch.progress_changed().is_some() {
+                self.import_state.status = import::Status::Working(batch.progress_line());
                 self.import_state.results = batch.items().cloned().collect();
             }
             return;
@@ -3843,7 +3871,7 @@ impl Running {
         if !exports.is_empty() {
             log::info!("drop folder: {} new export(s)", exports.len());
             let left_out = self.start_batch(exports, false);
-            if let Some(watch) = self.watch.as_mut() {
+            if let Some(watch) = self.watch.as_ref() {
                 watch.release(&left_out);
             }
         }
@@ -7409,6 +7437,33 @@ mod cue_import_tests {
             "it lands in the library, not after cue 3 of another playlist"
         );
         assert!(!slot.busy(), "and the slot is free again");
+    }
+
+    #[test]
+    fn a_hand_edit_during_a_cue_import_keeps_its_anchor_on_the_same_cue() {
+        use crate::show::edit::CueEdit;
+        let text = || Input::Text("abc123".to_string());
+        let mut slot = CueImport::default();
+        slot.ask(At { section: 0, cue: 2 }, "abc123".to_string());
+        // A cue above it deleted: it is the second cue now.
+        slot.cue_edited(At { section: 0, cue: 0 }, &CueEdit::Delete);
+        // Its neighbour above moved down past it: it is the first.
+        slot.cue_edited(At { section: 0, cue: 0 }, &CueEdit::MoveDown);
+        // A duplicate of it, and an edit in another section, move nothing.
+        slot.cue_edited(At { section: 0, cue: 0 }, &CueEdit::Duplicate);
+        slot.cue_edited(At { section: 1, cue: 0 }, &CueEdit::Delete);
+        assert_eq!(
+            slot.take_for(&text()),
+            Some(Some(At { section: 0, cue: 0 })),
+            "it goes after the cue it was asked after, wherever that is now"
+        );
+        slot.ask(At { section: 0, cue: 1 }, "abc123".to_string());
+        slot.cue_edited(At { section: 0, cue: 1 }, &CueEdit::Delete);
+        assert_eq!(
+            slot.take_for(&text()),
+            Some(None),
+            "its cue deleted: it lands in the library, after no other cue"
+        );
     }
 
     #[test]
