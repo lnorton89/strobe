@@ -33,6 +33,8 @@
 //! Every uniform location and sampler unit is resolved when the program is
 //! linked; a frame sets values through those cached locations and binds
 //! only samplers the program actually uses. Nothing allocates per frame.
+//! Each pass is announced to the [`PassObserver`], if the app set one, for
+//! the crash report's `pass` line (D811).
 
 use crate::assets::{self, AssetProblem, MediaRequest};
 use crate::caps::{Caps, FloatPrecision};
@@ -48,6 +50,31 @@ use strobe_scene::assemble::{self, ErrorSite, ExtraType, PassIndex, Request};
 use strobe_scene::audio::SCALARS;
 use strobe_scene::control::{ControlBank, UniformValue};
 use strobe_scene::scene::{Filter, ImageDef, PassDef, SceneDef, Wrap};
+
+/// Told the index of each pass as a player starts drawing it, and `None`
+/// when a frame's passes are done (D811). The app hands in
+/// `strobe_diag::context::note_pass`, so a crash report says which pass a
+/// driver fault happened in; this crate cannot call it itself, since the
+/// browser build takes the renderer without strobe-diag. A plain function
+/// pointer, called with no allocation, so the per-frame cost is one load
+/// and one call per pass.
+pub type PassObserver = fn(Option<u32>);
+
+/// The process's pass observer, set once.
+static PASS_OBSERVER: std::sync::OnceLock<PassObserver> = std::sync::OnceLock::new();
+
+/// Sets the function every player tells about each pass it starts. Once
+/// per process: a second call is refused and returns `false`.
+pub fn observe_passes(observer: PassObserver) -> bool {
+    PASS_OBSERVER.set(observer).is_ok()
+}
+
+/// Tells the observer, if there is one, which pass is starting.
+fn tell_pass(pass: Option<u32>) {
+    if let Some(observer) = PASS_OBSERVER.get() {
+        observer(pass);
+    }
+}
 
 /// Why a scene could not be prepared.
 #[derive(Debug, thiserror::Error)]
@@ -1357,6 +1384,7 @@ impl ScenePlayer {
                 };
                 (&target.fbo, pass.size)
             };
+            tell_pass(u32::try_from(index).ok());
             gl.bind_framebuffer(Some(write_fbo));
             gl.viewport(size[0], size[1]);
 
@@ -1382,6 +1410,7 @@ impl ScenePlayer {
                 }
             }
         }
+        tell_pass(None);
         gl.bind_framebuffer(None);
         if let Some(readback) = self.readback.as_mut() {
             readback.capture(&self.finals[self.final_current].fbo);

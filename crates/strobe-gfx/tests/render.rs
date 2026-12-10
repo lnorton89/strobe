@@ -936,6 +936,51 @@ fn a_playing_scene_asks_the_driver_nothing() -> Result<()> {
     Ok(())
 }
 
+std::thread_local! {
+    /// What [`record_pass`] was told on this thread.
+    static PASSES_SEEN: std::cell::RefCell<Vec<Option<u32>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The pass observer for [`each_pass_is_announced_and_the_frame_end_clears_it`].
+/// Tests share the process and its one observer, so each records on its own
+/// thread and reads back only what its own frames said.
+fn record_pass(pass: Option<u32>) {
+    PASSES_SEEN.with(|seen| seen.borrow_mut().push(pass));
+}
+
+/// The player tells the app which pass it is drawing, for the crash
+/// report's `pass` line, and that none is once the frame is drawn (D811,
+/// R-04): `context::note_pass` was never called, so reports had no pass.
+#[test]
+fn each_pass_is_announced_and_the_frame_end_clears_it() -> Result<()> {
+    // Another test binary may not set it; this one sets it once, here.
+    strobe_gfx::player::observe_passes(record_pass);
+    let json = r#"{ "PASSES": [ {"TARGET": "a"}, {"TARGET": "b"} ] }"#;
+    let shader = "vec4 renderMain() { return vec4(float(PASSINDEX) / 2.0, 0.0, 0.0, 1.0); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        PASSES_SEEN.with(|seen| seen.borrow_mut().clear());
+        render_frame(&mut player, &controls, 0);
+        render_frame(&mut player, &controls, 1);
+        let seen = PASSES_SEEN.with(|seen| seen.borrow().clone());
+        let frame = [Some(0), Some(1), Some(2), None];
+        assert_eq!(
+            seen,
+            [frame, frame].concat(),
+            "{api:?}: two buffer passes and the final one, then none, each frame"
+        );
+    }
+    Ok(())
+}
+
 /// Renders `frames` frames of `scene` and returns the centre pixel, with
 /// the player available to `before` for per-frame setup.
 fn render_folder(

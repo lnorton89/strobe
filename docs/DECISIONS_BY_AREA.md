@@ -31,7 +31,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-app
 
-62 decision(s).
+63 decision(s).
 
 - [D42](decisions/D42.md): release builds keep line tables and are not stripped
 - [D55](decisions/D55.md): macOS CI is two-tier until strobe-gfx has a CGL context
@@ -95,6 +95,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D729](decisions/D729.md): a new lease, or one that has just asked for the controls, gets an unchanged picture at once
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
 
 ## strobe-audio
 
@@ -172,7 +173,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-conventions
 
-12 decision(s).
+13 decision(s).
 
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
 - [D54](decisions/D54.md): actions pinned by SHA, permissions declared, both enforced by a test
@@ -186,10 +187,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D555](decisions/D555.md): a hand-loaded scene compiles in the background where the driver can, and the output plays on meanwhile
 - [D571](decisions/D571.md): The Spout sender calls the installed library's C++ ABI
 - [D630](decisions/D630.md): The conventions tests check what CLAUDE.md says they do
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
 
 ## strobe-diag
 
-21 decision(s).
+22 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -212,6 +214,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D558](decisions/D558.md): the sandbox generates controls a step per animation frame, on the app's own engine and settings
 - [D715](decisions/D715.md): Every focus stop in the control window has a name and a visible ring, reduced motion follows the system, and the theme's text roles are held to WCAG AA
 - [D750](decisions/D750.md): An unreadable settings file is backed up under a free name, and not written over when it cannot be
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
 
 ## strobe-forge
 
@@ -222,7 +225,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-gfx
 
-53 decision(s).
+54 decision(s).
 
 - [D40](decisions/D40.md): our own `log` backend in `strobe-diag`, not tracing or env_logger
 - [D41](decisions/D41.md): unsafe is allowed in exactly one `strobe-diag` file
@@ -277,6 +280,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D761](decisions/D761.md): VR immersive mode: built-in eye rays for every scene, a player per eye, and Shadertoy's mainVR
 - [D762](decisions/D762.md): VR controllers steer the playing scene without looking: trackpad, trigger, haptics, a floating label
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
 
 ## strobe-io
 
@@ -454,7 +458,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## strobe-web
 
-8 decision(s).
+9 decision(s).
 
 - [D524](decisions/D524.md): the website's `/play` sandbox runs Strobe's own player as wasm on WebGL2, scripts in a worker, with no server
 - [D544](decisions/D544.md): what the audit work had skipped: a static C runtime, the imports and the loaded ANGLE checked, the browser engine built, generators that reach the code, and a changelog that can be corrected
@@ -464,6 +468,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D559](decisions/D559.md): /play rebuilds its engine when the WebGL context comes back
 - [D564](decisions/D564.md): the sandbox plays cube maps and a still MEDIA picture the visitor adds
 - [D577](decisions/D577.md): Shadertoy scenes read the analyser's own bytes wherever it runs, and the spectrum's resample everywhere else
+- [D811](decisions/D811.md): the player announces each pass through an observer the app sets
 
 ## xtask
 
