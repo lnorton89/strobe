@@ -482,7 +482,7 @@ crate" when it names none. The log itself, and how to add to it, is
 
 ## xtask
 
-34 decision(s).
+35 decision(s).
 
 - [D50](decisions/D50.md): repository tooling is an `xtask` crate, not examples or scripts
 - [D63](decisions/D63.md): the Windows cross-check from Linux now excludes `strobe-app` too
@@ -518,10 +518,11 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D576](decisions/D576.md): Spout's library ships in the release zip, pinned like ANGLE
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
 - [D810](decisions/D810.md): package-check and rc expect what the zip's own release declared
+- [D850](decisions/D850.md): a pull request's CI runs once, tests through nextest on Linux too, and builds the package only when its inputs change
 
 ## CI and releases
 
-25 decision(s).
+26 decision(s).
 
 - [D52](decisions/D52.md): release flow is draft, build, attest, undraft
 - [D53](decisions/D53.md): PDBs are published separately, and the release build must override `strip`
@@ -548,6 +549,7 @@ crate" when it names none. The log itself, and how to add to it, is
 - [D552](decisions/D552.md): the website and its wasm engine are built and played in CI, as a lane of their own
 - [D561](decisions/D561.md): Claude Code reviews PRs on the owner's Max plan, with the job's own token
 - [D760](decisions/D760.md): Experimental VR output through OpenXR, built only on request: screen, dome and sphere
+- [D850](decisions/D850.md): a pull request's CI runs once, tests through nextest on Linux too, and builds the package only when its inputs change
 
 ## Not tied to one crate
 
