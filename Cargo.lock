@@ -3724,6 +3724,7 @@ dependencies = [
 name = "strobe-diag"
 version = "0.5.1"
 dependencies = [
+ "allocation-counter",
  "anyhow",
  "crash-handler",
  "dirs",
