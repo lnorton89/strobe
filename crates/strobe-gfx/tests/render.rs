@@ -215,6 +215,33 @@ fn ssf_helpers_compute_what_synesthesias_engine_computes() -> Result<()> {
     Ok(())
 }
 
+/// `_smin` stays finite wherever its inputs are: the exponential smooth
+/// minimum is the log of a sum of exponentials, which in 32-bit floats
+/// underflows to `log(0)` a few units from both surfaces at the usual
+/// `k = 32` and overflows inside them, so a raymarcher saw infinity.
+#[test]
+fn smin_stays_finite_far_from_and_inside_both_surfaces() -> Result<()> {
+    // 5 - ln 2 / 32, -5 - ln 2 / 32 and -ln(e^-1.6 + e^-2.4) / 8, each
+    // scaled into 0..1 (a value too large to store reads 255).
+    let shader = "vec4 renderMain() { return vec4(_smin(5.0, 5.0, 32.0) / 8.0, \
+                  -_smin(-5.0, -5.0, 32.0) / 8.0, _smin(0.2, 0.3, 8.0), 1.0); }";
+    let far = (5.0 - std::f64::consts::LN_2 / 32.0) / 8.0;
+    let inside = (5.0 + std::f64::consts::LN_2 / 32.0) / 8.0;
+    let near_both = -((-1.6_f64).exp() + (-2.4_f64).exp()).ln() / 8.0;
+    let expected = [far, inside, near_both].map(|v| (v * 255.0).round() as u8);
+    for api in BOTH {
+        let Some(px) = render_center(api, Options::default(), "{}", shader, 1)? else {
+            continue;
+        };
+        let got = [px[0], px[1], px[2]];
+        assert!(
+            got.iter().zip(expected).all(|(a, b)| near(*a, b)),
+            "{api:?}: got {got:?}, expected {expected:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The tilt-shift blur weighs its taps as Synesthesia's engine does (D494):
 /// far from `blurLoc` a step edge is blurred by the engine's Gaussian, at
 /// `blurLoc` it is untouched, and the vertical form steps along y.

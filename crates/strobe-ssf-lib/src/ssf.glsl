@@ -21,10 +21,14 @@ vec2 _map(vec2 v, vec2 lo, vec2 hi, vec2 nlo, vec2 nhi) { return nlo + (v - lo) 
 vec3 _map(vec3 v, vec3 lo, vec3 hi, vec3 nlo, vec3 nhi) { return nlo + (v - lo) * (nhi - nlo) / (hi - lo); }
 vec4 _map(vec4 v, vec4 lo, vec4 hi, vec4 nlo, vec4 nhi) { return nlo + (v - lo) * (nhi - nlo) / (hi - lo); }
 
-// Exponential smooth minimum: larger k is a sharper join.
+// Exponential smooth minimum: larger k is a sharper join. Written about the
+// smaller input, which is the same value: the plain -log(exp(-ka) + exp(-kb))
+// underflows to log(0) a few units from both surfaces at k = 32, and
+// overflows inside them, in 32-bit floats, so a raymarch saw infinity.
 float _smin(float a, float b, float k) {
     float kk = max(k, 0.0001);
-    return -log(exp(-kk * a) + exp(-kk * b)) / kk;
+    float m = min(a, b);
+    return m - log(exp(-kk * (a - m)) + exp(-kk * (b - m))) / kk;
 }
 
 // The same seeds give the same values as Synesthesia's (D492), so a scene that
