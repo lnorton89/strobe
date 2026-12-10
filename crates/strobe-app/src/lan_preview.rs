@@ -93,18 +93,20 @@ const MAX_TEXTURES: usize = 4;
 /// the output has shown at that size.
 struct Source {
     size: [i32; 2],
-    fbos: Vec<(egui_glow::glow::Texture, Framebuffer)>,
+    fbos: Vec<(u64, Framebuffer)>,
     reader: FinalPassReader,
 }
 
 /// The framebuffer around `texture` in `fbos`, made the first time it is
-/// seen. The oldest is let go past [`MAX_TEXTURES`].
+/// seen, keyed by its serial and not its GL name, which GL reuses once a
+/// texture is deleted (a scene reload would then leave a framebuffer around
+/// a dead attachment; D852). The oldest is let go past [`MAX_TEXTURES`].
 fn fbo_for<'a>(
-    fbos: &'a mut Vec<(egui_glow::glow::Texture, Framebuffer)>,
+    fbos: &'a mut Vec<(u64, Framebuffer)>,
     gl: &Gl,
     texture: &Texture,
 ) -> Option<&'a Framebuffer> {
-    let raw = texture.raw();
+    let raw = texture.serial();
     if !fbos.iter().any(|(t, _)| *t == raw) {
         match gl.framebuffer(texture) {
             Ok(fbo) => {

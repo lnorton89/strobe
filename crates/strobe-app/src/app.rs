@@ -5502,7 +5502,7 @@ impl Running {
                 .show
                 .as_ref()
                 .map(|show| (show, show.phase() == Phase::Ready)),
-            scenes: self.library.entries.len(),
+            scenes: &self.library.entries,
             presets: session.map(|s| s.preset_names.as_slice()),
             favs: &self.remote.favs,
             macros: &self.remote.engine.macros,
@@ -6140,11 +6140,6 @@ impl Running {
         }
     }
 
-    /// Hands this frame's finished picture to the senders that are on
-    /// (D573): the post stage's output when it ran, else the compositor's
-    /// mix, else the scene's output, the same choice a hidden window's
-    /// screenshot makes, and black while the show is blacked out. The clean
-    /// feed gets the picture before the post stage (D574).
     /// Takes the phone's preview of the output (D765) while one watches:
     /// the picture the senders get, meta controls included. With nothing
     /// playing there is nothing to show, and the feed keeps its last frame.
@@ -6174,6 +6169,11 @@ impl Running {
         );
     }
 
+    /// Hands this frame's finished picture to the senders that are on
+    /// (D573): the post stage's output when it ran, else the compositor's
+    /// mix, else the scene's output, the same choice a hidden window's
+    /// screenshot makes, and black while the show is blacked out. The clean
+    /// feed gets the picture before the post stage (D574).
     fn share_picture(&mut self, composited: bool) {
         let stack = &mut self.stack;
         if !self.share.active(&stack.share) {

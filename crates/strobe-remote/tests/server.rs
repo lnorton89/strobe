@@ -119,6 +119,8 @@ struct Rig {
     desktop: strobe_remote::desktop::Desktop,
     server: Server,
     clients: Clients,
+    /// Every act the fake app was handed, in order.
+    acts: Arc<Mutex<Vec<Act>>>,
     _app: FakeApp,
 }
 
@@ -173,8 +175,10 @@ fn rig_at(
     )
     .map_err(|e| anyhow!("{e}"))?;
     let app_stop = Arc::new(AtomicBool::new(false));
+    let acts = Arc::new(Mutex::new(Vec::new()));
     let app = {
         let stop = Arc::clone(&app_stop);
+        let acts = Arc::clone(&acts);
         std::thread::spawn(move || {
             let snapshot = Snapshot {
                 current: Some("Aurora".into()),
@@ -238,9 +242,14 @@ fn rig_at(
                         .publish([16, 9], format!("frame{frames}"));
                 }
                 while let Some(incoming) = app_end.next() {
+                    if let Order::Act(act) = &incoming.order {
+                        acts.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(act.clone());
+                    }
                     // An act is checked against the app's own lists.
                     let answer = match &incoming.order {
-                        Order::Act(Act::Cue { index }) if *index >= 2 => {
+                        Order::Act(Act::Cue { index, .. }) if *index >= 2 => {
                             Answer::Rejected("no such cue".into())
                         }
                         Order::Act(_) | Order::Command(_) => Answer::Accepted,
@@ -256,6 +265,7 @@ fn rig_at(
         desktop,
         server,
         clients,
+        acts,
         _app: FakeApp {
             thread: Some(app),
             stop: app_stop,
@@ -1710,6 +1720,71 @@ fn a_denied_request_pairs_nothing_and_a_replayed_code_fails() -> Result<()> {
         refused["code"], "pairing_rejected",
         "a used code is dead: {refused}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_pad_held_when_the_connection_drops_is_released() -> Result<()> {
+    let rig = rig()?;
+    let (_, _, mut phone) = pair(&rig)?;
+    phone
+        .send(&json!({"type":"act","request_id":"m1","act":{"kind":"macro","id":7,"down":true}}))?;
+    phone.until("command_result")?;
+    // Another pad pressed and let go on its own is not released twice.
+    phone
+        .send(&json!({"type":"act","request_id":"m2","act":{"kind":"macro","id":8,"down":true}}))?;
+    phone.until("command_result")?;
+    phone.send(
+        &json!({"type":"act","request_id":"m3","act":{"kind":"macro","id":8,"down":false}}),
+    )?;
+    phone.until("command_result")?;
+    // The phone falls asleep: the socket just goes.
+    drop(phone);
+    eventually("the held pad to be released", || {
+        rig.acts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|act| matches!(act, Act::Macro { id: 7, down: false }))
+            .count()
+            == 1
+    })?;
+    let acts = rig.acts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let releases_of_8 = acts
+        .iter()
+        .filter(|act| matches!(act, Act::Macro { id: 8, down: false }))
+        .count();
+    assert_eq!(
+        releases_of_8, 1,
+        "pad 8 was released once, by its owner: {acts:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_attempts_count_per_address_across_connections() -> Result<()> {
+    let rig = rig()?;
+    // Four connections of five failed tokens each: twenty from one address.
+    for _ in 0..4 {
+        let mut ws = open(&rig)?;
+        ws.hello()?;
+        for _ in 0..5 {
+            ws.send(&json!({"type": "authenticate", "token": "not-a-token"}))?;
+            if ws.json()?["type"] != "error" {
+                bail!("expected an error");
+            }
+        }
+        assert_eq!(ws.closed()?, 1008, "five failures end the connection");
+    }
+    let mut again = open(&rig)?;
+    again.hello()?;
+    again.send(&json!({"type": "authenticate", "token": "not-a-token"}))?;
+    let refused = again.json()?;
+    assert_eq!(
+        refused["code"], "busy",
+        "the address is refused on a new connection: {refused}"
+    );
+    assert_eq!(again.closed()?, 1008, "and the connection is closed");
     Ok(())
 }
 

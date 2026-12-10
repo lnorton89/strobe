@@ -2814,3 +2814,30 @@ fn a_script_uniform_left_out_of_a_frame_falls_to_zero() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_texture_serial_never_repeats_even_when_gl_reuses_a_name() -> Result<()> {
+    let Some(headless) = context(Api::Gles30)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let make = || {
+        gl.texture_2d(
+            4,
+            4,
+            strobe_gfx::gl::Format::Rgba8,
+            strobe_gfx::gl::Sampling::LINEAR_CLAMP,
+            None,
+        )
+    };
+    let first = make().map_err(|e| anyhow!("{e}"))?;
+    let (name, serial) = (first.raw(), first.serial());
+    drop(first);
+    let second = make().map_err(|e| anyhow!("{e}"))?;
+    assert_ne!(
+        serial,
+        second.serial(),
+        "a new texture is not the dead one, even if GL gave it name {name:?} again"
+    );
+    Ok(())
+}

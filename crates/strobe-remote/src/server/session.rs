@@ -62,7 +62,7 @@ use super::{Shared, net, page};
 use crate::bridge::{Answer, Pending, Watch};
 use crate::clients::{Device, TrustedRefusal};
 use crate::pairing::{Decision, Refusal};
-use crate::show::HostEntry;
+use crate::show::{Act, HostEntry};
 use crate::trust::{Challenge, Verdict};
 use crate::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage, decode_client, negotiate};
 use std::io;
@@ -388,6 +388,8 @@ struct Session<'a> {
     phase: Phase,
     bucket: Bucket,
     failures: u32,
+    /// Pads this connection holds down (D852), released when it ends.
+    held_macros: Vec<u32>,
     heard: Instant,
     since_auth_wait: Instant,
     sent_revision: Option<u64>,
@@ -463,6 +465,7 @@ impl<'a> Session<'a> {
                 last: now,
             },
             failures: 0,
+            held_macros: Vec::new(),
             heard: now,
             since_auth_wait: now,
             sent_revision: None,
@@ -498,6 +501,7 @@ impl<'a> Session<'a> {
             }
         };
         self.shared.remote.desktop.release(self.conn);
+        self.release_macros();
         if let Some(id) = self.trusted_client.take() {
             self.shared.clients.forget_trusted(&id);
         } else if let Phase::Authenticated(id) = &self.phase {
@@ -1118,11 +1122,44 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Lets go of every pad this connection holds (D852). A phone that
+    /// sleeps, loses signal or is closed with a pad down would otherwise
+    /// leave its macro held on the host. Best effort: a full queue drops a
+    /// release, which the host's own macro state will have to outlast.
+    fn release_macros(&mut self) {
+        for id in std::mem::take(&mut self.held_macros) {
+            let act = Act::Macro { id, down: false };
+            if let Ok(pending) = self.shared.remote.submit_act("release-on-close", act) {
+                // Nobody waits for the answer.
+                drop(pending);
+            }
+        }
+    }
+
+    /// Refuses an attempt from an address that has failed too often across
+    /// its connections (D852).
+    fn gate(&mut self) -> Result<(), End> {
+        let blocked = super::lock(&self.shared.attempts).blocked(self.peer.ip(), Instant::now());
+        let Some(wait) = blocked else {
+            return Ok(());
+        };
+        // The close that follows ends the connection either way.
+        let _ = self.send(&ServerMessage::error(
+            ErrorCode::Busy,
+            &format!(
+                "too many failed attempts; try again in {} s",
+                wait.as_secs() + 1
+            ),
+        ));
+        Err(End::Close(close::POLICY, "too many failed attempts"))
+    }
+
     /// A failed pairing or authentication attempt; too many end it.
     fn failed(&mut self, code: ErrorCode, why: &str) -> Result<(), End> {
         self.failures += 1;
+        let over = super::lock(&self.shared.attempts).failure(self.peer.ip(), Instant::now());
         self.send(&ServerMessage::error(code, why))?;
-        if self.failures >= MAX_FAILURES {
+        if self.failures >= MAX_FAILURES || over {
             log::warn!("remote: {} failed {MAX_FAILURES} times; dropped", self.peer);
             return Err(End::Close(close::POLICY, "too many failed attempts"));
         }
@@ -1272,6 +1309,7 @@ impl<'a> Session<'a> {
                 Err(End::Close(close::POLICY, "say hello first"))
             }
             (Phase::Unauthenticated, ClientMessage::Authenticate { token }) => {
+                self.gate()?;
                 match self
                     .shared
                     .clients
@@ -1333,6 +1371,7 @@ impl<'a> Session<'a> {
                     | ClientMessage::HostsOpen {}
                     | ClientMessage::Thumbs { .. } => return Err(End::Gone),
                 };
+                self.gate()?;
                 if desktop && !self.shared.remote.desktop.enabled() {
                     return self.send(&ServerMessage::error(
                         ErrorCode::Unavailable,
@@ -1410,7 +1449,21 @@ impl<'a> Session<'a> {
                 self.answer(request_id, submitted)
             }
             (Phase::Authenticated(_), ClientMessage::Act { request_id, act }) => {
+                let held = match &act {
+                    Act::Macro { id, down } => Some((*id, *down)),
+                    Act::Cue { .. }
+                    | Act::Scene { .. }
+                    | Act::Preset { .. }
+                    | Act::Fav { .. }
+                    | Act::Meta { .. } => None,
+                };
                 let submitted = self.shared.remote.submit_act(&request_id, act);
+                if let (Some((id, down)), Ok(_)) = (held, &submitted) {
+                    self.held_macros.retain(|held| *held != id);
+                    if down && self.held_macros.len() < crate::show::MAX_MACROS {
+                        self.held_macros.push(id);
+                    }
+                }
                 self.answer(request_id, submitted)
             }
             (Phase::Authenticated(_), ClientMessage::ShowOpen {}) => {

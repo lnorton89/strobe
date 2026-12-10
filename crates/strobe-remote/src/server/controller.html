@@ -1676,7 +1676,11 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     if (go) {
       var kind = go.getAttribute("data-go");
       var index = Number(go.parentNode.getAttribute("data-index"));
-      if (act({ kind: kind === "cues" ? "cue" : "scene", index: index })) { buzz(); result("Sent", false); }
+      var seen = kind === "cues" ? lists.cues[index] : lists.scenes[index];
+      var named = kind === "cues" ? (seen && seen.scene) : (seen && seen.name);
+      var order = { kind: kind === "cues" ? "cue" : "scene", index: index };
+      if (named) { order.name = named; }
+      if (act(order)) { buzz(); result("Sent", false); }
       arm(kind, -1);
       return;
     }

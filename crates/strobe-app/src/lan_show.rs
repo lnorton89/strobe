@@ -183,8 +183,8 @@ fn hex(rgb: crate::color::Rgb) -> String {
 pub struct ActContext<'a> {
     /// The loaded playlist, if any, and whether it is ready.
     pub show: Option<(&'a Show, bool)>,
-    /// How many scenes the library has.
-    pub scenes: usize,
+    /// The scene library, as the lists were built from it.
+    pub scenes: &'a [Entry],
     /// The playing scene's presets, if a scene plays.
     pub presets: Option<&'a [String]>,
     /// The favourite slots.
@@ -204,21 +204,36 @@ pub enum ActPlan {
     Refuse(&'static str),
 }
 
+/// Whether the item an act points at is still the one the phone saw (D852).
+/// The lists are rebuilt every [`REFRESH`], so a rescan in between can move
+/// an index. A page that sent no name (an older one) gets the bounds check
+/// alone. The phone's name is cut to the label bound, as the lists are.
+fn still_named(sent: &Option<String>, now: &str) -> bool {
+    sent.as_deref()
+        .is_none_or(|sent| sent == strobe_remote::show::label(now))
+}
+
 /// Why `act` cannot run now, or what to run. The reasons say what to do.
 pub fn act_check(act: &Act, now: ActContext<'_>) -> ActPlan {
     match act {
-        Act::Cue { index } => match now.show {
+        Act::Cue { index, name } => match now.show {
             None => ActPlan::Refuse("needs a playlist; load one on the desktop"),
             Some((_, false)) => ActPlan::Refuse("the playlist is still preparing"),
-            Some((show, true)) if (*index as usize) < show.rows().len() => {
-                ActPlan::Run(Action::JumpToCue(*index as usize))
-            }
-            Some(_) => ActPlan::Refuse("that cue is not in the playlist any more"),
+            Some((show, true)) => match show.rows().get(*index as usize) {
+                Some(row) if still_named(name, &row.scene) => {
+                    ActPlan::Run(Action::JumpToCue(*index as usize))
+                }
+                Some(_) => ActPlan::Refuse("the playlist changed; look again and pick the cue"),
+                None => ActPlan::Refuse("that cue is not in the playlist any more"),
+            },
         },
-        Act::Scene { index } if (*index as usize) < now.scenes => {
-            ActPlan::Run(Action::Load(*index as usize))
-        }
-        Act::Scene { .. } => ActPlan::Refuse("that scene is not in the library any more"),
+        Act::Scene { index, name } => match now.scenes.get(*index as usize) {
+            Some(entry) if still_named(name, &entry.name) => {
+                ActPlan::Run(Action::Load(*index as usize))
+            }
+            Some(_) => ActPlan::Refuse("the library changed; look again and pick the scene"),
+            None => ActPlan::Refuse("that scene is not in the library any more"),
+        },
         Act::Preset { name } => match now.presets {
             None => ActPlan::Refuse("no scene is playing"),
             Some(names) if names.contains(name) => ActPlan::Run(Action::RecallPreset(name.clone())),
@@ -257,10 +272,11 @@ mod tests {
         favs: &'a FavSlots,
         macros: &'a MacroSet,
         presets: Option<&'a [String]>,
+        scenes: &'a [Entry],
     ) -> ActContext<'a> {
         ActContext {
             show: None,
-            scenes: 3,
+            scenes,
             presets,
             favs,
             macros,
@@ -286,20 +302,69 @@ mod tests {
             },
         ));
         let presets = vec!["Warm".to_string()];
-        let now = context(&favs, &macros, Some(&presets));
+        let scenes: Vec<Entry> = ["A", "B", "C"]
+            .iter()
+            .map(|n| Entry::new((*n).to_string(), std::path::PathBuf::from(*n)))
+            .collect();
+        let now = context(&favs, &macros, Some(&presets), &scenes);
         assert_eq!(
-            act_check(&Act::Cue { index: 0 }, now),
+            act_check(
+                &Act::Cue {
+                    index: 0,
+                    name: None
+                },
+                now
+            ),
             ActPlan::Refuse("needs a playlist; load one on the desktop"),
             "no playlist"
         );
         assert_eq!(
-            act_check(&Act::Scene { index: 2 }, now),
+            act_check(
+                &Act::Scene {
+                    index: 2,
+                    name: None
+                },
+                now
+            ),
             ActPlan::Run(Action::Load(2)),
             "a scene in the library"
         );
         assert!(
-            matches!(act_check(&Act::Scene { index: 3 }, now), ActPlan::Refuse(_)),
+            matches!(
+                act_check(
+                    &Act::Scene {
+                        index: 3,
+                        name: None
+                    },
+                    now
+                ),
+                ActPlan::Refuse(_)
+            ),
             "one past it"
+        );
+        assert_eq!(
+            act_check(
+                &Act::Scene {
+                    index: 2,
+                    name: Some("C".into())
+                },
+                now
+            ),
+            ActPlan::Run(Action::Load(2)),
+            "the scene the phone saw"
+        );
+        assert!(
+            matches!(
+                act_check(
+                    &Act::Scene {
+                        index: 2,
+                        name: Some("B".into())
+                    },
+                    now
+                ),
+                ActPlan::Refuse(_)
+            ),
+            "a rescan moved another scene to that index"
         );
         assert_eq!(
             act_check(
@@ -361,7 +426,7 @@ mod tests {
             ActPlan::Meta("audio_speed", 0.25),
             "a meta control"
         );
-        let idle = context(&favs, &macros, None);
+        let idle = context(&favs, &macros, None, &scenes);
         assert!(
             matches!(
                 act_check(

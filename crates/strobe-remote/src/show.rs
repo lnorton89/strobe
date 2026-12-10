@@ -271,11 +271,20 @@ pub enum Act {
     Cue {
         /// An index into [`ShowLists::cues`].
         index: u32,
+        /// The scene name the phone saw at `index` (D852). The host refuses
+        /// the act when its list has moved since. Absent from an older page,
+        /// which gets only the bounds check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Load library scene `index`.
     Scene {
         /// An index into [`ShowLists::scenes`].
         index: u32,
+        /// The scene name the phone saw at `index` (D852); see
+        /// the cue act.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Recall the playing scene's preset `name`.
     Preset {
@@ -308,8 +317,12 @@ impl Act {
     /// its own state.
     pub fn valid(&self) -> bool {
         match self {
-            Self::Cue { index } => (*index as usize) < MAX_CUES,
-            Self::Scene { index } => (*index as usize) < MAX_SCENES,
+            Self::Cue { index, name } => {
+                (*index as usize) < MAX_CUES && name.as_ref().is_none_or(|n| n.len() <= MAX_LABEL)
+            }
+            Self::Scene { index, name } => {
+                (*index as usize) < MAX_SCENES && name.as_ref().is_none_or(|n| n.len() <= MAX_LABEL)
+            }
             Self::Preset { name } => !name.is_empty() && name.len() <= MAX_LABEL,
             Self::Fav { slot } => (*slot as usize) < MAX_FAVS,
             Self::Macro { .. } => true,
@@ -372,6 +385,11 @@ mod tests {
             },
             Act::Cue {
                 index: MAX_CUES as u32,
+                name: None,
+            },
+            Act::Scene {
+                index: 0,
+                name: Some("x".repeat(MAX_LABEL + 1)),
             },
             Act::Fav {
                 slot: MAX_FAVS as u32,
@@ -385,6 +403,22 @@ mod tests {
         ] {
             assert!(!bad.valid(), "{bad:?}");
         }
+        assert_eq!(
+            serde_json::from_str::<Act>(r#"{"kind":"scene","index":2}"#)?,
+            Act::Scene {
+                index: 2,
+                name: None
+            },
+            "an older page names no scene and still parses"
+        );
+        assert_eq!(
+            serde_json::from_str::<Act>(r#"{"kind":"cue","index":1,"name":"A"}"#)?,
+            Act::Cue {
+                index: 1,
+                name: Some("A".into())
+            },
+            "a newer page names it"
+        );
         assert!(
             serde_json::from_str::<Act>(r#"{"kind":"load_file","path":"C:/x"}"#).is_err(),
             "only the listed acts parse"

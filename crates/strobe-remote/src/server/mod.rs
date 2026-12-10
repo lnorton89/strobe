@@ -65,6 +65,7 @@
 //! threads finish on their own within a tick. Stopping
 //! twice is harmless.
 
+mod attempts;
 mod hosts;
 mod http;
 pub mod net;
@@ -270,6 +271,8 @@ struct Shared {
     remote: Remote,
     clients: Clients,
     pairing: Mutex<Pairing>,
+    /// Failed pairing and authentication attempts by address (D852).
+    attempts: Mutex<attempts::Attempts>,
     trust: Option<TrustState>,
     stop: AtomicBool,
     conns: Mutex<Vec<Conn>>,
@@ -416,6 +419,7 @@ impl Server {
             remote,
             clients,
             pairing: Mutex::new(Pairing::default()),
+            attempts: Mutex::new(attempts::Attempts::default()),
             trust: config.trust.map(|secret| TrustState {
                 secret,
                 limiter: Mutex::new(Limiter::default()),
