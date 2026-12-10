@@ -1077,10 +1077,20 @@ impl<'a> Session<'a> {
             }
             Err(other) => (false, Some(format!("{other:?}"))),
         };
+        self.send_result(request_id, result.0, result.1)
+    }
+
+    /// Sends a command's result, then the state.
+    fn send_result(
+        &mut self,
+        request_id: String,
+        accepted: bool,
+        reason: Option<String>,
+    ) -> Result<(), End> {
         self.send(&ServerMessage::CommandResult {
             request_id,
-            accepted: result.0,
-            reason: result.1,
+            accepted,
+            reason,
         })?;
         self.push_state()
     }
@@ -1124,15 +1134,12 @@ impl<'a> Session<'a> {
 
     /// Lets go of every pad this connection holds (D852). A phone that
     /// sleeps, loses signal or is closed with a pad down would otherwise
-    /// leave its macro held on the host. Best effort: a full queue drops a
-    /// release, which the host's own macro state will have to outlast.
+    /// leave its macro held on the host. Pads are counted per holder: the
+    /// host releases one only when the last phone holding it lets go, and
+    /// that release goes by a path a full command queue cannot refuse.
     fn release_macros(&mut self) {
         for id in std::mem::take(&mut self.held_macros) {
-            let act = Act::Macro { id, down: false };
-            if let Ok(pending) = self.shared.remote.submit_act("release-on-close", act) {
-                // Nobody waits for the answer.
-                drop(pending);
-            }
+            self.shared.remote.let_go_pad(id);
         }
     }
 
@@ -1457,12 +1464,24 @@ impl<'a> Session<'a> {
                     | Act::Fav { .. }
                     | Act::Meta { .. } => None,
                 };
-                let submitted = self.shared.remote.submit_act(&request_id, act);
-                if let (Some((id, down)), Ok(_)) = (held, &submitted) {
+                // A release by a phone that holds the pad goes through the
+                // host's holder count, not the command queue: it cannot be
+                // refused for a full queue, and it lets the pad go only
+                // when no other phone holds it.
+                if let Some((id, false)) = held
+                    && self.held_macros.contains(&id)
+                {
                     self.held_macros.retain(|held| *held != id);
-                    if down && self.held_macros.len() < crate::show::MAX_MACROS {
-                        self.held_macros.push(id);
-                    }
+                    self.shared.remote.let_go_pad(id);
+                    return self.send_result(request_id, true, None);
+                }
+                let submitted = self.shared.remote.submit_act(&request_id, act);
+                if let (Some((id, true)), Ok(_)) = (held, &submitted)
+                    && !self.held_macros.contains(&id)
+                    && self.held_macros.len() < crate::show::MAX_MACROS
+                {
+                    self.held_macros.push(id);
+                    self.shared.remote.hold_pad(id);
                 }
                 self.answer(request_id, submitted)
             }

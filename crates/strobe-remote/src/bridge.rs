@@ -255,6 +255,17 @@ impl Drop for Watch {
     }
 }
 
+/// Which pads phones hold down (D852), shared by every connection and the
+/// app. Counted per pad, so one phone dropping does not release a pad
+/// another still holds; the last holder letting go queues a release that
+/// the app takes every frame, which a full command queue cannot refuse.
+#[derive(Debug, Default)]
+struct Holds {
+    counts: std::collections::HashMap<u32, usize>,
+    /// Pads whose last holder let go and the app has not yet released.
+    releases: std::collections::BTreeSet<u32>,
+}
+
 /// The adapter's end: cheap to clone, one per connection if need be.
 #[derive(Clone, Debug)]
 pub struct Remote {
@@ -263,6 +274,7 @@ pub struct Remote {
     commands: SyncSender<Incoming>,
     state: Arc<Mutex<Shared>>,
     watchers: Arc<Watchers>,
+    holds: Arc<Mutex<Holds>>,
 }
 
 /// The app's end, kept on its event-loop thread.
@@ -273,6 +285,7 @@ pub struct AppEnd {
     commands: Receiver<Incoming>,
     state: Arc<Mutex<Shared>>,
     watchers: Arc<Watchers>,
+    holds: Arc<Mutex<Holds>>,
 }
 
 impl Drop for AppEnd {
@@ -296,18 +309,21 @@ pub fn bridge(capacity: usize) -> (Remote, AppEnd) {
         thumbs: Thumbs::default(),
     }));
     let watchers = Arc::new(Watchers::default());
+    let holds = Arc::new(Mutex::new(Holds::default()));
     (
         Remote {
             desktop: desktop.clone(),
             commands,
             state: Arc::clone(&state),
             watchers: Arc::clone(&watchers),
+            holds: Arc::clone(&holds),
         },
         AppEnd {
             desktop,
             commands: receiver,
             state,
             watchers,
+            holds,
         },
     )
 }
@@ -328,6 +344,32 @@ impl Remote {
             return Err(ErrorCode::InvalidRequest);
         }
         self.submit_order(request_id, Order::Act(act))
+    }
+
+    /// Counts one more connection holding pad `id` (its down was accepted).
+    /// A release still waiting for the app is cancelled: the pad is held
+    /// again.
+    pub fn hold_pad(&self, id: u32) {
+        let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        *holds.counts.entry(id).or_insert(0) += 1;
+        holds.releases.remove(&id);
+    }
+
+    /// Counts one connection letting go of pad `id`. Returns whether it was
+    /// the last holder, in which case a release is queued for the app. That
+    /// path has no capacity limit to hit, unlike [`Remote::submit_act`].
+    pub fn let_go_pad(&self, id: u32) -> bool {
+        let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(count) = holds.counts.get_mut(&id) else {
+            return false;
+        };
+        *count = count.saturating_sub(1);
+        if *count > 0 {
+            return false;
+        }
+        holds.counts.remove(&id);
+        holds.releases.insert(id);
+        true
     }
 
     fn submit_order(&self, request_id: &str, order: Order) -> Result<Pending, ErrorCode> {
@@ -459,6 +501,14 @@ impl AppEnd {
             );
         }
         None
+    }
+
+    /// The pads whose last phone let go since the last call (D852): the app
+    /// releases each, every frame, ahead of the commands. Never refused for
+    /// a full queue.
+    pub fn take_pad_releases(&self) -> Vec<u32> {
+        let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut holds.releases).into_iter().collect()
     }
 
     /// Publishes the app's state; the revision goes up only if it changed.
@@ -630,6 +680,54 @@ mod tests {
             None,
             "a picture for the old list lands nowhere"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_release_is_not_lost_when_the_command_queue_is_full() -> Result<()> {
+        let (remote, app) = bridge(1);
+        remote.hold_pad(3);
+        let _held = remote
+            .submit("fill", RemoteCommand::ToggleBlackout)
+            .map_err(|code| anyhow::anyhow!("{code:?}"))?;
+        assert!(
+            remote
+                .submit("more", RemoteCommand::ToggleBlackout)
+                .is_err(),
+            "the queue is full"
+        );
+        assert!(remote.let_go_pad(3), "the last holder lets go");
+        assert_eq!(app.take_pad_releases(), vec![3], "the app still hears it");
+        assert!(app.take_pad_releases().is_empty(), "once");
+        Ok(())
+    }
+
+    #[test]
+    fn one_of_two_holders_dropping_keeps_the_pad_held() -> Result<()> {
+        let (remote, app) = bridge(4);
+        remote.hold_pad(7);
+        remote.hold_pad(7);
+        assert!(!remote.let_go_pad(7), "one letting go is not the last");
+        assert!(app.take_pad_releases().is_empty(), "nothing released");
+        remote.hold_pad(7);
+        assert!(!remote.let_go_pad(7), "still one holder");
+        assert!(remote.let_go_pad(7), "the last lets go");
+        assert_eq!(app.take_pad_releases(), vec![7], "now released");
+        remote.let_go_pad(7);
+        assert!(
+            app.take_pad_releases().is_empty(),
+            "a stray release is nothing"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_hold_cancels_a_release_waiting_for_the_app() -> Result<()> {
+        let (remote, app) = bridge(4);
+        remote.hold_pad(1);
+        remote.let_go_pad(1);
+        remote.hold_pad(1);
+        assert!(app.take_pad_releases().is_empty(), "held again");
         Ok(())
     }
 

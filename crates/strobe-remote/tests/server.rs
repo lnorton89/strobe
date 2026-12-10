@@ -241,6 +241,12 @@ fn rig_at(
                         .preview_sink()
                         .publish([16, 9], format!("frame{frames}"));
                 }
+                // Pads the last phone let go of (D852), as the app releases.
+                for id in app_end.take_pad_releases() {
+                    acts.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(Act::Macro { id, down: false });
+                }
                 while let Some(incoming) = app_end.next() {
                     if let Order::Act(act) = &incoming.order {
                         acts.lock()

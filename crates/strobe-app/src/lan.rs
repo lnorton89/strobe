@@ -545,6 +545,14 @@ impl Lan {
         self.app_end.as_ref().and_then(AppEnd::next)
     }
 
+    /// Pads whose last holding phone let go (D852). Never blocks.
+    pub fn take_pad_releases(&self) -> Vec<u32> {
+        self.app_end
+            .as_ref()
+            .map(AppEnd::take_pad_releases)
+            .unwrap_or_default()
+    }
+
     /// Switch full desktop access without changing phone command access.
     /// Switching it off also revokes every desktop pairing and drops its
     /// connection, so the next session must be approved again (D275).
