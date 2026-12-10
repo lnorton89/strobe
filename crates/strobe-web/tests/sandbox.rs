@@ -1672,7 +1672,11 @@ fn a_lost_context_comes_back_with_the_controls_as_they_were_and_no_bang_pressed(
     let mut lost = Sandbox::new(gl.clone(), SIZE, 48_000);
     start(&mut lost)?;
     lost.lose();
-    assert_eq!(lost.controls_json(), "[]", "nothing is playing meanwhile");
+    assert_eq!(
+        lost.controls_json(),
+        wanted_controls,
+        "the held controls are shown meanwhile"
+    );
     lost.rebind(gl.clone());
     lost.load("state", files(&pairs), no_assets, Vec::new())
         .map_err(|e| anyhow!(e))?;
@@ -1709,5 +1713,58 @@ fn a_lost_context_comes_back_with_the_controls_as_they_were_and_no_bang_pressed(
     replayed.set_meta("invert", &[1.0]);
     let old_way = finish(&mut replayed);
     assert_ne!(old_way, wanted, "replaying values is not a restore");
+    Ok(())
+}
+
+#[test]
+fn a_bang_pressed_while_the_context_is_gone_lands_when_the_scene_is_back() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let pairs = [("main.glsl", STATEFUL), ("scene.json", STATEFUL_JSON)];
+    let start = |sandbox: &mut Sandbox| -> Result<()> {
+        sandbox.set_audio_source(AudioSource::Silent);
+        sandbox
+            .load("state", files(&pairs), no_assets, Vec::new())
+            .map_err(|e| anyhow!(e))?;
+        sandbox.set_control("hits", &[]);
+        for frame in 0..6 {
+            draw(sandbox, frame);
+        }
+        Ok(())
+    };
+    let finish = |sandbox: &mut Sandbox| -> (String, Vec<u8>) {
+        for frame in 6..10 {
+            draw(sandbox, frame);
+        }
+        (sandbox.control_outputs_json(), sandbox.read_output())
+    };
+
+    // Pressed with the scene playing, just before the next frame.
+    let mut alone = Sandbox::new(gl.clone(), SIZE, 48_000);
+    start(&mut alone)?;
+    assert!(alone.set_control("hits", &[]), "the press is taken");
+    let wanted = finish(&mut alone);
+
+    // Pressed while the page waits for the context, or while it compiles
+    // the scene again (the script worker loading): the press waits.
+    for when in ["lost", "rebuilding"] {
+        let mut lost = Sandbox::new(gl.clone(), SIZE, 48_000);
+        start(&mut lost)?;
+        lost.lose();
+        if when == "rebuilding" {
+            lost.rebind(gl.clone());
+        }
+        assert!(lost.set_control("hits", &[]), "{when}: the press is taken");
+        if when == "lost" {
+            lost.rebind(gl.clone());
+        }
+        lost.load("state", files(&pairs), no_assets, Vec::new())
+            .map_err(|e| anyhow!(e))?;
+        let restored = finish(&mut lost);
+        assert_eq!(restored.0, wanted.0, "{when}: the count includes the press");
+        assert!(restored.1 == wanted.1, "{when}: the same picture");
+    }
     Ok(())
 }

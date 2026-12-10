@@ -534,3 +534,90 @@ fn a_media_folder_with_nothing_in_it_is_a_problem_not_a_crash() -> Result<()> {
     }
     Ok(())
 }
+
+/// `image` encoded as a PNG in memory, as a browser hands a picture over.
+fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(bytes.into_inner())
+}
+
+#[test]
+fn a_chosen_still_withdraws_the_missing_media_problem_as_a_replaced_one_does() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scratch = Scratch::new("choosestill")?;
+        let scene = load(&scratch, r#"{ "MEDIA": "missing.png" }"#, MEDIA_SHADER)?;
+        let green = png_bytes(&solid(4, [0, 255, 0, 255]))?;
+        let mut chosen = ScenePlayer::new(gl, &caps, &scene, [4, 4], Options::default())?;
+        let mut replaced = ScenePlayer::new(gl, &caps, &scene, [4, 4], Options::default())?;
+        for player in [&mut chosen, &mut replaced] {
+            player.finish_media_loading();
+        }
+        // The missing file is a problem nobody has taken yet when a preset
+        // (D841) or a host's picture (D840) arrives.
+        chosen.choose_media_still("still.png", &green)?;
+        replaced.replace_media_still(&green)?;
+        for (how, player) in [("chosen", &mut chosen), ("replaced", &mut replaced)] {
+            let problems = player.take_asset_problems();
+            assert!(
+                problems.is_empty(),
+                "{api:?}: a {how} picture withdraws the missing MEDIA: {problems:?}"
+            );
+            let px = pixel(&render_at(player, &scene, 0.0)?, 4, 2, 2)?;
+            assert!(
+                near(px, [0, 255, 128, 255]),
+                "{api:?}: and the {how} picture shows: {px:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn waiting_for_the_first_picture_completes_a_still_and_starts_a_sequence() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scratch = Scratch::new("firstmedia")?;
+        scratch.picture("pic.png", &solid(4, [255, 0, 0, 255]))?;
+        std::fs::create_dir_all(scratch.path().join("frames"))?;
+        for (index, color) in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+            .into_iter()
+            .enumerate()
+        {
+            scratch.picture(&format!("frames/f{index}.png"), &solid(4, color))?;
+        }
+        let bound = std::time::Duration::from_secs(10);
+        for media in [r#""pic.png""#, r#"{ "PATH": "frames", "FPS": 1 }"#] {
+            let scene = load(
+                &scratch,
+                &format!(r#"{{ "MEDIA": {media} }}"#),
+                MEDIA_SHADER,
+            )?;
+            let mut player = ScenePlayer::new(gl, &caps, &scene, [4, 4], Options::default())?;
+            player.finish_first_media(bound);
+            assert!(player.media_ready(), "{api:?} {media}: a picture is up");
+            let px = pixel(&render_at(&mut player, &scene, 0.0)?, 4, 2, 2)?;
+            assert!(
+                near(px, [255, 0, 128, 255]),
+                "{api:?} {media}: the first picture shows: {px:?}"
+            );
+            // Asked again with a picture up, it returns at once.
+            let started = std::time::Instant::now();
+            player.finish_first_media(bound);
+            assert!(
+                started.elapsed() < bound,
+                "{api:?} {media}: a second wait does not wait"
+            );
+        }
+    }
+    Ok(())
+}

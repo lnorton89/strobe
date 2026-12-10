@@ -42,7 +42,7 @@ use crate::assets::{Frame, MediaMessage, MediaRequest, spawn_decoder};
 use crate::gl::{Gl, Texture};
 use crate::live::{MEDIA_TYPE_WEBCAM, Mailbox};
 use crate::player::sampling_for;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use strobe_scene::scene::{Filter, Wrap};
 
 /// What `syn_MediaType` holds while a still or a sequence is showing. The
@@ -259,6 +259,33 @@ impl Media {
             let message = receiver.recv().unwrap_or_else(|_| {
                 MediaMessage::Failed("the media thread stopped before it finished".to_string())
             });
+            self.accept(gl, message);
+        }
+    }
+
+    /// Waits up to `bound` for the decoder's first picture and uploads it,
+    /// leaving the rest (a video's later frames, a folder's other pictures)
+    /// to arrive as they do. A still is then complete; a sequence starts on
+    /// its first picture without stalling the caller for its whole decode.
+    /// Nothing to wait for (no decoder, or a picture already) returns at once
+    /// without reading the clock, so a host with no threads never does.
+    pub(crate) fn finish_first(&mut self, gl: &Gl, bound: std::time::Duration) {
+        if !self.frames.is_empty() || self.receiver.is_none() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + bound;
+        while self.frames.is_empty() {
+            let Some(receiver) = self.receiver.as_ref() else {
+                return;
+            };
+            let wait = deadline.saturating_duration_since(std::time::Instant::now());
+            let message = match receiver.recv_timeout(wait) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => return,
+                Err(RecvTimeoutError::Disconnected) => {
+                    MediaMessage::Failed("the media thread stopped before it finished".to_string())
+                }
+            };
             self.accept(gl, message);
         }
     }

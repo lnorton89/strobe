@@ -4,7 +4,8 @@ import { expect, test, type Page } from "@playwright/test";
  * A lost WebGL context (D559, backlog W-02). WEBGL_lose_context takes the
  * context as a driver reset or a phone would, and gives it back; the page
  * draws on it again and plays the scene again without a reload, with the
- * controls as they were and no bang pressed (D842).
+ * controls as they were and no bang pressed; a press made meanwhile waits
+ * for the scene instead of being dropped (D842).
  *
  * Chromium is asked for SwiftShader, as in play.spec.ts.
  */
@@ -229,6 +230,28 @@ test("the restore presses no bang: a counter keeps its count (D842)", async ({ p
   await expect(compiled(page)).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => centreRed(page), { timeout: 15_000 }).toBeGreaterThan(120);
   // A replayed press would have made it three, 191.
+  await page.waitForTimeout(500);
+  expect(await centreRed(page)).toBeLessThan(136);
+});
+
+test("a bang pressed while the context is gone counts when the picture is back (D842)", async ({ page }) => {
+  await openStored(page, {
+    "main.glsl": "vec4 renderMain() {\n    return vec4(hits / 4.0, 0.0, 0.0, 1.0);\n}\n",
+    "scene.json": '{ "CONTROLS": [ { "NAME": "hits", "TYPE": "bang counter", "MIN": 0, "MAX": 1 } ] }',
+  });
+  const bang = page.getByRole("button", { name: "hits", exact: true });
+  await bang.click();
+  await expect.poll(() => centreRed(page), { timeout: 15_000 }).toBeGreaterThan(56);
+
+  await loseContext(page);
+  await expect(waiting(page)).toBeVisible();
+  // The press waits for the scene instead of being dropped.
+  await bang.click();
+  await restoreContext(page);
+  await expect(waiting(page)).toHaveCount(0, { timeout: 30_000 });
+  await expect(compiled(page)).toBeVisible({ timeout: 60_000 });
+  // Two presses: half way, not the one before the loss (64).
+  await expect.poll(() => centreRed(page), { timeout: 15_000 }).toBeGreaterThan(120);
   await page.waitForTimeout(500);
   expect(await centreRed(page)).toBeLessThan(136);
 });

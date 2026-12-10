@@ -151,12 +151,16 @@ impl PendingRig {
     /// Reads how the build went and allocates the targets, waiting for the
     /// driver if it is not done.
     pub fn finish(self, caps: &Caps) -> Result<Rig, ScoreError> {
+        /// How long a rig waits for its scene's first `MEDIA` picture.
+        const MEDIA_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
         let mut player = self.pending.finish(&self.gl, caps)?;
         // A scene's own `MEDIA` decodes on a thread; without waiting, a probe
         // would read black or the picture depending on the disk's speed, and
         // a host that hands the picture over at once (the browser, D840)
-        // would measure something else. Measuring is never on a show's path.
-        player.finish_media_loading();
+        // would measure something else. Only the first picture is awaited,
+        // and only for so long: a still is then whole, and a video or a
+        // folder of pictures does not stall every rig for its whole decode.
+        player.finish_first_media(MEDIA_WAIT);
         // The wall clock would make a scene that reads the date render
         // differently from one probe to the next.
         player.set_date(FIXED_DATE);

@@ -388,12 +388,7 @@ impl Sandbox {
         let mut controls =
             ControlBank::new(scene.def.controls.clone()).map_err(|e| e.to_string())?;
         // The scene playing, or the one a lost context took (D842).
-        let previous = self
-            .scene
-            .as_ref()
-            .map(|old| &old.controls)
-            .or_else(|| self.held.as_ref().map(|held| &held.controls));
-        if let Some(old) = previous {
+        if let Some(old) = self.controls() {
             controls.carry_unchanged_from(old);
         }
         let key = transition_key(&scene.def);
@@ -519,9 +514,7 @@ impl Sandbox {
     /// form (`ControlDef::to_json`) with its current target as `VALUE`.
     /// `[]` with no scene.
     pub fn controls_json(&self) -> String {
-        self.scene
-            .as_ref()
-            .map_or_else(|| "[]".to_string(), |scene| bank_json(&scene.controls))
+        self.controls().map_or_else(|| "[]".to_string(), bank_json)
     }
 
     /// The meta controls in [`Self::controls_json`]'s form (D841), each with
@@ -590,41 +583,60 @@ impl Sandbox {
     /// Every control's current output by name, for the script worker's
     /// globals: `{"name": [v, ...]}`.
     pub fn control_outputs_json(&self) -> String {
-        self.scene
-            .as_ref()
-            .map_or_else(|| "{}".to_string(), |scene| outputs_json(&scene.controls))
+        self.controls()
+            .map_or_else(|| "{}".to_string(), outputs_json)
+    }
+
+    /// The scene's controls: the playing scene's, or, while the context is
+    /// gone and until the scene is loaded again, the ones held for it
+    /// ([`Self::lose`]), so a press in that window waits for the scene rather
+    /// than being dropped (D842).
+    fn controls(&self) -> Option<&ControlBank> {
+        match (&self.scene, &self.held) {
+            (Some(scene), _) => Some(&scene.controls),
+            (None, Some(held)) => Some(&held.controls),
+            (None, None) => None,
+        }
+    }
+
+    /// [`Self::controls`], to write.
+    fn controls_mut(&mut self) -> Option<&mut ControlBank> {
+        match (&mut self.scene, &mut self.held) {
+            (Some(scene), _) => Some(&mut scene.controls),
+            (None, Some(held)) => Some(&mut held.controls),
+            (None, None) => None,
+        }
     }
 
     /// Sets a control's target, in its own units. A bang is pressed
     /// instead. `false` when no control has that name.
     pub fn set_control(&mut self, name: &str, values: &[f32]) -> bool {
-        self.scene
-            .as_mut()
-            .is_some_and(|scene| write(&mut scene.controls, name, values))
+        self.controls_mut()
+            .is_some_and(|controls| write(controls, name, values))
     }
 
     /// Sets a control's target from `0..1` per component, as a script's
     /// `setControlNormalized` does.
     pub fn set_control_normalized(&mut self, name: &str, values: &[f32]) -> bool {
-        let Some(scene) = &mut self.scene else {
+        let Some(controls) = self.controls_mut() else {
             return false;
         };
-        let Some(index) = scene.controls.find(name) else {
+        let Some(index) = controls.find(name) else {
             return false;
         };
-        scene.controls.set_normalized(index, None, values);
+        controls.set_normalized(index, None, values);
         true
     }
 
     /// Puts a control back to its default.
     pub fn default_control(&mut self, name: &str) -> bool {
-        let Some(scene) = &mut self.scene else {
+        let Some(controls) = self.controls_mut() else {
             return false;
         };
-        let Some(index) = scene.controls.find(name) else {
+        let Some(index) = controls.find(name) else {
             return false;
         };
-        scene.controls.set_default(index);
+        controls.set_default(index);
         true
     }
 
