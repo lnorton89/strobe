@@ -194,8 +194,12 @@ impl Logger {
         };
 
         let (crash_ack, crash_acked) = sync_channel(1);
+        let crash_acked = Mutex::new(crash_acked);
+        // On macOS std boxes a mutex's pthread lock on its first lock, a
+        // 64-byte allocation: take it now, not first in a crash (R-04).
+        drop(crash_acked.lock());
         let logger = Self {
-            crash_ack: (crash_ack, Mutex::new(crash_acked)),
+            crash_ack: (crash_ack, crash_acked),
             header_on_stderr: header_on_stderr(&config.filter),
             filter: config.filter,
             ring: Mutex::new(VecDeque::with_capacity(RING_LINES)),

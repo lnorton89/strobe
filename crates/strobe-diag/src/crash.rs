@@ -721,6 +721,7 @@ pub fn start_monitor() -> Option<MonitorHandle> {
         link: Arc::clone(&client),
         buffer: Mutex::new(Vec::with_capacity(MESSAGE_CAP)),
     };
+    prime(&path.buffer);
     let attached = CrashHandler::attach(native::crash_event(move |crash| on_crash(&path, crash)));
     let handler = match attached {
         Ok(handler) => handler,
@@ -941,6 +942,17 @@ fn on_crash(path: &CrashPath, crash: &CrashContext) -> CrashEventResult {
     }
     logger::flush_for_crash(logger::CRASH_FLUSH_TIMEOUT);
     CrashEventResult::Handled(dumped)
+}
+
+/// Runs the crash path's notes once, sending nothing, when capture is
+/// armed, so whatever it initialises lazily is initialised now and not
+/// first in a crash. On macOS std boxes each mutex's pthread lock the first
+/// time it is locked (`try_lock` too), a 64-byte allocation per mutex: the
+/// buffer's, the facts', the failures', the log ring's and the panic
+/// report's are all locked here (R-04, D812).
+fn prime(buffer: &Mutex<Vec<u8>>) {
+    let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+    write_notes(&mut buffer, |_, _| {}, |_| {});
 }
 
 /// Formats each note into `buffer` (whose capacity was reserved) and hands
@@ -1378,7 +1390,10 @@ mod tests {
         failure::report(
             Failure::new(Subsystem::Shader, "link").message("a failure the crash should carry"),
         );
-        let mut buffer = Vec::with_capacity(MESSAGE_CAP);
+        // As `start_monitor` does when it arms capture.
+        let buffer = Mutex::new(Vec::with_capacity(MESSAGE_CAP));
+        prime(&buffer);
+        let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
         // What was sent, copied into memory reserved before measuring.
         let mut sent: Vec<(u32, usize)> = Vec::with_capacity(16);
         let mut copy: Vec<u8> = Vec::with_capacity(8 * MESSAGE_CAP);
