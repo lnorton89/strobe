@@ -86,7 +86,8 @@ pub fn to_rgba(frame: &RawFrame<'_>, out: &mut Vec<u8>) -> Result<(), ConvertErr
             }
             check(frame.data, w * h * 3 / 2)?;
             out.resize(w * h * 4, 255);
-            nv12(frame.data, w, h, out);
+            let rows = nv12_rows(frame.data.len(), w, h);
+            nv12(frame.data, w, h, rows, out);
         }
         PixelFormat::Gray => {
             check(frame.data, w * h)?;
@@ -197,8 +198,29 @@ fn yuy2(src: &[u8], w: usize, h: usize, out: &mut [u8]) {
     }
 }
 
-fn nv12(src: &[u8], w: usize, h: usize, out: &mut [u8]) {
-    let (luma, chroma) = src.split_at(w * h);
+/// The rows an NV12 buffer of `len` bytes holds for a `w` x `h` picture:
+/// `h`, or more when the buffer is exactly a picture padded to more rows.
+/// A driver that aligns the height (1080 to 1088, a multiple of 16 or 32)
+/// puts the chroma plane after the padded luma, so reading it from `w * h`
+/// would take padding for colour.
+fn nv12_rows(len: usize, w: usize, h: usize) -> usize {
+    /// The most padding rows an alignment adds: up to a multiple of 32.
+    const MAX_PAD: usize = 31;
+    let twice = len * 2;
+    let row = w * 3;
+    if row == 0 || !twice.is_multiple_of(row) {
+        return h;
+    }
+    let rows = twice / row;
+    if rows > h && rows <= h + MAX_PAD && rows.is_multiple_of(2) {
+        rows
+    } else {
+        h
+    }
+}
+
+fn nv12(src: &[u8], w: usize, h: usize, rows: usize, out: &mut [u8]) {
+    let (luma, chroma) = src.split_at((w * rows).min(src.len()));
     for row in 0..h {
         let (Some(ys), Some(uvs), Some(dst)) = (
             luma.get(row * w..(row + 1) * w),
@@ -383,6 +405,25 @@ mod tests {
             r > 240 && g < 20 && b < 20 && a == 255,
             "red: {r} {g} {b} {a}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn nv12_padded_to_more_rows_finds_its_chroma_plane() -> Result<()> {
+        // 2x2 red in a buffer padded to 4 rows, as a driver that aligns
+        // 1080 to 1088 hands it over: the chroma plane starts after the
+        // padded luma, not after the picture's own rows.
+        let data = [81, 81, 81, 81, 0, 0, 0, 0, 90, 240, 0, 0];
+        let mut out = Vec::new();
+        to_rgba(&frame(PixelFormat::Nv12, 2, 2, &data), &mut out)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        for i in 0..4 {
+            let [r, g, b, a] = pixel(&out, i);
+            assert!(
+                r > 240 && g < 20 && b < 20 && a == 255,
+                "pixel {i} is red: {r} {g} {b} {a}"
+            );
+        }
         Ok(())
     }
 
