@@ -382,7 +382,9 @@ mod tests {
             plan: trusted::load_plan(&file.to_string_lossy(), "watch-1a2b3c4d")
                 .map_err(|why| anyhow::anyhow!(why))?,
             csv: Some(csv.clone()),
-            limit: Some(Duration::from_millis(800)),
+            // Room for the connection and the trust handshake on a loaded
+            // machine before the samples it counts: 800 ms lost the race.
+            limit: Some(Duration::from_secs(3)),
         };
         let mut out = Vec::new();
         let ended = run(&watch, &mut out, &AtomicBool::new(false));
@@ -445,7 +447,9 @@ mod tests {
             plan: trusted::load_plan(&file.to_string_lossy(), "watch-1a2b3c4d")
                 .map_err(|why| anyhow::anyhow!(why))?,
             csv: Some(csv.clone()),
-            limit: Some(Duration::from_millis(800)),
+            // Room for the connection and the trust handshake on a loaded
+            // machine before the samples it counts: 800 ms lost the race.
+            limit: Some(Duration::from_secs(3)),
         };
         let ended = run(&watch, &mut Closed, &AtomicBool::new(false));
         stop.store(true, Ordering::Relaxed);
