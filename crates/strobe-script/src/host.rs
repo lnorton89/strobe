@@ -194,6 +194,10 @@ pub struct ScriptHost {
     /// Rejected promises not handled yet; empty between frames.
     rejections: Rejections,
     context: Context,
+    #[expect(
+        dead_code,
+        reason = "held so the runtime drops last, after the context and the handles into it"
+    )]
     runtime: Runtime,
     budget: Budget,
     consecutive_faults: u32,
@@ -263,28 +267,24 @@ fn describe_thrown<'js>(ctx: &Ctx<'js>, thrown: Value<'js>) -> String {
 }
 
 /// Runs every queued promise job, including the ones those jobs queue,
-/// until the queue is empty or `deadline` passes. A job that throws past
-/// the script's reach (an interrupt, the memory cap) is the fault text;
-/// so is a chain that is still going at the deadline.
+/// until the queue is empty. A job that throws past the script's reach (an
+/// interrupt, the memory cap) is the fault text; a chain still going at the
+/// deadline is stopped by the interrupt handler, which watches the same
+/// deadline inside every job.
 ///
 /// It asks for a job even when none is queued, because that also moves
 /// QuickJS's stack reference to this call's depth: the stack cap (D321)
 /// then counts from where frames run, not from where the scene loaded.
-fn run_jobs(runtime: &Runtime, deadline: &Cell<Option<Instant>>) -> Result<(), String> {
-    loop {
-        match runtime.execute_pending_job() {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
-            Err(error) => {
-                return Err(error
-                    .0
-                    .with(|ctx| describe(&ctx, rquickjs::Error::Exception)));
-            }
-        }
-        if runtime.is_job_pending() && deadline.get().is_some_and(|limit| Instant::now() >= limit) {
-            return Err("interrupted: promise callbacks still queued at the deadline".to_string());
-        }
-    }
+/// rquickjs 0.15 hands a failed job's exception back as a `JobError`; it is
+/// thrown again here so it is described like any other exception.
+fn run_jobs(context: &Context) -> Result<(), String> {
+    context.with(|ctx| match ctx.drain_jobs() {
+        Ok(()) => Ok(()),
+        Err(error) => Err(match error.into_value(&ctx) {
+            Ok(value) => describe(&ctx, ctx.throw(value)),
+            Err(lost) => describe(&ctx, lost),
+        }),
+    })
 }
 
 /// The script's `setup` or `update` (`name`), however it was declared.
@@ -546,7 +546,7 @@ impl ScriptHost {
             Ok(globals)
         });
         let built = built.and_then(|globals| {
-            run_jobs(&runtime, &shared.deadline)
+            run_jobs(&context)
                 .map(|()| globals)
                 .map_err(|message| ScriptError::Load { message })
         });
@@ -658,7 +658,7 @@ impl ScriptHost {
         let outcome = self
             .context
             .with(|ctx| self.run(&ctx, dt, inputs, bank))
-            .and_then(|()| run_jobs(&self.runtime, &self.shared.deadline))
+            .and_then(|()| run_jobs(&self.context))
             .map(|()| {
                 self.context.with(|ctx| self.harvest_legacy_uniforms(&ctx));
             });

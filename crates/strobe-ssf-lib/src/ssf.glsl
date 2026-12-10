@@ -21,10 +21,14 @@ vec2 _map(vec2 v, vec2 lo, vec2 hi, vec2 nlo, vec2 nhi) { return nlo + (v - lo) 
 vec3 _map(vec3 v, vec3 lo, vec3 hi, vec3 nlo, vec3 nhi) { return nlo + (v - lo) * (nhi - nlo) / (hi - lo); }
 vec4 _map(vec4 v, vec4 lo, vec4 hi, vec4 nlo, vec4 nhi) { return nlo + (v - lo) * (nhi - nlo) / (hi - lo); }
 
-// Exponential smooth minimum: larger k is a sharper join.
+// Exponential smooth minimum: larger k is a sharper join. Written about the
+// smaller input, which is the same value: the plain -log(exp(-ka) + exp(-kb))
+// underflows to log(0) a few units from both surfaces at k = 32, and
+// overflows inside them, in 32-bit floats, so a raymarch saw infinity.
 float _smin(float a, float b, float k) {
     float kk = max(k, 0.0001);
-    return -log(exp(-kk * a) + exp(-kk * b)) / kk;
+    float m = min(a, b);
+    return m - log(exp(-kk * (a - m)) + exp(-kk * (b - m))) / kk;
 }
 
 // The same seeds give the same values as Synesthesia's (D492), so a scene that
@@ -304,12 +308,14 @@ vec4 _diChrome(vec4 c, vec3 dark, vec3 light) { return _dichrome(c, dark, light)
 
 bool _isMediaActive() { return syn_MediaType > 0.5; }
 
-// "Cover" fit: a picture of `size` fills the frame without stretching.
+// A picture of `size` in the frame without stretching, as the Fit or Fill
+// meta control says (R18, D578), the same choice `_ratioFix` makes: on, it
+// covers the frame; off, it fits inside it, and the rest is outside 0..1.
 vec2 _correctImageCoords(vec2 size, vec2 uv) {
     float frameAspect = RENDERSIZE.x / RENDERSIZE.y;
     float mediaAspect = size.x / max(size.y, 1.0);
     vec2 c = uv - 0.5;
-    if (frameAspect > mediaAspect) {
+    if ((frameAspect > mediaAspect) == (_Fit_or_Fill > 0.5)) {
         c.y *= mediaAspect / frameAspect;
     } else {
         c.x *= frameAspect / mediaAspect;
@@ -333,9 +339,11 @@ vec4 _textureMedia(vec2 uv, float lod) { return textureLod(syn_Media, _correctMe
 
 // The offset is added after the aspect correction, in the picture's own 0..1
 // space, and a coordinate that leaves the picture reads black, as
-// Synesthesia's engine does (D492).
-vec4 strobe_mediaAt(vec2 uv, float lod) { return _inRange(uv) < 0.5 ? vec4(0.0) : textureLod(syn_Media, uv, lod); }
-vec4 strobe_mediaAt(vec2 uv) { return _inRange(uv) < 0.5 ? vec4(0.0) : texture(syn_Media, uv); }
+// Synesthesia's engine does (D492). The read comes before the choice, so a
+// quad across the picture's edge never takes its mip level's derivatives in
+// divergent flow, where GLSL leaves them undefined.
+vec4 strobe_mediaAt(vec2 uv, float lod) { vec4 c = textureLod(syn_Media, uv, lod); return _inRange(uv) < 0.5 ? vec4(0.0) : c; }
+vec4 strobe_mediaAt(vec2 uv) { vec4 c = texture(syn_Media, uv); return _inRange(uv) < 0.5 ? vec4(0.0) : c; }
 vec4 _loadMedia() { return strobe_mediaAt(_correctMediaCoords(_uv)); }
 vec4 _loadMedia(float lod) { return strobe_mediaAt(_correctMediaCoords(_uv), lod); }
 vec4 _loadMedia(vec2 offset) { return strobe_mediaAt(_correctMediaCoords(_uv) + offset); }
@@ -356,7 +364,8 @@ vec4 _textureImage(sampler2D img, vec2 uv) { return texture(img, _correctImageCo
 // unshifted coordinate is range-checked, as in Synesthesia's engine (D492).
 vec4 _loadImage(sampler2D img, vec2 offset) {
     vec2 uv = _correctImageCoords(vec2(textureSize(img, 0)), _uv);
-    return _inRange(uv) < 0.5 ? vec4(0.0) : texture(img, uv + offset);
+    vec4 c = texture(img, uv + offset);
+    return _inRange(uv) < 0.5 ? vec4(0.0) : c;
 }
 vec4 _loadImage(sampler2D img) { return _loadImage(img, vec2(0.0)); }
 vec4 _imageToMask(vec4 c) { return strobe_asMask(c); }
@@ -424,11 +433,13 @@ vec4 _edgeDetectSobel(sampler2D tex) { return _edgeDetectSobel(tex, _uv); }
 
 vec4 _edgeDetectMedia() {
     vec2 uv = _correctMediaCoords(_uv);
-    return _inRange(uv) < 0.5 ? vec4(0.0) : _edgeDetect(syn_Media, uv);
+    vec4 edge = _edgeDetect(syn_Media, uv);
+    return _inRange(uv) < 0.5 ? vec4(0.0) : edge;
 }
 vec4 _edgeDetectSobelMedia() {
     vec2 uv = _correctMediaCoords(_uv);
-    return _inRange(uv) < 0.5 ? vec4(0.0) : _edgeDetectSobel(syn_Media, uv);
+    vec4 edge = _edgeDetectSobel(syn_Media, uv);
+    return _inRange(uv) < 0.5 ? vec4(0.0) : edge;
 }
 // A pass's edges, by the name real scenes use (D197). Synesthesia documents
 // it as returning a float, and real scenes assign it to one (TORNADO T5).

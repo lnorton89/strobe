@@ -579,6 +579,42 @@ fn i_sample_rate_is_the_analysers_rate_and_44100_without_one() -> Result<()> {
 }
 
 #[test]
+fn a_const_that_reaches_i_sample_rate_through_a_macro_compiles() -> Result<()> {
+    // A `const` initialiser must be a constant expression, and the host's
+    // rate is a uniform: such a pass keeps Shadertoy's 44100 whatever the
+    // host says. Through a user macro this was missed and the import did
+    // not compile (I-09). The second shader defines iSampleRate itself.
+    let through_macros = "#define RATE iSampleRate
+#define NYQ (RATE * 0.5)
+float unit(float x) { return x; }
+const float NYQUIST = NYQ;
+void mainImage(out vec4 c, in vec2 p) { c = vec4(NYQUIST / 44100.0, 0.0, 0.0, 1.0); }
+";
+    let own_macro = "#define iSampleRate (iSampleRate * 0.5)
+const float HALF = iSampleRate;
+void mainImage(out vec4 c, in vec2 p) { c = vec4(HALF / 44100.0, 0.0, 0.0, 1.0); }
+";
+    for (tag, code) in [("through", through_macros), ("own", own_macro)] {
+        let (_, scene) = import_text(&inline(code), tag)?;
+        for api in BOTH {
+            let Some(frame) = render(api, &scene, 1, Options::default(), |_, t| {
+                t.player.set_sample_rate(48_000.0);
+                Ok(())
+            })?
+            else {
+                continue;
+            };
+            let [r, ..] = frame.center();
+            assert!(
+                near(r, 128),
+                "{api:?} {tag}: half of 44100 over 44100 is half scale; got {r}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn colliding_helper_names_in_two_passes_each_get_their_own() -> Result<()> {
     // Buffer A: palette -> (K, 0, 0) with K = 0.25. Image: palette ->
     // (0, K, 0) with K = 0.5, plus 0.5 * 8 / 16 in blue.

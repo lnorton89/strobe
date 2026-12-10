@@ -215,9 +215,13 @@ impl Output {
 
     /// Replaces a failed or stopped sink with `sink`, so the next frame goes
     /// out again. Nothing happens while a sink is live: one sender at a time
-    /// or two of the same name fight over the receiver.
-    pub fn reopen(&mut self, sink: Box<dyn Sink>) -> bool {
+    /// or two of the same name fight over the receiver. A sink turned away is
+    /// closed here, on the caller's thread, as every other sink this type
+    /// lets go of is: a backend may leave its `Drop` empty and release only
+    /// in [`Sink::close`].
+    pub fn reopen(&mut self, mut sink: Box<dyn Sink>) -> bool {
         if self.status == Status::Live {
+            sink.close();
             return false;
         }
         self.sink = Some(sink);
@@ -382,6 +386,29 @@ mod tests {
             Outcome::Sent,
             "and pictures flow"
         );
+    }
+
+    #[test]
+    fn a_sink_turned_away_by_a_live_output_is_closed() {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let live_closes = Arc::new(AtomicUsize::new(0));
+        let spare_closes = Arc::new(AtomicUsize::new(0));
+        let mut output = Output::open("test", fake(&sent, &live_closes, usize::MAX));
+        assert!(
+            !output.reopen(fake(&sent, &spare_closes, usize::MAX)),
+            "a live output keeps its sink"
+        );
+        assert_eq!(
+            spare_closes.load(Ordering::SeqCst),
+            1,
+            "the sink it turned away was closed, not only dropped"
+        );
+        assert_eq!(
+            live_closes.load(Ordering::SeqCst),
+            0,
+            "and the live one was left alone"
+        );
+        assert_eq!(output.show(frame().pixels()), Outcome::Sent, "still sends");
     }
 
     #[test]

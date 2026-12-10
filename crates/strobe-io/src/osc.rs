@@ -705,6 +705,97 @@ mod tests {
         Ok(())
     }
 
+    /// How many bundles deep `packet` goes: 0 for a message.
+    fn bundle_depth(packet: &rosc::OscPacket) -> usize {
+        match packet {
+            rosc::OscPacket::Message(_) => 0,
+            rosc::OscPacket::Bundle(bundle) => {
+                1 + bundle.content.iter().map(bundle_depth).max().unwrap_or(0)
+            }
+        }
+    }
+
+    /// The four-byte sizes of a bundle's top-level elements.
+    fn element_sizes(bytes: &[u8]) -> Result<Vec<usize>> {
+        let mut sizes = Vec::new();
+        let mut rest = bytes.get(16..).ok_or_else(|| anyhow!("no bundle header"))?;
+        while let Some((size, tail)) = rest.split_first_chunk::<4>() {
+            let size = usize::try_from(u32::from_be_bytes(*size))?;
+            sizes.push(size);
+            rest = tail
+                .get(size..)
+                .ok_or_else(|| anyhow!("element overruns"))?;
+        }
+        Ok(sizes)
+    }
+
+    #[test]
+    fn a_deep_bundle_behind_an_aligned_element_is_refused_by_the_depth_limit() -> Result<()> {
+        // The nesting guard on its own: every element is on the four-byte
+        // grid, so only the depth count can refuse this, and it must walk
+        // past the first element to find the deep one.
+        let nest = |levels: usize| {
+            let mut nested = message("/deep", vec![]);
+            for _ in 0..levels {
+                nested = rosc::OscPacket::Bundle(rosc::OscBundle {
+                    timetag: rosc::OscTime {
+                        seconds: 0,
+                        fractional: 1,
+                    },
+                    content: vec![nested],
+                });
+            }
+            nested
+        };
+        let first = message("/a", vec![rosc::OscType::Int(1)]);
+        let deep = bundle(vec![first.clone(), nest(MAX_DEPTH)])?;
+        assert!(
+            element_sizes(&deep)?.iter().all(|size| size % 4 == 0),
+            "every element is aligned, so the alignment check cannot be what refuses it"
+        );
+        assert_eq!(
+            decode(&deep),
+            Err(DecodeError::Nesting),
+            "MAX_DEPTH + 1 bundles behind an aligned element are refused"
+        );
+
+        let shallow = bundle(vec![first, nest(MAX_DEPTH - 1)])?;
+        let addresses: Vec<String> = decode(&shallow)?.into_iter().map(|m| m.address).collect();
+        assert_eq!(
+            addresses,
+            vec!["/a", "/deep"],
+            "the same shape at the limit decodes whole"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_misaligned_element_cannot_hide_a_deep_bundle() -> Result<()> {
+        // The alignment check on its own. Read on the four-byte grid, this
+        // datagram is two bundles deep, inside the limit; `rosc`, padding
+        // from the datagram's start, reads it far deeper. Only the refusal
+        // of the misaligned element stands between them.
+        let levels = MAX_DEPTH + 2;
+        let bytes = unaligned_deep_bundle(levels)?;
+        let (_, packet) = rosc::decoder::decode_udp(&bytes)
+            .map_err(|error| anyhow!("rosc reads the hidden chain: {error}"))?;
+        assert!(
+            bundle_depth(&packet) > MAX_DEPTH,
+            "rosc sees {} bundles, past the limit",
+            bundle_depth(&packet)
+        );
+        assert!(
+            element_sizes(&bytes)?.iter().any(|size| size % 4 != 0),
+            "an element is off the grid"
+        );
+        assert_eq!(
+            decode(&bytes),
+            Err(DecodeError::Nesting),
+            "the misaligned element is refused before rosc reads the chain"
+        );
+        Ok(())
+    }
+
     #[test]
     fn garbage_is_an_error_and_never_a_panic() {
         for garbage in [
