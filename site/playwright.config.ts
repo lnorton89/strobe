@@ -9,6 +9,14 @@ const PORT = process.env.PLAYWRIGHT_PORT ?? "4173";
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  /*
+   * CI runs the /play specs as a step of their own, one worker, because
+   * SwiftShader renders them on the CPU and they are timing-sensitive when
+   * they share cores (D863). That step sets this, so the rest of the suite
+   * runs in parallel in another and nothing runs twice. Unset, a plain
+   * `npx playwright test` runs every spec.
+   */
+  testIgnore: process.env.STROBE_E2E_SKIP_PLAY ? /[\\/]play[^\\/]*\.spec\.ts$/ : undefined,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

@@ -1,0 +1,103 @@
+name: Deploy site
+
+# Builds the website the way ci.yml's `site` job does and deploys it to
+# Cloudflare with wrangler, so a deploy needs no developer machine (D863,
+# backlog W-03). It runs when a release is published (the site names the
+# latest release at build time, D557) and on demand from the Actions tab.
+#
+# The credentials are two secrets of the GitHub environment `site`:
+# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. Without them the run
+# finishes green with a notice saying what to add, so the workflow can sit
+# in the repository before the token exists. The deploy itself is
+# `npm run deploy:cf` (D525), which reads those two names from the
+# environment when both are set and builds for the live address first.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, and a running one is never cancelled halfway.
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deploy:
+    name: deploy (Cloudflare)
+    runs-on: ubuntu-latest
+    environment: site
+    # Cold caches compile the renderer for wasm32 from scratch.
+    timeout-minutes: 40
+    steps:
+      # Checked first, so a repository without the token does no work.
+      # A secret cannot be tested in an `if:`, so the step copies its
+      # presence into an output.
+      - name: Check for the Cloudflare credentials
+        id: credentials
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Deploy skipped::The secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set in the 'site' environment (Settings > Environments > site), so nothing was built or deployed. See docs/decisions/D863.md."
+            {
+              echo "### Deploy skipped"
+              echo
+              echo "The \`site\` environment has no \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` secrets. Add both under Settings > Environments > site, then run this workflow again. [D863](../blob/master/docs/decisions/D863.md) says what the token needs."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.credentials.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The roadmap's activity feed is the repository's own `git log`.
+          fetch-depth: 0
+      - if: steps.credentials.outputs.present == 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+        with:
+          toolchain: "1.98.0"
+          targets: wasm32-unknown-unknown
+      # The `site` job's own cache; only master's runs save it.
+      - if: steps.credentials.outputs.present == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: site
+          save-if: false
+      # The CLI must be the version of the wasm-bindgen crate in Cargo.lock;
+      # strobe-conventions' `toolchain` tests hold this line to the lock.
+      - if: steps.credentials.outputs.present == 'true'
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: wasm-bindgen@0.2.129
+      - if: steps.credentials.outputs.present == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.nvmrc
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - if: steps.credentials.outputs.present == 'true'
+        name: Install the site's packages
+        working-directory: site
+        env:
+          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+        run: npm ci
+      # Builds the engine and the static export for the live address, checks
+      # its canonical links, creates the R2 bucket if missing, and deploys.
+      # GITHUB_TOKEN only lifts the rate limit of the build's release lookup.
+      - if: steps.credentials.outputs.present == 'true'
+        name: Build and deploy
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: npm run deploy:cf

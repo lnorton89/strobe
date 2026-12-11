@@ -81,7 +81,7 @@ engine for wasm32, rustdoc and the Windows cross-check), `test`, `deny`,
 the corpus gate), `build` (Windows: the optimised binaries), `package`
 (Windows: the release zip, unpacked and checked) and `site` (the website:
 `npm ci`, lint, typecheck, unit tests, the build with the wasm engine and
-a Playwright smoke test of `/play`; it needs Node, the wasm target and
+the whole Playwright suite (D863); it needs Node, the wasm target and
 `wasm-bindgen` at Cargo.lock's version, D552). `conventions` runs the
 conventions tests alone; a docs-only pull request runs only that (D531).
 
