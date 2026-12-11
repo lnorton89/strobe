@@ -63,7 +63,11 @@ struct Marks {
     marks: Rc<[Vec<Mark>]>,
 }
 
+/// The names of the controls with a pinned macro, scene's and output's.
+pub type PinnedNames = (Vec<String>, Vec<String>);
+
 thread_local! {
+    static PINNED: RefCell<Option<(strobe_io::MacroSet, Rc<PinnedNames>)>> = const { RefCell::new(None) };
     static NAMES: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
     static UPPER: RefCell<HashMap<String, Rc<str>>> = RefCell::new(HashMap::new());
     static MARKS: RefCell<Vec<Marks>> = const { RefCell::new(Vec::new()) };
@@ -136,6 +140,26 @@ pub fn mapping_marks(
             marks: Rc::clone(&marks),
         });
         marks
+    })
+}
+
+/// The names of the controls that have a pinned macro, from `make` the
+/// first time and again only when the macros change (compared each frame,
+/// as [`mapping_marks`] does).
+pub fn pinned_names(
+    macros: &strobe_io::MacroSet,
+    make: impl FnOnce(&strobe_io::MacroSet) -> PinnedNames,
+) -> Rc<PinnedNames> {
+    PINNED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((kept, names)) = cache.as_ref()
+            && kept == macros
+        {
+            return Rc::clone(names);
+        }
+        let names = Rc::new(make(macros));
+        *cache = Some((macros.clone(), Rc::clone(&names)));
+        names
     })
 }
 

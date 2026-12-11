@@ -282,19 +282,21 @@ pub fn show(
 
             // Which controls already have a pinned macro, for the rows' pin
             // menu (D210).
-            let (pinned_scene, pinned_meta) = pinned_names(&model.remote.remote.engine.macros);
+            let pinned =
+                super::cache::pinned_names(&model.remote.remote.engine.macros, pinned_names);
+            let (pinned_scene, pinned_meta) = (&pinned.0, &pinned.1);
             // And which mappings drive each control, for the rows' marks
             // (D563).
             let engine = &model.remote.remote.engine;
             let scene_marks = mapping_marks(engine, BankId::Scene, model.controls.as_deref());
             let meta_marks = mapping_marks(engine, BankId::Meta, model.meta.as_deref());
             let mut scene_pins = controls::Extras {
-                pinned: &pinned_scene,
+                pinned: pinned_scene,
                 chosen: None,
                 marks: &scene_marks,
             };
             let mut meta_pins = controls::Extras {
-                pinned: &pinned_meta,
+                pinned: pinned_meta,
                 chosen: None,
                 marks: &meta_marks,
             };
@@ -326,12 +328,13 @@ pub fn show(
                     // The empty state and Generate controls are above.
                     if let Some(meta) = meta {
                         let mut layouts = std::mem::take(&mut ui_state.control_layouts);
+                        let (_, meta_layout) = layouts.pair(scale);
                         meta_section(
                             ui,
                             theme,
                             meta,
                             ui_state,
-                            &mut layouts.meta,
+                            meta_layout,
                             &mut meta_pins,
                             scale,
                         );
@@ -1038,18 +1041,13 @@ fn groups(
     // The layouts are taken out of the state for the frame, so the rows can
     // still write collapse state; a move, not a copy (D820).
     let mut layouts = std::mem::take(&mut state.control_layouts);
-    layouts.scene.refresh(scene, bank.defs());
+    let (scene_layout, meta_layout) = layouts.pair(scale);
+    scene_layout.refresh(scene, bank.defs());
     // The pane's one scroll area is around everything below its header.
     ui.scope(|ui| {
-        sections(
-            ui,
-            "scene-groups",
-            scale,
-            &mut layouts.scene,
-            |ui, section| {
-                scene_section(ui, theme, bank, state, pins, section, scale);
-            },
-        );
+        sections(ui, "scene-groups", scale, scene_layout, |ui, section| {
+            scene_section(ui, theme, bank, state, pins, section, scale);
+        });
         // Bangs are left alone by default and random; say so once, near
         // the end, only if the scene has any.
         let has_bang = bank
@@ -1064,7 +1062,7 @@ fn groups(
             );
         }
         if let Some(meta) = meta {
-            meta_section(ui, theme, meta, state, &mut layouts.meta, meta_pins, scale);
+            meta_section(ui, theme, meta, state, meta_layout, meta_pins, scale);
         }
     });
     state.control_layouts = layouts;

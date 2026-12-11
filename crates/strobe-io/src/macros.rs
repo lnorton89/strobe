@@ -340,6 +340,30 @@ impl MacroSet {
         true
     }
 
+    /// Moves a macro past its next pinned neighbour, `earlier` or later,
+    /// so the strip, which shows only pinned macros, visibly changes.
+    /// Unpinned macros between them are stepped over. Returns whether it
+    /// moved (false at either end of the pinned run).
+    pub fn move_among_pinned(&mut self, id: u32, earlier: bool) -> bool {
+        let Some(from) = self.macros.iter().position(|m| m.id == id) else {
+            return false;
+        };
+        let to = if earlier {
+            self.macros[..from].iter().rposition(|m| m.pinned)
+        } else {
+            self.macros[from + 1..]
+                .iter()
+                .position(|m| m.pinned)
+                .map(|offset| from + 1 + offset)
+        };
+        let Some(to) = to else {
+            return false;
+        };
+        let moved = self.macros.remove(from);
+        self.macros.insert(to, moved);
+        true
+    }
+
     /// Moves a macro to `index` in the order (D713), as a drag drops it:
     /// the place it lands, counted before it is taken out, clamped to the
     /// set. Returns whether it moved.
@@ -700,6 +724,21 @@ mod tests {
         );
         let fresh = set.pin("D", Target::control("d"));
         assert_eq!(fresh, 4, "a new target is a new macro");
+    }
+
+    #[test]
+    fn moving_among_pinned_steps_over_unpinned_macros() {
+        let mut set = set();
+        set.set_pinned(2, false);
+        assert!(set.move_among_pinned(1, false), "A moves past C");
+        assert_eq!(names(&set), vec!["B", "C", "A"], "A is after C");
+        let strip: Vec<&str> = set.pinned().map(|m| m.name.as_str()).collect();
+        assert_eq!(strip, vec!["C", "A"], "the strip changed");
+        assert!(!set.move_among_pinned(1, false), "A is last pinned");
+        assert!(set.move_among_pinned(1, true), "and back");
+        let strip: Vec<&str> = set.pinned().map(|m| m.name.as_str()).collect();
+        assert_eq!(strip, vec!["A", "C"], "strip restored");
+        assert!(!set.move_among_pinned(1, true), "A is first pinned");
     }
 
     #[test]

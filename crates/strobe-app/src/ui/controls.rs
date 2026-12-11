@@ -680,14 +680,36 @@ fn mark_font(ui: &Ui) -> egui::FontId {
     egui::TextStyle::Small.resolve(ui.style())
 }
 
-/// How wide `text`'s mark is drawn, at most [`MARK_MAX`].
+/// How wide `text`'s mark is drawn, at most [`MARK_MAX`]. Measured once per
+/// text, font size and display scale and kept: a mapped row asked for it
+/// every frame, and measuring takes a copy of the text. The width only
+/// sizes a label, so a width kept across a font change is a wrong gap for a
+/// frame at worst, and the cache is emptied when the size or scale change.
 fn mark_width(ui: &Ui, theme: &Palette, text: &str) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        text.to_string(),
-        mark_font(ui),
-        theme::rgb(theme.text_muted),
-    );
-    (galley.size().x + SPACE_SM).min(MARK_MAX)
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static WIDTHS: RefCell<((u32, u32), HashMap<String, f32>)> =
+            RefCell::new(((0, 0), HashMap::new()));
+    }
+    let font = mark_font(ui);
+    let key = (font.size.to_bits(), ui.ctx().pixels_per_point().to_bits());
+    WIDTHS.with(|widths| {
+        let mut widths = widths.borrow_mut();
+        if widths.0 != key || widths.1.len() >= 512 {
+            widths.0 = key;
+            widths.1.clear();
+        }
+        if let Some(width) = widths.1.get(text) {
+            return *width;
+        }
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.to_string(), font, theme::rgb(theme.text_muted));
+        let width = (galley.size().x + SPACE_SM).min(MARK_MAX);
+        widths.1.insert(text.to_owned(), width);
+        width
+    })
 }
 
 /// Paints a mapping's mark with its right edge and centre at `at`, cut short
@@ -990,7 +1012,11 @@ fn slider_row(
         height: scale.bar_height(theme::density()),
     };
     let modified = (value - default).abs() > (max - min).abs() * 0.001;
-    let (response, out) = bar(ui, theme, index, &spec, &mut value);
+    // The bar's identity carries the bank's definitions too, so a number
+    // being typed does not outlive a scene change and land on the new
+    // scene's control at the same index.
+    let identity = (index, &def.name, bank.defs().as_ptr() as usize);
+    let (response, out) = bar(ui, theme, identity, &spec, &mut value);
     let response = bar_tip(response, def, &spec, marks);
     if row_menu(&response, def, modified, pins) || out.reset {
         bank.set_default(index);
@@ -1860,6 +1886,18 @@ mod tests {
         value: &mut f32,
         default: f32,
     ) -> (Rect, RailOut) {
+        run_bar_as(ctx, time, events, value, default, 0)
+    }
+
+    /// [`run_bar`] for the control whose identity is `salt`.
+    fn run_bar_as(
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+        value: &mut f32,
+        default: f32,
+        salt: u8,
+    ) -> (Rect, RailOut) {
         let theme = crate::palette::fallback().clone();
         let mut out = RailOut::default();
         let mut rect = Rect::NOTHING;
@@ -1877,7 +1915,7 @@ mod tests {
                 mark: None,
                 height: 24.0,
             };
-            let (response, result) = bar(ui, &theme, 0_u8, &spec, value);
+            let (response, result) = bar(ui, &theme, salt, &spec, value);
             rect = response.rect;
             out = result;
         });
@@ -1972,6 +2010,38 @@ mod tests {
         let (_, out) = run_bar(&ctx, time + 0.55, vec![enter], &mut value, 5.0);
         assert!(out.changed, "Enter reports the change");
         assert!((value - 7.25).abs() < 1e-4, "typed 7.25, got {value}");
+    }
+
+    #[test]
+    fn a_number_being_typed_does_not_land_on_another_control() {
+        let ctx = egui::Context::default();
+        let mut value = 2.0;
+        let (rect, _) = run_bar(&ctx, 0.0, Vec::new(), &mut value, 5.0);
+        let time = click_bar(&ctx, 0.0, rect.center(), &mut value);
+        let _ = run_bar(&ctx, time + 0.4, Vec::new(), &mut value, 5.0);
+        let _ = run_bar(&ctx, time + 0.45, Vec::new(), &mut value, 5.0);
+        let _ = run_bar(
+            &ctx,
+            time + 0.5,
+            vec![egui::Event::Text("7".to_string())],
+            &mut value,
+            5.0,
+        );
+        // The scene changes: the same row, another control's identity.
+        let mut other = 3.0;
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let (_, out) = run_bar_as(&ctx, time + 0.55, vec![enter], &mut other, 5.0, 1);
+        assert!(!out.changed, "Enter reaches no other control");
+        assert!(
+            (other - 3.0).abs() < f32::EPSILON,
+            "the new control kept its value: {other}"
+        );
     }
 
     #[test]
