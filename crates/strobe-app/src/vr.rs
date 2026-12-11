@@ -25,8 +25,13 @@
 //!   targets and feedback), compiled when the scene goes live and fed the
 //!   live scene's clock, audio, controls and script values each frame. A
 //!   scene that does not ask, and a playlist's transition, fall back to the
-//!   screen. A new scene or cue compiles its eyes on the frame it goes live,
-//!   which the headset shows as a short stall.
+//!   screen. The eyes compile beside the scene's own load (D860, D555): a
+//!   hand load hands them to the driver with its own shaders
+//!   ([`Vr::begin_eyes`]), and any other scene's are handed over the frame it
+//!   goes live. The headset shows the scene on the screen until the driver
+//!   is done, so nothing waits on a compile; where the driver has no
+//!   background compile, finishing them waits as it always did. The eyes
+//!   show the media the output shows ([`ScenePlayer::follow_media`]).
 //!
 //! - **Opening** happens on the render thread with the context current,
 //!   after the program is compiled. A headset that is not there yet (SteamVR
@@ -56,7 +61,7 @@
 
 use crate::audio::AudioInput;
 use crate::cli::Cli;
-use crate::session::Session;
+use crate::session::{PendingSession, Session};
 use crate::vr_remote::Remote;
 use std::time::{Duration, Instant};
 use strobe_diag::failure::{self, Failure, Subsystem};
@@ -65,7 +70,7 @@ use strobe_gfx::gl::xr::{Frame, Step, XrOutput};
 use strobe_gfx::gl::{Gl, Texture};
 use strobe_gfx::vr::{Mode, Origin, Overlay, Placement, Shape, Surround};
 use strobe_gfx::vr_label::Label;
-use strobe_gfx::{Post, ScenePlayer};
+use strobe_gfx::{PendingPlayer, Post, ScenePlayer};
 use strobe_scene::meta::MetaValues;
 
 /// How long after the first failed open the headset is tried again; each
@@ -109,6 +114,18 @@ struct Eyes {
     posts: Vec<Post>,
 }
 
+/// Immersive mode's eyes with the driver, not yet playable (D860).
+struct Building {
+    /// The scene folder they copy, to know the scene when it goes live.
+    dir: std::path::PathBuf,
+    /// The eye size they were made for.
+    size: [i32; 2],
+    /// One per eye.
+    players: Vec<PendingPlayer>,
+    /// When they were handed to the driver, for the log.
+    started: Instant,
+}
+
 /// The VR pieces bound to one GL context: the eye program, compiled once,
 /// immersive mode's eye players, and the session while there is one.
 ///
@@ -117,6 +134,8 @@ struct Eyes {
 pub(crate) struct VrGpu {
     output: Option<XrOutput>,
     eyes: Option<Eyes>,
+    /// Eyes still compiling.
+    building: Option<Building>,
     /// The label the controllers write to (D762), made on first use.
     label: Option<Label>,
     surround: Option<Surround>,
@@ -130,10 +149,12 @@ impl VrGpu {
         let Self {
             output,
             eyes,
+            building,
             label,
             surround,
         } = self;
         drop(eyes);
+        drop(building);
         drop(label);
         drop(surround);
         std::mem::forget(output);
@@ -337,7 +358,7 @@ impl Vr {
         let live = picture.live.filter(|_| self.immersive());
         if let (Some(live), Some(output)) = (live, gpu.output.as_ref()) {
             let size = scaled(output.eye_size(), self.scale);
-            prepare_eyes(&mut gpu.eyes, live, gl, caps, size);
+            prepare_eyes(gpu, live, gl, caps, size);
         }
         let placement = self.placement;
         let VrGpu {
@@ -345,6 +366,7 @@ impl Vr {
             eyes,
             label,
             surround,
+            ..
         } = gpu;
         // The controllers' label, where the head looked when it last changed.
         let overlay = match (self.remote.label(now), label.as_ref(), self.anchor) {
@@ -415,6 +437,40 @@ impl Vr {
         self.pacing != before
     }
 
+    /// Hands the eyes of a scene still loading to the driver, so they
+    /// compile beside its own shaders (D860, D555). Does nothing outside
+    /// immersive mode or while no headset session is open; the eyes are then
+    /// started when the scene goes live. [`prepare_eyes`] takes them up
+    /// when that scene is live.
+    pub(crate) fn begin_eyes(
+        &self,
+        gpu: &mut VrGpu,
+        gl: &Gl,
+        caps: &Caps,
+        loading: &PendingSession,
+    ) {
+        if !self.immersive() {
+            return;
+        }
+        let Some(output) = gpu.output.as_ref() else {
+            return;
+        };
+        let size = scaled(output.eye_size(), self.scale);
+        gpu.building = None;
+        match loading.begin_view_players(gl, caps, size) {
+            Ok(Some(players)) => {
+                gpu.building = Some(Building {
+                    dir: loading.dir().to_path_buf(),
+                    size,
+                    players,
+                    started: Instant::now(),
+                });
+            }
+            Ok(None) => {}
+            Err(error) => log::debug!("VR: the eyes of a loading scene would not start: {error}"),
+        }
+    }
+
     /// Says an open or a frame failed, once loudly and then quietly.
     fn failed(&mut self, error: &str, now: Instant) {
         self.failed_at = Some(now);
@@ -447,11 +503,16 @@ fn scaled(size: [i32; 2], scale: f32) -> [i32; 2] {
     size.map(|edge| ((edge as f32 * scale).round() as i32).max(1))
 }
 
-/// Makes `eyes` copy `live` at `size`: two new players when the live scene
-/// changed (none if it does not ask for rays), a resize when only the size
-/// did. A scene whose eye players fail to build stays flat, said once.
-fn prepare_eyes(eyes: &mut Option<Eyes>, live: &Session, gl: &Gl, caps: &Caps, size: [i32; 2]) {
-    if let Some(current) = eyes.as_mut()
+/// Makes `gpu`'s eyes copy `live` at `size` (D860). While the live scene is
+/// the one they copy, a resize if only the size changed and the media
+/// following the output's. When the live scene changed, the old eyes go and
+/// the new ones are taken from what [`Vr::begin_eyes`] started for this
+/// scene, or started now; they are finished on the first frame the driver
+/// says they are done, and until then the scene shows on the screen. A scene
+/// that does not ask for rays, or whose eyes fail to build, stays flat, said
+/// once.
+fn prepare_eyes(gpu: &mut VrGpu, live: &Session, gl: &Gl, caps: &Caps, size: [i32; 2]) {
+    if let Some(current) = gpu.eyes.as_mut()
         && current.session == live.id()
     {
         for player in &mut current.players {
@@ -462,17 +523,55 @@ fn prepare_eyes(eyes: &mut Option<Eyes>, live: &Session, gl: &Gl, caps: &Caps, s
                 current.players.clear();
                 return;
             }
+            player.follow_media(&live.player);
         }
         return;
     }
-    // The old players go before the new ones are compiled.
-    *eyes = None;
-    let started = Instant::now();
-    let mut players = Vec::with_capacity(2);
-    for _ in 0..2 {
-        match live.view_player(gl, caps, size) {
-            Ok(Some(player)) => players.push(player),
-            Ok(None) => break,
+    // The old players go before the new ones are finished.
+    gpu.eyes = None;
+    let building = match gpu.building.take() {
+        Some(building) if building.dir == live.dir && building.size == size => building,
+        stale => {
+            drop(stale);
+            match live.begin_view_players(gl, caps, size) {
+                Ok(Some(players)) => Building {
+                    dir: live.dir.clone(),
+                    size,
+                    players,
+                    started: Instant::now(),
+                },
+                Ok(None) => {
+                    log::info!(
+                        "VR: {} does not ask for the eye's rays; it shows on the screen",
+                        live.name
+                    );
+                    gpu.eyes = Some(flat(live));
+                    return;
+                }
+                Err(error) => {
+                    log::warn!(
+                        "VR: {} stays flat: its eyes would not build: {error}",
+                        live.name
+                    );
+                    gpu.eyes = Some(flat(live));
+                    return;
+                }
+            }
+        }
+    };
+    if !building.players.iter().all(|pending| pending.ready(gl)) {
+        gpu.building = Some(building);
+        return;
+    }
+    let Building {
+        players: pending,
+        started,
+        ..
+    } = building;
+    let mut players = Vec::with_capacity(pending.len());
+    for eye in pending {
+        match eye.finish(gl, caps) {
+            Ok(player) => players.push(player),
             Err(error) => {
                 log::warn!(
                     "VR: {} stays flat: its eyes would not build: {error}",
@@ -484,18 +583,18 @@ fn prepare_eyes(eyes: &mut Option<Eyes>, live: &Session, gl: &Gl, caps: &Caps, s
         }
     }
     if players.is_empty() {
-        log::info!(
-            "VR: {} does not ask for the eye's rays; it shows on the screen",
-            live.name
-        );
-    } else {
-        log::info!(
-            "VR: {} is immersive, {}x{} per eye, built in {} ms",
-            live.name,
-            size[0],
-            size[1],
-            started.elapsed().as_millis()
-        );
+        gpu.eyes = Some(flat(live));
+        return;
+    }
+    log::info!(
+        "VR: {} is immersive, {}x{} per eye, ready {} ms after it was handed to the driver",
+        live.name,
+        size[0],
+        size[1],
+        started.elapsed().as_millis()
+    );
+    for player in &mut players {
+        player.follow_media(&live.player);
     }
     // A post stage per eye; if one will not build, the eyes go without the
     // output's look rather than without the scene.
@@ -507,11 +606,20 @@ fn prepare_eyes(eyes: &mut Option<Eyes>, live: &Session, gl: &Gl, caps: &Caps, s
             log::warn!("VR: the eyes' post stage would not build: {error}");
             Vec::new()
         });
-    *eyes = Some(Eyes {
+    gpu.eyes = Some(Eyes {
         session: live.id(),
         players,
         posts,
     });
+}
+
+/// Eyes for `live` with no players: the scene shows on the screen.
+fn flat(live: &Session) -> Eyes {
+    Eyes {
+        session: live.id(),
+        players: Vec::new(),
+        posts: Vec::new(),
+    }
 }
 
 /// Compiles the eye program if this context has none yet, then opens a

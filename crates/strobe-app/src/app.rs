@@ -2525,6 +2525,17 @@ impl Running {
                     entry.name,
                     started.elapsed().as_secs_f64() * 1000.0
                 );
+                // In a headset's immersive mode the scene's eyes compile
+                // beside its own shaders (D860).
+                #[cfg(feature = "vr")]
+                if let Some(vr) = self.vr.as_ref() {
+                    vr.begin_eyes(
+                        &mut self.stack.vr,
+                        self.stack.gfx.gl(),
+                        self.stack.gfx.caps(),
+                        &pending,
+                    );
+                }
                 self.loading = Some(Loading {
                     index,
                     stamp,

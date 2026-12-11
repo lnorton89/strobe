@@ -135,9 +135,12 @@ With SteamVR running and the headset green:
 - Put the headset on. Strobe's log says `VR: opened <headset> through
   <runtime>, <width>x<height> per eye`, then that the scene is immersive
   and the size its eyes render at.
-- Choose another scene in the control window as usual. An immersive scene
-  compiles its two eyes on the frame it goes live, which shows in the
-  headset as a short stall.
+- Choose another scene in the control window as usual. An immersive scene's
+  two eyes compile beside the scene's own load (D860): the headset keeps
+  showing the last picture on its screen and the scene goes immersive when
+  the driver is done, with no stall. Where the driver cannot compile in the
+  background, the eyes compile on the frame the scene goes live, as a short
+  stall.
 - The surface modes take any scene:
 
   ```powershell
@@ -245,7 +248,7 @@ window's console.
 | The headset shows SteamVR's grey room | Strobe is not drawing: check the log for one of the above. |
 | `VR: controller bindings for ... not taken` | That controller family is not known to the runtime; the others still work. |
 | The controllers do nothing | SteamVR's dashboard is open (close it), or the log says `VR: no controller input`. SteamVR > Settings > Controllers > Manage Controller Bindings shows Strobe's bindings. |
-| A stall when a scene changes | Expected in immersive mode: the scene's two eyes compile then. |
+| A stall when a scene changes | Only where the driver cannot compile in the background (the log's `VR: ... ready N ms after it was handed to the driver`): the scene's two eyes compile when it goes live. Otherwise the scene shows flat on the screen for a moment, then goes immersive. |
 
 ## Writing a scene for immersive mode
 
@@ -279,7 +282,8 @@ vec4 renderMain() {
   so sub-pixel sparkle shimmers. Give small things a minimum size that
   grows with distance, as Orbital Nebula's motes do.
 - **Buffer passes work.** Each eye has its own targets and feedback. Media
-  chosen in the Inspector (`syn_Media`) is not mirrored to the eyes yet.
+  chosen in the Inspector or by a cue (`syn_Media`) shows in both eyes as on
+  the output (D860); each eye decodes its own copy.
 
 **Shadertoy:** a shader with `mainVR(out vec4 fragColor, in vec2 fragCoord,
 in vec3 fragRayOri, in vec3 fragRayDir)` imports with both entry points.

@@ -471,6 +471,7 @@
       - The right hand steps through the scene's or the output's settings and changes them with trackpad swipes, clicks and a push-to-max trigger.
       - The left hand steps scenes, recentres and peeks at the selection.
       - Haptic ticks and knocks report each change, and a label names it.
+    - Eye players compile beside the scene's own load and follow its media (D860): a hand load hands both eyes to the driver with its own shaders, any other scene's eyes are handed over as it goes live, the screen shows meanwhile, and `follow_media` copies the output's `syn_Media` choice to each eye.
     - Five original immersive scenes, each with a dozen or more settings: 18 Neon Horizon, 19 Orbital Nebula, 20 Gyroid Temple, 21 Laser Hall and 22 Aurora Fjord.
     - In the app: `--vr screen|dome|sphere|immersive` with `--vr-scale`, `--vr-distance`, `--vr-arc`, `--vr-tilt` and `--vr-lift`. While a session runs the headset paces the loop, the output's vsync is off, and a minimised output still gets headset frames. A failure is reported once per outage and retried every 10 s, but a session the runtime ends is not reopened.
   - **Verified:**
@@ -479,10 +480,11 @@
     - The surround shader, the label overlay and the per-eye uniforms on headless GL in both dialects (`tests/vr.rs`).
     - The `mainVR` import (`tests/convert.rs`).
     - The five scenes compile and render in both dialects on the RTX 4080 (`strobe-forge check`, 0.3 to 1.1 ms at 1080p) and pass the corpus.
+    - The eyes begun together, polled and finished into working players, and the media following (the leader's choice, then back to the scene's own), on headless GL in both dialects (D860).
     - A run with `--vr` on a machine with no OpenXR runtime, which reports the missing loader once while the show plays on.
 - **Work:**
   1. Run it on the Vive Pro under SteamVR, following [VR.md](VR.md): each mode and demo scene, head movement and the stereo depth, the controllers (bindings, swipe rate, haptic strengths, the label's place), recentring, taking the headset off and putting it back, closing SteamVR mid-show, scene changes in immersive mode, and the frame rate with the output window shown and hidden.
-  2. Compile an immersive scene's eyes beside its own asynchronous load (D555), so going live does not stall the headset. Mirror `syn_Media` to the eye players.
+  2. ~~Compile an immersive scene's eyes beside its own asynchronous load (D555), and mirror `syn_Media` to the eye players~~ Done (D860); not seen in a headset.
   3. Then, if the experiment is kept: a Settings page in place of the flags, controller bindings the operator can change, and the loader pinned in `scripts/native-deps.json` if it ever ships.
 - **Acceptance:** 90 Hz without reprojection on the Vive Pro at its recommended size, for a mid-weight library scene in screen mode and for Neon Horizon in immersive mode. Every setting of a VR scene reachable and changeable by feel from the controllers. Each failure said once. A 30-minute session with flat memory.
 - **Dependencies:** the Vive Pro, SteamVR and Khronos's `openxr_loader.dll`.

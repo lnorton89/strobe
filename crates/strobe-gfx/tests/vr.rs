@@ -260,3 +260,71 @@ fn a_label_hangs_where_it_is_placed_over_a_blacked_out_eye() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn eyes_begun_together_poll_ready_and_finish_into_working_players() -> Result<()> {
+    for api in [Api::DesktopCore33, Api::Gles30] {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = strobe_scene::SceneFolder {
+            dir: std::path::PathBuf::from("."),
+            def: strobe_scene::scene::SceneDef::parse("{}", "test")?,
+            shader: RAY_SCENE.to_string(),
+            pass_shaders: Vec::new(),
+            script: None,
+        };
+        let controls = strobe_scene::control::ControlBank::new(scene.def.controls.clone())?;
+        let audio = vec![0.0; strobe_scene::audio::SCALARS.len()];
+        // Both eyes are with the driver before either is read.
+        let mut pending = Vec::new();
+        for _ in 0..2 {
+            pending.push(strobe_gfx::ScenePlayer::begin(
+                gl,
+                &caps,
+                &scene,
+                [VIEW, VIEW],
+                strobe_gfx::Options::default(),
+                &[],
+            )?);
+        }
+        let started = std::time::Instant::now();
+        while !pending.iter().all(|eye| eye.ready(gl)) {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "{api:?}: the eyes never finished compiling"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let half = std::f32::consts::FRAC_PI_4;
+        let looks = [
+            None,
+            Some(Eye {
+                position: [0.0; 3],
+                orientation: [0.0, half.sin(), 0.0, half.cos()],
+                tangents: [-1.0, 1.0, -1.0, 1.0],
+            }),
+        ];
+        let mut middles = Vec::new();
+        for (eye, view) in pending.into_iter().zip(looks) {
+            let mut player = eye.finish(gl, &caps)?;
+            player.set_view(view);
+            player.render(&strobe_gfx::FrameInputs {
+                time: 0.0,
+                frame: 0,
+                mouse: strobe_gfx::Mouse::default(),
+                audio: &audio,
+                controls: &controls,
+                transitions: &[],
+            });
+            middles.push(pixel(&player.read_output(), [VIEW / 2, VIEW / 2])?);
+        }
+        assert!(
+            middles[0][0] == 0 && middles[1][0] == 255,
+            "{api:?}: each finished eye draws its own view: {middles:?}"
+        );
+    }
+    Ok(())
+}

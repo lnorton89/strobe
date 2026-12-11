@@ -800,6 +800,25 @@ impl ScenePlayer {
         }
     }
 
+    /// Shows what `leader` shows behind `syn_Media`, so a second player of
+    /// the same scene (a headset eye, D761) follows the operator's choice
+    /// of media (D217, D223) as the output does (D860). Cheap to call every
+    /// frame: when the two already agree it compares and returns, with no
+    /// allocation. A choice goes through [`Self::choose_media`], so this
+    /// player decodes its own copy, and a source that fails here is
+    /// reported here, as it was there.
+    pub fn follow_media(&mut self, leader: &Self) {
+        if self.media_request() == leader.media_request() {
+            return;
+        }
+        let choice = if leader.media_is_scenes_own() {
+            None
+        } else {
+            leader.media_request().cloned()
+        };
+        self.choose_media(choice);
+    }
+
     /// What `syn_Media` shows, or is about to: the replacement still
     /// decoding if there is one, else the current picture's source. `None`
     /// when the scene shows no media.
@@ -1756,6 +1775,12 @@ impl PendingPlayer {
     /// The scene's title.
     pub fn title(&self) -> &str {
         &self.def.title
+    }
+
+    /// The script uniforms this build declares, as [`ScenePlayer::extras`]
+    /// will report them, so a second player can declare the same (D860).
+    pub fn extras(&self) -> &[(String, ExtraType)] {
+        &self.extras
     }
 
     /// Finishes the build: reads how each program went (waiting for the
