@@ -48,6 +48,11 @@ const SRGB8_ALPHA8: u32 = 0x8C43;
 /// `GL_RGBA8`, if the runtime offers no sRGB format.
 const RGBA8: u32 = 0x8058;
 
+/// How long `xrWaitSwapchainImage` may take, in nanoseconds: a runtime that
+/// never frees the image fails the frame, and the app drops the output
+/// (D857), instead of freezing the render thread for good.
+const IMAGE_WAIT_NANOS: i64 = 100_000_000;
+
 /// The headset's view configuration: two eyes.
 const STEREO: xr::ViewConfigurationType = xr::ViewConfigurationType::PRIMARY_STEREO;
 
@@ -597,6 +602,13 @@ impl XrOutput {
     /// picture of its own (immersive mode, D761), then [`Step::Present`] with
     /// the eye's framebuffer bound, to fill it. The default framebuffer is
     /// bound again afterwards.
+    ///
+    /// # Errors
+    ///
+    /// An `Err` can leave the frame half open (after `xrBeginFrame`, or with
+    /// an eye's image acquired and not released), which the runtime does not
+    /// let this output recover from: the caller must drop the output and
+    /// open a new one, as the app does.
     pub fn frame(
         &mut self,
         mut draw: impl FnMut(Step, usize, &Eye, [i32; 2]),
@@ -648,7 +660,7 @@ impl XrOutput {
                 .map_err(|e| said("taking an eye's image", e))?;
             chain
                 .swapchain
-                .wait_image(xr::Duration::INFINITE)
+                .wait_image(xr::Duration::from_nanos(IMAGE_WAIT_NANOS))
                 .map_err(|e| said("waiting for an eye's image", e))?;
             if let Some(fbo) = usize::try_from(image)
                 .ok()
