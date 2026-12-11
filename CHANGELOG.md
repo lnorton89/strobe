@@ -11,24 +11,81 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+Nothing yet — the latest release is the tip of `master`.
+
+## [0.6.0] - 2026-12-11
+
 ### Added
 
+- the phone remote as a mobile-first app: show surface, host picker, preview, stats and scene pictures (D763-D767) (#199) ([`dda1e5c`](https://github.com/lnorton89/strobe/commit/dda1e5c21180728869fbf5e97e1da69d0d184c0e))
+- grouped control sections in responsive columns (#196) ([`81686d3`](https://github.com/lnorton89/strobe/commit/81686d3ddb7b935f7ff1c21dd550cffd3c655952))
+- finish W-01's sandbox parity: meta controls, Generate with cube and MEDIA pictures, a bang-free context restore (#197) ([`d68873c`](https://github.com/lnorton89/strobe/commit/d68873c96fa020e8dc61d6a94f2644b4a22e6452))
+- experimental VR output through OpenXR, immersive mode and controller steering, behind the vr feature (D760-D762) (#177) ([`1571e64`](https://github.com/lnorton89/strobe/commit/1571e6435e4a9b9035bdf2467f1ffc7f28020f29))
+- batch Shadertoy import, a watched drop folder, and per-shader import results (I-02, D712) (#170) ([`86ae7ec`](https://github.com/lnorton89/strobe/commit/86ae7ec5d3cb88582ff7e6b0f60255ac46ee6f5f))
+- Performance Macro editor: reorder, target resolution, conflicts, nothing dropped (U-04, D713) (#172) ([`be902ac`](https://github.com/lnorton89/strobe/commit/be902ac3c62e3e1832f3c6b6059f80995cb7405f))
+- U-10: every Tab stop named and ringed, reduced motion from the system, WCAG AA on the theme's text roles (D715) (#173) ([`1de2ac8`](https://github.com/lnorton89/strobe/commit/1de2ac8ec6281941182931002d202e0c217d3b16))
+- playlist authoring: inheritance inspector, mixed multi-edit, paste and unsaved marks (U-07, D714) (#171) ([`7dde304`](https://github.com/lnorton89/strobe/commit/7dde3046eff9226e9a643ea40a323d11f6a4afee))
+- a Shadertoy import's iSampleRate is the audio analyser's real rate, 44100 without one (I-09, Q15) (#166) ([`1084f52`](https://github.com/lnorton89/strobe/commit/1084f520a3cddbae5d1a460b85edcb8436c0af3e))
+- the Shadertoy audio slice takes the browser analyser's Blackman window and linear 0.8 smoothing (R26, D711) (#165) ([`6df05b4`](https://github.com/lnorton89/strobe/commit/6df05b476ac6d2491ddbd7286172caf0cdde9d88))
+- Synesthesia's /presets <name> recalls a preset over OSC, as /strobe/preset/<name> (P-08, R23) (#164) ([`cee3f8b`](https://github.com/lnorton89/strobe/commit/cee3f8b718ade4ffd9ba42055190e071fbf23fbb))
+- a Shadertoy import's iTime is summed on the host in f64, so a slow st_speed hours in neither freezes nor drifts (I-08, D701) (#163) ([`cd6fb04`](https://github.com/lnorton89/strobe/commit/cd6fb04b875b929f43ac65989a28057b1db0e1ae))
+- audio clocks carry on across a microphone drop, on one run-wide synthetic clock (P-09, D701) (#157) ([`5b85ab6`](https://github.com/lnorton89/strobe/commit/5b85ab68dc0e5be11e0a3579e6354d339bbc8d2c))
+- the control window is drawn with Material 3 widgets from the egui-material3 fork, in Strobe's own theme colours and density (D710) (#159) ([`3e8713f`](https://github.com/lnorton89/strobe/commit/3e8713ff28d4697c7aa638511ec5f8043a9432e2))
 - the meta stage follows Synesthesia's values, order, methods and names, with old presets converted (D578, C-01) (#138) ([`084d463`](https://github.com/lnorton89/strobe/commit/084d463a8189338aebed2fe8ccf8b7daab7ac408))
 
 ### Fixed
 
+- the drop folder never touches a slow share on the UI thread and ignores unrelated JSON; macro pow in a const compiles on ES; VR retries back off (D857) (#210) ([`e33625c`](https://github.com/lnorton89/strobe/commit/e33625c12165a887fca0a9bd726bbf0d5d6466c2))
+- the LAN remote releases every held pad when it stops, and proxied phones are limited one by one (D856) (#208) ([`6210917`](https://github.com/lnorton89/strobe/commit/62109173424060b36a7bf5e0ceb7a1a4d5a2fb88))
+- macro cards on one control drag separately, Move earlier/later steps past unpinned macros, and the controls pane stops allocating per frame (#209) ([`e52483c`](https://github.com/lnorton89/strobe/commit/e52483cd6a99b9b36e5365694ec1cf170066adbd))
+- the R-04 and R-09 review findings: crash path, report writes, pass context, xtask package checks (#193) ([`5fb30fc`](https://github.com/lnorton89/strobe/commit/5fb30fce671518eb0c9897f5e373aede85589c50))
+- the #181 leftovers: prefs keep newer keys and survive one bad value, drop folder off the event loop, macro focus and cached inspection, paste focus, cue import anchor (D780-D786) (#194) ([`a24e6bb`](https://github.com/lnorton89/strobe/commit/a24e6bbeeef253a012a5c4648476cc98f39b8ae7))
+- close the smaller findings from the audio/I/O, tooling and renderer bug reviews (#192) ([`1b9c77b`](https://github.com/lnorton89/strobe/commit/1b9c77bcb7635ec3815ea47315f36e7eadec1d7b))
+- output, capture and ssf-lib bug hunt (#191) ([`5e01fe1`](https://github.com/lnorton89/strobe/commit/5e01fe142a1e8ff507c7d75d03c9aa85a7a3f6af))
+- audio, I/O, remote and playlist bug hunt: OSC bundle guard, section loop cues, projector DHCP, pairing origins, audio stream timing (D745-D748) (#183) ([`1a36a3c`](https://github.com/lnorton89/strobe/commit/1a36a3c388bf3709b6ebc1f133ac1436aca8ccb3))
+- strobe-app bug hunt: settings backups, macro conflict cards, cue import slot, background loads (D750-D753) (#181) ([`75687c6`](https://github.com/lnorton89/strobe/commit/75687c65253b777859bee4464db7e31e7e4c66c2))
+- the bugs PR #180 found and left (/play, /api/share, xtask, strobe-diag) (#182) ([`c034464`](https://github.com/lnorton89/strobe/commit/c034464054d5b0fff6f43fc4f62f5d3c740ae3ee))
+- bug hunt in the script worker, forge gates and timing (tools, web and site review) (#180) ([`b210204`](https://github.com/lnorton89/strobe/commit/b210204b61a7b5d3cd3c762fdec32424668aefd0))
+- on ES, a pow in a const declaration stays pow (D740) (#179) ([`ca442fe`](https://github.com/lnorton89/strobe/commit/ca442fee556fd20c8ded0a55215d57a24fab7040))
+- desktop worker leftovers from the strobe-app review, with a fake-host test rig (D725-D729) (#175) ([`4075d09`](https://github.com/lnorton89/strobe/commit/4075d091daec4dc5332b36d4ca6d3f79d800cb00))
+- the app review's leftovers: mapping index, hour clock, Esc cancels, library keys across a rescan, shader transitions kept (#176) ([`4e7d918`](https://github.com/lnorton89/strobe/commit/4e7d918d0cb46e017a43d9af0d746b6c5cfc1477))
+- control writes allocate nothing, and an overflowing dropdown or hard-transition value loads as 0 (scene review follow-ups, D720, D721) (#174) ([`be851ed`](https://github.com/lnorton89/strobe/commit/be851eda3c3531cd9da87603211963fbd9ac15b4))
+- a script uniform left out of a frame is zero, the GL switches take Off and FALSE, and a cube map refuses a 2D upload (gfx review leftovers) (#168) ([`17728bf`](https://github.com/lnorton89/strobe/commit/17728bfe1eb399d83b47b7766e671b29a1d0b654))
+- the changelog's commit hashes are always seven characters, so --check agrees on every machine (#160) ([`716c1d0`](https://github.com/lnorton89/strobe/commit/716c1d0c0123bb90bf4761106747a41e692b1ca0))
+- on ES, pow of a negative base is NaN through strobe_pow, because Direct3D folds exp2(log2) back (D700) (#155) ([`b5769d2`](https://github.com/lnorton89/strobe/commit/b5769d2aed2f141a84513ef99c7fdb41cbab818e))
 - match Synesthesia's measured bang smooth, transitions, control shapes and script globals (D702-D705) (#158) ([`ea1c835`](https://github.com/lnorton89/strobe/commit/ea1c835e948f408c31281a8fbd4c39f1e64d5e58))
 - playlist durations take a space before the unit, and a resume pass past u32 reads back (#150) ([`33beae4`](https://github.com/lnorton89/strobe/commit/33beae4e196ab6d228e95b1d0e61c011f109a554))
 - Shadertoy scenes get the analyser's own audio bytes in /play, and synthetic audio no longer freezes them in the app (D577, W-01) (#137) ([`af643be`](https://github.com/lnorton89/strobe/commit/af643bec037245b9adfaed9a6faf07a4d92843ec))
 
+### Performance
+
+- the control window stops allocating for what has not changed (D800) (#195) ([`e91d756`](https://github.com/lnorton89/strobe/commit/e91d75636778c605286e828e9c90e620e2f0e07d))
+
 ### Documentation
 
+- the roadmap records today's CI cuts (D850, D851, D853, D854) (#204) ([`9b3f91d`](https://github.com/lnorton89/strobe/commit/9b3f91d259b6426a2af0a8cee064c458dc88acd9))
+- reconcile the roadmap, backlog, status audit, open questions and guides with master after D700-D715 (#178) ([`edee754`](https://github.com/lnorton89/strobe/commit/edee754ea44ff3381649d1fa303992373bd75593))
+- the roadmap lists the clock continuity, host iTime, OSC preset and Shadertoy audio work (D701, D711) (#167) ([`f789fa1`](https://github.com/lnorton89/strobe/commit/f789fa116cde2e09311d6e93f20f0ee0c3546c36))
+- plan for the rest of C-01: the media group, the Media Overlay, playback, Alpha Channel and the last ranges (#169) ([`03acfb6`](https://github.com/lnorton89/strobe/commit/03acfb6416ebf6d43cf4b7fc318b8590efe6cca2))
 - settle Q18, Q22, Q23, Q28 and Q29; narrow Q7, Q15, Q16, Q19 (open questions refresh) (#154) ([`4514398`](https://github.com/lnorton89/strobe/commit/4514398f59b909a88a376709c190d4e2cb87eb67))
 - Synesthesia's meta control ranges and S9's Test Card frames, measured on the T480 (S5, S9) (#146) ([`437a335`](https://github.com/lnorton89/strobe/commit/437a3358371eb2441c48a1e40d91b13bc2262add))
 - reconcile the backlog with master after v0.5.1; drop the stale chrono ignore (R-10) (#136) ([`a1ef5d7`](https://github.com/lnorton89/strobe/commit/a1ef5d7b1fa405a72d94c679e4031ec3f575d50e))
 
 ### Internal
 
+- version 0.6.0 ([`ffc3afb`](https://github.com/lnorton89/strobe/commit/ffc3afbd4d0b103a4c8ac9bcba96e83e72dc8926))
+- master's runs are never cancelled, so each merge saves the caches pull requests restore (D855) (#206) ([`dfbfb1f`](https://github.com/lnorton89/strobe/commit/dfbfb1fa8a3a08524ca43763e4ef2cfd77f5217e))
+- tests build with line tables only, the auto-control engine optimised, and its library test in four parallel shards (D854) (#203) ([`90d5833`](https://github.com/lnorton89/strobe/commit/90d5833d1e11ca6fa5aeac2a4a3eec6da42b739e))
+- only master saves the Rust caches, so pull requests stop paying for uploads and evicting master's (D853) (#202) ([`76dbc12`](https://github.com/lnorton89/strobe/commit/76dbc1269dca27360f88d549d77f6f8774bed6c5))
+- the decisions index is written on demand and not committed, so pull requests stop conflicting on it (D851) (#201) ([`8a306af`](https://github.com/lnorton89/strobe/commit/8a306afbe31f3203cadeb931b15699f232a25475))
+- egui 0.38, and the control window's chips, sliders, focus rings and collapsible section from egui-material3 (#198) ([`e4df75d`](https://github.com/lnorton89/strobe/commit/e4df75d508c645442df13e4c67a237bf3cc6cd4d))
+- a pull request runs CI once, Linux tests through nextest, and the package only when its inputs change (D850) (#200) ([`b47b44e`](https://github.com/lnorton89/strobe/commit/b47b44ebec441a9076ff6ba002be28f404594879))
+- **deps:** bump windows-sys from 0.61.2 to 0.101.0 (#189) ([`2495091`](https://github.com/lnorton89/strobe/commit/24950916291cd82732169ba761620505c08bd705))
+- **deps:** bump jiff from 1.0.3 to 1.1.0 (#187) ([`549c56c`](https://github.com/lnorton89/strobe/commit/549c56c908e9facacdb16bc4dec53790fc32806e))
+- **deps:** bump rquickjs from 0.14.0 to 0.15.0 (#186) ([`7604a18`](https://github.com/lnorton89/strobe/commit/7604a184a9b2c80551a7d5a90ac48e3b9f37a1b1))
+- **deps:** bump sha2 from 0.11.1 to 0.11.3 in the cargo-patch group (#185) ([`ea9221a`](https://github.com/lnorton89/strobe/commit/ea9221aaa22ebb386a62bc5d36479f0a91b48e67))
+- **deps:** bump the github-actions group with 3 updates (#184) ([`7b3e599`](https://github.com/lnorton89/strobe/commit/7b3e5994f6d5ed64745ae5fab57bf2712ea05d3c))
+- serde_json 1.0.157 for RUSTSEC-2026-0649/0650, and the nix build vendors the egui-material3 git dependency (#190) ([`7254faa`](https://github.com/lnorton89/strobe/commit/7254faaf519242f8a14bd40746d234c482ebb92b))
 - **deps:** bump the cargo-patch group with 3 updates (#135) ([`a370be3`](https://github.com/lnorton89/strobe/commit/a370be333094b19a08caa593d5dec536c11a3ee0))
 - **deps:** bump rfd from 0.17.2 to 0.18.0 (#132) ([`c3e649b`](https://github.com/lnorton89/strobe/commit/c3e649b5c51c34b2ee773bb00ea2d567bdd9f1cf))
 - skip the Claude review on Dependabot PRs (#134) ([`26306a7`](https://github.com/lnorton89/strobe/commit/26306a70ed73706eadf051e39c11342ae94b4465))
@@ -38,10 +95,16 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Tests
 
+- the crash-notes allocation test retries until the context lock is free, so a parallel test cannot leave it out (#207) ([`526ba79`](https://github.com/lnorton89/strobe/commit/526ba79a1c85544f7bcf30f380e5029ceec03fa9))
+- timing-sensitive tests poll for what they wait on and keep wide margins on loaded runners (#205) ([`ab21947`](https://github.com/lnorton89/strobe/commit/ab21947ebf67824991b7dc7231c48894f76358ae))
+- give the MIDI worker and the desktop lease back-off time on a loaded machine (#161) ([`7531560`](https://github.com/lnorton89/strobe/commit/753156085b3b07fcc847d3ebe66ab5cd54b3de19))
 - property tests for projector replies, the show-control file and HTTP request heads (#152) ([`950ae1c`](https://github.com/lnorton89/strobe/commit/950ae1c1d4b28282410c21ea3e5f6e93de45ae75))
 
 ### Other
 
+- review (in depth): strobe-gfx player, gl, adaptive, post and the Spout sender (#162) ([`d669600`](https://github.com/lnorton89/strobe/commit/d66960098ba25f9d604a457d2ca8d88d4ca83b29))
+- review (in depth): strobe-shadertoy, strobe-autocontrol and strobe-forge (#156) ([`1cab2bb`](https://github.com/lnorton89/strobe/commit/1cab2bb39d50aa5fca49336238b99f582a61b1cc))
+- review (in depth): strobe-web, strobe-diag, strobe-bench and xtask (#153) ([`fc2eabc`](https://github.com/lnorton89/strobe/commit/fc2eabc7c1fe61479b03141782a7bde9d48f2569))
 - review (in depth): strobe-app core, UI, audio, sessions and shows (#151) ([`0e65d59`](https://github.com/lnorton89/strobe/commit/0e65d59d6433786f8b488cad509685339712591b))
 - review (in depth): strobe-scene runtime, assemble, promote, fixups, meta and presets (#149) ([`72791d8`](https://github.com/lnorton89/strobe/commit/72791d8cd5985fdf4ac702714e593d107a63f71e))
 - review (in depth): strobe-script (#148) ([`38651ee`](https://github.com/lnorton89/strobe/commit/38651ee365e07d102fd943b2af2abdf8e3ab2971))
@@ -1012,7 +1075,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - snapshot after usage-limit interruption ([`2bc621b`](https://github.com/lnorton89/strobe/commit/2bc621bcc4eb79d6aa86421cf371a9921c91caf1))
 - snapshot after usage-limit interruption ([`58e9dd9`](https://github.com/lnorton89/strobe/commit/58e9dd96d29e4bb4f2951e553da57788399022b9))
 
-[Unreleased]: https://github.com/lnorton89/strobe/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/lnorton89/strobe/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/lnorton89/strobe/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/lnorton89/strobe/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/lnorton89/strobe/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/lnorton89/strobe/compare/v0.3.0...v0.4.0
