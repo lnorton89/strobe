@@ -1465,27 +1465,41 @@ mod tests {
         // What was sent, copied into memory reserved before measuring.
         let mut sent: Vec<(u32, usize)> = Vec::with_capacity(16);
         let mut copy: Vec<u8> = Vec::with_capacity(8 * MESSAGE_CAP);
-        let info = allocation_counter::measure(|| {
-            write_notes(
-                &mut buffer,
-                |kind, bytes| {
-                    if sent.len() < sent.capacity() && copy.len() + bytes.len() <= copy.capacity() {
-                        sent.push((kind, bytes.len()));
-                        copy.extend_from_slice(bytes);
-                    }
-                },
-                |out| {
-                    std::fmt::Write::write_fmt(
-                        out,
-                        format_args!("native crash: {} ({})", "SIGSEGV", 11),
-                    )
-                    .ok();
-                },
-            );
-        });
+        // The notes read the context with `try_lock`, by design, and other
+        // tests in this binary hold that lock for a moment (one on purpose),
+        // so a write can leave the context out. Each attempt must allocate
+        // nothing; retry until one finds the lock free.
+        for _attempt in 0..100 {
+            sent.clear();
+            copy.clear();
+            let info = allocation_counter::measure(|| {
+                write_notes(
+                    &mut buffer,
+                    |kind, bytes| {
+                        if sent.len() < sent.capacity()
+                            && copy.len() + bytes.len() <= copy.capacity()
+                        {
+                            sent.push((kind, bytes.len()));
+                            copy.extend_from_slice(bytes);
+                        }
+                    },
+                    |out| {
+                        std::fmt::Write::write_fmt(
+                            out,
+                            format_args!("native crash: {} ({})", "SIGSEGV", 11),
+                        )
+                        .ok();
+                    },
+                );
+            });
+            assert_eq!(info.count_total, 0, "the crash path allocated: {info:?}");
+            if copy.windows(b"cathedral".len()).any(|w| w == b"cathedral") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         context::remove("test.notes.scene");
         let text = String::from_utf8_lossy(&copy).into_owned();
-        assert_eq!(info.count_total, 0, "the crash path allocated: {info:?}");
         let kinds: Vec<u32> = sent.iter().map(|(kind, _)| *kind).collect();
         assert_eq!(
             kinds.first(),
