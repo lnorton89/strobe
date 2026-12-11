@@ -537,7 +537,16 @@ fn page_picker(ui: &mut Ui, settings: &mut SettingsUi) {
         .map(|page| (page, page.title()))
         .collect();
     let width = ui.available_width();
-    if widgets::select(ui, "settings-page", &mut settings.page, &options, width).changed() {
+    if widgets::select(
+        ui,
+        "settings-page",
+        "Settings page",
+        &mut settings.page,
+        &options,
+        width,
+    )
+    .changed()
+    {
         settings.query.clear();
     }
 }
@@ -915,7 +924,7 @@ fn sharing(
                     .collect();
                 let mut rate = state.live.ndi_fps;
                 let width = ui.available_width().min(SELECT_WIDTH);
-                if widgets::select(ui, "ndi-fps", &mut rate, &options, width).changed() {
+                if widgets::select(ui, "ndi-fps", NDI_FPS, &mut rate, &options, width).changed() {
                     chosen = Some(SharingEdit::NdiFps(rate));
                 }
             },
@@ -937,7 +946,9 @@ fn sharing(
                     .collect();
                 let mut size = state.live.size;
                 let width = ui.available_width().min(SELECT_WIDTH);
-                if widgets::select(ui, "share-size", &mut size, &options, width).changed() {
+                if widgets::select(ui, "share-size", SHARE_SIZE, &mut size, &options, width)
+                    .changed()
+                {
                     chosen = Some(SharingEdit::Size(size));
                 }
             },
@@ -1020,6 +1031,7 @@ pub fn monitor_picker(ui: &mut Ui, model: &Model<'_>, actions: &mut Vec<Action>)
     if widgets::select_with_placeholder(
         ui,
         "output-monitor",
+        "Output monitor",
         &mut chosen,
         &options,
         width,
@@ -1073,7 +1085,7 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
                 .collect();
             let mut id = model.ui.theme_id().to_owned();
             let width = ui.available_width().min(200.0);
-            if widgets::select(ui, "theme", &mut id, &options, width).changed() {
+            if widgets::select(ui, "theme", THEME, &mut id, &options, width).changed() {
                 chosen = Some(id);
             }
         });
@@ -1094,7 +1106,8 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
                     .collect();
                 let mut density = current;
                 let width = ui.available_width().min(SELECT_WIDTH);
-                if widgets::select(ui, "density", &mut density, &options, width).changed() {
+                if widgets::select(ui, "density", DENSITY, &mut density, &options, width).changed()
+                {
                     picked = Some(density);
                 }
             },

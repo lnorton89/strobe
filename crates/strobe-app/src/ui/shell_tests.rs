@@ -1111,6 +1111,9 @@ struct Stop {
     rect: Rect,
     /// Whether a ring in the accent was painted around it that frame.
     ringed: bool,
+    /// The lines of text drawn to its left and level with it, give or take
+    /// a row: the words of the row it sits in, when it sits in one.
+    beside: Vec<String>,
 }
 
 impl Drop for Drawn {
@@ -1645,6 +1648,7 @@ fn draw_events_with(
                     role,
                     rect: response.rect,
                     ringed: ringed(&pass.shapes, response.rect),
+                    beside: words_beside(&pass.shapes, response.rect),
                 },
             ));
         }
@@ -2661,9 +2665,14 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
 /// height, wider than the icon's ink: a chevron set beside its label would
 /// count as overlapping it. Rows made only of icon glyphs are left out.
 fn texts(drawn: &Drawn) -> Vec<(usize, String, Rect)> {
+    texts_of(&drawn.shapes)
+}
+
+/// [`texts`] of some shapes.
+fn texts_of(shapes: &[egui::epaint::ClippedShape]) -> Vec<(usize, String, Rect)> {
     let icon = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c) || c >= '\u{F0000}';
     let mut out = Vec::new();
-    for (index, clipped) in drawn.shapes.iter().enumerate() {
+    for (index, clipped) in shapes.iter().enumerate() {
         let egui::Shape::Text(text) = &clipped.shape else {
             continue;
         };
@@ -2682,6 +2691,17 @@ fn texts(drawn: &Drawn) -> Vec<(usize, String, Rect)> {
         }
     }
     out
+}
+
+/// The lines of text drawn wholly to the left of `control` and level with it,
+/// give or take a line: a form row's words, in the column beside its control.
+fn words_beside(shapes: &[egui::epaint::ClippedShape], control: Rect) -> Vec<String> {
+    let band = control.expand2(Vec2::new(0.0, 30.0));
+    texts_of(shapes)
+        .into_iter()
+        .filter(|(_, _, rect)| rect.right() <= control.left() && rect.intersects(band))
+        .map(|(_, line, _)| line)
+        .collect()
 }
 
 /// Whether `shape` is an opaque filled rectangle over all of `area`. A
@@ -3459,6 +3479,7 @@ const SETTLE_FRAMES: usize = 15;
 #[test]
 fn tab_walks_every_view_and_each_stop_is_named_and_ringed() -> Result<()> {
     let mut failures = Vec::new();
+    let mut selects = 0;
     for scenario in keyboard_scenarios() {
         let mut frames = vec![Vec::new(); 2];
         for _ in 0..TABS {
@@ -3486,9 +3507,22 @@ fn tab_walks_every_view_and_each_stop_is_named_and_ringed() -> Result<()> {
                     scenario.name, stop.name, stop.role, stop.rect
                 ));
             }
+            // A select is named by its row's title, not by its placeholder
+            // (D861).
+            if stop.role == Some(egui::Role::ComboBox) {
+                selects += 1;
+                let named = stop.name.as_deref().unwrap_or_default();
+                if !stop.beside.is_empty() && !stop.beside.iter().any(|line| line == named) {
+                    failures.push(format!(
+                        "{}: the select at {:?} is named {:?}, and its row says {:?}",
+                        scenario.name, stop.rect, stop.name, stop.beside
+                    ));
+                }
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(selects > 0, "the walk met no select, so named none");
     Ok(())
 }
 

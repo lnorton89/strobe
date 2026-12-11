@@ -609,16 +609,18 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, enabled: bool) ->
 
 /// A dropdown (M3's outlined select) choosing `current` from `options`,
 /// each a value and its label, `width` wide. The response is marked
-/// changed when the choice changed. `id` keeps two selects apart. A value
-/// not among the options shows as none chosen.
+/// changed when the choice changed. `id` keeps two selects apart. `name` is
+/// what a screen reader calls it: its row's title (D861). A value not among
+/// the options shows as none chosen.
 pub fn select<T: PartialEq + Clone>(
     ui: &mut Ui,
     id: impl egui::AsIdSalt,
+    name: &str,
     current: &mut T,
     options: &[(T, &str)],
     width: f32,
 ) -> Response {
-    select_with_placeholder(ui, id, current, options, width, "")
+    select_with_placeholder(ui, id, name, current, options, width, "")
 }
 
 /// [`select`] that shows `placeholder` while `current` is none of the
@@ -627,6 +629,7 @@ pub fn select<T: PartialEq + Clone>(
 pub fn select_with_placeholder<T: PartialEq + Clone>(
     ui: &mut Ui,
     id: impl egui::AsIdSalt,
+    name: &str,
     current: &mut T,
     options: &[(T, &str)],
     width: f32,
@@ -641,7 +644,14 @@ pub fn select_with_placeholder<T: PartialEq + Clone>(
     }
     // The theme turns on the library's focus ring for fields (D830), so a
     // focused select is ringed as every other control is (D243, D715).
-    in_view(ui.add(select))
+    let response = in_view(ui.add(select));
+    // The library names a select by its placeholder ("Select an option",
+    // "Not chosen"), which says nothing of what it sets. Name it by its
+    // row's title instead (D861). Only built when a screen reader is on.
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(name);
+    });
+    response
 }
 
 /// One cell of a [`segmented`] switch: its icon, its label and its

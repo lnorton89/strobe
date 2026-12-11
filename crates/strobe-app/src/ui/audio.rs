@@ -77,7 +77,16 @@ pub fn show(
                     .collect();
                 let mut chosen = audio.choice.clone();
                 let width = ui.available_width().min(PICKER_WIDTH);
-                if widgets::select(ui, "audio-input", &mut chosen, &options, width).changed() {
+                if widgets::select(
+                    ui,
+                    "audio-input",
+                    "Audio input",
+                    &mut chosen,
+                    &options,
+                    width,
+                )
+                .changed()
+                {
                     actions.push(Action::SelectAudioInput(chosen));
                 }
             });
