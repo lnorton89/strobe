@@ -307,17 +307,17 @@ struct Scanner {
 }
 
 impl Scanner {
-    /// Takes everything in `dir` now as seen, except what was modified in
-    /// the last [`SETTLE_AGE`]. A folder that cannot be read starts with
-    /// nothing seen: what is in it when it comes back waits to settle and
-    /// is taken.
+    /// [`Self::starting_from`] on a fresh listing of `dir`.
     #[cfg(test)]
     fn starting(dir: PathBuf, list: Lister) -> Self {
         let first = list(&dir).unwrap_or_default();
         Self::starting_from(dir, list, first)
     }
 
-    /// [`Self::starting`] on the entries already listed.
+    /// Takes the entries already listed from `dir` as seen, except what
+    /// was modified in the last [`SETTLE_AGE`]. A folder that could not be
+    /// read starts with nothing seen: what is in it when it comes back
+    /// waits to settle and is taken.
     fn starting_from(dir: PathBuf, list: Lister, first: Vec<PathBuf>) -> Self {
         let wall = SystemTime::now();
         let seen = first
