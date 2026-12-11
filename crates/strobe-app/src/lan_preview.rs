@@ -89,31 +89,53 @@ impl Drop for Worker {
 /// targets, the compositor's and the post stage's.
 const MAX_TEXTURES: usize = 4;
 
+/// How many captures a framebuffer may go unused before it is let go. The
+/// output's textures alternate within a capture or two, so one that has not
+/// been the output for this long was deleted (a scene switch) or is not in
+/// use (the post stage turned off): either way it only pins a dead or idle
+/// texture in video memory (D856).
+const UNUSED_CAPTURES: u64 = 8;
+
+/// A framebuffer kept for an output texture: its serial, the framebuffer,
+/// and the capture it was last the output at.
+type Kept<T> = (u64, T, u64);
+
 /// The reader for one output size, and a framebuffer around each texture
 /// the output has shown at that size.
 struct Source {
     size: [i32; 2],
-    fbos: Vec<(u64, Framebuffer)>,
+    fbos: Vec<Kept<Framebuffer>>,
+    /// Captures taken from this reader.
+    captures: u64,
     reader: FinalPassReader,
+}
+
+/// Lets go of the entries of `kept` last used more than [`UNUSED_CAPTURES`]
+/// captures before `now`. Allocates nothing.
+fn retire<T>(kept: &mut Vec<Kept<T>>, now: u64) {
+    kept.retain(|(_, _, used)| now.saturating_sub(*used) <= UNUSED_CAPTURES);
 }
 
 /// The framebuffer around `texture` in `fbos`, made the first time it is
 /// seen, keyed by its serial and not its GL name, which GL reuses once a
 /// texture is deleted (a scene reload would then leave a framebuffer around
-/// a dead attachment; D852). The oldest is let go past [`MAX_TEXTURES`].
+/// a dead attachment; D852). One not used for [`UNUSED_CAPTURES`] captures
+/// is let go (D856), and the oldest past [`MAX_TEXTURES`].
 fn fbo_for<'a>(
-    fbos: &'a mut Vec<(u64, Framebuffer)>,
+    fbos: &'a mut Vec<Kept<Framebuffer>>,
     gl: &Gl,
     texture: &Texture,
+    now: u64,
 ) -> Option<&'a Framebuffer> {
     let raw = texture.serial();
-    if !fbos.iter().any(|(t, _)| *t == raw) {
+    retire(fbos, now);
+    if !fbos.iter().any(|(t, _, _)| *t == raw) {
         match gl.framebuffer(texture) {
             Ok(fbo) => {
                 if fbos.len() >= MAX_TEXTURES {
                     fbos.remove(0);
                 }
-                fbos.push((raw, fbo));
+                fbos.push((raw, fbo, now));
             }
             Err(error) => {
                 log::warn!("remote: no preview of the output: {error}");
@@ -121,7 +143,9 @@ fn fbo_for<'a>(
             }
         }
     }
-    fbos.iter().find(|(t, _)| *t == raw).map(|(_, fbo)| fbo)
+    let kept = fbos.iter_mut().find(|(t, _, _)| *t == raw)?;
+    kept.2 = now;
+    Some(&kept.1)
 }
 
 /// The preview while it runs; empty while nobody watches.
@@ -187,7 +211,8 @@ impl PreviewFeed {
         let Some(source) = self.source.as_mut() else {
             return;
         };
-        let Some(fbo) = fbo_for(&mut source.fbos, gl, texture) else {
+        source.captures += 1;
+        let Some(fbo) = fbo_for(&mut source.fbos, gl, texture, source.captures) else {
             return;
         };
         source.reader.capture(fbo);
@@ -220,6 +245,7 @@ fn make_source(gl: &Gl, size: [i32; 2]) -> Option<Source> {
         Ok(reader) => Some(Source {
             size,
             fbos: Vec::with_capacity(MAX_TEXTURES),
+            captures: 0,
             reader,
         }),
         Err(error) => {
@@ -264,6 +290,22 @@ fn encode_loop(inbox: &Receiver<Picture>, give_back: &SyncSender<Vec<u8>>, sink:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_framebuffer_for_a_texture_no_longer_shown_is_let_go() {
+        // Two alternating textures, then a scene switch deletes them.
+        let mut kept: Vec<Kept<()>> = vec![(1, (), 10), (2, (), 11)];
+        retire(&mut kept, 12);
+        assert_eq!(kept.len(), 2, "both alternate, both stay");
+        kept.push((3, (), 12));
+        kept[0].2 = 20;
+        retire(&mut kept, 21);
+        let serials: Vec<u64> = kept.iter().map(|(serial, (), _)| *serial).collect();
+        assert_eq!(serials, vec![1], "only the one still shown is kept");
+        let capacity = kept.capacity();
+        retire(&mut kept, 22);
+        assert_eq!(kept.capacity(), capacity, "nothing is reallocated");
+    }
 
     #[test]
     fn the_preview_keeps_the_outputs_aspect_at_an_even_height() {

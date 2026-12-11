@@ -1771,6 +1771,72 @@ fn a_pad_held_when_the_connection_drops_is_released() -> Result<()> {
 }
 
 #[test]
+fn a_release_from_a_phone_that_never_held_the_pad_leaves_it_held() -> Result<()> {
+    let rig = rig()?;
+    let (_, _, mut holder) = pair(&rig)?;
+    let (_, _, mut other) = pair(&rig)?;
+    holder
+        .send(&json!({"type":"act","request_id":"h1","act":{"kind":"macro","id":7,"down":true}}))?;
+    holder.until("command_result")?;
+    other.send(
+        &json!({"type":"act","request_id":"o1","act":{"kind":"macro","id":7,"down":false}}),
+    )?;
+    let answer = other.until("command_result")?;
+    assert_eq!(answer["accepted"], true, "answered, not refused: {answer}");
+    let released = |rig: &Rig| {
+        rig.acts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|act| matches!(act, Act::Macro { id: 7, down: false }))
+            .count()
+    };
+    assert_eq!(released(&rig), 0, "the other phone's release did nothing");
+    drop(holder);
+    eventually("the holder's own release", || released(&rig) == 1)?;
+    Ok(())
+}
+
+#[test]
+fn behind_the_proxy_one_phones_failures_do_not_block_another() -> Result<()> {
+    let proxied = rig_on(
+        limits(),
+        Clients::in_memory(),
+        Some("strobe.example.com"),
+        None,
+    )?;
+    let dial = || {
+        open_as(
+            proxied.addr(),
+            "strobe.example.com",
+            Some("https://strobe.example.com"),
+        )
+    };
+    // Four connections of five failed tokens each: twenty from 127.0.0.1,
+    // which every phone behind the proxy shares.
+    for _ in 0..4 {
+        let mut ws = dial()?;
+        ws.hello()?;
+        for _ in 0..5 {
+            ws.send(&json!({"type": "authenticate", "token": "not-a-token"}))?;
+            if ws.json()?["type"] != "error" {
+                bail!("expected an error");
+            }
+        }
+        assert_eq!(ws.closed()?, 1008, "five failures end the connection");
+    }
+    let mut next = dial()?;
+    next.hello()?;
+    next.send(&json!({"type": "authenticate", "token": "not-a-token"}))?;
+    let answer = next.json()?;
+    assert_ne!(
+        answer["code"], "busy",
+        "another phone is not refused for the first one's failures: {answer}"
+    );
+    Ok(())
+}
+
+#[test]
 fn failed_attempts_count_per_address_across_connections() -> Result<()> {
     let rig = rig()?;
     // Four connections of five failed tokens each: twenty from one address.

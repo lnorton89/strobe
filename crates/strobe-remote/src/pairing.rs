@@ -88,6 +88,39 @@ pub enum Refusal {
     Cooling,
 }
 
+/// Who a code-free request is counted as for the one-waiting rule and the
+/// deny cooldown (D468, D856). A direct peer is its address. Behind the
+/// operator's HTTPS proxy every phone reaches the host from loopback, so the
+/// address names no one: each connection is its own origin there, and one
+/// phone's wait or denial does not hold the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Origin {
+    ip: IpAddr,
+    /// The connection, for a peer behind the proxy.
+    conn: Option<u64>,
+}
+
+impl Origin {
+    /// A peer counted by its address.
+    pub fn direct(ip: IpAddr) -> Self {
+        Self { ip, conn: None }
+    }
+
+    /// A peer behind the proxy, counted by its connection `conn`.
+    pub fn proxied(ip: IpAddr, conn: u64) -> Self {
+        Self {
+            ip,
+            conn: Some(conn),
+        }
+    }
+}
+
+impl From<IpAddr> for Origin {
+    fn from(ip: IpAddr) -> Self {
+        Self::direct(ip)
+    }
+}
+
 /// A phone that sent the right code, waiting for the operator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -115,9 +148,9 @@ pub struct Pairing {
     requests: Vec<Request>,
     next_id: u64,
     /// The address each code-free request came from (D468).
-    origins: Vec<(u64, IpAddr)>,
+    origins: Vec<(u64, Origin)>,
     /// Addresses denied, and when, for [`DENY_COOLDOWN`].
-    denied: Vec<(IpAddr, Instant)>,
+    denied: Vec<(Origin, Instant)>,
 }
 
 impl fmt::Debug for Pairing {
@@ -234,11 +267,17 @@ impl Pairing {
     /// `origin`, waiting for the operator; its id is returned. Refused when
     /// the list is full, when `origin` already waits, or when `origin` was
     /// denied within [`DENY_COOLDOWN`].
-    pub fn request(&mut self, label: String, origin: IpAddr, now: Instant) -> Result<u64, Refusal> {
+    pub fn request(
+        &mut self,
+        label: String,
+        origin: impl Into<Origin>,
+        now: Instant,
+    ) -> Result<u64, Refusal> {
+        let origin = origin.into();
         self.expire(now);
         self.denied
             .retain(|(_, at)| now.saturating_duration_since(*at) < DENY_COOLDOWN);
-        if self.denied.iter().any(|(ip, _)| *ip == origin) {
+        if self.denied.iter().any(|(denied, _)| *denied == origin) {
             return Err(Refusal::Cooling);
         }
         let waiting_here = self.origins.iter().any(|(id, ip)| {
@@ -299,8 +338,8 @@ impl Pairing {
         } else {
             Decision::Denied
         };
-        if !approve && let Some((_, ip)) = self.origins.iter().find(|(origin, _)| *origin == id) {
-            self.denied.push((*ip, now));
+        if !approve && let Some((_, origin)) = self.origins.iter().find(|(known, _)| *known == id) {
+            self.denied.push((*origin, now));
         }
         true
     }
@@ -539,6 +578,43 @@ mod tests {
         assert!(
             !printed.contains(&code) && !printed.contains(&code.replace(' ', "")),
             "debug: {printed}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn phones_behind_the_proxy_wait_and_cool_down_one_by_one() -> Result<()> {
+        let mut pairing = Pairing::default();
+        let now = Instant::now();
+        let proxy = IpAddr::from([127, 0, 0, 1]);
+        let first = pairing
+            .request("a".into(), Origin::proxied(proxy, 1), now)
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let second = pairing
+            .request("b".into(), Origin::proxied(proxy, 2), now)
+            .map_err(|e| anyhow::anyhow!("{e:?}: a second phone may wait too"))?;
+        assert_eq!(
+            pairing.request("a again".into(), Origin::proxied(proxy, 1), now),
+            Err(Refusal::Pending),
+            "one waiting request per connection"
+        );
+        assert!(pairing.decide(first, false, now), "the first is denied");
+        pairing.forget(first);
+        assert_eq!(
+            pairing.request("a again".into(), Origin::proxied(proxy, 1), now),
+            Err(Refusal::Cooling),
+            "the denied connection waits"
+        );
+        assert_eq!(
+            pairing.decision(second, now),
+            Decision::Waiting,
+            "the other is untouched"
+        );
+        assert!(
+            pairing
+                .request("c".into(), Origin::proxied(proxy, 3), now)
+                .is_ok(),
+            "a third phone is not cooled down by the first"
         );
         Ok(())
     }
