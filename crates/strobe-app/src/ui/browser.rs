@@ -574,6 +574,7 @@ fn sort_controls(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
     widgets::select(
         ui,
         "library-sort",
+        "Sort by",
         &mut model.ui.browser.sort,
         &options,
         SORT_WIDTH,
@@ -614,6 +615,7 @@ fn show_control(ui: &mut Ui, model: &mut Model<'_>) {
     widgets::select(
         ui,
         "library-show",
+        "Show",
         &mut model.ui.browser.filter,
         &options,
         SHOW_WIDTH,

@@ -1615,7 +1615,7 @@ fn dropdown_row(
                 .collect();
             let mut choice = selected;
             let picked = ui.put(slot, |ui: &mut Ui| {
-                widgets::select(ui, ("dropdown", index), &mut choice, &options, width)
+                widgets::select(ui, ("dropdown", index), &name, &mut choice, &options, width)
             });
             if picked.changed() {
                 bank.set(index, Some(0), &[choice as f32]);

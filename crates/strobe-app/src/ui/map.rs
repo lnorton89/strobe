@@ -1273,7 +1273,16 @@ fn mapping_options(
                 let mut chosen = mapping.source.device().map(str::to_string);
                 let mut options: Vec<(Option<String>, &str)> = vec![(None, "Any device")];
                 options.extend(keys.iter().map(|key| (Some(key.clone()), key.as_str())));
-                if widgets::select(ui, "mapping-device", &mut chosen, &options, SELECT).changed() {
+                if widgets::select(
+                    ui,
+                    "mapping-device",
+                    "Device",
+                    &mut chosen,
+                    &options,
+                    SELECT,
+                )
+                .changed()
+                {
                     mapping.source = match chosen {
                         Some(device) => mapping.source.for_device(&device),
                         None => mapping.source.for_any_device(),
@@ -1303,7 +1312,14 @@ fn mapping_options(
         |ui| {
             let options: Vec<(Curve, &str)> =
                 Curve::ALL.into_iter().map(|c| (c, c.label())).collect();
-            widgets::select(ui, "mapping-curve", &mut mapping.curve, &options, SELECT);
+            widgets::select(
+                ui,
+                "mapping-curve",
+                "Curve",
+                &mut mapping.curve,
+                &options,
+                SELECT,
+            );
         },
     );
     group.row(
@@ -1319,6 +1335,7 @@ fn mapping_options(
             widgets::select(
                 ui,
                 "mapping-takeover",
+                "Fader",
                 &mut mapping.takeover,
                 &options,
                 SELECT,
@@ -1335,7 +1352,14 @@ fn mapping_options(
                 (ButtonMode::Toggle, ButtonMode::Toggle.label()),
                 (ButtonMode::Momentary, ButtonMode::Momentary.label()),
             ];
-            widgets::select(ui, "mapping-button", &mut mapping.button, &options, SELECT);
+            widgets::select(
+                ui,
+                "mapping-button",
+                "Button",
+                &mut mapping.button,
+                &options,
+                SELECT,
+            );
         },
     );
     group.row(
@@ -1401,7 +1425,7 @@ fn add_rows(
         ];
         let options: Vec<(AddKind, &str)> = kinds.into_iter().map(|k| (k, kind_label(k))).collect();
         let mut kind = form.kind;
-        if widgets::select(ui, "add-kind", &mut kind, &options, SELECT).changed() {
+        if widgets::select(ui, "add-kind", "Control", &mut kind, &options, SELECT).changed() {
             form.kind = kind;
             form.text.clear();
         }
@@ -1427,7 +1451,8 @@ fn add_rows(
                 .map(|c| (c.id().to_string(), c.name()))
                 .collect();
             let mut chosen = form.text.clone();
-            if widgets::select(ui, "add-command", &mut chosen, &options, FIELD).changed() {
+            if widgets::select(ui, "add-command", "Target", &mut chosen, &options, FIELD).changed()
+            {
                 form.text = chosen;
             }
         }
@@ -1443,7 +1468,9 @@ fn add_rows(
                 .map(|slot| (slot.clone(), slot.as_str()))
                 .collect();
             let mut chosen = form.text.clone();
-            if widgets::select(ui, "add-fav", &mut chosen, &options, SHORT_FIELD).changed() {
+            if widgets::select(ui, "add-fav", "Target", &mut chosen, &options, SHORT_FIELD)
+                .changed()
+            {
                 form.text = chosen;
             }
         }
@@ -1456,7 +1483,16 @@ fn add_rows(
                     .collect();
                 // Picking fills the name field beside it; nothing stays chosen.
                 let mut chosen = String::new();
-                if widgets::select(ui, "add-preset", &mut chosen, &options, FIELD * 0.8).changed() {
+                if widgets::select(
+                    ui,
+                    "add-preset",
+                    "Target",
+                    &mut chosen,
+                    &options,
+                    FIELD * 0.8,
+                )
+                .changed()
+                {
                     form.text = chosen;
                 }
             }
@@ -1480,7 +1516,7 @@ fn add_rows(
                 .map(|(id, label)| (id.clone(), label.as_str()))
                 .collect();
             let mut chosen = form.text.clone();
-            if widgets::select(ui, "add-macro", &mut chosen, &options, FIELD).changed() {
+            if widgets::select(ui, "add-macro", "Target", &mut chosen, &options, FIELD).changed() {
                 form.text = chosen;
             }
         }
@@ -1609,7 +1645,16 @@ fn control_picker(
             .collect();
         // Picking fills the name field beside it; nothing stays chosen.
         let mut chosen = String::new();
-        if widgets::select(ui, "add-control", &mut chosen, &options, FIELD * 0.8).changed() {
+        if widgets::select(
+            ui,
+            "add-control",
+            "Target",
+            &mut chosen,
+            &options,
+            FIELD * 0.8,
+        )
+        .changed()
+        {
             form.text = chosen;
             form.component = 0;
         }

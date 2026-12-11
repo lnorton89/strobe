@@ -680,6 +680,7 @@ fn control_body(
             if widgets::select(
                 ui,
                 ("macro-dropdown", index),
+                &super::cache::display_name(&def.name),
                 &mut chosen,
                 &options,
                 width - 4.0,

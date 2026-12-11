@@ -175,8 +175,9 @@
   Tested headless: `tab_walks_every_view_and_each_stop_is_named_and_ringed` walks seven views with Tab, and `focus_moves_in_reading_order_and_shift_tab_retraces_it` pins the order. Left:
   - a keyboard-only pass by a person on Windows, and the ring seen on a real display;
   - the AccessKit platform adapter: egui-winit's `accesskit` feature is off, so the names reach egui's tree but no screen reader; turning it on adds `accesskit_winit` and its platform crates (the owner's call), then a pass with Narrator or NVDA;
-  - macOS's and Linux's reduced-motion settings (with R-08 and G-07);
-  - selects named by their row's title rather than their placeholder.
+  - macOS's and Linux's reduced-motion settings (with R-08 and G-07).
+
+  Selects take their row's title as their name (D861, 2026-12-11), tested in the Tab walk.
 - **Work:** finish typography/spacing, reduced-motion support, keyboard-only paths, focus visibility, semantic names, high-contrast checks and narrow-window behaviour; test light and dark themes.
 - **Acceptance:** all core performance actions can be used without hover; blackout and active state are unmistakable; keyboard focus remains visible; existing WCAG theme tests remain green.
 

@@ -598,6 +598,7 @@ fn cue_card(
             let select = widgets::select_with_placeholder(
                 ui,
                 "cue-transition",
+                "Transition",
                 &mut chosen,
                 &options,
                 130.0,
@@ -1036,6 +1037,7 @@ fn generate_form(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &
                 changed |= widgets::select(
                     ui,
                     "generate-transition",
+                    "Transition",
                     &mut form.transition,
                     &options,
                     130.0,
