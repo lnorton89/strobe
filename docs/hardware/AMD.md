@@ -447,3 +447,30 @@ person at the machine and were not run for this release.
 
 The publish was approved after the harness and the context-loss check
 had passed, on the same files.
+
+## v0.6.0's own archives through `cargo xtask rc` (2026-12-11, LIGHTNING, D548)
+
+The tag (5abc3ca) staged a draft with all six assets, and the harness ran
+here on the draft's own program and symbols zips, downloaded with `gh
+release download`. Both `.sha256` files matched, and `gh attestation
+verify` passed for the program zip.
+
+Machine: this desktop (LIGHTNING), Radeon RX 580 Series (native GL 3.3.0
+Core Profile Context 26.5.2.260413, D3D11 driver 31.0.21925.1001), Windows
+10 Pro 19045. Harness from 5abc3ca.
+
+**Verdict: pass, no problems** (`target\rc\evidence.json`, archive
+SHA-256 8b3747b5…, symbols 422f1b2f…).
+
+| Step | Result |
+|---|---|
+| Package check | 14 of 14: the 13 files, the 22 scenes, the five pinned DLLs (ANGLE's three, the Vulkan loader, Spout's library), the notices, version 0.6.0, the 29 direct imports all Windows' own or in the package, the PDB against the exe (GUID 0753f3f5…, age 1), `--diagnose` with the pinned ANGLE and Spout library |
+| Native GL, 600 frames | ok in 11.4 s: `native (OpenGL 3.3 core) \| Radeon RX 580 Series \| 3.3.0 Core Profile Context 26.5.2.260413` |
+| ANGLE-D3D11, 600 frames | ok in 10.7 s: `ANGLE (AMD, Radeon RX 580 Series (0x000067DF) Direct3D11 …, D3D11-31.0.21925.1001) \| OpenGL ES 3.0.0 (ANGLE 2.1.25847 git hash: a8c8a6febe63)` |
+| `STROBE_FAULT=crash@120` | ok: `0xc00000fd` after 2.5 s, symbolicated against the archived PDB to Strobe's own functions |
+| `STROBE_FAULT=lose-context@60` (manual list, run by hand on the release exe) | recovered in place on both backends: native in 109 ms, ANGLE-D3D11 in 56 ms, `01-aurora-gradient` reloaded, the run finished its 600 frames, and the output screenshot after the loss shows the scene |
+
+The mini PC could not take the draft this time: it has no GitHub login
+for a draft's assets, and LIGHTNING was off the venue LAN. The
+playlist play-through, the audio replug, and fullscreen and back need a
+person at the machine and were not run for this release.
