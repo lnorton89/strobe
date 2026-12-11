@@ -1171,7 +1171,12 @@ survives export.
   the crash symbolicated to `strobe_app::fault::recurse()`
   ([hardware/AMD.md](hardware/AMD.md)). Its provenance attestation names
   `refs/tags/v0.3.0` at e401d98. **Note:** the publish was approved before
-  the harness finished. It passed on the same files.
+  the harness finished. It passed on the same files. v0.6.0 (5abc3ca)
+  passed before its publish on LIGHTNING and, from the public download,
+  on the mini PC (2026-12-11): 14 of 14 package checks, both backends,
+  the crash symbolicated, and `lose-context@60` recovered on both
+  ([hardware/AMD.md](hardware/AMD.md),
+  [hardware/MINIPC.md](hardware/MINIPC.md)).
 - [ ] Document a clean-machine install, a smoke test, and the
   symbolication steps. Portable-crate CI is not a working macOS app; that
   still needs a suitable GL context provider.

@@ -19,7 +19,7 @@ which backend proved a claim.
 
 | Area | What exists | Verified on |
 |---|---|---|
-| Workspace | Conventions as tests, pinned toolchain and actions, `cargo xtask ci` lanes that CI runs strictly behind one `ci-ok` check (D533), `cargo xtask changelog \| credits \| decisions \| bench \| symbolicate \| brand \| package \| rc`, release workflow (D50-D59) with third-party notices (D491), gated on CI over the tagged commit (D521); the script-aware corpus gate with baseline frames (D534), a nextest pilot and build timings (D535), one native-dependency pin read by the build, SBOM and `--diagnose`, weekly scheduled checks and Nix on the pinned toolchain (D536), the package checked on every pull request and a T480 release-candidate harness (D537), crate-graph rules, `unsafe_code` and rustdoc as errors, and script lint (D541), property tests and a decisions index by crate (D539); a static C runtime, imports and the loaded ANGLE checked, and a release candidate passing the harness on the T480 (D544); shipping keeps fat LTO and the sccache trial is dropped (D545); master's ruleset requires `ci-ok` alone (D533); what is left is backlog D-07; CI cut for pull requests (2026-12-10): one run per push, nextest on Linux and Windows, the release package only when its inputs change (D850), the decisions index written on demand instead of committed (D851), caches saved by master only (D853), line-table debug info and a sharded, optimised auto-control test (D854) | CI; the v0.1.0 and v0.2.0 tags (2026-10-14, D270; 2026-10-26); D521's gated release path end to end on the mirror (v0.2.1, 2026-11-04, D544); the T480 release-candidate harness (2026-11-04) |
+| Workspace | Conventions as tests, pinned toolchain and actions, `cargo xtask ci` lanes that CI runs strictly behind one `ci-ok` check (D533), `cargo xtask changelog \| credits \| decisions \| bench \| symbolicate \| brand \| package \| rc`, release workflow (D50-D59) with third-party notices (D491), gated on CI over the tagged commit (D521); the script-aware corpus gate with baseline frames (D534), a nextest pilot and build timings (D535), one native-dependency pin read by the build, SBOM and `--diagnose`, weekly scheduled checks and Nix on the pinned toolchain (D536), the package checked on every pull request and a T480 release-candidate harness (D537), crate-graph rules, `unsafe_code` and rustdoc as errors, and script lint (D541), property tests and a decisions index by crate (D539); a static C runtime, imports and the loaded ANGLE checked, and a release candidate passing the harness on the T480 (D544); shipping keeps fat LTO and the sccache trial is dropped (D545); master's ruleset requires `ci-ok` alone (D533); what is left is backlog D-07; CI cut for pull requests (2026-12-10): one run per push, nextest on Linux and Windows, the release package only when its inputs change (D850), the decisions index written on demand instead of committed (D851), caches saved by master only (D853), line-table debug info and a sharded, optimised auto-control test (D854), master's runs never cancelled so they save the caches (D855) | CI; the v0.1.0 and v0.2.0 tags (2026-10-14, D270; 2026-10-26); D521's gated release path end to end on the mirror (v0.2.1, 2026-11-04, D544); the T480 release-candidate harness (2026-11-04) |
 | `strobe-scene`, `strobe-ssf-lib` | SSF parsing and validation, controls runtime, shader assembly, `PASS_SOURCES` (D90), the SSF GLSL library, which computes what Synesthesia 1.25.4's engine computes (D492) | Headless GL 3.3 core and GLES 3.0 (llvmpipe); Synesthesia's 88 shipped scenes on TORNADO, native and ANGLE (T25). Review follow-ups: a control write allocates nothing (D720), a dropdown or hard-transition value too large for an `f32` loads as 0 with a warning (D721) |
 | `strobe-gfx` | Native GL and ANGLE context providers, ANGLE's backend chosen with `--gl angle-d3d11|angle-vulkan|angle-gl|angle-metal` and checked against the renderer (D485), headless EGL, multipass and ping-pong, implicit final pass, images, GPU timer queries, robust contexts and reset status (D66) | llvmpipe; T480 native and ANGLE; TORNADO native and ANGLE on D3D11, Vulkan and GL (2026-10-26) |
 | `strobe-bench` | Timings, frames, contact sheet; headless, window and auto contexts (D70-D72), now `strobe_gfx::offscreen` (D140) | llvmpipe; T480 ([BENCHMARKS.md](BENCHMARKS.md)) |
@@ -43,6 +43,20 @@ which backend proved a claim.
 
 ### In flight
 
+- **v0.6.0 released (2026-12-11).** A review of the 74 commits since v0.5.1
+  by area found no release blockers; its findings were fixed before the tag:
+  the LAN remote lets go of every held pad when it stops or rebinds, and a
+  proxied phone is rate-limited on its own connection rather than the
+  proxy's address (D856); the drop folder is checked off the UI thread and
+  ignores JSON that is not a Shadertoy export, a `pow` in a `#define` read
+  by a `const` compiles on ES, and VR retries back off (D857); macro cards
+  are id scopes and a typed value is bound to its scene (D858). Its own
+  archives passed `cargo xtask rc` behind the approval gate on LIGHTNING
+  (RX 580) and, from the public download, on the mini PC (Vega 3), with
+  `lose-context@60` recovering on native and ANGLE on both
+  ([hardware/AMD.md](hardware/AMD.md),
+  [hardware/MINIPC.md](hardware/MINIPC.md)). Not run: a playlist
+  play-through, audio replug, fullscreen and back.
 - **Phone remote as an app (2026-12-09, D763-D767, L-06).** The phone page
   became a mobile-first app that never scrolls: Show (output preview, now
   and next, transport, blackout), Cues (jump to a playlist cue), Scenes
@@ -626,7 +640,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    *Accept:* a cube-map fixture where each direction returns its face, a
    missing one failing visibly while the scene runs, and an image read
    through `syn_Media`. Met on llvmpipe.
-9. ~~**A real tagged release.**~~ **Done (v0.1.0, 2026-10-14; v0.2.0, 2026-10-26; v0.3.0, 2026-11-05).** The zip, the
+9. ~~**A real tagged release.**~~ **Done (v0.1.0, 2026-10-14; v0.2.0, 2026-10-26; v0.3.0, 2026-11-05; through v0.6.0, 2026-12-11).** The zip, the
    ANGLE DLL provenance, the matching PDB archive, the SBOM, the checksums
    and both attestations were inspected on the published release page, after
    the workflow was proven end to end on a throwaway mirror (Q12 resolved,
@@ -642,7 +656,10 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    release candidate also passes `cargo xtask rc` on the T480 (2026-11-04).
    v0.3.0 (2026-11-05) was the first release through the approval gate
    (D548): staged as a draft, its own archives passed `cargo xtask rc` on
-   LIGHTNING, and it was published on the owner's approval.
+   LIGHTNING, and it was published on the owner's approval. v0.4.0, v0.5.0,
+   v0.5.1 and v0.6.0 went through the same gate; v0.6.0's archives passed
+   on LIGHTNING before the publish and on the mini PC from the public
+   download after it.
 10. **Modern graphics APIs (Vulkan, wgpu, DX12, Metal): research only.** The
    plan is in [GFX_API_RESEARCH.md](GFX_API_RESEARCH.md)
    (lnorton89/strobe#8). OpenGL 3.3 and ANGLE stay the reference and the
