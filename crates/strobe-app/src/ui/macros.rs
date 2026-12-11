@@ -252,10 +252,10 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
             }
             Intent::Unpin => remote.engine.macros.set_pinned(id, false),
             Intent::Earlier => {
-                remote.engine.macros.move_by(id, -1);
+                remote.engine.macros.move_among_pinned(id, true);
             }
             Intent::Later => {
-                remote.engine.macros.move_by(id, 1);
+                remote.engine.macros.move_among_pinned(id, false);
             }
         }
     }
@@ -304,10 +304,17 @@ fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &m
             else {
                 continue;
             };
-            frame(ui, theme, None, width, |ui, width| {
-                header(ui, theme, "SCENE", &name, None, width);
-                control_body(ui, theme, bank, index, None, width, view);
-            });
+            frame(
+                ui,
+                theme,
+                None,
+                width,
+                ("macro-legacy", index),
+                |ui, width| {
+                    header(ui, theme, "SCENE", &name, None, width);
+                    control_body(ui, theme, bank, index, None, width, view);
+                },
+            );
         }
     });
 }
@@ -346,6 +353,7 @@ fn frame(
     theme: &Palette,
     colour: Option<crate::color::Rgb>,
     width: f32,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
     body: impl FnOnce(&mut Ui, f32),
 ) -> egui::Response {
     // Clicked for its menu but not a Tab stop: the control inside is the
@@ -383,6 +391,10 @@ fn frame(
     // cell along.
     let mut child = ui.new_child(
         UiBuilder::new()
+            // Each card is its own id scope, so two cards on one control
+            // (a Meta and a scene control at one index, or two ranges on
+            // one control) do not share a rail or a dropdown id.
+            .id_salt(id_salt)
             .max_rect(inner)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
@@ -447,50 +459,62 @@ fn cell(
         .engine
         .is_learning_target(&Target::Macro { id: found.id });
     let colour = found.color.map(|index| macro_colour(theme, index));
-    let response = frame(ui, theme, colour, reach.width, |ui, width| {
-        let badge = match &flat {
-            Ok(flat) => flat.target.badge(),
-            Err(_) => found.target.badge(),
-        };
-        header(ui, theme, badge, &found.name, card.tag.as_deref(), width);
-        if !usable {
-            let (icon, colour) = map::state_look(theme, state);
-            ui.horizontal(|ui| {
-                crate::ui::icon::show(ui, icon, crate::ui::icon::DISCLOSURE, theme::rgb(colour));
-                let sentence = match state {
-                    State::Unavailable => "unavailable in current scene",
-                    State::Disabled => "disabled",
-                    State::Broken => "broken",
-                    State::Resolved | State::Learning | State::Conflict => "",
-                };
+    let response = frame(
+        ui,
+        theme,
+        colour,
+        reach.width,
+        ("macro-card", found.id),
+        |ui, width| {
+            let badge = match &flat {
+                Ok(flat) => flat.target.badge(),
+                Err(_) => found.target.badge(),
+            };
+            header(ui, theme, badge, &found.name, card.tag.as_deref(), width);
+            if !usable {
+                let (icon, colour) = map::state_look(theme, state);
+                ui.horizontal(|ui| {
+                    crate::ui::icon::show(
+                        ui,
+                        icon,
+                        crate::ui::icon::DISCLOSURE,
+                        theme::rgb(colour),
+                    );
+                    let sentence = match state {
+                        State::Unavailable => "unavailable in current scene",
+                        State::Disabled => "disabled",
+                        State::Broken => "broken",
+                        State::Resolved | State::Learning | State::Conflict => "",
+                    };
+                    ui.label(
+                        egui::RichText::new(sentence)
+                            .small()
+                            .color(theme::rgb(theme.text_muted)),
+                    );
+                });
+                return;
+            }
+            if state == State::Learning || learning {
                 ui.label(
-                    egui::RichText::new(sentence)
+                    egui::RichText::new("move a control to bind it")
                         .small()
-                        .color(theme::rgb(theme.text_muted)),
+                        .color(theme::rgb(theme.accent)),
                 );
-            });
-            return;
-        }
-        if state == State::Learning || learning {
-            ui.label(
-                egui::RichText::new("move a control to bind it")
-                    .small()
-                    .color(theme::rgb(theme.accent)),
-            );
-            return;
-        }
-        // A conflict is said, with its own cause, and the card stays
-        // playable: nothing is blocked (D713, D751).
-        if state == State::Conflict {
-            ui.label(
-                egui::RichText::new(&card.resolution.reason)
-                    .small()
-                    .color(theme::rgb(theme.warning)),
-            );
-        }
-        let Ok(flat) = flat else { return };
-        body(ui, theme, &flat, reach, view, width, actions);
-    });
+                return;
+            }
+            // A conflict is said, with its own cause, and the card stays
+            // playable: nothing is blocked (D713, D751).
+            if state == State::Conflict {
+                ui.label(
+                    egui::RichText::new(&card.resolution.reason)
+                        .small()
+                        .color(theme::rgb(theme.warning)),
+                );
+            }
+            let Ok(flat) = flat else { return };
+            body(ui, theme, &flat, reach, view, width, actions);
+        },
+    );
     widgets::context_menu(&response, |ui| {
         if widgets::menu_item(ui, None, "Learn a MIDI or OSC source", true).clicked() {
             chosen = Some(Intent::Learn);
@@ -771,6 +795,27 @@ mod tests {
             "green and blue, which the card does not drive, are untouched: {target:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn cards_are_separate_id_scopes_so_their_rails_do_not_share_an_id() {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let mut scopes = Vec::new();
+        let raw = crate::ui::testing::input(Vec2::new(600.0, 200.0), Vec::new());
+        let _ = crate::ui::testing::run(&ctx, raw, |ui| {
+            for salt in [1_u32, 2] {
+                frame(ui, &theme, None, 100.0, ("macro-card", salt), |ui, _| {
+                    scopes.push(ui.scope_id().with(("rail", ("macro", 0_usize, 0_usize))));
+                });
+            }
+        });
+        assert_eq!(scopes.len(), 2, "two cards drawn");
+        assert_ne!(
+            scopes.first(),
+            scopes.get(1),
+            "two cards on one control index get different rail ids"
+        );
     }
 
     #[test]
