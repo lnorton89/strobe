@@ -1,0 +1,576 @@
+// ============================================================================
+// Module:       strobe_forge::stream
+// Description:  Server-sent events for the three providers' streaming
+//               answers: a reader thread, an idle deadline plus an overall
+//               cap, an SSE parser that survives any chunking, and a
+//               throttled progress line.
+//
+// Dependencies: anyhow, serde_json, ureq; crate::http
+// ============================================================================
+
+//! The streaming transport under every [`crate::author::Author`] (D864).
+//!
+//! A long answer (a reasoning model writing a whole scene) used to be one
+//! blocking request with one 20-minute timeout, so a stalled connection was
+//! indistinguishable from a slow model and nothing showed in the meantime.
+//! Now each provider asks for a stream of server-sent events:
+//!
+//! - [`open`] sends the request and starts a thread that only reads bytes and
+//!   forwards them down a channel. A non-200 answer is read whole and handed
+//!   to the provider's error mapper, as before.
+//! - [`run`] is the consumer: it waits on the channel with an **idle
+//!   deadline** (no bytes for [`Limits::idle`] is a stall) and an **overall
+//!   cap** ([`Limits::total`]), feeds an [`SseParser`] and gives each event
+//!   to the provider's accumulator. The reader thread is the reason the
+//!   deadline is ours: ureq's timeouts cover a whole phase, never the gap
+//!   between two chunks.
+//! - The accumulators are in each provider's module and are pure: the tests
+//!   drive them with canned streams through a channel, no socket needed.
+//!
+//! A stalled thread is left to end on its own: the request's body timeout is
+//! the same overall cap, so it cannot outlive the cap by more than a read.
+
+use anyhow::{Result, anyhow};
+use serde_json::Value;
+use std::io::Read;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+/// How long the stream may be silent, and how long it may run in all.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// No bytes for this long is a stall. Providers send keep-alive pings
+    /// (Anthropic) or think silently (reasoning models), so it is generous.
+    pub(crate) idle: Duration,
+    /// The whole answer, first byte to last.
+    pub(crate) total: Duration,
+}
+
+/// The limits every provider uses.
+pub(crate) const LIMITS: Limits = Limits {
+    idle: Duration::from_secs(5 * 60),
+    total: Duration::from_secs(20 * 60),
+};
+
+/// What the reader thread sends.
+#[derive(Debug)]
+pub(crate) enum Msg {
+    /// Bytes from the body.
+    Data(Vec<u8>),
+    /// The body ended cleanly.
+    Eof,
+    /// Reading the body failed.
+    Failed(String),
+}
+
+/// One server-sent event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Event {
+    /// The `event:` field, if the stream names its events.
+    pub(crate) name: Option<String>,
+    /// The `data:` lines, joined with newlines.
+    pub(crate) data: String,
+}
+
+/// What an accumulator wants after an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flow {
+    /// Keep reading.
+    Continue,
+    /// The stream said it is finished; stop reading.
+    Done,
+}
+
+/// Splits a byte stream into [`Event`]s, however it was chunked.
+#[derive(Debug, Default)]
+pub(crate) struct SseParser {
+    pending: Vec<u8>,
+    name: Option<String>,
+    data: Vec<String>,
+}
+
+impl SseParser {
+    /// Feeds `bytes`; returns the events they completed.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<Event> {
+        self.pending.extend_from_slice(bytes);
+        let mut events = Vec::new();
+        while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches(['\n', '\r']);
+            if let Some(event) = self.line(line) {
+                events.push(event);
+            }
+        }
+        events
+    }
+
+    /// The body ended: a final event with no blank line after it still
+    /// counts (the SSE specification would drop it, but a provider that
+    /// closes right after its last `data:` line has said everything).
+    pub(crate) fn finish(&mut self) -> Option<Event> {
+        if !self.pending.is_empty() {
+            let line = String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned();
+            if let Some(event) = self.line(line.trim_end_matches(['\n', '\r'])) {
+                return Some(event);
+            }
+        }
+        self.line("")
+    }
+
+    fn line(&mut self, line: &str) -> Option<Event> {
+        if line.is_empty() {
+            let name = self.name.take();
+            if self.data.is_empty() {
+                return None;
+            }
+            let data = std::mem::take(&mut self.data).join("\n");
+            return Some(Event { name, data });
+        }
+        if line.starts_with(':') {
+            return None;
+        }
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => self.name = Some(value.to_owned()),
+            "data" => self.data.push(value.to_owned()),
+            // `id`, `retry` and anything unknown are not used.
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The error for a stream that outran its overall cap.
+fn over_cap(who: &str, limits: Limits) -> anyhow::Error {
+    anyhow!(
+        "the {who} answer ran past its overall cap of {} s and was abandoned",
+        limits.total.as_secs()
+    )
+}
+
+/// Reads `rx` until an accumulator says [`Flow::Done`] or the body ends,
+/// giving each event to `on_event`. An idle stall, the overall cap, a failed
+/// read and a reader that vanished are errors naming `who`.
+pub(crate) fn run(
+    rx: &Receiver<Msg>,
+    who: &str,
+    limits: Limits,
+    mut on_event: impl FnMut(&Event) -> Result<Flow>,
+) -> Result<()> {
+    let started = Instant::now();
+    let mut parser = SseParser::default();
+    loop {
+        let left = limits.total.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(over_cap(who, limits));
+        }
+        let wait = limits.idle.min(left);
+        let msg = match rx.recv_timeout(wait) {
+            Ok(msg) => msg,
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(if wait < limits.idle {
+                    over_cap(who, limits)
+                } else {
+                    anyhow!(
+                        "the {who} stream went quiet: nothing for {} s (idle timeout), so the \
+                         answer was abandoned",
+                        limits.idle.as_secs_f32()
+                    )
+                });
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(anyhow!("the {who} stream reader stopped without an end"));
+            }
+        };
+        match msg {
+            Msg::Data(bytes) => {
+                for event in parser.push(&bytes) {
+                    if on_event(&event)? == Flow::Done {
+                        return Ok(());
+                    }
+                }
+            }
+            Msg::Eof => {
+                if let Some(event) = parser.finish() {
+                    on_event(&event)?;
+                }
+                return Ok(());
+            }
+            Msg::Failed(why) => {
+                return Err(anyhow!("the {who} stream broke: {why}"));
+            }
+        }
+    }
+}
+
+/// Posts `body` to `url` and starts reading the event stream. A non-200
+/// status is read whole and given to `http_error`; the key stays in
+/// `headers`, never in an error.
+pub(crate) fn open(
+    who: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+    http_error: fn(u16, &str) -> anyhow::Error,
+) -> Result<Receiver<Msg>> {
+    let agent = crate::http::agent(LIMITS);
+    let mut request = agent
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let mut response = request
+        .send(body.to_string())
+        .map_err(|e| anyhow!("could not reach the {who} API: {e}"))?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| anyhow!("reading the answer from {who}: {e}"))?;
+        return Err(http_error(status, &text));
+    }
+    let mut reader = response.into_body().into_reader();
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("forge-stream".to_owned())
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                let msg = match reader.read(&mut buf) {
+                    Ok(0) => Msg::Eof,
+                    Ok(n) => Msg::Data(buf[..n].to_vec()),
+                    Err(e) => Msg::Failed(e.to_string()),
+                };
+                let last = !matches!(msg, Msg::Data(_));
+                if tx.send(msg).is_err() || last {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| anyhow!("could not start the {who} stream reader: {e}"))?;
+    Ok(rx)
+}
+
+/// Prints how much has arrived, at most every few seconds, so a long answer
+/// shows life on the terminal (stderr, beside the loop's other notes).
+pub(crate) struct Progress {
+    who: String,
+    started: Instant,
+    last: Option<Instant>,
+}
+
+impl Progress {
+    /// A meter for `who`'s answer, started now.
+    pub(crate) fn new(who: &str) -> Self {
+        Self {
+            who: who.to_owned(),
+            started: Instant::now(),
+            last: None,
+        }
+    }
+
+    /// Notes that `chars` of answer text have arrived.
+    pub(crate) fn update(&mut self, chars: usize) {
+        const EVERY: Duration = Duration::from_secs(5);
+        let now = Instant::now();
+        if self
+            .last
+            .is_some_and(|last| now.duration_since(last) < EVERY)
+        {
+            return;
+        }
+        self.last = Some(now);
+        eprintln!(
+            "  {}: writing... {chars} chars so far ({} s)",
+            self.who,
+            self.started.elapsed().as_secs()
+        );
+    }
+}
+
+/// A provider's mid-stream `error` object as one sentence.
+pub(crate) fn stream_error(who: &str, value: &Value, kind: &str, message: &str) -> anyhow::Error {
+    let kind = value
+        .pointer(kind)
+        .and_then(Value::as_str)
+        .unwrap_or("error");
+    let message = value
+        .pointer(message)
+        .and_then(Value::as_str)
+        .unwrap_or("no message");
+    anyhow!(
+        "the {who} stream failed part-way through the answer ({}): {}",
+        crate::http::bounded(kind),
+        crate::http::bounded(message)
+    )
+}
+
+/// Parses an event's data as JSON, or says which event was malformed.
+pub(crate) fn json_data(who: &str, event: &Event) -> Result<Value> {
+    serde_json::from_str(&event.data).map_err(|e| {
+        anyhow!(
+            "the {who} stream sent an event that is not JSON ({e}): {}",
+            crate::http::bounded(&event.data)
+        )
+    })
+}
+
+/// Test helper: a channel holding `body` cut into `size`-byte chunks, with
+/// an end marker when `eof`. The sender is returned too, so without `eof`
+/// the channel stays connected and looks like a stall.
+#[cfg(test)]
+pub(crate) fn canned(body: &str, size: usize, eof: bool) -> (mpsc::Sender<Msg>, Receiver<Msg>) {
+    let (tx, rx) = mpsc::channel();
+    for chunk in body.as_bytes().chunks(size.max(1)) {
+        // The receiver is alive in this function's caller, so a send
+        // cannot fail; there is nothing useful to do if it did.
+        drop(tx.send(Msg::Data(chunk.to_vec())));
+    }
+    if eof {
+        drop(tx.send(Msg::Eof));
+    }
+    (tx, rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::ensure;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    fn collect(body: &str, size: usize) -> Result<Vec<Event>> {
+        let (_tx, rx) = canned(body, size, true);
+        let mut got = Vec::new();
+        run(&rx, "Test", LIMITS, |event| {
+            got.push(event.clone());
+            Ok(Flow::Continue)
+        })?;
+        Ok(got)
+    }
+
+    #[test]
+    fn events_survive_any_chunking_crlf_comments_and_multiline_data() -> Result<()> {
+        let body = ": ping\r\nevent: a\r\ndata: one\r\n\r\ndata: x\ndata: y\n\nevent: lonely\n\ndata:tight\n\n";
+        let whole = collect(body, body.len())?;
+        ensure!(whole.len() == 3, "three events: {whole:?}");
+        ensure!(
+            whole[0]
+                == Event {
+                    name: Some("a".to_owned()),
+                    data: "one".to_owned()
+                },
+            "the named event: {whole:?}"
+        );
+        ensure!(whole[1].data == "x\ny", "data lines joined: {whole:?}");
+        ensure!(
+            whole[2].data == "tight",
+            "no space after the colon: {whole:?}"
+        );
+        for size in [1, 2, 3, 5, 7] {
+            let cut = collect(body, size)?;
+            ensure!(
+                cut == whole,
+                "chunks of {size} bytes changed the events: {cut:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_multibyte_character_split_across_chunks_is_intact() -> Result<()> {
+        let body = "data: caf\u{e9} \u{1F3A8}\n\n";
+        for size in 1..6 {
+            let got = collect(body, size)?;
+            ensure!(
+                got.len() == 1 && got[0].data == "caf\u{e9} \u{1F3A8}",
+                "chunks of {size}: {got:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_last_event_with_no_blank_line_still_counts() -> Result<()> {
+        let got = collect("data: one\n\ndata: last", 3)?;
+        ensure!(
+            got.len() == 2 && got[1].data == "last",
+            "the unterminated event: {got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_silent_stream_stops_at_the_idle_deadline() -> Result<()> {
+        let (_tx, rx) = canned("data: hi\n\n", 4, false);
+        let limits = Limits {
+            idle: Duration::from_millis(80),
+            total: Duration::from_secs(30),
+        };
+        let started = Instant::now();
+        let mut seen = 0;
+        let got = run(&rx, "Test", limits, |_| {
+            seen += 1;
+            Ok(Flow::Continue)
+        });
+        ensure!(seen == 1, "the event before the stall arrived: {seen}");
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("idle timeout")),
+            "the stall is an idle timeout: {got:?}"
+        );
+        ensure!(
+            started.elapsed() < Duration::from_secs(5),
+            "it gave up at the idle deadline, not the cap"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_trickle_that_never_ends_hits_the_overall_cap() -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let feeder = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if tx.send(Msg::Data(b": keep-alive\n".to_vec())).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let limits = Limits {
+            idle: Duration::from_secs(10),
+            total: Duration::from_millis(150),
+        };
+        let got = run(&rx, "Test", limits, |_| Ok(Flow::Continue));
+        drop(rx);
+        ensure!(feeder.join().is_ok(), "the feeder thread panicked");
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("overall cap")),
+            "never idle, so the cap ends it: {got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_broken_or_vanished_reader_is_an_error() -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Msg::Failed("connection reset".to_owned()))?;
+        let broke = run(&rx, "Test", LIMITS, |_| Ok(Flow::Continue));
+        ensure!(
+            broke
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("connection reset")),
+            "{broke:?}"
+        );
+        let (tx, rx) = mpsc::channel::<Msg>();
+        drop(tx);
+        let gone = run(&rx, "Test", LIMITS, |_| Ok(Flow::Continue));
+        ensure!(gone.is_err(), "a reader that vanished is an error");
+        Ok(())
+    }
+
+    /// A one-shot loopback server: reads the request head, answers with
+    /// `status`, writes `pieces` with a pause between them, then holds the
+    /// socket for `hold` before closing it.
+    fn serve(status: &'static str, pieces: Vec<&'static str>, hold: Duration) -> Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/v1/stream", listener.local_addr()?);
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => seen.extend_from_slice(&buf[..n]),
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n"
+            );
+            drop(socket.write_all(head.as_bytes()));
+            for piece in pieces {
+                drop(socket.write_all(piece.as_bytes()));
+                drop(socket.flush());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(hold);
+        });
+        Ok(url)
+    }
+
+    fn no_mapping(status: u16, text: &str) -> anyhow::Error {
+        anyhow!("mapped {status}: {text}")
+    }
+
+    #[test]
+    fn open_streams_a_loopback_answer_in_pieces() -> Result<()> {
+        let url = serve(
+            "200 OK",
+            vec!["data: on", "e\n\nda", "ta: two\n\n"],
+            Duration::ZERO,
+        )?;
+        let rx = open(
+            "Test",
+            &url,
+            &[("x-key", "not-a-real-key")],
+            &serde_json::json!({}),
+            no_mapping,
+        )?;
+        let mut got = Vec::new();
+        run(&rx, "Test", LIMITS, |event| {
+            got.push(event.data.clone());
+            Ok(Flow::Continue)
+        })?;
+        ensure!(got == ["one", "two"], "events over a real socket: {got:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn open_maps_a_non_200_answer_through_the_providers_error() -> Result<()> {
+        let url = serve("429 Too Many Requests", vec!["slow down"], Duration::ZERO)?;
+        let got = open("Test", &url, &[], &serde_json::json!({}), no_mapping);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("mapped 429: slow down")),
+            "{:?}",
+            got.as_ref().err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_loopback_server_that_goes_quiet_hits_the_idle_deadline() -> Result<()> {
+        let url = serve("200 OK", vec!["data: one\n\n"], Duration::from_secs(3))?;
+        let rx = open("Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let limits = Limits {
+            idle: Duration::from_millis(300),
+            total: Duration::from_secs(30),
+        };
+        let started = Instant::now();
+        let got = run(&rx, "Test", limits, |_| Ok(Flow::Continue));
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("idle timeout")),
+            "{got:?}"
+        );
+        ensure!(
+            started.elapsed() < Duration::from_secs(2),
+            "ended at the idle deadline, not when the server closed"
+        );
+        Ok(())
+    }
+}

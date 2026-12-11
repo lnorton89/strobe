@@ -23,15 +23,19 @@
 //! - **Reply**: the text blocks joined. A `refusal` or a `max_tokens` stop is
 //!   an error naming it.
 //!
-//! Requests are not streamed: the client waits up to [`TIMEOUT`] for one
-//! answer, and `max_tokens` leaves room for the thinking and a whole
-//! shader.
+//! The answer is **streamed** (`"stream": true`, server-sent events, D864):
+//! `content_block_start`, `content_block_delta` (`text_delta`,
+//! `thinking_delta`, `signature_delta`) and `message_delta` are assembled
+//! into the same content blocks a blocking reply holds, `message_stop` ends
+//! it, and an `error` event or a stream that ends without `message_stop` is
+//! an error. `max_tokens` leaves room for the thinking and a whole shader.
 
 use crate::author::{Author, Part};
 use crate::http;
+use crate::stream::{self, Event, Flow, Progress};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
 
 /// The endpoint.
 const URL: &str = "https://api.anthropic.com/v1/messages";
@@ -43,8 +47,6 @@ const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 const KEY_VAR: &str = "ANTHROPIC_API_KEY";
 /// Room for thinking and a whole scene.
 const MAX_TOKENS: u32 = 32_000;
-/// How long one answer may take.
-const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// A conversation with one Claude model.
 pub(crate) struct Anthropic {
@@ -52,7 +54,6 @@ pub(crate) struct Anthropic {
     model: String,
     system: String,
     messages: Vec<Value>,
-    agent: ureq::Agent,
 }
 
 impl Anthropic {
@@ -70,7 +71,6 @@ impl Anthropic {
             model: model.to_owned(),
             system: String::new(),
             messages: Vec::new(),
-            agent: http::agent(TIMEOUT),
         })
     }
 }
@@ -110,6 +110,7 @@ pub(crate) fn body(model: &str, system: &str, messages: &[Value]) -> Value {
         "system": system,
         "messages": messages,
         "output_config": { "effort": "high" },
+        "stream": true,
     });
     if takes_fallbacks(model)
         && let Some(object) = body.as_object_mut()
@@ -119,18 +120,10 @@ pub(crate) fn body(model: &str, system: &str, messages: &[Value]) -> Value {
     body
 }
 
-/// Reads a response: its content blocks (to replay) and its text, or an
-/// error saying why there is no usable answer.
-pub(crate) fn read_response(status: u16, text: &str) -> Result<(Value, String)> {
-    let value = http::parse_json(status, text)?;
-    if status != 200 {
-        return Err(http::api_error(
-            status,
-            &value,
-            "/error/type",
-            "/error/message",
-        ));
-    }
+/// Judges a whole message, built by hand from a stream: its content blocks
+/// (to replay) and its text, or an error saying why there is no usable
+/// answer.
+pub(crate) fn read_message(value: &Value) -> Result<(Value, String)> {
     match value.get("stop_reason").and_then(Value::as_str) {
         Some("refusal") => {
             let category = value
@@ -171,6 +164,155 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<(Value, String)> 
     Ok((blocks, text))
 }
 
+/// A non-200 answer as one sentence.
+fn http_error(status: u16, text: &str) -> anyhow::Error {
+    http::error_from_body(status, text, "/error/type", "/error/message")
+}
+
+/// A message being assembled from stream events.
+#[derive(Default)]
+struct Assembly {
+    blocks: Vec<Value>,
+    stop_reason: Option<String>,
+    category: Option<String>,
+    stopped: bool,
+    chars: usize,
+}
+
+impl Assembly {
+    /// Appends `piece` to the string field `field` of block `index`.
+    fn append(&mut self, index: usize, field: &str, piece: &str) -> Result<()> {
+        let Some(block) = self.blocks.get_mut(index).and_then(Value::as_object_mut) else {
+            return Err(anyhow!(
+                "the Anthropic stream sent a delta for block {index}, which was never started"
+            ));
+        };
+        let mut joined = block
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        joined.push_str(piece);
+        block.insert(field.to_owned(), Value::String(joined));
+        Ok(())
+    }
+
+    /// Takes one event.
+    fn event(&mut self, event: &Event) -> Result<Flow> {
+        let value = stream::json_data("Anthropic", event)?;
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .or(event.name.as_deref())
+            .unwrap_or_default();
+        match kind {
+            "content_block_start" => {
+                let index = block_index(&value)?;
+                if index != self.blocks.len() {
+                    return Err(anyhow!(
+                        "the Anthropic stream started block {index} when {} was next",
+                        self.blocks.len()
+                    ));
+                }
+                self.blocks.push(
+                    value
+                        .get("content_block")
+                        .cloned()
+                        .unwrap_or_else(|| json!({})),
+                );
+            }
+            "content_block_delta" => {
+                let index = block_index(&value)?;
+                let delta = value.get("delta").cloned().unwrap_or_else(|| json!({}));
+                let piece = |key: &str| delta.get(key).and_then(Value::as_str).unwrap_or_default();
+                match delta.get("type").and_then(Value::as_str) {
+                    Some("text_delta") => {
+                        self.chars += piece("text").len();
+                        self.append(index, "text", piece("text"))?;
+                    }
+                    Some("thinking_delta") => self.append(index, "thinking", piece("thinking"))?,
+                    Some("signature_delta") => {
+                        self.append(index, "signature", piece("signature"))?;
+                    }
+                    // Tool input and citations are not asked for, and a delta
+                    // kind this client does not know has nothing to replay.
+                    Some(_) | None => {}
+                }
+            }
+            "message_delta" => {
+                if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    self.stop_reason = Some(reason.to_owned());
+                }
+                let category = value
+                    .pointer("/delta/stop_details/category")
+                    .or_else(|| value.pointer("/stop_details/category"))
+                    .and_then(Value::as_str);
+                if let Some(category) = category {
+                    self.category = Some(category.to_owned());
+                }
+            }
+            "message_stop" => {
+                self.stopped = true;
+                return Ok(Flow::Done);
+            }
+            "error" => {
+                return Err(stream::stream_error(
+                    "Anthropic",
+                    &value,
+                    "/error/type",
+                    "/error/message",
+                ));
+            }
+            // `message_start` carries only the empty message and usage, a
+            // `ping` is a keep-alive, `content_block_stop` closes a block
+            // already complete, and a future event kind is skipped, as the
+            // API's versioning promises it may be.
+            _ => {}
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// The stream is over: the message, or why it is not usable.
+    fn finish(self) -> Result<(Value, String)> {
+        if !self.stopped {
+            return Err(anyhow!(
+                "the Anthropic stream ended before message_stop, so the answer is cut short \
+                 ({} chars of text had arrived)",
+                self.chars
+            ));
+        }
+        let mut message = json!({ "content": self.blocks, "stop_reason": self.stop_reason });
+        if let (Some(category), Some(object)) = (self.category, message.as_object_mut()) {
+            object.insert("stop_details".to_owned(), json!({ "category": category }));
+        }
+        read_message(&message)
+    }
+}
+
+/// The `index` of a block event.
+fn block_index(value: &Value) -> Result<usize> {
+    value
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .ok_or_else(|| anyhow!("the Anthropic stream sent a block event with no index"))
+}
+
+/// Reads a whole stream: the content blocks (to replay) and the text.
+pub(crate) fn read_stream(
+    rx: &Receiver<stream::Msg>,
+    limits: stream::Limits,
+    progress: &mut Progress,
+) -> Result<(Value, String)> {
+    let mut assembly = Assembly::default();
+    stream::run(rx, "Anthropic", limits, |event| {
+        let flow = assembly.event(event)?;
+        progress.update(assembly.chars);
+        Ok(flow)
+    })?;
+    assembly.finish()
+}
+
 impl Author for Anthropic {
     fn describe(&self) -> String {
         format!("Anthropic {}", self.model)
@@ -192,8 +334,8 @@ impl Author for Anthropic {
         if takes_fallbacks(&self.model) {
             headers.push(("anthropic-beta", FALLBACK_BETA));
         }
-        let outcome = http::post_json(&self.agent, "Anthropic", URL, &headers, &body)
-            .and_then(|(status, text)| read_response(status, &text));
+        let outcome = stream::open("Anthropic", URL, &headers, &body, http_error)
+            .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut Progress::new("Anthropic")));
         match outcome {
             Ok((blocks, text)) => {
                 self.messages
@@ -251,61 +393,216 @@ mod tests {
         Ok(())
     }
 
+    /// One SSE event as the API writes it.
+    fn sse(name: &str, data: &str) -> String {
+        format!("event: {name}\ndata: {data}\n\n")
+    }
+
+    fn start(index: usize, block: &str) -> String {
+        sse(
+            "content_block_start",
+            &format!(r#"{{"type":"content_block_start","index":{index},"content_block":{block}}}"#),
+        )
+    }
+
+    fn delta(index: usize, delta: &str) -> String {
+        sse(
+            "content_block_delta",
+            &format!(r#"{{"type":"content_block_delta","index":{index},"delta":{delta}}}"#),
+        )
+    }
+
+    fn end(reason: &str, details: &str) -> String {
+        sse(
+            "message_delta",
+            &format!(
+                r#"{{"type":"message_delta","delta":{{"stop_reason":"{reason}"{details}}},"usage":{{"output_tokens":9}}}}"#
+            ),
+        ) + &sse("message_stop", r#"{"type":"message_stop"}"#)
+    }
+
+    fn opening() -> String {
+        sse(
+            "message_start",
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"stop_reason":null}}"#,
+        ) + &sse("ping", r#"{"type":"ping"}"#)
+    }
+
+    /// Reads `body` cut into `size`-byte chunks, ended cleanly.
+    fn read(body: &str, size: usize) -> Result<(Value, String)> {
+        let (_tx, rx) = stream::canned(body, size, true);
+        read_stream(&rx, stream::LIMITS, &mut Progress::new("Test"))
+    }
+
+    fn normal() -> String {
+        opening()
+            + &start(0, r#"{"type":"thinking","thinking":"","signature":""}"#)
+            + &delta(0, r#"{"type":"thinking_delta","thinking":"Let me "}"#)
+            + &delta(0, r#"{"type":"thinking_delta","thinking":"think."}"#)
+            + &delta(0, r#"{"type":"signature_delta","signature":"EqQB"}"#)
+            + &sse(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":0}"#,
+            )
+            + &start(1, r#"{"type":"text","text":""}"#)
+            + &delta(1, r#"{"type":"text_delta","text":"<file name=\"main"}"#)
+            + &delta(1, r#"{"type":"text_delta","text":".glsl\">café "}"#)
+            + &delta(1, r#"{"type":"text_delta","text":"</file>"}"#)
+            + &sse(
+                "content_block_stop",
+                r#"{"type":"content_block_stop","index":1}"#,
+            )
+            + &end("end_turn", "")
+    }
+
     #[test]
-    fn a_response_gives_its_text_and_blocks_to_replay() -> Result<()> {
-        let text = r#"{"content":[{"type":"thinking","thinking":"","signature":"s"},{"type":"text","text":"Hello "},{"type":"text","text":"there"}],"stop_reason":"end_turn"}"#;
-        let (blocks, reply) = read_response(200, text)?;
-        ensure!(reply == "Hello there", "text joined: {reply}");
+    fn a_normal_answer_in_many_chunks_gives_its_text_and_blocks_to_replay() -> Result<()> {
+        let body = normal();
+        for size in [1, 3, 17, 64, body.len()] {
+            let (blocks, reply) = read(&body, size)?;
+            ensure!(
+                reply == "<file name=\"main.glsl\">caf\u{e9} </file>",
+                "chunks of {size}: text assembled: {reply}"
+            );
+            let blocks = blocks.as_array().cloned().unwrap_or_default();
+            ensure!(blocks.len() == 2, "both blocks kept for replay: {blocks:?}");
+            ensure!(
+                blocks[0]["thinking"] == "Let me think." && blocks[0]["signature"] == "EqQB",
+                "the thinking block with its signature, as the API asks it back: {blocks:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refusal_stop_names_its_category() -> Result<()> {
+        let body = opening()
+            + &end(
+                "refusal",
+                r#","stop_details":{"type":"refusal","category":"cyber"}"#,
+            );
+        let got = read(&body, 9);
         ensure!(
-            blocks.as_array().is_some_and(|b| b.len() == 3),
-            "every block kept for replay, thinking included: {blocks}"
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("refusal, category cyber")),
+            "{got:?}"
         );
         Ok(())
     }
 
     #[test]
-    fn errors_refusals_and_truncation_are_errors() -> Result<()> {
-        let api = read_response(
-            401,
-            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
-        );
+    fn a_max_tokens_stop_and_an_empty_answer_are_errors() -> Result<()> {
+        let cut = opening()
+            + &start(0, r#"{"type":"text","text":""}"#)
+            + &delta(0, r#"{"type":"text_delta","text":"<file"}"#)
+            + &end("max_tokens", "");
+        let got = read(&cut, 11);
         ensure!(
-            api.as_ref()
+            got.as_ref()
                 .err()
-                .is_some_and(|e| e.to_string().contains("authentication_error")),
-            "an API error names its type: {api:?}"
+                .is_some_and(|e| e.to_string().contains("cut off at max_tokens")),
+            "{got:?}"
         );
-        let refusal = read_response(
-            200,
-            r#"{"content":[],"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber"}}"#,
-        );
-        ensure!(
-            refusal
-                .as_ref()
-                .err()
-                .is_some_and(|e| e.to_string().contains("cyber")),
-            "a refusal names its category: {refusal:?}"
-        );
-        let cut = read_response(
-            200,
-            r#"{"content":[{"type":"text","text":"<file"}],"stop_reason":"max_tokens"}"#,
-        );
-        ensure!(cut.is_err(), "a cut-off answer is not used");
         // An answer with no text cannot be replayed (the API refuses an
         // assistant turn with empty content), so it is an error and the
         // user turn is taken back.
-        for empty in [
-            r#"{"content":[],"stop_reason":"end_turn"}"#,
-            r#"{"content":[{"type":"thinking","thinking":"hm","signature":"s"}],"stop_reason":"end_turn"}"#,
+        for body in [
+            opening() + &end("end_turn", ""),
+            opening()
+                + &start(0, r#"{"type":"thinking","thinking":"","signature":""}"#)
+                + &delta(0, r#"{"type":"thinking_delta","thinking":"hm"}"#)
+                + &end("end_turn", ""),
         ] {
-            let got = read_response(200, empty);
+            let got = read(&body, 13);
             ensure!(
                 got.as_ref()
                     .err()
                     .is_some_and(|e| e.to_string().contains("no text")),
-                "{empty}: an empty answer is not used: {got:?}"
+                "an empty answer is not used: {got:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_event_mid_stream_is_an_error_naming_its_type() -> Result<()> {
+        let body = opening()
+            + &start(0, r#"{"type":"text","text":""}"#)
+            + &delta(0, r#"{"type":"text_delta","text":"<file"}"#)
+            + &sse(
+                "error",
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            );
+        let got = read(&body, 7);
+        ensure!(
+            got.as_ref().err().is_some_and(|e| {
+                let text = e.to_string();
+                text.contains("part-way") && text.contains("overloaded_error")
+            }),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_truncated_stream_is_an_error_not_a_short_answer() -> Result<()> {
+        // The connection closes cleanly after some text but before
+        // message_stop: the answer must not be used as if it were whole.
+        let body = opening()
+            + &start(0, r#"{"type":"text","text":""}"#)
+            + &delta(0, r#"{"type":"text_delta","text":"<file name="}"#);
+        let got = read(&body, 10);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("before message_stop")),
+            "{got:?}"
+        );
+        // And one cut in the middle of an event's JSON.
+        let cut = &body[..body.len() - 20];
+        let got = read(cut, 10);
+        ensure!(got.is_err(), "a cut event is not an answer: {got:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stalled_stream_hits_the_idle_deadline() -> Result<()> {
+        let body = opening() + &start(0, r#"{"type":"text","text":""}"#);
+        let (_tx, rx) = stream::canned(&body, 32, false);
+        let limits = stream::Limits {
+            idle: std::time::Duration::from_millis(80),
+            total: std::time::Duration::from_secs(30),
+        };
+        let got = read_stream(&rx, limits, &mut Progress::new("Test"));
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("idle timeout")),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_200_answer_names_the_api_error() -> Result<()> {
+        let api = http_error(
+            401,
+            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+        );
+        ensure!(
+            api.to_string().contains("authentication_error"),
+            "an API error names its type: {api}"
+        );
+        let html = http_error(502, "<html>bad gateway</html>");
+        ensure!(html.to_string().contains("not JSON"), "{html}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_request_asks_for_a_stream() -> Result<()> {
+        let body = body("claude-opus-5-5", "s", &[]);
+        ensure!(body["stream"] == true, "stream: {body}");
         Ok(())
     }
 }

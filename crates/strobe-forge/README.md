@@ -149,5 +149,6 @@ IDs given here; a gap with no ID is by design, with its decision named.
   context unless `STROBE_REQUIRE_HEADLESS_GL` is set.
 - **`make` has not run against any real API yet.** The OpenAI and Google
   providers (D600) are tested with canned request and response bodies only;
-  requests are not streamed (backlog I-07).
+  answers are streamed (D864) and tested with canned streams and a
+  loopback server only (backlog I-07).
 - Not built for macOS yet: `strobe-gfx` has no CGL provider (backlog G-07).
