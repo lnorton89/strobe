@@ -474,3 +474,46 @@ The mini PC could not take the draft this time: it has no GitHub login
 for a draft's assets, and LIGHTNING was off the venue LAN. The
 playlist play-through, the audio replug, and fullscreen and back need a
 person at the machine and were not run for this release.
+
+## A playlist's precompile in the background (2026-12-11, commit c9f7ad66 plus D859, G-08)
+
+Machine: LIGHTNING (Windows 10, Radeon RX 580, AMD driver 31.0.21925.1001;
+ANGLE 2.1.25847 on D3D11, and on Vulkan). Binary: `release-fast`, `before`
+is master at `c9f7ad66`, `after` is that plus D859. Playlist: all 22 library
+scenes, one cue each (30 minute cues), `--no-resume`.
+
+```powershell
+$env:STROBE_LOG_STDERR=1; $env:STROBE_LOG="info"
+strobe.exe --library scenes --playlist g08.toml --no-resume --gl native|angle-d3d11|angle-vulkan   # 75 s, then killed
+```
+
+Precompile time is the log's "22 step(s) to compile" line to its
+"22 scene(s) compiled" line. The worst gap is the first `perf:` line's
+(the first minute, which holds the precompile and the first cue). The
+driver's shader cache was cold in rep 1 and warm in rep 2, so both are
+given. A gap from a busy PC shows in rep 1's native and Vulkan rows,
+before and after alike.
+
+| backend | rep | precompile before | after | worst gap before | after |
+|---|---|---:|---:|---:|---:|
+| ANGLE-D3D11 | 1 | 10.9 s | 4.0 s | 2,875 ms | 48 ms |
+| ANGLE-D3D11 | 2 | 5.7 s | 3.5 s | 1,671 ms | 43 ms |
+| ANGLE-Vulkan | 1 | 2.7 s | 2.3 s | 504 ms | 377 ms |
+| ANGLE-Vulkan | 2 | 0.75 s | 0.75 s | 54 ms | 56 ms |
+| native (AMD) | 1 | 4.5 s | 4.7 s | 718 ms | 715 ms |
+| native (AMD) | 2 | 0.74 s | 0.78 s | 49 ms | 58 ms |
+
+- ANGLE-D3D11 is where D859 matters: the precompile takes 36-63% as long
+  and the output no longer stops for it (1.7-2.9 s worst gap before, 43-48
+  ms after, 1 late frame in the minute against 19-23).
+- ANGLE-Vulkan has no parallel compile (it links in a few ms and defers
+  to the first draw), so it is unchanged beyond noise. Native AMD offers
+  it but compiles these scenes in under a second warm, so there is
+  nothing to see; the 0.4-0.7 s cold-run gaps are the same before and
+  after, so they are not the precompile.
+- The launch prerender (110 scenes: `scenes/` plus the Synesthesia
+  library found here; ANGLE-D3D11, no playlist, 75 s): before, it was
+  still running at the first minute's `perf:`, with a worst gap of
+  2,053 ms and 58 late frames; after, it finished in 32.4 s with a worst
+  gap of 587 ms and 74 late frames. The 587 ms is a scene's finish and
+  first draw, which still run on the frame (D555's cold gap).

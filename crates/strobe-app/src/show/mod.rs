@@ -38,4 +38,4 @@ pub mod start;
 pub mod view;
 pub mod watch;
 
-pub use run::{Env, FrameReport, Notice, PARKED, Phase, Show, StepReport, warm_size};
+pub use run::{Env, FrameReport, Notice, PARKED, Phase, Show, Step, StepReport, warm_size};
