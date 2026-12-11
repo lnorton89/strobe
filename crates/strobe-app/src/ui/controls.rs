@@ -2,7 +2,7 @@
 // Module:       strobe_app::ui::controls
 // Description:  One widget per scene control kind, written against the
 //               control bank: the value bar, the toggle switch, bang, XY
-//               pad, colour swatch and dropdown, the macro cards' slider rail, and
+//               pad, colour swatch and dropdown, a value bar the macro cards share, and
 //               the grouping of controls by UI_GROUP.
 //
 // Dependencies: egui; strobe-scene (ControlBank, ControlDef, ControlKind,
@@ -73,8 +73,8 @@
 //! - with the row focused, arrows move by 1% of the range (Shift: 0.1%,
 //!   Ctrl: 10%).
 //!
-//! The macro cards keep the [`rail`]: a click there still sets the value
-//! where it lands.
+//! The macro cards take the same bar and the same gestures (D862); their
+//! card, not the bar, carries the macro's name.
 //!
 //! Every value is checked for being finite before it is drawn or written.
 
@@ -86,9 +86,6 @@ use strobe_scene::control::{Bang, ControlBank, ControlDef, ControlKind, Mode};
 
 /// The xy pad's height in the side panel, in points.
 const PAD_HEIGHT: f32 = 108.0;
-
-/// The height of a slider rail's hit area.
-const RAIL_HEIGHT: f32 = 18.0;
 
 /// A value bar's corner radius: a step under the buttons', so
 /// a column of rows reads as rows.
@@ -214,146 +211,6 @@ pub struct RailOut {
     pub changed: bool,
     /// The operator asked for the default (double or middle click).
     pub reset: bool,
-}
-
-/// A horizontal slider rail. See the module docs for the interaction
-/// contract. `id_salt` must identify the control, not its position.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a rail is defined by exactly these; grouping them would only rename them"
-)]
-pub fn rail(
-    ui: &mut Ui,
-    theme: &Palette,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    width: f32,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-    default: f32,
-) -> (Response, RailOut) {
-    rail_at(
-        ui,
-        theme,
-        id_salt,
-        width,
-        RAIL_HEIGHT,
-        value,
-        (min, max, default),
-    )
-}
-
-/// [`rail`] with its hit height: `range` is the minimum, the maximum and
-/// the default.
-fn rail_at(
-    ui: &mut Ui,
-    theme: &Palette,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    width: f32,
-    height: f32,
-    value: &mut f32,
-    range: (f32, f32, f32),
-) -> (Response, RailOut) {
-    let (min, max, default) = range;
-    // The rail's identity comes from `id_salt`, not from where it was laid
-    // out, so a drag in progress stays with its control when the rows above
-    // it change (a group collapsing, a control appearing).
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.max(24.0), height), Sense::hover());
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with(("rail", id_salt)),
-            Sense::click_and_drag(),
-        )
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    let mut out = RailOut::default();
-    let span = max - min;
-    let usable = span.is_finite() && span.abs() > f32::EPSILON;
-
-    if usable {
-        let before = *value;
-        let shift = ui.input(|i| i.modifiers.shift);
-        if response.double_clicked() || response.middle_clicked() {
-            *value = default;
-            out.reset = true;
-        } else if (response.drag_started() || response.clicked()) && !shift {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                *value = min + t * span;
-            }
-        } else if response.dragged() {
-            let delta = response.drag_delta().x / rect.width() * span;
-            let delta = if shift { delta * 0.1 } else { delta };
-            if !shift && let Some(pos) = response.interact_pointer_pos() {
-                let t = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                *value = min + t * span;
-            } else {
-                *value += delta;
-            }
-        }
-        if response.has_focus() {
-            let (step, modifiers) = ui.input(|i| {
-                let mut step = 0.0_f32;
-                for key in [Key::ArrowLeft, Key::ArrowDown] {
-                    if i.key_pressed(key) {
-                        step -= 1.0;
-                    }
-                }
-                for key in [Key::ArrowRight, Key::ArrowUp] {
-                    if i.key_pressed(key) {
-                        step += 1.0;
-                    }
-                }
-                (step, i.modifiers)
-            });
-            if step != 0.0 {
-                *value += step * nudge_size(modifiers) * span;
-            }
-        }
-        *value = clamp_to(*value, min, max);
-        if (*value - before).abs() > f32::EPSILON || out.reset {
-            out.changed = true;
-        }
-    }
-
-    let t = fraction(*value, min, max);
-    let painter = ui.painter();
-    // A taller rail (the Controls page, D291) gets a thicker track and a
-    // larger handle, so a finger can see what it holds.
-    let big = height > RAIL_HEIGHT;
-    let track = Rect::from_center_size(
-        rect.center(),
-        Vec2::new(rect.width(), if big { 6.0 } else { 4.0 }),
-    );
-    let radius = CornerRadius::same(2);
-    painter.rect_filled(track, radius, theme::rgb(theme.control));
-    if usable {
-        let filled = Rect::from_min_max(
-            track.min,
-            egui::pos2(track.left() + track.width() * t, track.bottom()),
-        );
-        painter.rect_filled(filled, radius, theme::rgb(theme.accent));
-        // The default's tick: where "reset" goes.
-        let tick = fraction(default, min, max);
-        if (tick - t).abs() > 0.02 {
-            let x = track.left() + track.width() * tick;
-            painter.vline(
-                x,
-                rect.center().y - 4.0..=rect.center().y + 4.0,
-                Stroke::new(1.0, theme::rgb(theme.text_faint)),
-            );
-        }
-        let lit = response.hovered() || response.dragged() || response.has_focus();
-        let handle = egui::pos2(track.left() + track.width() * t, rect.center().y);
-        let grow = if big { 3.0 } else { 0.0 };
-        painter.circle_filled(
-            handle,
-            grow + if lit { 7.0 } else { 6.0 },
-            theme::rgb(if lit { theme.accent_hover } else { theme.text }),
-        );
-    }
-    widgets::focus_ring(ui, &response, CornerRadius::same(theme::RADIUS));
-    (response, out)
 }
 
 /// One float control drawn as a value bar (D510): what the row shows
@@ -1787,28 +1644,6 @@ mod tests {
         assert_eq!(decimals(0.0, f32::NAN), 0, "nonsense shows an integer");
     }
 
-    /// Runs one egui pass with `events` and reports what the rail did.
-    fn run_rail(
-        ctx: &egui::Context,
-        events: Vec<egui::Event>,
-        value: &mut f32,
-        default: f32,
-    ) -> (Rect, RailOut) {
-        let theme = crate::palette::fallback().clone();
-        let mut out = RailOut::default();
-        let mut rect = Rect::NOTHING;
-        let _ = crate::ui::testing::run(
-            ctx,
-            crate::ui::testing::input(Vec2::new(400.0, 200.0), events),
-            |ui| {
-                let (response, result) = rail(ui, &theme, 0_u8, 200.0, value, 0.0, 10.0, default);
-                rect = response.rect;
-                out = result;
-            },
-        );
-        (rect, out)
-    }
-
     fn press(pos: egui::Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos,
@@ -1816,65 +1651,6 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         }
-    }
-
-    #[test]
-    fn clicking_the_rail_sets_the_value_from_the_pointer() {
-        let ctx = egui::Context::default();
-        let mut value = 0.0;
-        let (rect, _) = run_rail(&ctx, Vec::new(), &mut value, 5.0);
-        let at = egui::pos2(rect.left() + rect.width() * 0.75, rect.center().y);
-        let _ = run_rail(
-            &ctx,
-            vec![egui::Event::PointerMoved(at), press(at, true)],
-            &mut value,
-            5.0,
-        );
-        let (_, out) = run_rail(&ctx, vec![press(at, false)], &mut value, 5.0);
-        assert!(
-            (value - 7.5).abs() < 0.2,
-            "a click at 75% set {value} (changed this frame: {})",
-            out.changed
-        );
-    }
-
-    #[test]
-    fn a_double_click_resets_to_the_default() {
-        let ctx = egui::Context::default();
-        let mut value = 9.0;
-        let (rect, _) = run_rail(&ctx, Vec::new(), &mut value, 2.0);
-        let at = rect.center();
-        let click = |ctx: &egui::Context, value: &mut f32| {
-            let _ = run_rail(
-                ctx,
-                vec![egui::Event::PointerMoved(at), press(at, true)],
-                value,
-                2.0,
-            );
-            run_rail(ctx, vec![press(at, false)], value, 2.0).1
-        };
-        let _ = click(&ctx, &mut value);
-        let out = click(&ctx, &mut value);
-        assert!(out.reset, "a second click in a row is a double click");
-        assert!(
-            (value - 2.0).abs() < f32::EPSILON,
-            "reset to the default: {value}"
-        );
-    }
-
-    #[test]
-    fn a_non_finite_value_is_repaired_not_propagated() {
-        let ctx = egui::Context::default();
-        let mut value = f32::NAN;
-        let (rect, _) = run_rail(&ctx, Vec::new(), &mut value, 1.0);
-        let at = egui::pos2(rect.left() + 10.0, rect.center().y);
-        let _ = run_rail(
-            &ctx,
-            vec![egui::Event::PointerMoved(at), press(at, true)],
-            &mut value,
-            1.0,
-        );
-        assert!(value.is_finite(), "the rail left {value} in a control");
     }
 
     /// Runs one egui pass at `time` with `events` and reports what a value

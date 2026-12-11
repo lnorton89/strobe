@@ -26,7 +26,8 @@
 //!   icon;
 //! - a **MIDI** or **OSC** tag with the controller that drives it, when one
 //!   does;
-//! - a widget fitted to the target: a rail for a slider or knob, a switch,
+//! - a widget fitted to the target: a value bar for a slider or knob (the
+//!   Controls rows' own, with their gestures, D862), a switch,
 //!   a trigger button, a dropdown, a colour swatch, or a button for a
 //!   command, a cue, a fav slot or a preset.
 //!
@@ -54,7 +55,7 @@ use egui::{CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use std::rc::Rc;
 use strobe_io::target::{Flat, State, flatten, locate_control};
 use strobe_io::{Macro, Resolution, Target};
-use strobe_scene::control::{ControlBank, ControlKind};
+use strobe_scene::control::{ControlBank, ControlKind, Mode};
 
 /// The most scene controls the stage 1 fallback shows.
 pub const MAX_MACROS: usize = 6;
@@ -66,6 +67,9 @@ const CELL_WIDTH: f32 = 168.0;
 /// a fader this long is still one movement of the hand, and three cards no
 /// longer sit at the left of an empty bar (UI_REVIEW, Play).
 const CELL_WIDEST: f32 = 360.0;
+
+/// The least a card's value bar is drawn, in points.
+const BAR_LEAST: f32 = 16.0;
 
 /// The height of the strip.
 pub const STRIP_HEIGHT: f32 = 60.0;
@@ -233,6 +237,10 @@ pub fn strip(ui: &mut Ui, theme: &Palette, strip: Strip<'_>, actions: &mut Vec<A
                         scene: scene.as_deref_mut(),
                         meta: meta.as_deref_mut(),
                         width,
+                        ask: Ask {
+                            hover: card.hover.as_deref(),
+                            intent: None,
+                        },
                     };
                     if let Some(chosen) = cell(ui, theme, card, reach, remote, view, actions) {
                         intent = Some((card.found.id, chosen));
@@ -270,11 +278,21 @@ enum Intent {
     Later,
 }
 
-/// The two banks, lent to one card at a time, and the card's width.
+/// The two banks, lent to one card at a time, the card's width, and what
+/// its control and the card around it say to each other.
 struct Reach<'a> {
     scene: Option<&'a mut ControlBank>,
     meta: Option<&'a mut ControlBank>,
     width: f32,
+    ask: Ask<'a>,
+}
+
+/// What a card's value bar shares with its card: the card's tooltip, which
+/// the bar (covering most of the card) must carry, and the menu choice the
+/// bar's own right-click menu made (D862).
+struct Ask<'a> {
+    hover: Option<&'a str>,
+    intent: Option<Intent>,
 }
 
 /// The stage 1 strip: the playing scene's first controls.
@@ -312,7 +330,7 @@ fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &m
                 ("macro-legacy", index),
                 |ui, width| {
                     header(ui, theme, "SCENE", &name, None, width);
-                    control_body(ui, theme, bank, index, None, width, view);
+                    control_body(ui, theme, bank, (index, None), width, (&mut *view, None));
                 },
             );
         }
@@ -445,7 +463,7 @@ fn cell(
     ui: &mut Ui,
     theme: &Palette,
     card: &Card,
-    reach: Reach<'_>,
+    mut reach: Reach<'_>,
     remote: &Remote,
     view: &mut UiState,
     actions: &mut Vec<Action>,
@@ -454,7 +472,6 @@ fn cell(
     let state = card.resolution.state;
     let usable = matches!(state, State::Resolved | State::Learning | State::Conflict);
     let flat = flatten(&found.target, &remote.engine.macros);
-    let mut chosen = None;
     let learning = remote
         .engine
         .is_learning_target(&Target::Macro { id: found.id });
@@ -512,31 +529,33 @@ fn cell(
                 );
             }
             let Ok(flat) = flat else { return };
-            body(ui, theme, &flat, reach, view, width, actions);
+            body(ui, theme, &flat, &mut reach, view, width, actions);
         },
     );
-    widgets::context_menu(&response, |ui| {
-        if widgets::menu_item(ui, None, "Learn a MIDI or OSC source", true).clicked() {
-            chosen = Some(Intent::Learn);
-            ui.close();
-        }
-        if widgets::menu_item(ui, None, "Move earlier", true).clicked() {
-            chosen = Some(Intent::Earlier);
-            ui.close();
-        }
-        if widgets::menu_item(ui, None, "Move later", true).clicked() {
-            chosen = Some(Intent::Later);
-            ui.close();
-        }
-        if widgets::menu_item(ui, None, "Unpin", true).clicked() {
-            chosen = Some(Intent::Unpin);
-            ui.close();
-        }
-    });
+    // The value bar has its own menu (it covers most of the card); what it
+    // chose counts as the card's.
+    let mut chosen = reach.ask.intent;
+    widgets::context_menu(&response, |ui| card_items(ui, &mut chosen));
     if let Some(text) = &card.hover {
         super::help::tooltip(response, text);
     }
     chosen
+}
+
+/// The entries every card's menu has: what to do with the macro.
+fn card_items(ui: &mut Ui, chosen: &mut Option<Intent>) {
+    let items = [
+        ("Learn a MIDI or OSC source", Intent::Learn),
+        ("Move earlier", Intent::Earlier),
+        ("Move later", Intent::Later),
+        ("Unpin", Intent::Unpin),
+    ];
+    for (label, intent) in items {
+        if widgets::menu_item(ui, None, label, true).clicked() {
+            *chosen = Some(intent);
+            ui.close();
+        }
+    }
 }
 
 /// The widget for a macro whose target is found.
@@ -544,23 +563,30 @@ fn body(
     ui: &mut Ui,
     theme: &Palette,
     flat: &Flat<'_>,
-    reach: Reach<'_>,
+    reach: &mut Reach<'_>,
     view: &mut UiState,
     width: f32,
     actions: &mut Vec<Action>,
 ) {
-    let Reach { scene, meta, .. } = reach;
     match flat.target {
         Target::Control { .. } | Target::Meta { .. } => {
-            let Ok(found) = locate_control(flat, scene.as_deref(), meta.as_deref()) else {
+            let Ok(found) = locate_control(flat, reach.scene.as_deref(), reach.meta.as_deref())
+            else {
                 return;
             };
             let bank = match found.bank {
-                strobe_io::target::BankId::Scene => scene,
-                strobe_io::target::BankId::Meta => meta,
+                strobe_io::target::BankId::Scene => reach.scene.as_deref_mut(),
+                strobe_io::target::BankId::Meta => reach.meta.as_deref_mut(),
             };
             if let Some(bank) = bank {
-                control_body(ui, theme, bank, found.index, found.component, width, view);
+                control_body(
+                    ui,
+                    theme,
+                    bank,
+                    (found.index, found.component),
+                    width,
+                    (&mut *view, Some(&mut reach.ask)),
+                );
             }
         }
         Target::Command { id } => {
@@ -595,17 +621,19 @@ fn body(
     }
 }
 
-/// The widget for one control, sized for a card. `component` picks one
-/// channel of a pad or colour.
+/// The widget for one control, sized for a card. `at` is the control's
+/// index and the channel of a pad or colour it drives; `with` is the view,
+/// and the card's say when there is a card (the stage 1 strip has none).
 fn control_body(
     ui: &mut Ui,
     theme: &Palette,
     bank: &mut ControlBank,
-    index: usize,
-    component: Option<usize>,
+    at: (usize, Option<usize>),
     width: f32,
-    view: &mut UiState,
+    with: (&mut UiState, Option<&mut Ask<'_>>),
 ) {
+    let (index, component) = at;
+    let (view, ask) = with;
     let defs = bank.shared_defs();
     let Some(def) = defs.get(index) else {
         return;
@@ -621,38 +649,51 @@ fn control_body(
             } else {
                 default
             };
-            let places = controls::decimals(min, max);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{value:.places$}"))
-                        .monospace()
-                        .size(11.0)
-                        .color(theme::rgb(theme.text_muted)),
-                );
-            });
-            let (rail, out) = controls::rail(
-                ui,
-                theme,
-                ("macro", index, c),
-                width,
-                &mut value,
+            let eased = bank
+                .output(index)
+                .and_then(|output| output.get(c))
+                .copied()
+                .unwrap_or(value);
+            let (output, unit) = bar_output(def.kind, eased);
+            let name = super::cache::display_name(&def.name);
+            // The card's header says what the macro is; the bar is the value
+            // and its gestures, as a row's (D862).
+            let spec = controls::Bar {
+                label: "",
                 min,
                 max,
                 default,
-            );
-            super::widgets::describe_slider(
-                &rail,
-                ui.is_enabled(),
-                &super::cache::display_name(&def.name),
-                f64::from(value),
-            );
-            write_rail(
-                bank,
-                index,
-                component,
-                out.reset,
-                out.changed.then_some(value),
-            );
+                output,
+                unit,
+                tag: None,
+                mark: None,
+                // The finger-sized bar, or what is left under the header and a
+                // conflict's sentence: the bar is never cut off by its card.
+                height: controls::Scale::Touch
+                    .bar_height(theme::density())
+                    .min(ui.available_height())
+                    .max(BAR_LEAST),
+            };
+            // As a row's: the bank's definitions are in the identity, so a
+            // number being typed does not outlive a scene change (D858).
+            let identity = (index, c, &def.name, defs.as_ptr() as usize);
+            let (response, out) = controls::bar(ui, theme, identity, &spec, &mut value);
+            super::widgets::describe_slider(&response, ui.is_enabled(), &name, f64::from(value));
+            let modified = (value - default).abs() > (max - min).abs() * 0.001;
+            let mut reset = out.reset;
+            if let Some(ask) = ask {
+                widgets::context_menu(&response, |ui| {
+                    if widgets::menu_item(ui, Some(Icon::Reset), "Reset to the default", modified)
+                        .clicked()
+                    {
+                        reset = true;
+                        ui.close();
+                    }
+                    card_items(ui, &mut ask.intent);
+                });
+                bar_tip(&response, def, &spec, ask.hover);
+            }
+            write_rail(bank, index, component, reset, out.changed.then_some(value));
         }
         (ControlKind::Toggle { .. }, _) => {
             let on = def.normalize(0, target[0]) >= 0.5;
@@ -714,6 +755,45 @@ fn control_body(
             }
         }
     }
+}
+
+/// What a card's bar draws as its smoothed output, and said after its
+/// number: a speed control's output is a running phase, not a value on its
+/// range, so it gets no line and a rate's unit (as a row's, D510).
+fn bar_output(kind: ControlKind, eased: f32) -> (Option<f32>, &'static str) {
+    match kind {
+        ControlKind::Slider(mode) | ControlKind::Knob(mode) => match mode {
+            Mode::Plain | Mode::Smooth => (Some(eased), ""),
+            Mode::Speed | Mode::Traveler => (None, " /s"),
+        },
+        ControlKind::Xy(_) | ControlKind::Color { .. } => (Some(eased), ""),
+        ControlKind::Toggle { .. } | ControlKind::Bang(_) | ControlKind::Dropdown { .. } => {
+            (None, "")
+        }
+    }
+}
+
+/// A card's bar tooltip: the control's description, its range and default,
+/// and what drives the macro (the card's own tooltip, which the bar covers).
+fn bar_tip(
+    response: &egui::Response,
+    def: &strobe_scene::control::ControlDef,
+    spec: &controls::Bar<'_>,
+    driven: Option<&str>,
+) {
+    let places = controls::decimals(spec.min, spec.max);
+    response.clone().on_hover_ui(|ui| {
+        if let Some(text) = &def.description {
+            ui.label(text);
+        }
+        ui.label(format!(
+            "{:.places$} to {:.places$}{}, default {:.places$}",
+            spec.min, spec.max, spec.unit, spec.default
+        ));
+        if let Some(text) = driven {
+            ui.label(text);
+        }
+    });
 }
 
 /// A target's label with its first letter upper-cased, for a button.
@@ -783,7 +863,7 @@ mod tests {
         let json = r#"{ "CONTROLS": [ { "NAME": "tint", "TYPE": "color", "DEFAULT": [0.2, 0.4, 0.6] } ] }"#;
         let mut bank = ControlBank::new(SceneDef::parse(json, "t")?.controls)?;
         bank.set(0, None, &[0.9, 0.9, 0.9]);
-        // A double-click on the rail of a card driving red.
+        // A double-click on the bar of a card driving red.
         write_rail(&mut bank, 0, Some(0), true, None);
         let target = bank.target(0).copied().unwrap_or_default();
         assert!(
@@ -798,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn cards_are_separate_id_scopes_so_their_rails_do_not_share_an_id() {
+    fn cards_are_separate_id_scopes_so_their_bars_do_not_share_an_id() {
         let ctx = egui::Context::default();
         let theme = crate::palette::fallback().clone();
         let mut scopes = Vec::new();
@@ -806,7 +886,7 @@ mod tests {
         let _ = crate::ui::testing::run(&ctx, raw, |ui| {
             for salt in [1_u32, 2] {
                 frame(ui, &theme, None, 100.0, ("macro-card", salt), |ui, _| {
-                    scopes.push(ui.scope_id().with(("rail", ("macro", 0_usize, 0_usize))));
+                    scopes.push(ui.scope_id().with(("bar", (0_usize, 0_usize))));
                 });
             }
         });
@@ -814,8 +894,97 @@ mod tests {
         assert_ne!(
             scopes.first(),
             scopes.get(1),
-            "two cards on one control index get different rail ids"
+            "two cards on one control index get different bar ids"
         );
+    }
+
+    /// A bank with one slider over 0..10, default 5.
+    fn slider_bank() -> Result<ControlBank> {
+        let json = r#"{ "CONTROLS": [ { "NAME": "swirl", "TYPE": "slider", "MIN": 0, "MAX": 10, "DEFAULT": 5 } ] }"#;
+        Ok(ControlBank::new(SceneDef::parse(json, "t")?.controls)?)
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// One pass of a card's control at `time`; returns the bar's rect.
+    fn run_card(
+        ctx: &egui::Context,
+        bank: &mut ControlBank,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Rect {
+        let theme = crate::palette::fallback().clone();
+        let mut view = UiState::ephemeral();
+        let mut rect = Rect::NOTHING;
+        let mut raw = crate::ui::testing::input(Vec2::new(400.0, 200.0), events);
+        raw.time = Some(time);
+        let _ = crate::ui::testing::run(ctx, raw, |ui| {
+            let response = frame(
+                ui,
+                &theme,
+                None,
+                300.0,
+                ("macro-card", 1_u32),
+                |ui, width| {
+                    control_body(ui, &theme, bank, (0, None), width, (&mut view, None));
+                },
+            );
+            rect = response.rect;
+        });
+        rect
+    }
+
+    #[test]
+    fn a_cards_bar_drags_relatively_and_a_double_click_resets_it() -> Result<()> {
+        let ctx = egui::Context::default();
+        let mut bank = slider_bank()?;
+        bank.set(0, Some(0), &[2.0]);
+        let card = run_card(&ctx, &mut bank, 0.0, Vec::new());
+        // The bar fills the test card's top (no header here); take hold far right of
+        // the value and move left a little: no jump to the pointer.
+        let y = card.top() + 20.0;
+        let mut at = egui::pos2(card.left() + card.width() * 0.9, y);
+        let _ = run_card(
+            &ctx,
+            &mut bank,
+            0.0,
+            vec![egui::Event::PointerMoved(at), button(at, true)],
+        );
+        let mut time = 0.0;
+        for _ in 0..8 {
+            time += 0.016;
+            at.x -= 4.0;
+            let _ = run_card(&ctx, &mut bank, time, vec![egui::Event::PointerMoved(at)]);
+        }
+        let _ = run_card(&ctx, &mut bank, time + 0.016, vec![button(at, false)]);
+        let held = bank.target(0).copied().unwrap_or_default()[0];
+        assert!(
+            held < 2.0 && held > 0.0,
+            "a drag left moved 2.0 down by the drag, not to the pointer at 90%: {held}"
+        );
+        // A double click puts the default back.
+        let on = egui::pos2(card.center().x, y);
+        let mut time = 1.0;
+        for _ in 0..2 {
+            let _ = run_card(
+                &ctx,
+                &mut bank,
+                time,
+                vec![egui::Event::PointerMoved(on), button(on, true)],
+            );
+            let _ = run_card(&ctx, &mut bank, time + 0.04, vec![button(on, false)]);
+            time += 0.1;
+        }
+        let back = bank.target(0).copied().unwrap_or_default()[0];
+        assert!((back - 5.0).abs() < 1e-4, "reset to the default: {back}");
+        Ok(())
     }
 
     #[test]
