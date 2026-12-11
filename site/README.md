@@ -90,8 +90,9 @@ CI's `site` job (D552) runs `cargo xtask ci --strict site` from the
 repository root on every pull request that touches the site, the scenes or
 a crate the engine is built from: `npm ci`, lint, typecheck, the unit
 tests, `npm run build` (the engine included, built `--locked` and bound by
-`wasm-bindgen` at Cargo.lock's version) and `npm run test:play`. The rest of the
-Playwright suite runs by hand with `npm run test:e2e`. The same
+`wasm-bindgen` at Cargo.lock's version), the whole Playwright suite (D863:
+`npm run test:e2e` without the `/play` specs, which `STROBE_E2E_SKIP_PLAY=1`
+leaves out) and then `npm run test:play`. The same
 lane runs on a desk with `cargo xtask ci site`. Node is the release in
 `.nvmrc`.
 
@@ -111,6 +112,13 @@ builds the site for that address and deploys it as the account in
 `CLOUDFLARE_API_TOKEN` with Workers Scripts and Workers R2 Storage Edit),
 never the machine's wrangler login. `npm run deploy:cf:preview` uploads a
 version with its own preview URL instead.
+
+CI deploys too (D863): `.github/workflows/deploy-site.yml` runs when a release
+is published and from Actions > Deploy site > Run workflow, in the GitHub
+environment `site`. It needs two secrets there, `CLOUDFLARE_ACCOUNT_ID` and
+`CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit and Workers R2 Storage: Edit),
+which `npm run deploy:cf` reads from the environment when both are set; until
+they exist the run only prints a notice and skips.
 
 The export alone still works on any static host (`netlify.toml` describes a
 Netlify deploy, `npm run deploy`); there, Share falls back to links that

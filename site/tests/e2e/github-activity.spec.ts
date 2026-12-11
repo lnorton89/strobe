@@ -394,14 +394,19 @@ test.describe("the time window", () => {
   });
 
   test("offers a window shorter than the history, and 'All'", async ({ page }) => {
-    // This repository is a few weeks old, so `7 days` is the only fixed window
-    // shorter than its span. The others appear as it ages; a button selecting
-    // the same commits as the one beside it would not be a control.
+    // The fixed windows (7, 30, 90 days, a year...) appear as the repository
+    // ages, each only once it is shorter than the history: a button selecting
+    // the same commits as the one beside it would not be a control. So the
+    // count is not fixed. `7 days` is first, `All` is last and starts pressed,
+    // and nothing is offered twice.
+    const chips = feed(page).locator("[data-windows]").getByRole("button");
     await expect(windowChip(page, "All")).toHaveAttribute("aria-pressed", "true");
     await expect(windowChip(page, "7 days")).toBeVisible();
-    await expect(feed(page).locator("[data-windows]").getByRole("button")).toHaveCount(
-      2,
-    );
+    const labels = (await chips.allInnerTexts()).map((label) => label.trim());
+    expect(labels.length, "at least one window and All").toBeGreaterThanOrEqual(2);
+    expect(labels[0], "the shortest window comes first").toMatch(/^7 days\b/);
+    expect(labels.at(-1), "All comes last").toMatch(/^All\b/);
+    expect(new Set(labels).size, "no window is offered twice").toBe(labels.length);
   });
 
   test("narrowing the window narrows the log and the chart", async ({ page }) => {

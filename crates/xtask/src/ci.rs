@@ -33,7 +33,7 @@
 //! | `render` | Linux: the app on Xvfb, auto-controls on a window context, the scene library in both GLSL dialects, the corpus gate (D534) | `linux` |
 //! | `build` | Windows: the `release-fast` binaries, and with `--shipping` the fat-LTO `release` ones | `windows` |
 //! | `package` | Windows: the release zip from that build, unpacked outside the checkout and checked (D537) | `windows` |
-//! | `site` | the website (D552): `npm ci`, lint, typecheck and unit tests, the static build with the wasm engine (`wasm-bindgen` at Cargo.lock's version), and the Playwright smoke test of `/play` in Chromium | `site` |
+//! | `site` | the website (D552): `npm ci`, lint, typecheck and unit tests, the static build with the wasm engine (`wasm-bindgen` at Cargo.lock's version), and Playwright in Chromium: the whole suite (axe, overflow, navigation, release, console), then `/play` alone | `site` |
 //! | `conventions` | `cargo test -p strobe-conventions` | `docs` (a docs-only pull request) |
 //!
 //! `all` (the default) is `fmt lint check test deny generated render build package site`:
@@ -1619,6 +1619,9 @@ fn site_lane(steps: &mut Vec<Step>, machine: &Machine) {
     /// The variable `onnxruntime-node`'s install script reads to choose
     /// whether it downloads the CUDA execution provider (D569).
     const ONNXRUNTIME_CUDA: &str = "ONNXRUNTIME_NODE_INSTALL_CUDA";
+    /// The variable `site/playwright.config.ts` reads to leave the `/play`
+    /// specs out of a run, for the step that runs them on their own.
+    const SKIP_PLAY: &str = "STROBE_E2E_SKIP_PLAY";
     let Some(npm) = &machine.npm else {
         steps.push(Step::new(
             LANE,
@@ -1660,6 +1663,11 @@ fn site_lane(steps: &mut Vec<Step>, machine: &Machine) {
     // The Chromium build this Playwright pins: a download the first time,
     // nothing after. CI restores it from a cache keyed by that version.
     steps.push(Step::new(LANE, "chromium", npm_run(&["run", "browser"])).timeout(10));
+    // The rest of the suite first (axe in both themes, the 390 px overflow
+    // check, navigation, focus traps, the stubbed new release, no console
+    // errors), in parallel; then /play alone on one worker (D863).
+    let rest = npm_with(&["run", "test:e2e"], vec![(SKIP_PLAY, "1".to_owned())]);
+    steps.push(Step::new(LANE, "e2e", rest).timeout(15));
     steps.push(Step::new(LANE, "play e2e", npm_run(&["run", "test:play"])).timeout(10));
 }
 
@@ -2129,6 +2137,7 @@ mod tests {
                     "site unit",
                     "site build",
                     "site chromium",
+                    "site e2e",
                     "site play e2e"
                 ],
                 "{host:?}"

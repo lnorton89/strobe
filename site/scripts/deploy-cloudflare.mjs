@@ -10,7 +10,8 @@
  * script reads them from a file and hands them to its own wrangler child only.
  * The login file is never read or written.
  *
- * The file (default ~/.config/strobe/cloudflare.env, or STROBE_CLOUDFLARE_ENV)
+ * On GitHub Actions (D863) both names arrive as environment variables and are
+ * used instead of the file. Otherwise the file (default ~/.config/strobe/cloudflare.env, or STROBE_CLOUDFLARE_ENV)
  * holds two lines, and stays outside the repository:
  *
  *   CLOUDFLARE_ACCOUNT_ID=<the account's id>
@@ -42,18 +43,28 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!existsSync(FILE)) {
-  fail(
-    `no credentials file at ${FILE}.\nCreate it with CLOUDFLARE_ACCOUNT_ID=… and CLOUDFLARE_API_TOKEN=… (a token with Account > Workers Scripts > Edit) for the account to deploy to.`,
-  );
-}
+const KEYS = ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"];
 const credentials = {};
-for (const line of readFileSync(FILE, "utf8").split(/\r?\n/)) {
-  const match = /^\s*(CLOUDFLARE_ACCOUNT_ID|CLOUDFLARE_API_TOKEN)\s*=\s*(.+?)\s*$/.exec(line);
-  if (match) credentials[match[1]] = match[2].replace(/^["']|["']$/g, "");
-}
-for (const key of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]) {
-  if (!credentials[key]) fail(`${FILE} has no ${key}`);
+let source;
+if (KEYS.every((key) => process.env[key])) {
+  // GitHub Actions (.github/workflows/deploy-site.yml, D863): both names come
+  // from the `site` environment's secrets, and no file is read.
+  for (const key of KEYS) credentials[key] = process.env[key];
+  source = "the environment";
+} else {
+  if (!existsSync(FILE)) {
+    fail(
+      `no credentials file at ${FILE}.\nCreate it with CLOUDFLARE_ACCOUNT_ID=… and CLOUDFLARE_API_TOKEN=… (a token with Account > Workers Scripts > Edit) for the account to deploy to.`,
+    );
+  }
+  for (const line of readFileSync(FILE, "utf8").split(/\r?\n/)) {
+    const match = /^\s*(CLOUDFLARE_ACCOUNT_ID|CLOUDFLARE_API_TOKEN)\s*=\s*(.+?)\s*$/.exec(line);
+    if (match) credentials[match[1]] = match[2].replace(/^["']|["']$/g, "");
+  }
+  for (const key of KEYS) {
+    if (!credentials[key]) fail(`${FILE} has no ${key}`);
+  }
+  source = FILE;
 }
 // The site writes its own origin into canonical links and social-card URLs
 // at build time (lib/site.ts), and a plain local build names the test
@@ -93,7 +104,7 @@ const preview = process.argv.includes("--preview");
 const who = wrangler(["whoami"], { quiet: true });
 const account = /│\s*(.+?)\s*│\s*[0-9a-f]{32}\s*│/.exec(who.stdout ?? "")?.[1];
 console.log(
-  `deploy-cloudflare: account ${account ? `${account} (${credentials.CLOUDFLARE_ACCOUNT_ID})` : credentials.CLOUDFLARE_ACCOUNT_ID}, worker ${WORKER}`,
+  `deploy-cloudflare: credentials from ${source}, account ${account ? `${account} (${credentials.CLOUDFLARE_ACCOUNT_ID})` : credentials.CLOUDFLARE_ACCOUNT_ID}, worker ${WORKER}`,
 );
 
 // The bucket shared scenes are stored in (D527) is made on the first deploy;
