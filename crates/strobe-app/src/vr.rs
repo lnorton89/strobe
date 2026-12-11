@@ -30,9 +30,13 @@
 //!
 //! - **Opening** happens on the render thread with the context current,
 //!   after the program is compiled. A headset that is not there yet (SteamVR
-//!   not started, the headset asleep) is tried again every [`RETRY`], so
-//!   starting SteamVR after Strobe works. The first failure of an outage is
-//!   reported and the rest only logged. Once the runtime ends a session
+//!   not started, the headset asleep) is tried again after [`RETRY`], then
+//!   twice as long each time up to [`RETRY_CAP`], so starting SteamVR after
+//!   Strobe works. An open blocks the render thread (`xrCreateInstance` can
+//!   take seconds with SteamVR installed and no headset), so after
+//!   [`MAX_FAILURES`] failures in a row it is not tried again until the
+//!   context is rebuilt or Strobe restarted (D857). The first failure of an
+//!   outage is reported and the rest only logged. Once the runtime ends a session
 //!   (SteamVR closed, the headset lost), VR stays off: opening again would
 //!   start SteamVR again behind the operator's back.
 //! - **The output's look.** Immersive eyes go through a post stage each, so
@@ -64,8 +68,26 @@ use strobe_gfx::vr_label::Label;
 use strobe_gfx::{Post, ScenePlayer};
 use strobe_scene::meta::MetaValues;
 
-/// How long after a failed open the headset is tried again.
+/// How long after the first failed open the headset is tried again; each
+/// further failure doubles it (D857).
 const RETRY: Duration = Duration::from_secs(10);
+
+/// The longest wait between tries.
+const RETRY_CAP: Duration = Duration::from_secs(300);
+
+/// Failed opens in a row after which VR is not opened again, so a machine
+/// with SteamVR installed and no headset stops stalling the projector.
+const MAX_FAILURES: u32 = 5;
+
+/// How long to wait after the `failures`th failure in a row (at least 1)
+/// before opening again: [`RETRY`] doubled for each failure after the
+/// first, up to [`RETRY_CAP`].
+fn retry_after(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    RETRY
+        .checked_mul(1_u32 << doublings)
+        .map_or(RETRY_CAP, |wait| wait.min(RETRY_CAP))
+}
 
 /// Immersive mode's eye size against the runtime's recommendation, unless
 /// `--vr-scale` says otherwise. SteamVR's recommendation already follows
@@ -139,6 +161,9 @@ pub(crate) struct Vr {
     scale: f32,
     /// When an open last failed, so it is not tried every frame.
     failed_at: Option<Instant>,
+    /// Opens that failed in a row; it sets how long the next try waits, and
+    /// at [`MAX_FAILURES`] they stop (D857).
+    failures: u32,
     /// Whether this outage has been reported; until the next open succeeds,
     /// later failures are only logged.
     reported: bool,
@@ -193,6 +218,7 @@ impl Vr {
             placement,
             scale,
             failed_at: None,
+            failures: 0,
             reported: false,
             ended: false,
             pacing: false,
@@ -267,6 +293,7 @@ impl Vr {
     /// The context was rebuilt: open VR again on the new one at once.
     pub(crate) fn context_changed(&mut self) {
         self.failed_at = None;
+        self.failures = 0;
         self.pacing = false;
         // The new context starts with its own vsync.
         self.vsync_before = None;
@@ -292,13 +319,15 @@ impl Vr {
         let before = self.pacing;
         if gpu.output.is_none()
             && !self.ended
+            && self.failures < MAX_FAILURES
             && self
                 .failed_at
-                .is_none_or(|at| now.duration_since(at) >= RETRY)
+                .is_none_or(|at| now.duration_since(at) >= retry_after(self.failures))
         {
             match open(gpu, gl, caps) {
                 Ok(()) => {
                     self.failed_at = None;
+                    self.failures = 0;
                     // A new outage is said again.
                     self.reported = false;
                 }
@@ -389,6 +418,14 @@ impl Vr {
     /// Says an open or a frame failed, once loudly and then quietly.
     fn failed(&mut self, error: &str, now: Instant) {
         self.failed_at = Some(now);
+        self.failures = self.failures.saturating_add(1);
+        if self.failures >= MAX_FAILURES {
+            log::warn!(
+                "VR: {} failures in a row; not trying again until the context is rebuilt or \
+                 Strobe is restarted",
+                self.failures
+            );
+        }
         if self.reported {
             log::debug!("VR: {error}");
             return;
@@ -398,7 +435,7 @@ impl Vr {
             Failure::new(Subsystem::Context, "vr")
                 .message(error)
                 .action(format!(
-                    "the show goes on without the headset; trying again every {} s",
+                    "the show goes on without the headset; trying again in {} s, then less often",
                     RETRY.as_secs()
                 )),
         );

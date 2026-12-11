@@ -697,6 +697,9 @@ struct Running {
     pending_drops: Vec<PathBuf>,
     /// The watched drop folder, while it is watched (D712).
     watch: Option<crate::watch::Watch>,
+    /// A drop folder being checked on its own thread (D857); it becomes
+    /// [`Self::watch`] when the check passes.
+    pending_watch: Option<PendingWatch>,
     /// The folder stamp of the live scene, taken before it was read, so it
     /// can be parked with the prerendered ones when it is replaced (D542).
     live_stamp: Option<Stamp>,
@@ -1094,15 +1097,14 @@ impl Running {
         let synesthesia = Synesthesia::detect(cli.no_synesthesia);
         let imports_dir = import::imports_dir(&library.dir);
         log::info!("Shadertoy imports go to {}", imports_dir.display());
-        // The watched drop folder (D712): checked as Settings checks it; a
-        // saved one that is gone is not watched, and the setting stays.
-        let watch = start_watch(&mut ui_state.drop_folder, &library.dir, &imports_dir);
+        // The watched drop folder (D712): checked as Settings checks it, on
+        // the watch's own thread (D857); a saved one that is gone is not
+        // watched, and the setting stays. Its scenes are listed when the
+        // check passes.
+        let pending_watch =
+            start_watch(&mut ui_state.drop_folder, &library.dir, &imports_dir, false);
         library.list_others(
-            &scene_folder_dirs(
-                &ui_state.scene_folders.folders,
-                &imports_dir,
-                watch.as_ref().map(crate::watch::Watch::dir),
-            ),
+            &scene_folder_dirs(&ui_state.scene_folders.folders, &imports_dir, None),
             synesthesia.shown(ui_state.synesthesia.show),
         );
         ui_state.scene_folders.status = library.folders.iter().map(Listed::note).collect();
@@ -1235,7 +1237,8 @@ impl Running {
             pending_cue_import: CueImport::default(),
             pack: None,
             pending_drops: Vec::new(),
-            watch,
+            watch: None,
+            pending_watch,
             live_stamp: None,
             prerender_next: Instant::now(),
             thumbnail_next: Instant::now(),
@@ -3067,14 +3070,23 @@ impl Running {
         }
         // Apply on the folder already watched keeps the watch, and with it
         // whatever is arriving there now (a new watch takes all as seen).
-        let wanted = crate::library::resolve(Path::new(folder.trim()));
+        // Compared as typed: nothing here asks the file system (D857).
+        let wanted = Path::new(folder.trim());
         if self
             .watch
             .as_ref()
-            .is_some_and(|watch| intake::same_dir(watch.dir(), &wanted))
+            .is_some_and(|watch| watch.requested() == wanted || watch.dir() == wanted)
         {
+            self.pending_watch = None;
             state.enabled = true;
             state.refused = false;
+            return;
+        }
+        if self
+            .pending_watch
+            .as_ref()
+            .is_some_and(|pending| pending.watch.requested() == wanted)
+        {
             return;
         }
         let mut trial = crate::ui::state::DropFolderState {
@@ -3082,17 +3094,50 @@ impl Running {
             enabled: true,
             ..crate::ui::state::DropFolderState::default()
         };
-        let watch = start_watch(&mut trial, &self.library.dir, &self.imports_dir);
+        let pending = start_watch(&mut trial, &self.library.dir, &self.imports_dir, true);
         state.note = trial.note;
         state.refused = trial.refused;
-        let Some(watch) = watch else {
+        // A watch running goes on until the new one passes its check.
+        self.pending_watch = pending;
+    }
+
+    /// Takes the answer of the drop folder's check when it has come
+    /// (D857): a folder that passed replaces any watch running, is saved
+    /// when it came from Settings, and has its scenes listed; one refused
+    /// changes nothing but the line.
+    fn poll_pending_watch(&mut self) {
+        let Some(pending) = self.pending_watch.as_mut() else {
             return;
         };
-        state.folder.clone_from(&trial.folder);
-        state.draft = trial.folder;
-        state.enabled = true;
-        self.watch = Some(watch);
-        self.relist_library();
+        let Some(answer) = pending.watch.started() else {
+            return;
+        };
+        let Some(pending) = self.pending_watch.take() else {
+            return;
+        };
+        let state = &mut self.ui_state.drop_folder;
+        match answer {
+            Ok(dir) => {
+                log::info!("drop folder: watching {}", dir.display());
+                state.note = format!(
+                    "Watching {}. New exports are imported and new scenes listed.",
+                    dir.display()
+                );
+                state.refused = false;
+                if pending.apply {
+                    state.folder.clone_from(&pending.folder);
+                    state.draft = pending.folder;
+                    state.enabled = true;
+                }
+                self.watch = Some(pending.watch);
+                self.relist_library();
+            }
+            Err(why) => {
+                log::warn!("drop folder: not watching: {why}");
+                state.note = format!("Not watching: {why}");
+                state.refused = true;
+            }
+        }
     }
 
     /// Lists Synesthesia's scenes after the library's own, or stops, as the
@@ -3864,6 +3909,7 @@ impl Running {
     /// export joins the batch import, and a new scene folder is listed
     /// where it is, with one banner.
     fn poll_watch(&mut self, now: Instant) {
+        self.poll_pending_watch();
         let Some(watch) = self.watch.as_mut() else {
             return;
         };
@@ -7342,37 +7388,53 @@ fn scene_folder_dirs(folders: &[String], imports: &Path, drop: Option<&Path>) ->
     dirs
 }
 
-/// Starts watching the drop folder `state` names when it is switched on
-/// and passes [`intake::check_drop_folder`] (D712), and sets its line. A
-/// folder refused here is not watched, and the setting stays as it was,
-/// so a drive plugged in later can be switched on again.
+/// A drop folder being checked on the watch's own thread (D857).
+#[derive(Debug)]
+struct PendingWatch {
+    watch: crate::watch::Watch,
+    /// The folder as typed, trimmed.
+    folder: String,
+    /// It came from Settings, so it is saved when accepted; a saved one
+    /// read at launch is already.
+    apply: bool,
+}
+
+/// Starts watching the drop folder `state` names when it is switched on,
+/// and sets its line to "Checking". The folder is checked by
+/// [`intake::check_drop_folder`] (D712) and first read on the watch's own
+/// thread, so a share that does not answer never holds up the UI
+/// (D857); `poll_pending_watch` takes the answer. A folder
+/// refused is not watched, and the setting stays as it was, so a drive
+/// plugged in later can be switched on again.
 fn start_watch(
     state: &mut crate::ui::state::DropFolderState,
     library: &Path,
     imports: &Path,
-) -> Option<crate::watch::Watch> {
+    apply: bool,
+) -> Option<PendingWatch> {
     state.refused = false;
     if !state.enabled {
         state.note = "Not watching.".to_string();
         return None;
     }
-    let dir = crate::library::resolve(Path::new(state.folder.trim()));
-    let checked = intake::check_drop_folder(&dir, library, imports).and_then(|dir| {
-        crate::watch::Watch::start(&dir, Instant::now())
-            .map_err(|error| format!("{} cannot be read: {error}.", dir.display()))
+    let folder = state.folder.trim().to_string();
+    let (library, imports) = (library.to_path_buf(), imports.to_path_buf());
+    let check: crate::watch::Checker = Box::new(move |typed| {
+        let dir = crate::library::resolve(typed);
+        intake::check_drop_folder(&dir, &library, &imports)
     });
-    match checked {
+    match crate::watch::Watch::begin(Path::new(&folder), Instant::now(), check) {
         Ok(watch) => {
-            log::info!("drop folder: watching {}", watch.dir().display());
-            state.note = format!(
-                "Watching {}. New exports are imported and new scenes listed.",
-                watch.dir().display()
-            );
-            Some(watch)
+            state.note = format!("Checking {folder}...");
+            Some(PendingWatch {
+                watch,
+                folder,
+                apply,
+            })
         }
-        Err(why) => {
-            log::warn!("drop folder: not watching: {why}");
-            state.note = format!("Not watching: {why}");
+        Err(error) => {
+            log::warn!("drop folder: not watching: {error}");
+            state.note = format!("Not watching: the watch could not be started: {error}.");
             state.refused = true;
             None
         }

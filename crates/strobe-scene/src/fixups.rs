@@ -103,14 +103,16 @@ pub fn passindex_float_compares(source: &str) -> Cow<'_, str> {
 /// unsigned literal, and an exponent that is an integer literal other than
 /// 1 or -1 (`pow(x, 2.0)`), which compilers expand into multiplications;
 /// and any `pow` in a `const` declaration, whose initializer must be a
-/// constant expression that a call to `strobe_pow` is not (D740).
+/// constant expression that a call to `strobe_pow` is not (D740), or in
+/// the body of a `#define` that a `const` declaration names, which expands
+/// into one (D857).
 /// Nested calls are each rewritten, comments are copied, the arguments keep
 /// their order and no newline is added, so lines still map.
 pub fn pow_as_strobe_pow(source: &str) -> Cow<'_, str> {
     if !source.contains("pow") {
         return Cow::Borrowed(source);
     }
-    let rewritten = rewrite_pows(source);
+    let rewritten = rewrite_pows(source, &const_macro_bodies(source));
     if rewritten == source {
         Cow::Borrowed(source)
     } else {
@@ -118,8 +120,111 @@ pub fn pow_as_strobe_pow(source: &str) -> Cow<'_, str> {
     }
 }
 
-/// [`pow_as_strobe_pow`] on any span of code, recursing into arguments.
-fn rewrite_pows(source: &str) -> String {
+/// The byte ranges of the bodies of the `#define`s that a `const`
+/// declaration names, directly or through another such macro: a `pow` in
+/// one expands into a constant initializer, so it stays (D857). ANGLE's
+/// own `pow` is then what runs there, for `|x|^y` as for any const.
+fn const_macro_bodies(source: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = source.as_bytes();
+    // Every `#define`: its name and its body, to the end of the line
+    // unless a `\` continues it.
+    let mut defines: Vec<(&str, std::ops::Range<usize>)> = Vec::new();
+    let mut line = 0;
+    while line < source.len() {
+        let mut end = line;
+        loop {
+            end = source
+                .get(end..)
+                .and_then(|rest| rest.find('\n'))
+                .map_or(source.len(), |at| end + at);
+            let continued = end > line && bytes.get(end - 1) == Some(&b'\\');
+            if !continued || end >= source.len() {
+                break;
+            }
+            end += 1;
+        }
+        let text = source.get(line..end).unwrap_or_default();
+        let directive = text.trim_start().strip_prefix('#').map(str::trim_start);
+        if let Some(rest) = directive.and_then(|d| d.strip_prefix("define"))
+            && rest.starts_with([' ', '\t'])
+        {
+            let rest = rest.trim_start();
+            let name_end = rest.bytes().position(|b| !is_word(b)).unwrap_or(rest.len());
+            if name_end > 0 {
+                let body_from = end - rest.len() + name_end;
+                defines.push((rest.get(..name_end).unwrap_or_default(), body_from..end));
+            }
+        }
+        line = end + 1;
+    }
+    if defines.is_empty() {
+        return Vec::new();
+    }
+    // The words of every `const` declaration: from `const` to the `;` or
+    // brace that ends it, or the `)` that closes a `const` parameter.
+    let mut named: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        if !is_word(byte) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while bytes.get(i).is_some_and(|b| is_word(*b)) {
+            i += 1;
+        }
+        let member = start > 0 && bytes.get(start - 1) == Some(&b'.');
+        if source.get(start..i) != Some("const") || member {
+            continue;
+        }
+        let mut depth = 0_i32;
+        let mut j = i;
+        while let Some(&b) = bytes.get(j) {
+            match b {
+                b'(' => depth += 1,
+                b')' if depth == 0 => break,
+                b')' => depth -= 1,
+                b';' | b'{' | b'}' => break,
+                _ => {}
+            }
+            if is_word(b) {
+                let from = j;
+                while bytes.get(j).is_some_and(|w| is_word(*w)) {
+                    j += 1;
+                }
+                named.insert(source.get(from..j).unwrap_or_default());
+            } else {
+                j += 1;
+            }
+        }
+        i = j;
+    }
+    // A macro used by a macro that a `const` names is named too.
+    loop {
+        let before = named.len();
+        for (name, body) in &defines {
+            if named.contains(name) {
+                let text = source.get(body.clone()).unwrap_or_default();
+                named.extend(
+                    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                        .filter(|word| !word.is_empty()),
+                );
+            }
+        }
+        if named.len() == before {
+            break;
+        }
+    }
+    defines
+        .into_iter()
+        .filter(|(name, _)| named.contains(name))
+        .map(|(_, body)| body)
+        .collect()
+}
+
+/// [`pow_as_strobe_pow`] on any span of code, recursing into arguments;
+/// the `pow`s whose start is inside one of `keep` stay as written.
+fn rewrite_pows(source: &str, keep: &[std::ops::Range<usize>]) -> String {
     const POW: &str = "pow";
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len() + 16);
@@ -157,7 +262,7 @@ fn rewrite_pows(source: &str) -> String {
             let Some((comma, close)) = two_arguments(bytes, open + 1) else {
                 continue;
             };
-            if in_const.is_some() {
+            if in_const.is_some() || keep.iter().any(|body| body.contains(&start)) {
                 i = close + 1;
                 continue;
             }
@@ -166,15 +271,15 @@ fn rewrite_pows(source: &str) -> String {
             out.push_str(source.get(copied..start).unwrap_or_default());
             if driver_agrees(base, exponent) {
                 out.push_str(source.get(start..=open).unwrap_or_default());
-                out.push_str(&rewrite_pows(base));
+                out.push_str(&rewrite_pows(base, &[]));
                 out.push(',');
-                out.push_str(&rewrite_pows(exponent));
+                out.push_str(&rewrite_pows(exponent, &[]));
                 out.push(')');
             } else {
                 out.push_str("strobe_pow(");
-                out.push_str(&rewrite_pows(base));
+                out.push_str(&rewrite_pows(base, &[]));
                 out.push(',');
-                out.push_str(&rewrite_pows(exponent));
+                out.push_str(&rewrite_pows(exponent, &[]));
                 out.push(')');
             }
             i = close + 1;
@@ -1050,6 +1155,38 @@ mod pow_tests {
             fix("float g(const float x) { return x; }\nfloat h = pow(a, 0.5);"),
             "float g(const float x) { return x; }\nfloat h = strobe_pow(a, 0.5);",
             "nothing after a `const` parameter stays pow"
+        );
+    }
+
+    #[test]
+    fn a_pow_in_a_macro_a_const_uses_stays_pow() {
+        // D857: `K` expands into a constant initializer, so its `pow` must
+        // stay one; macros no `const` names are rewritten as ever.
+        assert_eq!(
+            fix("#define K pow(A, 0.5)\nconst float c = K;\n#define L pow(A, 0.25)\nfloat d = L;"),
+            "#define K pow(A, 0.5)\nconst float c = K;\n#define L strobe_pow(A, 0.25)\nfloat d = L;",
+            "only the macro a const names stays pow"
+        );
+        assert!(
+            matches!(
+                pow_as_strobe_pow("const float c = K * 2.0;\n#define K pow(A, 0.5)\n"),
+                Cow::Borrowed(_)
+            ),
+            "a macro defined after its const is found too"
+        );
+        assert!(
+            matches!(
+                pow_as_strobe_pow(
+                    "#define K pow(A, \\\n 0.5)\n#define M (K + 1.0)\nconst float c = M;\n"
+                ),
+                Cow::Borrowed(_)
+            ),
+            "a continued body, and a macro reached through another macro"
+        );
+        assert_eq!(
+            fix("#define K pow(A, 0.5)\nfloat c = K;"),
+            "#define K strobe_pow(A, 0.5)\nfloat c = K;",
+            "no const, no exception"
         );
     }
 

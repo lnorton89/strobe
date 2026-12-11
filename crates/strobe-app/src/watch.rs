@@ -44,7 +44,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How often the folder is read.
@@ -101,50 +101,103 @@ pub struct Seen {
 /// tests.
 type Lister = fn(&Path) -> std::io::Result<Vec<PathBuf>>;
 
+/// How a folder is checked before it is watched: [`Watch::begin`] runs it
+/// on the watch's thread, so a path on a share that does not answer never
+/// holds up the app's.
+pub type Checker = Box<dyn FnOnce(&Path) -> Result<PathBuf, String> + Send>;
+
 /// The watched folder, read on a thread of its own (D781): the app's
 /// thread only collects what has arrived and hands back what it could not
 /// take, so a large folder or a network share that stops answering never
-/// holds up a frame.
+/// holds up a frame. The folder is checked and first listed there too
+/// (D857); [`Self::started`] says when that is done.
 #[derive(Debug)]
 pub struct Watch {
+    /// The folder as asked for, compared as written (no file system).
+    requested: PathBuf,
+    /// The folder watched: `requested` until the check answers.
     dir: PathBuf,
     /// Paths given back ([`Self::release`]) on their way to the scanner.
     releases: Sender<Vec<PathBuf>>,
     /// What the scanner found settled, a poll's worth at a time.
     arrivals: Receiver<Vec<Arrival>>,
+    /// The check's and first listing's answer, once.
+    answer: Receiver<Result<PathBuf, String>>,
+    /// The answer has been given by [`Self::started`].
+    answered: bool,
     /// When the next collection is due.
     next: Instant,
 }
 
 impl Watch {
-    /// Starts watching `dir`, taking everything in it now as seen, except
-    /// what was modified in the last [`SETTLE_AGE`]: that may be arriving
-    /// still, and waits to settle like anything new. The folder is opened
-    /// here, to say at once when it cannot be; the entries are read on the
-    /// watch's thread.
+    /// Starts watching `requested`, taking everything in it now as seen,
+    /// except what was modified in the last [`SETTLE_AGE`]: that may be
+    /// arriving still, and waits to settle like anything new. Nothing
+    /// touches the folder here: `check` (which may refuse the folder or
+    /// name it differently), the first `read_dir` and every later read
+    /// run on the watch's thread, and [`Self::started`] reports the
+    /// outcome.
     ///
     /// # Errors
     ///
-    /// The folder cannot be read, or the thread cannot be started.
-    pub fn start(dir: &Path, now: Instant) -> std::io::Result<Self> {
-        std::fs::read_dir(dir)?;
-        Self::start_with(dir, now, POLL, list_dir)
+    /// The thread cannot be started.
+    pub fn begin(requested: &Path, now: Instant, check: Checker) -> std::io::Result<Self> {
+        Self::begin_with(requested, now, POLL, list_dir, check)
     }
 
-    /// [`Self::start`], reading every `period` with `list`.
+    /// [`Self::begin`] with no check beyond the first listing, reading
+    /// every `period` with `list`.
+    #[cfg(test)]
     fn start_with(
         dir: &Path,
         now: Instant,
         period: Duration,
         list: Lister,
     ) -> std::io::Result<Self> {
+        Self::begin_with(
+            dir,
+            now,
+            period,
+            list,
+            Box::new(|dir| Ok(dir.to_path_buf())),
+        )
+    }
+
+    /// [`Self::begin`], reading every `period` with `list`.
+    fn begin_with(
+        requested: &Path,
+        now: Instant,
+        period: Duration,
+        list: Lister,
+        check: Checker,
+    ) -> std::io::Result<Self> {
         let (releases, released) = channel::<Vec<PathBuf>>();
         let (found, arrivals) = channel();
-        let folder = dir.to_path_buf();
+        let (told, answer) = channel();
+        let folder = requested.to_path_buf();
         std::thread::Builder::new()
             .name("drop-folder".to_string())
             .spawn(move || {
-                let mut scanner = Scanner::starting(folder, list);
+                let dir = match check(&folder) {
+                    Ok(dir) => dir,
+                    Err(why) => {
+                        // The watch was dropped meanwhile: nobody to tell.
+                        let _ = told.send(Err(why));
+                        return;
+                    }
+                };
+                let first = match list(&dir) {
+                    Ok(first) => first,
+                    Err(error) => {
+                        let _ =
+                            told.send(Err(format!("{} cannot be read: {error}.", dir.display())));
+                        return;
+                    }
+                };
+                let mut scanner = Scanner::starting_from(dir.clone(), list, first);
+                if told.send(Ok(dir)).is_err() {
+                    return;
+                }
                 let mut next = Instant::now() + period;
                 loop {
                     match released.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -166,11 +219,41 @@ impl Watch {
         // answering ends when the system gives up on the read, and the app
         // must not wait for that.
         Ok(Self {
-            dir: dir.to_path_buf(),
+            requested: requested.to_path_buf(),
+            dir: requested.to_path_buf(),
             releases,
             arrivals,
+            answer,
+            answered: false,
             next: now + POLL,
         })
+    }
+
+    /// The folder as it was asked for, to compare with what is typed
+    /// without asking the file system.
+    pub fn requested(&self) -> &Path {
+        &self.requested
+    }
+
+    /// The check's answer, once it has come: the folder watched (now
+    /// [`Self::dir`]), or why it is not watched. `None` while still
+    /// checking, and after the answer has been given.
+    pub fn started(&mut self) -> Option<Result<PathBuf, String>> {
+        if self.answered {
+            return None;
+        }
+        let answer = match self.answer.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => {
+                Err("the check of the folder stopped unexpectedly.".to_string())
+            }
+        };
+        self.answered = true;
+        if let Ok(dir) = &answer {
+            self.dir.clone_from(dir);
+        }
+        Some(answer)
     }
 
     /// The folder watched.
@@ -228,10 +311,16 @@ impl Scanner {
     /// the last [`SETTLE_AGE`]. A folder that cannot be read starts with
     /// nothing seen: what is in it when it comes back waits to settle and
     /// is taken.
+    #[cfg(test)]
     fn starting(dir: PathBuf, list: Lister) -> Self {
+        let first = list(&dir).unwrap_or_default();
+        Self::starting_from(dir, list, first)
+    }
+
+    /// [`Self::starting`] on the entries already listed.
+    fn starting_from(dir: PathBuf, list: Lister, first: Vec<PathBuf>) -> Self {
         let wall = SystemTime::now();
-        let seen = list(&dir)
-            .unwrap_or_default()
+        let seen = first
             .into_iter()
             .filter_map(|path| {
                 let meta = std::fs::symlink_metadata(&path).ok()?;
@@ -363,7 +452,7 @@ impl Scanner {
                     .insert(entry.path.clone(), is_file.then_some(entry.fingerprint));
                 match entry.arrival {
                     Some(arrival) => arrived.push(arrival),
-                    None => log::info!(
+                    None => log::debug!(
                         "drop folder: {} is neither a Shadertoy export nor a scene; left alone",
                         entry.path.display()
                     ),
@@ -411,8 +500,11 @@ fn look(path: &Path) -> Option<(Fingerprint, Option<Arrival>)> {
         bytes: meta.len(),
         newest: meta.modified().ok(),
     };
-    let arrival = (meta.is_file() && crate::intake::is_export(path))
-        .then(|| Arrival::Export(path.to_path_buf()));
+    // Named like an export is not enough here: a watched folder such as
+    // Downloads gets unrelated JSON too, which is skipped quietly (D857).
+    let arrival =
+        (meta.is_file() && crate::intake::is_export(path) && crate::intake::sniff_export(path))
+            .then(|| Arrival::Export(path.to_path_buf()));
     Some((fingerprint, arrival))
 }
 
@@ -457,6 +549,9 @@ fn walk(dir: &Path, fingerprint: &mut Fingerprint) {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    /// The start of a Shadertoy export.
+    const EXPORT: &str = "{\"Shader\": {\"renderpass\": []}}";
 
     fn print(files: usize, bytes: u64) -> Fingerprint {
         Fingerprint {
@@ -651,7 +746,7 @@ mod tests {
         age(&dir.join("old.json"))?;
         let mut scanner = Scanner::starting(dir.clone(), list_dir);
 
-        std::fs::write(dir.join("new.json"), "{}")?;
+        std::fs::write(dir.join("new.json"), EXPORT)?;
         std::fs::write(dir.join(".partial.json"), "{")?;
         std::fs::write(dir.join("scene.json"), "{}")?;
         let scene = dir.join("ink.synScene");
@@ -693,7 +788,7 @@ mod tests {
         assert_eq!(scanner.seen.len(), count, "all taken as seen at the start");
         // The last file by name changes, as a re-taken export does.
         let last = dir.join(format!("{:04}.json", count - 1));
-        std::fs::write(&last, "{\"fixed\": true}")?;
+        std::fs::write(&last, "{\"Shader\": {\"fixed\": true}}")?;
         age(&last)?;
         let mut found = Vec::new();
         for _ in 0..(count / MAX_LOOKS + 3) {
@@ -758,7 +853,7 @@ mod tests {
         // already there; aged only once that listing has happened, so it
         // settles. A fixed sleep here lost the race on a loaded machine.
         let file = dir.join("new.json");
-        std::fs::write(&file, "{}")?;
+        std::fs::write(&file, EXPORT)?;
         let before = LISTINGS.load(std::sync::atomic::Ordering::SeqCst);
         let mut watch = Watch::start_with(
             dir,
@@ -786,6 +881,117 @@ mod tests {
             [Arrival::Export(file)],
             "found and settled off-thread"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_json_in_the_folder_is_left_alone() -> Result<()> {
+        let scratch = Scratch::new("unrelated")?;
+        let dir = &scratch.0;
+        let mut scanner = Scanner::starting(dir.clone(), list_dir);
+        std::fs::write(
+            dir.join("package.json"),
+            "{\"name\": \"x\", \"version\": 1}",
+        )?;
+        std::fs::write(dir.join("export.json"), EXPORT)?;
+        for file in ["package.json", "export.json"] {
+            age(&dir.join(file))?;
+        }
+        assert!(scanner.scan().is_empty(), "first sighting: waiting");
+        assert_eq!(
+            scanner.scan(),
+            [Arrival::Export(dir.join("export.json"))],
+            "the Shadertoy export is taken, the other JSON is not"
+        );
+        Ok(())
+    }
+
+    /// A check that answers after a while, as a share that is slow to
+    /// refuse does.
+    fn slow_check() -> Checker {
+        Box::new(|_| {
+            std::thread::sleep(Duration::from_secs(3));
+            Err("no such share.".to_string())
+        })
+    }
+
+    #[test]
+    fn a_folder_that_is_slow_to_check_never_holds_up_the_caller() -> Result<()> {
+        let asked = Instant::now();
+        let mut watch = Watch::begin_with(
+            Path::new("//dead/share"),
+            Instant::now(),
+            Duration::from_millis(10),
+            list_dir,
+            slow_check(),
+        )?;
+        assert!(watch.started().is_none(), "still checking");
+        assert!(watch.poll(Instant::now()).is_empty(), "nothing yet");
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "starting took {:?}: the check runs on the watch's own thread",
+            asked.elapsed()
+        );
+        Ok(())
+    }
+
+    /// Waits up to ten seconds for the watch's answer.
+    fn answer_of(watch: &mut Watch) -> Option<Result<PathBuf, String>> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(answer) = watch.started() {
+                return Some(answer);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_refused_or_unreadable_folder_is_reported_back() -> Result<()> {
+        let refuse: Checker = Box::new(|_| Err("not a folder.".to_string()));
+        let mut watch = Watch::begin_with(
+            Path::new("nowhere"),
+            Instant::now(),
+            Duration::from_millis(10),
+            list_dir,
+            refuse,
+        )?;
+        assert_eq!(
+            answer_of(&mut watch),
+            Some(Err("not a folder.".to_string())),
+            "the check's refusal comes back"
+        );
+        assert!(watch.started().is_none(), "the answer is given once");
+
+        let scratch = Scratch::new("unreadable")?;
+        let missing = scratch.0.join("gone");
+        let mut watch = Watch::start_with(
+            &missing,
+            Instant::now(),
+            Duration::from_millis(10),
+            list_dir,
+        )?;
+        let answer = answer_of(&mut watch);
+        assert!(
+            matches!(&answer, Some(Err(why)) if why.contains("cannot be read")),
+            "a folder that cannot be listed is reported: {answer:?}"
+        );
+
+        let mut watch = Watch::start_with(
+            &scratch.0,
+            Instant::now(),
+            Duration::from_millis(10),
+            list_dir,
+        )?;
+        assert_eq!(
+            answer_of(&mut watch),
+            Some(Ok(scratch.0.clone())),
+            "a readable folder is reported as watched"
+        );
+        assert_eq!(watch.dir(), scratch.0, "and its folder is the one named");
         Ok(())
     }
 }

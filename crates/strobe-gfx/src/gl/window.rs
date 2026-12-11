@@ -501,10 +501,6 @@ impl WindowedContext {
     }
 }
 
-/// Creates the context asking for lose-context-on-reset robustness first,
-/// then, if the driver refuses that, with the default attributes. Returns
-/// whether the robust request was honoured. Both outcomes are logged: a
-/// support report needs to say which context a machine got.
 impl Drop for WindowedContext {
     /// Marks the context lost before it is destroyed (the fields drop after
     /// this), so a GL object that outlives it skips its delete rather than
@@ -517,6 +513,10 @@ impl Drop for WindowedContext {
     }
 }
 
+/// Creates the context asking for lose-context-on-reset robustness first,
+/// then, if the driver refuses that, with the default attributes. Returns
+/// whether the robust request was honoured. Both outcomes are logged: a
+/// support report needs to say which context a machine got.
 fn create_robust_context(
     display: &Display,
     config: &Config,

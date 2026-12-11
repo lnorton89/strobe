@@ -197,6 +197,33 @@ pub fn is_export(path: &Path) -> bool {
         && !named("scene.json")
 }
 
+/// How much of a file [`sniff_export`] reads.
+const SNIFF_BYTES: u64 = 64 * 1024;
+
+/// Whether `path`, already named as an export ([`is_export`]), starts like a
+/// Shadertoy export: its first [`SNIFF_BYTES`] hold the `"Shader"` or
+/// `"renderpass"` key. The watched drop folder asks this, so unrelated JSON
+/// landing in a folder like Downloads is skipped without a notice (D857);
+/// a file that cannot be read is not one.
+pub fn sniff_export(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    if file.take(SNIFF_BYTES).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    has_export_keys(&head)
+}
+
+/// Whether `head` holds a Shadertoy export's top-level key.
+fn has_export_keys(head: &[u8]) -> bool {
+    [&b"\"Shader\""[..], &b"\"renderpass\""[..]]
+        .iter()
+        .any(|key| head.windows(key.len()).any(|window| window == *key))
+}
+
 /// What the drops of one frame come to (D712): winit sends one event per
 /// file, so several files dropped together arrive one by one, and the app
 /// gathers a frame's worth before acting.
@@ -903,6 +930,40 @@ mod tests {
         assert!(
             refused(&inside).is_some_and(|why| why.contains("holds the library")),
             "so would one inside it"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_json_that_starts_like_an_export_is_sniffed_as_one() -> Result<()> {
+        let scratch = Scratch::new("sniff")?;
+        let dir = &scratch.0;
+        let write = |name: &str, text: &str| -> Result<PathBuf> {
+            let path = dir.join(name);
+            std::fs::write(&path, text)?;
+            Ok(path)
+        };
+        assert!(
+            sniff_export(&write("a.json", "{\"Shader\":{\"ver\":\"0.1\"}}")?),
+            "the Shader key"
+        );
+        assert!(
+            sniff_export(&write("b.json", "[{\"info\":{},\"renderpass\":[]}]")?),
+            "the renderpass key"
+        );
+        assert!(
+            !sniff_export(&write("c.json", "{\"name\":\"app\",\"version\":\"1\"}")?),
+            "unrelated JSON"
+        );
+        assert!(
+            !sniff_export(&dir.join("missing.json")),
+            "a file that is gone"
+        );
+        // The key past the bounded read is not found.
+        let long = format!("{{\"pad\":\"{}\",\"Shader\":{{}}}}", "x".repeat(70 * 1024));
+        assert!(
+            !sniff_export(&write("d.json", &long)?),
+            "only the first 64 KiB is read"
         );
         Ok(())
     }
