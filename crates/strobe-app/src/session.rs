@@ -813,10 +813,10 @@ impl Session {
         begin_view_players(gl, caps, &self.folder, self.player.extras(), size)
     }
 
-    /// Renders this frame again into `player`, one of [`Self::view_player`]'s,
-    /// with the same clock, audio, controls, transitions, pointer, date and
-    /// script values the scene's own player just had (D761). Advances
-    /// nothing.
+    /// Renders this frame again into `player`, one of the players
+    /// [`Self::begin_view_players`] started, with the same clock, audio,
+    /// controls, transitions, pointer, date and script values the scene's
+    /// own player just had (D761). Advances nothing.
     pub fn render_view(&self, player: &mut ScenePlayer, audio: &mut AudioInput) {
         let time = self.time.seconds();
         let audio = audio.frame_at(time);
