@@ -7,7 +7,8 @@
 // Dependencies: anyhow, serde_json; crate::{author, http}
 // ============================================================================
 
-//! Gemini through `POST /v1beta/models/<model>:generateContent` (D600).
+//! Gemini through `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`
+//! (D600, streamed in D864).
 //!
 //! - **Key**: `GEMINI_API_KEY`, else `GOOGLE_API_KEY`, read once, sent only
 //!   as the `x-goog-api-key` header (never in the URL, which an error or a
@@ -16,18 +17,22 @@
 //! - **Request**: the skill as `systemInstruction`, every turn so far
 //!   (Gemini calls the assistant `model`), and `maxOutputTokens`. A picture
 //!   is an `inline_data` part, so nothing is uploaded.
-//! - **Reply**: the text parts joined, thinking parts (`thought: true`)
-//!   left out. A blocked prompt, a `SAFETY`-type stop or a `MAX_TOKENS` stop
-//!   is an error naming it.
+//! - **Reply**: each server-sent event is a `GenerateContentResponse` chunk;
+//!   the text parts of `candidates[0]` are joined, thinking parts
+//!   (`thought: true`) left out. A blocked prompt, a `SAFETY`-type stop, a
+//!   `MAX_TOKENS` stop, an `error` object in place of a chunk or a stream
+//!   that ends before any `finishReason` is an error naming it (the stream
+//!   has no end sentinel of its own).
 //!
 //! **Not run against the real API** (backlog I-07): the shapes follow
-//! Google's documentation and are unit-tested with canned bodies only.
+//! Google's documentation and are unit-tested with canned streams only.
 
 use crate::author::{Author, Part};
 use crate::http;
+use crate::stream::{self, Event, Flow, Progress};
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
 
 /// The endpoint, before the model.
 const BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models/";
@@ -35,8 +40,6 @@ const BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models/";
 const KEY_VARS: [&str; 2] = ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
 /// Room for thinking and a whole scene.
 const MAX_TOKENS: u32 = 32_000;
-/// How long one answer may take.
-const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// A conversation with one Gemini model.
 pub(crate) struct Google {
@@ -44,7 +47,6 @@ pub(crate) struct Google {
     model: String,
     system: String,
     contents: Vec<Value>,
-    agent: ureq::Agent,
 }
 
 impl Google {
@@ -69,7 +71,6 @@ impl Google {
             model: model.to_owned(),
             system: String::new(),
             contents: Vec::new(),
-            agent: http::agent(TIMEOUT),
         })
     }
 }
@@ -109,28 +110,22 @@ pub(crate) fn body(system: &str, contents: &[Value]) -> Value {
     })
 }
 
-/// Reads a response: the reply's text, or an error saying why there is no
-/// usable answer.
-pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
-    let value = http::parse_json(status, text)?;
-    if status != 200 {
-        return Err(http::api_error(
-            status,
-            &value,
-            "/error/status",
-            "/error/message",
-        ));
-    }
-    if let Some(reason) = value
-        .pointer("/promptFeedback/blockReason")
-        .and_then(Value::as_str)
-    {
+/// The streaming endpoint for `model`: server-sent events, and the key not
+/// in it.
+fn stream_url(model: &str) -> String {
+    format!("{BASE}{model}:streamGenerateContent?alt=sse")
+}
+
+/// Judges a whole answer, built by hand from a stream: the reply's text, or
+/// an error saying why there is no usable answer.
+pub(crate) fn read_answer(
+    text: &str,
+    finish: Option<&str>,
+    block_reason: Option<&str>,
+) -> Result<String> {
+    if let Some(reason) = block_reason {
         return Err(anyhow!("the prompt was blocked (blockReason {reason})"));
     }
-    let Some(candidate) = value.pointer("/candidates/0") else {
-        return Err(anyhow!("the API answered with no candidates"));
-    };
-    let finish = candidate.get("finishReason").and_then(Value::as_str);
     match finish {
         Some("MAX_TOKENS") => {
             return Err(anyhow!(
@@ -145,18 +140,6 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
         }
         Some(_) | None => {}
     }
-    let text = candidate
-        .pointer("/content/parts")
-        .and_then(Value::as_array)
-        .map(|parts| {
-            parts
-                .iter()
-                .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("")
-        })
-        .unwrap_or_default();
     if text.trim().is_empty() {
         // Kept, the empty turn would be replayed as the model's answer.
         return Err(anyhow!(
@@ -164,7 +147,96 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
             finish.unwrap_or("unstated")
         ));
     }
-    Ok(text)
+    Ok(text.to_owned())
+}
+
+/// A non-200 answer as one sentence.
+fn http_error(status: u16, text: &str) -> anyhow::Error {
+    http::error_from_body(status, text, "/error/status", "/error/message")
+}
+
+/// An answer being assembled from the stream's `GenerateContentResponse`
+/// chunks.
+#[derive(Default)]
+struct Assembly {
+    text: String,
+    finish: Option<String>,
+    block_reason: Option<String>,
+}
+
+impl Assembly {
+    /// Takes one chunk (or an `error` object sent in its place).
+    fn event(&mut self, event: &Event) -> Result<Flow> {
+        let value = stream::json_data("Google", event)?;
+        if value.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(stream::stream_error(
+                "Google",
+                &value,
+                "/error/status",
+                "/error/message",
+            ));
+        }
+        if let Some(reason) = value
+            .pointer("/promptFeedback/blockReason")
+            .and_then(Value::as_str)
+        {
+            self.block_reason = Some(reason.to_owned());
+        }
+        let Some(candidate) = value.pointer("/candidates/0") else {
+            return Ok(Flow::Continue);
+        };
+        if let Some(parts) = candidate
+            .pointer("/content/parts")
+            .and_then(Value::as_array)
+        {
+            for part in parts {
+                if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                if let Some(piece) = part.get("text").and_then(Value::as_str) {
+                    self.text.push_str(piece);
+                }
+            }
+        }
+        if let Some(finish) = candidate.get("finishReason").and_then(Value::as_str) {
+            self.finish = Some(finish.to_owned());
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// The stream is over: the text, or why it is not usable.
+    fn finish(self) -> Result<String> {
+        // The stream has no sentinel: the last chunk carries `finishReason`
+        // (or the prompt was blocked), and a body that ends without either
+        // was cut.
+        if self.finish.is_none() && self.block_reason.is_none() {
+            return Err(anyhow!(
+                "the Google stream ended before a finishReason, so the answer is cut short \
+                 ({} chars of text had arrived)",
+                self.text.len()
+            ));
+        }
+        read_answer(
+            &self.text,
+            self.finish.as_deref(),
+            self.block_reason.as_deref(),
+        )
+    }
+}
+
+/// Reads a whole stream: the reply's text.
+pub(crate) fn read_stream(
+    rx: &Receiver<stream::Msg>,
+    limits: stream::Limits,
+    progress: &mut Progress,
+) -> Result<String> {
+    let mut assembly = Assembly::default();
+    stream::run(rx, "Google", limits, |event| {
+        let flow = assembly.event(event)?;
+        progress.update(assembly.text.len());
+        Ok(flow)
+    })?;
+    assembly.finish()
 }
 
 impl Author for Google {
@@ -181,15 +253,15 @@ impl Author for Google {
         self.contents
             .push(json!({ "role": "user", "parts": parts(&turn) }));
         let body = body(&self.system, &self.contents);
-        let url = format!("{BASE}{}:generateContent", self.model);
-        let outcome = http::post_json(
-            &self.agent,
+        let url = stream_url(&self.model);
+        let outcome = stream::open(
             "Google",
             &url,
             &[("x-goog-api-key", self.key.as_str())],
             &body,
+            http_error,
         )
-        .and_then(|(status, text)| read_response(status, &text));
+        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut Progress::new("Google")));
         match outcome {
             Ok(text) => {
                 self.contents
@@ -237,60 +309,158 @@ mod tests {
         Ok(())
     }
 
+    fn chunk(parts: &str, finish: Option<&str>) -> String {
+        let finish = finish.map_or_else(String::new, |f| format!(",\"finishReason\":\"{f}\""));
+        format!(
+            "data: {{\"candidates\":[{{\"content\":{{\"role\":\"model\",\"parts\":{parts}}}{finish},\"index\":0}}],\"usageMetadata\":{{\"totalTokenCount\":9}}}}\r\n\r\n"
+        )
+    }
+
+    fn read(body: &str, size: usize) -> Result<String> {
+        let (_tx, rx) = stream::canned(body, size, true);
+        read_stream(&rx, stream::LIMITS, &mut Progress::new("Test"))
+    }
+
+    fn normal() -> String {
+        chunk(r#"[{"text":"hmm","thought":true}]"#, None)
+            + &chunk(r#"[{"text":"<file name=\"main"}]"#, None)
+            + &chunk(r#"[{"text":".glsl\">café "}]"#, None)
+            + &chunk(r#"[{"text":"</file>"}]"#, Some("STOP"))
+    }
+
     #[test]
-    fn a_response_joins_its_text_and_drops_thinking() -> Result<()> {
-        let text = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"hmm","thought":true},{"text":"Hello "},{"text":"there"}]},"finishReason":"STOP"}]}"#;
-        let reply = read_response(200, text)?;
-        ensure!(reply == "Hello there", "text: {reply}");
+    fn a_normal_answer_in_many_chunks_joins_its_text_and_drops_thinking() -> Result<()> {
+        let body = normal();
+        for size in [1, 5, 23, 128, body.len()] {
+            let reply = read(&body, size)?;
+            ensure!(
+                reply == "<file name=\"main.glsl\">caf\u{e9} </file>",
+                "chunks of {size}: {reply}"
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn errors_blocks_and_truncation_are_errors() -> Result<()> {
+    fn a_blocked_prompt_and_a_safety_stop_are_refusals() -> Result<()> {
+        let blocked = "data: {\"promptFeedback\":{\"blockReason\":\"OTHER\"}}\n\n";
+        let got = read(blocked, 9);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("blockReason OTHER")),
+            "{got:?}"
+        );
+        let safety = chunk(r#"[{"text":"I will "}]"#, None) + &chunk("[]", Some("SAFETY"));
+        let got = read(&safety, 9);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("finishReason SAFETY")),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn max_tokens_and_empty_answers_are_errors() -> Result<()> {
         let cases = [
             (
-                400,
-                r#"{"error":{"code":400,"message":"API key not valid","status":"INVALID_ARGUMENT"}}"#,
-                "INVALID_ARGUMENT",
-            ),
-            (
-                200,
-                r#"{"promptFeedback":{"blockReason":"OTHER"},"candidates":[]}"#,
-                "blockReason OTHER",
-            ),
-            (
-                200,
-                r#"{"candidates":[{"content":{"parts":[]},"finishReason":"SAFETY"}]}"#,
-                "SAFETY",
-            ),
-            (
-                200,
-                r#"{"candidates":[{"content":{"parts":[{"text":"<file"}]},"finishReason":"MAX_TOKENS"}]}"#,
+                chunk(r#"[{"text":"<file"}]"#, Some("MAX_TOKENS")),
                 "cut off",
             ),
-            (200, r#"{"candidates":[]}"#, "no candidates"),
-            // No text at all: replaying it as the model's turn would be
-            // refused, so it is an error and the user turn is taken back.
             (
-                200,
-                r#"{"candidates":[{"finishReason":"OTHER"}]}"#,
+                chunk(r#"[{"text":"hm","thought":true}]"#, Some("STOP")),
                 "no text",
             ),
-            (
-                200,
-                r#"{"candidates":[{"content":{"parts":[{"text":"hm","thought":true}]},"finishReason":"STOP"}]}"#,
-                "no text",
-            ),
+            (chunk("[]", Some("OTHER")), "no text"),
         ];
-        for (status, text, expected) in cases {
-            let got = read_response(status, text);
+        for (body, expected) in cases {
+            let got = read(&body, 13);
             ensure!(
                 got.as_ref()
                     .err()
                     .is_some_and(|e| e.to_string().contains(expected)),
-                "{status} {text}: expected an error with {expected:?}, got {got:?}"
+                "expected {expected:?}: {got:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_event_mid_stream_is_an_error_naming_its_status() -> Result<()> {
+        let body = chunk(r#"[{"text":"<file"}]"#, None)
+            + "data: {\"error\":{\"code\":503,\"message\":\"The model is overloaded\",\"status\":\"UNAVAILABLE\"}}\n\n";
+        let got = read(&body, 6);
+        ensure!(
+            got.as_ref().err().is_some_and(|e| {
+                let text = e.to_string();
+                text.contains("part-way") && text.contains("UNAVAILABLE")
+            }),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_truncated_stream_is_an_error_not_a_short_answer() -> Result<()> {
+        // Closed cleanly after some text, with no finishReason.
+        let body = chunk(r#"[{"text":"<file name="}]"#, None);
+        let got = read(&body, 10);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("before a finishReason")),
+            "{got:?}"
+        );
+        // Cut in the middle of a chunk's JSON.
+        let cut = &body[..body.len() - 40];
+        let got = read(cut, 10);
+        ensure!(got.is_err(), "a cut chunk is not an answer: {got:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stalled_stream_hits_the_idle_deadline() -> Result<()> {
+        let body = chunk(r#"[{"text":"<file"}]"#, None);
+        let (_tx, rx) = stream::canned(&body, 32, false);
+        let limits = stream::Limits {
+            idle: std::time::Duration::from_millis(80),
+            total: std::time::Duration::from_secs(30),
+        };
+        let got = read_stream(&rx, limits, &mut Progress::new("Test"));
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("idle timeout")),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_200_answer_names_the_api_error() -> Result<()> {
+        let api = http_error(
+            400,
+            r#"{"error":{"code":400,"message":"API key not valid","status":"INVALID_ARGUMENT"}}"#,
+        );
+        ensure!(
+            api.to_string().contains("INVALID_ARGUMENT"),
+            "an API error names its status: {api}"
+        );
+        let html = http_error(502, "<html>bad gateway</html>");
+        ensure!(html.to_string().contains("not JSON"), "{html}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_stream_url_asks_for_sse_and_keeps_the_key_out_of_it() -> Result<()> {
+        let url = stream_url("gemini-2.5-pro");
+        ensure!(
+            url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+            "{url}"
+        );
+        ensure!(!url.contains("key"), "the key is a header: {url}");
         Ok(())
     }
 

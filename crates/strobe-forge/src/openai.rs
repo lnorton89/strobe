@@ -17,17 +17,21 @@
 //!   holding a `data:` URL, so nothing is uploaded or hosted.
 //! - **History is append-only**: the reply's text is replayed as the
 //!   assistant's turn.
-//! - **Reply**: `choices[0].message.content`. A `refusal` message, a
-//!   `content_filter` stop or a `length` stop is an error naming it.
+//! - **Reply**: streamed (`"stream": true`, D864): the `delta.content` pieces
+//!   of `choices[0]` joined until `[DONE]`. A `delta.refusal`, a
+//!   `content_filter` stop, a `length` stop, an `error` chunk or a stream
+//!   that ends with neither `[DONE]` nor a `finish_reason` is an error
+//!   naming it.
 //!
 //! **Not run against the real API** (backlog I-07): the shapes follow
-//! OpenAI's documentation and are unit-tested with canned bodies only.
+//! OpenAI's documentation and are unit-tested with canned streams only.
 
 use crate::author::{Author, Part};
 use crate::http;
+use crate::stream::{self, Event, Flow, Progress};
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
 
 /// The endpoint.
 const URL: &str = "https://api.openai.com/v1/chat/completions";
@@ -35,15 +39,12 @@ const URL: &str = "https://api.openai.com/v1/chat/completions";
 const KEY_VAR: &str = "OPENAI_API_KEY";
 /// Room for reasoning and a whole scene.
 const MAX_TOKENS: u32 = 32_000;
-/// How long one answer may take.
-const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// A conversation with one OpenAI model.
 pub(crate) struct OpenAi {
     key: String,
     model: String,
     messages: Vec<Value>,
-    agent: ureq::Agent,
 }
 
 impl OpenAi {
@@ -60,7 +61,6 @@ impl OpenAi {
             key: key.trim().to_owned(),
             model: model.to_owned(),
             messages: Vec::new(),
-            agent: http::agent(TIMEOUT),
         })
     }
 }
@@ -84,35 +84,20 @@ pub(crate) fn body(model: &str, messages: &[Value]) -> Value {
         "model": model,
         "max_completion_tokens": MAX_TOKENS,
         "messages": messages,
+        "stream": true,
     })
 }
 
-/// Reads a response: the reply's text, or an error saying why there is no
-/// usable answer.
-pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
-    let value = http::parse_json(status, text)?;
-    if status != 200 {
-        return Err(http::api_error(
-            status,
-            &value,
-            "/error/type",
-            "/error/message",
-        ));
-    }
-    let Some(choice) = value.pointer("/choices/0") else {
-        return Err(anyhow!("the API answered with no choices"));
-    };
-    if let Some(refusal) = choice
-        .pointer("/message/refusal")
-        .and_then(Value::as_str)
-        .filter(|refusal| !refusal.is_empty())
-    {
+/// Judges a whole answer, built by hand from a stream: the reply's text, or
+/// an error saying why there is no usable answer.
+pub(crate) fn read_answer(text: &str, refusal: &str, finish: Option<&str>) -> Result<String> {
+    if !refusal.is_empty() {
         return Err(anyhow!(
             "the model declined (refusal): {}",
             http::bounded(refusal)
         ));
     }
-    match choice.get("finish_reason").and_then(Value::as_str) {
+    match finish {
         Some("length") => {
             return Err(anyhow!(
                 "the answer was cut off at max_completion_tokens ({MAX_TOKENS})"
@@ -125,21 +110,90 @@ pub(crate) fn read_response(status: u16, text: &str) -> Result<String> {
         }
         Some(_) | None => {}
     }
-    let text = choice
-        .pointer("/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
     if text.trim().is_empty() {
         // Kept, the empty turn would be replayed as the assistant's answer.
         return Err(anyhow!(
             "the model answered with no text (finish_reason {})",
-            choice
-                .get("finish_reason")
-                .and_then(Value::as_str)
-                .unwrap_or("unstated")
+            finish.unwrap_or("unstated")
         ));
     }
     Ok(text.to_owned())
+}
+
+/// A non-200 answer as one sentence.
+fn http_error(status: u16, text: &str) -> anyhow::Error {
+    http::error_from_body(status, text, "/error/type", "/error/message")
+}
+
+/// An answer being assembled from `chat.completion.chunk` events.
+#[derive(Default)]
+struct Assembly {
+    text: String,
+    refusal: String,
+    finish: Option<String>,
+    done: bool,
+}
+
+impl Assembly {
+    /// Takes one event: a chunk, an error, or the `[DONE]` sentinel.
+    fn event(&mut self, event: &Event) -> Result<Flow> {
+        if event.data.trim() == "[DONE]" {
+            self.done = true;
+            return Ok(Flow::Done);
+        }
+        let value = stream::json_data("OpenAI", event)?;
+        if value.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(stream::stream_error(
+                "OpenAI",
+                &value,
+                "/error/type",
+                "/error/message",
+            ));
+        }
+        // The last chunk may carry only usage, with no choices.
+        let Some(choice) = value.pointer("/choices/0") else {
+            return Ok(Flow::Continue);
+        };
+        if let Some(piece) = choice.pointer("/delta/content").and_then(Value::as_str) {
+            self.text.push_str(piece);
+        }
+        if let Some(piece) = choice.pointer("/delta/refusal").and_then(Value::as_str) {
+            self.refusal.push_str(piece);
+        }
+        if let Some(finish) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.finish = Some(finish.to_owned());
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// The stream is over: the text, or why it is not usable.
+    fn finish(self) -> Result<String> {
+        // `[DONE]` is the end marker; a server that closes right after the
+        // chunk with a `finish_reason` has also said it was whole.
+        if !self.done && self.finish.is_none() {
+            return Err(anyhow!(
+                "the OpenAI stream ended before its finish_reason, so the answer is cut short \
+                 ({} chars of text had arrived)",
+                self.text.len()
+            ));
+        }
+        read_answer(&self.text, &self.refusal, self.finish.as_deref())
+    }
+}
+
+/// Reads a whole stream: the reply's text.
+pub(crate) fn read_stream(
+    rx: &Receiver<stream::Msg>,
+    limits: stream::Limits,
+    progress: &mut Progress,
+) -> Result<String> {
+    let mut assembly = Assembly::default();
+    stream::run(rx, "OpenAI", limits, |event| {
+        let flow = assembly.event(event)?;
+        progress.update(assembly.text.len());
+        Ok(flow)
+    })?;
+    assembly.finish()
 }
 
 impl Author for OpenAi {
@@ -156,14 +210,14 @@ impl Author for OpenAi {
             .push(json!({ "role": "user", "content": content(&turn) }));
         let body = body(&self.model, &self.messages);
         let bearer = format!("Bearer {}", self.key);
-        let outcome = http::post_json(
-            &self.agent,
+        let outcome = stream::open(
             "OpenAI",
             URL,
             &[("authorization", bearer.as_str())],
             &body,
+            http_error,
         )
-        .and_then(|(status, text)| read_response(status, &text));
+        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut Progress::new("OpenAI")));
         match outcome {
             Ok(text) => {
                 self.messages
@@ -214,54 +268,152 @@ mod tests {
         Ok(())
     }
 
+    fn chunk(delta: &str, finish: &str) -> String {
+        format!(
+            "data: {{\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{{\"index\":0,\"delta\":{delta},\"finish_reason\":{finish}}}]}}\n\n"
+        )
+    }
+
+    fn read(body: &str, size: usize) -> Result<String> {
+        let (_tx, rx) = stream::canned(body, size, true);
+        read_stream(&rx, stream::LIMITS, &mut Progress::new("Test"))
+    }
+
+    fn normal() -> String {
+        chunk(r#"{"role":"assistant","content":""}"#, "null")
+            + &chunk(r#"{"content":"<file name=\"main"}"#, "null")
+            + &chunk(r#"{"content":".glsl\">café "}"#, "null")
+            + &chunk(r#"{"content":"</file>"}"#, "null")
+            + &chunk("{}", r#""stop""#)
+            + "data: {\"choices\":[],\"usage\":{\"total_tokens\":9}}\n\n"
+            + "data: [DONE]\n\n"
+    }
+
     #[test]
-    fn a_response_gives_its_text() -> Result<()> {
-        let text = r#"{"choices":[{"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}"#;
-        let reply = read_response(200, text)?;
-        ensure!(reply == "Hello", "text: {reply}");
+    fn a_normal_answer_in_many_chunks_gives_its_text() -> Result<()> {
+        let body = normal();
+        for size in [1, 4, 19, 100, body.len()] {
+            let reply = read(&body, size)?;
+            ensure!(
+                reply == "<file name=\"main.glsl\">caf\u{e9} </file>",
+                "chunks of {size}: {reply}"
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn errors_refusals_and_truncation_are_errors() -> Result<()> {
+    fn a_refusal_is_an_error_carrying_its_words() -> Result<()> {
+        let body = chunk(r#"{"role":"assistant","refusal":"I cannot "}"#, "null")
+            + &chunk(r#"{"refusal":"help with that"}"#, "null")
+            + &chunk("{}", r#""stop""#)
+            + "data: [DONE]\n\n";
+        let got = read(&body, 8);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("I cannot help with that")),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn length_content_filter_and_empty_answers_are_errors() -> Result<()> {
         let cases = [
             (
-                401,
-                r#"{"error":{"type":"invalid_request_error","message":"Incorrect API key"}}"#,
-                "invalid_request_error",
-            ),
-            (
-                200,
-                r#"{"choices":[{"message":{"content":null,"refusal":"I cannot help"},"finish_reason":"stop"}]}"#,
-                "I cannot help",
-            ),
-            (
-                200,
-                r#"{"choices":[{"message":{"content":"<file"},"finish_reason":"length"}]}"#,
+                chunk(r#"{"content":"<file"}"#, "null") + &chunk("{}", r#""length""#),
                 "cut off",
             ),
+            (chunk("{}", r#""content_filter""#), "content filter"),
             (
-                200,
-                r#"{"choices":[{"message":{"content":""},"finish_reason":"content_filter"}]}"#,
-                "content filter",
-            ),
-            (200, r#"{"choices":[]}"#, "no choices"),
-            (
-                200,
-                r#"{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}"#,
+                chunk(r#"{"role":"assistant"}"#, "null") + &chunk("{}", r#""stop""#),
                 "no text",
             ),
-            (502, "<html>bad gateway</html>", "not JSON"),
         ];
-        for (status, text, expected) in cases {
-            let got = read_response(status, text);
+        for (body, expected) in cases {
+            let got = read(&(body + "data: [DONE]\n\n"), 11);
             ensure!(
                 got.as_ref()
                     .err()
                     .is_some_and(|e| e.to_string().contains(expected)),
-                "{status} {text}: expected an error with {expected:?}, got {got:?}"
+                "expected {expected:?}: {got:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_error_event_mid_stream_is_an_error_naming_its_type() -> Result<()> {
+        let body = chunk(r#"{"content":"<file"}"#, "null")
+            + "data: {\"error\":{\"type\":\"server_error\",\"message\":\"The server had an error\"}}\n\n";
+        let got = read(&body, 6);
+        ensure!(
+            got.as_ref().err().is_some_and(|e| {
+                let text = e.to_string();
+                text.contains("part-way") && text.contains("server_error")
+            }),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_truncated_stream_is_an_error_not_a_short_answer() -> Result<()> {
+        // Closed cleanly after some text, with no finish_reason and no
+        // [DONE]: the answer must not be used.
+        let body = chunk(r#"{"content":"<file name="}"#, "null");
+        let got = read(&body, 10);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("before its finish_reason")),
+            "{got:?}"
+        );
+        // Cut in the middle of a chunk's JSON.
+        let cut = &body[..body.len() - 25];
+        let got = read(cut, 10);
+        ensure!(got.is_err(), "a cut chunk is not an answer: {got:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stalled_stream_hits_the_idle_deadline() -> Result<()> {
+        let body = chunk(r#"{"content":"<file"}"#, "null");
+        let (_tx, rx) = stream::canned(&body, 32, false);
+        let limits = stream::Limits {
+            idle: std::time::Duration::from_millis(80),
+            total: std::time::Duration::from_secs(30),
+        };
+        let got = read_stream(&rx, limits, &mut Progress::new("Test"));
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("idle timeout")),
+            "{got:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_non_200_answer_names_the_api_error() -> Result<()> {
+        let api = http_error(
+            401,
+            r#"{"error":{"type":"invalid_request_error","message":"Incorrect API key"}}"#,
+        );
+        ensure!(
+            api.to_string().contains("invalid_request_error"),
+            "an API error names its type: {api}"
+        );
+        let html = http_error(502, "<html>bad gateway</html>");
+        ensure!(html.to_string().contains("not JSON"), "{html}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_request_asks_for_a_stream() -> Result<()> {
+        let body = body("gpt-5", &[]);
+        ensure!(body["stream"] == true, "stream: {body}");
         Ok(())
     }
 }

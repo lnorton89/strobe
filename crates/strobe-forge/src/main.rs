@@ -42,6 +42,8 @@ mod http;
 mod openai;
 mod prompt;
 mod reply;
+#[cfg(feature = "llm")]
+mod stream;
 
 use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand, ValueEnum};
