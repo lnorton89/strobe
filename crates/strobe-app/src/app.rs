@@ -5394,6 +5394,13 @@ impl Running {
     /// is off.
     fn drain_lan(&mut self, now: Instant) {
         self.lan.maintain(now);
+        // Pads the last phone holding let go (D852), and those a stopped or
+        // moved listener left held (D856), ahead of the queue so a full
+        // queue cannot leave one held. Before the running check: a remote
+        // that is off still owes the release.
+        for id in self.lan.take_pad_releases() {
+            self.macro_key(id, false);
+        }
         if !self.lan.running() {
             return;
         }
@@ -5410,11 +5417,6 @@ impl Running {
             ready,
             can_step: step.is_some(),
         };
-        // Pads the last phone holding let go (D852), ahead of the queue so a
-        // full queue cannot leave one held.
-        for id in self.lan.take_pad_releases() {
-            self.macro_key(id, false);
-        }
         for _ in 0..lan::MAX_PER_FRAME {
             let Some(incoming) = self.lan.next_command() else {
                 break;
@@ -5563,6 +5565,8 @@ impl Running {
         if let Some((generation, wanted, sink)) = self.lan.thumbs_wanted() {
             self.thumb_feed
                 .ask(generation, &wanted, &self.library.entries, &sink);
+        } else if self.thumb_feed.has_backlog() {
+            self.thumb_feed.flush();
         }
         let meta = |name: &str| {
             session

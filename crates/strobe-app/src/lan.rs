@@ -43,9 +43,10 @@
 
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use strobe_diag::failure::{self, Failure, Subsystem};
-use strobe_remote::bridge::{self, AppEnd, Incoming, Snapshot};
+use strobe_remote::bridge::{self, AppEnd, Incoming, PadHolds, Snapshot};
 use strobe_remote::clients::{ClientInfo, Clients};
 use strobe_remote::pairing::Request;
 use strobe_remote::server::{Server, ServerConfig, net};
@@ -213,6 +214,10 @@ pub struct Lan {
     pub desktop_enabled: bool,
     server: Option<Server>,
     app_end: Option<AppEnd>,
+    /// Pads a stopped or moved listener left held, for the app to release
+    /// (D856). The listener's sessions have ended by the time they are
+    /// put here; a move does it on another thread, hence the lock.
+    leftover: Arc<Mutex<Vec<u32>>>,
     clients: Option<Clients>,
     data_dir: PathBuf,
     /// Write the client list to disk (not in screenshot mode).
@@ -249,6 +254,39 @@ pub struct Lan {
     name: Option<String>,
 }
 
+/// A listener on its way out. Stopping it ends its sessions, and a session
+/// that ends lets go of its pads; the ones still held then (a release can
+/// be queued for an app that has stopped listening, or never run) are
+/// handed to [`Lan`] for the app to release, so no macro stays held on the
+/// projector (D856). Dropping does the same, so a stop that could not get its
+/// own thread still ends the same way.
+struct Teardown {
+    server: Option<Server>,
+    holds: Option<PadHolds>,
+    leftover: Arc<Mutex<Vec<u32>>>,
+}
+
+impl Teardown {
+    fn finish(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Teardown {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.stop();
+        }
+        if let Some(holds) = self.holds.take() {
+            let ids = holds.drain();
+            self.leftover
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(ids);
+        }
+    }
+}
+
 impl Lan {
     /// The remote, off, with the command line's address and port.
     pub fn new(data_dir: PathBuf, bind: Option<IpAddr>, port: u16, persist: bool) -> Self {
@@ -256,6 +294,7 @@ impl Lan {
             desktop_enabled: false,
             server: None,
             app_end: None,
+            leftover: Arc::default(),
             clients: None,
             data_dir,
             persist,
@@ -368,16 +407,23 @@ impl Lan {
         // Whatever was in flight is answered Unavailable; the old listener
         // is stopped off the frame thread, since stopping waits up to a tick
         // for its accept thread, and the new one is on another address.
+        let holds = self.app_end.as_ref().map(AppEnd::pad_holds);
         self.app_end = None;
         if let Some(clients) = &self.clients {
             clients.revoke_desktop();
         }
         if let Some(old) = self.server.take() {
+            let teardown = Teardown {
+                server: Some(old),
+                holds,
+                leftover: Arc::clone(&self.leftover),
+            };
             // If no thread can be made, the closure is dropped with the
-            // server in it, and dropping stops it here instead.
+            // teardown in it, and dropping stops the server here instead,
+            // then hands over the pads it held.
             let _ = std::thread::Builder::new()
                 .name("strobe-remote-stop".to_string())
-                .spawn(move || old.stop());
+                .spawn(move || drop(teardown));
         }
         self.url.clear();
         self.start_at(Ok((ip, bound.port())), true);
@@ -529,12 +575,16 @@ impl Lan {
             clients.revoke_desktop();
         }
         // The bridge first, so a command in flight is answered Unavailable.
+        let holds = self.app_end.as_ref().map(AppEnd::pad_holds);
         self.app_end = None;
         self.url.clear();
         self.follows_lan = false;
-        if let Some(server) = self.server.take() {
-            server.stop();
+        Teardown {
+            server: self.server.take(),
+            holds,
+            leftover: Arc::clone(&self.leftover),
         }
+        .finish();
         if !self.failed {
             self.note = "Off".to_string();
         }
@@ -546,11 +596,16 @@ impl Lan {
     }
 
     /// Pads whose last holding phone let go (D852). Never blocks.
+    ///
+    /// Also the pads a stopped or moved listener left held (D856), which
+    /// the app must release whether or not a listener runs now.
     pub fn take_pad_releases(&self) -> Vec<u32> {
-        self.app_end
-            .as_ref()
-            .map(AppEnd::take_pad_releases)
-            .unwrap_or_default()
+        let mut ids =
+            std::mem::take(&mut *self.leftover.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(app_end) = &self.app_end {
+            ids.extend(app_end.take_pad_releases());
+        }
+        ids
     }
 
     /// Switch full desktop access without changing phone command access.
@@ -818,6 +873,41 @@ mod tests {
         ready: false,
         can_step: true,
     };
+
+    #[test]
+    fn stopping_hands_the_app_every_pad_still_held() -> Result<()> {
+        let mut lan = Lan::new(std::env::temp_dir(), None, 0, false);
+        let (remote, app_end) = bridge::bridge(4);
+        lan.app_end = Some(app_end);
+        remote.hold_pad(3);
+        remote.hold_pad(4);
+        remote.let_go_pad(4);
+        lan.stop();
+        assert!(!lan.running(), "stopped");
+        let mut ids = lan.take_pad_releases();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![3, 4], "held and waiting alike, with no listener");
+        assert!(lan.take_pad_releases().is_empty(), "once");
+        Ok(())
+    }
+
+    #[test]
+    fn a_dropped_teardown_still_hands_over_its_pads() -> Result<()> {
+        let (remote, app_end) = bridge::bridge(4);
+        remote.hold_pad(9);
+        let leftover = Arc::new(Mutex::new(Vec::new()));
+        drop(Teardown {
+            server: None,
+            holds: Some(app_end.pad_holds()),
+            leftover: Arc::clone(&leftover),
+        });
+        let ids = leftover
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!(ids, vec![9], "the pad is handed over");
+        Ok(())
+    }
 
     #[test]
     fn only_authenticated_clients_count_as_connected() {

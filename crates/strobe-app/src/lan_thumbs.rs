@@ -41,6 +41,9 @@ pub const QUALITY: u8 = 72;
 /// dropped, and the phone asks again when the row is still on its screen.
 const QUEUE: usize = 128;
 
+/// The most requests kept waiting for room in the queue.
+const MAX_BACKLOG: usize = 512;
+
 /// One picture to make: for which list, which scene, from which file.
 struct Job {
     generation: u64,
@@ -48,16 +51,23 @@ struct Job {
     path: Option<PathBuf>,
 }
 
-/// The worker, started by the first request.
+/// The worker, started by the first request, and the requests it has not
+/// yet taken.
 #[derive(Default)]
 pub struct ThumbFeed {
-    jobs: Option<SyncSender<Job>>,
+    /// The worker's queue, and the bridge it publishes into.
+    jobs: Option<(SyncSender<Job>, ThumbSink)>,
+    /// Requests the queue had no room for: the bridge handed them over
+    /// once, so they wait here for the next frame instead of being lost
+    /// (D856).
+    backlog: Vec<Job>,
 }
 
 impl std::fmt::Debug for ThumbFeed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ThumbFeed")
             .field("running", &self.jobs.is_some())
+            .field("backlog", &self.backlog.len())
             .finish()
     }
 }
@@ -65,27 +75,58 @@ impl std::fmt::Debug for ThumbFeed {
 impl ThumbFeed {
     /// Hands the scenes asked for to the worker. `wanted` are indices into
     /// `library`, for the list of `generation`; an index past the library
-    /// is published as having no picture.
+    /// is published as having no picture. A worker made for another
+    /// listener's bridge (the remote stopped and started, or moved) is
+    /// replaced, since it would publish where no phone looks (D856).
     pub fn ask(&mut self, generation: u64, wanted: &[u32], library: &[Entry], sink: &ThumbSink) {
         if wanted.is_empty() {
             return;
         }
-        if self.jobs.is_none() {
-            self.jobs = start(sink.clone());
+        if self
+            .jobs
+            .as_ref()
+            .is_none_or(|(_, mine)| !mine.same_bridge(sink))
+        {
+            // The old queue is dropped, which ends its worker; what waited
+            // for it was for the old bridge's lists.
+            self.backlog.clear();
+            self.jobs = start(sink.clone()).map(|jobs| (jobs, sink.clone()));
         }
-        let Some(jobs) = self.jobs.as_ref() else {
-            return;
-        };
         for &index in wanted {
             let path = library
                 .get(index as usize)
                 .and_then(|entry| entry.thumbnail.clone());
-            match jobs.try_send(Job {
-                generation,
-                index,
-                path,
-            }) {
-                Ok(()) | Err(TrySendError::Full(_)) => {}
+            if self.backlog.len() < MAX_BACKLOG {
+                self.backlog.push(Job {
+                    generation,
+                    index,
+                    path,
+                });
+            }
+        }
+        self.flush();
+    }
+
+    /// Whether requests wait for room in the worker's queue.
+    pub fn has_backlog(&self) -> bool {
+        !self.backlog.is_empty()
+    }
+
+    /// Hands the waiting requests to the worker, as many as fit.
+    pub fn flush(&mut self) {
+        let Some((jobs, _)) = self.jobs.as_ref() else {
+            self.backlog.clear();
+            return;
+        };
+        let mut waiting = std::mem::take(&mut self.backlog).into_iter();
+        while let Some(job) = waiting.next() {
+            match jobs.try_send(job) {
+                Ok(()) => {}
+                Err(TrySendError::Full(job)) => {
+                    self.backlog.push(job);
+                    self.backlog.extend(waiting);
+                    return;
+                }
                 Err(TrySendError::Disconnected(_)) => {
                     self.jobs = None;
                     return;
@@ -173,6 +214,52 @@ mod tests {
         );
         assert_eq!(encode(&dir.join("absent.png")), None, "no file, no picture");
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn requests_the_queue_had_no_room_for_wait_for_the_next_frame() -> Result<()> {
+        let (_remote, app) = strobe_remote::bridge::bridge(4);
+        let (jobs, inbox) = sync_channel::<Job>(1);
+        let mut feed = ThumbFeed {
+            jobs: Some((jobs, app.thumb_sink())),
+            backlog: Vec::new(),
+        };
+        feed.ask(0, &[0, 1, 2], &[], &app.thumb_sink());
+        assert_eq!(feed.backlog.len(), 2, "one fit, two wait");
+        assert!(feed.has_backlog(), "and say so");
+        assert_eq!(inbox.try_recv().map(|job| job.index).ok(), Some(0), "first");
+        feed.flush();
+        assert_eq!(feed.backlog.len(), 1, "one more fit");
+        assert_eq!(inbox.try_recv().map(|job| job.index).ok(), Some(1), "next");
+        feed.flush();
+        assert!(!feed.has_backlog(), "all handed over");
+        assert_eq!(inbox.try_recv().map(|job| job.index).ok(), Some(2), "last");
+        Ok(())
+    }
+
+    #[test]
+    fn a_restarted_remote_gets_a_worker_for_its_own_bridge() -> Result<()> {
+        let library = vec![Entry::new("a".to_string(), PathBuf::from("a"))];
+        let mut feed = ThumbFeed::default();
+        for round in 0..2 {
+            let (remote, app) = strobe_remote::bridge::bridge(4);
+            app.publish_show(ShowLists {
+                scenes: vec![SceneItem::named("a")],
+                ..ShowLists::default()
+            });
+            remote.want_thumbs(&[0]);
+            let (generation, wanted) = app.thumbs_wanted();
+            feed.ask(generation, &wanted, &library, &app.thumb_sink());
+            let start = Instant::now();
+            while remote.thumb(0).is_none() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                remote.thumb(0).is_some(),
+                "bridge {round}: its picture arrived"
+            );
+        }
         Ok(())
     }
 
