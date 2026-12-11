@@ -266,6 +266,24 @@ struct Holds {
     releases: std::collections::BTreeSet<u32>,
 }
 
+/// A handle on which pads phones hold, kept past the app end it came from:
+/// a stopping or re-binding listener takes it before the app end is dropped,
+/// and drains it once the sessions have ended (D856).
+#[derive(Clone, Debug)]
+pub struct PadHolds(Arc<Mutex<Holds>>);
+
+impl PadHolds {
+    /// Every pad a phone still holds or has let go of without the app having
+    /// released it, cleared: the app releases each. Call it once the
+    /// sessions are over, so nothing is added after.
+    pub fn drain(&self) -> Vec<u32> {
+        let mut holds = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids: std::collections::BTreeSet<u32> = std::mem::take(&mut holds.releases);
+        ids.extend(holds.counts.drain().map(|(id, _)| id));
+        ids.into_iter().collect()
+    }
+}
+
 /// The adapter's end: cheap to clone, one per connection if need be.
 #[derive(Clone, Debug)]
 pub struct Remote {
@@ -353,6 +371,12 @@ impl Remote {
         let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
         *holds.counts.entry(id).or_insert(0) += 1;
         holds.releases.remove(&id);
+    }
+
+    /// Whether any connection holds pad `id` now.
+    pub fn pad_held(&self, id: u32) -> bool {
+        let holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        holds.counts.get(&id).is_some_and(|count| *count > 0)
     }
 
     /// Counts one connection letting go of pad `id`. Returns whether it was
@@ -503,6 +527,11 @@ impl AppEnd {
         None
     }
 
+    /// A handle on the held pads that outlives this end (D856).
+    pub fn pad_holds(&self) -> PadHolds {
+        PadHolds(Arc::clone(&self.holds))
+    }
+
     /// The pads whose last phone let go since the last call (D852): the app
     /// releases each, every frame, ahead of the commands. Never refused for
     /// a full queue.
@@ -614,6 +643,13 @@ pub struct ThumbSink {
 }
 
 impl ThumbSink {
+    /// Whether `other` publishes into the same bridge: a worker holding a
+    /// sink from a listener that has since stopped publishes nowhere
+    /// anyone reads (D856).
+    pub fn same_bridge(&self, other: &ThumbSink) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
     /// Stores scene `index`'s picture (`None`: it has none that reads) made
     /// for `generation`; one made for a list that has since changed is
     /// dropped.
@@ -718,6 +754,23 @@ mod tests {
             app.take_pad_releases().is_empty(),
             "a stray release is nothing"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn draining_the_holds_returns_every_pad_still_held_or_waiting() -> Result<()> {
+        let (remote, app) = bridge(4);
+        remote.hold_pad(1);
+        remote.hold_pad(2);
+        remote.hold_pad(2);
+        remote.hold_pad(5);
+        remote.let_go_pad(5);
+        assert!(remote.pad_held(2), "two phones hold it");
+        assert!(!remote.pad_held(5), "released, waiting for the app");
+        let holds = app.pad_holds();
+        assert_eq!(holds.drain(), vec![1, 2, 5], "held and waiting alike");
+        assert!(holds.drain().is_empty(), "once");
+        assert!(!remote.pad_held(2), "forgotten");
         Ok(())
     }
 

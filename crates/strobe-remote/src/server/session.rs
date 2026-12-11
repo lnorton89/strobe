@@ -61,7 +61,7 @@ use super::ws::{self, Message, Reader, close};
 use super::{Shared, net, page};
 use crate::bridge::{Answer, Pending, Watch};
 use crate::clients::{Device, TrustedRefusal};
-use crate::pairing::{Decision, Refusal};
+use crate::pairing::{Decision, Origin, Refusal};
 use crate::show::{Act, HostEntry};
 use crate::trust::{Challenge, Verdict};
 use crate::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage, decode_client, negotiate};
@@ -136,7 +136,7 @@ pub(super) fn serve(mut stream: TcpStream, shared: &Shared, conn: u64, peer: Soc
             shared,
             conn,
             peer,
-            (platform, label),
+            (platform, label, proxied),
             host,
             leftover,
         )
@@ -381,6 +381,9 @@ struct Session<'a> {
     platform: &'static str,
     /// `PLATFORM at ADDRESS`.
     label: String,
+    /// It came through the operator's HTTPS proxy, so its address is the
+    /// proxy's and names no phone (D856).
+    proxied: bool,
     /// The name it asked under (empty for a code) and the label the
     /// operator was shown: what a pairing approved for it keeps (D500).
     asked: (String, String),
@@ -445,7 +448,7 @@ impl<'a> Session<'a> {
         shared: &'a Shared,
         conn: u64,
         peer: SocketAddr,
-        (platform, label): (&'static str, String),
+        (platform, label, proxied): (&'static str, String, bool),
         host: Option<String>,
         leftover: Vec<u8>,
     ) -> Self {
@@ -457,6 +460,7 @@ impl<'a> Session<'a> {
             peer,
             platform,
             label,
+            proxied,
             asked: (String::new(), String::new()),
             reader: Reader::new(shared.limits.max_message, leftover),
             phase: Phase::Hello,
@@ -642,7 +646,7 @@ impl<'a> Session<'a> {
         let attempt = self
             .shared
             .pairing()
-            .request(label, self.peer.ip(), Instant::now());
+            .request(label, self.origin(), Instant::now());
         match attempt {
             Ok(id) => {
                 log::info!(
@@ -1143,9 +1147,23 @@ impl<'a> Session<'a> {
         }
     }
 
+    /// Who this connection is counted as when it asks to pair.
+    fn origin(&self) -> Origin {
+        if self.proxied {
+            Origin::proxied(self.peer.ip(), self.conn)
+        } else {
+            Origin::direct(self.peer.ip())
+        }
+    }
+
     /// Refuses an attempt from an address that has failed too often across
-    /// its connections (D852).
+    /// its connections (D852). Not for a peer behind the proxy, whose
+    /// address is every phone's: its own failure count ends the connection,
+    /// and the connection slots and message limits bound the rest (D856).
     fn gate(&mut self) -> Result<(), End> {
+        if self.proxied {
+            return Ok(());
+        }
         let blocked = super::lock(&self.shared.attempts).blocked(self.peer.ip(), Instant::now());
         let Some(wait) = blocked else {
             return Ok(());
@@ -1164,7 +1182,8 @@ impl<'a> Session<'a> {
     /// A failed pairing or authentication attempt; too many end it.
     fn failed(&mut self, code: ErrorCode, why: &str) -> Result<(), End> {
         self.failures += 1;
-        let over = super::lock(&self.shared.attempts).failure(self.peer.ip(), Instant::now());
+        let over = !self.proxied
+            && super::lock(&self.shared.attempts).failure(self.peer.ip(), Instant::now());
         self.send(&ServerMessage::error(code, why))?;
         if self.failures >= MAX_FAILURES || over {
             log::warn!("remote: {} failed {MAX_FAILURES} times; dropped", self.peer);
@@ -1473,6 +1492,14 @@ impl<'a> Session<'a> {
                 {
                     self.held_macros.retain(|held| *held != id);
                     self.shared.remote.let_go_pad(id);
+                    return self.send_result(request_id, true, None);
+                }
+                // A release from a phone that never held the pad, while
+                // another phone does, is not the other phone's release
+                // (D856): accepted, and nothing is submitted.
+                if let Some((id, false)) = held
+                    && self.shared.remote.pad_held(id)
+                {
                     return self.send_result(request_id, true, None);
                 }
                 let submitted = self.shared.remote.submit_act(&request_id, act);

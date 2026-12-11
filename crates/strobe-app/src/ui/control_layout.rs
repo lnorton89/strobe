@@ -320,14 +320,31 @@ impl Layout {
     }
 }
 
-/// The two layouts the window keeps: the playing scene's controls and the
-/// output's. Not saved; rebuilt from the scene on the first frame.
+/// The layouts the window keeps: the playing scene's controls and the
+/// output's, for each view. The side panel and the Controls page are both
+/// on screen at once and place at different widths, columns and scales, so
+/// each keeps its own, or the two would rebuild one placement twice a
+/// frame. Not saved; rebuilt from the scene on the first frame.
 #[derive(Clone, Debug, Default)]
 pub struct Layouts {
-    /// The playing scene's controls.
-    pub scene: Layout,
-    /// The output controls (master, colour, mirror, audio).
-    pub meta: Layout,
+    /// The playing scene's controls in the side panel.
+    scene: Layout,
+    /// The output controls (master, colour, mirror, audio) in the panel.
+    meta: Layout,
+    /// The playing scene's controls on the Controls page.
+    scene_page: Layout,
+    /// The output controls on the Controls page.
+    meta_page: Layout,
+}
+
+impl Layouts {
+    /// The scene's and the output's layouts for the view at `scale`.
+    pub fn pair(&mut self, scale: Scale) -> (&mut Layout, &mut Layout) {
+        match scale {
+            Scale::Panel => (&mut self.scene, &mut self.meta),
+            Scale::Touch => (&mut self.scene_page, &mut self.meta_page),
+        }
+    }
 }
 
 /// Each section's column: the column with the least estimated height so
@@ -614,6 +631,34 @@ mod tests {
             .place(1, 300.0, Scale::Touch, Density::Comfortable)
             .to_vec();
         assert!(one.iter().all(|c| *c == 0), "one column: {one:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn each_view_keeps_its_own_placement() -> Result<()> {
+        let mut layouts = Layouts::default();
+        let controls = defs(UNGROUPED)?;
+        let (panel, _) = layouts.pair(Scale::Panel);
+        panel.refresh("s", &controls);
+        let first = panel
+            .place(2, 300.0, Scale::Panel, Density::Comfortable)
+            .to_vec();
+        let (page, _) = layouts.pair(Scale::Touch);
+        page.refresh("s", &controls);
+        page.place(1, 900.0, Scale::Touch, Density::Comfortable);
+        let (panel, _) = layouts.pair(Scale::Panel);
+        let again = panel
+            .place(2, 300.0, Scale::Panel, Density::Comfortable)
+            .to_vec();
+        assert_eq!(
+            first, again,
+            "the page's placement did not disturb the panel's"
+        );
+        let (page, _) = layouts.pair(Scale::Touch);
+        assert!(
+            page.columns().iter().all(|c| *c == 0),
+            "the page kept its one column"
+        );
         Ok(())
     }
 
