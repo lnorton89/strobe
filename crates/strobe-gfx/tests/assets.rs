@@ -513,6 +513,56 @@ fn choosing_none_goes_back_to_the_scenes_own_media_or_to_nothing() -> Result<()>
 }
 
 #[test]
+fn a_second_player_follows_the_leaders_media_and_goes_back_with_it() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scratch = Scratch::new("follow")?;
+        scratch.picture("own.png", &solid(4, [255, 0, 0, 255]))?;
+        scratch.picture("chosen.png", &solid(4, [0, 255, 0, 255]))?;
+        let scene = load(&scratch, r#"{ "MEDIA": "own.png" }"#, MEDIA_SHADER)?;
+        let mut leader = ScenePlayer::new(gl, &caps, &scene, [4, 4], Options::default())?;
+        let mut eye = ScenePlayer::new(gl, &caps, &scene, [4, 4], Options::default())?;
+        leader.finish_media_loading();
+        eye.finish_media_loading();
+        eye.follow_media(&leader);
+        assert!(
+            !eye.media_loading(),
+            "{api:?}: agreeing players start nothing"
+        );
+        leader.choose_media(Some(MediaRequest::for_path(
+            scratch.path().join("chosen.png"),
+        )));
+        leader.finish_media_loading();
+        eye.follow_media(&leader);
+        eye.finish_media_loading();
+        assert_eq!(
+            eye.media_request(),
+            leader.media_request(),
+            "{api:?}: the eye shows what the leader shows"
+        );
+        let px = pixel(&render_at(&mut eye, &scene, 0.0)?, 4, 2, 2)?;
+        assert!(
+            near(px, [0, 255, 128, 255]),
+            "{api:?}: the chosen picture shows in the eye: {px:?}"
+        );
+        leader.choose_media(None);
+        leader.finish_media_loading();
+        eye.follow_media(&leader);
+        eye.finish_media_loading();
+        let px = pixel(&render_at(&mut eye, &scene, 0.0)?, 4, 2, 2)?;
+        assert!(
+            near(px, [255, 0, 128, 255]),
+            "{api:?}: the scene's own picture is back in the eye: {px:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_media_folder_with_nothing_in_it_is_a_problem_not_a_crash() -> Result<()> {
     for api in BOTH {
         let Some(headless) = context(api)? else {

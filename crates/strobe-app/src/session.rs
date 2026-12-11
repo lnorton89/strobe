@@ -240,6 +240,17 @@ impl PendingSession {
         &self.dir
     }
 
+    /// [`Session::begin_view_players`] for a scene still with the driver, so
+    /// its eyes compile beside its own shaders (D860).
+    pub fn begin_view_players(
+        &self,
+        gl: &Gl,
+        caps: &Caps,
+        size: [i32; 2],
+    ) -> Result<Option<Vec<PendingPlayer>>, LoadError> {
+        begin_view_players(gl, caps, &self.scene, self.player.extras(), size)
+    }
+
     /// Finishes the load, as [`Session::load`] does after its shaders:
     /// the player, the script's uniforms, presets and the startup preset.
     pub fn finish(self, gl: &Gl, caps: &Caps) -> Result<Session, LoadError> {
@@ -789,42 +800,23 @@ impl Session {
         self.id
     }
 
-    /// Another player of this scene at `size`, declaring the same script
-    /// uniforms, for a headset eye in VR's immersive mode (D761); `None`
-    /// when the scene never asks for the eye's rays, so it stays flat. The
-    /// passes are compiled again, from the texts this session loaded: two
-    /// eyes need two sets of targets.
-    pub fn view_player(
+    /// Starts building two more players of this scene at `size`, one per
+    /// headset eye in VR's immersive mode (D761), declaring the same script
+    /// uniforms; `None` when the scene never asks for the eye's rays, so it
+    /// stays flat. See [`begin_view_players`].
+    pub fn begin_view_players(
         &self,
         gl: &Gl,
         caps: &Caps,
         size: [i32; 2],
-    ) -> Result<Option<ScenePlayer>, LoadError> {
-        // The folder as this session loaded it, not as the disk has it now:
-        // the eyes must declare the same controls and passes as the bank and
-        // player they are fed from.
-        let scene = &self.folder;
-        let asks = std::iter::once(&scene.shader)
-            .chain(&scene.pass_shaders)
-            .any(|text| strobe_gfx::vr::asks_for_rays(text));
-        if !asks {
-            return Ok(None);
-        }
-        let player = ScenePlayer::with_extras(
-            gl,
-            caps,
-            scene,
-            size,
-            Options::default(),
-            self.player.extras(),
-        )?;
-        Ok(Some(player))
+    ) -> Result<Option<Vec<PendingPlayer>>, LoadError> {
+        begin_view_players(gl, caps, &self.folder, self.player.extras(), size)
     }
 
-    /// Renders this frame again into `player`, one of [`Self::view_player`]'s,
-    /// with the same clock, audio, controls, transitions, pointer, date and
-    /// script values the scene's own player just had (D761). Advances
-    /// nothing.
+    /// Renders this frame again into `player`, one of the players
+    /// [`Self::begin_view_players`] started, with the same clock, audio,
+    /// controls, transitions, pointer, date and script values the scene's
+    /// own player just had (D761). Advances nothing.
     pub fn render_view(&self, player: &mut ScenePlayer, audio: &mut AudioInput) {
         let time = self.time.seconds();
         let audio = audio.frame_at(time);
@@ -855,6 +847,40 @@ impl Session {
             self.player.set_script_uniforms(run.values());
         }
     }
+}
+
+/// Hands two copies of `scene` to the driver, one per headset eye (D761,
+/// D860); nothing waits. `None` when no shader of the scene asks for the
+/// eye's rays. The passes are built from `scene` as the session loaded
+/// them, not as the disk has them now: the eyes must declare the same
+/// controls and passes as the bank and player they are fed from. Both eyes
+/// are started before either is read, so the driver builds them (and the
+/// scene's own load) side by side where it can (D555).
+fn begin_view_players(
+    gl: &Gl,
+    caps: &Caps,
+    scene: &SceneFolder,
+    extras: &[(String, ExtraType)],
+    size: [i32; 2],
+) -> Result<Option<Vec<PendingPlayer>>, LoadError> {
+    let asks = std::iter::once(&scene.shader)
+        .chain(&scene.pass_shaders)
+        .any(|text| strobe_gfx::vr::asks_for_rays(text));
+    if !asks {
+        return Ok(None);
+    }
+    let mut eyes = Vec::with_capacity(2);
+    for _ in 0..2 {
+        eyes.push(ScenePlayer::begin(
+            gl,
+            caps,
+            scene,
+            size,
+            Options::default(),
+            extras,
+        )?);
+    }
+    Ok(Some(eyes))
 }
 
 /// The `(name, type)` pairs of a script's uniforms, the shape the assembler
