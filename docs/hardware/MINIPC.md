@@ -1289,6 +1289,51 @@ Logs: `strobe-20261105-001950-8028.log` (prerender) and
 `strobe-20261105-002214-7688.log` (context loss and `--scene`). The show
 was restarted afterwards with the "Strobe Show" task.
 
+## v0.6.0's own archives through `cargo xtask rc` (2026-12-11, D548)
+
+The published v0.6.0 release's program and symbols zips, downloaded over
+HTTPS from `github.com/lnorton89/strobe/releases/download/v0.6.0/`, each
+into its own new folder, with no GitHub login (this machine has none).
+Both matched their `.sha256` files, and the same archives passed on
+LIGHTNING ([AMD.md](AMD.md)):
+
+- `strobe-v0.6.0-x86_64-pc-windows-msvc.zip`:
+  8b3747b598dfd5d0046ba8f0ba34112eb0baac6ae88b1c5acf13d62c04d04fc2
+- `strobe-v0.6.0-x86_64-pc-windows-msvc-symbols.zip`:
+  422f1b2fbe716d3eb01f72594b7d62600d7730a298f1f6b2cee978c5556a15ab
+
+Machine: this mini PC, AMD Radeon(TM) Vega 3 Graphics (Ryzen 3 3200U),
+native GL 3.3.0 Core Profile Context 26.5.2.260413, D3D11 driver
+31.0.21925.1001, Windows 11 Pro 10.0.26300. Harness from 3db6fbd (master,
+after the tag at 5abc3ca). No show was running.
+
+**Verdict: pass, no problems** (`target\rc\evidence.json`, archive
+SHA-256 8b3747b5…, symbols 422f1b2f…).
+
+| Step | Result |
+|---|---|
+| Package check | 14 of 14: the 13 files, the 22 scenes, the five pinned DLLs (ANGLE's three, the Vulkan loader, Spout's library), the notices, version 0.6.0, the 29 direct imports all Windows' own or in the package, the PDB against the exe (GUID 0753f3f5…, age 1), `--diagnose` with the pinned ANGLE and Spout library |
+| Native GL, 600 frames | ok in 11.8 s: `native (OpenGL 3.3 core) \| AMD Radeon(TM) Vega 3 Graphics \| 3.3.0 Core Profile Context 26.5.2.260413` |
+| ANGLE-D3D11, 600 frames | ok in 11.2 s: `ANGLE (AMD, AMD Radeon(TM) Vega 3 Graphics (0x000015D8) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.21925.1001) \| OpenGL ES 3.0.0 (ANGLE 2.1.25847 git hash: a8c8a6febe63)` |
+| `--diagnose`'s `angle.loaded` | the pinned ANGLE build, a8c8a6febe63 |
+| `STROBE_FAULT=crash@120` | ok: `0xc00000fd` (EXCEPTION_STACK_OVERFLOW) after 3.2 s; symbolicated against the archived PDB to `__chkstk`, then `strobe_app::fault::recurse() [fault.rs:170]` and `[fault.rs:173]` |
+| `STROBE_FAULT=lose-context@60` (manual list, run by hand on the release exe, windowed, `01-aurora-gradient`) | recovered in place on both backends: native in 334 ms, ANGLE-D3D11 in 190 ms (188 ms on a second run). Each reloaded `01-aurora-gradient` and ran on for the rest of its 25 s with no warnings after the rebuild. A screenshot 12 s into the second ANGLE run showed the notice "rebuilt on angle in 188 ms", the preview drawing the scene at 54 fps and every Library thumbnail intact |
+
+The first run failed only its crash step: this machine had neither
+`dump_syms` nor `minidump-stackwalk`. Once they were installed
+(`cargo install dump_syms minidump-stackwalk --locked`), the run above
+passed, as on LIGHTNING for v0.3.0 ([AMD.md](AMD.md)).
+
+`--diagnose` reports no headless context here (EGL cannot enumerate
+devices); the windowed WGL path is the one the show uses. The driver still
+refuses `WGL_ARB_create_context_robustness`, so a real driver reset on
+native is not reported; ANGLE's context is robust.
+
+Not run for this release: the playlist play-through (Flow Night, a
+77-cue playlist, ran on the previous master on 2026-12-09), fullscreen
+and back, and unplugging the C270. The last two need a person at the
+machine.
+
 ## Still to do here
 
 - The two checks a person makes at the machine: fullscreen and back, and
