@@ -131,7 +131,7 @@ use crate::recovery::{Decision, Event, Rebuild, Recovery, Surface};
 use crate::remote::{Overrides, Remote};
 use crate::screenshot::{Screenshot, Target};
 use crate::session::{self, Session};
-use crate::show::{self, Env, Phase, Show};
+use crate::show::{self, Env, Phase, Show, Step};
 use crate::snapshot;
 use crate::song::SongWatch;
 use crate::stats::{
@@ -414,6 +414,9 @@ struct Stack {
     /// The browser's preview: a second, small player for a scene that is
     /// not live. Owns GL objects, so it sits before the context.
     preview: Option<Session>,
+    /// The library scene the driver is compiling for the prerender (D859).
+    /// Owns GL objects, so it sits before the context.
+    prerendering: Option<Prerendering>,
     /// The library's prerendered scenes, parked at 1x1 (D542). Their GL
     /// objects die with the context, so they sit before it.
     prerendered: Prerender<Session>,
@@ -525,6 +528,7 @@ impl Stack {
         Ok(Self {
             session: None,
             preview: None,
+            prerendering: None,
             prerendered: Prerender::default(),
             thumbnail: None,
             show: None,
@@ -561,6 +565,7 @@ impl Stack {
         let Self {
             session,
             preview,
+            prerendering,
             prerendered,
             thumbnail,
             show,
@@ -588,6 +593,7 @@ impl Stack {
             drop(show);
             drop(session);
             drop(preview);
+            drop(prerendering);
             drop(prerendered);
             drop(thumbnail);
             drop(compositor);
@@ -601,6 +607,7 @@ impl Stack {
             drop(show);
             drop(session);
             drop(preview);
+            drop(prerendering);
             drop(prerendered);
             drop(thumbnail);
             drop(compositor);
@@ -634,6 +641,19 @@ struct Loading {
     stamp: Option<Stamp>,
     /// When the load was asked for, for its log line.
     started: Instant,
+    pending: session::PendingSession,
+}
+
+/// A library scene being prerendered whose shaders are with the driver
+/// (D859): the prerender's version of [`Loading`].
+#[derive(Debug)]
+struct Prerendering {
+    /// Its library row when it was handed over.
+    index: usize,
+    /// Its folder.
+    dir: PathBuf,
+    /// Its folder's stamp, taken before it was read (D542).
+    stamp: Option<Stamp>,
     pending: session::PendingSession,
 }
 
@@ -2728,9 +2748,12 @@ impl Running {
     /// Lets every prerendered scene go, with the context current so their
     /// GL objects are freed.
     fn drop_prerendered(&mut self) {
-        if self.stack.prerendered.parked() > 0 && !self.make_current(Surface::Output) {
+        if (self.stack.prerendered.parked() > 0 || self.stack.prerendering.is_some())
+            && !self.make_current(Surface::Output)
+        {
             return;
         }
+        self.stack.prerendering = None;
         self.stack.prerendered.clear();
         self.prerender_began = None;
         self.note_prerender();
@@ -2749,8 +2772,16 @@ impl Running {
             || self.loading.is_some()
             || self.rebuild.is_some()
             || self.screenshot.is_some()
-            || now < self.prerender_next
         {
+            return;
+        }
+        // A scene with the driver is looked at every frame, not on the
+        // step's schedule: polling it costs nothing (D859).
+        if self.stack.prerendering.is_some() {
+            self.poll_prerendering();
+            return;
+        }
+        if now < self.prerender_next {
             return;
         }
         let Some(dir) = self.stack.prerendered.next_queued() else {
@@ -2771,10 +2802,23 @@ impl Running {
         if let Some(index) = found
             && self.make_current(Surface::Output)
         {
+            if self.stack.gfx.gl().compiles_in_parallel() {
+                // Handed over, not waited for: the scene is parked by
+                // `poll_prerendering` when the driver is done.
+                self.begin_prerender(index, dir);
+                return;
+            }
             self.prerender_one(index, dir);
         }
         self.prerender_next = prerender::next_step(began, Instant::now());
+        self.note_prerender_step();
+    }
+
+    /// Logs the prerender's end when its queue is empty, and refreshes
+    /// Settings' line.
+    fn note_prerender_step(&mut self) {
         if self.stack.prerendered.remaining() == 0
+            && self.stack.prerendering.is_none()
             && let Some(began) = self.prerender_began.take()
         {
             log::info!(
@@ -2784,6 +2828,113 @@ impl Running {
             );
         }
         self.note_prerender();
+    }
+
+    /// Hands library scene `index` (in `dir`) to the driver to compile
+    /// without waiting (D859). The step that follows is
+    /// [`Self::poll_prerendering`].
+    fn begin_prerender(&mut self, index: usize, dir: PathBuf) {
+        let Some(name) = self.library.entries.get(index).map(|e| e.name.clone()) else {
+            return;
+        };
+        let stamp = prerender::stamp(&dir);
+        let began = Instant::now();
+        match Session::begin(
+            self.stack.gfx.gl(),
+            self.stack.gfx.caps(),
+            &dir,
+            &name,
+            crate::show::run::PARKED,
+            self.start_time,
+            &mut self.audio,
+        ) {
+            Ok(pending) => {
+                log::debug!(
+                    "prerender: {name}: shaders handed to the driver in {:.0} ms",
+                    began.elapsed().as_secs_f64() * 1000.0
+                );
+                self.stack.prerendering = Some(Prerendering {
+                    index,
+                    dir,
+                    stamp,
+                    pending,
+                });
+                self.poll_prerendering();
+            }
+            Err(error) => {
+                log::info!("prerender: {name} does not load: {error}");
+                self.set_health(index, Health::Failed(summarize(&error.to_string())));
+                self.prerender_next = prerender::next_step(began, Instant::now());
+                self.note_prerender_step();
+            }
+        }
+    }
+
+    /// Parks the scene [`Self::begin_prerender`] handed over once the
+    /// driver has finished it: called once a control-window frame while
+    /// one is with the driver. What it costs the frame (the link's result,
+    /// one draw) sets when the next scene is handed over, as a blocking
+    /// step's cost does (D550).
+    fn poll_prerendering(&mut self) {
+        if self.stack.prerendering.is_none() || !self.make_current(Surface::Output) {
+            return;
+        }
+        let gl = self.stack.gfx.gl();
+        if !self
+            .stack
+            .prerendering
+            .as_ref()
+            .is_some_and(|work| work.pending.ready(gl))
+        {
+            return;
+        }
+        let Some(Prerendering {
+            index,
+            dir,
+            stamp,
+            pending,
+        }) = self.stack.prerendering.take()
+        else {
+            return;
+        };
+        // Found by folder: a rescan meanwhile may have moved the row.
+        let Some(index) = self
+            .library
+            .entries
+            .get(index)
+            .filter(|entry| entry.dir == dir)
+            .map(|_| index)
+            .or_else(|| self.library.entries.iter().position(|e| e.dir == dir))
+        else {
+            return;
+        };
+        let name = self
+            .library
+            .entries
+            .get(index)
+            .map(|entry| entry.name.clone())
+            .unwrap_or_default();
+        let began = Instant::now();
+        match pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps()) {
+            Ok(mut session) => {
+                session.prime(&mut self.audio, self.start_time);
+                session.player.release_targets();
+                log::debug!(
+                    "prerender: {name}: the driver was done; finishing took {:.0} ms",
+                    began.elapsed().as_secs_f64() * 1000.0
+                );
+                if let Some(stamp) = stamp {
+                    self.stack.prerendered.park(dir, session, stamp);
+                }
+                self.set_health(index, Health::Ready);
+            }
+            Err(error) => {
+                log::info!("prerender: {name} does not load: {error}");
+                self.set_health(index, Health::Failed(summarize(&error.to_string())));
+            }
+        }
+        self.prerender_next = prerender::next_step(began, Instant::now());
+        self.note_prerender_step();
     }
 
     /// Loads library scene `index` (in `dir`) at 1x1, draws it once so the
@@ -3515,7 +3666,8 @@ impl Running {
 
     /// Compiles one more of the playlist's scenes, if it still has some.
     /// Called once per control-window frame, after the frame is painted, so
-    /// no frame is blocked for more than one scene (D151).
+    /// no frame is blocked for more than one scene (D151), and where the
+    /// driver compiles in the background, for none (D859).
     fn compile_show_step(&mut self) {
         let compiling = self
             .stack
@@ -3525,7 +3677,7 @@ impl Running {
         if !compiling {
             return;
         }
-        let Some(Some(step)) = self.run_show(|show, env| show.compile_step(env)) else {
+        let Some(Step::Finished(step)) = self.run_show(|show, env| show.compile_step(env)) else {
             return;
         };
         if let Some(index) = step.library_index {

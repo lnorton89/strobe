@@ -59,7 +59,7 @@ use super::view::{self, CueRow};
 use super::watch::{self, Watch};
 use crate::audio::AudioInput;
 use crate::library::Library;
-use crate::session::{SceneClock, Session};
+use crate::session::{PendingSession, SceneClock, Session};
 use std::path::{Path, PathBuf};
 use strobe_audio::events::{Event, EventDetector};
 use strobe_diag::failure::{self, Failure, Subsystem};
@@ -156,6 +156,18 @@ pub struct StepReport {
     pub failure: Option<String>,
 }
 
+/// What one call of [`Show::compile_step`] came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A scene or transition was settled.
+    Finished(StepReport),
+    /// Scenes are with the driver and none is done yet (D859); ask again
+    /// next frame. The output was not held.
+    Waiting,
+    /// There is nothing left to compile.
+    Done,
+}
+
 /// A message for the operator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -188,6 +200,21 @@ struct Outgoing {
     session: Session,
 }
 
+/// A scene of the playlist whose shaders are with the driver (D859).
+struct InFlight {
+    scene: SceneRef,
+    /// Where it was found, for its report.
+    found: Resolved,
+    started: std::time::Instant,
+    pending: PendingSession,
+}
+
+/// How many scenes of a playlist the driver compiles side by side. Each
+/// holds the driver's compiler threads, so a long playlist is not handed
+/// over all at once; begun one per call, so no frame pays for more than
+/// one scene's read and hand-over.
+const MAX_IN_FLIGHT: usize = 3;
+
 /// A custom transition file and what became of it.
 struct Custom {
     path: PathBuf,
@@ -206,6 +233,9 @@ pub struct Show {
     /// One resolution per cache slot.
     resolved: Vec<Result<Resolved, String>>,
     cache: SceneCache<Session>,
+    /// Scenes the driver is compiling in the background (D859). Empty
+    /// where the driver cannot.
+    in_flight: Vec<InFlight>,
     customs: Vec<Custom>,
     phase: Phase,
     total_steps: usize,
@@ -282,6 +312,7 @@ impl Show {
             rev: 0,
             resolved: Vec::new(),
             cache: SceneCache::new(Vec::new()),
+            in_flight: Vec::new(),
             customs: Vec::new(),
             phase: Phase::Compiling,
             total_steps: 0,
@@ -481,22 +512,113 @@ impl Show {
 
     // ---- loading -----------------------------------------------------------
 
-    /// Does one step of the precompile: one scene's compile, or one custom
-    /// transition's. `None` when there is nothing left to compile.
+    /// Does one step of the precompile. Where the driver compiles in the
+    /// background (D555) it hands scenes over a few at a time and returns
+    /// [`Step::Waiting`] until one is done, so the output is never held
+    /// for a compile (D859). Elsewhere one call compiles one scene or one
+    /// custom transition, as before (D151).
     ///
     /// The app calls this once per control-window frame, after painting, so
     /// the frame that shows the progress is never the one that blocks.
-    pub fn compile_step(&mut self, env: &mut Env<'_>) -> Option<StepReport> {
-        if let Some(slot) = self.cache.next_pending() {
-            return Some(self.compile_scene(slot, env));
+    pub fn compile_step(&mut self, env: &mut Env<'_>) -> Step {
+        if env.gl.compiles_in_parallel() {
+            if let Some(step) = self.step_in_flight(env) {
+                return step;
+            }
+        } else if let Some(slot) = self.cache.next_pending() {
+            return Step::Finished(self.compile_scene(slot, env));
         }
         if let Some(position) = self.customs.iter().position(|c| !c.done) {
-            return Some(self.compile_custom(position, env));
+            return Step::Finished(self.compile_custom(position, env));
         }
         if self.phase == Phase::Compiling {
             self.finish_compile(env);
         }
-        None
+        Step::Done
+    }
+
+    /// One call's worth of the background precompile: lets go of scenes the
+    /// playlist no longer wants, hands over one more if there is room,
+    /// and settles the first the driver has finished. `None` when no scene
+    /// is pending or in flight.
+    fn step_in_flight(&mut self, env: &mut Env<'_>) -> Option<Step> {
+        // A replaced playlist may no longer want what was handed over.
+        let cache = &self.cache;
+        self.in_flight.retain(|f| {
+            cache
+                .slot_of(&f.scene)
+                .is_some_and(|slot| cache.is_pending(slot))
+        });
+        if self.in_flight.len() < MAX_IN_FLIGHT
+            && let Some(step) = self.begin_next(env)
+        {
+            return Some(step);
+        }
+        if self.in_flight.is_empty() {
+            return None;
+        }
+        let Some(at) = self.in_flight.iter().position(|f| f.pending.ready(env.gl)) else {
+            return Some(Step::Waiting);
+        };
+        let InFlight {
+            scene,
+            found,
+            started,
+            pending,
+        } = self.in_flight.remove(at);
+        let slot = self.cache.slot_of(&scene)?;
+        let loaded = pending.finish(env.gl, env.caps);
+        Some(Step::Finished(
+            self.settle(slot, scene, found, started, loaded, env),
+        ))
+    }
+
+    /// Hands the next pending scene that is not in flight to the driver.
+    /// `Some` only when that failed outright, which settles the scene.
+    fn begin_next(&mut self, env: &mut Env<'_>) -> Option<Step> {
+        let slot = (0..self.cache.len()).find(|slot| {
+            self.cache.is_pending(*slot)
+                && !self
+                    .in_flight
+                    .iter()
+                    .any(|f| self.cache.slot_of(&f.scene) == Some(*slot))
+        })?;
+        let scene = self.cache.scene(slot).cloned()?;
+        let Some(Ok(found)) = self.resolved.get(slot).cloned() else {
+            return Some(Step::Finished(StepReport {
+                scene: "?".to_string(),
+                library_index: None,
+                failure: Some("unresolved".to_string()),
+            }));
+        };
+        let started = std::time::Instant::now();
+        match Session::begin(
+            env.gl,
+            env.caps,
+            &found.dir,
+            &found.name,
+            PARKED,
+            env.start_time,
+            env.audio,
+        ) {
+            Ok(pending) => {
+                self.in_flight.push(InFlight {
+                    scene,
+                    found,
+                    started,
+                    pending,
+                });
+                None
+            }
+            Err(error) => Some(Step::Finished(self.settle(
+                slot,
+                scene,
+                found,
+                started,
+                Err(error),
+                env,
+            ))),
+        }
     }
 
     fn compile_scene(&mut self, slot: usize, env: &mut Env<'_>) -> StepReport {
@@ -519,6 +641,19 @@ impl Show {
             env.start_time,
             env.audio,
         );
+        self.settle(slot, scene, found, started, loaded, env)
+    }
+
+    /// Records how scene `slot`'s load went: parks it, primed, or fails it.
+    fn settle(
+        &mut self,
+        slot: usize,
+        scene: SceneRef,
+        found: Resolved,
+        started: std::time::Instant,
+        loaded: Result<Session, crate::session::LoadError>,
+        env: &mut Env<'_>,
+    ) -> StepReport {
         let failure_text = match loaded {
             Ok(mut session) => {
                 // One draw at 1x1 makes the driver do its deferred work

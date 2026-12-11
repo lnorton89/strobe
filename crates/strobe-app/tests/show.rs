@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use strobe_app::audio::AudioInput;
 use strobe_app::library::{Entry, Library};
 use strobe_app::session::Session;
-use strobe_app::show::{Env, Phase, Show};
+use strobe_app::show::{Env, Phase, Show, Step};
 use strobe_gfx::{Api, Caps, Compositor, Headless, Mouse};
 use strobe_playlist::{Command, Cue, DurationSpec, Playlist, SceneRef, Section, TransitionSpec};
 
@@ -153,14 +153,19 @@ impl<'a> Rig<'a> {
         }
     }
 
-    /// Compiles everything, one step per call, as the app does.
+    /// Compiles everything, one step per call, as the app does. A driver
+    /// that compiles in the background answers `Waiting` until a scene is
+    /// done (D859); the app paints between those calls, and this waits.
     fn load(&mut self, show: &mut Show) -> Result<()> {
-        for _ in 0..100 {
-            if show.compile_step(&mut self.env()).is_none() {
-                return Ok(());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while std::time::Instant::now() < deadline {
+            match show.compile_step(&mut self.env()) {
+                Step::Done => return Ok(()),
+                Step::Waiting => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Step::Finished(_) => {}
             }
         }
-        Err(anyhow!("the precompile did not finish in 100 steps"))
+        Err(anyhow!("the precompile did not finish in 120 s"))
     }
 
     fn frame(&mut self, show: &mut Show) {

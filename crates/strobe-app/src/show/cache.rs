@@ -119,6 +119,16 @@ impl<T> SceneCache<T> {
             .position(|slot| matches!(slot, Slot::Pending))
     }
 
+    /// The slot holding `scene`.
+    pub fn slot_of(&self, scene: &SceneRef) -> Option<usize> {
+        self.index.get(scene).copied()
+    }
+
+    /// Whether slot `slot` is still waiting to be compiled.
+    pub fn is_pending(&self, slot: usize) -> bool {
+        matches!(self.slots.get(slot), Some(Slot::Pending))
+    }
+
     /// Records the result of compiling slot `slot`. A slot that is not
     /// pending is left alone (a result can only arrive once).
     pub fn fill(&mut self, slot: usize, result: Result<T, String>) {
