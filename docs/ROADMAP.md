@@ -43,6 +43,20 @@ which backend proved a claim.
 
 ### In flight
 
+- **After v0.6.0: the code work that needs no device (2026-12-11).**
+  A playlist's precompile and the launch prerender compile in the
+  background where the driver can, so ANGLE-D3D11 no longer freezes the
+  output while a show loads: on LIGHTNING the worst gap fell from
+  1.7-2.9 s to under 50 ms (D859, G-08). An immersive VR scene's eye
+  players compile beside its load and show its `syn_Media` (D860, M-08).
+  Selects are named by their row's title for screen readers (D861, U-10).
+  The website's whole Playwright suite runs in CI, and a workflow deploys
+  the site once a Cloudflare token is added to the `site` environment
+  (D863, W-03). The forge streams every provider's answer with an idle
+  deadline (D864, I-07). The steady-frame allocation test runs in a
+  process of its own, because egui's debug id map is shared by every test
+  (D865). Pending the owner: the macro cards on the rows' value bar
+  (U-11, in review).
 - **v0.6.0 released (2026-12-11).** A review of the 74 commits since v0.5.1
   by area found no release blockers; its findings were fixed before the tag:
   the LAN remote lets go of every held pad when it stops or rebinds, and a
