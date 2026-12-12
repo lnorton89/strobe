@@ -1773,8 +1773,45 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
     ),
 ];
 
+/// Set in the child process that [`steady_frames_stay_under_their_allocation_ceilings`]
+/// starts. Set it by hand to run the measurement in place, e.g. under
+/// valgrind's DHAT (docs/BENCHMARKS.md).
+const ISOLATED: &str = "STROBE_STEADY_FRAMES_ISOLATED";
+
+/// Runs the test below alone in a child process and fails with its output
+/// unless it passed.
+///
+/// egui, in a debug build, keeps one process-wide map from each `Id` to the
+/// text that made it (`egui::id::id_source`). Every pass of any `Context`
+/// in the process ticks its generation, and once the map holds over 10,000
+/// entries it drops those not seen within the last two generations. With the
+/// suite's tests drawing in parallel, a frame here would sometimes find its
+/// ids dropped and make them again (a `format!` each): 230 to 1,200 extra
+/// allocations in one steady frame, at no fixed frame, only under load
+/// (D865). A process of its own has no other passes, so the count is the
+/// same every run.
+fn run_isolated(test: &str) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let out = std::process::Command::new(exe)
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(ISOLATED, "1")
+        .output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    anyhow::ensure!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{test} failed in its own process:\n{stdout}\n{stderr}"
+    );
+    // Show what the child measured, as running it in place would.
+    eprint!("{stderr}");
+    Ok(())
+}
+
 #[test]
 fn steady_frames_stay_under_their_allocation_ceilings() -> Result<()> {
+    if std::env::var_os(ISOLATED).is_none() {
+        return run_isolated("ui::shell_tests::steady_frames_stay_under_their_allocation_ceilings");
+    }
     // The first frames build fonts, caches and egui's memory; the ones
     // after the warm-up must all be alike.
     const FRAMES: usize = 40;

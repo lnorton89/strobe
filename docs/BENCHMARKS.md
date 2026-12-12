@@ -134,11 +134,20 @@ master at 7254faa.
 | Playlist (timeline and side panel) | 1605 | 1107 (1188 with D820) | 1215 |
 | Settings (Output page) | 1334 | 990 (990 with D820) | 1020 |
 
+The test runs itself again in a child process of its own (D865): egui's
+debug-build `Id` source map is shared by every `Context` in a process, and
+other tests' passes made one steady frame 230 to 1,200 allocations bigger in
+about half of the full-suite runs. A new test that counts allocations needs the
+same isolation. When a count looks wrong, print every frame's count (the 40
+numbers, not just min and max): one frame far over its neighbours is shared
+state, a whole run over the ceiling is a regression.
+
 The attribution comes from valgrind's DHAT on the same test binary, with
-`FRAMES` in that test raised to 200-400 locally so that start-up is noise:
+`FRAMES` in that test raised to 200-400 locally so that start-up is noise
+(`STROBE_STEADY_FRAMES_ISOLATED=1` makes it measure in place):
 
 ```bash
-valgrind --tool=dhat --dhat-out-file=dhat.json \
+STROBE_STEADY_FRAMES_ISOLATED=1 valgrind --tool=dhat --dhat-out-file=dhat.json \
   target/debug/deps/strobe_app-<hash> --exact \
   ui::shell_tests::steady_frames_stay_under_their_allocation_ceilings --test-threads=1
 ```
