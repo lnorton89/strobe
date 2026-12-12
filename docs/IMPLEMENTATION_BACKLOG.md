@@ -182,9 +182,9 @@
 - **Acceptance:** all core performance actions can be used without hover; blackout and active state are unmistakable; keyboard focus remains visible; existing WCAG theme tests remain green.
 
 ### U-11 Value bars: the rest of the control rows
-- **Status:** In progress. Float controls are one-row value bars, every other kind a property row in the same frame, and groups are ruled headers (D510-D512). Built since (D563, 2026-11-07): a dropdown of up to five options shows them side by side at the row's right end, with the combo box past five or when they do not fit; a mapped control's row shows its source (`CC 21`, `Note 36`, an OSC address) in an outlined mark, `+1` for a second mapping, every mapping in full in the tooltip, from the mappings the engine holds (`Engine::sources_by_control`). Captured on LIGHTNING at both densities on the Controls page and in the side panel. Left: the macro cards, which still use the old slider rail, where a click sets the value where it lands (D511), and a combo box.
-- **Work:** decide with the owner whether the macro cards take the value bar and its gestures.
-- **Acceptance:** captures of a scene with a short dropdown and a mapped control at both densities; the macro cards' gestures match the rows', or the difference is a logged decision.
+- **Status:** Done for the cards (D862, 2026-12-11). Float controls are one-row value bars, every other kind a property row in the same frame, and groups are ruled headers (D510-D512). Built since (D563, 2026-11-07): a dropdown of up to five options shows them side by side at the row's right end, with the combo box past five or when they do not fit; a mapped control's row shows its source (`CC 21`, `Note 36`, an OSC address) in an outlined mark, `+1` for a second mapping, every mapping in full in the tooltip, from the mappings the engine holds (`Engine::sources_by_control`). Captured on LIGHTNING at both densities on the Controls page and in the side panel. The macro cards now draw the same bar with the same gestures (D862); the rail is deleted. Captures of the cards and the rows at both densities: `docs/images/macro-bars/`. Left: a combo box is still the library's, not a bar (a dropdown past five options).
+- **Work:** none open for the cards.
+- **Acceptance:** captures of a scene with a short dropdown and a mapped control at both densities (D563); the macro cards' gestures match the rows' (D862, tested in `macros`), with the differences (height, no name inside the bar, a bar menu) logged there.
 
 ## Epic C — SSF, scripting and shader compatibility
 
