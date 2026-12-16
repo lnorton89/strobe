@@ -126,7 +126,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -147,7 +147,7 @@ jobs:
           ref: ${{ inputs.ref }}
       # The version matches rust-toolchain.toml; strobe-conventions'
       # `toolchain` tests fail the build if the two drift.
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
           components: rustfmt
@@ -161,7 +161,7 @@ jobs:
       # block; shellcheck also reads the tracked `.sh` scripts. The pinned
       # install-action has no actionlint, so it is built from its tag with
       # Go, whose checksum database verifies the source.
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: shellcheck@0.11.0
       - name: Install actionlint
@@ -179,12 +179,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
       # A prebuilt, pinned cargo-deny: the version moves deliberately, in a
       # reviewed commit, like an action's SHA.
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-deny@0.20.2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -210,7 +210,7 @@ jobs:
           # default checkout is shallow and fetches no tags at all, so
           # every release would come back missing.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
       # A release's run (D521) restores the caches but saves none: a tag's
@@ -241,7 +241,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
           components: clippy
@@ -267,7 +267,7 @@ jobs:
       # The nextest pilot (D535): Windows is the longest job, and its test
       # step the longest part of it, so this is where per-test times,
       # timeouts and scheduling across test binaries are measured.
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-nextest@0.9.151
       # The `package` lane downloads the pinned Electron archive for ANGLE
@@ -344,7 +344,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
           components: clippy
@@ -365,7 +365,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
           components: clippy
@@ -379,7 +379,7 @@ jobs:
           save-if: ${{ !inputs.ref && github.ref == 'refs/heads/master' }}
       # nextest runs every test binary's tests in parallel where `cargo
       # test` runs the binaries one after another (D850, after D535's pilot).
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-nextest@0.9.151
       # Mesa's software rasteriser behind surfaceless EGL: a real GLSL
@@ -450,7 +450,7 @@ jobs:
           # and its unit tests read real history; a shallow clone has one
           # commit.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-08
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-08
         with:
           toolchain: "1.98.0"
           targets: wasm32-unknown-unknown
@@ -461,7 +461,7 @@ jobs:
       # The CLI must be the version of the wasm-bindgen crate in Cargo.lock
       # (build-engine.mjs refuses any other); strobe-conventions' `toolchain`
       # tests fail the build when this line and the lock disagree.
-      - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: wasm-bindgen@0.2.129
       # The Node release in site/.nvmrc, with npm's download cache keyed by
