@@ -342,7 +342,7 @@ mod tests {
     use super::*;
     use anyhow::ensure;
     use std::io::Write;
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener};
 
     fn collect(body: &str, size: usize) -> Result<Vec<Event>> {
         let (_tx, rx) = canned(body, size, true);
@@ -478,9 +478,28 @@ mod tests {
         Ok(())
     }
 
-    /// A one-shot loopback server: reads the request head, answers with
-    /// `status`, writes `pieces` with a pause between them, then holds the
-    /// socket for `hold` before closing it.
+    /// The length of a request whose bytes so far are `seen`: the head plus
+    /// its `content-length` body, once the head has fully arrived.
+    fn request_len(seen: &[u8]) -> Option<usize> {
+        let head_end = seen.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+        let head = String::from_utf8_lossy(&seen[..head_end]);
+        let body = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        Some(head_end + body)
+    }
+
+    /// A one-shot loopback server: reads the whole request, answers with
+    /// `status`, writes `pieces` with a pause between them, holds the socket
+    /// for `hold`, then closes it gracefully.
+    ///
+    /// Reading the request body and shutting down the write side before the
+    /// drop both matter: closing a socket with unread bytes in it makes the
+    /// kernel send a reset instead of a FIN, and on Linux that reset can
+    /// discard the last piece before the client reads it (D866).
     fn serve(status: &'static str, pieces: Vec<&'static str>, hold: Duration) -> Result<String> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/v1/stream", listener.local_addr()?);
@@ -490,7 +509,7 @@ mod tests {
             };
             let mut seen = Vec::new();
             let mut buf = [0u8; 4096];
-            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            while request_len(&seen).is_none_or(|len| seen.len() < len) {
                 match socket.read(&mut buf) {
                     Ok(0) | Err(_) => return,
                     Ok(n) => seen.extend_from_slice(&buf[..n]),
@@ -506,6 +525,9 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             std::thread::sleep(hold);
+            drop(socket.shutdown(Shutdown::Write));
+            // Wait for the client to close its side, so nothing is unread.
+            while matches!(socket.read(&mut buf), Ok(n) if n > 0) {}
         });
         Ok(url)
     }
