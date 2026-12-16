@@ -78,7 +78,7 @@ section with `--release` first, tag after, never move a tag.
 The Windows cross-check excludes `strobe-script`, and `strobe-app` with
 it because the app depends on the script crate. `strobe-shadertoy` and `strobe-forge` are
 checked separately without their `net` and `llm` features, whose TLS
-(`ring`) also compiles C for MSVC (D110); `cargo xtask ci` runs both steps. QuickJS is C, and
+(`aws-lc-rs`, D867) also compiles C for MSVC (D110); `cargo xtask ci` runs both steps. QuickJS is C, and
 compiling it for MSVC needs the Windows SDK, so only a real Windows build
 checks those two for Windows: CI's `windows` job, or the T480. The app has
 no `#[cfg(windows)]` code of its own (its Windows branches are `cfg!`
