@@ -54,14 +54,15 @@ a build failure. CI's jobs run `cargo --locked xtask ci --strict <lanes>`,
 so `cargo xtask ci` runs the same commands: the lanes `fmt`, `lint`
 (actionlint and shellcheck on Linux, PSScriptAnalyzer on Windows, D541),
 `check` (clippy; on Linux also `strobe-io`, `strobe-audio`,
-`strobe-shadertoy` and `strobe-forge` without their default features,
-`strobe-web` and `strobe-gfx` for wasm32, rustdoc and the Windows
+`strobe-shadertoy`, `strobe-forge` and `strobe-output` without their
+default features, `strobe-web` and `strobe-gfx` for wasm32, rustdoc and the Windows
 cross-check), `test`, `deny`, `generated`
 (changelog, brand, credits), `render` (Linux: Xvfb, the scene
 library and the corpus gate, D534), `build` (Windows: the optimised
 binaries), `package` (Windows: the release zip, unpacked and checked,
 D537) and `site` (the website: lint, types, unit tests, the static build
-with its wasm engine and the `/play` smoke test, D552), with each host's
+with its wasm engine, then the Playwright suite as an `e2e` step and the
+`/play` smoke test on its own, D552, D863), with each host's
 policy in `crates/xtask/src/ci.rs` (D533).
 `conventions` runs the conventions tests alone, which is all a docs-only
 pull request runs (D531). A
@@ -145,7 +146,7 @@ fallback. Tests return `anyhow::Result<()>`, and every `assert!` carries
 a message. Release builds use `panic = "abort"`, and the output window
 is on a projector.
 
-### `unsafe` lives only in `crates/strobe-gfx/src/gl/` (and `strobe-diag/src/native.rs`)
+### `unsafe` lives only in `crates/strobe-gfx/src/gl/` (and `strobe-diag/src/native.rs`, and strobe-output's two Spout files)
 
 - One named, private, **safe** function per unsafe operation. The
   `unsafe` block holds that one call and nothing else.
@@ -159,15 +160,17 @@ is on a projector.
 - No `pub unsafe fn`, and no unsafe in tests.
   `strobe_conventions::unsafe_boundary` fails the build otherwise.
 - The compiler enforces it too: `unsafe_code` is denied workspace-wide,
-  and the two allowed modules say so with `#[expect(unsafe_code)]` (D541).
+  and the allowed modules say so with `#[expect(unsafe_code)]` (D541).
 
 Need a new GL call? Add a leaf wrapper in `gl/mod.rs` next to its
 siblings. Don't reach for `glow` from anywhere else.
 
-The one other place is `crates/strobe-diag/src/native.rs` (the crash
-handler's callback, decision D41, and Windows' power request that keeps a
-fullscreen show awake, D556), under the same leaf rules. Debug
-logging and crash reports are described in
+The other places are `crates/strobe-diag/src/native.rs` (the crash
+handler's callback, decision D41, Windows' power request that keeps a
+fullscreen show awake, D556, and the reduced-motion query, D715) and
+`crates/strobe-output/src/spout.rs` and `spout_receive.rs` (the Spout
+library's vtable, D571), under the same leaf rules. Debug logging and
+crash reports are described in
 [`docs/DEBUGGING.md`](docs/DEBUGGING.md); use `log::` macros, not
 `println!`, and `strobe_diag::failure::report` for anything a person
 should see.

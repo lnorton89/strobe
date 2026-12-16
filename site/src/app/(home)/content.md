@@ -109,8 +109,8 @@ does not run at this GPU's frame rate at any scale.
 
 The library is original work. Ten scenes span five tiers of GPU load, from a
 drifting gradient to raymarched clouds, and they are what `strobe-bench` times on
-every machine. The rest are a scripted physics scene, a fictional circuit board
-and five audio-reactive show pieces. Open any of them in the browser sandbox,
+every machine. The rest are a scripted physics scene, a fictional circuit board,
+five audio-reactive show pieces and five made for VR. Open any of them in the browser sandbox,
 which runs Strobe's own player as WebAssembly.
 
 <!-- @compare-note -->

@@ -4,7 +4,7 @@ Strobe's LAN show remote: a phone or tablet on the same network runs the show
 (next/previous, hold, restart, extend, skip section, blackout, tap tempo)
 while the laptop drives the projector. The design and threat model are in
 [`REMOTE_CONTROL_PWA_RESEARCH.md`](../../docs/REMOTE_CONTROL_PWA_RESEARCH.md);
-the decisions are D232, D236, D250 to D254, D468 and D469.
+the decisions are D232, D236, D250 to D254, D468, D469 and D856.
 
 **Pairing asks the host, with no code (D468, D469).** A phone's page asks
 for a name and sends `request_pair`; another Strobe sends
@@ -31,6 +31,13 @@ network-first service worker are served beside it. The worker and the
 install prompt need a secure context, which a phone gets through the
 operator's HTTPS proxy (D258); real phones are still to be tested
 (backlog L-07).
+
+Stopping or moving the listener lets go of every pad a phone still held
+(the release is drained into the app before the listener's `running()`
+check), and a connection that came through the configured proxy is not
+counted by the per-address failure limiter: its pairing request is keyed by
+connection, so proxied phones wait and are denied one by one. A release from
+a phone that does not hold a pad is ignored while another holds it (D856).
 
 **Desktop-to-desktop control (D275):** the same listener also supports a
 native Strobe controller that mirrors the complete host control window,
@@ -125,7 +132,8 @@ Host must be the bound IP literal and port, Origin exactly the page's own;
 frames are bounded before they are read; clients are rate-limited, timed out
 when idle or unpaired, and dropped when they stop reading. There is no
 outbound queue. `tests/server.rs` drives all of it over real sockets,
-adversarial cases included.
+adversarial cases included, and `tests/properties.rs` feeds generated
+messages and HTTP request heads to the decoders and the head reader.
 
 ## Notes
 

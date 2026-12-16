@@ -174,10 +174,10 @@ Perform transport:
 - cue elapsed;
 - next cue remaining;
 - BPM;
-- BPM confidence;
+- BPM confidence (not built; the strip shows BPM only);
 - transition state;
 - blackout;
-- master brightness.
+- master brightness (built as the Master output control in the Controls tab, not on the strip).
 
 Primary actions must look actionable. Numeric status must look like readouts.
 
@@ -325,13 +325,16 @@ the label inside on the left and the value on the right.
 
 Reset and Shift keep Synesthesia's conventions; a click no longer sets the
 value where it lands (D511). Heights follow the density: 24 or 20 points
-in the side panel, 30 or 24 on the Controls page.
+in the side panel, 30 or 24 on the Controls page. A Performance Macro card draws the same bar
+(`controls::bar`, at the Controls page's height) with the same gestures
+(D862); the old slider rail is gone.
 
 ### Knob
 
 Use sparingly. Circular controls should communicate actual rotary/modulation behaviour.
 A `knob` control is drawn as a value bar. Flat arc knobs were mocked up and
-kept for a possible macro strip of about eight headline controls (D510).
+considered for a macro strip of about eight headline controls (D510); the
+macro cards took the value bar instead (D862).
 
 ### Toggle
 

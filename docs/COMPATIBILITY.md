@@ -8,8 +8,10 @@ record ([T480](hardware/T480.md), [TORNADO](hardware/TORNADO.md),
 item in [STATUS_AUDIT.md](STATUS_AUDIT.md). STATUS_AUDIT.md is the
 evidence log, and it wins when this file disagrees with it. Written
 2026-10-13; rows brought up to date on 2026-10-26 for `textureFinalPass`,
-the release workflow, ANGLE's backends and the LAN remote, and on
-2026-11-04 for the release zip, the webcam and the installable pages.
+the release workflow, ANGLE's backends and the LAN remote, on
+2026-11-04 for the release zip, the webcam and the installable pages, and on
+2026-12-16 for D859 (the precompile), D863 (the site's CI), v0.6.0's release
+candidate runs and the machine's name.
 
 ## Status words
 
@@ -26,7 +28,7 @@ the only evidence is synthetic, it is Unverified.
 
 The machines: **T480** is a ThinkPad with Intel UHD 620 on Windows 11
 (the integrated-GPU reference). **TORNADO** is a GTX 1080 Ti on Windows 10.
-**AMD desktop** (DESKTOP-30KSOCM) is a Radeon RX 580 on Windows 10.
+**AMD desktop** (LIGHTNING, formerly DESKTOP-30KSOCM) is a Radeon RX 580 on Windows 10.
 **llvmpipe** is Mesa's software rasteriser in CI and the cloud
 container, headless or under Xvfb.
 
@@ -95,7 +97,7 @@ scripts included, and renders it in both dialects ([D195](decisions/D195.md)).
 | The owner's 65 scenes on NVIDIA native GL 3.3 | Supported | [TORNADO T18](hardware/TORNADO.md) (commit 8c93df5) | 63 of 65. The 2 failures are the scenes' own bugs (a function that never returns, an output declared twice). |
 | The same 65 on ANGLE/D3D11 (NVIDIA) | Supported | [TORNADO T18](hardware/TORNADO.md) | 63 of 65, the same two failures. |
 | Native and ANGLE drawing the same picture | Degraded | [TORNADO T8](hardware/TORNADO.md), [TORNADO T9](hardware/TORNADO.md), [TORNADO T18](hardware/TORNADO.md) | Two scenes differ between backends from undefined behaviour in their own code (`pow(0,0)`, `fract(sin)` hashes). Strobe does not fix those. |
-| The 65 scenes on Intel (T480) | Unverified | [T480 Task 30](hardware/T480.md) | The T480 has run only Strobe's 12 library scenes through the harness (12 of 12 in both dialects). |
+| The 65 scenes on Intel (T480) | Unverified | [T480 Task 30](hardware/T480.md) | The T480 had run only Strobe's 12 library scenes of the time through the harness (12 of 12 in both dialects). |
 | The 90 default scenes from Synesthesia 1.25.4, llvmpipe | Supported | [D268](decisions/D268.md) | 90 of 90 in both dialects, scripts on, at commit ed8ce70 plus D268. One condition: `STROBE_GLSL_PATH` points at Synesthesia's `lib` folder, which Strobe also finds when Synesthesia is installed (D198), because SkaiWalkerOG includes `hg_sdf.glsl`. |
 | The same 90 on AMD RX 580, native GL and ANGLE | Supported | [AMD Tasks A4 and A5](hardware/AMD.md) | 90 of 90 in both dialects at 8dbc1bb (A5), with no notes. Before D268 it was 88 of 90 (A4). All 48 scripted scenes ran. |
 | The 90 drawing the same picture on native and ANGLE (AMD) | Degraded | [AMD Task A4](hardware/AMD.md) | Of the 47 scenes the bench can render, 61 frames match or nearly match. Three differ: `PLUS` (`pow` of a negative base, undefined in GLSL; llvmpipe draws it black; since D301 the ES dialect spells `pow` out as the native drivers run it, which should bring ANGLE in line, not yet re-run on the RX 580), `canvas` (its feedback background) and `turbo_encabulator_fluid` (banding on ANGLE). Both of the last two subtract or seed with `fract(sin(…))` hashes, whose precision differs between drivers. The banding stays with RGBA32F passes, so the storage format is not the cause (A5). Synesthesia's own thumbnails of both scenes show what ANGLE draws, so AMD's native `sin` is the one that differs (A6). Four simulations diverge in detail. |
@@ -210,14 +212,14 @@ Per dialect: 63 ok, 2 `compile_error`. Categories: no issue 58, source bug 2, dr
 |---|---|---|---|
 | Native OpenGL 3.3 core, Intel UHD 620 (Windows 11) | Supported | [T480](hardware/T480.md) (app on the real GPU, Tasks 14, 17, 30) | Driver 30.0.101.1122. Heavy scenes need adaptive resolution at 1440p. |
 | Native OpenGL 3.3 core, NVIDIA GTX 1080 Ti (Windows 10) | Supported | [TORNADO T1](hardware/TORNADO.md), [TORNADO T18](hardware/TORNADO.md), [TORNADO T19](hardware/TORNADO.md) | Driver 582.78. |
-| Native OpenGL 3.3 core, AMD Radeon RX 580 (Windows 10) | Supported | [AMD Task A1](hardware/AMD.md) | Driver 31.0.21925.1001. All 12 scenes, both dialects, 0 KHR_debug messages. No robust context: see context loss. |
+| Native OpenGL 3.3 core, AMD Radeon RX 580 (Windows 10) | Supported | [AMD Task A1](hardware/AMD.md) | Driver 31.0.21925.1001. All 12 library scenes of the time (22 now), both dialects, 0 KHR_debug messages. No robust context: see context loss. |
 | Intel HD 4000 (the stated GL 3.3 floor) | Unverified | [D3](decisions/D3.md) | No run on an HD 4000 is recorded ([P-03](IMPLEMENTATION_BACKLOG.md)). |
 | ANGLE, GLES 3.0 on Direct3D 11 (`--gl angle`) | Supported | [T480 Task 30](hardware/T480.md), [T480 Task 21](hardware/T480.md), [TORNADO T1](hardware/TORNADO.md), [TORNADO T18](hardware/TORNADO.md), [AMD Task A1](hardware/AMD.md) | DLLs from a pinned Electron release ([D12](decisions/D12.md)). Compiles are slower on heavy scenes (3.2 s against 275 ms native on the T480). |
 | ANGLE on Vulkan or desktop GL (`--gl angle-vulkan`, `angle-gl`) | Supported, one machine | [D485](decisions/D485.md), [BENCHMARKS.md, 2026-10-26](BENCHMARKS.md) | On TORNADO (GTX 1080 Ti) the 17 library scenes matched ANGLE-D3D11's images within run-to-run frame time. Vulkan needs the `vulkan-1.dll` the release ships. Not yet on the T480, the RX 580 or the owner's scenes. A backend ANGLE cannot start on fails with a message (`angle-metal` on Windows). |
 | Context loss: rebuild, then fail over to ANGLE | Unverified | [D66](decisions/D66.md), [T480 Task 8](hardware/T480.md), `STROBE_FAULT` policy tests, [AMD Task A1](hardware/AMD.md) | Injected losses recovered on real WGL. No real driver reset has been observed. AMD's native WGL refuses a robust context, so a reset there is not reported; ANGLE on AMD is robust. |
 | Adaptive render scale | Supported | [D64](decisions/D64.md), [T480](hardware/T480.md) | Thresholds are validated on the T480 only. |
 | Headless llvmpipe (CI, Linux) | Supported | `crates/strobe-gfx/tests/render.rs`, CI `linux` job | For tests and frames. Timings are CPU rasterisation, not GPU numbers. |
-| Windows release zip | Supported | [D270](decisions/D270.md), [D544](decisions/D544.md), [R14](OPEN_QUESTIONS.md), [the v0.1.0 release](https://github.com/lnorton89/strobe/releases/tag/v0.1.0), [the v0.2.0 release](https://github.com/lnorton89/strobe/releases/tag/v0.2.0), [T480 Task 21](hardware/T480.md), [T480 Task 50](hardware/T480.md) | `release.yml` built and published v0.1.0 and v0.2.0 from their tags (zip, symbols, SBOM, checksums, attestations). The downloaded v0.1.0 zip was run on the venue mini-PC from its own folder against a fresh data directory ([RELEASE_PLAN.md](RELEASE_PLAN.md) step 4, [MINIPC](hardware/MINIPC.md)), and the downloaded v0.2.0 zip on the T480, where a crash drill symbolicated with the release's own `strobe.pdb` ([R-03](IMPLEMENTATION_BACKLOG.md), [R-04](IMPLEMENTATION_BACKLOG.md)). Since D544 the C runtime is linked statically, so no Visual C++ redistributable is needed, and `package-check` fails a package whose program imports a DLL that is neither Windows' nor in the zip. |
+| Windows release zip | Supported | [D270](decisions/D270.md), [D544](decisions/D544.md), [R14](OPEN_QUESTIONS.md), [the v0.1.0 release](https://github.com/lnorton89/strobe/releases/tag/v0.1.0), [the v0.2.0 release](https://github.com/lnorton89/strobe/releases/tag/v0.2.0), [T480 Task 21](hardware/T480.md), [T480 Task 50](hardware/T480.md) | `release.yml` built and published v0.1.0 and v0.2.0 from their tags (and every release since; v0.6.0's own archives passed `cargo xtask rc` on LIGHTNING and, downloaded, on the mini PC, [AMD](hardware/AMD.md), [MINIPC](hardware/MINIPC.md)) (zip, symbols, SBOM, checksums, attestations). The downloaded v0.1.0 zip was run on the venue mini-PC from its own folder against a fresh data directory ([RELEASE_PLAN.md](RELEASE_PLAN.md) step 4, [MINIPC](hardware/MINIPC.md)), and the downloaded v0.2.0 zip on the T480, where a crash drill symbolicated with the release's own `strobe.pdb` ([R-03](IMPLEMENTATION_BACKLOG.md), [R-04](IMPLEMENTATION_BACKLOG.md)). Since D544 the C runtime is linked statically, so no Visual C++ redistributable is needed, and `package-check` fails a package whose program imports a DLL that is neither Windows' nor in the zip. |
 | Crash reports and symbolication (Windows) | Supported | [T480 Task 22](hardware/T480.md), [R5](OPEN_QUESTIONS.md) | Minidump and report written by the packaged build; `cargo xtask symbolicate` named the frames. A bare `abort()` is not caught. |
 | Linux desktop app, X11 and Wayland, on Mesa's software GL | Supported | CI `linux` job (Xvfb smoke test); [D295](decisions/D295.md): clean Ubuntu 24.04, the README's three build packages, `cargo build --release -p strobe-app`, `strobe --diagnose`, `strobe-bench` headless, a control and an output screenshot on X11 (Xvfb) and on Wayland (headless Weston) | llvmpipe only, no real Linux GPU. The Wayland and X11 libraries are `dlopen`ed, so a build on a machine without them succeeds and the app fails at launch; README's Linux section lists them. |
 | Linux desktop app on a real GPU, with real audio and MIDI | Unverified | [STATUS_AUDIT P1: Linux](STATUS_AUDIT.md) | No Intel, AMD or NVIDIA Linux driver, no ALSA, PipeWire or PulseAudio input, no MIDI device and no GNOME or KDE session has run it. No release artifact. |
@@ -245,7 +247,7 @@ Per dialect: 63 ok, 2 `compile_error`. Categories: no issue 58, source bug 2, dr
 | Feature | Status | Evidence | Notes |
 |---|---|---|---|
 | TOML format, sections, inheritance, generator | Supported | [D73](decisions/D73.md)-[D77](decisions/D77.md), `crates/strobe-playlist/tests/example.rs`, unit tests | |
-| Precompile at load, zero shader compiles during playback | Supported | [D151](decisions/D151.md), [D152](decisions/D152.md), `crates/strobe-app/tests/show.rs`, [T480 Task 14](hardware/T480.md), [TORNADO T19](hardware/TORNADO.md) | A scene that fails to compile is skipped and shown. |
+| Precompile at load, zero shader compiles during playback | Supported | [D151](decisions/D151.md), [D152](decisions/D152.md), `crates/strobe-app/tests/show.rs`, [T480 Task 14](hardware/T480.md), [TORNADO T19](hardware/TORNADO.md) | A scene that fails to compile is skipped and shown. Since [D859](decisions/D859.md) the precompile (and the launch prerender) compiles in the background where the driver offers parallel compile; on LIGHTNING's ANGLE-D3D11 the first minute's worst gap fell from 2,875 ms to 48 ms ([BENCHMARKS.md](BENCHMARKS.md)). The T480's native Intel driver offers none and still compiles a scene a frame (G-08). |
 | Transitions: cut, crossfade, fade through black, custom GLSL | Supported | [D154](decisions/D154.md), `crates/strobe-gfx/tests/compositor.rs`, [T480 Task 14](hardware/T480.md), [TORNADO T19](hardware/TORNADO.md) | Two scenes render during a transition; cost on an HD 4000 unmeasured. |
 | 30-minute show with scene changes | Supported | [TORNADO T19](hardware/TORNADO.md), [T480 Task 17](hardware/T480.md) | Flat memory and handles. A 4-hour show has run only as the pure clock ([P-03](IMPLEMENTATION_BACKLOG.md)). |
 | Beat-locked cue ends | Unverified | [D75](decisions/D75.md), clock tests | Depends on the tempo estimate, which has not been checked on real music. |
@@ -334,7 +336,8 @@ the test that holds it.
 The sandbox runs the app's own player, compiled to wasm on WebGL2 (D524). Its
 native tests run the engine on Mesa's headless GLES 3.0 and compare its frames
 with the app's byte for byte. Its Playwright specs run the page in Chromium on
-SwiftShader. Other browsers and phones are not yet tried
+SwiftShader, and since [D863](decisions/D863.md) CI's `site` job runs them on
+every pull request that touches the engine or the site. Other browsers and phones are not yet tried
 ([W-02](IMPLEMENTATION_BACKLOG.md)).
 
 | Feature | Status | Evidence | Notes |

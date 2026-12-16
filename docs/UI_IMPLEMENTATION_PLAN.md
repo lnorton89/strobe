@@ -6,7 +6,7 @@ _Last researched: 2026-10-08_
 
 This is the implementation handoff for the future `strobe-app` UI. It turns the research in `UI_DESIGN.md` and `UI_RESEARCH_ADDENDUM.md` into a concrete egui architecture without prematurely coupling the UI to renderer internals.
 
-## Implementation status (2026-10-10, stage 1)
+## Implementation status (2026-10-10, stage 1; rows touched since say so, checked 2026-12-16)
 
 Built in `strobe-app` as D130 to D138, with screenshots in
 [images/perform/](images/perform/). Section by section:
@@ -18,16 +18,16 @@ Built in `strobe-app` as D130 to D138, with screenshots in
 | 8 Browser (Preview, Load) | **Done**; Queue is not. Preview is a second small player (D136). |
 | 9 Scene health | **Partly.** Unknown, Ready and Failed (with the first error lines), filter by health. Preparing is shown on the row; MissingAsset, Unsupported, HighGpu, Degraded are not detected. |
 | 10 Inspector | **Done** for every `ControlKind`, with Shift fine, reset, exact entry, keyboard; not randomise-per-control, lock or undo. |
-| 11, 12 Macros | **Stage 2 built** (D175): a curated, pinned, ordered, saved set, resolution by name, group/name and alias, the six states on each card, MIDI/OSC Learn, a context menu. Not built: a range and colour editor, smoothing and a shortcut per macro. With no macros the strip falls back to stage 1. |
-| 13 Transport | **Partly.** Prev, next and blackout work; Hold, cue time and BPM-confidence are not (no cue list; D135). |
-| 14 Diagnostics | **Levels 1 and 2** (readouts; notices, banners, per-subsystem cards, the failed-scene list) and a console; no dedicated event model with recovery actions. |
-| 15 Commands | **Table and shortcuts**, with stable ids that MIDI, OSC and macros share, and hotkeys configurable by file (D178); no palette. |
+| 11, 12 Macros | **Stage 2 built** (D175): a curated, pinned, ordered, saved set, resolution by name, group/name and alias, the six states on each card, MIDI/OSC Learn, a context menu. Since then: a range, smoothing (`glide`), an identity colour and a held key (D228) per macro (`strobe_io::macros`, set in `ui::map`), reorder by drag or arrows and target resolution (D713), and the value bar on the cards (D862). With no macros the strip falls back to stage 1. |
+| 13 Transport | **Partly.** Prev, next and blackout work; with a playlist loaded Hold latches the cue's clock and the strip shows cue time and BPM, with none Hold is drawn unavailable (D135, `ui::transport`). BPM confidence is not shown, and master brightness is an output control in the Controls tab, not on the strip. |
+| 14 Diagnostics | **Levels 1 and 2** (readouts; notices, banners, per-subsystem cards, the failed-scene list) and a console; no dedicated event model. The only recovery action in the UI is "Open in Editor" on a failed scene; `strobe-diag`'s failure reports record a recovery action as text, and a crash report's contents are shown. |
+| 15 Commands | **Table and shortcuts**, with stable ids that MIDI, OSC and macros share, and hotkeys configurable by file (D178); the Ctrl+K palette followed (`ui::command_palette`, U-01). |
 | 16 Focus | **Done** (D134). |
-| 17 Persistence | **Done** for panes, widths, query, filter, collapsed groups, theme, motion, title bar (D133), and macro order, mappings, fav slots and hotkeys in `show-control.json` (D179); not named layouts or density. |
+| 17 Persistence | **Done** for panes, widths, query, filter, collapsed groups, theme, motion, title bar (D133), and macro order, mappings, fav slots and hotkeys in `show-control.json` (D179); named layouts (D215) and density have followed (`prefs`). |
 | 18 Paint cost | Rules enforced by tests and `shell_tests`; the T480 measurement is open. |
 | 19, 20 Output window | Unchanged from D96; show, hide, fullscreen and monitor are in the toolbar and Settings. |
-| 21 Loading and failure | **Done** (two-phase load, banners); "Open Editor" waits for the Editor. |
-| 22 to 26 Acceptance | Perform met on Xvfb (STATUS_AUDIT); playlist, editor, mapping, library thumbnails and tags are later stages. |
+| 21 Loading and failure | **Done** (two-phase load, banners); "Open in Editor" followed with the Editor (`ui::diagnostics`, `ui::browser`). |
+| 22 to 26 Acceptance | Perform met on Xvfb (STATUS_AUDIT); playlist, editor, mapping, library thumbnails and tags were later stages and are built since (`ui::playlist`, `ui::editor`, `ui::map`, `ui::thumbs`, `ui::tags`; see ROADMAP.md). |
 
 ## 1. Executive decision
 

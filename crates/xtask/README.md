@@ -40,7 +40,8 @@ type is still taken from where you typed it.
 
 The code is in `src/main.rs` (the clap `Cli`) and one module per command:
 `ci`, `changelog`, `bench`, `corpus`, `symbolicate`, `brand`, `credits`,
-`decisions`, `package`, `rc` and `native`.
+`decisions`, `package`, `rc`, `native` and `process` (running a step with a
+timeout and stopping everything it started).
 
 ## Usage
 

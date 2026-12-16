@@ -44,7 +44,7 @@ To see the library in a finished shader, read the tests in
 cargo test -p strobe-ssf-lib
 ```
 
-The two unit tests in `src/lib.rs` are cheap guards, not compiler runs:
+The four unit tests in `src/lib.rs` are cheap guards, not compiler runs:
 
 - `every_documented_function_is_defined` checks that each of the 63
   documented names listed in the test appears as a function definition in
@@ -52,6 +52,10 @@ The two unit tests in `src/lib.rs` are cheap guards, not compiler runs:
 - `no_float_literal_lacks_a_decimal_point_in_a_float_context` greps for a
   few integer-literal patterns (`* 2)`, `+ 1;`, ...) that would break the
   GLSL ES dialect.
+- `no_ternary_arm_reads_a_texture_or_takes_a_derivative` fails on a `?:` arm
+  that reads a texture or takes a derivative, which is undefined where a quad
+  straddles the condition and which FXC (ANGLE's D3D11 path) may refuse;
+  `a_ternary_arm_on_the_next_line_is_still_seen` pins the checker itself.
 
 Compilation under a real GLSL compiler happens in `strobe-gfx`:
 

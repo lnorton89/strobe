@@ -82,8 +82,9 @@ cargo test -p strobe-playlist
 ```
 
 - Unit tests live beside each module (parsing errors, inheritance, the
-  generator's golden output, the clock, resume), 160 of them at the time of
-  writing, plus `tests/example.rs` (4) and `tests/soak.rs` (2).
+  generator's golden output, the clock, resume), 185 of them at the time of
+  writing, plus `tests/example.rs` (4), `tests/properties.rs` (3, proptest)
+  and `tests/soak.rs` (2).
 - **Soak tests** (`tests/soak.rs`): two simulated four-hour runs at 60 Hz, 864,000
   ticks each. One is undisturbed and checked against the static timeline; the
   other runs a generated playlist under a seeded random stream of commands,

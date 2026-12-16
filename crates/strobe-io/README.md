@@ -124,7 +124,7 @@ math, soft takeover, learn and conflicts, resolution, the macro set, the file's
 tolerance, and a real loopback UDP listener (`hub.rs`). The MIDI worker's
 device code cannot be exercised without ALSA's sequencer or a driver, so it is
 checked to start and to report "no MIDI service" where there is none; **a real
-controller is the open check** (D171, Q23).
+controller is the open check** (D171, backlog P-04).
 
 ## Design notes
 
@@ -155,6 +155,6 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - OSC feedback (D209) and MIDI feedback (D257) are built; neither has
   driven a real controller or a TouchOSC layout yet (backlog P-05).
 - The OSC address layout is Strobe's own, and Synesthesia's addresses are
-  accepted as aliases where they mean the same (D234, Q23).
+  accepted as aliases where they mean the same (D234; R23, was Q23).
 - A macro's range and colour are edited in the Mappings view (D210); a macro can
   glide (D227) and have a key, which it holds like a button (D228).

@@ -23,7 +23,7 @@ Q19; D110-D117).
   plus serde, serde_json, thiserror, anyhow, clap, sha2, getrandom and log.
   The `net` feature (on by default; the workspace turns it off and the app
   turns it on) adds `ureq` for the REST client and the texture downloader,
-  whose TLS needs a C compiler (D110). It has no GL dependency.
+  whose TLS (rustls on `aws-lc-rs`, as ureq 3.6 chose, D867) needs a C compiler (D110). It has no GL dependency.
 - **Used by:** the `strobe-import` binary in this crate, and `strobe-app`
   (its import worker and the listener). `strobe-gfx` only uses it as a dev-dependency, for render
   tests.
@@ -196,7 +196,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - **Audio:** the app supplies the browser-matched `AudioFrame::shadertoy`
   slice, and the player uploads it as given (D112). The bench and tests,
   with no slice, resample the 1024-texel spectrum (D269). A comparison against
-  Shadertoy with the same track is still open (Q18).
+  Shadertoy with the same track would still confirm the absolute level; the scale
+  and shape now match the browser's analyser (D711; R26, was Q18).
 - **`iDate`:** the app feeds local time (D112). The bench and tests use
   the player's UTC default, so frames stay a pure function of time (Q15).
 - **Resize:** `iTime` runs on through a resize at any Speed: the clock

@@ -102,7 +102,7 @@ that opens `unsafe {`, `unsafe fn`, `unsafe impl` or `unsafe extern` fails when:
   exactly one unsafe operation).
 
 **Fix:** move the operation into `gl/mod.rs` as a private, safe, one-call
-leaf wrapper and call that wrapper. Adding a third place to `ALLOWED` is a
+leaf wrapper and call that wrapper. Adding another place to `ALLOWED` is a
 deliberate act that wants its own entry in
 [`DECISIONS.md`](../../docs/DECISIONS.md), as D41 did. The `// SAFETY:`
 comment on each block is required by Clippy's `undocumented_unsafe_blocks`,
@@ -215,8 +215,8 @@ dropped (D267). `write!` and `writeln!` are exempt.
 - **Conventions as tests, not as a document** (D4): the lints, banners,
   unsafe-leaf discipline, pinned toolchain and LF endings come from
   `rustaman`, and a rule nothing checks drifts.
-- **One allowed list for `unsafe`** (D41): `ALLOWED` holds a directory and one
-  file; an entry ending in `/` is a directory, anything else is one file.
+- **One allowed list for `unsafe`** (D41): `ALLOWED` holds a directory and three
+  files (the diag file and the two Spout files); an entry ending in `/` is a directory, anything else is one file.
 - **Actions pinned by SHA, permissions declared** (D54): the workflow check is
   a line scan, which is exact for the simple YAML here and avoids a YAML
   dependency.

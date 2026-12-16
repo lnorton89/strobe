@@ -8,8 +8,10 @@ touches GL.
 
 ## Role in the workspace
 
-- **Depends on:** `log`, and nothing else. No Strobe crate, no GL, no
-  window, no network.
+- **Depends on:** `log`, `libloading` on Windows (Spout's DLL is found and
+  one export resolved at run time, D571, D572) and, behind the `ndi` feature
+  (off by default, on in the app), `grafton-ndi`, which loads the NDI runtime
+  at run time too. No Strobe crate, no GL, no window.
 - **Depended on by:** `strobe-app` (`strobe_app::output`), which takes the
   picture from `strobe_gfx::share` and hands it to the senders (D573), and
   `strobe_app::share_input`, which drives the receivers through

@@ -66,7 +66,10 @@ What *is* in scope:
   malformed file that corrupts memory or writes elsewhere is a finding; one
   that merely fails to load with a clear error is correct behaviour.
 - **Misuse of an `unsafe` block.** All `unsafe` lives in
-  `crates/strobe-gfx/src/gl/`, one safe leaf wrapper per call. A missing
+  `crates/strobe-gfx/src/gl/` (plus `crates/strobe-diag/src/native.rs`, the
+  crash handler, the Windows power request and the reduced-motion query, and
+  `crates/strobe-output/src/spout.rs` and `spout_receive.rs`, the Spout
+  library), one safe leaf wrapper per call. A missing
   bounds check on a pointer-taking GL call, a use of a context from the
   wrong thread, or an owning type whose `Drop` frees something twice
   belongs here.

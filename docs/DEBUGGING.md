@@ -49,6 +49,7 @@ actually loads, from a hidden ANGLE window's `GL_VERSION` (D544).
 | `STROBE_NO_CRASH_MONITOR=1` | Do not start the crash monitor process or attach the native crash handler. Use it under a debugger. |
 | `STROBE_DIAG_DIR` | Replace the base directory above. |
 | `STROBE_REQUIRE_HEADLESS_GL=1` | Make the headless-GL tests fail instead of skip when no EGL device exists. CI's Linux job sets it. |
+| `STROBE_GLSL_PATH` | A path list of extra folders the scene `#include` search looks in, after the including file's folder and the scene folder and before Synesthesia's own `lib` and user `glsl` folders, when it is installed. |
 | `STROBE_DUMP_GLSL=<dir>` | Write each pass's assembled fragment shader to `<dir>` when a scene loads, as `<title>.<dialect>.pass<N>.frag` (dialect `glsl330`, `glsl410` or `es300`). Use it to compare what the desktop and ANGLE drivers are given. A failed write is a log warning. |
 
 ## Context loss and `STROBE_FAULT`
@@ -342,13 +343,17 @@ A playlist logs every step it takes, all at `info`, all prefixed `playlist`:
 playlist "Transition demo": 5 cue(s), 6 step(s) to compile before it plays
 playlist: compiled 03-kaleido-tunnel (5/5) in 142 ms
 playlist "Transition demo": 4 scene(s) compiled, 1 failed; shader compiles from here on are counted (12 so far)
-playlist: cue 2 started: 06-feedback-trails (pass 0)
+playlist: cue 2 started: 06-feedback-trails (loop pass 0)
 playlist: warming up cue 4 (02-plasma-pulse) at 480x270
 playlist: transition 1 started: cue 2 to cue 4 (Custom(0))
 playlist: cue 3 (ghost-scene) skipped: its scene failed to compile
 playlist "Transition demo": closed with 0 runtime shader compile(s) (...)
 ```
 
+- **Where the driver compiles in the background** (D859) a precompile step
+  hands up to three scenes over at once and parks each when the driver is
+  done, so the `compiled ... in N ms` lines follow the driver's order, not
+  the playlist's, and the "n of m" progress counts only parked scenes.
 - **A scene that will not play** is a `PLAYLIST` / `phase=precompile` failure
   block naming the scene (a reference that is not in the library, or the
   compile error), and its cues are `skipped` in the Playlist view.

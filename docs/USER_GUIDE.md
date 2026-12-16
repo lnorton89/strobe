@@ -22,7 +22,7 @@ you build Strobe from source (README, "Linux"; settings and logs are in
    | `libEGL.dll`, `libGLESv2.dll`, `d3dcompiler_47.dll` | ANGLE: OpenGL ES on Direct3D 11, for machines whose OpenGL driver is broken. These come from an official Electron release, are checked against pinned hashes when the release is built, and are covered by `LICENSES.chromium.html` beside them. Keep them next to `strobe.exe`. |
    | `vulkan-1.dll` | The Vulkan loader from the same Electron release, for `--gl angle-vulkan`. |
    | `SpoutLibrary.dll` | Spout's library, for sharing the picture with other programs and showing their senders (see *The output*), with its licence in `LICENSE.spout.txt`. |
-   | `scenes\` | The seventeen scenes that ship with Strobe. |
+   | `scenes\` | The twenty-two scenes that ship with Strobe (five of them made for VR, see *The output*). |
    | `README.md`, `LICENSE` | The project and its licence: MIT with the Commons Clause, which lets you run Strobe for pay but not sell Strobe itself. |
    | `THIRD_PARTY.md`, `THIRD-PARTY-NOTICES.txt` | The contributors and every crate in `strobe.exe` with its licence, and those licences' full texts. |
 
@@ -76,7 +76,10 @@ screen until you ask.
   the Presets tab and the panel drops its preview. In a narrow window it opens
   over the main view, and when closed it is a thin strip you click to open.
   **BLACKOUT** and the macros are always on the bottom strip, and the bar
-  under it says what the control under the pointer does.
+  under it says what the control under the pointer does. A macro card's
+  value bar works like a control's row in Controls: drag anywhere on it to
+  move the value by how far the pointer moved (Shift for a tenth as fast),
+  click to type a number, and double-click or middle-click to reset.
 
 ### Keys
 
@@ -84,6 +87,9 @@ screen until you ask.
 |---|---|
 | Left, Right | Previous and next scene (or cue) |
 | Space | Hold the cue (with a playlist) |
+| E | Extend the cue by 30 s |
+| R | Restart the cue |
+| Shift+Right | Skip the section |
 | B | Blackout on and off |
 | T | Tap the tempo |
 | F11 | Output fullscreen |
@@ -114,7 +120,7 @@ until you change it, it follows Windows' *Show animations in Windows*.
   press Enter, or type in the search and press Enter. *Preview without
   loading* (in the **...** menu, or *Preview:* in Ctrl+K) shows a scene
   above the grid without changing what is live. The clicked scene's tags
-  show above the grid, and *Edit* changes them. The **Edit** tab does the same for the playing
+  show above the grid, and *Edit* changes them. The panel's **Scene** tab does the same for the playing
   scene, and the Import pane for the scene it just imported.
 - A scene is a folder with `main.glsl` and `scene.json`, the Synesthesia
   scene format (`.synScene`). Synesthesia scenes you own can be played by
@@ -139,8 +145,8 @@ until you change it, it follows Windows' *Show animations in Windows*.
   replaced with *Use frame as picture*.
 - **Synesthesia's scenes.** If Synesthesia is installed on this computer,
   Library also lists its scenes after your own, each marked *Synesthesia*:
-  - the scenes it ships (in `C:\Program Files (x86)\Synesthesia\release`
-    and `default`). These are **read-only**: Strobe never changes
+  - the scenes it ships (in `release` and `default` under
+    `C:\Program Files (x86)\Synesthesia`, or `C:\Program Files\Synesthesia`). These are **read-only**: Strobe never changes
     Synesthesia's files. Tagging one, *Use frame as picture*, saving it in
     the Editor or saving a preset for it says so and offers **Copy to my
     library**, which copies the scene into your library folder (under a

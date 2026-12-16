@@ -1345,7 +1345,8 @@ machine.
   keeps updating (not black or stale).
 
 - D518: the projector service still runs the SYSTEM task's 2026-10-27 build,
-  and nothing updates it. Once D517 and D518 are on master, run
+  and nothing updates it. D517 and D518 are on master now (PR #65 and #66,
+  so as of 2026-12-16 only this machine's run is left), so run
   `tools\projector-control\install.ps1` once, elevated, as JAJA. It moves the
   service to JAJA (S4U) under `%LOCALAPPDATA%\strobe\projector-service`. Then
   add the "Updates" lines from `tools/projector-control/README.md` to

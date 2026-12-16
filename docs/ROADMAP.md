@@ -53,10 +53,13 @@ which backend proved a claim.
   The website's whole Playwright suite runs in CI, and a workflow deploys
   the site once a Cloudflare token is added to the `site` environment
   (D863, W-03). The forge streams every provider's answer with an idle
-  deadline (D864, I-07). The steady-frame allocation test runs in a
-  process of its own, because egui's debug id map is shared by every test
-  (D865). Pending the owner: the macro cards on the rows' value bar
-  (U-11, in review).
+  deadline (D864, I-07). The macro cards take the rows' value bar and its
+  gestures, and the rail is gone (D862, U-11). The steady-frame allocation
+  test runs in a process of its own, because egui's debug id map is shared
+  by every test (D865). Two CI-only races are fixed, the forge's loopback
+  stream test and the activity feed's merge specs (D866, D868). The HTTP
+  client's TLS (Shadertoy import and the forge) runs on aws-lc-rs as ureq 3.6
+  chose, with `ring` gone from the shipping build (D867, 2026-12-16).
 - **v0.6.0 released (2026-12-11).** A review of the 74 commits since v0.5.1
   by area found no release blockers; its findings were fixed before the tag:
   the LAN remote lets go of every held pad when it stops or rebinds, and a
@@ -517,7 +520,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    findings fixed in D259), and a re-run of T26 on TORNADO. *Accept:* every
    fixture, and every library scene with its `CONTROLS` stripped, gets a
    useful, named, grouped control set that visibly changes the image. Met
-   on llvmpipe for all 11 library scenes and for the fixtures with anything
+   on llvmpipe for all 11 library scenes (the library then; it holds 22 now) and for the fixtures with anything
    tunable in them; 6 of the 14 fixtures are structural and get none, on
    purpose (see `NO_CONTROLS` in `crates/strobe-autocontrol/tests/engine.rs`).
 5. **Playlists, stage 2.** *Built* (D150-D158): load-time precompile with

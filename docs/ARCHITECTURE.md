@@ -19,7 +19,7 @@ crates/
 ├── strobe-audio        FFT, bands, onsets, BPM → the syn_* values; cpal capture thread
 ├── strobe-script       QuickJS host for the Synesthesia JavaScript API
 ├── strobe-bench        Benchmark + visual regression frames (headless or hidden-window context)
-├── strobe-forge        Scene forge: checks a scene (frames, sheet, gates, timing, controls) and runs the picture-to-scene LLM loop (D562)
+├── strobe-forge        Scene forge: checks a scene (frames, sheet, gates, timing, controls) and runs the picture-to-scene LLM loop, streaming each provider's answer (D562, D864)
 ├── strobe-conventions  The house rules as tests (headers, unsafe boundary, GL owners, driver queries, crate layers, toolchain pin, docs links, README gaps)
 ├── strobe-diag         Logger, session context, panic hook, native crash capture
 ├── strobe-shadertoy    Shadertoy export JSON → scene folder (id parser, model, dialect rewrite, converter, strobe-import)
@@ -31,7 +31,8 @@ crates/
 ├── strobe-projector    Projector power: PJLink + NTCONTROL, the token-protected web page, `pj` and its headless service
 ├── strobe-capture      Webcams for syn_Media: listing, a capture thread with a watchdog and reconnect by name, RGBA conversion (no GL)
 ├── strobe-output       Sharing the finished picture (NDI, Spout): the output frame, BGRA and UYVY packing, the sender seam and its failure policy (no GL)
-└── strobe-web          The website's /play sandbox: the scene player on a WebGL2 canvas and the audio DSP, as wasm
+├── strobe-web          The website's /play sandbox: the scene player on a WebGL2 canvas and the audio DSP, as wasm
+└── xtask               `cargo xtask`: CI lanes, changelog, bench, corpus, symbolicate, brand, credits, decisions, rc (a dev tool, not shipped)
 ```
 
 (`vendor/` holds third-party crates carried with a fix of ours, wired in by
@@ -46,7 +47,7 @@ D205; OSC feedback in `strobe-io::feedback`, D209.)
 
 ```mermaid
 flowchart TD
-    app[strobe-app] --> shadertoy[strobe-shadertoy] & autocontrol[strobe-autocontrol] & script[strobe-script] & audio[strobe-audio] & io[strobe-io] & gfx[strobe-gfx] & scene[strobe-scene] & playlist[strobe-playlist] & remote[strobe-remote] & projector[strobe-projector] & capture[strobe-capture] & diag[strobe-diag]
+    app[strobe-app] --> shadertoy[strobe-shadertoy] & autocontrol[strobe-autocontrol] & script[strobe-script] & audio[strobe-audio] & io[strobe-io] & gfx[strobe-gfx] & scene[strobe-scene] & playlist[strobe-playlist] & remote[strobe-remote] & projector[strobe-projector] & capture[strobe-capture] & output[strobe-output] & diag[strobe-diag]
     projector --> diag
     autocontrol --> gfx & scene & ssf[strobe-ssf-lib]
     autocontrol -. "dev-dependency: converted fixtures" .-> shadertoy
@@ -63,7 +64,7 @@ Arrows point at what a crate depends on; this is `cargo metadata`'s
 workspace graph. `strobe-playlist`, `strobe-remote`, `strobe-capture`,
 `strobe-output` and
 `strobe-diag` depend on no Strobe crate; `strobe-io` brings in `midir` and `rosc`, and
-`strobe-remote` `serde`, `sha1`, `sha2` and `getrandom`. The app runs
+`strobe-remote` `serde`, `serde_json`, `sha1`, `sha2`, `hmac` and `getrandom`. The app runs
 `strobe-autocontrol` in a worker process (D202); the browser build runs it on
 the page's one context, a step at a time (D558).
 
@@ -151,9 +152,13 @@ the page's one context, a step at a time (D558).
 
 ## The GL boundary
 
-All `unsafe` lives in `strobe-gfx/src/gl/`, with one exception:
-`strobe-diag/src/native.rs` holds the single call that installs the native
-crash handler (D41). `strobe-conventions` allows exactly those two places.
+All GL `unsafe` lives in `strobe-gfx/src/gl/`. Three files outside it hold
+the only other unsafe: `strobe-diag/src/native.rs` (the call that installs
+the native crash handler, D41, Windows' power request that keeps a
+fullscreen show awake, D556, and the reduced-motion query, D715), and
+`strobe-output/src/spout.rs` and `spout_receive.rs` (the Spout library's
+vtable, D571). `strobe-conventions` allows exactly those four places
+(`unsafe_boundary::ALLOWED`).
 Within the GL module:
 
 - `gl/context.rs` creates contexts. It is the only place that makes a
@@ -178,8 +183,14 @@ Within the GL module:
   built. In immersive mode (D761), a scene that calls the preamble's
   `strobe_VrOrigin()`/`strobe_VrDir()` is also rendered by two more
   players, one per eye, held in the VR stack and rebuilt when
-  `Session::id` changes. `Session::render_view` feeds them the live
-  scene's inputs for the frame without advancing anything.
+  `Session::id` changes. The eyes compile beside the scene's load (D860):
+  `Session::begin_view_players` hands both eyes' shaders to the driver
+  without waiting (`ScenePlayer::begin`), a hand load begins them with its
+  own, and the headset shows the scene on the screen until
+  `PendingPlayer::ready` says the driver is done. The eyes show the media
+  the output shows (`ScenePlayer::follow_media`). `Session::render_view`
+  feeds them the live scene's inputs for the frame without advancing
+  anything.
 
 `Gl` is `!Send`. A GL call is only defined on the thread where the
 context is current, so the type system keeps `Gl` on that thread.
@@ -203,8 +214,9 @@ seen, because the control window's preview paints the scene's output texture
 `RedrawRequested`, so `Running::schedule` decides who calls it:
 
 - **output shown**: it requests a redraw (up to 144 Hz apart) and the redraw
-  runs `scene_frame` on the output surface, then steps 5 and 8 below. The
-  swap's vsync paces the loop.
+  (`redraw_output`) runs `scene_frame` on the output surface, which includes
+  steps 5 and 8 below, then one playlist compile step if the control window
+  has gone quiet (D290). The swap's vsync paces the loop.
 - **output hidden**: `schedule` (from `about_to_wait`) runs `scene_frame`
   itself on the *control* surface, one refresh period of the output's monitor
   apart (60 Hz if unknown), and skips steps 5 and 8. Nothing is swapped, so
@@ -216,14 +228,16 @@ Everything below runs on the event-loop thread, in this order; worker
 threads only ever hand values *to* it.
 
 ```
-0. fault check (STROBE_FAULT), then make_current on the output surface (shown) or
-   the control surface (hidden); a failure skips the frame and goes to the
-   recovery policy (see "Context loss"). Hidden only: poll the timer ring and
-   stop here if it is full
+0. window size (zero: a minimised output holds its frame; with VR on, the
+   headset still gets one); fault check (STROBE_FAULT), then make_current on
+   the output surface (shown) or the control surface (hidden); a failure skips
+   the frame and goes to the recovery policy (see "Context loss"). Hidden
+   only: poll the timer ring and stop here if it is full
 1. dt from the clock (fixed in screenshot mode); shown only, the interval since
    the last presented frame goes to AdaptiveScale's missed-refresh count (D314,
    D315: counted from each window's span, so CPU-timestamp jitter cancels);
-   window and render-size housekeeping
+   the perf: line's counting and the live perf feed (D206, D567); render-size
+   housekeeping (`settle_resize`)
 1b. Show control (`Running::drain_remote`, `app::remote`): take up to 256 queued
     MIDI and OSC events (never blocks), run each through `strobe_io::Engine`,
     which writes the live session's scene and meta `ControlBank`s directly and
@@ -232,19 +246,24 @@ threads only ever hand values *to* it.
 1c. LAN remote, only while it is on (`Running::drain_lan`, `app::lan`): take
     up to 8 commands off `strobe_remote::bridge` (never blocks), check each
     against the app's state, run it through its command's `Action`, answer
-    it; every 100 ms publish the state a phone shows (D254)
-2. mouse uniforms from the pointer over the output window        (app::mouse)
-3. GpuTimer::begin                                               (strobe-gfx::timing)
+    it; every 100 ms publish the state a phone shows (D254). Then the
+    projectors' worker results are taken (`projectors.maintain`)
+2. GpuTimer::begin (when a scene or a ready playlist is there)    (strobe-gfx::timing)
+2b. Meta reactivity and audio speed (live session's meta bank) multiply the
+    audio panel's gains on the analyser (AudioInput::set_meta_gains, D184), so
+    the frame's audio is already scaled; then the run clock advances the
+    synthetic track (`AudioInput::advance`, D701)
 3a. Song watch (app::song, D489): one listen a frame to the live audio for a
     new track (a gap, or a new tempo that holds), or the operator's
     `new_song`; a song heard goes to Show::song_changed when a playlist is
     loaded (the live scene's transitions, and the clock's `audio-song` event,
     D237), else to the playing session's transitions
 3b. With a playlist loaded and compiled (Show::frame, app::show::run):
-     a. beat = BeatReader::read(audio frame's scalars)            (show::beat);
-        breakdowns and drops heard in the audio's energy go to the clock as
-        audio events (D226)
-     b. PlaylistClock::tick(dt, &beat); drain_events into a buffer
+     a. the show clock advances by the wall step (capped, D300); unless the
+        anchor is pacing it, beat = BeatReader::read(the audio frame's
+        scalars) (show::beat); breakdowns and drops heard in the audio's
+        energy go to the clock as audio events (D226)
+     b. PlaylistClock::tick(wall, &beat); drain_events into a buffer
         kept between frames; for each event:
           CueStarted        swap the cue's session into Stack::session (the old
                             one becomes `outgoing`); a warmed scene is grown
@@ -256,53 +275,64 @@ threads only ever hand values *to* it.
                             custom transition compiled at load)
           CueSkipped, HoldChanged, PlaylistEnded   console, banner
           BlackoutChanged   the app's blackout flag
-     c. step 4 below for the live scene, the outgoing scene and the warming
+     c. a finished transition parks the outgoing scene (targets cut to 1x1);
+        a warming scene the clock no longer goes to next is parked too (D434)
+     d. step 4 below for the live scene, the outgoing scene and the warming
         scene, each with its own clock
-     d. while clock.transition() is Some: Compositor::render(outgoing, live,
-        blend, progress) into the compositor's own target
-     e. a finished transition parks the outgoing scene (targets cut to 1x1)
-     f. shader-compile counter check; SaveTimer (resume point to its thread);
-        file watcher poll (once a second)
-   With no playlist this step is absent and the live scene is advanced by step 4.
+     e. while clock.transition() is Some: Compositor::render(outgoing, live,
+        blend, progress) into the compositor's own target (Show::composite)
+     f. shader-compile counter check; SaveTimer (resume point to its thread)
+        (Show::account); then, in the app, the file watcher poll (once a
+        second) and `sync_playing`
+   With no playlist this step is absent and the live scene is advanced by step 4,
+   with the mouse uniforms from the pointer over the output window (app::mouse;
+   the show path takes them from its `Env`).
 4. Session::advance:
      a. scene clock += dt
      b. audio frame at that time: live snapshot (one atomic load + copy) or
         the synthetic track                                       (app::audio)
      c. script, if the scene has one: events, then update(dt), then control
-        writes (scene and meta/ banks) and uniforms harvested; the script
+        writes (scene and meta/ banks) and uniforms harvested, then
+        ScenePlayer::set_script_uniforms with those values; the script
         reads textureFinalPass from the readback of two frames ago
                                                                   (strobe-script)
-     d. ControlBank::tick(dt), for the scene's bank and the meta bank, and
-        Transitions::step(dt): a smooth transition's exponential fade (D703) (strobe-scene)
-     e. ScenePlayer::upload_audio: spectrum and level-trail texels
-     f. ScenePlayer::set_script_uniforms is called with step c's values
-     g. ScenePlayer::render(&FrameInputs): every pass, then, only for a
+     d. ControlBank::tick(dt) (at the import clock's rate for a Shadertoy
+        import), the meta bank's tick, the meta Transition and Fit/Fill
+        controls, and Transitions::step(dt): a smooth transition's
+        exponential fade (D703)                                   (strobe-scene)
+     e. set_date, set_sample_rate, then ScenePlayer::upload_audio: spectrum
+        and level-trail texels (and the Shadertoy audio texture)
+     f. ScenePlayer::render(&FrameInputs): every pass, then, only for a
         script that names textureFinalPass, the final-pass readback: a
         chain of <=2:1 blits down to 64x36, glReadPixels into the next of 3
         pixel-pack buffers, a fence behind it, and the oldest buffer mapped
         only if its fence has already signalled        (strobe-gfx::readback)
-4b. Meta reactivity and audio speed (live session's meta bank) multiply the
-    audio panel's gains on the analyser (AudioInput::set_meta_gains, D184),
-    set before step 3b so the frame's audio is already scaled
 4c. Output post stage (App::apply_post, strobe-gfx::post, D180): the live
     session's meta bank is read into a Copy `MetaValues`. If every value is
-    neutral, NOTHING runs and the frame stays as step 4/3d left it. Otherwise
+    neutral, NOTHING runs and the frame stays as step 4/3b left it. Otherwise
     one full-screen pass reads the final frame (the compositor's mix while a
-    transition runs, else the scene's output) into Post's own RGBA8 target
+    transition runs, else the scene's output) into Post's own RGBA8 target.
+    Then `share_picture` hands the finished picture to the NDI and Spout
+    senders that are on (D573) and `preview_picture` to a watching phone (D765)
 5. Post::present, or Compositor::present while a transition runs, or
    ScenePlayer::present: letterboxed blit to the output window (shown only).
-   Blackout (D135) clears instead, after the post stage (D181)
-6. GpuTimer::end, then poll: results of earlier frames that are ready (never
+   Blackout (D135) clears instead, after the post stage (D181); with nothing
+   playing the window is cleared to black
+6. GpuTimer::end: results of earlier frames that are ready (never
    waited for) go to AdaptiveScale; a new scale triggers a resize next frame
    (the live scene restarts its feedback, D64; a playlist's outgoing and
-   warming scenes keep theirs with resize_keeping, D440)
-7. reset-status health check, at most once a second, on a robust context only
-8. swap (shown only; vsync paces the loop); a failure asks the driver for the
-   reset status and tells the recovery policy, a success tells it the window
-   presented
+   warming scenes keep theirs with resize_keeping, D440). Then the frame
+   counter, the `--screenshot` read-back if due, and the frame's stats; then
+   `vr_frame` when the `vr` feature is on, after the timing
+7. reset-status health check (`check_reset`), at most once a second, on a
+   robust context only
+8. swap (`present`, shown only; vsync paces the loop); a failure asks the
+   driver for the reset status and tells the recovery policy, a success tells
+   it the window presented; `glFinish` after it where the swap policy asks
+   (D221)
 ```
 
-The GPU timer brackets steps 3b to 5, so hidden it brackets the scene alone;
+The GPU timer brackets steps 3b to 5 (begun at step 2, ended at step 6), so hidden it brackets the scene alone;
 the budget it is judged against is the same one refresh period, so adaptive
 resolution behaves the same either way. In screenshot mode a shown output is
 read back from its own back buffer and a hidden one from the scene's output
@@ -325,16 +355,22 @@ there is no pass and no extra target traffic, which is what an HD 4000
 needs. Step order inside it is documented in `strobe_gfx::post`.
 
 Loading a playlist is not in the frame at all. `Running::compile_show_step`
-runs once per control-window frame, after that frame is painted, and compiles
-one scene (or one custom transition) with the context current on the control
-surface; the scene frame does not tick the clock until every step is done.
-See D150-D158.
+runs once per control-window frame, after that frame is painted, and calls
+`Show::compile_step` with the context current on the control surface; the
+scene frame does not tick the clock until every step is done. On a driver
+that compiles in the background (`Gl::compiles_in_parallel`) a step hands up
+to three scenes to the driver at once (`Session::begin`, one per call) and
+polls them, parking the first that is done, or returns `Step::Waiting`; a
+driver without it compiles one scene (or one custom transition) per step, as
+before. See D150-D158 and D859.
 
 Prerendering the library is not in the frame either (D542).
 `Running::schedule` calls `step_prerender`, which loads one scene at 1x1,
 draws it once and parks it lean in `Stack::prerendered`, at most one every
-50 ms, and none while a playlist is loaded. Loading a parked scene is a
-resize and a restart, not a compile.
+50 ms, and none while a playlist is loaded. Where the driver compiles in the
+background the scene is handed over and held in `Stack::prerendering`, polled
+every control-window frame and parked when done (D859). Loading a parked
+scene is a resize and a restart, not a compile.
 
 ## The control window's UI (`strobe-app`)
 
@@ -383,9 +419,17 @@ cards, setting rows, toggles, fields: the grammar every pane uses, D466) and
 rail), `side` (the side panel), `perform`, `transport`, `macros` and `help`
 with the views `browser`, `inspector` (with `controls`, the Controls view and
 tab, and `presets`), `import`, `playlist`, `editor`, `map`, `diagnostics` and
-`settings` (with `audio` and `lan`, the Remote page); `command_palette`,
-`tags` and `thumbs` serve several of them; `keys` turns key events into
-commands; `host` runs egui on the control window. Outside `ui/`, `picker`
+`settings` (with `audio`, `lan`, the Remote page, and `projectors`, the
+Projectors page); `command_palette`, `tags` and `thumbs` serve several of
+them; `keys` turns key events into commands; `host` runs egui on the control
+window. The rest of `ui/`: `model` and `state` (the borrowed `Model` and the
+saved `UiState`, above), `cache` (what the window derives from slow-changing
+data and keeps between frames: display names, mapping marks, spacing
+styles), `control_layout` (how a scene's controls fall into sections, grids
+and columns, built once per scene and column width, D820), `credits` (the
+About page's credits and licences), `m3` (the Material 3 adapter: icons,
+colour roles and density as the egui-material3 theme) and `testing` (a
+headless egui pass for tests). Outside `ui/`, `picker`
 opens the native file and folder dialogs (`rfd`) on a thread of their own
 and is polled for the choice (D470), and `lan` runs the remote
 listener and the LAN discovery responder and scanner (D468).
@@ -518,6 +562,12 @@ records (`failures.rs`), so the log, the console and a crash report agree.
   down, start a read, poll the oldest slot with a zero-timeout wait and
   copy it out only if signalled. `final_pass_pixels` is the frame two
   renders ago (D162). No `glGet*`, no allocation, no wait.
+- **Two-step build.** `ScenePlayer::begin` hands every pass's shader to the
+  driver and returns a `PendingPlayer`; `PendingPlayer::ready` polls it
+  (not a counted driver query) and `finish` resolves locations and
+  allocates. `with_extras` is `begin` then `finish`. Hand loads, the
+  playlist precompile, the launch prerender and VR's eyes use the split
+  (D555, D859, D860).
 - **Script uniforms.** `with_extras` declares the script's uniforms in every
   program and resolves their locations at link time; `set_script_uniforms`
   copies this frame's values into a reused buffer.
@@ -561,7 +611,7 @@ back on the user's line, and the error reads `main.glsl:N:C` (D263).
 ## Playlists (`strobe-playlist`)
 
 Pure: no GL, no threads, no system clock, no I/O except `file::load` / `save`
-and `ResumePoint::save` / `load` (both atomic). Depends on serde, toml and
+and `ResumePoint::save` / `load` (both atomic). Depends on serde, toml, toml_edit and
 thiserror only; it does not depend on `strobe-audio` or `strobe-scene`
 (the clock takes a `BeatInfo`, overrides use its own `ControlValue`).
 

@@ -4,6 +4,15 @@
 > frame seam it proposes is built (`strobe-output`, D570), the two senders
 > and the app wiring are not. This page replaces the "Deferred research"
 > line in backlog M-06.
+>
+> **Update (2026-12-16):** that last sentence is out of date. The senders,
+> the app's Sharing settings, the clean Spout feed and `SpoutLibrary.dll` in
+> the release zip are built (D570 to D576), and NDI and Spout were verified
+> end to end on LIGHTNING; backlog
+> [M-06](../IMPLEMENTATION_BACKLOG.md#m-06-ndi-and-spout-output) has the
+> list. The text below is the research as written, including the open
+> questions, which the build answered (Spout through `SpoutLibrary.dll`, one
+> readback packed once for NDI).
 
 ## What was recorded before this page
 

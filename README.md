@@ -316,7 +316,7 @@ The full walk-through is in
 
 ## Scene library
 
-`scenes/` holds seventeen original scenes, tagged:
+`scenes/` holds twenty-two original scenes, tagged:
 - **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
   through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
   a raymarched cathedral and volumetric clouds.
@@ -326,6 +326,9 @@ The full walk-through is in
   `14-electric-bloom` (a glowing garden), `15-neon-ribbon-flow`,
   `16-acid-mirror` (mirrored liquid paint) and `17-blacklight-carpet`
   (confetti under a blacklight), all audio-reactive.
+- **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
+  the headset modes described in [`docs/VR.md`](docs/VR.md) (they play on a
+  flat screen too).
 
 ![The scene library](docs/images/contact-sheet.png)
 

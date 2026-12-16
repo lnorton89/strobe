@@ -23,7 +23,7 @@ These recur on every pane. Each names its cause in the code.
 
 ### S1. No type hierarchy
 Body text is 13.5 pt, small text 11.5 pt, and a section heading
-(`widgets::section`) is **10.5 pt** uppercase in `text_muted`. The heading is
+(`widgets::section`, since replaced) is **10.5 pt** uppercase in `text_muted`. The heading is
 *smaller and fainter* than the labels under it. Pane titles
 (`widgets::pane_header`) are `small().strong()` uppercase. `TextStyle::Heading`
 (17 pt) exists and is barely used. The result: nothing on a page is visibly
@@ -170,12 +170,12 @@ from.
 1. **Type scale.** Page title 20, section heading 15 semibold in `text`,
    row label 13.5, description 12 in `text_muted`, caption 11. Retire the
    10.5 pt uppercase heading.
-2. **Setting row** (`widgets::setting_row`): title and an optional
+2. **Setting row** (built as `form::Group::row`): title and an optional
    one-line description on the left; the control right-aligned in a fixed
    column (sliders about 240 px with the value beside them, combos about
    220 px); an optional status chip after the title; a disabled reason in
    the description.
-3. **Group card** (`widgets::group`): a section heading over a card whose
+3. **Group card** (built as `form::group`): a section heading over a card whose
    rows are separated by hairlines, the Diagnostics card generalised.
 4. **Toggle switch** for every immediate on/off, replacing the checkbox.
 5. **Text field style**: a visible border, a focus ring in the accent,
@@ -225,10 +225,10 @@ capture before and after, at 1600x1000 and at 1280x720.
 | 6. Rail | **Done (D473).** Play, Library, Import, Playlist, Editor, Mappings, Diagnostics, Settings in an 84-point rail; 56 points of icons in a narrow window. |
 | 7. Library | **Done (D474).** The count as a sentence; generated cover art for scenes with no picture. |
 | 8. Leftovers | **Done (D476-D483).** Play shows one set of output buttons and macro cards share the strip (D476); control groups and the output controls are cards (D477); empty fav slots look empty (D478); Controls is a rail view and Play left the rail, at the owner's request (D479); the library header is one row with its filters in one group, and captions cut at a word (D480); recent playlists (D481); the Editor's status chip and one primary action (D482); Diagnostics as a page of cards with a fixed-height console (D483). |
+| 9. Control density | **Done (D510-D512), 2026-10-28.** Researched dense parameter panels and mocked up three directions; the owner chose value bars. Every float control is one row (name and value inside, default notch, smoothing line, MACRO mark), 24/20 points in the side panel and 30/24 on the page; every other kind is a property row in the same frame (switch, swatch, list or readout at the right end), and a bang an outlined row-sized button in capitals; a drag is relative, a click types, a double click resets; groups are a ruled header instead of D477's cards. The segmented dropdown and the mark for MIDI and OSC mappings followed (D563, 2026-11-07); the macro cards followed (D862, 2026-12-11, backlog U-11): the same `controls::bar` and gestures, the old slider rail deleted; captures in `docs/images/macro-bars/`.
 | 10. Material 3 | **Done (D710), 2026-12-02.** Every standard control (buttons, icon, tool and transport buttons, segmented buttons, switches, text fields, selects in place of combo boxes, number fields in place of drag values, checkboxes, tabs, dialogs) comes from the owner's `egui-material3` fork, coloured by the theme's palette (`ui::m3::scheme`) and sized by the theme's density (Comfortable is M3 density -3, Compact -4). Roboto replaces Segoe UI and Material Symbols replace the stroked icons. The value bars, XY pads, meters, scene cards and preview stay Strobe's own. The editor's toolbar gives its name and chips only the room its actions leave. Captured at 1600x1000 on LIGHTNING; no text over text at every size in the shell tests. |
-| 11. Keyboard and screen readers | **Done where a test can see it (D715), 2026-12-04.** Every Tab stop has a name in the AccessKit tree and a 2 px accent ring; the widgets Strobe paints get both from `widgets::accessible`. Pointer-only surfaces are not Tab stops; a focused widget scrolls into view. Checked by walking seven views with Tab in the shell tests. Not yet: a person's pass on Windows, and a screen reader (the AccessKit adapter is off). |
+| 11. Keyboard and screen readers | **Done where a test can see it (D715), 2026-12-04.** Every Tab stop has a name in the AccessKit tree and a 2 px accent ring; the widgets Strobe paints get both from `widgets::accessible`. Pointer-only surfaces are not Tab stops; a focused widget scrolls into view. Selects are announced by their row's title, not the library's placeholder (D861, 2026-12-11). Checked by walking seven views with Tab in the shell tests. Not yet: a person's pass on Windows, and a screen reader (the AccessKit adapter is off). |
 | 12. Sections and columns | **Done (D820), 2026-12-10.** The owner: the controls "just stack". A long scene in the shell rig (26 controls, 17 ungrouped) showed one tall column beside two short ones on the page and a single column in a 595-point side panel. Now every control is in a titled section card (a `UI_GROUP`, or a kind for the ungrouped: Sliders, Switches and triggers, Colours, Lists, XY pads), collapsed per scene; sections flow into up to three columns on the page and two in a wide side panel, balanced by estimated height and cached per scene and width; toggles, bangs and colours pack into grids. Before and after at 1920x1080, 1366x768 and 1280x720 in `docs/images/controls-layout/`. The shell tests check nothing is cut or leaves the window at every size, and that the transport, macros, audio meter and library stay in view at 1366x768. |
-| 9. Control density | **Done (D510-D512), 2026-10-28.** Researched dense parameter panels and mocked up three directions; the owner chose value bars. Every float control is one row (name and value inside, default notch, smoothing line, MACRO mark), 24/20 points in the side panel and 30/24 on the page; every other kind is a property row in the same frame (switch, swatch, list or readout at the right end), and a bang an outlined row-sized button in capitals; a drag is relative, a click types, a double click resets; groups are a ruled header instead of D477's cards. The segmented dropdown and the mark for MIDI and OSC mappings followed (D563, 2026-11-07); the macro cards are what is left of backlog U-11. | The macro cards followed (D862, 2026-12-11): the same bar and gestures, no rail; captures in `docs/images/macro-bars/`.
 
 ## 5. Owner's answers (2026-10-23)
 

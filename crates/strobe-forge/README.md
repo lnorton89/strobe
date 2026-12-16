@@ -19,8 +19,8 @@ into a `.synScene`:
   folder, controls, the synthetic audio track), `strobe-autocontrol` (its
   image difference and the uniforms a `script.js` declares), `strobe-diag`
   (the stderr log), plus clap, anyhow, image, serde, serde_json and base64.
-  The default `llm` feature adds ureq with rustls, the HTTP client `make`
-  needs; `--no-default-features` builds without it and without C, which is
+  The default `llm` feature adds ureq with rustls (on aws-lc-rs since ureq 3.6,
+  D867), the HTTP client `make` needs; `--no-default-features` builds without it and without C, which is
   how the Windows cross-check builds it, as it does `strobe-shadertoy`
   without `net`.
 - **Used by:** nothing links it; it is a binary, run by hand and by agents
@@ -124,8 +124,12 @@ own key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or
 `--model` names another; its requests ask for effort `high`, leave thinking at the model's
 adaptive default, and on the models that take it turn on the server-side
 fallback (`fallbacks: "default"`) so a classifier's false positive is rerun
-rather than ending the run. Replies are replayed unchanged, so the
-conversation stays append-only. The `Author` trait is the provider-neutral
+rather than ending the run. Every provider streams its answer as
+server-sent events (D864, `src/stream.rs`): a reader thread feeds the loop,
+which gives up after 5 minutes without a byte (idle) or 20 minutes in all,
+names a refusal or a mid-stream error, refuses a stream that ends without its
+end marker, and prints progress to stderr every five seconds. Replies are
+replayed unchanged, so the conversation stays append-only. The `Author` trait is the provider-neutral
 boundary (`docs/LLM_SHADER_CREATION.md`).
 
 **Privacy.** `make` sends the picture, the skill's text and every rendered
@@ -150,5 +154,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - **`make` has not run against any real API yet.** The OpenAI and Google
   providers (D600) are tested with canned request and response bodies only;
   answers are streamed (D864) and tested with canned streams and a
-  loopback server only (backlog I-07).
+  loopback server only (D866 made that test race-free). The real-key runs on
+  all three providers, ANGLE's GLSL ES dialect and the gates' thresholds stay
+  open (backlog I-07).
 - Not built for macOS yet: `strobe-gfx` has no CGL provider (backlog G-07).

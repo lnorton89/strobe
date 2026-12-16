@@ -1,6 +1,6 @@
 # LLM-assisted shader creation and iteration
 
-**Status:** research and implementation plan; no runtime code or API integration is introduced by this document-only PR.
+**Status:** research and implementation plan, written before any code. Part of it exists since D562: the `strobe-forge` binary (`crates/strobe-forge`) renders and judges a scene with `check`, and `make` runs the picture-to-scene loop against a provider with repair and critique rounds. The in-app **Create with AI** panel, the conversation and the revision history below are **not built**; the proposal sections describe them as designed. [What exists today](#what-exists-today) says how the forge maps onto this plan.
 
 ## Executive summary
 
@@ -16,6 +16,17 @@ Recommended first release:
 - No automatic overwrite of existing scenes, no arbitrary shell/file/tool access for the model, and no API call during normal playback.
 
 The hard part is not getting an LLM to output GLSL. It is producing **valid, visually interesting shaders that follow Strobe's actual SSF conventions**, making the result testable on both native GL and ANGLE, keeping feedback iterations cheap, and preventing malformed output from disrupting a live show.
+
+## What exists today
+
+`strobe-forge` (D562, [its README](../crates/strobe-forge/README.md)) is the validation pipeline and the provider boundary of this plan, as a command-line tool rather than an app panel:
+
+- `check` is the real-driver gate: it compiles in both GLSL dialects, renders frames at chosen times, times the scene at 1080p, runs the quality gates (almost black, flat, blown out, frozen, the WCAG flash rule) and moves every control to its extremes.
+- `make` is the bounded repair loop: one picture and the scene-from-image skill go to the model, which answers with `main.glsl` and `scene.json` only (no tools, D562); a refused or non-compiling answer is returned with the reason, up to three repairs a round, then `--rounds` critique rounds. A revision that fails a hard gate does not replace a scene that passed.
+- The provider boundary is the `Author` trait, with three providers over plain HTTPS and no SDK (D600): Anthropic (default), OpenAI and Google, each with the user's own key from an environment variable (bring your own key). Every provider streams its answer with an idle deadline and an overall cap (D864). The HTTP client sits behind the default `llm` feature; `--no-default-features` builds the forge without it.
+- Each round and the scene that stands are written under `--out`, by convention in `user-scenes/` (D526, D532).
+
+Still design only: the app panel, the preview slot and accept/discard actions, the multi-turn conversation tied to a scene, revision history, cost estimates and a credential store. The website's From image page has its own path with a visitor's own LLM (D560).
 
 ## Fit with the current codebase
 

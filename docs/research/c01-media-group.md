@@ -9,7 +9,9 @@ Colors, Transition and Fit or Fill ([c01-meta-stage.md](c01-meta-stage.md),
 [D578](../decisions/D578.md)). Four things are left:
 
 1. Reactivity's and Audio Speed's ranges, which no panel the T480 session
-   could reach showed (R20).
+   could reach showed (R20). *(2026-12-16: the signed-in probe run read
+   them, 0.00 to 1.00 with 0.50 default, R35; their effect is still
+   unmeasured.)*
 2. The stage's cost on the T480 and an HD 4000.
 3. The media group: Media Contrast, Gamma, Hue, Saturation, Invert Media,
    Vert Flip, Hor Flip, Media Scale, Paused, Playback Speed and Mode, Media

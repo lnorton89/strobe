@@ -11,7 +11,8 @@ and the `--diagnose` system report.
 ## Role in the workspace
 
 - **Depends on:** no other Strobe crate. Third-party: `log`, `dirs`,
-  `crash-handler` and `minidumper` (and `anyhow` for tests).
+  `crash-handler` and `minidumper`, plus `windows-sys` on Windows (and
+  `anyhow` and `allocation-counter` for tests).
 - **Depended on by:** `strobe-app`, which installs it; the `strobe-bench`,
   `strobe-forge` and `strobe-projector` binaries, for their stderr log, and
   `strobe-shadertoy`'s `strobe-import` for the data directory. `strobe-gfx` and the other libraries use only the
@@ -23,7 +24,8 @@ and the `--diagnose` system report.
   process calls it. It also does not upload anything.
 - **Holds the other `unsafe`.** `src/native.rs` contains the unsafe call
   that builds the crash handler's callback (D41) and, on Windows,
-  `SetThreadExecutionState` (D556), each a leaf under the same rules as
+  `SetThreadExecutionState` (D556) and `SystemParametersInfoW` for the
+  reduced-motion setting (D715), each a leaf under the same rules as
   `strobe-gfx/src/gl/`.
 - **Keeps a show awake.** `power::AwakeRequest` holds the system and display
   awake until it is dropped; the app holds one while the output is
@@ -43,6 +45,9 @@ and the `--diagnose` system report.
 | `notify` | `set_notifier(..)` and `CrashNotice`: how a person is told. |
 | `diag::system_report` | The text behind `strobe --diagnose`. |
 | `paths` | `base_dir()`, `logs_dir()`, `crashes_dir()`, `sockets_dir()`. |
+| `accessibility` | `reduced_motion()`: whether the system asks for less motion (Windows' "Show animations" setting; `None` elsewhere, D715). |
+| `power` | `AwakeRequest`: keeps the system and display awake while held (D556). |
+| `report`, `clock`, `system` | The crash report's text and files, process uptime and UTC stamps, and the machine facts (OS, CPU, RAM) the reports carry. |
 | `buildinfo` | Version, git hash (from `build.rs`), dirty flag, target and profile. |
 
 ## Usage
@@ -125,7 +130,7 @@ or `ok`. The expected files per mode are in
   full channel drops and counts lines rather than blocking a frame), a ring
   for the UI, and a flush crash paths can demand. Timestamps are seconds
   since start plus a UTC session header.
-- **`unsafe` in exactly one file** (D41, D556), `src/native.rs`.
+- **`unsafe` in exactly one file** (D41, D556, D715), `src/native.rs`.
 - **Release builds keep line tables and are not stripped** (D42), and PDBs are
   published separately (D53), so a minidump can be symbolicated.
 - **Crashes are captured out of process** (D43): a second process (the same

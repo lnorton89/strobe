@@ -85,6 +85,7 @@ The palette is designed for dark application chrome, with the mark’s gradient 
 - **Secondary:** Inter for body copy, controls, tables, labels, and documentation.
 - **Code:** JetBrains Mono or the platform monospace for shader code and technical values.
 - **Fallbacks:** Use system sans-serif fonts if the preferred fonts cannot be bundled.
+- **In the app:** the control window is set in the bundled Roboto first, with Segoe UI from Windows behind it for glyphs Roboto lacks, and Material Symbols for icons (D710, `ui::fonts`). Space Grotesk appears only in the wordmark and lockups, set as outlines by `assets/brand/tools/typeset.py`; Inter is not bundled.
 
 | Style | Size / leading | Weight and use |
 |---|---|---|
@@ -135,31 +136,20 @@ The application is the instrument; the shader output is the main event.
 
 Keep a canonical vector source and generate raster derivatives from it. Avoid manually maintaining near-duplicate versions.
 
-Suggested structure:
+Structure (the sources and what each file is are listed in [`assets/brand/README.md`](../assets/brand/README.md)):
 
 ```text
 assets/brand/
-  mark.svg
-  mark-mono.svg
-  wordmark.svg
-  lockup-horizontal.svg
-  lockup-stacked.svg
-  icon-16.png
-  icon-32.png
-  icon-64.png
-  icon-128.png
-  icon-256.png
-  icon-512.png
-  icon.ico
-  banner.png
-  social-preview.png
+  mark.svg  mark-mono.svg  icon.svg  icon-small.svg  icon-maskable.svg   sources
+  wordmark.svg  lockup-horizontal.svg  lockup-stacked.svg                 typeset by tools/typeset.py
+  banner.svg  social-preview.svg  social-render.png
+  icon-16.png ... icon-512.png  icon-maskable-512.png  icon.ico           generated
+  banner.png  lockup-*.png  social-preview.png                            generated
+  tools/typeset.py
   README.md
-assets/screenshots/
-  app.png
-  scenes.png
-  output.png
 docs/
   branding.md
+  images/                  screenshots and captures used by the docs
 ```
 
 **Generation rules:** Export transparent PNGs for marks, keep banner backgrounds opaque, use sRGB, and render each size from the vector master. For icons below 32 px, use a simplified geometry variant with fewer contour lines. Generate the Windows ICO from the approved icon set. Keep the SVG source and generation script in version control.

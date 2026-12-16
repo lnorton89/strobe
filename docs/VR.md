@@ -151,8 +151,9 @@ With SteamVR running and the headset green:
   .\target\release-fast\strobe.exe --gl native --vr dome --vr-tilt 20
   ```
 
-Strobe can start before SteamVR: it tries the headset again every
-10 seconds.
+Strobe can start before SteamVR: it tries the headset again after
+10 seconds, then waits twice as long each time up to 5 minutes. After five
+failures in a row it stops trying until Strobe is restarted (D857).
 
 ### Options
 
@@ -240,7 +241,7 @@ window's console.
 | What it says | What to do |
 |---|---|
 | `could not load the OpenXR loader` | `openxr_loader.dll` is not beside `strobe.exe`: step 4. |
-| `no headset found through SteamVR ...` | SteamVR is not running, or the headset is not green, or asleep. Strobe tries again every 10 s. |
+| `no headset found through SteamVR ...` | SteamVR is not running, or the headset is not green, or asleep. Strobe tries again after 10 s, then at longer intervals, and gives up after five failures in a row: restart Strobe once the headset is green. |
 | `the OpenXR runtime has no OpenGL support` | Another runtime is the OpenXR runtime (Oculus, WMR): step 2, part 3. |
 | `VR needs native OpenGL` | Start with `--gl native`. |
 | `... does not ask for the eye's rays; it shows on the screen` | That scene is not written for immersive mode: it shows on the curved screen instead. |

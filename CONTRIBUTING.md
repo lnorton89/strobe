@@ -76,7 +76,7 @@ CI's jobs run the very same lanes, `cargo --locked xtask ci --strict
 shellcheck on Linux, PSScriptAnalyzer on Windows), `check` (clippy; on
 Linux also five crates without their default features, the browser
 engine for wasm32, rustdoc and the Windows cross-check), `test`, `deny`,
-`generated` (the changelog, icon, credits and decisions-index checks),
+`generated` (the changelog, icon and credits checks),
 `render` (Linux: the app on Xvfb, the scene library in both dialects and
 the corpus gate), `build` (Windows: the optimised binaries), `package`
 (Windows: the release zip, unpacked and checked) and `site` (the website:
@@ -123,6 +123,10 @@ Lints and `crates/strobe-conventions` fail the build for:
   no file in `docs/decisions/` (D497);
 - `#[allow]` (use `#[expect(lint, reason = "…")]`) and wildcard enum
   match arms;
+- a result thrown away with `let _ =` or `.ok();` outside tests and
+  without a comment saying why (D267);
+- a crate README gap that names no backlog item, open question or decision
+  (D490);
 - a CI workflow whose Rust version disagrees with `rust-toolchain.toml`,
   an action not pinned to a full commit SHA with a version comment, or a
   workflow with no top-level `permissions:`.
@@ -149,10 +153,12 @@ local driver is the one being checked.
 
 `master` is the default branch and always passes `cargo xtask ci`.
 
-- **Outside contributors and dependabot:** work on a topic branch and
-  reach `master` through a pull request whose checks pass.
-- **The owner's agent sessions:** develop on their `claude/*` branch, then
-  fast-forward `master` to it once CI passes there (D121).
+- **Everyone, dependabot and the owner's agent sessions included:** work on
+  a topic branch and reach `master` through a pull request. `master`'s
+  ruleset requires a pull request and the `ci-ok` check alone (D533, D869), so one merges
+  once every job that should have run has passed. Ordinary pull requests are
+  squash-merged; a release pull request is merged with a merge commit (see
+  Releasing).
 
 Delete a branch once it is merged. Never force-push `master`, and never
 move a release tag (see Releasing).
@@ -204,9 +210,13 @@ In this order:
    individual commit hashes), then tag the merge commit, annotated:
    `git tag -a v0.2.0 -m "strobe v0.2.0"`, and push the tag.
 5. Wait for the release workflow to stage the draft, run the
-   release-candidate harness on the draft's own archives (below), and
-   then approve the `publish` job on the run's page on GitHub. If the
-   harness fails, reject it or leave it: the release stays a draft.
+   release-candidate harness on the draft's own archives yourself (below;
+   the workflow does not run it), and then approve the `publish` job on
+   the run's page on GitHub. If the harness fails, reject it or leave it:
+   the release stays a draft. Publishing the release also runs
+   `.github/workflows/deploy-site.yml`, which rebuilds the website so it
+   names the new release, and deploys it once the `site` environment holds
+   its Cloudflare secrets (D863).
 
 For the first tag, [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md)
 sequences this order around the checks the workflow has never exercised,
