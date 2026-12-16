@@ -260,38 +260,48 @@ test.describe("when GitHub answers", () => {
     await expect(rows(page).first()).toContainText("1111111");
   });
 
+  /**
+   * The number of commits in the build's git history, and the newest of them.
+   *
+   * Not the count with the API blocked: that view also holds the build's own
+   * copy of the API, which can name commits the checkout's log does not have
+   * when master moves between CI's checkout and its build (D868). A refresh
+   * replaces that copy, so a one-commit refresh leaves the history plus one.
+   */
+  async function gitHistory(page: Page): Promise<{ count: number; newest: string | null }> {
+    await withStub(page, [STUB[0]]);
+    const count = (await rows(page).count()) - 1;
+    const newest = await rows(page).nth(1).getAttribute("data-commit");
+    return { count, newest };
+  }
+
   test("the refresh is merged into the history, not put in place of it", async ({
     page,
   }) => {
-    // The count before the refresh is the build's history; after it, that plus
-    // whatever the history did not already hold.
-    await page.route(API, (route) => route.abort("failed"));
-    await page.goto("/roadmap/");
-    const history = await rows(page).count();
-    expect(history).toBeGreaterThan(STUB.length);
+    // The history, then that plus whatever the refresh adds to it. A second
+    // page has its own session storage, so its refresh is not the cached one.
+    const history = await gitHistory(page);
+    expect(history.count).toBeGreaterThan(STUB.length);
 
-    await page.unrouteAll();
-    await withStub(page);
-    await expect(rows(page)).toHaveCount(history + STUB.length);
+    const second = await page.context().newPage();
+    await withStub(second);
+    await expect(rows(second)).toHaveCount(history.count + STUB.length);
   });
 
   test("a commit in both sources is listed once", async ({ page }) => {
     // The refresh asks for the newest thirty and the history already holds
     // them, so almost every real response overlaps it completely.
-    await page.route(API, (route) => route.abort("failed"));
-    await page.goto("/roadmap/");
-    const history = await rows(page).count();
-    const newest = await rows(page).first().getAttribute("data-commit");
+    const history = await gitHistory(page);
 
-    await page.unrouteAll();
-    await withStub(page, [
+    const second = await page.context().newPage();
+    await withStub(second, [
       {
-        sha: newest,
+        sha: history.newest,
         commit: { message: "site: already here", author: { date: "2026-08-20T09:00:00Z" } },
       },
       STUB[0],
     ]);
-    await expect(rows(page)).toHaveCount(history + 1);
+    await expect(rows(second)).toHaveCount(history.count + 1);
   });
 
   test("the area is lifted out of the subject and into its own column", async ({
