@@ -24,9 +24,18 @@ They come from an official Electron release, are checked against pinned hashes
 when the release is built, and are covered by `LICENSES.chromium.html` beside
 them. Keep them next to `strobe.exe`.
 
+### vulkan-1.dll
+
+The Vulkan loader from the same Electron release, for `--gl angle-vulkan`.
+
+### SpoutLibrary.dll
+
+Spout's library, for sharing the picture with other programs and showing their
+senders. Its licence is in `LICENSE.spout.txt`.
+
 ### scenes\
 
-The original scenes that ship with Strobe.
+The twenty-two original scenes that ship with Strobe.
 
 ### README.md, LICENSE
 

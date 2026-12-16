@@ -104,7 +104,7 @@ Keep all reporting policy and bundle creation in `strobe-diag`; keep the UI in `
 1. Add a “Report a problem” entry point to the app and a clear post-crash action.
 2. Add a deterministic bundle builder in `strobe-diag`, with allowlisted files, size limits, a manifest, and tests for missing files and oversized logs.
 3. Build a review UI that previews the text, lists every included file, lets users exclude the minidump, and saves the archive to a user-visible location.
-4. Add a GitHub bug-report issue form that asks for expected/actual behavior, reproduction steps, Strobe version, OS, graphics backend/renderer, and whether a crash report is attached.
+4. Add a GitHub bug-report issue form (`.github/ISSUE_TEMPLATE/bug_report.yml` exists; check it against this list) that asks for expected/actual behavior, reproduction steps, Strobe version, OS, graphics backend/renderer, and whether a crash report is attached.
 5. Open the issue form with a short template and let the user manually attach the bundle. If the browser or network is unavailable, preserve the bundle and show the repository URL as a fallback.
 6. Document exactly what is collected and what is not, including the minidump warning and platform capture limitations.
 

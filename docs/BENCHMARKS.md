@@ -93,7 +93,7 @@ before and after alike.
 | native (AMD) | 1 | 4.5 s | 4.7 s | 718 ms | 715 ms |
 | native (AMD) | 2 | 0.74 s | 0.78 s | 49 ms | 58 ms |
 
-- ANGLE-D3D11 is where D859 matters: the precompile takes 36-63% as long
+- ANGLE-D3D11 is where D859 matters: the precompile takes 37-61% as long
   and the output no longer stops for it (1.7-2.9 s worst gap before, 43-48
   ms after, 1 late frame in the minute against 19-23).
 - ANGLE-Vulkan has no parallel compile (it links in a few ms and defers

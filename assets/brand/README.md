@@ -45,8 +45,8 @@ render. Both `cargo xtask ci` and CI run the check.
 - `banner.png` (1280 wide), `lockup-horizontal.png` (960) and `lockup-stacked.png` (640): from their SVGs, at their own aspect ratio.
 - `social-preview.png`: `social-preview.svg` drawn over `social-render.png`, 1280x640.
 
-The app compiles `icon-48.png` in as the window and taskbar icon
-(`strobe_app::brand`). The title bar draws the small ribbon as vector
+The app compiles `icon-48.png` in as the taskbar and Alt-Tab icon and
+`icon-24.png` as the window's small icon (`strobe_app::brand`). The title bar draws the small ribbon as vector
 geometry in the theme's accent (D190).
 
 ## Still to make

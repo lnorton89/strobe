@@ -6,6 +6,8 @@ This document is the implementation-oriented research cache for future Strobe ag
 
 The current branch at the time of this research was `860ea61a5029008d6f698eeb5ceb1354d3030282`.
 
+> **This is a historical snapshot (2026-10-08).** Sections 1, 13, 14 and 16 describe the repository as it stood then: the windowed app, scripts, audio, Shadertoy import, playlists, diagnostics and the CI and release pipeline have all been built since. For what exists now, read [`ROADMAP.md`](ROADMAP.md), [`IMPLEMENTATION_BACKLOG.md`](IMPLEMENTATION_BACKLOG.md) and the crate READMEs; the upstream facts and contracts in the other sections still hold unless a later decision in [`decisions/`](decisions/) says otherwise.
+
 ## 1. Current ground truth
 
 Strobe is no longer at the "design a renderer" stage. The core scene, shader assembly, GL resource model, headless rendering, benchmark harness, ten-scene benchmark library, and strict repository conventions already exist.
@@ -68,7 +70,7 @@ The missing product spine is still the runtime: windowed contexts, UI, script ex
 
 Do not add a second parallel representation of those values in the app.
 
-`SCALARS` is the authoritative audio/script naming list. It currently contains 39 scalar uniforms, including levels, hits, time clocks, presence, beat state, BPM state and long-form values. An audio agent should write into that array order, not build a separate enum-to-name map that can drift.
+`SCALARS` is the authoritative audio/script naming list. It contains 38 scalar uniforms (when this was written, 39 was miscounted), including levels, hits, time clocks, presence, beat state, BPM state and long-form values. An audio agent should write into that array order, not build a separate enum-to-name map that can drift.
 
 ### 2.2 Control contract
 

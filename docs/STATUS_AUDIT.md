@@ -1,6 +1,6 @@
 # Strobe status and gap audit
 
-_Last reconciled: 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
+_Last reconciled: 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 
 This is an implementation handoff, not a claim that every platform path
@@ -125,7 +125,7 @@ tracks every known unfinished implementation and validation task across the proj
   `the_viewer_says_reconnecting_with_the_attempt_and_keeps_the_last_image`,
   `the_form_remembers_a_path_and_a_launch_with_control_decides_the_first_action`;
   `cli::tests::control_names_a_host_and_takes_the_trust_file_for_the_laptop`;
-  `shell_tests::the_connect_form_offers_a_trust_file_in_place_of_the_code`.
+  `shell_tests::the_connect_form_asks_for_approval_or_proves_a_trust_file_and_never_wants_a_code`.
 - [x] Venue mode on loopback on a real Windows machine (2026-10-15, JaJa
   mini PC, MINIPC.md M6): trusted pairing with no approval, the viewer shows
   the host UI, and after a host kill the controller shows "Reconnecting..."
@@ -727,7 +727,7 @@ the topology before any broad redesign.
   TORNADO T25), and Strobe's differ; C-01 is reopened to follow them.
 - [x] Limit Colors, and meta settings carrying across scenes (D207).
   Evidence, llvmpipe, both dialects: `post.rs`
-  `limit_colors_maps_luma_onto_the_two_colours`; `meta.rs`
+  `limit_colors_ramps_black_low_high_white_over_root_luminance`; `meta.rs`
   `a_new_bank_carries_what_it_has_not_set_itself`; `tests/show.rs`
   `the_operators_output_settings_carry_across_cues_under_a_cues_own_meta`
   (master 0 and a hue survive two cues, and a cue's own hue wins). Not
@@ -1010,6 +1010,15 @@ survives export.
     reloading` and compiles only the new scene; saving a broken one keeps
     the playing playlist and shows `line 3, column 13: "3mn" is not a
     duration ...`.
+  - the precompile off the output's thread (D859, G-08, 2026-12-11), on
+    LIGHTNING (RX 580) with a 22-scene playlist and the 110-scene launch
+    prerender: on ANGLE-D3D11 the first minute's worst frame gap fell from
+    2,875 and 1,671 ms (cold and warm shader cache) to 48 and 43 ms, and
+    the precompile took 37-61% as long. ANGLE-Vulkan and native AMD were
+    unchanged beyond noise (they compile in under a second warm). The
+    numbers and the command are in [BENCHMARKS.md](BENCHMARKS.md). **Not
+    run:** the same playlist on the T480 (native Intel offers no parallel
+    compile and still compiles a scene a frame; G-08).
   - the show-run bug sweep (D430-D437, 2026-10-17), by unit tests and
     headless GL in `crates/strobe-app/tests/show.rs` only, no hardware run:
     an anchored show restarted after midnight or anchored after it is placed

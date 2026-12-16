@@ -1,6 +1,6 @@
 # Modern graphics APIs for Strobe: research and implementation plan
 
-**Status:** proposal, not an implementation.  
+**Status:** proposal, not an implementation. Since it was written, Stage 2's question was answered by the G-03 spike (D255, [`research/g03-frontends/`](research/g03-frontends/README.md)): **naga is ruled out** as the GLSL front end (it rejects combined image samplers, so 0 of 51 passes), while glslang and SPIRV-Cross would work as one. G-02's seam is written down in [`RENDERER_SEAM.md`](RENDERER_SEAM.md) (no trait exists in the code), and the Stage 0 corpus gate exists (D534). No second backend is built (G-04 is open): native GL 3.3 and ANGLE are the only ones, and the browser sandbox runs the same renderer as wasm on WebGL2 (D524). The text below is the original plan and its reasoning about wgpu as a first choice predates D255.  
 **Scope:** evaluate Vulkan and other modern graphics APIs without sacrificing Synesthesia Shader Format (SSF) or Shadertoy compatibility, the existing OpenGL 3.3 floor, ANGLE fallback, or the old-laptop performance target.
 
 ## Executive recommendation

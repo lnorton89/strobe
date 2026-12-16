@@ -1,7 +1,7 @@
 # strobe-gfx
 
-The GL renderer, and the only crate in the workspace (with one file in
-`strobe-diag`) that contains `unsafe`. It creates GL contexts (native OpenGL
+The GL renderer, and the crate that holds almost all of the workspace's
+`unsafe` (the rest is one file in `strobe-diag` and two in `strobe-output`). It creates GL contexts (native OpenGL
 3.3 core, ANGLE/GLES 3.0 through EGL, or a headless EGL device), wraps every
 GL call in a safe function, and runs a loaded scene: it compiles one program
 per pass, owns the render targets, renders every pass each frame, and blits
@@ -13,10 +13,11 @@ adaptive render scale.
 - **Depends on:** `strobe-scene` (what to render, and the shader text),
   `glow` (bindings), `glutin` / `glutin-winit` / `winit` /
   `raw-window-handle` (context and window creation), `image` (scene image
-  files), `log`, `thiserror`. It uses only the `log` facade, so it does not
+  files), `log`, `thiserror`, and, behind the `xr` feature, `openxr` and
+  (on Windows) `windows-sys`; the browser build adds `web-sys`. It uses only the `log` facade, so it does not
   depend on `strobe-diag`.
-- **Depended on by:** `strobe-app`, `strobe-bench`, `strobe-autocontrol` and
-  `strobe-web` (without its `native` feature, which holds glutin, winit and
+- **Depended on by:** `strobe-app`, `strobe-bench`, `strobe-autocontrol`,
+  `strobe-forge` and `strobe-web` (without its `native` feature, which holds glutin, winit and
   context creation, so the browser build takes only the GL boundary and the
   player, D524); `strobe-shadertoy` uses it as a dev-dependency.
 - **Build script:** on a Windows host building for Windows, `build.rs` puts
@@ -36,8 +37,8 @@ adaptive render scale.
 This rule comes from [`CLAUDE.md`](../../CLAUDE.md) and is checked by
 `strobe-conventions`:
 
-- `unsafe` lives only in `crates/strobe-gfx/src/gl/` (the one other
-  permitted file is `crates/strobe-diag/src/native.rs`).
+- `unsafe` lives only in `crates/strobe-gfx/src/gl/` (the other permitted places are `crates/strobe-diag/src/native.rs` and
+  the two Spout files in `crates/strobe-output/src/`).
 - One named, private, **safe** function per unsafe operation. The `unsafe`
   block holds that one call and nothing else; argument checks and
   conversions happen outside it.
@@ -157,6 +158,12 @@ STROBE_REQUIRE_HEADLESS_GL=1 cargo test -p strobe-gfx --test render
   as `syn_MediaType` 3 in one texture, and a failing camera reading black,
   said once, and coming back.
 - `tests/compositor.rs`: the transitions' mix of two scenes.
+- `tests/share.rs`: the share stage's UYVY packing (BT.709, limited range, top
+  row first), scaling, an odd width, blackout, and a steady state that asks
+  the driver nothing (D573).
+- `tests/vr.rs`: the surround screen's halves where they hang, a blacked-out
+  eye, the screen camera until a headset eye is set, the controller label,
+  and eyes begun together (D760-D762).
 - Without an EGL device they print a skip and pass. Set
   `STROBE_REQUIRE_HEADLESS_GL=1` to make that a failure (CI's Linux job does).
 - Intel's Windows driver exposes no EGL devices, so on Windows these tests
@@ -213,7 +220,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D528), tested with a fake camera only; video is not built (backlog
   M-04). The post stage's GPU cost on an HD 4000 is
   unmeasured (backlog P-03). `MEDIA`, `CUBEMAPS` and `syn_MediaType` are
-  checked against SSF's documentation (TORNADO T21, Q22), and chosen media
+  checked against SSF's documentation (TORNADO T21; R22, was Q22), and chosen media
   is sampled as the scene's `MEDIA` slot says (D238). `textureFinalPass`
   data (Q14) comes from the asynchronous readback (D162), verified on
   llvmpipe in both dialects and on the T480's window context on native and

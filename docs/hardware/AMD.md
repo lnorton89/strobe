@@ -1,4 +1,4 @@
-# Test machine: AMD desktop (DESKTOP-30KSOCM)
+# Test machine: AMD desktop, LIGHTNING (formerly DESKTOP-30KSOCM)
 
 The owner's desktop, and Strobe's first AMD GPU. The T480 covers Intel's
 driver and TORNADO covers NVIDIA's; this machine covers AMD's OpenGL
@@ -328,6 +328,14 @@ Debian 13 on WSL2 (WSLg), on the RX 580, running `scripts/check-linux.sh`.
 
 ## Task A15, to run: `pow` of a negative base on ANGLE (D301)
 
+> **Done 2026-12-02 on LIGHTNING (RX 580, native and ANGLE-D3D11), R24 in
+> [OPEN_QUESTIONS.md](../OPEN_QUESTIONS.md).** Steps 1, 3 and 4 showed that
+> Direct3D folds D301's `exp2(log2(x) * y)` back, so D301 is superseded by
+> [D700](../decisions/D700.md): the ES dialect now writes `strobe_pow`, and
+> step 5's `es300` dump holds that name where it expected `exp2(log2(`. The
+> steps below are kept as they were written, for rerunning the probe on
+> another machine (Intel is not measured).
+
 D301 writes `pow(x, y)` as `exp2(log2(x) * (y))` in the ES dialect, on the
 inference that native GL gives NaN for a negative base and ANGLE gives
 `|x|^y`. llvmpipe has no Direct3D compiler, so this checks it here. Build the
@@ -503,7 +511,7 @@ before and after alike.
 | native (AMD) | 1 | 4.5 s | 4.7 s | 718 ms | 715 ms |
 | native (AMD) | 2 | 0.74 s | 0.78 s | 49 ms | 58 ms |
 
-- ANGLE-D3D11 is where D859 matters: the precompile takes 36-63% as long
+- ANGLE-D3D11 is where D859 matters: the precompile takes 37-61% as long
   and the output no longer stops for it (1.7-2.9 s worst gap before, 43-48
   ms after, 1 late frame in the minute against 19-23).
 - ANGLE-Vulkan has no parallel compile (it links in a few ms and defers

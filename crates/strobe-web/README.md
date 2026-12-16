@@ -83,6 +83,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   Linux job runs them, and its `check` lane clippies this crate and
   strobe-gfx for `wasm32-unknown-unknown` (D544, D552). CI's `site` job
   builds the engine as a deploy does and plays it in headless Chromium
-  (D552); deploys are still run by hand (backlog W-03).
+  (D552, D863). `deploy-site.yml` deploys on a published release, but its
+  GitHub environment and Cloudflare secrets are not set up and no real
+  deploy has run yet (backlog W-03).
 - Saved scenes, accounts and a gallery are left out by design: the sandbox
   has no server, and a scene lives in the browser, a link or a zip (D524).

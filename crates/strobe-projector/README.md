@@ -66,7 +66,9 @@ service's log. No HTTP framework, no async runtime.
 ## Status and known gaps
 
 Everything above is tested against fake PJLink and NTCONTROL projectors on
-loopback (`tests/fake_projector.rs`), and the web API over real sockets.
+loopback (`tests/fake_projector.rs`), and the web API over real sockets;
+`tests/properties.rs` feeds generated replies and HTTP request heads to the
+parsers and checks they never panic (D539).
 
 - The Rust build has run against the venue's PT-DZ6700 and VPL-PHZ10
   (Task M30, [`MINIPC.md`](../../docs/hardware/MINIPC.md)): discovery,

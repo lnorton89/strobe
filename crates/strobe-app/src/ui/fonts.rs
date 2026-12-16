@@ -15,15 +15,15 @@
 //! heavier, and the whole window read light and unfinished. Every Windows
 //! install has Segoe UI in regular and semibold and Consolas, and Windows is
 //! where the show runs, so [`install`] reads them from the system's font
-//! folder once at start-up. Nothing is bundled or downloaded: the files are
-//! the operating system's.
+//! folder once at start-up; those files are the operating system's.
 //!
-//! Where a file is missing or unreadable (macOS, Linux, a stripped-down
-//! Windows image), the bundled Roboto stands in for Segoe UI. The bundled
-//! faces, Roboto and the Material Symbols the icons are drawn in (D710),
-//! are installed everywhere (D830). Before [`install`] runs (tests),
-//! [`strong`] names the proportional family, so a caller never names a
-//! family the context does not have.
+//! Since D710 the bundled Roboto is the first proportional face, placed in
+//! front of Segoe UI, which stays behind it for the glyphs Roboto lacks and
+//! as a second face for semibold text. Roboto and the Material Symbols the
+//! icons are drawn in are installed everywhere (D830), so a machine without
+//! Segoe UI (macOS, Linux, a stripped-down Windows image) looks the same.
+//! Before [`install`] runs (tests), [`strong`] names the proportional
+//! family, so a caller never names a family the context does not have.
 //!
 //! The choice is per thread, as the theme's is (`theme::palette`): egui is
 //! single-threaded per context, and the control window's is the only one

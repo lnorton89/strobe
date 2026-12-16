@@ -11,8 +11,8 @@ compiles. It owns every SSF rule that can be decided without a GPU.
 - **Depends on:** `strobe-ssf-lib` (the GLSL function library, which the
   assembler embeds), plus `serde`, `serde_json`, `thiserror` and `log`.
 - **Depended on by:** `strobe-gfx`, `strobe-audio`, `strobe-script`,
-  `strobe-io`, `strobe-shadertoy`, `strobe-autocontrol`, `strobe-web`,
-  `strobe-app` and `strobe-bench`. It is the bottom of the dependency graph
+  `strobe-io`, `strobe-shadertoy`, `strobe-autocontrol`, `strobe-forge`,
+  `strobe-web`, `strobe-app` and `strobe-bench`. It is the bottom of the dependency graph
   in [`ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
 - **Does not:** touch GL, spawn threads, or read a clock (`dt` is always
   passed in). The only file access is in `load`. It does not parse
@@ -39,6 +39,9 @@ compiles. It owns every SSF rule that can be decided without a GPU.
 | `preset` | Presets (`presets/<name>.json` in the scene folder: capture, apply by name through `ControlBank`, a checked name that cannot escape the folder, `load_all`) and the eight global fav slots (D176). |
 | `tags` | A scene's `TAGS` (D205): `read` leniently (any shape, never an error), `normalize` (`3D` is `3d`, `audio reactive` is `audio-reactive`), `parse_list` for a typed field, and `write`, which replaces the value in the text and keeps every other byte. `SceneDef::tags` holds them normalised. |
 | `names` | Name matching used by the script API (case-insensitive, ignoring `_`, `-` and spaces) and the reserved-name list. |
+| `include`, `synesthesia` | `#include` expansion when a scene loads (D198): relative to the including file, then the scene folder, then the libraries; `synesthesia` says where an installed Synesthesia is (`STROBE_SYNESTHESIA_DIR` first, D198, D271), which `include` searches and the app's library lists. |
+| `camera`, `live` | Live media choices as path strings: `camera:<name>`, `spout:<name>`, `ndi:<name>` (D528, D575). No file is looked for at them; a scene's own `MEDIA` key cannot name one. |
+| `date`, `pin`, `json_edit` | `strobe_Date` (`iDate`) from a caller-supplied Unix time, UTC unless the caller adds an offset (Q15); the final-pass pin for scenes that `texelFetch` a full-size buffer (D280); and edits to `scene.json` that keep every other byte (`TAGS`, `IMAGE_PATH`, D205, D222). |
 | `SceneError` | Every way a scene can fail to load; messages name the control or pass at fault. |
 
 ## Usage
@@ -83,7 +86,9 @@ cargo test -p strobe-scene
 The tests are unit tests inside the modules (control parsing, defaults and
 clamping, smoothing and bang behaviour, scene validation, name collisions,
 shader assembly, driver error-line mapping, the synthetic audio). They need
-no GPU, window or audio device. Whether the assembled text actually
+no GPU, window or audio device, plus `tests/properties.rs`, proptest runs
+that feed generated `scene.json` text and GLSL to the parser and the
+rewriters and check they never panic (D539). Whether the assembled text actually
 compiles is checked in `strobe-gfx`'s render tests, which need headless EGL
 (`libegl1 libegl-mesa0`); set `STROBE_REQUIRE_HEADLESS_GL=1` to make a
 missing driver fail rather than skip.

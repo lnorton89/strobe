@@ -165,7 +165,7 @@ STROBE_REQUIRE_HEADLESS_GL=1 STROBE_REQUIRE_WINDOW_GL=1 \
 - **Fixtures** (`tests/fixtures/`) are original work in exact Shadertoy export
   shape, MIT like the repo: a ring tunnel, a raymarched field, a feedback
   swirl with a `Common` tab, voronoi cells and colour bars. The converter's
-  nine fixtures are reused from `strobe-shadertoy`.
+  fixtures (eleven now) are reused from `strobe-shadertoy`.
 
 ## Design notes
 

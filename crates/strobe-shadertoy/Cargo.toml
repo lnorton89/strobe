@@ -18,7 +18,7 @@ required-features = ["net"]
 
 [features]
 # The HTTP client (ureq + rustls). It is the only part of this crate that
-# needs a C compiler (rustls' crypto provider, ring), so the Windows
+# needs a C compiler (rustls' crypto provider, aws-lc-rs since D867), so the Windows
 # cross-check from Linux builds the crate with `--no-default-features` and
 # a native Windows build checks the rest (D110). Everything else, including
 # the localhost listener and the asset cache, is plain std.

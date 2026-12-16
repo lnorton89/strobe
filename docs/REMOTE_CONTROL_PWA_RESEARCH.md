@@ -1,6 +1,6 @@
 # Research: LAN remote control with an installable PWA
 
-**Status:** LAN web remote v1 built (D250 to D254): `crates/strobe-remote` has the protocol, the app-thread bridge, pairing and paired clients, and an opt-in listener serving the controller page; the app drains it once a frame and shows "Remote on" with a Stop button. Not yet tested on real phones, the Windows firewall prompt or the T480; PWA installation still waits on HTTPS (L-07). The HTTPS route is decided (D258): the operator's own reverse proxy, which `--remote-proxy` lets in. It is untried on phones. Since then the phone page became a tabbed app with cues, scenes, presets, favourites, macros and meta faders (D763), a picker of the Strobes on the LAN (D764), the low-rate output thumbnail this note set apart as a separate measured feature (D765, not yet measured on the T480) and the performance feed (D766).  
+**Status:** LAN web remote v1 built (D250 to D254): `crates/strobe-remote` has the protocol, the app-thread bridge, pairing and paired clients, and an opt-in listener serving the controller page; the app drains it once a frame and shows "Remote on" with a Stop button. Not yet tested on real phones, the Windows firewall prompt or the T480; PWA installation still waits on HTTPS (L-07). The HTTPS route is decided (D258): the operator's own reverse proxy, which `--remote-proxy` lets in. It is untried on phones. Since then the phone page became a tabbed app with cues, scenes, presets, favourites, macros and meta faders (D763), a picker of the Strobes on the LAN (D764), the low-rate output thumbnail this note set apart as a separate measured feature (D765, not yet measured on the T480) and the performance feed (D766). A manifest, icons and a network-first service worker were added ahead of the device tests (D517); the worker runs only in a secure context, so over plain HTTP the pages install as home-screen shortcuts without it, and the Android and iOS install tests are still open (backlog L-07).  
 **Scope:** control a running Strobe show from a phone or tablet on the same local network, without cloud accounts, a hosted service, or opening router ports.
 
 ## Executive recommendation
@@ -18,7 +18,7 @@ The best UX is one Strobe menu action: **Enable Remote Control** → select a ne
 
 A phone/tablet is a practical second surface for a live VJ set: next/previous cue, hold/resume, restart/extend/skip section, blackout, tap tempo, current/next cue and remaining time, plus a small set of named performance macros. The main monitor remains dedicated to the output; the operator does not have to reach for the keyboard or expose the desktop UI to the audience.
 
-Strobe already has a command table that defines playback actions and their focus rules, and the playlist runtime already owns cue/hold/transition state. Remote control should reuse those concepts instead of inventing a parallel playback implementation. Current docs explicitly say MIDI/OSC are not implemented and the planned `strobe-io` crate does not yet exist ([architecture](ARCHITECTURE.md), [app README](../crates/strobe-app/README.md)).
+Strobe already has a command table that defines playback actions and their focus rules, and the playlist runtime already owns cue/hold/transition state. Remote control should reuse those concepts instead of inventing a parallel playback implementation. When this was written, MIDI and OSC were not implemented and the planned `strobe-io` crate did not exist; it does now ([strobe-io](../crates/strobe-io/README.md), [architecture](ARCHITECTURE.md)).
 
 ## Product scope
 
@@ -38,7 +38,7 @@ Strobe already has a command table that defines playback actions and their focus
 - Editing shader source, arbitrary script execution, filesystem browsing, importing arbitrary URLs, app configuration, or a general-purpose remote desktop.
 - Remote access over the public internet, port forwarding, UPnP, cloud relays, or automatic router changes.
 - Video streaming or a live GPU preview over the network. Start with status and controls; a low-rate thumbnail is a separate measured feature.
-- MIDI/OSC implementation. The API should align with the existing command model and leave room for future transports without blocking this feature on them.
+- MIDI/OSC implementation (they have since landed in `strobe-io`, separately). The API should align with the existing command model and leave room for future transports without blocking this feature on them.
 
 ## Proposed architecture
 

@@ -29,6 +29,7 @@ live capture from an audio device.
 | `Band`, `BandLayout`, `BAND_COUNT` | The four bands: Bass, Mid, MidHigh, High. |
 | `BPM_MIN`, `BPM_MAX`, `BPM_DEFAULT` | 50, 220 and 120. |
 | `AudioFrame::downbeat`, `downbeat::Downbeat` | `[offset, confidence]`: a bar starts when `syn_BeatTime` reaches `4n + offset`. Confidence 0 means no estimate (D233). Not a uniform. |
+| `events::EventDetector`, `song::SongDetector` | Breakdown and drop events from the frame's raw bass and total energies (D226), and a song change from a gap or a held new tempo (D237). Pure, stepped by the app once a frame. |
 | `offline::run` | Drives an `Analyzer` over a finished buffer at a fixed frame rate, calling back per frame. Used by tests and the tuning example. |
 | `capture::Capture` | (feature `capture`) `start` fails if no device opens; `start_resilient` always returns a handle, serves silence and retries every 2 s. `latest()` is one wait-free load; `state()`, `status()`, `select_device`, `tap`, `nudge_bpm`, `set_reactivity` and `set_audio_speed` are safe to call from a UI thread. |
 | `capture::list_devices`, `DeviceChoice`, `DeviceInfo` | Device listing and selection. Windows output devices are listed as `DeviceKind::Loopback`. |
@@ -128,5 +129,6 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - The downbeat estimate (`downbeat`, D233) says which beat starts a bar
   from each beat's bass energy and band-profile rise, with a confidence
   that stays near zero when every beat sounds alike. The song detector
-  (`song`, D237) hears a gap or a held new tempo. Both are tested on
-  synthetic audio, not yet on real music (backlog P-02, M-05).
+  (`song`, D237) hears a gap or a held new tempo, and the event detector
+  (`events`, D226) hears drops and breakdowns. All three are tested on
+  synthetic audio, not yet on real music (backlog P-01, P-02, M-05).

@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 # The HTTP client for `make` (ureq + rustls). Like strobe-shadertoy's `net`,
-# it is the only part that needs a C compiler (ring), so the Windows
+# it is the only part that needs a C compiler (aws-lc-rs, D867), so the Windows
 # cross-check from Linux builds this crate without it; `check` and the loop
 # itself are plain Rust either way.
 default = ["llm"]

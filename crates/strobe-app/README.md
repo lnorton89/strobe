@@ -15,10 +15,14 @@ from a lost GL context.
 ## Role in the workspace
 
 - **Depends on:** `strobe-scene`, `strobe-gfx`, `strobe-diag`, `strobe-audio`,
-  `strobe-script`, `strobe-autocontrol`, `strobe-remote`, `strobe-projector`
-  and `strobe-capture`, plus `winit`,
-  `egui`, `egui_glow`, `egui-winit` (0.37), `rfd` (native file dialogs, D470),
-  `clap`, `image`, `log`, `thiserror` and `anyhow`.
+  `strobe-script`, `strobe-autocontrol`, `strobe-remote`, `strobe-projector`,
+  `strobe-capture` and `strobe-output` (Spout and NDI sharing, with its `ndi`
+  feature on, D570), plus `winit`, `egui`, `egui_glow`, `egui-winit` (0.38),
+  `egui-material3` (the chips, sliders and focus rings), `rfd` (native file
+  dialogs, D470), `clap`, `image`, `jiff` (local time), `toml`, `serde`,
+  `serde_json`, `sha2`, `base64`, `log`, `thiserror` and `anyhow`. The `vr`
+  feature (off; a release never turns it on) adds experimental OpenXR output
+  through `strobe-gfx/xr` (D760).
 - **Depended on by:** nothing. It is the top of the graph.
 - Also depends on `strobe-io` (show control, `remote.rs`: MIDI, OSC, mappings,
   macros, fav slots; D170-D179), `strobe-playlist` and `strobe-shadertoy`: the playlist tick,
@@ -51,7 +55,7 @@ from a lost GL context.
   request banners and the title bar's "Remote on" with its Stop button are
   the UI. Controlling another Strobe is `desktop` (the viewer and its
   worker), `trusted` (venue mode's trust file, D294) and `venue` (D288).
-- **Does not:** video media, NDI output.
+- **Does not:** play video files (backlog M-04).
 - The app has no `#[cfg(windows)]` code of its own, only `cfg!` values; that is
   why the Windows cross-check from Linux can exclude it (D63).
 
@@ -77,10 +81,10 @@ and `scenes/` this way.
 | `cli` | The clap `Cli` (flags below). |
 | `app` | The winit application and the frame loop (`redraw_output` is the frame). |
 | `session` | One scene: load, advance (clock, audio, script, controls), render, prime, restart its clock. |
-| `show` | A playlist being played (D150-D158): `run::Show` (precompile, clock events, warm-up, transitions), `cache`, `resolve`, `start`, `resume`, `watch`, `view`, `generate`, `beat`. |
+| `show` | A playlist being played (D150-D158): `run::Show` (precompile, now in the background where the driver compiles in parallel, D859; clock events, warm-up, transitions), `cache`, `resolve`, `start`, `resume`, `watch`, `view`, `generate`, `beat`, and the authoring side, `edit` (one pure function per change to a cue) and `paste` (a Shadertoy URL or id pasted onto the cue list). |
 | `audio` | `AudioInput`: live capture started on a thread, with synthetic fallback and settings (device, reactivity, speed, tap tempo). |
 | `camera` | Webcams behind `syn_Media` (D528): the registry the player asks for a camera by name over `strobe-capture`, and listing cameras off the frame thread. |
-| `prerender` | The library's scenes loaded and drawn once at launch and after a rescan, parked lean, and handed out only while their folder is unchanged (D542). |
+| `prerender` | The library's scenes loaded and drawn once at launch and after a rescan, parked lean, compiled in the background (D859), and handed out only while their folder is unchanged (D542). |
 | `projectors` | Projector power (D502): `projectors.json`, power and status on worker threads, and the web page's service. |
 | `script`, `mouse` | A scene's `script.js` at run time, and the pointer uniforms. |
 | `perf` | GPU timer ring and adaptive resolution. |
@@ -96,6 +100,13 @@ and `scenes/` this way.
 | `picker` | Native file and folder dialogs (`rfd`, the Browse buttons) on a thread of their own, polled for their answer, so the frame loop never waits on one (D470). |
 | `output_monitor` | Which monitor the output goes to, followed by name, position and size across display changes (D400, D451). |
 | `import` | Shadertoy import: the worker thread that runs the converter, the panel's state, and the listener's handler (D113, D114, D116). |
+| `intake`, `watch` | What a dropped file or folder is for (a Shadertoy export, a playlist, media, a scene folder) and the copy into the library; and the watched drop folder, read on a thread of its own, reporting each new export once it has stopped changing (D712). |
+| `live`, `share_input`, `output` | Live sources behind `syn_Media` (webcams, Spout senders, NDI sources): the registry, the capture sink and listing off the frame thread; Spout and NDI input as capture backends; and the Spout and NDI senders the operator turned on, with the GPU stage that sizes, blacks out and packs the picture (D570-D575). |
+| `lan_show`, `lan_preview`, `lan_thumbs` | The phone remote's show surface (the cue, library, preset, favourite and macro lists, and the checks an argument-taking action passes), its downsampled output preview read back without a stall and JPEG-encoded on a worker, and scene pictures for it (D763-D767). |
+| `remote_controls`, `perf_feed`, `perf_watch` | The controls as data over the desktop remote, the controller's side of the host's live performance feed, and `--watch-perf` (a windowless performance watcher that prints a line a second and appends CSV rows). |
+| `song`, `snapshot`, `thumbnails` | Hearing a new song start (or taking the operator's word, `new_song`), a scene's thumbnail taken from its live frame, and thumbnails made by rendering scenes offscreen. |
+| `awake`, `foreground`, `localtime`, `brand` | Keeping the computer awake while the output is fullscreen (D556), noticing when the fullscreen output is not the foreground window, local time for `strobe_Date` (cached offset, no allocation), and the window icons. |
+| `vr`, `vr_remote` | Experimental OpenXR output and steering a show from the controllers (the `vr` feature; D760-D762). Eye players compile beside the scene's load and follow `syn_Media` (D860). |
 | `failures`, `dialog`, `gldebug`, `diagnose`, `screenshot` | Errors, crash dialogs, driver messages, `--diagnose` and `--screenshot`. |
 
 ## Usage
@@ -119,6 +130,7 @@ Flags (from the clap `Cli`):
 | `--render-scale <f>` | `1.0` | Render resolution as a fraction of the output window, 0.25 to 1.0. |
 | `--no-adaptive` | off | Turn adaptive resolution off; the scale stays where you put it. |
 | `--audio auto\|synthetic\|ambient` | `auto` | Capture an input device (synthetic fallback), always the fixed 120 BPM pattern, or that pattern without its hits and beats. |
+| `--spout <name>`, `--spout-clean <name>`, `--ndi <name>`, `--ndi-groups <list>`, `--ndi-fps <n>`, `--share-size <WxH\|picture>` | off | Share the output through Spout (Windows) or NDI (needs the NDI 6 runtime) under that name, the clean Spout feed (the picture before the output's look, never blacked out), the NDI groups and frame-rate cap, and the shared size. For this run; Settings > Output > Sharing is what is saved (D570-D574). |
 | `--show-output`, `--fullscreen`, `--output-monitor <n>` | off | Show the output window at launch, fullscreen, on monitor N as Settings numbers them (D451 waits for one not connected yet). |
 | `--playlist <file>`, `--no-resume` | none | Load a playlist at launch (everything compiles before the first cue); start it from the top rather than where it was. |
 | `--osc` | off | Listen for OSC on `127.0.0.1` for this run (the Mappings view's switch saves it). |
@@ -133,10 +145,12 @@ Flags (from the clap `Cli`):
 | `--allow-desktop-control`, `--remote-trust <file>` | off | Allow full desktop control for this run; venue mode, where a controller that proves this trust file is paired with no click (D288). |
 | `--control <host:port>` | none | Open straight into the viewer of another Strobe (D275, D294). |
 | `--make-remote-trust <file>` | | Write a new trust file, print how to use it, and exit. |
+| `--watch-perf <host:port>`, `--perf-csv <file>`, `--perf-seconds <n>` | none | With `--remote-trust`: watch another Strobe's live performance feed with no window, one line a second, optionally appending CSV rows and stopping after N seconds. |
+| `--vr screen\|dome\|sphere\|immersive`, `--vr-scale`, `--vr-distance`, `--vr-arc`, `--vr-tilt` | off | Experimental VR output; only in a build made with `--features vr` (D760, D761). |
 | `--listen`, `--listen-port <n>` | off, `47811` | Accept shaders from the "Send to Strobe" userscript on 127.0.0.1 (the Import panel's switch does the same; the panel shows the token). |
 | `--no-texture-download` | off | Do not download textures on import; they read black and are listed in `images/pending-assets.json`. |
 | `--diagnose` | off | Print a machine/build/GL/audio report, save it beside the logs, exit. On Windows it also checks the ANGLE DLLs against the pin and names the ANGLE that loads (D544). |
-| `--list-cameras` | off | Print the cameras this machine lists, by the names `--media "camera:<name>"` takes, and how long listing took; then exit (D528). |
+| `--list-cameras`, `--list-spout`, `--list-ndi` | off | Print the cameras, Spout senders or NDI sources this machine finds, by the names `--media "camera:<name>"`, `"spout:<name>"` or `"ndi:<name>"` takes; then exit (D528, D575). |
 | `--open-pane <list>` | saved layout | Open panes at launch, comma separated: `browser`, `controls`, `import`, `playlist`, `editor`, `map`, `inspector` (the side panel), `diagnostics`, `settings`, or `settings:<page>`. |
 | `--no-panes` | off | Close every pane first: the main view is then the large preview. |
 | `--window-size WxH` | maximized | Open the control window at exactly this size, not maximized (reproducible screenshots; bare Xvfb has no window manager). |
@@ -177,7 +191,7 @@ reads or writes it.
 The app also reads these environment variables (details in
 [`DEBUGGING.md`](../../docs/DEBUGGING.md)): `STROBE_LOG`, `STROBE_LOG_STDERR=1`,
 `STROBE_GL_DEBUG`, `STROBE_FAULT` (e.g. `lose-context@60`),
-`STROBE_NO_CRASH_MONITOR=1`, `STROBE_DIAG_DIR` and `STROBE_SHADERTOY_KEY`. Logs and crash reports go
+`STROBE_NO_CRASH_MONITOR=1`, `STROBE_DIAG_DIR`, `STROBE_REDUCED_MOTION` and `STROBE_SHADERTOY_KEY`. Logs and crash reports go
 under `%LOCALAPPDATA%\strobe` (Windows) or `~/.local/share/strobe` (Linux).
 The Windows release build has no console (`windows_subsystem = "windows"`), so
 startup failures appear in a dialog and in the session log. ANGLE needs
@@ -196,6 +210,13 @@ the UI (layout and widgets) as pure logic. `tests/script_uniforms.rs` runs scrip
 uniforms end to end on a headless context in both GL dialects; it needs
 headless EGL (`libegl1 libegl-mesa0`) and skips without it unless
 `STROBE_REQUIRE_HEADLESS_GL=1`, which CI's Linux job sets.
+`tests/script_meta.rs` checks that a script's `meta/` writes reach the session's meta bank,
+and `tests/transitions.rs` that a new song changes a scene's hard and smooth
+transitions, in both dialects. `tests/generate.rs` runs the real `strobe`
+executable as a generate-controls worker and `tests/exit_codes.rs` checks its
+exit status for a command line it refuses; `tests/corpus.rs` runs the corpus
+harness over synthetic scenes. The steady-frame allocation test runs in a
+process of its own (D865).
 `tests/show.rs` plays a whole playlist on a headless context in both
 dialects: a failed scene skipped, warm-up, a crossfade seen in the mixed
 frame, hold, next, a reload, and zero shader compiles after the load. The
@@ -273,8 +294,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
   T480 (the transition demo, Task 14; media per cue, Task 26). Audio-event
   advance is built (drops and breakdowns, D226; song changes, D237) and so
   are the scene transitions a song change drives (D489); all are tested on
-  synthetic audio only, not yet on real music (backlog P-01, M-05). NDI is
-  not built (backlog M-06, deferred).
+  synthetic audio only, not yet on real music (backlog P-01, M-05). NDI and Spout
+  output are built and verified on LIGHTNING (backlog M-06); the playlist
+  precompile and the launch prerender compile in the background (D859, backlog
+  G-08).
 - Show control (D170-D179) is built and verified under Xvfb with real OSC
   datagrams, a real click on Learn, and headless GL for cue presets. On the
   T480: OSC in and out (Task 25), a macro's key and glide (Task 29, D227,
@@ -290,6 +313,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D180); its cost on an HD 4000 is unmeasured (backlog P-03). Meta values
   carry over a scene change (D207). `textureFinalPass` is a two-frame-late
   asynchronous readback (D162).
+- VR output (the `vr` feature, D760-D762, D860) is experimental and has not
+  been seen in a headset (backlog M-08).
 - Linux has run under Xvfb, on Wayland (Weston) and under WSL2 with Mesa,
   including Mesa's D3D12 driver on an RX 580, but not yet on a real Linux
   GPU (backlog R-08); macOS is not built yet (no CGL provider, D55; backlog

@@ -608,7 +608,10 @@ main checkout's `target\` alone was 24.9 GB) and recovered by itself.
 - [x] T25: Synesthesia 1.25.4 read from its files; its 88 shipped scenes
   pass the corpus in both dialects before and after D492.
 - [ ] OPEN_QUESTIONS S1-S13: the questions that need Synesthesia running or
-  a person at the keyboard, each asked for first.
+  a person at the keyboard, each asked for first. (S5 and S9-S12 were
+  answered on the T480 on 2026-12-02: R20, R21 and
+  `tools/syn-probes/results/2026-12-02/notes.md`; the rest stay in
+  OPEN_QUESTIONS' table.)
 - [ ] A larger set of real Shadertoy shaders through NVIDIA's compiler
   (owner-supplied, kept local), to find NVIDIA-only acceptance.
 - [ ] The Vulkan / wgpu compiler spike from

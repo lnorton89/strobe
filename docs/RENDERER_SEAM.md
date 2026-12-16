@@ -27,6 +27,7 @@ becomes a trait then, shaped by both implementations.
 | Today | What a backend must provide |
 |---|---|
 | `ScenePlayer::new` / `with_extras`: `strobe_scene::assemble::fragment` per pass, compiled and linked, with uniform locations and sampler units resolved at link time | Turn the assembled GLSL into its pipeline. Today that is the driver; tomorrow it would be a GLSL front end (D255). Resolve every uniform and texture binding before the first frame. |
+| `ScenePlayer::begin` and `PendingPlayer::ready` / `finish`: the same build in two steps, so a scene compiles in the background where the driver offers parallel compile (D555, D859, D860) | Start a build without waiting, say when it is done, then finish it; a backend with no background build finishes at once |
 | Pass targets sized per D11, D191, D194, double-buffered when a pass reads itself (D203), RGBA16F or RGBA32F (`FloatPrecision`) | The same targets and formats, cleared to black on creation and on resize |
 | `assets`: pictures, cubemaps, media, decoded off-thread, uploaded once, each problem reported (`take_asset_problems`) | Upload and bind textures with the scene's wrap, filter and mipmap settings (D238) |
 | A compile error is a `PlayerError::Program` with the user's file and line (`describe_log`) | Errors mapped back to the user's file and line, whatever compiled them |
