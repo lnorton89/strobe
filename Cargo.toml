@@ -36,7 +36,7 @@ strobe-autocontrol = { path = "crates/strobe-autocontrol", default-features = fa
 strobe-remote = { path = "crates/strobe-remote" }
 strobe-projector = { path = "crates/strobe-projector" }
 strobe-capture = { path = "crates/strobe-capture" }
-# Without its `net` feature (the HTTP client, which needs C for ring): a
+# Without its `net` feature (the HTTP client, whose TLS needs C, D867): a
 # crate that only converts or analyses shaders must not pull a C compiler
 # into the Windows cross-check. The app opts in.
 strobe-shadertoy = { path = "crates/strobe-shadertoy", default-features = false }
@@ -86,6 +86,7 @@ rquickjs = "0.15"
 # Shadertoy import (D110): a small blocking HTTP client with rustls (no
 # OpenSSL, no async runtime), SHA-256 for the asset cache's keys, and the OS
 # random source for the listener's token.
+# ureq 3.6 made rustls use aws-lc-rs, for post-quantum key exchange (D867).
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 sha2 = "0.11"
 getrandom = "0.4"

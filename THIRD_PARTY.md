@@ -22,7 +22,7 @@ The release zip carries these next to the program. Their notices are in `LICENSE
 
 ## Crates
 
-Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 267 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
+Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 269 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
 
 | Crate | Licence | Source |
 |---|---|---|
@@ -39,6 +39,8 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | arboard | MIT OR Apache-2.0 | https://github.com/1Password/arboard |
 | arc-swap | MIT OR Apache-2.0 | https://github.com/vorner/arc-swap |
 | arrayvec | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec |
+| aws-lc-rs | ISC AND (Apache-2.0 OR ISC) | https://github.com/aws/aws-lc-rs |
+| aws-lc-sys | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | https://github.com/aws/aws-lc-rs |
 | base64 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
 | bitflags | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
 | block-buffer | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
