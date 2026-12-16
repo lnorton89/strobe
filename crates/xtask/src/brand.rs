@@ -126,8 +126,12 @@ pub(crate) fn run(check: bool) -> Result<()> {
 /// Parses one SVG source.
 fn load(path: &Path) -> Result<resvg::usvg::Tree> {
     let data = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
-        .with_context(|| format!("parsing {}", path.display()))
+    resvg::usvg::Tree::from_data(
+        &data,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .with_context(|| format!("parsing {}", path.display()))
 }
 
 /// Renders a tree to a `size` x `size` PNG with a transparent background.
