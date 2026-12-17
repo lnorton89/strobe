@@ -745,6 +745,8 @@ fn lost_text(reason: &str) -> String {
 fn end(view: &Mutex<View>, how: End, note: String) {
     let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
     if !matches!(view.stage, Stage::Ended(_)) {
+        // The viewer's card says it; the log keeps it for a report.
+        log::info!("desktop controller: ended ({how:?}): {note}");
         view.stage = Stage::Ended(how);
         view.note = note;
     }
@@ -1279,58 +1281,38 @@ impl Controller {
             )
         };
         self.shown = Some((stage, ready));
-        self.overlay = None;
-        if matches!(stage, Stage::Live) && self.canvas.ready() {
-            // The host's window is drawn as it is, at its own size (D870):
-            // this computer's line sits small at the right end of the
-            // host's bottom status bar, where its hint leaves room, and
-            // takes no room from the drawing.
-            let address = &self.address;
-            let perf_text = &self.perf_text;
-            let input_note = &self.input_note;
-            let shown = egui::Area::new(egui::Id::unique("desktop controller status"))
-                .order(egui::Order::Foreground)
-                .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-8.0, -1.0))
-                .show(ui.ctx(), |ui| {
-                    ui.horizontal(|ui| {
-                        if !input_note.is_empty() {
-                            ui.small(input_note.as_str());
-                        }
-                        let label = ui.small(format!("Controlling {address}"));
-                        if perf_text.is_empty() {
-                            label.on_hover_text(&note);
-                        } else {
-                            label.on_hover_text(format!("{note}\n{perf_text}"));
-                        }
-                        if ui
-                            .add(egui::Button::new("Return to local Strobe").small())
-                            .clicked()
-                        {
-                            actions.push(crate::ui::Action::DisconnectDesktop);
-                        }
-                    });
+        // This computer adds no bar of its own (D870): its line sits small at
+        // the right end of the bottom status bar in every state, over the
+        // host's hint while live, and takes no room from the host's window.
+        let address = &self.address;
+        let perf_text = &self.perf_text;
+        let input_note = &self.input_note;
+        let leave = match stage {
+            Stage::Connecting => "Cancel",
+            Stage::Reconnecting(_) => "Disconnect",
+            Stage::Live | Stage::Ended(_) => "Return to local Strobe",
+        };
+        let live = matches!(stage, Stage::Live);
+        let shown = egui::Area::new(egui::Id::unique("desktop controller status"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-8.0, -1.0))
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    if !input_note.is_empty() {
+                        ui.small(input_note.as_str());
+                    }
+                    let label = ui.small(format!("Controlling {address}"));
+                    if live && !perf_text.is_empty() {
+                        label.on_hover_text(format!("{note}\n{perf_text}"));
+                    } else if live {
+                        label.on_hover_text(&note);
+                    }
+                    if ui.add(egui::Button::new(leave).small()).clicked() {
+                        actions.push(crate::ui::Action::DisconnectDesktop);
+                    }
                 });
-            self.overlay = Some(shown.response.rect);
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!("Controlling {}", self.address));
-                let leave = match stage {
-                    Stage::Connecting => "Cancel",
-                    Stage::Reconnecting(_) => "Disconnect",
-                    Stage::Live | Stage::Ended(_) => "Return to local Strobe",
-                };
-                if remote_button(ui, leave).clicked() {
-                    actions.push(crate::ui::Action::DisconnectDesktop);
-                }
             });
-            if let Stage::Live = stage {
-                ui.label(&note);
-                crate::perf_feed::strip(ui, &self.perf, &self.perf_text);
-            }
-            if !self.input_note.is_empty() {
-                ui.label(&self.input_note);
-            }
-        }
+        self.overlay = Some(shown.response.rect);
         // Only a live, ready viewer draws rows, and so has rows easing.
         self.easing = false;
         match stage {
