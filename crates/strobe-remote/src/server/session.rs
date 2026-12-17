@@ -515,6 +515,12 @@ impl<'a> Session<'a> {
                 break end;
             }
         };
+        // A desktop that controlled this one leaves a line however it went,
+        // a socket gone without a close included: the host's window changes
+        // back, and a report should say why (D870).
+        if self.desktop_open {
+            log::info!("remote: {} stopped controlling this desktop", self.peer);
+        }
         self.shared.remote.desktop.release(self.conn);
         self.release_macros();
         if let Some(id) = self.trusted_client.take() {

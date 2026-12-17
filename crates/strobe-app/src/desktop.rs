@@ -1574,6 +1574,7 @@ impl Controller {
         }
         self.focused = focused;
         let events = ui.input(|input| input.events.clone());
+        let hover = ui.input(|input| input.pointer.hover_pos());
         // A run of pointer moves in one frame goes as its last (D726): a
         // 1000 Hz mouse makes dozens a frame, which filled the queue to the
         // worker whenever it was held up, and ended the session.
@@ -1594,6 +1595,9 @@ impl Controller {
             if stays_here(&mut self.local_drag, &event, on_row) {
                 continue;
             }
+            if let Some(position) = wheel_position(&event, hover, response.rect) {
+                moved = Some(position);
+            }
             for input in outgoing(&event, response.rect, focused) {
                 if matches!(input, Input::Move { .. }) {
                     moved = Some(input);
@@ -1609,6 +1613,18 @@ impl Controller {
             self.send(position);
         }
     }
+}
+
+/// Where the host's pointer must be before wheel `event`. Moves over a row
+/// drawn here stay here (D515), so the host's pointer can be anywhere; a
+/// wheel goes to what is under it, and must scroll what this pointer is on.
+fn wheel_position(event: &Event, hover: Option<Pos2>, rect: egui::Rect) -> Option<Input> {
+    let Event::MouseWheel { .. } = event else {
+        return None;
+    };
+    outgoing(&Event::PointerMoved(hover?), rect, false)
+        .into_iter()
+        .next()
 }
 
 /// Whether pointer `event` stays on this computer rather than going to the
@@ -4716,6 +4732,34 @@ mod tests {
             matches!(sent.as_slice(), [Input::Scroll { y, .. }] if *y == -72.0),
             "a scroll goes unfocused, three lines as 72 points: {sent:?}"
         );
+    }
+
+    #[test]
+    fn a_wheel_moves_the_hosts_pointer_to_this_one_first() -> anyhow::Result<()> {
+        // Moves over a row drawn here stayed here, so without this the host
+        // scrolls whatever its pointer was last over.
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let rect = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(640.0, 480.0));
+        let at = Pos2::new(600.0, 300.0);
+        let Some(Input::Move { x, y }) = wheel_position(&wheel, Some(at), rect) else {
+            anyhow::bail!("a wheel over the host's window moves its pointer first");
+        };
+        let expected = outgoing(&Event::PointerMoved(at), rect, false);
+        assert!(
+            matches!(expected.as_slice(), [Input::Move { x: ex, y: ey }] if *ex == x && *ey == y),
+            "the move lands where this pointer is: {expected:?}"
+        );
+        assert!(
+            wheel_position(&Event::PointerMoved(at), Some(at), rect).is_none(),
+            "only a wheel brings the pointer along"
+        );
+        Ok(())
     }
 
     #[test]
