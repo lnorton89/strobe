@@ -820,7 +820,7 @@ pub struct Controller {
     perf_text: String,
     /// The host's UI as drawing data (D870), when it sends it.
     canvas: paint::Canvas,
-    /// Where this computer's strip floats over the drawing last frame: the
+    /// Where this computer's status line sits over the drawing: the
     /// pointer there stays here.
     overlay: Option<egui::Rect>,
 }
@@ -1282,28 +1282,31 @@ impl Controller {
         self.overlay = None;
         if matches!(stage, Stage::Live) && self.canvas.ready() {
             // The host's window is drawn as it is, at its own size (D870):
-            // this computer's strip floats over its title bar, taking no
-            // room from it.
+            // this computer's line sits small at the right end of the
+            // host's bottom status bar, where its hint leaves room, and
+            // takes no room from the drawing.
             let address = &self.address;
             let perf_text = &self.perf_text;
             let input_note = &self.input_note;
-            let shown = egui::Area::new(egui::Id::unique("desktop controller strip"))
+            let shown = egui::Area::new(egui::Id::unique("desktop controller status"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 2.0))
+                .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-8.0, -1.0))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.strong(format!("Controlling {address}"))
-                                .on_hover_text(&note);
-                            if remote_button(ui, "Return to local Strobe").clicked() {
-                                actions.push(crate::ui::Action::DisconnectDesktop);
-                            }
-                            if !perf_text.is_empty() {
-                                ui.weak(perf_text.as_str());
-                            }
-                        });
+                    ui.horizontal(|ui| {
                         if !input_note.is_empty() {
-                            ui.label(input_note.as_str());
+                            ui.small(input_note.as_str());
+                        }
+                        let label = ui.small(format!("Controlling {address}"));
+                        if perf_text.is_empty() {
+                            label.on_hover_text(&note);
+                        } else {
+                            label.on_hover_text(format!("{note}\n{perf_text}"));
+                        }
+                        if ui
+                            .add(egui::Button::new("Return to local Strobe").small())
+                            .clicked()
+                        {
+                            actions.push(crate::ui::Action::DisconnectDesktop);
                         }
                     });
                 });
@@ -4051,12 +4054,28 @@ mod tests {
             [800.0, 600.0],
             "drawn at the host's own size: the host's window is not laid out again for it"
         );
+        // An anchored area takes its place once its size is known: one more
+        // pass.
+        let mut shown = viewer.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1000.0, 700.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let mut actions = Vec::new();
+                controller.show(ui, &mut actions);
+            },
+        );
+        shown.textures_delta.clear();
         let Some(strip) = controller.overlay else {
-            anyhow::bail!("the controller's strip floats over the drawing");
+            anyhow::bail!("the controller's status line sits over the drawing");
         };
         assert!(
-            strip.top() < 10.0 && strip.width() < 1000.0,
-            "the strip floats at the top, taking no room: {strip:?}"
+            strip.bottom() > 690.0 && strip.right() > 990.0 && strip.height() < 30.0,
+            "the status line sits small in the bottom bar's right end: {strip:?}"
         );
         controller.disconnect();
         server.stop();

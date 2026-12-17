@@ -508,8 +508,9 @@ draws (its shapes, its text and the thumbnails on screen) as data, only when
 something changes, and the controlling computer draws it itself: sharp, and
 at full size, exactly as the host's window shows it. The host's window does
 not change while it is controlled; only its title bar says so. The
-controlling computer's own bar (the address, **Return to local Strobe** and
-the host's performance line) floats over the top of the drawing. If the
+controlling computer adds no bar of its own: the address and **Return to
+local Strobe** sit at the right end of the bottom status bar, and pointing at
+the address shows the host's performance line. If the
 controlling window is smaller than the host's, the drawing is fitted into it.
 On the Controls page and the side panel, every control's
 row is drawn by the controlling computer itself as well, so sliders,
