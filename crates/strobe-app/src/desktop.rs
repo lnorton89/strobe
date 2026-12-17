@@ -2707,12 +2707,15 @@ fn outgoing(event: &Event, rect: egui::Rect, focused: bool) -> Vec<Input> {
         Event::Copy if focused => vec![Input::Copy {}],
         Event::Cut if focused => vec![Input::Cut {}],
         Event::Ime(egui::ImeEvent::Commit(text)) if focused => text_chunks(text, false),
+        // The wheel follows the pointer, not the keyboard focus: the caller
+        // passes it only while the pointer is over the host's window, and a
+        // drag on a row drawn here (D515) leaves the focus on that row.
         Event::MouseWheel {
             unit,
             delta,
             modifiers: mods,
             ..
-        } if focused => {
+        } => {
             let factor = match unit {
                 egui::MouseWheelUnit::Point => 1.0,
                 egui::MouseWheelUnit::Line => 24.0,
@@ -4693,6 +4696,25 @@ mod tests {
             )
             .is_empty(),
             "local disconnect toolbar is never sent to host"
+        );
+    }
+
+    #[test]
+    fn the_wheel_reaches_the_host_without_the_keyboard_focus() {
+        // A drag on a row drawn here (D515) keeps the focus on that row; a
+        // scroll over the host's window must still scroll the host.
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -3.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let rect = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(640.0, 480.0));
+        let sent = outgoing(&wheel, rect, false);
+        assert!(
+            matches!(sent.as_slice(), [Input::Scroll { y, .. }] if *y == -72.0),
+            "a scroll goes unfocused, three lines as 72 points: {sent:?}"
         );
     }
 
