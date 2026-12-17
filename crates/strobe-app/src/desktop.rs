@@ -1589,7 +1589,9 @@ impl Controller {
                         .into();
                 continue;
             }
-            if matches!(event, Event::MouseWheel { .. }) && !response.hovered() {
+            // Inside the host's window, under a row drawn here too: that row
+            // covers the picture, so `hovered` would say no (D515, D870).
+            if matches!(event, Event::MouseWheel { .. }) && !response.contains_pointer() {
                 continue;
             }
             if stays_here(&mut self.local_drag, &event, on_row) {
