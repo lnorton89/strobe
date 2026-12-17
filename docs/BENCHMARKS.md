@@ -65,6 +65,30 @@ GPUs.
 
 ## Results
 
+### 2026-12-17: a playlist's precompile in the background (D859, G-08), T480
+
+Machine: the T480 (Windows 11 Pro 26300, Intel UHD Graphics 620, driver
+30.0.101.1122; ANGLE 2.1.25847 on D3D11). Binary: `release-fast`, `before`
+is 0419811 (D859's parent), `after` is master at a9de7ec. Same playlist and
+command as LIGHTNING's run below, with four runs a backend: two with the
+launch prerender on and two with `--no-prerender`. They agreed, since the
+prerender waits while a playlist loads. The full table is in
+[hardware/T480.md](hardware/T480.md).
+
+| backend | precompile before | after | worst gap before | after |
+|---|---:|---:|---:|---:|
+| ANGLE-D3D11 | 8.9-9.8 s | 6.3-7.1 s | 2,569-2,670 ms | 93-101 ms (468 ms cold) |
+| native (Intel) | 5.3-5.4 s | 5.3-5.5 s | 508-539 ms | 515-640 ms |
+
+- ANGLE-D3D11 on Intel is where D859 shows most. Before, the 2.6 s gap
+  was `12-silicon-atlas`'s compile on the frame. After, the minute ran at
+  60.0 fps with 1 missed refresh, against 51.5 fps and 42.
+- The 468 ms was the new build's first run, with its shaders not yet in
+  the D3D cache.
+- Native Intel offers no parallel compile, so it still compiles a scene a
+  frame. Its worst gap is the slowest scene's compile, 0.5-0.64 s, before
+  and after alike.
+
 ### 2026-12-11: a playlist's precompile in the background (D859, G-08), LIGHTNING
 
 Machine: LIGHTNING (Windows 10, Radeon RX 580, AMD driver 31.0.21925.1001;
