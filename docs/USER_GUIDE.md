@@ -506,10 +506,12 @@ operating-system dialogs are outside this Strobe window stream.
 The host's window is not sent as a picture. The host sends what its window
 draws (its shapes, its text and the thumbnails on screen) as data, only when
 something changes, and the controlling computer draws it itself: sharp, and
-at the controlling computer's own size. The host lays its window out at the
-size of the viewer on the controlling computer while it is controlled, so
-nothing is shrunk to fit; resize the controlling window and the host's
-layout follows. On the Controls page and the side panel, every control's
+at full size, exactly as the host's window shows it. The host's window does
+not change while it is controlled; only its title bar says so. The
+controlling computer's own bar (the address, **Return to local Strobe** and
+the host's performance line) floats over the top of the drawing. If the
+controlling window is smaller than the host's, the drawing is fitted into it.
+On the Controls page and the side panel, every control's
 row is drawn by the controlling computer itself as well, so sliders,
 toggles and buttons there move as fast as your hand, and only their values
 cross the network. Both computers need a build from 2026-12-17 or later for

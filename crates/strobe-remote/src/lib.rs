@@ -185,15 +185,6 @@ pub enum ClientMessage {
     /// with a whole frame. A host from before D870 answers
     /// `invalid_request`, and the controller keeps the pictures.
     DesktopPaintOpen {},
-    /// The size, in points, a controller taking paint frames has to show
-    /// the host's UI in (D870). The host lays its UI out at that size while
-    /// it is controlled, so the controller draws it as it is rather than
-    /// shrunk to fit. Sent again when it changes.
-    DesktopViewport {
-        /// Width and height in points, each from 200 up to the desktop
-        /// image limit.
-        size: [f32; 2],
-    },
     /// Changes the controller made to controls it draws itself (D513).
     DesktopControl {
         /// A bounded batch, applied in order.
@@ -527,7 +518,6 @@ pub fn decode_client(text: &str) -> Result<ClientMessage, ErrorCode> {
         ClientMessage::RequestPair { name } => valid_device_name(name),
         ClientMessage::TrustProof { response } => trust::valid_hex_block(response),
         ClientMessage::DesktopControlsOpen {} | ClientMessage::DesktopPaintOpen {} => true,
-        ClientMessage::DesktopViewport { size } => desktop::valid_viewport(*size),
         ClientMessage::DesktopControl { edits } => desktop::valid_edits(edits),
         ClientMessage::PerfOpen {} | ClientMessage::PerfClose {} => true,
         ClientMessage::ShowOpen {}
@@ -843,20 +833,6 @@ mod tests {
             decode_client(r#"{"type":"desktop_paint_open","x":1}"#).is_err(),
             "no unknown fields"
         );
-        let text = r#"{"type":"desktop_viewport","size":[1280.0,720.0]}"#;
-        let message = decode_client(text).map_err(|e| anyhow::anyhow!("{text}: {e:?}"))?;
-        assert_eq!(
-            serde_json::to_string(&message)?,
-            text,
-            "the viewport, frozen"
-        );
-        for bad in [
-            r#"{"type":"desktop_viewport","size":[10.0,720.0]}"#,
-            r#"{"type":"desktop_viewport","size":[1280.0,99999.0]}"#,
-            r#"{"type":"desktop_viewport","size":[1280.0]}"#,
-        ] {
-            assert!(decode_client(bad).is_err(), "refused: {bad}");
-        }
         Ok(())
     }
 

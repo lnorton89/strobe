@@ -44,9 +44,6 @@ pub struct UiHost {
     desktop_bridge: Option<strobe_remote::desktop::Desktop>,
     /// The last pass carried remote desktop input (D275).
     remote_pass: bool,
-    /// The size a desktop controller shows the UI in (D870): passes are
-    /// laid out at it while one does, so it draws them unshrunk.
-    remote_screen: Option<egui::Vec2>,
     /// A desktop controller takes the UI as drawing data (D870): textures
     /// are kept to a size any controller can load.
     remote_painting: bool,
@@ -84,7 +81,6 @@ impl UiHost {
             desktop_events: Vec::new(),
             desktop_bridge: None,
             remote_pass: false,
-            remote_screen: None,
             remote_painting: false,
         })
     }
@@ -118,9 +114,6 @@ impl UiHost {
     /// Runs one UI pass. Call [`Self::paint`] afterwards.
     pub fn run(&mut self, window: &Window, run_ui: impl FnMut(&mut egui::Ui)) {
         let mut raw_input = self.input.take_egui_input(window);
-        if let Some(size) = self.remote_screen {
-            raw_input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
-        }
         if self.remote_painting {
             // The font atlas is as wide as the GPU allows (16384 on an
             // RX 580); the controller may be a 2012 laptop. egui lays its
@@ -185,21 +178,10 @@ impl UiHost {
         self.desktop_bridge = bridge;
     }
 
-    /// Lays passes out at a desktop controller's size (D870), or at the
-    /// window's again with `None`.
-    pub fn set_remote_screen(&mut self, size: Option<[f32; 2]>) {
-        self.remote_screen = size.map(|[width, height]| egui::vec2(width, height));
-    }
-
     /// Keeps textures to a size any desktop controller can load while one
     /// takes the UI as drawing data (D870).
     pub fn set_remote_painting(&mut self, painting: bool) {
         self.remote_painting = painting;
-    }
-
-    /// The size passes are laid out at for a desktop controller, if one.
-    pub fn remote_screen(&self) -> Option<egui::Vec2> {
-        self.remote_screen
     }
 
     /// Current physical pixels per UI point, including keyboard zoom and DPI.

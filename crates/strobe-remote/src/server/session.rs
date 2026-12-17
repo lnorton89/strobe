@@ -1336,13 +1336,6 @@ impl<'a> Session<'a> {
                     ))
                 }
             }
-            (Phase::Authenticated(_), ClientMessage::DesktopViewport { size }) => {
-                if self.desktop_open && self.shared.remote.desktop.set_viewport(self.conn, size) {
-                    Ok(())
-                } else {
-                    Err(End::Close(close::POLICY, "desktop viewport refused"))
-                }
-            }
             (Phase::Authenticated(_), ClientMessage::DesktopControl { edits }) => {
                 if self.desktop_open && self.shared.remote.desktop.submit_controls(self.conn, edits)
                 {
@@ -1373,7 +1366,6 @@ impl<'a> Session<'a> {
                 | ClientMessage::DesktopInput { .. }
                 | ClientMessage::DesktopControlsOpen {}
                 | ClientMessage::DesktopPaintOpen {}
-                | ClientMessage::DesktopViewport { .. }
                 | ClientMessage::DesktopControl { .. }
                 | ClientMessage::PerfOpen {}
                 | ClientMessage::PerfClose {},
@@ -1461,7 +1453,6 @@ impl<'a> Session<'a> {
                     | ClientMessage::DesktopInput { .. }
                     | ClientMessage::DesktopControlsOpen {}
                     | ClientMessage::DesktopPaintOpen {}
-                    | ClientMessage::DesktopViewport { .. }
                     | ClientMessage::DesktopControl { .. }
                     | ClientMessage::TrustStart { .. }
                     | ClientMessage::TrustProof { .. }

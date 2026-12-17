@@ -275,13 +275,6 @@ pub struct PaintFrame {
     pub layout: Option<Arc<crate::ServerMessage>>,
 }
 
-/// Whether a controller's viewport (D870) may be laid out for: finite, at
-/// least 200 points each way and inside the image limit.
-pub fn valid_viewport(size: [f32; 2]) -> bool {
-    size.iter()
-        .all(|edge| edge.is_finite() && *edge >= 200.0 && *edge <= MAX_EDGE as f32)
-}
-
 /// The revision and body of a binary paint message, if it is one.
 pub fn read_paint(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let rest = bytes.strip_prefix(PAINT_MAGIC.as_slice())?;
@@ -317,8 +310,6 @@ struct State {
     /// owner, a new request, a dropped queue): the encoder then starts
     /// again with a whole frame.
     paint_generation: u64,
-    /// The size the owner shows the UI in (D870), when it said.
-    viewport: Option<[f32; 2]>,
 }
 
 impl State {
@@ -342,7 +333,6 @@ impl State {
         self.controls = None;
         self.edits.clear();
         self.paint_wanted = false;
-        self.viewport = None;
         self.restart_paint();
     }
 }
@@ -662,24 +652,6 @@ impl Desktop {
             return false;
         }
         true
-    }
-
-    /// The owner's viewport (D870); anyone else's is refused.
-    pub fn set_viewport(&self, connection: u64, size: [f32; 2]) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if !state.enabled || state.owner != Some(connection) || !valid_viewport(size) {
-            return false;
-        }
-        state.viewport = Some(size);
-        true
-    }
-
-    /// The size to lay the UI out at for the owner taking paint frames.
-    pub fn viewport(&self) -> Option<[f32; 2]> {
-        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state
-            .viewport
-            .filter(|_| state.owner.is_some() && state.paint_wanted)
     }
 
     /// Takes the paint frames waiting for `connection`, in order.

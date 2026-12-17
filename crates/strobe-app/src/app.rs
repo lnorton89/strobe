@@ -6675,10 +6675,7 @@ impl Running {
         if !self.lan.desktop_enabled && self.desktop_input.held() {
             desktop_events.push(strobe_remote::desktop::Input::Reset {});
         }
-        // A controller taking paint frames has the UI laid out at its own
-        // size (D870); its pointer is a fraction of that size.
-        let viewport = self.lan.desktop().and_then(|desktop| desktop.viewport());
-        self.stack.ui.set_remote_screen(viewport);
+        // A controller taking paint frames (D870) gets textures it can load.
         self.stack.ui.set_remote_painting(
             self.lan
                 .desktop()
@@ -6686,12 +6683,11 @@ impl Running {
         );
         if !desktop_events.is_empty() {
             let scale = self.stack.ui.pixels_per_point().max(f32::EPSILON);
-            let screen = self.stack.ui.remote_screen().unwrap_or(egui::vec2(
-                size.width as f32 / scale,
-                size.height as f32 / scale,
-            ));
-            self.desktop_input
-                .translate(&desktop_events, screen, self.stack.ui.desktop_events());
+            self.desktop_input.translate(
+                &desktop_events,
+                egui::vec2(size.width as f32 / scale, size.height as f32 / scale),
+                self.stack.ui.desktop_events(),
+            );
         }
         desktop_events.clear();
         self.desktop_events = desktop_events;

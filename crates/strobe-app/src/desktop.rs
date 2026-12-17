@@ -597,9 +597,6 @@ struct View {
     /// The viewer could not use a frame: the worker asks the host to start
     /// again with a whole one.
     paint_resync: bool,
-    /// The size the viewer has to show the host's UI in, in points: the
-    /// worker tells the host (D870).
-    viewport: Option<[f32; 2]>,
     /// Moves with every session the host accepts on this connection's
     /// worker: a trusted reconnect is a new one (D727).
     session: u64,
@@ -823,6 +820,9 @@ pub struct Controller {
     perf_text: String,
     /// The host's UI as drawing data (D870), when it sends it.
     canvas: paint::Canvas,
+    /// Where this computer's strip floats over the drawing last frame: the
+    /// pointer there stays here.
+    overlay: Option<egui::Rect>,
 }
 
 impl Default for Controller {
@@ -862,6 +862,7 @@ impl Default for Controller {
             perf: crate::perf_feed::Feed::default(),
             perf_text: String::new(),
             canvas: paint::Canvas::default(),
+            overlay: None,
         }
     }
 }
@@ -1278,23 +1279,54 @@ impl Controller {
             )
         };
         self.shown = Some((stage, ready));
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("Controlling {}", self.address));
-            let leave = match stage {
-                Stage::Connecting => "Cancel",
-                Stage::Reconnecting(_) => "Disconnect",
-                Stage::Live | Stage::Ended(_) => "Return to local Strobe",
-            };
-            if remote_button(ui, leave).clicked() {
-                actions.push(crate::ui::Action::DisconnectDesktop);
+        self.overlay = None;
+        if matches!(stage, Stage::Live) && self.canvas.ready() {
+            // The host's window is drawn as it is, at its own size (D870):
+            // this computer's strip floats over its title bar, taking no
+            // room from it.
+            let address = &self.address;
+            let perf_text = &self.perf_text;
+            let input_note = &self.input_note;
+            let shown = egui::Area::new(egui::Id::unique("desktop controller strip"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 2.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.strong(format!("Controlling {address}"))
+                                .on_hover_text(&note);
+                            if remote_button(ui, "Return to local Strobe").clicked() {
+                                actions.push(crate::ui::Action::DisconnectDesktop);
+                            }
+                            if !perf_text.is_empty() {
+                                ui.weak(perf_text.as_str());
+                            }
+                        });
+                        if !input_note.is_empty() {
+                            ui.label(input_note.as_str());
+                        }
+                    });
+                });
+            self.overlay = Some(shown.response.rect);
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(format!("Controlling {}", self.address));
+                let leave = match stage {
+                    Stage::Connecting => "Cancel",
+                    Stage::Reconnecting(_) => "Disconnect",
+                    Stage::Live | Stage::Ended(_) => "Return to local Strobe",
+                };
+                if remote_button(ui, leave).clicked() {
+                    actions.push(crate::ui::Action::DisconnectDesktop);
+                }
+            });
+            if let Stage::Live = stage {
+                ui.label(&note);
+                crate::perf_feed::strip(ui, &self.perf, &self.perf_text);
             }
-        });
-        if let Stage::Live = stage {
-            ui.label(&note);
-            crate::perf_feed::strip(ui, &self.perf, &self.perf_text);
-        }
-        if !self.input_note.is_empty() {
-            ui.label(&self.input_note);
+            if !self.input_note.is_empty() {
+                ui.label(&self.input_note);
+            }
         }
         // Only a live, ready viewer draws rows, and so has rows easing.
         self.easing = false;
@@ -1492,18 +1524,12 @@ impl Controller {
         self.interact(ui, &response);
     }
 
-    /// The host's UI drawn from its data (D870): laid out by the host at
-    /// the size here, so drawn as it is, not shrunk.
+    /// The host's UI drawn from its data (D870), as the host's own window
+    /// lays it out: 1:1, and fitted only into a window smaller than the
+    /// host's. The host's window is never resized or laid out again for it.
     fn live_drawn(&mut self, ui: &mut egui::Ui, ready: bool) {
         let available = ui.available_size();
-        let wanted = [available.x.floor(), available.y.floor()];
-        if strobe_remote::desktop::valid_viewport(wanted) {
-            let mut view = self.view.lock().unwrap_or_else(PoisonError::into_inner);
-            view.viewport = Some(wanted);
-        }
         let [width, height] = self.canvas.screen();
-        // Until the host has laid out at this size, or where it cannot
-        // (a viewport under its minimum), the drawing is fitted.
         let scale = (available.x / width).min(available.y / height).min(1.0);
         let (rect, response) = ui.allocate_exact_size(
             Vec2::new(width * scale, height * scale),
@@ -1531,7 +1557,11 @@ impl Controller {
     /// picture or a drawing of its window at `response`'s rectangle.
     fn interact(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
         let covered = self.draw_rows(ui, response.rect);
-        let on_row = |pos: Pos2| covered.iter().any(|rect| rect.contains(pos));
+        let overlay = self.overlay;
+        let on_row = |pos: Pos2| {
+            covered.iter().any(|rect| rect.contains(pos))
+                || overlay.is_some_and(|rect| rect.contains(pos))
+        };
         let pressed_on_row = ui.input(|input| {
             input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(on_row)
         });
@@ -2406,8 +2436,6 @@ struct Drawing {
     seen: bool,
     /// Frames are skipped until the whole one asked for arrives.
     discarding: bool,
-    /// The viewport last sent to the host.
-    viewport: Option<[f32; 2]>,
 }
 
 impl Drawing {
@@ -2447,25 +2475,20 @@ impl Drawing {
         Ok(())
     }
 
-    /// Sends what the viewer asked for since the last loop: a whole frame,
-    /// or its new size.
+    /// Asks for a whole frame when the viewer could not use one.
     fn follow(
         &mut self,
         connection: &mut strobe_remote::client::Connection,
         view: &Mutex<View>,
     ) -> io::Result<()> {
-        let (resync, viewport) = {
-            let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
-            (std::mem::take(&mut view.paint_resync), view.viewport)
-        };
+        let resync = std::mem::take(
+            &mut view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .paint_resync,
+        );
         if resync {
             self.restart(connection, view)?;
-        }
-        if let Some(size) = viewport
-            && self.viewport != Some(size)
-        {
-            connection.send(&ClientMessage::DesktopViewport { size })?;
-            self.viewport = Some(size);
         }
         Ok(())
     }
@@ -3958,8 +3981,7 @@ mod tests {
     }
 
     #[test]
-    fn the_hosts_ui_arrives_as_drawing_data_at_the_controllers_size_with_no_pictures() -> Result<()>
-    {
+    fn the_hosts_ui_arrives_as_drawing_data_at_its_own_size_with_no_pictures() -> Result<()> {
         let scratch = Scratch::new("paint")?;
         let file = scratch.0.join("venue.trust");
         let secret = venue_trust::create_file(&file)?;
@@ -4027,27 +4049,15 @@ mod tests {
         assert_eq!(
             controller.canvas.screen(),
             [800.0, 600.0],
-            "at the host's size so far"
+            "drawn at the host's own size: the host's window is not laid out again for it"
         );
-        within(PATIENCE, || app.desktop.viewport().is_some())?;
-        let Some([width, height]) = app.desktop.viewport() else {
-            anyhow::bail!("the viewport arrived");
+        let Some(strip) = controller.overlay else {
+            anyhow::bail!("the controller's strip floats over the drawing");
         };
         assert!(
-            width <= 1000.0 && height < 700.0 && width > 900.0,
-            "the viewer's own area, under its toolbar: {width} x {height}"
+            strip.top() < 10.0 && strip.width() < 1000.0,
+            "the strip floats at the top, taking no room: {strip:?}"
         );
-        // The host lays out at that size (the app does it with the
-        // viewport); the next frame is drawn unscaled.
-        run(&host, &mut streamer, Vec2::new(width, height));
-        within(PATIENCE, || {
-            let mut shown = viewer.run_ui(egui::RawInput::default(), |ui| {
-                let mut actions = Vec::new();
-                controller.show(ui, &mut actions);
-            });
-            shown.textures_delta.clear();
-            controller.canvas.screen() == [width, height]
-        })?;
         controller.disconnect();
         server.stop();
         Ok(())
