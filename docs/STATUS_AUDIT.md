@@ -1016,9 +1016,14 @@ survives export.
     2,875 and 1,671 ms (cold and warm shader cache) to 48 and 43 ms, and
     the precompile took 37-61% as long. ANGLE-Vulkan and native AMD were
     unchanged beyond noise (they compile in under a second warm). The
-    numbers and the command are in [BENCHMARKS.md](BENCHMARKS.md). **Not
-    run:** the same playlist on the T480 (native Intel offers no parallel
-    compile and still compiles a scene a frame; G-08).
+    numbers and the command are in [BENCHMARKS.md](BENCHMARKS.md). On the
+    T480's UHD 620 (2026-12-17, against D859's parent): on ANGLE-D3D11 the
+    worst gap fell from 2,569-2,670 ms to 93-101 ms warm (468 ms on the new
+    build's cold first run), and the precompile took 6.3-7.1 s against
+    8.9-9.8 s. Native Intel offers no parallel compile and still compiles a
+    scene a frame (5.3-5.5 s, worst gap 0.5-0.64 s before and after;
+    [hardware/T480.md](hardware/T480.md)). **Not run:** ANGLE-Vulkan on
+    the T480 (G-08).
   - the show-run bug sweep (D430-D437, 2026-10-17), by unit tests and
     headless GL in `crates/strobe-app/tests/show.rs` only, no hardware run:
     an anchored show restarted after midnight or anchored after it is placed
@@ -1185,7 +1190,10 @@ survives export.
   on the mini PC (2026-12-11): 14 of 14 package checks, both backends,
   the crash symbolicated, and `lose-context@60` recovered on both
   ([hardware/AMD.md](hardware/AMD.md),
-  [hardware/MINIPC.md](hardware/MINIPC.md)).
+  [hardware/MINIPC.md](hardware/MINIPC.md)). The same published archives
+  passed on the T480's UHD 620 on 2026-12-17: 14 of 14, both backends, the
+  crash symbolicated, and `lose-context@60` recovered on native (417 ms)
+  and ANGLE-D3D11 (163 ms) ([hardware/T480.md](hardware/T480.md)).
 - [ ] Document a clean-machine install, a smoke test, and the
   symbolication steps. Portable-crate CI is not a working macOS app; that
   still needs a suitable GL context provider.

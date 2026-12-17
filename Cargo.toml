@@ -157,7 +157,8 @@ egui_glow = { version = "0.38", features = ["winit"] }
 egui-winit = { version = "0.38", default-features = false, features = ["links", "clipboard", "wayland", "x11"] }
 # The control window's Material 3 widgets: the freeknet fork, pinned to a rev; deny.toml allows the source (D710).
 # Keep default features off: its `svg_*` features download icons from the network in build.rs.
-egui-material3 = { git = "https://github.com/freeknet/egui-material3", rev = "4bfadab", default-features = false }
+# The rev is the fork's egui 0.38 line (feat/strobe-desktop-components) merged with its freeknet head, on the branch of the fork PR #14.
+egui-material3 = { git = "https://github.com/freeknet/egui-material3", rev = "c09c873bd", default-features = false }
 
 [workspace.lints.rust]
 warnings = "deny"

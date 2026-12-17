@@ -47,7 +47,9 @@ which backend proved a claim.
   A playlist's precompile and the launch prerender compile in the
   background where the driver can, so ANGLE-D3D11 no longer freezes the
   output while a show loads: on LIGHTNING the worst gap fell from
-  1.7-2.9 s to under 50 ms (D859, G-08). An immersive VR scene's eye
+  1.7-2.9 s to under 50 ms (D859, G-08), and on the T480's UHD 620 from
+  2.6 s to about 0.1 s (2026-12-17, which also passed v0.6.0's archives
+  through `cargo xtask rc` and the forge's two dialects on ANGLE, I-07). An immersive VR scene's eye
   players compile beside its load and show its `syn_Media` (D860, M-08).
   Selects are named by their row's title for screen readers (D861, U-10).
   The website's whole Playwright suite runs in CI, and a workflow deploys
