@@ -45,7 +45,11 @@ image.workspace = true
 base64.workspace = true
 log.workspace = true
 thiserror.workspace = true
-egui.workspace = true
+# `serde`: the desktop paint stream (D870) sends egui's text layouts and
+# texture changes as they are.
+egui = { workspace = true, features = ["serde"] }
+postcard.workspace = true
+flate2.workspace = true
 egui_glow.workspace = true
 egui-winit.workspace = true
 egui-material3.workspace = true

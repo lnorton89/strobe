@@ -1,15 +1,18 @@
 // ============================================================================
 // Module:       strobe_app::desktop
-// Description:  Native remote desktop viewer, UI input translation and bounded
-//               background JPEG capture and decoding workers.
+// Description:  Native remote desktop viewer, UI input translation, the UI
+//               as drawing data (paint, D870), and bounded background JPEG
+//               capture and decoding workers for older peers.
 //
 // Dependencies: egui, image, base64; strobe-remote; std::sync, std::thread
 // ============================================================================
 
 //! The host's actual UI is mirrored, rather than reimplementing each action.
-//! Host rendering and input stay on the app thread; compression, socket I/O
-//! and image decoding run on workers. Captures are limited to five per second.
-//! Only Strobe's control window is exposed, never the operating system desktop.
+//! Host rendering and input stay on the app thread; encoding, socket I/O and
+//! decoding run on workers. A controller that asks gets the UI as drawing
+//! data, laid out at its own size ([`paint`], D870); an older one gets JPEG
+//! captures, at most five a second. Only Strobe's control window is exposed,
+//! never the operating system desktop.
 
 use base64::Engine as _;
 use egui::{Event, Pos2, Vec2};
@@ -29,6 +32,7 @@ use strobe_remote::{ClientMessage, ErrorCode, ServerMessage};
 
 use crate::trusted;
 
+pub mod paint;
 #[cfg(test)]
 mod rig;
 
@@ -587,6 +591,12 @@ struct View {
     layouts: VecDeque<(u64, ControlLayout)>,
     /// The host's performance feed (D567), when it has one.
     perf: crate::perf_feed::Feed,
+    /// The host's UI as drawing data (D870): frames decoded and waiting
+    /// for the viewer, in order, by revision.
+    paint: VecDeque<(u64, paint::Frame)>,
+    /// The viewer could not use a frame: the worker asks the host to start
+    /// again with a whole one.
+    paint_resync: bool,
     /// Moves with every session the host accepts on this connection's
     /// worker: a trusted reconnect is a new one (D727).
     session: u64,
@@ -735,6 +745,8 @@ fn lost_text(reason: &str) -> String {
 fn end(view: &Mutex<View>, how: End, note: String) {
     let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
     if !matches!(view.stage, Stage::Ended(_)) {
+        // The viewer's card says it; the log keeps it for a report.
+        log::info!("desktop controller: ended ({how:?}): {note}");
         view.stage = Stage::Ended(how);
         view.note = note;
     }
@@ -795,6 +807,10 @@ pub struct Controller {
     /// A press began on a row drawn here: the pointer stays here until it
     /// is released, and none of it goes to the host.
     local_drag: bool,
+    /// Where this computer's pointer was last seen over the window. A wheel
+    /// can come in a pass that has lost it (the cursor left and came back
+    /// between passes), and it still scrolls what the pointer is on.
+    last_hover: Option<Pos2>,
     /// Edits made here, for the worker to send.
     edits: Option<SyncSender<ControlEdit>>,
     /// When the rows were last drawn, for their eased outputs.
@@ -808,6 +824,11 @@ pub struct Controller {
     /// the strip's line for its newest sample.
     perf: crate::perf_feed::Feed,
     perf_text: String,
+    /// The host's UI as drawing data (D870), when it sends it.
+    canvas: paint::Canvas,
+    /// Where this computer's status line sits over the drawing: the
+    /// pointer there stays here.
+    overlay: Option<egui::Rect>,
 }
 
 impl Default for Controller {
@@ -840,12 +861,15 @@ impl Default for Controller {
             controls_revision: None,
             layouts: VecDeque::new(),
             local_drag: false,
+            last_hover: None,
             edits: None,
             drawn: None,
             easing: false,
             session: 0,
             perf: crate::perf_feed::Feed::default(),
             perf_text: String::new(),
+            canvas: paint::Canvas::default(),
+            overlay: None,
         }
     }
 }
@@ -1080,6 +1104,7 @@ impl Controller {
         self.controls_revision = None;
         self.layouts.clear();
         self.local_drag = false;
+        self.last_hover = None;
         self.drawn = None;
         self.easing = false;
         self.session = 0;
@@ -1111,6 +1136,7 @@ impl Controller {
             || self.shown != Some((view.stage, view.ready))
             || view.controls.as_ref().map(|(revision, _)| *revision) != self.controls_revision
             || view.perf.taken() != self.perf.taken()
+            || !view.paint.is_empty()
     }
 
     /// Status for Settings or the always-visible viewer toolbar.
@@ -1213,6 +1239,24 @@ impl Controller {
                 self.mirror = crate::remote_controls::Mirror::default();
                 self.controls_revision = None;
                 self.layouts.clear();
+                self.canvas.clear();
+            }
+            // The host's UI as data (D870), every frame in order: each
+            // builds on the ones before.
+            while let Some((revision, frame)) = view.paint.pop_front() {
+                if let Err(why) = self.canvas.apply(ui.ctx(), revision, frame) {
+                    log::warn!(
+                        "desktop controller: a paint frame was not usable ({why}); asking for a whole one"
+                    );
+                    self.canvas.clear();
+                    view.paint.clear();
+                    view.paint_resync = true;
+                    break;
+                }
+            }
+            if let Some(revision) = self.canvas.revision() {
+                // The rows go under the drawing's revision (D515).
+                self.revision = revision;
             }
             if let Some((revision, banks)) = &view.controls
                 && self.controls_revision != Some(*revision)
@@ -1243,24 +1287,38 @@ impl Controller {
             )
         };
         self.shown = Some((stage, ready));
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(format!("Controlling {}", self.address));
-            let leave = match stage {
-                Stage::Connecting => "Cancel",
-                Stage::Reconnecting(_) => "Disconnect",
-                Stage::Live | Stage::Ended(_) => "Return to local Strobe",
-            };
-            if remote_button(ui, leave).clicked() {
-                actions.push(crate::ui::Action::DisconnectDesktop);
-            }
-        });
-        if let Stage::Live = stage {
-            ui.label(&note);
-            crate::perf_feed::strip(ui, &self.perf, &self.perf_text);
-        }
-        if !self.input_note.is_empty() {
-            ui.label(&self.input_note);
-        }
+        // This computer adds no bar of its own (D870): its line sits small at
+        // the right end of the bottom status bar in every state, over the
+        // host's hint while live, and takes no room from the host's window.
+        let address = &self.address;
+        let perf_text = &self.perf_text;
+        let input_note = &self.input_note;
+        let leave = match stage {
+            Stage::Connecting => "Cancel",
+            Stage::Reconnecting(_) => "Disconnect",
+            Stage::Live | Stage::Ended(_) => "Return to local Strobe",
+        };
+        let live = matches!(stage, Stage::Live);
+        let shown = egui::Area::new(egui::Id::unique("desktop controller status"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-8.0, -1.0))
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    if !input_note.is_empty() {
+                        ui.small(input_note.as_str());
+                    }
+                    let label = ui.small(format!("Controlling {address}"));
+                    if live && !perf_text.is_empty() {
+                        label.on_hover_text(format!("{note}\n{perf_text}"));
+                    } else if live {
+                        label.on_hover_text(&note);
+                    }
+                    if ui.add(egui::Button::new(leave).small()).clicked() {
+                        actions.push(crate::ui::Action::DisconnectDesktop);
+                    }
+                });
+            });
+        self.overlay = Some(shown.response.rect);
         // Only a live, ready viewer draws rows, and so has rows easing.
         self.easing = false;
         match stage {
@@ -1431,6 +1489,10 @@ impl Controller {
     /// The host's window: interactive while frames arrive, dimmed while
     /// they are paused.
     fn live(&mut self, ui: &mut egui::Ui, size: [u32; 2], ready: bool) {
+        if self.canvas.ready() {
+            self.live_drawn(ui, ready);
+            return;
+        }
         let Some(texture) = &self.texture else {
             return;
         };
@@ -1450,8 +1512,47 @@ impl Controller {
         let fit = fit_image(ui.available_size(), size);
         let response =
             ui.add(egui::Image::new((texture.id(), fit)).sense(egui::Sense::click_and_drag()));
+        self.interact(ui, &response);
+    }
+
+    /// The host's UI drawn from its data (D870), as the host's own window
+    /// lays it out: 1:1, and fitted only into a window smaller than the
+    /// host's. The host's window is never resized or laid out again for it.
+    fn live_drawn(&mut self, ui: &mut egui::Ui, ready: bool) {
+        let available = ui.available_size();
+        let [width, height] = self.canvas.screen();
+        let scale = (available.x / width).min(available.y / height).min(1.0);
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(width * scale, height * scale),
+            egui::Sense::click_and_drag(),
+        );
+        self.canvas.paint(ui.painter(), rect);
+        if !ready {
+            self.local_drag = false;
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+            card(
+                ui.ctx(),
+                "Waiting for the host",
+                &[
+                    "Input is off until the host is heard from again. The drawing is the last one received.",
+                ],
+                None,
+            );
+            return;
+        }
+        self.interact(ui, &response);
+    }
+
+    /// Rows drawn here, focus, and the person's input to the host, for a
+    /// picture or a drawing of its window at `response`'s rectangle.
+    fn interact(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
         let covered = self.draw_rows(ui, response.rect);
-        let on_row = |pos: Pos2| covered.iter().any(|rect| rect.contains(pos));
+        let overlay = self.overlay;
+        let on_row = |pos: Pos2| {
+            covered.iter().any(|rect| rect.contains(pos))
+                || overlay.is_some_and(|rect| rect.contains(pos))
+        };
         let pressed_on_row = ui.input(|input| {
             input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(on_row)
         });
@@ -1479,6 +1580,10 @@ impl Controller {
         }
         self.focused = focused;
         let events = ui.input(|input| input.events.clone());
+        let hover = ui
+            .input(|input| input.pointer.hover_pos())
+            .or(self.last_hover);
+        self.last_hover = hover;
         // A run of pointer moves in one frame goes as its last (D726): a
         // 1000 Hz mouse makes dozens a frame, which filled the queue to the
         // worker whenever it was held up, and ended the session.
@@ -1493,11 +1598,19 @@ impl Controller {
                         .into();
                 continue;
             }
-            if matches!(event, Event::MouseWheel { .. }) && !response.hovered() {
+            // Inside the host's window, under a row drawn here too: that row
+            // is a layer above the picture, so `hovered` and
+            // `contains_pointer` would both say no (D515, D870).
+            if matches!(event, Event::MouseWheel { .. })
+                && !hover.is_some_and(|at| response.rect.contains(at))
+            {
                 continue;
             }
             if stays_here(&mut self.local_drag, &event, on_row) {
                 continue;
+            }
+            if let Some(position) = wheel_position(&event, hover, response.rect) {
+                moved = Some(position);
             }
             for input in outgoing(&event, response.rect, focused) {
                 if matches!(input, Input::Move { .. }) {
@@ -1514,6 +1627,18 @@ impl Controller {
             self.send(position);
         }
     }
+}
+
+/// Where the host's pointer must be before wheel `event`. Moves over a row
+/// drawn here stay here (D515), so the host's pointer can be anywhere; a
+/// wheel goes to what is under it, and must scroll what this pointer is on.
+fn wheel_position(event: &Event, hover: Option<Pos2>, rect: egui::Rect) -> Option<Input> {
+    let Event::MouseWheel { .. } = event else {
+        return None;
+    };
+    outgoing(&Event::PointerMoved(hover?), rect, false)
+        .into_iter()
+        .next()
 }
 
 /// Whether pointer `event` stays on this computer rather than going to the
@@ -1917,6 +2042,9 @@ fn control(
     let mut controls = Controls::default();
     // The performance feed (D567), asked for beside the controls.
     let mut perf = PerfAsk::default();
+    // The UI as drawing data (D870), asked for before both: the newest
+    // request, so a host without it refuses it first.
+    let mut drawing = Drawing::default();
     // Pings sent and pongs heard on this connection, and the pong that
     // closes the answers to the requests sent on authentication (D728).
     let mut pings: u64 = 0;
@@ -1945,7 +2073,19 @@ fn control(
                 },
             ));
         }
-        let message = connection.receive()?;
+        let message = match connection.receive_any()? {
+            Some(strobe_remote::client::Incoming::Message(message)) => Some(message),
+            Some(strobe_remote::client::Incoming::Paint { revision, body }) => {
+                heard = Instant::now();
+                last_frame = heard;
+                paused = false;
+                drawing.take(&mut connection, view, revision, &body)?;
+                *pictured = true;
+                // Not a message: the input below still goes this loop.
+                None
+            }
+            None => None,
+        };
         // The approval deadline is checked only after a poll that brought
         // nothing: an approval the host sent just before it is already in
         // the socket and is read, not thrown away by a timeout that races it.
@@ -2046,9 +2186,21 @@ fn control(
                         .perf
                         .restart();
                     connection.send(&ClientMessage::DesktopOpen {})?;
-                    // The performance feed first (D567): an older host answers
-                    // each request it does not know, in order, so the first
-                    // `invalid_request` is this one's.
+                    // The drawing first (D870), then the performance feed
+                    // (D567): an older host answers each request it does
+                    // not know, in order, and each feature came after the
+                    // next, so the first `invalid_request` is the newest
+                    // one's.
+                    drawing = Drawing {
+                        asked: true,
+                        ..Drawing::default()
+                    };
+                    {
+                        let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
+                        view.paint.clear();
+                        view.paint_resync = false;
+                    }
+                    connection.send(&ClientMessage::DesktopPaintOpen {})?;
                     connection.send(&ClientMessage::PerfOpen {})?;
                     perf.asked = true;
                     connection.send(&ClientMessage::DesktopControlsOpen {})?;
@@ -2078,6 +2230,18 @@ fn control(
                     let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
                     let banks = with_definitions(banks, view.controls.as_ref());
                     view.controls = Some((revision, banks));
+                }
+                ServerMessage::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message,
+                } if drawing.asked
+                    && !drawing.seen
+                    && fence.is_some_and(|fence| pongs < fence)
+                    && message == strobe_remote::NOT_UNDERSTOOD =>
+                {
+                    // A host from before D870 sends pictures, as before.
+                    drawing.asked = false;
+                    log::info!("desktop controller: the host sends pictures, not drawing data");
                 }
                 ServerMessage::Error {
                     code: ErrorCode::InvalidRequest,
@@ -2213,6 +2377,9 @@ fn control(
                 ServerMessage::State { .. } | ServerMessage::CommandResult { .. } => {}
             }
         }
+        if drawing.seen {
+            drawing.follow(&mut connection, view)?;
+        }
         if authenticated && now >= next_send {
             next_batch(&mut pending, inputs, paused, &mut batch)?;
             if !batch.is_empty() {
@@ -2223,7 +2390,14 @@ fn control(
                 // A host that sends its controls also takes input faster
                 // from the desktop holding its lease (D513); an older one
                 // keeps every client to ten messages a second.
-                next_send = now + if controls.seen { SEND_FAST } else { SEND_SLOW };
+                next_send = now
+                    + if drawing.seen {
+                        SEND_DRAWN
+                    } else if controls.seen {
+                        SEND_FAST
+                    } else {
+                        SEND_SLOW
+                    };
             }
         }
         if controls.seen && controls.next_send.is_none_or(|at| now >= at) {
@@ -2253,6 +2427,101 @@ const SEND_SLOW: Duration = Duration::from_millis(150);
 /// How often input and control edits leave for a host that sends its
 /// controls (D513), which allows the desktop holding its lease fifty.
 const SEND_FAST: Duration = Duration::from_millis(50);
+
+/// How often input leaves for a host that sends its UI as drawing data
+/// (D870): about a frame, and within the 120 messages a second it allows
+/// the desktop holding its lease.
+const SEND_DRAWN: Duration = Duration::from_millis(16);
+
+/// How long the worker waits on the socket once drawing data flows: a
+/// short wait, so input queued here is not held behind an idle read.
+const DRAWN_POLL: Duration = Duration::from_millis(4);
+
+/// How many decoded frames may wait for the viewer before the worker gives
+/// up on them and asks for a whole one: a viewer this far behind is not
+/// drawing (minimised), and the frames build on each other.
+const DRAWN_BACKLOG: usize = 240;
+
+/// Where one connection stands with the UI as drawing data (D870).
+#[derive(Default)]
+struct Drawing {
+    /// `desktop_paint_open` was sent.
+    asked: bool,
+    /// A frame came, so the host sends them.
+    seen: bool,
+    /// Frames are skipped until the whole one asked for arrives.
+    discarding: bool,
+}
+
+impl Drawing {
+    /// Decodes one frame for the viewer; a frame that does not decode, or
+    /// a viewer too far behind, asks the host to start again.
+    fn take(
+        &mut self,
+        connection: &mut strobe_remote::client::Connection,
+        view: &Mutex<View>,
+        revision: u64,
+        body: &[u8],
+    ) -> io::Result<()> {
+        if !self.seen {
+            self.seen = true;
+            connection.set_poll(DRAWN_POLL)?;
+            log::info!("desktop controller: the host sends its UI as drawing data");
+        }
+        let frame = match paint::decode(body) {
+            Ok(frame) => frame,
+            Err(why) => {
+                log::warn!("desktop controller: a paint frame did not decode ({why})");
+                return self.restart(connection, view);
+            }
+        };
+        if self.discarding && !frame.reset {
+            return Ok(());
+        }
+        self.discarding = false;
+        let mut waiting = view.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.ready = true;
+        waiting.note = "Full desktop control. Edits and file paths apply on the host.".into();
+        waiting.paint.push_back((revision, frame));
+        if waiting.paint.len() > DRAWN_BACKLOG {
+            drop(waiting);
+            return self.restart(connection, view);
+        }
+        Ok(())
+    }
+
+    /// Asks for a whole frame when the viewer could not use one.
+    fn follow(
+        &mut self,
+        connection: &mut strobe_remote::client::Connection,
+        view: &Mutex<View>,
+    ) -> io::Result<()> {
+        let resync = std::mem::take(
+            &mut view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .paint_resync,
+        );
+        if resync {
+            self.restart(connection, view)?;
+        }
+        Ok(())
+    }
+
+    /// Drops what waits and asks the host for a whole frame.
+    fn restart(
+        &mut self,
+        connection: &mut strobe_remote::client::Connection,
+        view: &Mutex<View>,
+    ) -> io::Result<()> {
+        view.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .paint
+            .clear();
+        self.discarding = true;
+        connection.send(&ClientMessage::DesktopPaintOpen {})
+    }
+}
 
 /// Where one connection stands with the controls as data (D513).
 #[derive(Default)]
@@ -2468,12 +2737,15 @@ fn outgoing(event: &Event, rect: egui::Rect, focused: bool) -> Vec<Input> {
         Event::Copy if focused => vec![Input::Copy {}],
         Event::Cut if focused => vec![Input::Cut {}],
         Event::Ime(egui::ImeEvent::Commit(text)) if focused => text_chunks(text, false),
+        // The wheel follows the pointer, not the keyboard focus: the caller
+        // passes it only while the pointer is over the host's window, and a
+        // drag on a row drawn here (D515) leaves the focus on that row.
         Event::MouseWheel {
             unit,
             delta,
             modifiers: mods,
             ..
-        } if focused => {
+        } => {
             let factor = match unit {
                 egui::MouseWheelUnit::Point => 1.0,
                 egui::MouseWheelUnit::Line => 24.0,
@@ -3727,6 +3999,105 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_ui_arrives_as_drawing_data_at_its_own_size_with_no_pictures() -> Result<()> {
+        let scratch = Scratch::new("paint")?;
+        let file = scratch.0.join("venue.trust");
+        let secret = venue_trust::create_file(&file)?;
+        let (server, app) = trusted_host(&secret, 0)?;
+        let mut controller = trusted_controller(&file, server.addr());
+        controller.connect();
+        within(PATIENCE, || app.desktop.paint_generation().is_some())?;
+        assert!(
+            app.desktop.frame().is_none(),
+            "a controller taking drawing data is sent no pictures (D870)"
+        );
+        // The host's UI: one pass, handed to the stream as the app does.
+        let host = egui::Context::default();
+        let mut streamer = paint::Streamer::default();
+        let run = |host: &egui::Context, streamer: &mut paint::Streamer, size: egui::Vec2| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
+                ..egui::RawInput::default()
+            };
+            let mut output = host.run_ui(input, |ui| {
+                ui.heading("Strobe at the host");
+                let _ = ui.button("Blackout");
+            });
+            streamer.offer(
+                host,
+                (
+                    &output.shapes,
+                    &output.textures_delta,
+                    output.pixels_per_point,
+                ),
+                Some(&app.desktop),
+                ControlLayout::default(),
+            );
+            output.textures_delta.clear();
+        };
+        run(&host, &mut streamer, Vec2::new(800.0, 600.0));
+        within(PATIENCE, || {
+            !controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .paint
+                .is_empty()
+        })?;
+        // The viewer draws it and says what size it has.
+        let viewer = egui::Context::default();
+        let mut shown = viewer.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1000.0, 700.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let mut actions = Vec::new();
+                controller.show(ui, &mut actions);
+            },
+        );
+        shown.textures_delta.clear();
+        assert!(
+            controller.canvas.ready(),
+            "the drawing arrived and was taken"
+        );
+        assert_eq!(
+            controller.canvas.screen(),
+            [800.0, 600.0],
+            "drawn at the host's own size: the host's window is not laid out again for it"
+        );
+        // An anchored area takes its place once its size is known: one more
+        // pass.
+        let mut shown = viewer.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(1000.0, 700.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let mut actions = Vec::new();
+                controller.show(ui, &mut actions);
+            },
+        );
+        shown.textures_delta.clear();
+        let Some(strip) = controller.overlay else {
+            anyhow::bail!("the controller's status line sits over the drawing");
+        };
+        assert!(
+            strip.bottom() > 690.0 && strip.right() > 990.0 && strip.height() < 30.0,
+            "the status line sits small in the bottom bar's right end: {strip:?}"
+        );
+        controller.disconnect();
+        server.stop();
+        Ok(())
+    }
+
+    #[test]
     fn the_hosts_perf_feed_reaches_the_viewers_strip() -> Result<()> {
         let scratch = Scratch::new("perf")?;
         let file = scratch.0.join("venue.trust");
@@ -4356,6 +4727,53 @@ mod tests {
             .is_empty(),
             "local disconnect toolbar is never sent to host"
         );
+    }
+
+    #[test]
+    fn the_wheel_reaches_the_host_without_the_keyboard_focus() {
+        // A drag on a row drawn here (D515) keeps the focus on that row; a
+        // scroll over the host's window must still scroll the host.
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -3.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let rect = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(640.0, 480.0));
+        let sent = outgoing(&wheel, rect, false);
+        assert!(
+            matches!(sent.as_slice(), [Input::Scroll { y, .. }] if *y == -72.0),
+            "a scroll goes unfocused, three lines as 72 points: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn a_wheel_moves_the_hosts_pointer_to_this_one_first() -> anyhow::Result<()> {
+        // Moves over a row drawn here stayed here, so without this the host
+        // scrolls whatever its pointer was last over.
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -1.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let rect = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(640.0, 480.0));
+        let at = Pos2::new(600.0, 300.0);
+        let Some(Input::Move { x, y }) = wheel_position(&wheel, Some(at), rect) else {
+            anyhow::bail!("a wheel over the host's window moves its pointer first");
+        };
+        let expected = outgoing(&Event::PointerMoved(at), rect, false);
+        assert!(
+            matches!(expected.as_slice(), [Input::Move { x: ex, y: ey }] if *ex == x && *ey == y),
+            "the move lands where this pointer is: {expected:?}"
+        );
+        assert!(
+            wheel_position(&Event::PointerMoved(at), Some(at), rect).is_none(),
+            "only a wheel brings the pointer along"
+        );
+        Ok(())
     }
 
     #[test]

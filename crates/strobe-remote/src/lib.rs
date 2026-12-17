@@ -179,6 +179,12 @@ pub enum ClientMessage {
     /// a host from before D513 answers `invalid_request`, and the
     /// controller carries on with the window alone.
     DesktopControlsOpen {},
+    /// The desktop lease holder asks for the host's UI as drawing data
+    /// (D870): the host stops sending pictures and sends binary paint
+    /// frames instead, the first a whole one. Asking again starts again
+    /// with a whole frame. A host from before D870 answers
+    /// `invalid_request`, and the controller keeps the pictures.
+    DesktopPaintOpen {},
     /// Changes the controller made to controls it draws itself (D513).
     DesktopControl {
         /// A bounded batch, applied in order.
@@ -511,7 +517,7 @@ pub fn decode_client(text: &str) -> Result<ClientMessage, ErrorCode> {
         ClientMessage::RequestDesktop { name } => trust::valid_controller_id(name),
         ClientMessage::RequestPair { name } => valid_device_name(name),
         ClientMessage::TrustProof { response } => trust::valid_hex_block(response),
-        ClientMessage::DesktopControlsOpen {} => true,
+        ClientMessage::DesktopControlsOpen {} | ClientMessage::DesktopPaintOpen {} => true,
         ClientMessage::DesktopControl { edits } => desktop::valid_edits(edits),
         ClientMessage::PerfOpen {} | ClientMessage::PerfClose {} => true,
         ClientMessage::ShowOpen {}
@@ -812,6 +818,23 @@ mod tests {
         r#"{"type":"desktop_controls","revision":4,"banks":[{"id":7,"title":"Acid Mirror","defs":[{"NAME":"speed","TYPE":"slider"}],"values":[[0.5,0.5,0.5]]}]}"#,
         r#"{"type":"desktop_controls","revision":5,"banks":[{"id":7,"title":"Acid Mirror","values":[[0.75,0.75,0.75]]}]}"#,
     ];
+
+    #[test]
+    fn the_paint_request_reads_and_writes_byte_for_byte() -> Result<()> {
+        let text = r#"{"type":"desktop_paint_open"}"#;
+        let message = decode_client(text).map_err(|e| anyhow::anyhow!("{text}: {e:?}"))?;
+        assert_eq!(
+            message,
+            ClientMessage::DesktopPaintOpen {},
+            "the request (D870)"
+        );
+        assert_eq!(serde_json::to_string(&message)?, text, "frozen");
+        assert!(
+            decode_client(r#"{"type":"desktop_paint_open","x":1}"#).is_err(),
+            "no unknown fields"
+        );
+        Ok(())
+    }
 
     #[test]
     fn control_messages_read_and_write_byte_for_byte_and_are_validated() -> Result<()> {

@@ -249,6 +249,39 @@ impl ControlLayout {
     }
 }
 
+/// What opens every binary paint frame on the wire (D870), before its
+/// revision (eight bytes, little-endian) and the encoded body.
+pub const PAINT_MAGIC: [u8; 4] = *b"SPF1";
+
+/// The largest encoded body one paint frame may carry: it travels in one
+/// WebSocket frame, which a controller reads up to [`MAX_FRAME`].
+pub const MAX_PAINT: usize = MAX_FRAME - 1024;
+
+/// How many paint frames may wait for a connection that is not reading,
+/// and how many bytes in all. Past either, the queue is dropped and the
+/// encoder starts again with a whole frame (D870): frames build on the
+/// ones before them, so one cannot be dropped alone.
+const PAINT_QUEUE: usize = 32;
+const PAINT_BACKLOG: usize = 16 * 1024 * 1024;
+
+/// One frame of the host's UI as drawing data (D870), ready to write.
+#[derive(Clone, Debug)]
+pub struct PaintFrame {
+    /// Its revision, the one its rows go under.
+    pub revision: u64,
+    /// The whole binary message: [`PAINT_MAGIC`], the revision, the body.
+    pub bytes: Arc<Vec<u8>>,
+    /// Where it has its control rows (D515), for an owner that asked.
+    pub layout: Option<Arc<crate::ServerMessage>>,
+}
+
+/// The revision and body of a binary paint message, if it is one.
+pub fn read_paint(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let rest = bytes.strip_prefix(PAINT_MAGIC.as_slice())?;
+    let (revision, body) = rest.split_first_chunk::<8>()?;
+    Some((u64::from_le_bytes(*revision), body))
+}
+
 #[derive(Debug, Default)]
 struct State {
     enabled: bool,
@@ -267,9 +300,26 @@ struct State {
     controls: Option<Arc<Vec<SyncedBank>>>,
     controls_revision: u64,
     edits: VecDeque<ControlEdit>,
+    /// The owner asked for the UI as drawing data (D870) rather than as
+    /// pictures.
+    paint_wanted: bool,
+    /// Paint frames waiting for the owner's connection, in order.
+    paint: VecDeque<PaintFrame>,
+    paint_bytes: usize,
+    /// Moves whenever the frames already sent cannot be built on (a new
+    /// owner, a new request, a dropped queue): the encoder then starts
+    /// again with a whole frame.
+    paint_generation: u64,
 }
 
 impl State {
+    /// Drops the waiting paint frames and has the encoder start again.
+    fn restart_paint(&mut self) {
+        self.paint.clear();
+        self.paint_bytes = 0;
+        self.paint_generation = self.paint_generation.wrapping_add(1);
+    }
+
     /// Forgets everything the last owner had: its queued input and edits,
     /// the frame and controls published for it, and its wish for them.
     fn clear_owner(&mut self) {
@@ -282,6 +332,8 @@ impl State {
         self.controls_wanted = false;
         self.controls = None;
         self.edits.clear();
+        self.paint_wanted = false;
+        self.restart_paint();
     }
 }
 
@@ -543,6 +595,75 @@ impl Desktop {
         true
     }
 
+    /// The owner asks for the UI as drawing data (D870). The pictures stop,
+    /// and the next paint frame is a whole one. Anyone else is refused.
+    pub fn want_paint(&self, connection: u64) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.enabled || state.owner != Some(connection) {
+            return false;
+        }
+        state.paint_wanted = true;
+        state.frame = None;
+        state.restart_paint();
+        true
+    }
+
+    /// The generation to encode for, while an owner wants paint frames.
+    pub fn paint_generation(&self) -> Option<u64> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (state.owner.is_some() && state.paint_wanted).then_some(state.paint_generation)
+    }
+
+    /// Queues one encoded paint frame made for `generation`, with where it
+    /// has its control rows. Refused (`false`) when the generation moved,
+    /// so the encoder starts again; a frame too big for the wire, or a
+    /// queue the connection is not draining, moves it.
+    pub fn publish_paint(&self, generation: u64, body: &[u8], layout: ControlLayout) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.owner.is_none() || !state.paint_wanted || state.paint_generation != generation {
+            return false;
+        }
+        if body.len() > MAX_PAINT {
+            state.restart_paint();
+            return false;
+        }
+        state.revision = state.revision.saturating_add(1);
+        let revision = state.revision;
+        let mut bytes = Vec::with_capacity(PAINT_MAGIC.len() + 8 + body.len());
+        bytes.extend_from_slice(&PAINT_MAGIC);
+        bytes.extend_from_slice(&revision.to_le_bytes());
+        bytes.extend_from_slice(body);
+        let layout =
+            (state.controls_wanted && layout.valid() && !layout.rows.is_empty()).then(|| {
+                Arc::new(crate::ServerMessage::DesktopLayout {
+                    revision,
+                    screen: layout.screen,
+                    rows: layout.rows,
+                })
+            });
+        state.paint_bytes += bytes.len();
+        state.paint.push_back(PaintFrame {
+            revision,
+            bytes: Arc::new(bytes),
+            layout,
+        });
+        if state.paint.len() > PAINT_QUEUE || state.paint_bytes > PAINT_BACKLOG {
+            state.restart_paint();
+            return false;
+        }
+        true
+    }
+
+    /// Takes the paint frames waiting for `connection`, in order.
+    pub fn take_paint(&self, connection: u64, out: &mut Vec<PaintFrame>) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.owner != Some(connection) {
+            return;
+        }
+        state.paint_bytes = 0;
+        out.extend(state.paint.drain(..));
+    }
+
     /// Takes the queued control edits, on the app thread.
     pub fn drain_controls(&self, out: &mut Vec<ControlEdit>) {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -799,6 +920,67 @@ mod tests {
                 text: "x".repeat(2049)
             }]),
             "text bound"
+        );
+    }
+
+    #[test]
+    fn paint_frames_go_in_order_to_the_owner_and_a_stalled_queue_starts_again() {
+        let desktop = Desktop::default();
+        desktop.enable(true);
+        assert!(desktop.acquire(1), "lease");
+        assert!(!desktop.want_paint(2), "only the owner asks");
+        assert_eq!(desktop.paint_generation(), None, "nobody asked yet");
+        assert!(desktop.want_paint(1), "the owner asks");
+        assert!(desktop.paint_generation().is_some(), "a generation opens");
+        let generation = desktop.paint_generation().unwrap_or_default();
+        assert!(
+            desktop.publish_paint(generation, b"one", ControlLayout::default()),
+            "first"
+        );
+        assert!(
+            desktop.publish_paint(generation, b"two", ControlLayout::default()),
+            "second"
+        );
+        assert!(
+            !desktop.publish_paint(generation.wrapping_add(9), b"x", ControlLayout::default()),
+            "a frame for another generation is refused"
+        );
+        let mut out = Vec::new();
+        desktop.take_paint(2, &mut out);
+        assert!(out.is_empty(), "nobody else takes them");
+        desktop.take_paint(1, &mut out);
+        let bodies: Vec<_> = out
+            .iter()
+            .filter_map(|frame| read_paint(&frame.bytes).map(|(rev, body)| (rev, body.to_vec())))
+            .collect();
+        assert_eq!(bodies.len(), 2, "both, readable");
+        assert!(
+            bodies
+                .first()
+                .zip(bodies.get(1))
+                .is_some_and(|(a, b)| a.0 < b.0 && a.1 == b"one" && b.1 == b"two"),
+            "in order, each under its own revision"
+        );
+        // Nobody drains: past the queue's bound the frames go, and the
+        // generation moves so the encoder sends a whole frame next.
+        let mut refused = false;
+        for _ in 0..=PAINT_QUEUE {
+            refused |= !desktop.publish_paint(generation, b"frame", ControlLayout::default());
+        }
+        assert!(refused, "a stalled queue refuses");
+        assert_ne!(
+            desktop.paint_generation(),
+            Some(generation),
+            "and asks for a whole frame"
+        );
+        out.clear();
+        desktop.take_paint(1, &mut out);
+        assert!(out.is_empty(), "the stale frames are gone");
+        desktop.release(1);
+        assert_eq!(
+            desktop.paint_generation(),
+            None,
+            "the wish ends with the lease"
         );
     }
 }

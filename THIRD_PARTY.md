@@ -22,7 +22,7 @@ The release zip carries these next to the program. Their notices are in `LICENSE
 
 ## Crates
 
-Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 269 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
+Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc`), 273 in all, with the licence its authors published it under. The release zip's `THIRD-PARTY-NOTICES.txt` has each one's version and full licence text.
 
 | Crate | Licence | Source |
 |---|---|---|
@@ -56,6 +56,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | clap_lex | MIT OR Apache-2.0 | https://github.com/clap-rs/clap |
 | clipboard-win | BSL-1.0 | https://github.com/DoumanAsh/clipboard-win |
 | cmov | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils |
+| cobs | MIT OR Apache-2.0 | https://github.com/jamesmunns/cobs.rs |
 | color | Apache-2.0 OR MIT | https://github.com/linebender/color |
 | colorchoice | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle |
 | concurrent-queue | Apache-2.0 OR MIT | https://github.com/smol-rs/concurrent-queue |
@@ -84,6 +85,8 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | egui_glow | MIT OR Apache-2.0 | https://github.com/emilk/egui/tree/main/crates/egui_glow |
 | either | MIT OR Apache-2.0 | https://github.com/rayon-rs/either |
 | emath | MIT OR Apache-2.0 | https://github.com/emilk/egui/tree/main/crates/emath |
+| embedded-io | MIT OR Apache-2.0 | https://github.com/embassy-rs/embedded-io |
+| enumn | MIT OR Apache-2.0 | https://github.com/dtolnay/enumn |
 | epaint | MIT OR Apache-2.0 | https://github.com/emilk/egui/tree/main/crates/epaint |
 | epaint_default_fonts | (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0 | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts |
 | equivalent | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent |
@@ -181,6 +184,7 @@ Every crate compiled into `strobe.exe` (`strobe-app` for `x86_64-pc-windows-msvc
 | png | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | polling | Apache-2.0 OR MIT | https://github.com/smol-rs/polling |
 | polycool | MIT OR Apache-2.0 | https://github.com/linebender/kurbo |
+| postcard | MIT OR Apache-2.0 | https://github.com/jamesmunns/postcard |
 | potential_utf | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | powerfmt | MIT OR Apache-2.0 | https://github.com/jhpratt/powerfmt |
 | primal-check | MIT OR Apache-2.0 | https://github.com/huonw/primal |
