@@ -807,6 +807,10 @@ pub struct Controller {
     /// A press began on a row drawn here: the pointer stays here until it
     /// is released, and none of it goes to the host.
     local_drag: bool,
+    /// Where this computer's pointer was last seen over the window. A wheel
+    /// can come in a pass that has lost it (the cursor left and came back
+    /// between passes), and it still scrolls what the pointer is on.
+    last_hover: Option<Pos2>,
     /// Edits made here, for the worker to send.
     edits: Option<SyncSender<ControlEdit>>,
     /// When the rows were last drawn, for their eased outputs.
@@ -857,6 +861,7 @@ impl Default for Controller {
             controls_revision: None,
             layouts: VecDeque::new(),
             local_drag: false,
+            last_hover: None,
             edits: None,
             drawn: None,
             easing: false,
@@ -1099,6 +1104,7 @@ impl Controller {
         self.controls_revision = None;
         self.layouts.clear();
         self.local_drag = false;
+        self.last_hover = None;
         self.drawn = None;
         self.easing = false;
         self.session = 0;
@@ -1574,7 +1580,10 @@ impl Controller {
         }
         self.focused = focused;
         let events = ui.input(|input| input.events.clone());
-        let hover = ui.input(|input| input.pointer.hover_pos());
+        let hover = ui
+            .input(|input| input.pointer.hover_pos())
+            .or(self.last_hover);
+        self.last_hover = hover;
         // A run of pointer moves in one frame goes as its last (D726): a
         // 1000 Hz mouse makes dozens a frame, which filled the queue to the
         // worker whenever it was held up, and ended the session.
