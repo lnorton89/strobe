@@ -109,6 +109,9 @@ pub(crate) enum Message {
     Pong,
     /// The client is closing, with its code if it gave one.
     Close(Option<u16>),
+    /// A binary message. Only a reader of the host's own frames takes one
+    /// (the desktop paint stream, D870); a host refuses a client's.
+    Binary(Vec<u8>),
 }
 
 /// Why the connection must end.
@@ -161,6 +164,10 @@ pub(crate) struct Reader {
     max_message: usize,
     /// A fragmented text message being assembled.
     partial: Option<Vec<u8>>,
+    /// Where one socket read lands: 2 KiB for a client's small messages,
+    /// 64 KiB for the host's paint frames (D870), which at 2 KiB a read
+    /// took a hundred trips round the controller's loop for one frame.
+    scratch: Vec<u8>,
 }
 
 /// One parsed frame.
@@ -179,6 +186,7 @@ impl Reader {
             buffer: leftover,
             max_message,
             partial: None,
+            scratch: vec![0; 2048],
         }
     }
 
@@ -186,6 +194,7 @@ impl Reader {
     pub(crate) fn server(max_message: usize) -> Self {
         Self {
             masked: false,
+            scratch: vec![0; 64 * 1024],
             ..Self::new(max_message, Vec::new())
         }
     }
@@ -208,14 +217,13 @@ impl Reader {
             // not is refused from its header. Fail closed all the same.
             return Err(WsError::TooBig);
         }
-        let mut chunk = [0_u8; 2048];
-        let want = room.min(chunk.len());
-        let slot = chunk.get_mut(..want).unwrap_or_default();
+        let want = room.min(self.scratch.len());
+        let slot = self.scratch.get_mut(..want).unwrap_or_default();
         match stream.read(slot) {
             Ok(0) => Err(WsError::Closed),
             Ok(read) => {
                 self.buffer
-                    .extend_from_slice(chunk.get(..read).unwrap_or_default());
+                    .extend_from_slice(self.scratch.get(..read).unwrap_or_default());
                 self.next_message()
             }
             Err(error) if super::http::timed_out(&error) => Ok(None),
@@ -331,7 +339,15 @@ impl Reader {
                     Ok(None)
                 }
             }
-            0x2 => Err(WsError::Unsupported),
+            // The host's paint stream is binary and never fragmented
+            // (D870); from a client, binary is refused as before.
+            0x2 if self.masked => Err(WsError::Unsupported),
+            0x2 => {
+                if self.partial.is_some() || !frame.fin {
+                    return Err(WsError::Protocol("a fragmented binary message"));
+                }
+                Ok(Some(Message::Binary(frame.payload)))
+            }
             0x8 => match frame.payload.as_slice() {
                 [] => Ok(Some(Message::Close(None))),
                 [a, b, ..] => Ok(Some(Message::Close(Some(u16::from_be_bytes([*a, *b]))))),
@@ -373,6 +389,11 @@ fn write_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Resul
 /// Writes a text message.
 pub(super) fn write_text(stream: &mut impl Write, text: &str) -> io::Result<()> {
     write_frame(stream, 0x1, text.as_bytes())
+}
+
+/// Writes a binary message (the desktop paint stream, D870).
+pub(super) fn write_binary(stream: &mut impl Write, payload: &[u8]) -> io::Result<()> {
+    write_frame(stream, 0x2, payload)
 }
 
 /// Answers a ping.
@@ -436,6 +457,9 @@ mod tests {
                         }
                         Ok(Some(Message::Ping(payload))) => {
                             prop_assert!(payload.len() <= MAX_CONTROL, "ping {}", payload.len());
+                        }
+                        Ok(Some(Message::Binary(_))) => {
+                            return Err(TestCaseError::fail("a client's binary frame was taken"));
                         }
                         Ok(Some(Message::Pong | Message::Close(_)) | None) => {}
                         Err(_) => return Ok(()),
@@ -549,6 +573,42 @@ mod tests {
                 assert_eq!(got, Some(Message::Text("split".into())), "whole");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_controller_reads_the_hosts_binary_paint_frames_whole() -> Result<()> {
+        // A paint frame (D870) bigger than one 64 KiB read, then a text
+        // message after it, as the host writes them.
+        let paint: Vec<u8> = (0..200_000_u32).map(|i| (i % 251) as u8).collect();
+        let mut wire = Vec::new();
+        write_binary(&mut wire, &paint)?;
+        write_text(&mut wire, "{\"type\":\"pong\"}")?;
+        let mut reader = Reader::server(300_000);
+        let mut stream = wire.as_slice();
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            match reader.read(&mut stream) {
+                Ok(Some(message)) => got.push(message),
+                Ok(None) => {}
+                Err(error) => anyhow::bail!("the reader failed: {}", error.reason()),
+            }
+        }
+        assert_eq!(
+            got,
+            vec![
+                Message::Binary(paint),
+                Message::Text("{\"type\":\"pong\"}".into())
+            ],
+            "the frame arrives whole and in order"
+        );
+        // A fragmented binary frame is not one the host sends.
+        let mut reader = Reader::server(1024);
+        let mut stream: &[u8] = &[0x02, 0x01, 0xaa];
+        assert!(
+            matches!(reader.read(&mut stream), Err(WsError::Protocol(_))),
+            "a binary frame without FIN is refused"
+        );
         Ok(())
     }
 

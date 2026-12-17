@@ -44,6 +44,9 @@ pub struct UiHost {
     desktop_bridge: Option<strobe_remote::desktop::Desktop>,
     /// The last pass carried remote desktop input (D275).
     remote_pass: bool,
+    /// The size a desktop controller shows the UI in (D870): passes are
+    /// laid out at it while one does, so it draws them unshrunk.
+    remote_screen: Option<egui::Vec2>,
 }
 
 impl UiHost {
@@ -78,6 +81,7 @@ impl UiHost {
             desktop_events: Vec::new(),
             desktop_bridge: None,
             remote_pass: false,
+            remote_screen: None,
         })
     }
 
@@ -110,6 +114,9 @@ impl UiHost {
     /// Runs one UI pass. Call [`Self::paint`] afterwards.
     pub fn run(&mut self, window: &Window, run_ui: impl FnMut(&mut egui::Ui)) {
         let mut raw_input = self.input.take_egui_input(window);
+        if let Some(size) = self.remote_screen {
+            raw_input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        }
         self.remote_pass = !self.desktop_events.is_empty();
         raw_input.events.append(&mut self.desktop_events);
         let egui::FullOutput {
@@ -163,6 +170,17 @@ impl UiHost {
         self.desktop_bridge = bridge;
     }
 
+    /// Lays passes out at a desktop controller's size (D870), or at the
+    /// window's again with `None`.
+    pub fn set_remote_screen(&mut self, size: Option<[f32; 2]>) {
+        self.remote_screen = size.map(|[width, height]| egui::vec2(width, height));
+    }
+
+    /// The size passes are laid out at for a desktop controller, if one.
+    pub fn remote_screen(&self) -> Option<egui::Vec2> {
+        self.remote_screen
+    }
+
     /// Current physical pixels per UI point, including keyboard zoom and DPI.
     pub fn pixels_per_point(&self) -> f32 {
         self.pixels_per_point
@@ -170,8 +188,20 @@ impl UiHost {
 
     /// Clears the window and paints the last pass.
     pub fn paint(&mut self, window: &Window, clear: [f32; 4]) {
+        self.paint_with(window, clear, |_, _| {});
+    }
+
+    /// As [`Self::paint`], first showing `tap` the pass's shapes, texture
+    /// changes and pixels per point: the desktop paint stream (D870).
+    pub fn paint_with(
+        &mut self,
+        window: &Window,
+        clear: [f32; 4],
+        tap: impl FnOnce(&egui::Context, (&[egui::epaint::ClippedShape], &egui::TexturesDelta, f32)),
+    ) {
         let shapes = std::mem::take(&mut self.shapes);
         let mut textures_delta = std::mem::take(&mut self.textures_delta);
+        tap(&self.ctx, (&shapes, &textures_delta, self.pixels_per_point));
         for (id, deltas) in textures_delta.set.drain() {
             for delta in deltas {
                 self.painter.set_texture(id, &delta);

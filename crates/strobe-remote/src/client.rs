@@ -150,16 +150,36 @@ impl Connection {
         self.stream.write_all(&frame)
     }
 
-    /// Receive a complete message or `None` after a short read timeout.
+    /// Receive a complete message or `None` after a short read timeout. A
+    /// paint frame is an error here: only [`Self::receive_any`] takes them.
     pub fn receive(&mut self) -> io::Result<Option<ServerMessage>> {
+        match self.receive_any()? {
+            Some(Incoming::Message(message)) => Ok(Some(message)),
+            Some(Incoming::Paint { .. }) => Err(invalid("Host sent a paint frame unasked")),
+            None => Ok(None),
+        }
+    }
+
+    /// As [`Self::receive`], taking the host's binary paint frames too
+    /// (D870).
+    pub fn receive_any(&mut self) -> io::Result<Option<Incoming>> {
         match self
             .reader
             .read(&mut self.stream)
             .map_err(|_| invalid("Desktop connection closed or sent an invalid frame"))?
         {
             Some(Message::Text(text)) => serde_json::from_str(&text)
-                .map(Some)
+                .map(|message| Some(Incoming::Message(message)))
                 .map_err(|_| invalid("Host sent an unknown message")),
+            Some(Message::Binary(bytes)) => {
+                let Some((revision, body)) = crate::desktop::read_paint(&bytes) else {
+                    return Err(invalid("Host sent an unknown binary message"));
+                };
+                Ok(Some(Incoming::Paint {
+                    revision,
+                    body: body.to_vec(),
+                }))
+            }
             Some(Message::Ping(payload)) => {
                 self.write_masked(0xA, &payload)?;
                 Ok(None)
@@ -168,6 +188,27 @@ impl Connection {
             Some(Message::Pong) | None => Ok(None),
         }
     }
+
+    /// How long [`Self::receive`] waits for the socket: 50 ms from the
+    /// start, shorter once paint frames flow (D870), so input waiting to
+    /// go out is not held up behind an idle read.
+    pub fn set_poll(&mut self, wait: Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(wait))
+    }
+}
+
+/// What the host sent a desktop controller.
+#[derive(Debug)]
+pub enum Incoming {
+    /// A JSON message.
+    Message(ServerMessage),
+    /// One frame of the host's UI as drawing data (D870).
+    Paint {
+        /// Its revision, the one its rows came under.
+        revision: u64,
+        /// The encoded body, for the app to decode.
+        body: Vec<u8>,
+    },
 }
 
 /// Standard base64 for capture workers.

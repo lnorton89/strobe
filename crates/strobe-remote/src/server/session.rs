@@ -77,6 +77,10 @@ const MAX_PENDING_THUMBS: usize = 96;
 /// How often a connection with the picker open looks at the host list.
 const HOSTS_EVERY: Duration = Duration::from_secs(1);
 
+/// How long a connection taking paint frames (D870) waits on its socket
+/// before it looks for frames to send: at most this much is added to each.
+const PAINT_POLL: Duration = Duration::from_millis(4);
+
 /// Failed pairing or authentication attempts one connection may make.
 const MAX_FAILURES: u32 = 5;
 
@@ -405,6 +409,11 @@ struct Session<'a> {
     /// This connection asked for the controls (D513), so it is also sent
     /// where each picture has their rows (D515).
     controls_asked: bool,
+    /// This connection asked for the UI as drawing data (D870): it is
+    /// sent paint frames, and polls its socket often enough to send each
+    /// as it comes rather than at the next tick.
+    paint_open: bool,
+    paint_out: Vec<crate::desktop::PaintFrame>,
     /// This connection asked for the performance feed (D567), and the
     /// sample last sent on it.
     perf_open: bool,
@@ -478,6 +487,8 @@ impl<'a> Session<'a> {
             controls_revision: None,
             banks_sent: Vec::new(),
             controls_asked: false,
+            paint_open: false,
+            paint_out: Vec::new(),
             perf_open: false,
             perf_revision: None,
             show_watch: None,
@@ -916,6 +927,7 @@ impl<'a> Session<'a> {
             if !self.shared.remote.desktop.owns(self.conn) {
                 return Err(End::Close(close::POLICY, "desktop control disabled"));
             }
+            self.push_paint()?;
             if let Some((revision, frame)) = self.shared.remote.desktop.frame()
                 && self.desktop_revision != Some(revision)
             {
@@ -1099,6 +1111,40 @@ impl<'a> Session<'a> {
         self.push_state()
     }
 
+    /// Sends the paint frames waiting for this connection (D870), in order,
+    /// each after its rows (D515).
+    fn push_paint(&mut self) -> Result<(), End> {
+        if !self.paint_open {
+            return Ok(());
+        }
+        let mut frames = std::mem::take(&mut self.paint_out);
+        self.shared
+            .remote
+            .desktop
+            .take_paint(self.conn, &mut frames);
+        let mut result = Ok(());
+        for frame in frames.drain(..) {
+            if self.controls_asked
+                && let Some(layout) = &frame.layout
+                && let Err(end) = self.send(layout)
+            {
+                result = Err(end);
+                break;
+            }
+            if let Err(error) = ws::write_binary(&mut self.stream, &frame.bytes) {
+                if http::timed_out(&error) {
+                    log::warn!("remote: {} is not reading; dropped", self.peer);
+                }
+                result = Err(End::Gone);
+                break;
+            }
+            self.desktop_revision = Some(frame.revision);
+        }
+        frames.clear();
+        self.paint_out = frames;
+        result
+    }
+
     /// Sends the host's controls if a newer publication is out (D513). A
     /// bank's definitions go once per connection, the first time its id is
     /// sent; after that only its values do.
@@ -1199,6 +1245,9 @@ impl<'a> Session<'a> {
                 ws::write_pong(&mut self.stream, &payload).map_err(|_| End::Gone)
             }
             Message::Pong => Ok(()),
+            // A host's reader refuses a client's binary frame before this
+            // (D870); should one get here, it is the same refusal.
+            Message::Binary(_) => Err(End::Close(close::UNSUPPORTED, "binary frames")),
             Message::Close(code) => {
                 log::debug!("remote: {} closed the connection ({code:?})", self.peer);
                 Err(End::Close(close::NORMAL, "bye"))
@@ -1268,6 +1317,32 @@ impl<'a> Session<'a> {
                     ))
                 }
             }
+            (Phase::Authenticated(_), ClientMessage::DesktopPaintOpen {}) => {
+                if self.desktop_open && self.shared.remote.desktop.want_paint(self.conn) {
+                    if !self.paint_open {
+                        log::info!("remote: {} takes the UI as drawing data (D870)", self.peer);
+                    }
+                    self.paint_open = true;
+                    // A frame waits at most this long for the socket poll
+                    // that sends it; the tick's 100 ms was most of the lag.
+                    if let Err(error) = self.stream.set_read_timeout(Some(PAINT_POLL)) {
+                        log::debug!("remote: {}: poll interval not set: {error}", self.peer);
+                    }
+                    self.push_state()
+                } else {
+                    self.send(&ServerMessage::error(
+                        ErrorCode::Unavailable,
+                        "only the desktop holding control gets its drawing",
+                    ))
+                }
+            }
+            (Phase::Authenticated(_), ClientMessage::DesktopViewport { size }) => {
+                if self.desktop_open && self.shared.remote.desktop.set_viewport(self.conn, size) {
+                    Ok(())
+                } else {
+                    Err(End::Close(close::POLICY, "desktop viewport refused"))
+                }
+            }
             (Phase::Authenticated(_), ClientMessage::DesktopControl { edits }) => {
                 if self.desktop_open && self.shared.remote.desktop.submit_controls(self.conn, edits)
                 {
@@ -1297,6 +1372,8 @@ impl<'a> Session<'a> {
                 ClientMessage::DesktopOpen {}
                 | ClientMessage::DesktopInput { .. }
                 | ClientMessage::DesktopControlsOpen {}
+                | ClientMessage::DesktopPaintOpen {}
+                | ClientMessage::DesktopViewport { .. }
                 | ClientMessage::DesktopControl { .. }
                 | ClientMessage::PerfOpen {}
                 | ClientMessage::PerfClose {},
@@ -1383,6 +1460,8 @@ impl<'a> Session<'a> {
                     | ClientMessage::DesktopOpen {}
                     | ClientMessage::DesktopInput { .. }
                     | ClientMessage::DesktopControlsOpen {}
+                    | ClientMessage::DesktopPaintOpen {}
+                    | ClientMessage::DesktopViewport { .. }
                     | ClientMessage::DesktopControl { .. }
                     | ClientMessage::TrustStart { .. }
                     | ClientMessage::TrustProof { .. }

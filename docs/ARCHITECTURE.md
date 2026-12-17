@@ -99,7 +99,10 @@ the page's one context, a step at a time (D558).
   the app only through `bridge`: commands in on a bounded queue, a
   revisioned state snapshot out (D232, D250). The app drains it in step 1c.
   Its optional desktop bridge (D275) separately queues bounded UI events
-  for the control-window egui pass and holds one shared latest JPEG frame.
+  for the control-window egui pass and holds one shared latest JPEG frame,
+  or, for a controller that asks (D870), an ordered queue of paint frames:
+  the UI pass's shapes and texture changes, encoded by
+  `strobe_app::desktop::paint` and sent as binary WebSocket messages.
   Only explicitly desktop-approved tokens can acquire the exclusive lease.
   `strobe-app::desktop` owns input translation, capture encoding and the
   native controller's decoding worker. No UI or renderer dependency enters

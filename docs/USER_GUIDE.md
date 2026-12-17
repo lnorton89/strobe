@@ -503,13 +503,18 @@ into the host; Copy/Cut in a host widget returns selected text to the
 controller. Paste at most 64 KiB at a time. Local file drops/uploads and
 operating-system dialogs are outside this Strobe window stream.
 
-The host's window is a picture that updates a few times a second, but its
-controls are not: on the Controls page and the side panel, every
-control's row is drawn by the controlling computer itself, over the
-picture of it. Sliders, toggles and buttons there move as fast as your
-hand, and only their values cross the network. Everything else in the
-window works through the picture as before. Both computers need a build
-from 2026-10-28 or later for this.
+The host's window is not sent as a picture. The host sends what its window
+draws (its shapes, its text and the thumbnails on screen) as data, only when
+something changes, and the controlling computer draws it itself: sharp, and
+at the controlling computer's own size. The host lays its window out at the
+size of the viewer on the controlling computer while it is controlled, so
+nothing is shrunk to fit; resize the controlling window and the host's
+layout follows. On the Controls page and the side panel, every control's
+row is drawn by the controlling computer itself as well, so sliders,
+toggles and buttons there move as fast as your hand, and only their values
+cross the network. Both computers need a build from 2026-12-17 or later for
+the drawing (D870). With an older host, the window arrives as a picture a
+few times a second, fitted into the viewer, as before.
 
 While another Strobe controls it, the host leaves its live preview out
 of the window ("Preview off while another Strobe controls this one"):
@@ -542,11 +547,11 @@ access off, **Stop remote** or restarting Strobe revokes every desktop
 pairing, so each new session is approved again. Phone pairings are kept.
 
 The native client uses a private IP connection on the trusted LAN; it does
-not use the HTTPS proxy described below. The control window stream is
-limited to five frames per second and 4096 pixels per edge. Keep the host
-control window open; resize it if capture exceeds this limit. Input is
-disabled while frames are stale, and queued input is never replayed after
-reconnecting. Rendering the projector output continues on the host.
+not use the HTTPS proxy described below. The host's window follows at up to
+30 frames a second, and a viewer at most 4096 points on a side. With an
+older host the picture is limited to five frames a second and 4096 pixels
+per edge. Input is disabled while the host is not heard from, and queued
+input is never replayed after reconnecting. Rendering the projector output continues on the host.
 
 ### Venue mode: an unattended show machine
 

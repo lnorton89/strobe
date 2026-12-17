@@ -1,0 +1,1385 @@
+// ============================================================================
+// Module:       strobe_app::desktop::paint
+// Description:  The host's UI as drawing data (D870): egui's shapes, text
+//               layouts and texture changes, encoded on a worker at the host
+//               and drawn natively by the controller.
+//
+// Dependencies: egui (epaint, serde), postcard, flate2; strobe-remote
+//               (desktop bridge); std::sync, std::thread
+// ============================================================================
+
+//! The desktop remote's picture, as data.
+//!
+//! Until D870 a controlled host read its control window back, compressed
+//! it to JPEG at most five times a second, and sent it as base64 inside
+//! JSON; the controller decoded it and showed it as one texture. That was
+//! up to 200 ms behind before the network, blurred at any other size, and
+//! cost the host a readback and an encode per frame.
+//!
+//! Now the host sends what its UI pass drew: each frame's shapes
+//! ([`Piece`]), the text layouts they use (egui's own [`Galley`]s, sent
+//! once each and then named by a number), and the texture changes (the
+//! font atlas and the scene thumbnails), sent only when a shape first
+//! needs them. A frame that draws what the last one drew is not sent at
+//! all; a small one keeps the stream alive each second. The controller
+//! tessellates what it receives itself and draws it at its own size, with
+//! nothing between the host's pass and the controller's screen but the
+//! socket.
+//!
+//! Frames build on the ones before them (a text layout or a texture sent
+//! once is named afterwards), so none may be dropped alone. When one
+//! cannot be delivered, the bridge moves its generation and the host
+//! starts again with a whole frame ([`Frame::reset`]).
+
+use egui::emath::TSTransform;
+use egui::epaint::{
+    self, CircleShape, ClippedShape, Color32, ColorImage, CornerRadius, Galley, ImageData,
+    ImageDelta, Mesh, PathShape, PathStroke, Pos2, Rect, RectShape, Shape, Stroke, StrokeKind,
+    TextShape, TextureId, Vertex,
+};
+use egui::{TextureOptions, TexturesDelta};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read as _, Write as _};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use strobe_remote::desktop::{ControlLayout, Desktop};
+
+/// The egui texture that holds the font atlas: `TextureId::Managed(0)`.
+const FONT: u64 = 0;
+
+/// The most bytes a frame may inflate to: far above a real one (a whole
+/// frame with the font atlas is a few megabytes), and a bound on what a
+/// host could make this computer allocate.
+const MAX_INFLATED: u64 = 96 * 1024 * 1024;
+
+/// The widest texture edge accepted, the font atlas's included.
+const MAX_TEXTURE_EDGE: usize = 8192;
+
+/// How many shapes one frame may hold.
+const MAX_SHAPES: usize = 200_000;
+
+/// How many text layouts the host keeps named before it forgets the ones
+/// the current frame does not use. A readout that changes every frame
+/// makes a new layout every frame.
+const MAX_GALLEYS: usize = 4096;
+
+/// How many raw texture bytes go in one frame before the rest wait for
+/// the next: a frame must stay inside one WebSocket message.
+const TEXTURE_BUDGET: usize = 2 * 1024 * 1024;
+
+/// How often a host whose UI has not changed still sends a frame, so the
+/// controller knows the picture is current rather than paused.
+const KEEPALIVE: Duration = Duration::from_secs(1);
+
+/// One frame of the host's UI.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Frame {
+    /// Forget every text layout and texture from before this frame: a new
+    /// stream, or one started again after a frame was lost.
+    pub reset: bool,
+    /// The host's window, in its points.
+    pub screen: [f32; 2],
+    /// The host's pixels per point: text was laid out for it.
+    pub pixels_per_point: f32,
+    /// The font atlas's size, which glyph positions are measured in.
+    pub font_size: [usize; 2],
+    /// Text layouts named for the first time.
+    pub galleys: Vec<(u32, Arc<Galley>)>,
+    /// Text layouts no longer named.
+    pub forget: Vec<u32>,
+    /// Texture changes, in order, by the host's texture number.
+    pub textures: Vec<(u64, ImageDelta)>,
+    /// Textures gone.
+    pub frees: Vec<u64>,
+    /// What the frame draws, or `None` to keep drawing the last.
+    pub shapes: Option<Vec<Item>>,
+}
+
+/// One shape and the rectangle it is clipped to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Item {
+    pub clip: Rect,
+    /// egui's transform applied after tessellation (a popup scaling in).
+    pub transform: TSTransform,
+    pub piece: Piece,
+}
+
+/// A shape, as the controller needs it. Shapes with nothing that cannot
+/// travel go as themselves; the rest are tessellated at the host into a
+/// [`Piece::Mesh`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Piece {
+    Rect {
+        rect: Rect,
+        corner_radius: CornerRadius,
+        fill: Color32,
+        stroke: Stroke,
+        stroke_kind: StrokeKind,
+        round_to_pixels: Option<bool>,
+        blur_width: f32,
+        /// A texture to fill with and its UV rectangle; the texture is
+        /// `None` when it does not travel (the live preview).
+        brush: Option<(Option<u64>, Rect)>,
+        angle: f32,
+    },
+    Circle {
+        center: Pos2,
+        radius: f32,
+        fill: Color32,
+        stroke: Stroke,
+    },
+    Path {
+        points: Vec<Pos2>,
+        closed: bool,
+        fill: Color32,
+        stroke: Stroke,
+        kind: StrokeKind,
+    },
+    Text {
+        pos: Pos2,
+        galley: u32,
+        underline: Stroke,
+        fallback_color: Color32,
+        override_text_color: Option<Color32>,
+        opacity_factor: f32,
+        angle: f32,
+    },
+    Mesh {
+        /// `None`: untextured (its UVs point at the atlas's white texel).
+        texture: Option<u64>,
+        indices: Vec<u32>,
+        vertices: Vec<Vertex>,
+    },
+}
+
+/// Packs a frame for the wire: postcard, then deflate at its fastest.
+pub(crate) fn encode(frame: &Frame) -> Result<Vec<u8>, String> {
+    let packed = postcard::to_allocvec(frame).map_err(|e| format!("pack: {e}"))?;
+    let mut out = flate2::write::DeflateEncoder::new(
+        Vec::with_capacity(packed.len() / 3),
+        flate2::Compression::fast(),
+    );
+    out.write_all(&packed)
+        .map_err(|e| format!("deflate: {e}"))?;
+    out.finish().map_err(|e| format!("deflate: {e}"))
+}
+
+/// Unpacks a frame, refusing one that inflates past [`MAX_INFLATED`].
+pub(crate) fn decode(body: &[u8]) -> Result<Frame, String> {
+    let mut packed = Vec::new();
+    flate2::read::DeflateDecoder::new(body)
+        .take(MAX_INFLATED + 1)
+        .read_to_end(&mut packed)
+        .map_err(|e| format!("inflate: {e}"))?;
+    if packed.len() as u64 > MAX_INFLATED {
+        return Err("the frame inflates past the limit".into());
+    }
+    postcard::from_bytes(&packed).map_err(|e| format!("unpack: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// The host
+// ---------------------------------------------------------------------------
+
+/// The host's half: watches every UI frame's textures, and while a
+/// controller asks for paint frames, hands each frame to an encoder thread.
+#[derive(Default)]
+pub struct Streamer {
+    /// Every managed texture but the font atlas, as egui last set it: the
+    /// thumbnails. A controller that connects later needs the ones on
+    /// screen, and egui sends each only once.
+    shadow: HashMap<u64, (Arc<ColorImage>, TextureOptions)>,
+    /// The font atlas's options, from the last time egui set it whole.
+    font_options: Option<TextureOptions>,
+    /// The generation the encoder was last given a whole frame for.
+    offered: Option<u64>,
+    worker: Option<Worker>,
+}
+
+impl Streamer {
+    /// Called with every control-window frame's output, before it is
+    /// tessellated. Cheap when no controller asks: the textures are noted
+    /// and nothing else happens.
+    pub fn offer(
+        &mut self,
+        ctx: &egui::Context,
+        frame: (&[ClippedShape], &TexturesDelta, f32),
+        desktop: Option<&Desktop>,
+        layout: ControlLayout,
+    ) {
+        let (shapes, delta, pixels_per_point) = frame;
+        self.note(delta);
+        let Some((desktop, generation)) =
+            desktop.and_then(|desktop| desktop.paint_generation().map(|g| (desktop, g)))
+        else {
+            self.offered = None;
+            self.worker = None;
+            return;
+        };
+        let worker = self
+            .worker
+            .get_or_insert_with(|| Worker::start(desktop.clone()));
+        let screen = ctx.content_rect().size();
+        let whole = self.offered != Some(generation);
+        let start = whole.then(|| Start {
+            atlas: Arc::new(ctx.fonts(|fonts| fonts.image())),
+            atlas_options: self.font_options.unwrap_or(TextureOptions::LINEAR),
+            shadow: self.shadow.clone(),
+        });
+        self.offered = Some(generation);
+        worker.give(Job {
+            generation,
+            start,
+            shapes: shapes.to_vec(),
+            changes: changes_of(delta),
+            frees: frees_of(delta),
+            pixels_per_point,
+            screen: [screen.x, screen.y],
+            font_size: ctx.fonts(|fonts| fonts.font_image_resolution()),
+            layout,
+        });
+    }
+
+    /// Follows egui's texture changes into [`Self::shadow`].
+    fn note(&mut self, delta: &TexturesDelta) {
+        for (id, changes) in &delta.set {
+            let TextureId::Managed(key) = *id else {
+                continue;
+            };
+            for change in changes {
+                let ImageData::Color(image) = &change.image;
+                if key == FONT {
+                    if change.pos.is_none() {
+                        self.font_options = Some(change.options);
+                    }
+                    continue;
+                }
+                match change.pos {
+                    None => {
+                        self.shadow.insert(key, (Arc::clone(image), change.options));
+                    }
+                    Some(pos) => {
+                        if let Some((target, _)) = self.shadow.get_mut(&key) {
+                            blit(Arc::make_mut(target), pos, image);
+                        }
+                    }
+                }
+            }
+        }
+        for id in &delta.free {
+            if let TextureId::Managed(key) = *id {
+                self.shadow.remove(&key);
+            }
+        }
+    }
+}
+
+/// egui's texture changes as a list, managed textures only: the live
+/// preview is a native texture and does not travel (D514).
+fn changes_of(delta: &TexturesDelta) -> Vec<(u64, ImageDelta)> {
+    let mut out = Vec::new();
+    for (id, changes) in &delta.set {
+        if let TextureId::Managed(key) = *id {
+            out.extend(changes.iter().map(|change| (key, change.clone())));
+        }
+    }
+    out
+}
+
+/// The managed textures egui freed.
+fn frees_of(delta: &TexturesDelta) -> Vec<u64> {
+    delta
+        .free
+        .iter()
+        .filter_map(|id| match *id {
+            TextureId::Managed(key) => Some(key),
+            TextureId::User(_) => None,
+        })
+        .collect()
+}
+
+/// Copies `source` into `target` at `pos`, as far as it fits.
+fn blit(target: &mut ColorImage, pos: [usize; 2], source: &ColorImage) {
+    let [width, height] = target.resolution();
+    let [source_width, source_height] = source.resolution();
+    for row in 0..source_height {
+        let y = pos[1] + row;
+        if y >= height {
+            break;
+        }
+        let columns = source_width.min(width.saturating_sub(pos[0]));
+        let from = row * source_width;
+        let to = y * width + pos[0];
+        if let (Some(dst), Some(src)) = (
+            target.pixels_mut().get_mut(to..to + columns),
+            source.pixels().get(from..from + columns),
+        ) {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+/// What a whole frame starts from: every texture as it is now.
+struct Start {
+    atlas: Arc<ColorImage>,
+    atlas_options: TextureOptions,
+    shadow: HashMap<u64, (Arc<ColorImage>, TextureOptions)>,
+}
+
+/// One UI frame for the encoder.
+struct Job {
+    generation: u64,
+    start: Option<Start>,
+    shapes: Vec<ClippedShape>,
+    /// egui's texture changes, by managed texture, each texture's in order.
+    changes: Vec<(u64, ImageDelta)>,
+    frees: Vec<u64>,
+    pixels_per_point: f32,
+    screen: [f32; 2],
+    font_size: [usize; 2],
+    layout: ControlLayout,
+}
+
+impl Job {
+    /// Folds a later frame into this one, which the encoder has yet to
+    /// take: its shapes replace these, and its texture changes follow.
+    fn then(&mut self, later: Self) {
+        if later.start.is_some() || later.generation != self.generation {
+            *self = later;
+            return;
+        }
+        self.changes.extend(later.changes);
+        self.frees.extend(later.frees);
+        self.shapes = later.shapes;
+        self.pixels_per_point = later.pixels_per_point;
+        self.screen = later.screen;
+        self.font_size = later.font_size;
+        self.layout = later.layout;
+    }
+}
+
+/// The encoder thread and the one job waiting for it.
+struct Worker {
+    shared: Arc<(Mutex<Slot>, Condvar)>,
+}
+
+#[derive(Default)]
+struct Slot {
+    job: Option<Job>,
+    stop: bool,
+}
+
+impl Worker {
+    fn start(desktop: Desktop) -> Self {
+        let shared = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
+        let theirs = Arc::clone(&shared);
+        let spawned = std::thread::Builder::new()
+            .name("desktop paint".into())
+            .spawn(move || encode_loop(&theirs, &desktop));
+        if let Err(error) = spawned {
+            log::warn!("desktop paint: the encoder did not start: {error}");
+        }
+        Self { shared }
+    }
+
+    /// Hands over a frame, folding it into one the encoder has not taken.
+    fn give(&self, job: Job) {
+        let (slot, ready) = &*self.shared;
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        match slot.job.as_mut() {
+            Some(waiting) => waiting.then(job),
+            None => slot.job = Some(job),
+        }
+        ready.notify_one();
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let (slot, ready) = &*self.shared;
+        slot.lock().unwrap_or_else(PoisonError::into_inner).stop = true;
+        ready.notify_one();
+    }
+}
+
+fn encode_loop(shared: &(Mutex<Slot>, Condvar), desktop: &Desktop) {
+    let (slot, ready) = shared;
+    let mut encoder = Encoder::default();
+    loop {
+        let job = {
+            let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if slot.stop {
+                    return;
+                }
+                if let Some(job) = slot.job.take() {
+                    break Some(job);
+                }
+                let (next, waited) = ready
+                    .wait_timeout(slot, KEEPALIVE)
+                    .unwrap_or_else(PoisonError::into_inner);
+                slot = next;
+                if waited.timed_out() && slot.job.is_none() && !slot.stop {
+                    break None;
+                }
+            }
+        };
+        let frames = match job {
+            Some(job) => encoder.frames(job),
+            None => encoder.keepalive(),
+        };
+        for (frame, layout) in frames {
+            let Some(generation) = encoder.generation else {
+                break;
+            };
+            match encode(&frame) {
+                Ok(body) => {
+                    if !desktop.publish_paint(generation, &body, layout) {
+                        // The bridge moved on: the next job starts whole.
+                        encoder.generation = None;
+                        break;
+                    }
+                }
+                Err(error) => {
+                    log::warn!("desktop paint: a frame did not encode: {error}");
+                    encoder.generation = None;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// What the encoder knows the controller has, for one generation.
+#[derive(Default)]
+struct Encoder {
+    generation: Option<u64>,
+    /// Text layouts named, by where they live: egui keeps a layout that
+    /// did not change from one frame to the next, so the same address is
+    /// the same text.
+    galleys: HashMap<usize, (u32, Arc<Galley>)>,
+    next_galley: u32,
+    /// Every texture as it is now, and the ones the controller has.
+    known: HashMap<u64, (Arc<ColorImage>, TextureOptions)>,
+    sent: HashSet<u64>,
+    /// The last shapes sent, packed, to tell an unchanged frame.
+    last_shapes: Vec<u8>,
+    last_sent: Option<Instant>,
+}
+
+impl Encoder {
+    /// The frames that carry `job`: usually one, more when textures are
+    /// too many for one; none when nothing changed.
+    fn frames(&mut self, job: Job) -> Vec<(Frame, ControlLayout)> {
+        let mut head = Frame {
+            screen: job.screen,
+            pixels_per_point: job.pixels_per_point,
+            font_size: job.font_size,
+            ..Frame::default()
+        };
+        if let Some(start) = job.start {
+            self.galleys.clear();
+            self.sent.clear();
+            self.known = start.shadow;
+            self.last_shapes.clear();
+            self.generation = Some(job.generation);
+            head.reset = true;
+            head.textures.push((
+                FONT,
+                ImageDelta::full(ImageData::Color(start.atlas), start.atlas_options),
+            ));
+            self.sent.insert(FONT);
+        }
+        if self.generation != Some(job.generation) {
+            // A frame for a generation this encoder never started: the
+            // whole frame it needs is on its way.
+            return Vec::new();
+        }
+        let mut textures = Vec::new();
+        for (key, change) in job.changes {
+            if key != FONT {
+                let ImageData::Color(image) = &change.image;
+                match change.pos {
+                    None => {
+                        self.known.insert(key, (Arc::clone(image), change.options));
+                    }
+                    Some(pos) => {
+                        if let Some((target, _)) = self.known.get_mut(&key) {
+                            blit(Arc::make_mut(target), pos, image);
+                        }
+                    }
+                }
+            }
+            if self.sent.contains(&key) && !head.reset {
+                textures.push((key, change));
+            }
+        }
+        for key in job.frees {
+            self.known.remove(&key);
+            if self.sent.remove(&key) {
+                head.frees.push(key);
+            }
+        }
+        let mut tessellator = epaint::Tessellator::new(
+            job.pixels_per_point,
+            epaint::TessellationOptions::default(),
+            job.font_size,
+            Vec::new(),
+        );
+        let mut pieces = Vec::with_capacity(job.shapes.len());
+        let mut used = HashSet::new();
+        let mut wanted = Vec::new();
+        for clipped in job.shapes {
+            let ClippedShape {
+                clip_rect,
+                shape,
+                transform_after_tessellation,
+            } = clipped;
+            tessellator.set_clip_rect(clip_rect);
+            self.flatten(
+                shape,
+                (clip_rect, transform_after_tessellation),
+                &mut tessellator,
+                Gather {
+                    pieces: &mut pieces,
+                    galleys: &mut head.galleys,
+                    used: &mut used,
+                    wanted: &mut wanted,
+                },
+            );
+        }
+        // Textures shapes now use that the controller does not have.
+        for key in wanted {
+            if self.sent.contains(&key) {
+                continue;
+            }
+            if let Some((image, options)) = self.known.get(&key) {
+                textures.push((
+                    key,
+                    ImageDelta::full(ImageData::Color(Arc::clone(image)), *options),
+                ));
+                self.sent.insert(key);
+            }
+        }
+        if self.galleys.len() > MAX_GALLEYS {
+            self.galleys.retain(|_, (id, _)| {
+                let keep = used.contains(id);
+                if !keep {
+                    head.forget.push(*id);
+                }
+                keep
+            });
+        }
+        let packed = postcard::to_allocvec(&pieces).unwrap_or_default();
+        let changed = packed != self.last_shapes;
+        if !changed
+            && !head.reset
+            && head.galleys.is_empty()
+            && head.forget.is_empty()
+            && head.frees.is_empty()
+            && textures.is_empty()
+        {
+            if self
+                .last_sent
+                .is_some_and(|sent| sent.elapsed() < KEEPALIVE)
+            {
+                return Vec::new();
+            }
+            self.last_sent = Some(Instant::now());
+            return vec![(head, ControlLayout::default())];
+        }
+        self.last_shapes = packed;
+        self.last_sent = Some(Instant::now());
+        // Textures go first, as many to a frame as fit the budget; the
+        // last frame carries the shapes that use them.
+        let mut frames = Vec::new();
+        let mut budget = 0;
+        for (key, change) in textures {
+            let bytes =
+                change.image.bytes_per_pixel() * change.image.width() * change.image.height();
+            if budget > 0 && budget + bytes > TEXTURE_BUDGET {
+                let carried = Frame {
+                    screen: head.screen,
+                    pixels_per_point: head.pixels_per_point,
+                    font_size: head.font_size,
+                    reset: std::mem::take(&mut head.reset),
+                    galleys: Vec::new(),
+                    forget: Vec::new(),
+                    textures: std::mem::take(&mut head.textures),
+                    frees: Vec::new(),
+                    shapes: None,
+                };
+                frames.push((carried, ControlLayout::default()));
+                budget = 0;
+            }
+            budget += bytes;
+            head.textures.push((key, change));
+        }
+        head.shapes = Some(pieces);
+        frames.push((head, job.layout));
+        frames
+    }
+
+    /// A frame that changes nothing, so the controller knows the host is
+    /// there; none before the first whole frame.
+    fn keepalive(&mut self) -> Vec<(Frame, ControlLayout)> {
+        if self.generation.is_none() {
+            return Vec::new();
+        }
+        self.last_sent = Some(Instant::now());
+        vec![(Frame::default(), ControlLayout::default())]
+    }
+
+    /// Turns one egui shape into pieces.
+    fn flatten(
+        &mut self,
+        shape: Shape,
+        clip: (Rect, TSTransform),
+        tessellator: &mut epaint::Tessellator,
+        out: Gather<'_>,
+    ) {
+        let Gather {
+            pieces,
+            galleys,
+            used,
+            wanted,
+        } = out;
+        let mut texture = |id: TextureId, wanted: &mut Vec<u64>| match id {
+            TextureId::Managed(key) => {
+                wanted.push(key);
+                Some(key)
+            }
+            TextureId::User(_) => None,
+        };
+        let piece = match shape {
+            Shape::Noop | Shape::Callback(_) => return,
+            Shape::Vec(shapes) => {
+                for shape in shapes {
+                    self.flatten(
+                        shape,
+                        clip,
+                        tessellator,
+                        Gather {
+                            pieces: &mut *pieces,
+                            galleys: &mut *galleys,
+                            used: &mut *used,
+                            wanted: &mut *wanted,
+                        },
+                    );
+                }
+                return;
+            }
+            Shape::Rect(rect) => Piece::Rect {
+                rect: rect.rect,
+                corner_radius: rect.corner_radius,
+                fill: rect.fill,
+                stroke: rect.stroke,
+                stroke_kind: rect.stroke_kind,
+                round_to_pixels: rect.round_to_pixels,
+                blur_width: rect.blur_width,
+                brush: rect
+                    .brush
+                    .as_ref()
+                    .map(|brush| (texture(brush.fill_texture_id, wanted), brush.uv)),
+                angle: rect.angle,
+            },
+            Shape::LineSegment { points, stroke } => Piece::Path {
+                points: points.to_vec(),
+                closed: false,
+                fill: Color32::TRANSPARENT,
+                stroke,
+                kind: StrokeKind::Middle,
+            },
+            Shape::Circle(circle) => Piece::Circle {
+                center: circle.center,
+                radius: circle.radius,
+                fill: circle.fill,
+                stroke: circle.stroke,
+            },
+            Shape::Path(path) => match path.stroke.color {
+                epaint::ColorMode::Solid(color) => Piece::Path {
+                    points: path.points,
+                    closed: path.closed,
+                    fill: path.fill,
+                    stroke: Stroke::new(path.stroke.width, color),
+                    kind: path.stroke.kind,
+                },
+                epaint::ColorMode::UV(_) => {
+                    mesh_piece(Shape::Path(path), tessellator, &mut texture, wanted)
+                }
+            },
+            Shape::Text(text) => {
+                let at = Arc::as_ptr(&text.galley) as usize;
+                let id = match self.galleys.get(&at) {
+                    Some((id, _)) => *id,
+                    None => {
+                        let id = self.next_galley;
+                        self.next_galley = self.next_galley.wrapping_add(1);
+                        self.galleys.insert(at, (id, Arc::clone(&text.galley)));
+                        galleys.push((id, Arc::clone(&text.galley)));
+                        id
+                    }
+                };
+                used.insert(id);
+                wanted.push(FONT);
+                Piece::Text {
+                    pos: text.pos,
+                    galley: id,
+                    underline: text.underline,
+                    fallback_color: text.fallback_color,
+                    override_text_color: text.override_text_color,
+                    opacity_factor: text.opacity_factor,
+                    angle: text.angle,
+                }
+            }
+            Shape::Mesh(mesh) => Piece::Mesh {
+                texture: texture(mesh.texture_id, wanted),
+                indices: mesh.indices.clone(),
+                vertices: mesh.vertices.clone(),
+            },
+            shape @ (Shape::Ellipse(_)
+            | Shape::Band(_)
+            | Shape::QuadraticBezier(_)
+            | Shape::CubicBezier(_)
+            | Shape::Clear(_)) => mesh_piece(shape, tessellator, &mut texture, wanted),
+        };
+        pieces.push(Item {
+            clip: clip.0,
+            transform: clip.1,
+            piece,
+        });
+    }
+}
+
+/// Where [`Encoder::flatten`] puts what it finds.
+struct Gather<'a> {
+    pieces: &'a mut Vec<Item>,
+    /// Layouts named for the first time in this frame.
+    galleys: &'a mut Vec<(u32, Arc<Galley>)>,
+    /// Layouts this frame uses.
+    used: &'a mut HashSet<u32>,
+    /// Textures this frame uses.
+    wanted: &'a mut Vec<u64>,
+}
+
+/// Tessellates a shape that does not travel as itself.
+fn mesh_piece(
+    shape: Shape,
+    tessellator: &mut epaint::Tessellator,
+    texture: &mut impl FnMut(TextureId, &mut Vec<u64>) -> Option<u64>,
+    wanted: &mut Vec<u64>,
+) -> Piece {
+    let mut mesh = Mesh::default();
+    tessellator.tessellate_shape(shape, &mut mesh);
+    Piece::Mesh {
+        texture: texture(mesh.texture_id, wanted),
+        indices: mesh.indices,
+        vertices: mesh.vertices,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The controller
+// ---------------------------------------------------------------------------
+
+/// The controller's half: what the host sent so far, turned back into
+/// egui shapes, and drawn into a rectangle of its own window.
+#[derive(Default)]
+pub struct Canvas {
+    galleys: HashMap<u32, Arc<Galley>>,
+    textures: HashMap<u64, (egui::TextureHandle, [usize; 2])>,
+    items: Vec<Item>,
+    screen: [f32; 2],
+    pixels_per_point: f32,
+    font_size: [usize; 2],
+    /// The revision of the last frame that drew something.
+    revision: Option<u64>,
+    /// The frame, tessellated and placed for the rectangle it was drawn
+    /// into last, which most frames reuse.
+    meshes: Vec<(Rect, Arc<Mesh>)>,
+    placed: Option<(Rect, u64)>,
+}
+
+impl Canvas {
+    /// Whether a frame has arrived to draw.
+    pub fn ready(&self) -> bool {
+        self.revision.is_some() && self.screen.iter().all(|edge| *edge > 0.0)
+    }
+
+    /// The revision of the frame drawn: its control rows come under it.
+    pub fn revision(&self) -> Option<u64> {
+        self.revision
+    }
+
+    /// The host's window in its points.
+    pub fn screen(&self) -> [f32; 2] {
+        self.screen
+    }
+
+    /// Forgets everything: a new session.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Takes one frame, in order. An error means the stream is broken
+    /// (a frame referred to something never sent) and must start again.
+    pub(crate) fn apply(
+        &mut self,
+        ctx: &egui::Context,
+        revision: u64,
+        frame: Frame,
+    ) -> Result<(), String> {
+        if frame.reset {
+            self.galleys.clear();
+            self.textures.clear();
+            self.items.clear();
+            self.revision = None;
+            self.placed = None;
+        }
+        for key in frame.frees {
+            self.textures.remove(&key);
+        }
+        for id in frame.forget {
+            self.galleys.remove(&id);
+        }
+        for (key, change) in frame.textures {
+            self.texture(ctx, key, change)?;
+        }
+        for (id, galley) in frame.galleys {
+            if !galley_valid(&galley) {
+                return Err("a text layout is not valid".into());
+            }
+            self.galleys.insert(id, galley);
+        }
+        if frame.font_size.iter().all(|edge| *edge > 0) {
+            self.font_size = frame.font_size;
+        }
+        if frame.pixels_per_point.is_finite() && frame.pixels_per_point > 0.0 {
+            self.pixels_per_point = frame.pixels_per_point;
+        }
+        if frame
+            .screen
+            .iter()
+            .all(|edge| edge.is_finite() && *edge > 0.0)
+        {
+            self.screen = frame.screen;
+        }
+        if let Some(items) = frame.shapes {
+            if items.len() > MAX_SHAPES {
+                return Err("too many shapes".into());
+            }
+            self.items = items;
+            self.revision = Some(revision);
+            self.placed = None;
+        }
+        Ok(())
+    }
+
+    /// Applies one texture change, refusing one that does not fit.
+    fn texture(&mut self, ctx: &egui::Context, key: u64, change: ImageDelta) -> Result<(), String> {
+        let ImageData::Color(image) = &change.image;
+        let [width, height] = image.resolution();
+        if width == 0
+            || height == 0
+            || width > MAX_TEXTURE_EDGE
+            || height > MAX_TEXTURE_EDGE
+            || image.pixels().len() != width * height
+        {
+            return Err("a texture is not valid".into());
+        }
+        match change.pos {
+            None => match self.textures.get_mut(&key) {
+                Some((handle, size)) => {
+                    handle.set(Arc::clone(image), change.options);
+                    *size = [width, height];
+                }
+                None => {
+                    let handle = ctx.load_texture(
+                        format!("host texture {key}"),
+                        Arc::clone(image),
+                        change.options,
+                    );
+                    self.textures.insert(key, (handle, [width, height]));
+                }
+            },
+            Some([x, y]) => {
+                let Some((handle, [full_width, full_height])) = self.textures.get_mut(&key) else {
+                    return Err("a change to a texture never sent".into());
+                };
+                if x + width > *full_width || y + height > *full_height {
+                    return Err("a texture change outside its texture".into());
+                }
+                handle.set_partial([x, y], Arc::clone(image), change.options);
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws the frame into `rect`, scaled from the host's points.
+    pub fn paint(&mut self, painter: &egui::Painter, rect: Rect) {
+        let Some(revision) = self.revision else {
+            return;
+        };
+        if self.placed != Some((rect, revision)) {
+            self.meshes = self.place(rect);
+            self.placed = Some((rect, revision));
+        }
+        for (clip, mesh) in &self.meshes {
+            painter
+                .with_clip_rect(*clip)
+                .add(Shape::Mesh(Arc::clone(mesh)));
+        }
+    }
+
+    /// Tessellates the frame as the host would, then moves and scales it
+    /// into `rect`.
+    fn place(&self, rect: Rect) -> Vec<(Rect, Arc<Mesh>)> {
+        let [host_width, _] = self.screen;
+        let Some(font) = self.textures.get(&FONT).map(|(handle, _)| handle.id()) else {
+            return Vec::new();
+        };
+        if host_width <= 0.0 || self.font_size.contains(&0) {
+            return Vec::new();
+        }
+        let scale = rect.width() / host_width;
+        let offset = rect.min.to_vec2();
+        let shapes: Vec<ClippedShape> = self
+            .items
+            .iter()
+            .filter_map(|item| {
+                self.shape(&item.piece, font).map(|shape| ClippedShape {
+                    clip_rect: item.clip,
+                    shape,
+                    transform_after_tessellation: item.transform,
+                })
+            })
+            .collect();
+        let mut tessellator = epaint::Tessellator::new(
+            self.pixels_per_point,
+            epaint::TessellationOptions::default(),
+            self.font_size,
+            Vec::new(),
+        );
+        tessellator
+            .tessellate_shapes(shapes)
+            .into_iter()
+            .filter_map(|primitive| match primitive.primitive {
+                epaint::Primitive::Mesh(mut mesh) => {
+                    if mesh.texture_id == TextureId::default() {
+                        mesh.texture_id = font;
+                    }
+                    for vertex in &mut mesh.vertices {
+                        vertex.pos = Pos2::new(
+                            vertex.pos.x * scale + offset.x,
+                            vertex.pos.y * scale + offset.y,
+                        );
+                    }
+                    let clip = Rect::from_min_max(
+                        (primitive.clip_rect.min.to_vec2() * scale + offset).to_pos2(),
+                        (primitive.clip_rect.max.to_vec2() * scale + offset).to_pos2(),
+                    )
+                    .intersect(rect);
+                    Some((clip, Arc::new(mesh)))
+                }
+                epaint::Primitive::Callback(_) | epaint::Primitive::Clear(_) => None,
+            })
+            .collect()
+    }
+
+    /// One piece as an egui shape, with this computer's textures, or
+    /// `None` when it names a layout this side does not have.
+    fn shape(&self, piece: &Piece, font: TextureId) -> Option<Shape> {
+        let texture = |key: u64| {
+            if key == FONT {
+                Some(font)
+            } else {
+                self.textures.get(&key).map(|(handle, _)| handle.id())
+            }
+        };
+        Some(match piece {
+            Piece::Rect {
+                rect,
+                corner_radius,
+                fill,
+                stroke,
+                stroke_kind,
+                round_to_pixels,
+                blur_width,
+                brush,
+                angle,
+            } => {
+                let mut shape = RectShape::new(*rect, *corner_radius, *fill, *stroke, *stroke_kind);
+                shape.round_to_pixels = *round_to_pixels;
+                shape.blur_width = *blur_width;
+                shape.angle = *angle;
+                match brush {
+                    Some((Some(key), uv)) => match texture(*key) {
+                        Some(id) => {
+                            shape.brush = Some(Arc::new(epaint::Brush {
+                                fill_texture_id: id,
+                                uv: *uv,
+                            }));
+                        }
+                        // Not here yet: a dark fill until it is.
+                        None => shape.fill = Color32::from_gray(24),
+                    },
+                    // The live preview does not travel (D514).
+                    Some((None, _)) => shape.fill = Color32::from_gray(16),
+                    None => {}
+                }
+                Shape::Rect(shape)
+            }
+            Piece::Circle {
+                center,
+                radius,
+                fill,
+                stroke,
+            } => Shape::Circle(CircleShape {
+                center: *center,
+                radius: *radius,
+                fill: *fill,
+                stroke: *stroke,
+            }),
+            Piece::Path {
+                points,
+                closed,
+                fill,
+                stroke,
+                kind,
+            } => Shape::Path(PathShape {
+                points: points.clone(),
+                closed: *closed,
+                fill: *fill,
+                stroke: PathStroke {
+                    width: stroke.width,
+                    color: epaint::ColorMode::Solid(stroke.color),
+                    kind: *kind,
+                },
+            }),
+            Piece::Text {
+                pos,
+                galley,
+                underline,
+                fallback_color,
+                override_text_color,
+                opacity_factor,
+                angle,
+            } => Shape::Text(TextShape {
+                pos: *pos,
+                galley: Arc::clone(self.galleys.get(galley)?),
+                underline: *underline,
+                fallback_color: *fallback_color,
+                override_text_color: *override_text_color,
+                opacity_factor: *opacity_factor,
+                angle: *angle,
+            }),
+            Piece::Mesh {
+                texture: key,
+                indices,
+                vertices,
+            } => {
+                let mesh = Mesh {
+                    indices: indices.clone(),
+                    vertices: vertices.clone(),
+                    texture_id: match key {
+                        Some(key) => texture(*key)?,
+                        None => font,
+                    },
+                };
+                if !mesh.is_valid() {
+                    return None;
+                }
+                Shape::Mesh(Arc::new(mesh))
+            }
+        })
+    }
+}
+
+/// Whether a layout from the host can be tessellated without reading past
+/// its own meshes.
+fn galley_valid(galley: &Galley) -> bool {
+    galley.rows.iter().all(|row| {
+        let mesh = &row.visuals.mesh;
+        mesh.is_valid()
+            && row.visuals.glyph_vertex_range.end <= mesh.vertices.len()
+            && mesh.vertices.len() < 1 << 24
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    /// What one UI pass of a small window hands the stream.
+    struct Pass {
+        shapes: Vec<ClippedShape>,
+        changes: Vec<(u64, ImageDelta)>,
+        frees: Vec<u64>,
+        pixels_per_point: f32,
+    }
+
+    /// One UI pass of a small window, as the host's egui makes it.
+    fn pass(ctx: &egui::Context, text: &str) -> Pass {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.heading(text);
+            ui.label("A label that stays the same");
+            let _ = ui.button("Press");
+            ui.painter()
+                .circle_filled(Pos2::new(50.0, 250.0), 12.0, Color32::RED);
+        });
+        let pass = Pass {
+            shapes: std::mem::take(&mut output.shapes),
+            changes: changes_of(&output.textures_delta),
+            frees: frees_of(&output.textures_delta),
+            pixels_per_point: output.pixels_per_point,
+        };
+        output.textures_delta.clear();
+        pass
+    }
+
+    /// A controller's egui after its first pass, its own textures handled.
+    fn controller() -> egui::Context {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        ctx
+    }
+
+    /// The encoder as the stream drives it, without its thread.
+    fn job(ctx: &egui::Context, output: &Pass, generation: u64, start: bool) -> Job {
+        Job {
+            generation,
+            start: start.then(|| Start {
+                atlas: Arc::new(ctx.fonts(|fonts| fonts.image())),
+                atlas_options: TextureOptions::LINEAR,
+                shadow: HashMap::new(),
+            }),
+            shapes: output.shapes.clone(),
+            changes: output.changes.clone(),
+            frees: output.frees.clone(),
+            pixels_per_point: output.pixels_per_point,
+            screen: [400.0, 300.0],
+            font_size: ctx.fonts(|fonts| fonts.font_image_resolution()),
+            layout: ControlLayout::default(),
+        }
+    }
+
+    #[test]
+    fn a_frame_survives_the_wire_and_draws_the_same_shapes_at_the_controller() -> Result<()> {
+        let host = egui::Context::default();
+        let output = pass(&host, "Strobe");
+        let mut encoder = Encoder::default();
+        let frames = encoder.frames(job(&host, &output, 1, true));
+        assert_eq!(frames.len(), 1, "one frame carries a small window");
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        for (index, (frame, _)) in frames.into_iter().enumerate() {
+            let body = encode(&frame).map_err(anyhow::Error::msg)?;
+            let back = decode(&body).map_err(anyhow::Error::msg)?;
+            assert!(back == frame, "the frame comes back as it went");
+            canvas
+                .apply(&controller, index as u64 + 1, back)
+                .map_err(anyhow::Error::msg)?;
+        }
+        assert!(canvas.ready(), "the controller has a frame to draw");
+        assert_eq!(canvas.screen(), [400.0, 300.0], "the host's size");
+        let placed = canvas.place(Rect::from_min_size(
+            Pos2::new(10.0, 20.0),
+            egui::vec2(200.0, 150.0),
+        ));
+        assert!(!placed.is_empty(), "it tessellates to meshes");
+        let inside = placed.iter().all(|(clip, mesh)| {
+            mesh.vertices
+                .iter()
+                .all(|vertex| clip.expand(2.0).contains(vertex.pos) || !clip.is_positive())
+        });
+        assert!(
+            inside,
+            "every vertex lands in its clip, scaled by half and moved"
+        );
+        let text = canvas
+            .items
+            .iter()
+            .filter(|item| matches!(item.piece, Piece::Text { .. }))
+            .count();
+        assert!(
+            text >= 3,
+            "the heading, the label and the button's text: {text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unchanged_ui_sends_nothing_and_a_changed_label_sends_only_its_layout() -> Result<()> {
+        let host = egui::Context::default();
+        let first = pass(&host, "Strobe");
+        let mut encoder = Encoder::default();
+        let whole = encoder.frames(job(&host, &first, 1, true));
+        let named = whole
+            .iter()
+            .map(|(frame, _)| frame.galleys.len())
+            .sum::<usize>();
+        assert!(named >= 3, "the first frame names every layout: {named}");
+        let same = pass(&host, "Strobe");
+        assert!(
+            encoder.frames(job(&host, &same, 1, false)).is_empty(),
+            "the same UI again is not sent"
+        );
+        let changed = pass(&host, "Strobe live");
+        let frames = encoder.frames(job(&host, &changed, 1, false));
+        assert_eq!(frames.len(), 1, "a change is one frame");
+        let (frame, _) = frames.first().ok_or_else(|| anyhow::anyhow!("no frame"))?;
+        assert!(!frame.reset, "it builds on the last");
+        assert_eq!(frame.galleys.len(), 1, "only the changed heading is new");
+        let small = encode(frame).map_err(anyhow::Error::msg)?.len();
+        let mut big = 0;
+        for (frame, _) in &whole {
+            big += encode(frame).map_err(anyhow::Error::msg)?.len();
+        }
+        assert!(
+            small * 4 < big,
+            "a change costs a fraction of the whole: {small} of {big}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_frame_for_another_generation_waits_for_its_whole_frame() {
+        let host = egui::Context::default();
+        let output = pass(&host, "Strobe");
+        let mut encoder = Encoder::default();
+        assert!(
+            encoder.frames(job(&host, &output, 3, false)).is_empty(),
+            "nothing builds on a stream never started"
+        );
+        let frames = encoder.frames(job(&host, &output, 3, true));
+        assert!(
+            frames.first().is_some_and(|(frame, _)| frame.reset),
+            "the whole frame starts it"
+        );
+    }
+
+    #[test]
+    fn the_controller_refuses_what_would_read_past_its_textures() -> Result<()> {
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let image = Arc::new(ColorImage::new([4, 4], vec![Color32::WHITE; 16]));
+        let partial = Frame {
+            textures: vec![(
+                7,
+                ImageDelta::partial(
+                    [0, 0],
+                    ImageData::Color(Arc::clone(&image)),
+                    TextureOptions::LINEAR,
+                ),
+            )],
+            ..Frame::default()
+        };
+        assert!(
+            canvas.apply(&controller, 1, partial).is_err(),
+            "a change to a texture never sent"
+        );
+        let whole = Frame {
+            textures: vec![(
+                7,
+                ImageDelta::full(ImageData::Color(image), TextureOptions::LINEAR),
+            )],
+            ..Frame::default()
+        };
+        canvas
+            .apply(&controller, 2, whole)
+            .map_err(anyhow::Error::msg)?;
+        let outside = Frame {
+            textures: vec![(
+                7,
+                ImageDelta::partial(
+                    [2, 2],
+                    ImageData::Color(Arc::new(ColorImage::new([4, 4], vec![Color32::BLACK; 16]))),
+                    TextureOptions::LINEAR,
+                ),
+            )],
+            ..Frame::default()
+        };
+        assert!(
+            canvas.apply(&controller, 3, outside).is_err(),
+            "a change that spills out of its texture"
+        );
+        // An image whose size and pixels disagree, as a host could send.
+        let honest = serde_json::to_string(&ColorImage::new([1, 1], vec![Color32::WHITE]))?;
+        let lie: ColorImage = serde_json::from_str(&honest.replacen("[1,1]", "[100,100]", 1))?;
+        assert_eq!(lie.resolution(), [100, 100], "the lie decodes");
+        let lying = Frame {
+            textures: vec![(
+                8,
+                ImageDelta::full(ImageData::Color(Arc::new(lie)), TextureOptions::LINEAR),
+            )],
+            ..Frame::default()
+        };
+        assert!(
+            canvas.apply(&controller, 4, lying).is_err(),
+            "an image whose pixels do not fill its size"
+        );
+        assert!(decode(&[0xde, 0xad]).is_err(), "garbage is not a frame");
+        Ok(())
+    }
+
+    #[test]
+    fn a_thumbnail_is_sent_when_a_shape_first_needs_it_and_then_not_again() {
+        let host = egui::Context::default();
+        let output = pass(&host, "Strobe");
+        let mut encoder = Encoder::default();
+        let mut start = job(&host, &output, 1, true);
+        let picture = Arc::new(ColorImage::new([2, 2], vec![Color32::BLUE; 4]));
+        if let Some(start) = start.start.as_mut() {
+            start
+                .shadow
+                .insert(5, (Arc::clone(&picture), TextureOptions::LINEAR));
+        }
+        let frames = encoder.frames(start);
+        let sent_early = frames
+            .iter()
+            .any(|(frame, _)| frame.textures.iter().any(|(key, _)| *key == 5));
+        assert!(!sent_early, "a thumbnail nothing shows stays at the host");
+        let mut with_picture = job(&host, &output, 1, false);
+        with_picture.shapes.push(ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            transform_after_tessellation: TSTransform::IDENTITY,
+            shape: Shape::image(
+                TextureId::Managed(5),
+                Rect::from_min_size(Pos2::ZERO, egui::vec2(20.0, 20.0)),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            ),
+        });
+        let frames = encoder.frames(with_picture);
+        let sent = frames
+            .iter()
+            .filter(|(frame, _)| frame.textures.iter().any(|(key, _)| *key == 5))
+            .count();
+        assert_eq!(sent, 1, "sent with the frame that shows it");
+        let mut again = job(&host, &output, 1, false);
+        again.shapes.push(ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            transform_after_tessellation: TSTransform::IDENTITY,
+            shape: Shape::image(
+                TextureId::Managed(5),
+                Rect::from_min_size(Pos2::new(5.0, 5.0), egui::vec2(20.0, 20.0)),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            ),
+        });
+        let frames = encoder.frames(again);
+        assert!(
+            frames
+                .iter()
+                .all(|(frame, _)| frame.textures.iter().all(|(key, _)| *key != 5)),
+            "and not again"
+        );
+    }
+}

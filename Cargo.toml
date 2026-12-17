@@ -128,6 +128,10 @@ openxr = { version = "0.23", default-features = false, features = ["loaded"] }
 # Decoding the desktop remote's JPEG frames (D275). Already in the tree
 # through ureq, so it adds no crate.
 base64 = "0.23"
+# The desktop paint stream (D870): the host's UI as drawing data, packed with
+# postcard and deflated with flate2 (already in the graph through png).
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+flate2 = "1.1"
 
 # The GL stack. glow is the bindings; glutin creates the context — natively
 # (WGL / GLX / EGL / CGL) or through ANGLE's libEGL on Windows, which is the

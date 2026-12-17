@@ -336,7 +336,12 @@ which backend proved a claim.
   revocation and unchanged phone permissions; Windows RX 580 native GL
   captures verify the connection form and viewer layouts. Next: two physical
   desktops over Wi-Fi, loss/sleep/minimized-window behavior and a T480
-  streaming soak. The raster UI stream is capped at 5 Hz; see USER_GUIDE.md.
+  streaming soak. The raster UI stream was capped at 5 Hz; since D870
+  (2026-12-17) the host sends its UI as drawing data instead (shapes, text
+  layouts sent once, textures when first used, nothing for an unchanged
+  frame), laid out at the controller's own viewer size and drawn there 1:1
+  at up to 30 Hz, with the JPEG kept for older hosts. Next: measure the lag
+  and bandwidth between two machines (T480 and LIGHTNING).
   Review hardening (2026-10-14): desktop grants end with the switch and are
   never saved, a remote cannot pair devices or open listeners, capture is a
   fenced asynchronous readback, and clipboard text flows only when asked.

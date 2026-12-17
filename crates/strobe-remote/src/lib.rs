@@ -179,6 +179,21 @@ pub enum ClientMessage {
     /// a host from before D513 answers `invalid_request`, and the
     /// controller carries on with the window alone.
     DesktopControlsOpen {},
+    /// The desktop lease holder asks for the host's UI as drawing data
+    /// (D870): the host stops sending pictures and sends binary paint
+    /// frames instead, the first a whole one. Asking again starts again
+    /// with a whole frame. A host from before D870 answers
+    /// `invalid_request`, and the controller keeps the pictures.
+    DesktopPaintOpen {},
+    /// The size, in points, a controller taking paint frames has to show
+    /// the host's UI in (D870). The host lays its UI out at that size while
+    /// it is controlled, so the controller draws it as it is rather than
+    /// shrunk to fit. Sent again when it changes.
+    DesktopViewport {
+        /// Width and height in points, each from 200 up to the desktop
+        /// image limit.
+        size: [f32; 2],
+    },
     /// Changes the controller made to controls it draws itself (D513).
     DesktopControl {
         /// A bounded batch, applied in order.
@@ -511,7 +526,8 @@ pub fn decode_client(text: &str) -> Result<ClientMessage, ErrorCode> {
         ClientMessage::RequestDesktop { name } => trust::valid_controller_id(name),
         ClientMessage::RequestPair { name } => valid_device_name(name),
         ClientMessage::TrustProof { response } => trust::valid_hex_block(response),
-        ClientMessage::DesktopControlsOpen {} => true,
+        ClientMessage::DesktopControlsOpen {} | ClientMessage::DesktopPaintOpen {} => true,
+        ClientMessage::DesktopViewport { size } => desktop::valid_viewport(*size),
         ClientMessage::DesktopControl { edits } => desktop::valid_edits(edits),
         ClientMessage::PerfOpen {} | ClientMessage::PerfClose {} => true,
         ClientMessage::ShowOpen {}
@@ -812,6 +828,37 @@ mod tests {
         r#"{"type":"desktop_controls","revision":4,"banks":[{"id":7,"title":"Acid Mirror","defs":[{"NAME":"speed","TYPE":"slider"}],"values":[[0.5,0.5,0.5]]}]}"#,
         r#"{"type":"desktop_controls","revision":5,"banks":[{"id":7,"title":"Acid Mirror","values":[[0.75,0.75,0.75]]}]}"#,
     ];
+
+    #[test]
+    fn the_paint_request_reads_and_writes_byte_for_byte() -> Result<()> {
+        let text = r#"{"type":"desktop_paint_open"}"#;
+        let message = decode_client(text).map_err(|e| anyhow::anyhow!("{text}: {e:?}"))?;
+        assert_eq!(
+            message,
+            ClientMessage::DesktopPaintOpen {},
+            "the request (D870)"
+        );
+        assert_eq!(serde_json::to_string(&message)?, text, "frozen");
+        assert!(
+            decode_client(r#"{"type":"desktop_paint_open","x":1}"#).is_err(),
+            "no unknown fields"
+        );
+        let text = r#"{"type":"desktop_viewport","size":[1280.0,720.0]}"#;
+        let message = decode_client(text).map_err(|e| anyhow::anyhow!("{text}: {e:?}"))?;
+        assert_eq!(
+            serde_json::to_string(&message)?,
+            text,
+            "the viewport, frozen"
+        );
+        for bad in [
+            r#"{"type":"desktop_viewport","size":[10.0,720.0]}"#,
+            r#"{"type":"desktop_viewport","size":[1280.0,99999.0]}"#,
+            r#"{"type":"desktop_viewport","size":[1280.0]}"#,
+        ] {
+            assert!(decode_client(bad).is_err(), "refused: {bad}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn control_messages_read_and_write_byte_for_byte_and_are_validated() -> Result<()> {

@@ -926,6 +926,8 @@ struct Running {
     #[cfg(feature = "vr")]
     vr: Option<crate::vr::Vr>,
     desktop_capture: crate::desktop::Capture,
+    /// The control window as drawing data for a desktop controller (D870).
+    desktop_paint: crate::desktop::paint::Streamer,
     desktop_input: crate::desktop::HostInput,
     desktop_events: Vec<strobe_remote::desktop::Input>,
     /// The keyboard shortcuts in force: the defaults plus `hotkeys` (D178).
@@ -1233,6 +1235,7 @@ impl Running {
             #[cfg(feature = "vr")]
             vr: crate::vr::Vr::from_cli(cli),
             desktop_capture: crate::desktop::Capture::default(),
+            desktop_paint: crate::desktop::paint::Streamer::default(),
             desktop_input: crate::desktop::HostInput::default(),
             desktop_events: Vec::with_capacity(129),
             bindings: Bindings::default(),
@@ -1864,6 +1867,10 @@ impl Running {
             let period = control_period(ControlFacts {
                 unseen: self.control_unseen(),
                 streaming: self.lan.desktop().is_some_and(|desktop| desktop.active()),
+                painting: self
+                    .lan
+                    .desktop()
+                    .is_some_and(|desktop| desktop.paint_generation().is_some()),
                 slow: self.control_pacer.is_slow(),
                 viewing: self.desktop_controller.active(),
             });
@@ -6668,13 +6675,18 @@ impl Running {
         if !self.lan.desktop_enabled && self.desktop_input.held() {
             desktop_events.push(strobe_remote::desktop::Input::Reset {});
         }
+        // A controller taking paint frames has the UI laid out at its own
+        // size (D870); its pointer is a fraction of that size.
+        let viewport = self.lan.desktop().and_then(|desktop| desktop.viewport());
+        self.stack.ui.set_remote_screen(viewport);
         if !desktop_events.is_empty() {
             let scale = self.stack.ui.pixels_per_point().max(f32::EPSILON);
-            self.desktop_input.translate(
-                &desktop_events,
-                egui::vec2(size.width as f32 / scale, size.height as f32 / scale),
-                self.stack.ui.desktop_events(),
-            );
+            let screen = self.stack.ui.remote_screen().unwrap_or(egui::vec2(
+                size.width as f32 / scale,
+                size.height as f32 / scale,
+            ));
+            self.desktop_input
+                .translate(&desktop_events, screen, self.stack.ui.desktop_events());
         }
         desktop_events.clear();
         self.desktop_events = desktop_events;
@@ -6997,22 +7009,40 @@ impl Running {
         // so including it would make the number a measure of the CPU's
         // pixel throughput rather than of the UI).
         self.stats.record_ui(ran);
+        let desktop = self.lan.desktop();
+        let rows = match (desktop.as_ref(), self.stack.session.as_ref()) {
+            (Some(_), Some(session)) if !drawn.is_empty() => {
+                self.controls_sync
+                    .rows(&drawn, &session.controls, &session.meta, screen)
+            }
+            (Some(_) | None, Some(_) | None) => strobe_remote::desktop::ControlLayout::default(),
+        };
+        let painting = desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.paint_generation().is_some());
         let paint_began = Instant::now();
-        self.stack.ui.paint(window, crate::ui::theme::clear_color());
+        let streamer = &mut self.desktop_paint;
+        let paint_rows = if painting {
+            rows.clone()
+        } else {
+            Default::default()
+        };
+        self.stack
+            .ui
+            .paint_with(window, crate::ui::theme::clear_color(), |ctx, frame| {
+                // Notes the textures always; encodes only for a controller
+                // that asked (D870).
+                streamer.offer(ctx, frame, desktop.as_ref(), paint_rows);
+            });
         let paint = paint_began.elapsed();
-        if let Some(desktop) = self.lan.desktop() {
-            let rows = match self.stack.session.as_ref() {
-                Some(session) if !drawn.is_empty() => {
-                    self.controls_sync
-                        .rows(&drawn, &session.controls, &session.meta, screen)
-                }
-                Some(_) | None => strobe_remote::desktop::ControlLayout::default(),
-            };
+        if let Some(desktop) = desktop.as_ref()
+            && !painting
+        {
             // Starts or collects an asynchronous readback; never waits.
             self.desktop_capture.frame(
                 self.stack.gfx.gl(),
                 now,
-                &desktop,
+                desktop,
                 [size.width, size.height],
                 rows,
             );
@@ -7246,6 +7276,9 @@ struct ControlFacts {
     unseen: bool,
     /// A desktop remote holds the lease on this window (D275).
     streaming: bool,
+    /// It takes the window as drawing data (D870): no readback, so the
+    /// window keeps its own rate even when nobody here can see it.
+    painting: bool,
     /// Making it current waits for the output's swap (D221).
     slow: bool,
     /// It shows another Strobe's window (the desktop viewer, D275).
@@ -7254,7 +7287,14 @@ struct ControlFacts {
 
 /// The time between control-window redraws.
 fn control_period(facts: ControlFacts) -> Duration {
-    if facts.unseen {
+    if facts.painting {
+        // A slowed window (D221) still keeps the show's frames first.
+        if facts.slow {
+            crate::stats::SLOW_PERIOD
+        } else {
+            CONTROL_PERIOD
+        }
+    } else if facts.unseen {
         if facts.streaming {
             crate::desktop::STREAM_PERIOD
         } else {
@@ -8416,6 +8456,7 @@ mod tests {
         let viewing = ControlFacts {
             unseen: false,
             streaming: false,
+            painting: false,
             slow: false,
             viewing: true,
         };
@@ -8436,10 +8477,32 @@ mod tests {
             control_period(ControlFacts {
                 unseen: true,
                 streaming: true,
+                painting: false,
                 ..viewing
             }),
             crate::desktop::STREAM_PERIOD,
             "a covered host window with a lease keeps the stream's rate (D290)"
+        );
+        assert_eq!(
+            control_period(ControlFacts {
+                unseen: true,
+                streaming: true,
+                painting: true,
+                ..viewing
+            }),
+            CONTROL_PERIOD,
+            "a covered window sent as drawing data keeps its 30 Hz: no readback (D870)"
+        );
+        assert_eq!(
+            control_period(ControlFacts {
+                unseen: true,
+                streaming: true,
+                painting: true,
+                slow: true,
+                ..viewing
+            }),
+            crate::stats::SLOW_PERIOD,
+            "and a slowed one still lets the show go first (D221)"
         );
     }
 
