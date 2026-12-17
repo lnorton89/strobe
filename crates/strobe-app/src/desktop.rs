@@ -1590,8 +1590,11 @@ impl Controller {
                 continue;
             }
             // Inside the host's window, under a row drawn here too: that row
-            // covers the picture, so `hovered` would say no (D515, D870).
-            if matches!(event, Event::MouseWheel { .. }) && !response.contains_pointer() {
+            // is a layer above the picture, so `hovered` and
+            // `contains_pointer` would both say no (D515, D870).
+            if matches!(event, Event::MouseWheel { .. })
+                && !hover.is_some_and(|at| response.rect.contains(at))
+            {
                 continue;
             }
             if stays_here(&mut self.local_drag, &event, on_row) {
