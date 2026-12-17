@@ -53,8 +53,10 @@ const FONT: u64 = 0;
 /// host could make this computer allocate.
 const MAX_INFLATED: u64 = 96 * 1024 * 1024;
 
-/// The widest texture edge accepted, the font atlas's included.
-const MAX_TEXTURE_EDGE: usize = 8192;
+/// The widest texture edge accepted, the font atlas's included: what a
+/// 2012 laptop's GPU loads. The host keeps its own textures to it while it
+/// streams (`UiHost::set_remote_painting`).
+pub(crate) const MAX_TEXTURE_EDGE: usize = 8192;
 
 /// How many shapes one frame may hold.
 const MAX_SHAPES: usize = 200_000;
@@ -886,7 +888,10 @@ impl Canvas {
             || height > MAX_TEXTURE_EDGE
             || image.pixels().len() != width * height
         {
-            return Err("a texture is not valid".into());
+            return Err(format!(
+                "texture {key} is not valid: {width} x {height}, {} pixels",
+                image.pixels().len()
+            ));
         }
         match change.pos {
             None => match self.textures.get_mut(&key) {

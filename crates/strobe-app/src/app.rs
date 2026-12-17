@@ -6679,6 +6679,11 @@ impl Running {
         // size (D870); its pointer is a fraction of that size.
         let viewport = self.lan.desktop().and_then(|desktop| desktop.viewport());
         self.stack.ui.set_remote_screen(viewport);
+        self.stack.ui.set_remote_painting(
+            self.lan
+                .desktop()
+                .is_some_and(|desktop| desktop.paint_generation().is_some()),
+        );
         if !desktop_events.is_empty() {
             let scale = self.stack.ui.pixels_per_point().max(f32::EPSILON);
             let screen = self.stack.ui.remote_screen().unwrap_or(egui::vec2(
