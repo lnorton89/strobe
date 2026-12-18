@@ -32,6 +32,7 @@ use strobe_remote::{ClientMessage, ErrorCode, ServerMessage};
 
 use crate::trusted;
 
+mod meter;
 pub mod paint;
 #[cfg(test)]
 mod rig;
@@ -591,6 +592,8 @@ struct View {
     layouts: VecDeque<(u64, ControlLayout)>,
     /// The host's performance feed (D567), when it has one.
     perf: crate::perf_feed::Feed,
+    /// The link meter's last reading as a line (D871), empty before one.
+    link: String,
     /// The host's UI as drawing data (D870): frames decoded and waiting
     /// for the viewer, in order, by revision.
     paint: VecDeque<(u64, paint::Frame)>,
@@ -824,6 +827,8 @@ pub struct Controller {
     /// the strip's line for its newest sample.
     perf: crate::perf_feed::Feed,
     perf_text: String,
+    /// The link meter's line (D871), as the worker last had it.
+    link_text: String,
     /// The host's UI as drawing data (D870), when it sends it.
     canvas: paint::Canvas,
     /// Where this computer's status line sits over the drawing: the
@@ -868,6 +873,7 @@ impl Default for Controller {
             session: 0,
             perf: crate::perf_feed::Feed::default(),
             perf_text: String::new(),
+            link_text: String::new(),
             canvas: paint::Canvas::default(),
             overlay: None,
         }
@@ -981,6 +987,7 @@ impl Controller {
         self.started = Some(Instant::now());
         self.perf = crate::perf_feed::Feed::default();
         self.perf_text.clear();
+        self.link_text.clear();
         self.stop = Arc::new(AtomicBool::new(false));
         // A fresh slot, so a worker still ending from the last connection
         // cannot overwrite this one's interrupter.
@@ -1110,6 +1117,7 @@ impl Controller {
         self.session = 0;
         self.perf = crate::perf_feed::Feed::default();
         self.perf_text.clear();
+        self.link_text.clear();
         self.texture = None;
         self.texture_context = None;
         self.revision = 0;
@@ -1277,6 +1285,9 @@ impl Controller {
                     .map(crate::perf_feed::summary)
                     .unwrap_or_default();
             }
+            if view.link != self.link_text {
+                self.link_text.clone_from(&view.link);
+            }
             (
                 view.size,
                 view.ready,
@@ -1292,6 +1303,7 @@ impl Controller {
         // host's hint while live, and takes no room from the host's window.
         let address = &self.address;
         let perf_text = &self.perf_text;
+        let link_text = &self.link_text;
         let input_note = &self.input_note;
         let leave = match stage {
             Stage::Connecting => "Cancel",
@@ -1308,10 +1320,15 @@ impl Controller {
                         ui.small(input_note.as_str());
                     }
                     let label = ui.small(format!("Controlling {address}"));
-                    if live && !perf_text.is_empty() {
-                        label.on_hover_text(format!("{note}\n{perf_text}"));
-                    } else if live {
-                        label.on_hover_text(&note);
+                    if live {
+                        let mut hover = note.clone();
+                        for line in [perf_text, link_text] {
+                            if !line.is_empty() {
+                                hover.push('\n');
+                                hover.push_str(line);
+                            }
+                        }
+                        label.on_hover_text(hover);
                     }
                     if ui.add(egui::Button::new(leave).small()).clicked() {
                         actions.push(crate::ui::Action::DisconnectDesktop);
@@ -1427,10 +1444,7 @@ impl Controller {
         // The rows of the picture shown, which is a frame or two behind the
         // newest rows: rows placed for another picture would sit wrong.
         let layouts = std::mem::take(&mut self.layouts);
-        let shown = layouts
-            .iter()
-            .find(|(revision, _)| *revision == self.revision)
-            .map(|(_, layout)| layout)
+        let shown = rows_for(&layouts, self.revision, self.canvas.ready())
             .filter(|layout| layout.screen[0] > 0.0 && image.width() > 0.0);
         if let Some(layout) = shown {
             let [host_width, host_height] = layout.screen;
@@ -1632,6 +1646,24 @@ impl Controller {
 /// Where the host's pointer must be before wheel `event`. Moves over a row
 /// drawn here stay here (D515), so the host's pointer can be anywhere; a
 /// wheel goes to what is under it, and must scroll what this pointer is on.
+/// The rows drawn over the frame of `revision`. A picture (before D870)
+/// came with its own rows or had none. A paint frame whose rows did not
+/// change comes without them, so with `carried` the rows are the newest
+/// sent at or before it (D871).
+fn rows_for(
+    layouts: &VecDeque<(u64, ControlLayout)>,
+    revision: u64,
+    carried: bool,
+) -> Option<&ControlLayout> {
+    let mut newest_first = layouts.iter().rev();
+    if carried {
+        newest_first.find(|(sent, _)| *sent <= revision)
+    } else {
+        newest_first.find(|(sent, _)| *sent == revision)
+    }
+    .map(|(_, layout)| layout)
+}
+
 fn wheel_position(event: &Event, hover: Option<Pos2>, rect: egui::Rect) -> Option<Input> {
     let Event::MouseWheel { .. } = event else {
         return None;
@@ -2050,6 +2082,8 @@ fn control(
     let mut pings: u64 = 0;
     let mut pongs: u64 = 0;
     let mut fence: Option<u64> = None;
+    // The link meter (D871), started again once the host accepts us.
+    let mut link = meter::Meter::new(Instant::now(), 0);
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if authenticated && now.duration_since(last_frame) > Duration::from_secs(3) && !paused {
@@ -2079,6 +2113,7 @@ fn control(
                 heard = Instant::now();
                 last_frame = heard;
                 paused = false;
+                link.frame(heard);
                 drawing.take(&mut connection, view, revision, &body)?;
                 *pictured = true;
                 // Not a message: the input below still goes this loop.
@@ -2163,6 +2198,7 @@ fn control(
                 ServerMessage::Authenticated { .. } => {
                     authenticated = true;
                     last_frame = Instant::now();
+                    link = meter::Meter::new(last_frame, connection.bytes_received());
                     {
                         let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
                         // A new session (D727): the host may have restarted,
@@ -2172,6 +2208,7 @@ fn control(
                         view.session = view.session.wrapping_add(1);
                         view.layouts.clear();
                         view.controls = None;
+                        view.link.clear();
                         view.stage = Stage::Live;
                         view.note = if trust.is_some() {
                             "Trusted by the host. Waiting for its first image.".into()
@@ -2289,6 +2326,7 @@ fn control(
                     *pictured = true;
                     last_frame = Instant::now();
                     paused = false;
+                    link.frame(last_frame);
                     let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
                     view.image = Some(Arc::new(image));
                     view.size = size;
@@ -2387,6 +2425,7 @@ fn control(
                     events: std::mem::take(&mut batch),
                 })?;
                 last_input = Some(now);
+                link.input_sent(now);
                 // A host that sends its controls also takes input faster
                 // from the desktop holding its lease (D513); an older one
                 // keeps every client to ten messages a second.
@@ -2410,6 +2449,11 @@ fn control(
                 }
                 controls.next_send = Some(now + SEND_FAST);
             }
+        }
+        if authenticated && let Some(reading) = link.reading(now, connection.bytes_received()) {
+            let text = reading.text();
+            log::info!("desktop controller: {text}");
+            view.lock().unwrap_or_else(PoisonError::into_inner).link = text;
         }
         if now >= next_ping {
             connection.send(&ClientMessage::Ping {})?;
@@ -4726,6 +4770,43 @@ mod tests {
             )
             .is_empty(),
             "local disconnect toolbar is never sent to host"
+        );
+    }
+
+    #[test]
+    fn paint_frames_keep_the_last_rows_sent_and_pictures_only_their_own() {
+        let layout = |width: f32| ControlLayout {
+            screen: [width, 600.0],
+            rows: Vec::new(),
+        };
+        let layouts: VecDeque<(u64, ControlLayout)> = [(3, layout(100.0)), (8, layout(200.0))]
+            .into_iter()
+            .collect();
+        let width = |found: Option<&ControlLayout>| found.map(|layout| layout.screen[0]);
+        assert_eq!(
+            width(rows_for(&layouts, 10, true)),
+            Some(200.0),
+            "a paint frame with no rows of its own keeps the newest sent"
+        );
+        assert_eq!(
+            width(rows_for(&layouts, 5, true)),
+            Some(100.0),
+            "an older paint frame keeps the rows sent before it, not after"
+        );
+        assert_eq!(
+            width(rows_for(&layouts, 2, true)),
+            None,
+            "nothing before the first rows"
+        );
+        assert_eq!(
+            width(rows_for(&layouts, 10, false)),
+            None,
+            "a picture with no rows of its own gets none"
+        );
+        assert_eq!(
+            width(rows_for(&layouts, 8, false)),
+            Some(200.0),
+            "a picture gets its own"
         );
     }
 

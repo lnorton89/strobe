@@ -342,8 +342,12 @@ which backend proved a claim.
   (2026-12-17) the host sends its UI as drawing data instead (shapes, text
   layouts sent once, textures when first used, nothing for an unchanged
   frame), drawn at the controller 1:1 at up to 30 Hz without touching the
-  host's window, with the JPEG kept for older hosts. Next: measure the lag
-  and bandwidth between two machines (T480 and LIGHTNING).
+  host's window, with the JPEG kept for older hosts. D871 (2026-12-18)
+  meters the link at the controller and sends only what changed (shapes as
+  a delta, text layouts named by content, rows when they change): an idle
+  host went from 285 KB/s to 2 KB/s on one machine, with input to frame at
+  a 22-33 ms median. Next: the same readings between the T480 and
+  LIGHTNING.
   Review hardening (2026-10-14): desktop grants end with the switch and are
   never saved, a remote cannot pair devices or open listeners, capture is a
   fenced asynchronous readback, and clipboard text flows only when asked.
