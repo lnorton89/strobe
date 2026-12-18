@@ -489,6 +489,9 @@ pub struct UiState {
     /// The last few states of the playing scene's controls, for Undo
     /// (U-20). Not saved.
     pub control_undo: super::control_undo::ControlUndo,
+    /// The count of changed controls and the words for it, rebuilt when the
+    /// count moves (U-20). Not saved.
+    pub control_changed: (Option<usize>, String),
     theme_id: String,
     /// The operator's reduced-motion switch; `None` follows the system.
     reduced_motion: Option<bool>,
@@ -620,6 +623,7 @@ impl UiState {
             control_layouts: super::control_layout::Layouts::default(),
             control_filter: String::new(),
             control_undo: super::control_undo::ControlUndo::default(),
+            control_changed: (None, String::new()),
             last_scene: prefs.last_scene.clone(),
             asking: None,
             recent_playlists: prefs.recent_playlists.clone(),

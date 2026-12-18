@@ -1131,6 +1131,13 @@ fn groups(
     state.control_layouts = layouts;
 }
 
+/// What the Controls row's menu chose.
+enum Sweep {
+    Reset,
+    Random,
+    Undo,
+}
+
 /// The row above the groups (U-20, D931): how many controls are off their
 /// defaults, then Reset all, Randomise all and Undo for the last of those.
 fn sweep_row(
@@ -1141,41 +1148,68 @@ fn sweep_row(
     scene: &str,
 ) {
     let changed = control_undo::modified(bank);
-    ui.horizontal_wrapped(|ui| {
-        let (words, colour) = if changed == 0 {
-            ("Unchanged".to_string(), theme.text_faint)
-        } else {
-            (format!("{changed} changed"), theme.accent)
-        };
-        ui.label(egui::RichText::new(words).small().color(theme::rgb(colour)));
-        if widgets::button(ui, theme, None, "Reset all")
-            .on_hover_text("Return every control to its default. Undo puts them back.")
-            .clicked()
-        {
+    // The words are rebuilt only when the count moves; a frame that did not
+    // change them allocates nothing for them (D800, D931).
+    if state.control_changed.0 != Some(changed) {
+        state.control_changed = (
+            Some(changed),
+            if changed == 0 {
+                "Unchanged".to_string()
+            } else {
+                format!("{changed} changed")
+            },
+        );
+    }
+    let colour = if changed == 0 {
+        theme.text_faint
+    } else {
+        theme.accent
+    };
+    let can = state.control_undo.can_undo(scene);
+    let mut choice = None;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(state.control_changed.1.as_str())
+                .small()
+                .color(theme::rgb(colour)),
+        );
+        // One button; its menu is built only while it is open, so the row
+        // costs a label and a button a frame.
+        let more = widgets::button(ui, theme, None, "Sweep")
+            .on_hover_text("Reset all, Randomise all, or Undo the last sweep");
+        widgets::button_menu(&more, |ui| {
+            if widgets::menu_item(ui, None, "Reset all", true).clicked() {
+                choice = Some(Sweep::Reset);
+                ui.close();
+            }
+            if widgets::menu_item(ui, None, "Randomise all", true).clicked() {
+                choice = Some(Sweep::Random);
+                ui.close();
+            }
+            if widgets::menu_item(ui, None, "Undo the last sweep", can).clicked() {
+                choice = Some(Sweep::Undo);
+                ui.close();
+            }
+        });
+    });
+    match choice {
+        Some(Sweep::Reset) => {
             state.control_undo.push(scene, bank);
             for index in 0..bank.defs().len() {
                 bank.set_default(index);
             }
         }
-        if widgets::button(ui, theme, None, "Randomise all")
-            .on_hover_text("Move every control to a random value. Undo puts them back.")
-            .clicked()
-        {
+        Some(Sweep::Random) => {
             state.control_undo.push(scene, bank);
             for index in 0..bank.defs().len() {
                 bank.randomize(index, || state.random_unit());
             }
         }
-        let can = state.control_undo.can_undo(scene);
-        if ui
-            .add_enabled_ui(can, |ui| widgets::button(ui, theme, None, "Undo"))
-            .inner
-            .on_hover_text("Put the controls back as they were before the last sweep")
-            .clicked()
-        {
+        Some(Sweep::Undo) => {
             state.control_undo.undo(scene, bank);
         }
-    });
+        None => {}
+    }
     ui.add_space(SPACE_XS);
 }
 

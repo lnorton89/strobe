@@ -1762,7 +1762,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1020,
+        990,
     ),
     (
         "Library",
@@ -1771,7 +1771,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1360,
+        1320,
     ),
     (
         "Playlist",
@@ -1782,7 +1782,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1300,
+        1260,
     ),
     (
         "Settings",
@@ -3233,16 +3233,38 @@ fn the_controls_row_counts_changes_and_sweeps_them() -> Result<()> {
         has(&quiet, &|t| t == "Unchanged"),
         "a fresh scene is unchanged"
     );
-    let random = text_at(scenario, size, "Randomise all")?;
-    let mut frames = click_at(random);
+    // Both sweeps are in the Sweep button's menu, which is built only while
+    // it is open: open it, then find the entry where it is drawn.
+    let sweep = text_at(scenario, size, "Sweep")?;
+    let opened = {
+        let mut frames = click_at(sweep);
+        frames.push(Vec::new());
+        draw_events(scenario, size, frames)?
+    };
+    let find = |line: &str| {
+        texts(&opened)
+            .into_iter()
+            .find(|(_, text, _)| text == line)
+            .map(|(_, _, rect)| rect.center())
+            .ok_or_else(|| anyhow::anyhow!("the Sweep menu has no {line:?}"))
+    };
+    let random = find("Randomise all")?;
+    let reset = find("Reset all")?;
+    let mut frames = click_at(sweep);
+    frames.push(Vec::new());
+    frames.extend(click_at(random));
     frames.push(Vec::new());
     let swept = draw_events(scenario, size, frames)?;
     assert!(
         has(&swept, &|t| t.ends_with(" changed")),
         "the row counts what moved"
     );
-    let reset = text_at(scenario, size, "Reset all")?;
-    let mut frames = click_at(random);
+    let mut frames = click_at(sweep);
+    frames.push(Vec::new());
+    frames.extend(click_at(random));
+    frames.push(Vec::new());
+    frames.extend(click_at(sweep));
+    frames.push(Vec::new());
     frames.extend(click_at(reset));
     frames.push(Vec::new());
     let back = draw_events(scenario, size, frames)?;
