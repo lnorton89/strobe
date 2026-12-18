@@ -13,7 +13,7 @@
 //! strobe-import shader.json --out scenes
 //! strobe-import shader.json --out scenes --name "My tunnel" --assets ~/Downloads/media
 //! strobe-import --id https://www.shadertoy.com/view/XsXXDn --out scenes
-//! strobe-import --id XsXXDn --offline        (leave textures black)
+//! strobe-import --id XsXXDn --out scenes --offline   (leave textures black)
 //! ```
 //!
 //! **From a file** (path C): reads one exported Shadertoy JSON (the API's
@@ -54,8 +54,9 @@ struct Cli {
     /// Fetch a shader by id or URL through the REST API (needs an API key).
     #[arg(long, conflicts_with = "input")]
     id: Option<String>,
-    /// The scene library to write into.
-    #[arg(long, default_value = "scenes")]
+    /// The scene library to write into. Required: a default of the tracked
+    /// `scenes/` folder would put an import where a commit picks it up (D547).
+    #[arg(long)]
     out: PathBuf,
     /// The scene's title (default: the shader's own name).
     #[arg(long)]
@@ -162,4 +163,24 @@ fn report(done: &Imported) {
         done.textures_found,
         done.textures_missing
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::{Result, ensure};
+
+    #[test]
+    fn the_output_folder_has_no_default() -> Result<()> {
+        ensure!(
+            Cli::try_parse_from(["strobe-import", "shader.json"]).is_err(),
+            "no --out is refused, so nothing lands in the tracked scenes folder"
+        );
+        let cli = Cli::try_parse_from(["strobe-import", "shader.json", "--out", "x"])?;
+        ensure!(
+            cli.out.as_path() == std::path::Path::new("x"),
+            "the given folder is used"
+        );
+        Ok(())
+    }
 }

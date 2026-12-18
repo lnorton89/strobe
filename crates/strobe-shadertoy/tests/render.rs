@@ -945,6 +945,32 @@ fn a_helper_named_like_an_ssf_library_function_is_the_shaders_own() -> Result<()
 }
 
 #[test]
+fn a_local_named_like_an_assembler_name_stays_the_shaders_own() -> Result<()> {
+    // The assembler's epilogue assigns `_xy`, `_uv` and `_uvc` after
+    // `renderMain`, and its prelude declares `RENDERSIZE`. A Shadertoy
+    // shader with locals of those names must neither fail to compile nor
+    // see them aliased past its own pass (D920).
+    let code = "void mainImage(out vec4 c, in vec2 p) {\n\
+                \x20   vec2 _uv = vec2(0.25, 0.5);\n\
+                \x20   vec2 _xy = vec2(0.5);\n\
+                \x20   float RENDERSIZE = 0.25;\n\
+                \x20   c = vec4(_uv.x + RENDERSIZE, _uv.y, _xy.x, 1.0);\n\
+                }";
+    let (_, scene) = import_text(&inline(code), "assembler-names")?;
+    for api in BOTH {
+        let Some(frame) = render(api, &scene, 1, Options::default(), |_, _| Ok(()))? else {
+            continue;
+        };
+        let [r, g, b, _] = frame.center();
+        assert!(
+            near(r, 128) && near(g, 128) && near(b, 128),
+            "{api:?}: the locals keep their values, got ({r}, {g}, {b})"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_global_initialised_from_a_shadertoy_uniform_sees_its_value() -> Result<()> {
     // WebGL accepts a uniform in a global initialiser (ANGLE allows it "for
     // legacy compatibility"), and `vec2 R = iResolution.xy;` is a common

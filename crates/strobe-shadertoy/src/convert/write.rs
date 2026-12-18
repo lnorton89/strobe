@@ -107,6 +107,92 @@ fn fill(converted: &Converted, staging: &Path) -> Result<(), WriteError> {
     Ok(())
 }
 
+/// Copies what the user added to the scene at `old` into `staging` before
+/// the swap (D919): the `presets/` folder, the scene's `TAGS` and
+/// `IMAGE_PATH` (members of `scene.json`) and the picture file, and any
+/// other file or folder the fresh import has no counterpart for. The
+/// converter's own output (`*.glsl`, `*.json`, `images/`) is never carried:
+/// the new import brings those.
+fn carry_over(old: &Path, staging: &Path) -> Result<(), WriteError> {
+    let entries = fs::read_dir(old).map_err(io("read", old))?;
+    for entry in entries {
+        let entry = entry.map_err(io("read", old))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        let ours = name.starts_with('.')
+            || lower == "images"
+            || lower.ends_with(".glsl")
+            || lower.ends_with(".json");
+        let destination = staging.join(&name);
+        if ours || destination.exists() {
+            continue;
+        }
+        copy_tree(&entry.path(), &destination)?;
+    }
+    carry_scene_members(old, staging);
+    Ok(())
+}
+
+/// Copies a file, or a folder and everything under it.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), WriteError> {
+    if from.is_dir() {
+        fs::create_dir_all(to).map_err(io("create", to))?;
+        for entry in fs::read_dir(from).map_err(io("read", from))? {
+            let entry = entry.map_err(io("read", from))?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to).map(|_| ()).map_err(io("copy", from))
+    }
+}
+
+/// Puts the old `scene.json`'s `TAGS` and `IMAGE_PATH` into the new one,
+/// with the picture file the path names. Best effort: a scene file that
+/// cannot be read keeps the fresh import's, which has neither.
+fn carry_scene_members(old: &Path, staging: &Path) {
+    let Ok(old_text) = fs::read_to_string(old.join("scene.json")) else {
+        return;
+    };
+    let Ok(serde_json::Value::Object(members)) =
+        serde_json::from_str::<serde_json::Value>(old_text.trim_start_matches('\u{feff}'))
+    else {
+        return;
+    };
+    let Ok(mut text) = fs::read_to_string(staging.join("scene.json")) else {
+        return;
+    };
+    for key in ["TAGS", "IMAGE_PATH"] {
+        let Some(value) = members.get(key) else {
+            continue;
+        };
+        if key == "IMAGE_PATH"
+            && let Some(picture) = value
+                .as_str()
+                .map(str::trim)
+                .filter(|path| strobe_scene::scene::is_folder_relative(path))
+        {
+            let (from, to) = (old.join(picture), staging.join(picture));
+            if from.is_file()
+                && !to.exists()
+                && let Some(parent) = to.parent()
+            {
+                // Best effort: a picture that is not copied leaves IMAGE_PATH unresolved, as before.
+                let _ = fs::create_dir_all(parent);
+                // Same: the copy is best effort.
+                let _ = fs::copy(&from, &to);
+            }
+        }
+        match strobe_scene::json_edit::set_member(&text, key, &value.to_string()) {
+            Ok(edited) => text = edited,
+            Err(error) => log::warn!("import: {key} of the replaced scene not kept: {error}"),
+        }
+    }
+    if let Err(error) = fs::write(staging.join("scene.json"), text) {
+        log::warn!("import: the replaced scene's tags and picture not kept: {error}");
+    }
+}
+
 /// Moves `staging` to `target`, setting any existing `target` aside first
 /// so a failure puts it back.
 fn swap_in(staging: &Path, target: &Path) -> Result<(), WriteError> {
@@ -123,6 +209,8 @@ fn swap_in(staging: &Path, target: &Path) -> Result<(), WriteError> {
     if old.exists() {
         fs::remove_dir_all(&old).map_err(io("clear", &old))?;
     }
+    // Nothing has moved yet: a failure here leaves the old scene in place.
+    carry_over(target, staging)?;
     fs::rename(target, &old).map_err(io("rename", target))?;
     if let Err(error) = fs::rename(staging, target) {
         // Put the previous scene back. If even that fails, say where it is:

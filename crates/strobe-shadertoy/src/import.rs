@@ -318,10 +318,22 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
         strict_assets: strict,
         original_json: Some(text.to_string()),
     };
-    let mut converted = convert::convert(
-        &shader,
-        &convert_options(options.local_assets.clone(), false),
-    )?;
+    // An earlier import of this shader keeps its folder, whatever the
+    // author has retitled it since (D921).
+    let earlier = shader
+        .info
+        .id
+        .as_deref()
+        .and_then(|id| earlier_import(options.library, id));
+    let convert_now = |assets: BTreeMap<String, Vec<u8>>, strict: bool| {
+        convert::convert(&shader, &convert_options(assets, strict)).map(|mut converted| {
+            if let Some(folder) = &earlier {
+                converted.folder_name.clone_from(folder);
+            }
+            converted
+        })
+    };
+    let mut converted = convert_now(options.local_assets.clone(), false)?;
 
     let target = options.library.join(&converted.folder_name);
     let existed = target.exists();
@@ -342,6 +354,20 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
 
     let mut failures = Vec::new();
     let mut assets = options.local_assets.clone();
+    // A Replace starts from the textures the old copy already has, so a
+    // re-import offline, or while the site refuses, never trades working
+    // textures for black (D919).
+    if existed {
+        let kept = kept_textures(&target)?;
+        let before = assets.len();
+        for (file, bytes) in kept {
+            assets.entry(file).or_insert(bytes);
+        }
+        if assets.len() > before {
+            converted = convert_now(assets.clone(), false)?;
+        }
+    }
+    let seeded = assets.len();
     if let (false, Some(downloader)) = (converted.pending_assets.is_empty(), &options.downloader) {
         let got = download(
             downloader.fetch,
@@ -354,8 +380,8 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
     }
     // Convert again when there is something new to bind, or to enforce
     // `strict_assets` against what is still missing.
-    if assets.len() > options.local_assets.len() || options.strict_assets {
-        converted = convert::convert(&shader, &convert_options(assets, options.strict_assets))?;
+    if assets.len() > seeded || options.strict_assets {
+        converted = convert_now(assets, options.strict_assets)?;
     }
 
     let dir = convert::write(&converted, options.library, options.replace)?;
@@ -412,6 +438,45 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
         textures_missing: converted.pending_assets.len(),
         warnings,
     })
+}
+
+/// The texture files in the old copy's `images/` (not the converter's own
+/// files), by name. One that cannot be read refuses the Replace: the old
+/// copy has a texture the new one could not keep (D919).
+fn kept_textures(old: &Path) -> Result<BTreeMap<String, Vec<u8>>, ImportError> {
+    let mut found = BTreeMap::new();
+    let images = old.join("images");
+    let Ok(entries) = std::fs::read_dir(&images) else {
+        return Ok(found);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if convert::is_generated_image(&name) || !entry.path().is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).map_err(|error| ImportError::Read {
+            path: entry.path().display().to_string(),
+            reason: format!("{error}; the texture would be lost, so the old scene was kept"),
+        })?;
+        found.insert(name, bytes);
+    }
+    Ok(found)
+}
+
+/// The folder in `library` that is an earlier import of the Shadertoy
+/// shader `id`, whatever its name: the one named for the shader's current
+/// title first, then the first by name. `None` for a new shader.
+fn earlier_import(library: &Path, id: &str) -> Option<String> {
+    let mut found: Vec<String> = std::fs::read_dir(library)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".synScene") && !name.starts_with('.'))
+        .filter(|name| not_an_import_of(&library.join(name), Some(id)).is_none())
+        .collect();
+    found.sort();
+    found.into_iter().next()
 }
 
 /// Why the existing folder `dir` is not an earlier import of the shader
@@ -684,6 +749,66 @@ mod tests {
     }
 
     #[test]
+    fn replace_keeps_presets_tags_picture_and_textures() -> Result<()> {
+        let library = scratch("keeps")?;
+        let first = import_json(SINGLE, &ImportOptions::offline(&library))?;
+        let dir = first.dir;
+        std::fs::create_dir_all(dir.join("presets"))?;
+        std::fs::write(dir.join("presets/mine.json"), "{}")?;
+        std::fs::write(dir.join("thumb.png"), "png")?;
+        std::fs::write(dir.join("notes.txt"), "mine")?;
+        std::fs::create_dir_all(dir.join("images"))?;
+        std::fs::write(dir.join("images/old-texture.png"), "tex")?;
+        let scene = std::fs::read_to_string(dir.join("scene.json"))?;
+        let scene = strobe_scene::json_edit::set_member(&scene, "TAGS", r#"["dark"]"#)?;
+        let scene = strobe_scene::json_edit::set_member(&scene, "IMAGE_PATH", r#""thumb.png""#)?;
+        std::fs::write(dir.join("scene.json"), scene)?;
+        let again = import_json(
+            SINGLE,
+            &ImportOptions {
+                replace: true,
+                ..ImportOptions::offline(&library)
+            },
+        )?;
+        assert!(again.replaced, "replaced");
+        for kept in ["presets/mine.json", "thumb.png", "notes.txt"] {
+            assert!(dir.join(kept).is_file(), "{kept} survives the replace");
+        }
+        let scene = std::fs::read_to_string(dir.join("scene.json"))?;
+        assert!(
+            scene.contains("\"dark\"") && scene.contains("thumb.png"),
+            "tags and picture path survive: {scene}"
+        );
+        std::fs::remove_dir_all(&library)?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_same_id_under_a_new_title_raises_exists_for_the_old_folder() -> Result<()> {
+        let library = scratch("retitled")?;
+        let first = import_json(SINGLE, &ImportOptions::offline(&library))?;
+        let retitled = ImportOptions {
+            name: Some("A new title".to_string()),
+            ..ImportOptions::offline(&library)
+        };
+        let second = import_json(SINGLE, &retitled);
+        assert!(
+            matches!(&second, Err(ImportError::Exists { dir, .. }) if *dir == first.dir),
+            "the old folder is named: {second:?}"
+        );
+        let third = import_json(
+            SINGLE,
+            &ImportOptions {
+                replace: true,
+                ..retitled
+            },
+        )?;
+        assert_eq!(third.dir, first.dir, "the old folder is replaced");
+        std::fs::remove_dir_all(&library)?;
+        Ok(())
+    }
+
+    #[test]
     fn not_json_and_not_a_shader_are_distinct_errors() -> Result<()> {
         let library = scratch("bad")?;
         let options = ImportOptions::offline(&library);
@@ -781,6 +906,55 @@ mod tests {
         assert!(
             !done.dir.join("images/pending-assets.json").exists(),
             "no pending list"
+        );
+        std::fs::remove_dir_all(&library)?;
+        std::fs::remove_dir_all(&cache_dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_offline_replace_keeps_the_textures_it_had() -> Result<()> {
+        let library = scratch("tex-keep")?;
+        let cache_dir = scratch("tex-keep-cache")?;
+        let png: Vec<u8> = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xda, 0x63, 0x60, 0x60, 0x60, 0xf8, 0x0f, 0x00, 0x01, 0x04, 0x01, 0x00, 0x80, 0xbb,
+            0xd1, 0x5b, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        let fetch = Fake {
+            answer: Ok(png),
+            hits: RefCell::new(0),
+        };
+        let endpoints = Endpoints::new("http://mock.test");
+        let cache = AssetCache::new(&cache_dir);
+        let first = import_json(
+            MISSING_TEXTURE,
+            &ImportOptions {
+                downloader: Some(Downloader {
+                    fetch: &fetch,
+                    endpoints: &endpoints,
+                    cache: &cache,
+                }),
+                ..ImportOptions::offline(&library)
+            },
+        )?;
+        assert_eq!(first.textures_found, 1, "downloaded");
+        // Again, with no network at all.
+        let again = import_json(
+            MISSING_TEXTURE,
+            &ImportOptions {
+                replace: true,
+                ..ImportOptions::offline(&library)
+            },
+        )?;
+        assert_eq!(again.textures_found, 1, "the old texture is kept");
+        assert_eq!(again.textures_missing, 0, "nothing pending");
+        assert!(
+            again.warnings.is_empty(),
+            "no warning: {:?}",
+            again.warnings
         );
         std::fs::remove_dir_all(&library)?;
         std::fs::remove_dir_all(&cache_dir)?;

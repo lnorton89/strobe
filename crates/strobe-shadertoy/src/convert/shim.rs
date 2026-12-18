@@ -54,7 +54,7 @@
 use super::plan::{Binding, Plan, PlannedPass, Role};
 use crate::glsl::{self, Kind, Token};
 use crate::model::Shader;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -245,17 +245,26 @@ fn reads_in_const(pass: &PlannedPass, name: &str) -> bool {
         .chain(std::iter::once(pass.code.code.as_str()))
         .collect();
     let defines: Vec<(&str, String)> = codes.iter().flat_map(|code| defines(code)).collect();
-    // Every name that expands to a mention of `name`.
-    let mut reaching = BTreeSet::from([name.to_string()]);
-    loop {
-        let before = reaching.len();
-        for (macro_name, body) in &defines {
-            if reaching.iter().any(|word| mentions(body, word)) {
-                reaching.insert((*macro_name).to_string());
-            }
+    // Every name that expands to a mention of `name`, by a worklist over
+    // an index from each word to the macros whose body uses it (D921): each
+    // macro is looked at once per word in its body, not once per pass over
+    // all of them.
+    let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (macro_name, body) in &defines {
+        for word in body
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|word| !word.is_empty())
+        {
+            users.entry(word).or_default().push(macro_name);
         }
-        if reaching.len() == before {
-            break;
+    }
+    let mut reaching = BTreeSet::from([name.to_string()]);
+    let mut work = vec![name.to_string()];
+    while let Some(word) = work.pop() {
+        for user in users.get(word.as_str()).into_iter().flatten() {
+            if reaching.insert((*user).to_string()) {
+                work.push((*user).to_string());
+            }
         }
     }
     // Directives are not statements: left in, a `#define` that names the
@@ -265,7 +274,12 @@ fn reads_in_const(pass: &PlannedPass, name: &str) -> bool {
         .iter()
         .flat_map(|code| code.split([';', '{', '}']))
         .any(|statement| {
-            mentions(statement, "const") && reaching.iter().any(|word| mentions(statement, word))
+            let words = || {
+                statement
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+            };
+            words().any(|word| word == "const") && words().any(|word| reaching.contains(word))
         })
 }
 
@@ -282,16 +296,6 @@ fn without_directives(code: &str) -> String {
         }
     }
     kept
-}
-
-/// Whether `text` mentions `word` as a whole identifier.
-fn mentions(text: &str, word: &str) -> bool {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    text.match_indices(word).any(|(at, _)| {
-        let before = text.get(..at).and_then(|s| s.chars().next_back());
-        let after = text.get(at + word.len()..).and_then(|s| s.chars().next());
-        !before.is_some_and(is_word) && !after.is_some_and(is_word)
-    })
 }
 
 /// The `#define`s in `code`, each as its name and its body (a function-like
@@ -473,9 +477,14 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
 
     // Names the author declares that the assembler already did.
     let mut aliases = String::new();
+    // The same names, ended after `renderMain` (D920): the assembler's
+    // epilogue assigns `_xy`, `_uv` and `_uvc`, and must not read them
+    // through the author's names.
+    let mut ended = String::new();
     for name in ASSEMBLER_NAMES {
         if used(name) && !pass.macros.contains(*name) {
             let _ = writeln!(aliases, "#define {name} strobe_user_{name}");
+            let _ = writeln!(ended, "#undef {name}");
         }
     }
     // Names the SSF library declares or defines, which are the author's
@@ -497,6 +506,7 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
         }
         if !pass.macros.contains(name) {
             let _ = writeln!(aliases, "#define {name} strobe_user_{name}");
+            let _ = writeln!(ended, "#undef {name}");
         }
     }
     // GLSL ES 3.00 forbids redefining a built-in; desktop GLSL lets it hide.
@@ -505,6 +515,7 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
             aliases,
             "#ifdef GL_ES\n#define {name} strobe_user_{name}\n#endif"
         );
+        let _ = writeln!(ended, "#ifdef GL_ES\n#undef {name}\n#endif");
     }
 
     let mut body = String::new();
@@ -614,7 +625,7 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
          \x20   vec4 strobe_color = vec4(0.0, 0.0, 0.0, 1.0);\n\
          \x20   strobe_begin();\n\
          \x20   {entry}\n\
-         \x20   return strobe_end({result});\n}}\n"
+         \x20   return strobe_end({result});\n}}\n{ended}"
     );
     Generated {
         text: out,

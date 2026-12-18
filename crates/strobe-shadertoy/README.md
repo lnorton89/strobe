@@ -58,11 +58,11 @@ The scene format gained a few keys for imports, documented in
 ## Usage
 
 ```bash
-# Convert an exported shader into the scene library (default: scenes/).
-cargo run --release -p strobe-shadertoy --bin strobe-import -- shader.json
+# Convert an exported shader into a scene library (--out is required).
+cargo run --release -p strobe-shadertoy --bin strobe-import -- shader.json --out <DIR>
 
 # Options:
-#   --out <DIR>      scene library to write into (default: scenes)
+#   --out <DIR>      scene library to write into (required)
 #   --name <TITLE>   scene title (default: the shader's own name)
 #   --assets <DIR>   folder of already downloaded textures, found by file name
 #   --strict         fail on a missing texture instead of binding black

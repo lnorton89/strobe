@@ -392,17 +392,37 @@ fn listener(ui: &mut Ui, theme: &Palette, panel: &ImportPanel<'_>, actions: &mut
     });
 }
 
+/// What the replace confirmation says, including what a Replace keeps (D919).
+const REPLACE_BODY: &str = "This shader is already in the library. Replacing it swaps its \
+    folder for a fresh import and keeps what you added: its presets, tags, picture \
+    and downloaded textures. If the import fails, the old scene stays. Keeping it \
+    leaves the library as it was.";
+
 /// The question the replace confirmation asks, for the shell's modal.
 pub fn replace_question(model: &Model<'_>) -> Option<super::modal::Confirmation> {
     let title = model.import.replace_title?;
     Some(super::modal::Confirmation {
         title: format!("Replace \"{title}\"?"),
-        body: "This shader is already in the library. Replacing it swaps its \
-               folder for a fresh import; if the import fails, the old scene \
-               stays. Keeping it leaves the library as it was."
-            .to_string(),
+        body: REPLACE_BODY.to_string(),
         confirm: "Replace scene".to_string(),
         cancel: "Keep existing".to_string(),
         destructive: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::REPLACE_BODY;
+    use anyhow::{Result, ensure};
+
+    #[test]
+    fn the_replace_dialog_says_what_is_kept() -> Result<()> {
+        for kept in ["presets", "tags", "picture", "textures"] {
+            ensure!(
+                REPLACE_BODY.contains(kept),
+                "the dialog names {kept}: {REPLACE_BODY}"
+            );
+        }
+        Ok(())
+    }
 }
