@@ -137,6 +137,8 @@ pub enum Icon {
     ArrowDown,
     /// Add, new: a plus.
     Plus,
+    /// A keyboard: a case with a row of keys and a space bar.
+    Keyboard,
 }
 
 /// One stroked part of an icon, in grid space.
@@ -358,6 +360,13 @@ impl Icon {
                 Seg::Open(&[(8.0, 3.0), (8.0, 13.0)]),
                 Seg::Open(&[(3.0, 8.0), (13.0, 8.0)]),
             ],
+            Self::Keyboard => &[
+                Seg::Closed(&[(1.5, 4.0), (14.5, 4.0), (14.5, 12.0), (1.5, 12.0)]),
+                Seg::Dot(4.5, 7.0),
+                Seg::Dot(8.0, 7.0),
+                Seg::Dot(11.5, 7.0),
+                Seg::Open(&[(5.0, 10.0), (11.0, 10.0)]),
+            ],
         }
     }
 }
@@ -407,7 +416,7 @@ mod tests {
     /// Every icon the enum names, so a new variant is drawn by the tests
     /// below without anyone remembering to add it. Kept in declaration
     /// order: the check below reads each entry's discriminant.
-    const ALL: [Icon; 39] = [
+    const ALL: [Icon; 40] = [
         Icon::Perform,
         Icon::Library,
         Icon::Playlist,
@@ -447,6 +456,7 @@ mod tests {
         Icon::ArrowUp,
         Icon::ArrowDown,
         Icon::Plus,
+        Icon::Keyboard,
     ];
 
     // `ALL` names each icon exactly once, checked when the tests are

@@ -3324,6 +3324,42 @@ fn the_rail_names_no_play_and_a_click_on_the_shown_view_keeps_it() -> Result<()>
 }
 
 #[test]
+fn the_rail_shows_every_word_or_none_at_every_size() -> Result<()> {
+    // At 1024x640 the Diagnostics entry lost its word while Mappings and
+    // Settings kept theirs.
+    let words = [
+        "Library",
+        "Controls",
+        "Import",
+        "Playlist",
+        "Editor",
+        "Mappings",
+        "Diagnostics",
+        "Settings",
+    ];
+    for size in [
+        (1920.0, 1080.0),
+        (1280.0, 720.0),
+        (1024.0, 640.0),
+        (1024.0, 560.0),
+        (900.0, 600.0),
+        (720.0, 480.0),
+    ] {
+        let drawn = draw(BASE, size, 3)?;
+        let shown = texts(&drawn)
+            .iter()
+            .filter(|(_, line, rect)| rect.center().x < 90.0 && words.contains(&line.as_str()))
+            .count();
+        assert!(
+            shown == 0 || shown == words.len(),
+            "the rail names {shown} of {} entries at {size:?}: all or none",
+            words.len()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_controls_page_draws_the_controls_once_with_the_preview_beside_them() -> Result<()> {
     let scenario = Scenario {
         panes: CONTROLS,
@@ -3445,7 +3481,9 @@ fn ringed(shapes: &[egui::epaint::ClippedShape], rect: Rect) -> bool {
             if stroke.width >= 2.0
                 && colours.contains(&stroke.color)
                 && outline.intersects(rect.expand(4.0))
-                && rect.expand(20.0).contains_rect(outline)
+                // A field with a leading icon reports its text's rect, which
+                // starts an icon's width inside the container that is ringed.
+                && rect.expand2(Vec2::new(56.0, 20.0)).contains_rect(outline)
             {
                 *union = union.union(outline);
             }

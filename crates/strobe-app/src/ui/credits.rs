@@ -236,7 +236,7 @@ fn credits() -> &'static Credits {
 }
 
 /// A link: a quiet button that opens `url` in the browser.
-fn link(ui: &mut Ui, theme: &Palette, label: &str, url: &str) {
+pub fn link(ui: &mut Ui, theme: &Palette, label: &str, url: &str) {
     let _ = theme; // Colours reach the widget through the M3 theme (D710).
     if widgets::text_button(ui, None, label)
         .on_hover_text(url)

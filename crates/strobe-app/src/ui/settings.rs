@@ -134,7 +134,7 @@ impl SettingsPage {
             Self::Library => Icon::Library,
             Self::Remote => Icon::Mapping,
             Self::Projectors => Icon::Blackout,
-            Self::Shortcuts => Icon::Controls,
+            Self::Shortcuts => Icon::Keyboard,
             Self::About => Icon::Info,
         }
     }
@@ -180,6 +180,10 @@ const NAV_WIDTH: f32 = 200.0;
 
 /// The widest a dropdown in a settings row grows.
 const SELECT_WIDTH: f32 = 220.0;
+
+/// The width of the slot a shortcut's key chip sits in, left-aligned, so the
+/// chips of the Shortcuts page start at one x.
+const KEY_SLOT: f32 = 104.0;
 
 // Row titles. Each is drawn on its page and listed in `INDEX`, from one
 // constant, so a search result always names a row that exists.
@@ -527,7 +531,14 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
 /// The search field, filling the width it is given.
 fn search_field(ui: &mut Ui, theme: &Palette, query: &mut String) {
     let width = ui.available_width();
-    form::field(ui, theme, query, "Search settings", width);
+    let _ = theme; // Colours reach the widget through the M3 theme (D710).
+    let response = egui_material3::MaterialInput::outlined(query)
+        .placeholder("Search settings")
+        .leading_icon(super::m3::symbol(Icon::Search).0)
+        .width(width)
+        .show(ui)
+        .response;
+    let _response = widgets::in_view(response);
 }
 
 /// The narrow layout's page picker.
@@ -956,8 +967,7 @@ fn sharing(
         group.row(
             Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
             |ui| {
-                let link = ui.hyperlink_to("ndi.video", strobe_output::ndi::TOOLS_URL);
-                widgets::focus_ring(ui, &link, egui::CornerRadius::same(theme::RADIUS));
+                super::credits::link(ui, theme, "ndi.video", strobe_output::ndi::TOOLS_URL);
             },
         );
         if let Some(next) = chosen {
@@ -1084,7 +1094,7 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
                 .zip(labels.iter().map(String::as_str))
                 .collect();
             let mut id = model.ui.theme_id().to_owned();
-            let width = ui.available_width().min(200.0);
+            let width = ui.available_width().min(SELECT_WIDTH);
             if widgets::select(ui, "theme", THEME, &mut id, &options, width).changed() {
                 chosen = Some(id);
             }
@@ -1393,6 +1403,9 @@ fn keyboard(
                 row = row.note(text, theme.warning);
             }
             group.row(row, |ui| {
+                // The control column, whose left edge the key chip's slot
+                // starts at: every chip starts at the same x.
+                let column = ui.max_rect();
                 if capturing {
                     if widgets::button(ui, theme, None, "Cancel").clicked() {
                         editor.capturing = None;
@@ -1441,7 +1454,19 @@ fn keyboard(
                 } else {
                     theme.accent
                 };
-                widgets::keycap(ui, theme, &label, colour);
+                // Centred on the buttons beside it, whatever their number.
+                let slot = Rect::from_center_size(
+                    egui::pos2(column.left() + KEY_SLOT / 2.0, ui.min_rect().center().y),
+                    Vec2::new(KEY_SLOT, widgets::BUTTON_HEIGHT),
+                );
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(slot)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        widgets::keycap(ui, theme, &label, colour);
+                    },
+                );
             });
             if let Some((_, chord, holder)) = clash {
                 let mut done = false;
@@ -1493,8 +1518,7 @@ fn about(ui: &mut Ui, theme: &Palette, gl_summary: &str) {
         group.row(
             Row::new(NDI_ABOUT).description(strobe_output::ndi::TRADEMARK),
             |ui| {
-                let link = ui.hyperlink_to("ndi.video", "https://ndi.video");
-                widgets::focus_ring(ui, &link, egui::CornerRadius::same(theme::RADIUS));
+                super::credits::link(ui, theme, "ndi.video", "https://ndi.video");
             },
         );
     });
@@ -1612,6 +1636,41 @@ pub(super) mod tests {
             folders.folders,
             ["user-scenes"],
             "and changes nothing itself"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_shortcuts_key_chip_starts_at_the_same_x() -> Result<()> {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let bindings = Bindings::default();
+        let mut editor = HotkeyEditor::default();
+        let mut actions = Vec::new();
+        let pass = crate::ui::testing::run(
+            &ctx,
+            crate::ui::testing::input(Vec2::new(900.0, 4000.0), Vec::new()),
+            |ui| keyboard(ui, &theme, &bindings, &mut editor, &mut actions),
+        );
+        let labels: Vec<String> = CommandId::ALL
+            .into_iter()
+            .map(|command| {
+                bindings
+                    .chord(command)
+                    .map_or_else(|| "none".to_owned(), Chord::label)
+            })
+            .collect();
+        // The chips are the texts after the row titles, in the control column.
+        let chips: Vec<f32> = texts(&pass)
+            .into_iter()
+            .filter(|(text, rect)| rect.left() > 300.0 && labels.contains(text))
+            .map(|(_, rect)| rect.left())
+            .collect();
+        assert!(chips.len() > 4, "the chips are drawn: {chips:?}");
+        let first = chips.first().copied().unwrap_or(0.0);
+        assert!(
+            chips.iter().all(|x| (x - first).abs() <= 1.5),
+            "every chip starts at one x: {chips:?}"
         );
         Ok(())
     }
