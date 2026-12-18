@@ -501,8 +501,24 @@ impl Session {
 
     /// The media the scene's `default` preset shows, if it has one with
     /// its media channel on.
+    ///
+    /// Applied at load with no question asked, so only media inside the
+    /// scene folder counts: a scene folder's own `presets/default.json`
+    /// naming `camera:`, a Spout or NDI source, an absolute path or a UNC
+    /// path is ignored here (D910). The operator recalling the preset by
+    /// hand, or choosing media, is still theirs to do.
     pub fn startup_media(&self) -> Option<PathBuf> {
-        self.preset_media(preset::STARTUP)
+        let found = preset::find_name(&self.preset_names, preset::STARTUP)?;
+        let index = self.preset_names.iter().position(|n| n == found)?;
+        let startup = self.presets.get(index)?;
+        if startup.channels.media && !startup.media_is_folder_relative() {
+            log::warn!(
+                "{}: the default preset's media is not inside the scene folder, so it is not opened at load",
+                self.name
+            );
+            return None;
+        }
+        startup.media_path(&self.dir)
     }
 
     /// Applies the scene's `default` preset, if it has one: the look it
@@ -643,6 +659,13 @@ impl Session {
     pub fn restart_clock(&mut self, start: f32) {
         self.time = SceneClock::at(start);
         self.frame = 0;
+    }
+
+    /// [`Self::restart_script`] at the scene's own time, for the operator's
+    /// Restart script button (D911).
+    pub fn restart_script_now(&mut self, audio: &mut AudioInput) {
+        let start = self.time.seconds();
+        self.restart_script(audio, start);
     }
 
     /// Starts the scene's script over, as loading the scene did: `script.js`
@@ -972,6 +995,67 @@ mod tests {
         assert_eq!(
             session.active_preset, None,
             "no preset is active, so storing a fav now stores none"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_startup_presets_media_outside_the_scene_folder_is_not_opened_at_load() -> anyhow::Result<()>
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "strobe-session-startup-media-{}.synScene",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let scene = TempScene(dir);
+        std::fs::write(scene.0.join("scene.json"), "{}")?;
+        std::fs::write(
+            scene.0.join("main.glsl"),
+            "vec4 renderMain() { return vec4(0.0, 0.0, 0.0, 1.0); }",
+        )?;
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow::anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut audio = AudioInput::new(false);
+        let mut session = Session::load(gl, &caps, &scene.0, "start", [16, 16], 0.0, &mut audio)
+            .map_err(|e| anyhow::anyhow!("load failed: {e}"))?;
+        let with = |media: &str| {
+            Preset::capture(
+                preset::STARTUP,
+                &session.controls,
+                &session.meta,
+                preset::Channels::default(),
+            )
+            .with_media(&scene.0, Some(std::path::Path::new(media)))
+        };
+        for hostile in [
+            "camera:USB Cam",
+            "//host/share/x.png",
+            "C:/Windows/x.png",
+            "/etc/x.png",
+            "../x.png",
+        ] {
+            let startup = with(hostile);
+            session.preset_names = vec![preset::STARTUP.to_string()];
+            session.presets = vec![startup];
+            assert_eq!(
+                session.startup_media(),
+                None,
+                "{hostile:?} must not reach startup_media"
+            );
+        }
+        session.presets = vec![with("loops/rain.png")];
+        assert_eq!(
+            session.startup_media(),
+            Some(scene.0.join("loops/rain.png")),
+            "a folder-relative path still applies"
         );
         Ok(())
     }

@@ -5275,6 +5275,11 @@ impl Running {
                         self.request_load(index);
                     }
                 }
+                Action::RestartScript => {
+                    if let Some(session) = self.stack.session.as_mut() {
+                        session.restart_script_now(&mut self.audio);
+                    }
+                }
                 Action::OpenEditor(name) => self.open_editor(name.as_deref()),
                 Action::EditorSave => {
                     // `editor_save` reports its own failure; the result only

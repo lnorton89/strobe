@@ -234,6 +234,18 @@ impl Preset {
             .map(|path| crate::camera::resolve(scene_dir, Path::new(path)))
     }
 
+    /// Whether the preset's media channel is on and names something inside
+    /// the scene folder: a folder-relative path, not a live source
+    /// (`camera:`, Spout, NDI), an absolute path or a UNC path. Only such
+    /// media is applied at load with no question asked (D910).
+    pub fn media_is_folder_relative(&self) -> bool {
+        self.channels.media
+            && self
+                .media
+                .as_deref()
+                .is_some_and(crate::scene::is_folder_relative)
+    }
+
     /// Writes the preset's values into `scene` and `meta` as targets.
     /// Returns what could not be applied, one line each; the rest was.
     pub fn apply(&self, scene: &mut ControlBank, meta: &mut ControlBank) -> Vec<String> {
@@ -369,9 +381,69 @@ pub fn valid_name(name: &str) -> bool {
         && trimmed == name
         && name.chars().count() <= MAX_NAME
         && !name.starts_with('.')
+        && !is_device_name(name)
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+}
+
+/// Whether `name` is a Windows device (`CON`, `NUL`, `COM1`, `LPT9` ...),
+/// which Windows treats as the device whatever follows a dot, so a file of
+/// that name cannot be made (D912).
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        let mut rest = upper.strip_prefix(prefix).into_iter().flat_map(str::chars);
+        matches!(
+            (rest.next(), rest.next()),
+            (Some('1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+        )
+    })
+}
+
+/// Writes `text` to `path` through a temporary file next to it: written,
+/// flushed to the disk, then renamed over `path`, so a power cut leaves the
+/// old file or the new one, never a short one (D912).
+fn write_synced(path: &Path, temp: &Path, text: &str) -> Result<(), PresetError> {
+    use std::io::Write as _;
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| PresetError::Io { path, source }
+    };
+    let mut file = std::fs::File::create(temp).map_err(io(temp))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(io(temp))?;
+    drop(file);
+    std::fs::rename(temp, path).map_err(|source| {
+        // The rename already failed and is reported; the leftover is cleared on the next load.
+        let _ = std::fs::remove_file(temp);
+        PresetError::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    })
+}
+
+/// Removes the `.tmp` files a crash left in a scene's presets folder.
+fn clear_stale_temps(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+        {
+            // Best effort: a file still held open is cleared on a later load.
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// The folder a scene's presets are in.
@@ -438,6 +510,7 @@ pub fn load(scene_dir: &Path, name: &str) -> Result<Preset, PresetError> {
 pub fn load_all(scene_dir: &Path) -> (Vec<(String, Preset)>, Vec<String>) {
     let mut loaded = Vec::new();
     let mut problems = Vec::new();
+    clear_stale_temps(&dir_of(scene_dir));
     for name in list(scene_dir) {
         match load(scene_dir, &name) {
             Ok(preset) => loaded.push((name, preset)),
@@ -471,8 +544,7 @@ pub fn save(scene_dir: &Path, preset: &Preset) -> Result<PathBuf, PresetError> {
         path: path.clone(),
         source,
     })?;
-    std::fs::write(&temp, text).map_err(io(&temp))?;
-    std::fs::rename(&temp, &path).map_err(io(&path))?;
+    write_synced(&path, &temp, &text)?;
     Ok(path)
 }
 
@@ -518,17 +590,16 @@ pub fn rename(scene_dir: &Path, from: &str, to: &str) -> Result<PathBuf, PresetE
         let path = path.to_path_buf();
         move |source| PresetError::Io { path, source }
     };
-    std::fs::write(&temp, text).map_err(io(&temp))?;
     let old_path = dir.join(format!("{old}.json"));
     if old.eq_ignore_ascii_case(to) {
         // A change of case: on a case-insensitive filesystem the old file
         // *is* the new one, so it is replaced in place, never removed.
-        std::fs::rename(&temp, &old_path).map_err(io(&old_path))?;
+        write_synced(&old_path, &temp, &text)?;
         if old != to {
             std::fs::rename(&old_path, &path).map_err(io(&path))?;
         }
     } else {
-        std::fs::rename(&temp, &path).map_err(io(&path))?;
+        write_synced(&path, &temp, &text)?;
         std::fs::remove_file(&old_path).map_err(io(&old_path))?;
     }
     Ok(path)
@@ -928,6 +999,52 @@ mod tests {
         ] {
             assert!(valid_name(good), "{good:?} must be allowed");
         }
+    }
+
+    #[test]
+    fn windows_device_names_are_not_preset_names() {
+        for bad in [
+            "CON",
+            "con",
+            "NUL",
+            "nul.x",
+            "COM3",
+            "lpt9",
+            "Aux",
+            "PRN.txt",
+            "com1.json",
+            "CON .x",
+        ] {
+            assert!(!valid_name(bad), "{bad:?} must be refused");
+        }
+        for good in ["console", "COM10", "COM0", "nulled", "lpt", "my.con"] {
+            assert!(valid_name(good), "{good:?} must be allowed");
+        }
+    }
+
+    #[test]
+    fn no_temporary_file_is_left_by_a_save_or_a_rename_and_stale_ones_are_cleared() -> Result<()> {
+        let dir = temp_scene("tmp")?;
+        let scene = scene_bank()?;
+        let meta = crate::meta::bank()?;
+        save(
+            &dir,
+            &Preset::capture("One", &scene, &meta, Channels::default()),
+        )?;
+        rename(&dir, "One", "Two")?;
+        rename(&dir, "Two", "TWO")?;
+        let leftovers = |dir: &Path| -> Result<usize> {
+            Ok(std::fs::read_dir(dir_of(dir))?
+                .filter_map(Result::ok)
+                .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+                .count())
+        };
+        assert_eq!(leftovers(&dir)?, 0, "no .tmp after a save and renames");
+        std::fs::write(dir_of(&dir).join("Crashed.json.tmp"), "{ \"na")?;
+        let (loaded, _) = load_all(&dir);
+        assert_eq!(loaded.len(), 1, "the stale file is not a preset");
+        assert_eq!(leftovers(&dir)?, 0, "a stale .tmp is cleared on load");
+        Ok(())
     }
 
     fn temp_scene(tag: &str) -> Result<PathBuf> {

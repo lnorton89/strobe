@@ -117,6 +117,11 @@ struct Globals {
     /// [`lifecycle`]). `None` for `function update`, which is looked up on
     /// the global object each frame, so a script may reassign it.
     lexical_update: Option<Persistent<Function<'static>>>,
+    /// Controls not written as globals because the name is taken: by an API
+    /// function or a builtin (`print`, `inputs`, `Math`), or by a function
+    /// the script declared (`update`). Still reachable through
+    /// `setControl` (D912).
+    skipped: Vec<String>,
 }
 
 /// Most rejected promises remembered between two drains. A script that
@@ -201,6 +206,16 @@ pub struct ScriptHost {
     runtime: Runtime,
     budget: Budget,
     consecutive_faults: u32,
+    /// Faulted frames in a row that were cut off by the time budget rather
+    /// than thrown (D911).
+    consecutive_timeouts: u32,
+    /// Set by the interrupt handler when it cuts a run off, so a timeout
+    /// can be told from a throw.
+    interrupted: Rc<Cell<bool>>,
+    /// Pauses taken after repeated timeouts, for the length of the next.
+    pauses: u32,
+    /// When a paused script tries again; `None` while it runs.
+    retry_at: Option<Instant>,
     disabled: bool,
     last_fault: Option<String>,
 }
@@ -332,8 +347,18 @@ impl Globals {
         let globals = ctx.globals();
         let mut scalars = Vec::new();
         let mut vectors = Vec::new();
+        let mut skipped = Vec::new();
         for (index, def) in controls.defs().iter().enumerate() {
             let dims = def.dims();
+            // A name something already holds (an API function, `inputs`, a
+            // builtin) is not overwritten with the control's value.
+            let taken = globals
+                .get::<_, Value<'js>>(def.name.as_str())
+                .is_ok_and(|existing| !existing.is_undefined());
+            if taken {
+                skipped.push(def.name.clone());
+                continue;
+            }
             if dims < 2 {
                 scalars.push((def.name.clone(), index));
                 continue;
@@ -383,7 +408,29 @@ impl Globals {
             vectors,
             mouse,
             lexical_update: None,
+            skipped,
         })
+    }
+
+    /// Stops writing the controls whose global the script has made a
+    /// function (`function update() {}` beside a slider called `update`):
+    /// writing the number each frame would replace the script's own.
+    fn release_shadowed<'js>(&mut self, ctx: &Ctx<'js>) {
+        let globals = ctx.globals();
+        let is_function = |name: &str| {
+            globals
+                .get::<_, Value<'js>>(name)
+                .is_ok_and(|value| value.is_function())
+        };
+        let mut skipped = std::mem::take(&mut self.skipped);
+        self.scalars.retain(|(name, _)| {
+            let shadowed = is_function(name);
+            if shadowed {
+                skipped.push(name.clone());
+            }
+            !shadowed
+        });
+        self.skipped = skipped;
     }
 
     /// Writes this frame's values into the JavaScript globals.
@@ -510,8 +557,14 @@ impl ScriptHost {
         runtime.set_max_stack_size(budget.max_stack);
         let deadline = Rc::new(Cell::new(None::<Instant>));
         let watch = Rc::clone(&deadline);
+        let interrupted = Rc::new(Cell::new(false));
+        let cut = Rc::clone(&interrupted);
         runtime.set_interrupt_handler(Some(Box::new(move || {
-            watch.get().is_some_and(|limit| Instant::now() >= limit)
+            let over = watch.get().is_some_and(|limit| Instant::now() >= limit);
+            if over {
+                cut.set(true);
+            }
+            over
         })));
         let context = Context::full(&runtime)?;
         let shared = Rc::new(Shared::new(controls, meta, budget.seed, deadline));
@@ -521,6 +574,9 @@ impl ScriptHost {
         shared.deadline.set(Some(Instant::now() + budget.load));
         let built = context.with(|ctx| -> Result<Globals, ScriptError> {
             install(&ctx, &shared)?;
+            if budget.deterministic {
+                crate::natives::install_deterministic(&ctx, &shared)?;
+            }
             let inputs: Value<'_> = ctx.eval(INPUTS_PRELUDE)?;
             ctx.globals().set("inputs", inputs)?;
             ctx.globals().set("uniforms", Object::new(ctx.clone())?)?;
@@ -536,6 +592,7 @@ impl ScriptHost {
                 globals.lexical_update =
                     lifecycle(&ctx, "update")?.map(|function| Persistent::save(&ctx, function));
             }
+            globals.release_shadowed(&ctx);
             if let Some(function) = lifecycle(&ctx, "setup")?
                 && let Err(error) = function.call::<_, ()>(())
             {
@@ -555,6 +612,16 @@ impl ScriptHost {
         // after the runtime.
         drain_rejections(&rejections, &shared);
         let globals = built?;
+        for name in &globals.skipped {
+            shared.state.borrow_mut().log_once(
+                ConsoleLevel::Warn,
+                &format!(
+                    "control `{name}` is not a global here, because the name is a script \
+                     function or built in; read it by another name, or set it with \
+                     setControl(\"{name}\", v)"
+                ),
+            );
+        }
         shared.state.borrow_mut().uniforms.commit();
 
         Ok(Self {
@@ -565,6 +632,10 @@ impl ScriptHost {
             runtime,
             budget,
             consecutive_faults: 0,
+            consecutive_timeouts: 0,
+            interrupted,
+            pauses: 0,
+            retry_at: None,
             disabled: false,
             last_fault: None,
         })
@@ -651,6 +722,17 @@ impl ScriptHost {
             self.finish(ScriptStatus::Disabled, output);
             return;
         }
+        if let Some(at) = self.retry_at {
+            if Instant::now() < at {
+                self.finish(ScriptStatus::Paused, output);
+                return;
+            }
+            // Try again; one more timeout pauses it again, for longer.
+            self.retry_at = None;
+            self.consecutive_faults = MAX_CONSECUTIVE_FAULTS - 1;
+            self.consecutive_timeouts = MAX_CONSECUTIVE_FAULTS - 1;
+        }
+        self.interrupted.set(false);
         self.stage_final_pass(inputs);
 
         self.shared.deadline.set(Some(Instant::now() + budget));
@@ -669,9 +751,11 @@ impl ScriptHost {
             Ok(()) => {
                 self.shared.state.borrow_mut().uniforms.commit();
                 self.consecutive_faults = 0;
+                self.consecutive_timeouts = 0;
+                self.pauses = 0;
                 ScriptStatus::Running
             }
-            Err(message) => self.fault(&message),
+            Err(message) => self.fault(&message, self.interrupted.get()),
         };
         self.apply_commands(controls, meta);
         self.finish(status, output);
@@ -692,6 +776,12 @@ impl ScriptHost {
     /// Whether three faults in a row have switched the script off.
     pub fn is_disabled(&self) -> bool {
         self.disabled
+    }
+
+    /// Whether the script is waiting out a pause after three frames in a
+    /// row ran past the time budget (D911). It tries again by itself.
+    pub fn is_paused(&self) -> bool {
+        self.retry_at.is_some()
     }
 
     /// Seals the script's uniforms and lists them as `(name, type)`: every
@@ -859,11 +949,21 @@ impl ScriptHost {
         }
     }
 
-    /// Records a fault and decides whether it is the last.
-    fn fault(&mut self, message: &str) -> ScriptStatus {
+    /// Records a fault and decides what follows it. Three thrown errors in
+    /// a row switch the script off for good. Three frames in a row cut off
+    /// by the time budget (`timed_out`) pause it instead, for 2 s and then
+    /// 10 s each time, and it runs again afterwards: a slow machine (a
+    /// power-saving state, a window drag, a virus scan) is not the script's
+    /// fault (D911).
+    fn fault(&mut self, message: &str, timed_out: bool) -> ScriptStatus {
         let mut state = self.shared.state.borrow_mut();
         state.uniforms.discard();
         self.consecutive_faults += 1;
+        self.consecutive_timeouts = if timed_out {
+            self.consecutive_timeouts + 1
+        } else {
+            0
+        };
         // Once per distinct message: a fault that comes back every other
         // frame never disables the script, and would otherwise be thirty
         // lines a second. The status still reports every faulted frame.
@@ -871,21 +971,38 @@ impl ScriptHost {
         let mut kept = message.to_string();
         clip(&mut kept);
         self.last_fault = Some(kept);
-        if self.consecutive_faults >= MAX_CONSECUTIVE_FAULTS {
-            self.disabled = true;
+        if self.consecutive_faults < MAX_CONSECUTIVE_FAULTS {
+            return ScriptStatus::Faulted {
+                consecutive: self.consecutive_faults,
+            };
+        }
+        if timed_out && self.consecutive_timeouts >= MAX_CONSECUTIVE_FAULTS {
+            let wait = if self.pauses == 0 {
+                self.budget.pause_first
+            } else {
+                self.budget.pause_later
+            };
+            self.pauses += 1;
+            self.retry_at = Some(Instant::now() + wait);
             state.log(
                 ConsoleLevel::Error,
                 format!(
-                    "{SCRIPT_NAME} disabled after {MAX_CONSECUTIVE_FAULTS} faulted frames in a \
-                     row; reload the scene to run it again"
+                    "{SCRIPT_NAME} ran over its time budget {MAX_CONSECUTIVE_FAULTS} frames in \
+                     a row; paused for {:.0} s, then it runs again",
+                    wait.as_secs_f32()
                 ),
             );
-            ScriptStatus::Disabled
-        } else {
-            ScriptStatus::Faulted {
-                consecutive: self.consecutive_faults,
-            }
+            return ScriptStatus::Paused;
         }
+        self.disabled = true;
+        state.log(
+            ConsoleLevel::Error,
+            format!(
+                "{SCRIPT_NAME} disabled after {MAX_CONSECUTIVE_FAULTS} faulted frames in a \
+                 row; reload the scene to run it again"
+            ),
+        );
+        ScriptStatus::Disabled
     }
 
     /// Applies the control writes queued during the frame, in order, each

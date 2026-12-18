@@ -35,7 +35,7 @@
 
 use crate::control::ControlDef;
 use crate::error::SceneError;
-use crate::json::{RawImage, RawMedia, RawMediaOptions, RawPass, RawScene, RawSize};
+use crate::json::{RawControl, RawImage, RawMedia, RawMediaOptions, RawPass, RawScene, RawSize};
 use crate::names::{is_glsl_identifier, is_reserved};
 use std::collections::HashMap;
 
@@ -257,7 +257,10 @@ impl SceneDef {
         let json = json
             .strip_prefix(crate::load::BYTE_ORDER_MARK)
             .unwrap_or(json);
-        let raw: RawScene = serde_json::from_str(json)?;
+        let raw: RawScene = match serde_json::from_str(json) {
+            Ok(raw) => raw,
+            Err(error) => return Err(name_the_control(json, error)),
+        };
         Self::from_raw(&raw, fallback_title)
     }
 
@@ -474,6 +477,40 @@ fn parse_filter(text: Option<&str>, default: Filter) -> Result<Filter, String> {
     }
 }
 
+/// Turns serde's untagged-enum message ("data did not match any variant")
+/// into one naming the control and the key whose value has the wrong JSON
+/// type, when the failure is inside `CONTROLS`; `error` itself otherwise
+/// (D912). Only runs on the failure path.
+fn name_the_control(json: &str, error: serde_json::Error) -> SceneError {
+    let found = (|| {
+        let root: serde_json::Value = serde_json::from_str(json).ok()?;
+        let controls = root.get("CONTROLS")?.as_array()?;
+        for (position, control) in controls.iter().enumerate() {
+            let fields = control.as_object()?;
+            if serde_json::from_value::<RawControl>(control.clone()).is_ok() {
+                continue;
+            }
+            let name = fields
+                .get("NAME")
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(|| format!("#{}", position + 1), str::to_string);
+            for (key, value) in fields {
+                let alone = serde_json::json!({ key.as_str(): value });
+                if let Err(why) = serde_json::from_value::<RawControl>(alone) {
+                    return Some(format!(
+                        "control `{name}`: the value of `{key}` is the wrong kind ({why})"
+                    ));
+                }
+            }
+        }
+        None
+    })();
+    match found {
+        Some(message) => SceneError::invalid(message),
+        None => SceneError::Json(error),
+    }
+}
+
 /// Whether `path` stays inside the scene folder: relative, with no `..`,
 /// no drive or root, and no backslash (which means different things on
 /// different systems).
@@ -492,6 +529,14 @@ fn image_def(raw: &RawImage) -> Result<ImageDef, SceneError> {
     let bad = |key: &str, value: String| {
         SceneError::invalid(format!("image `{name}`: unknown {key} `{value}`"))
     };
+    if !is_folder_relative(&raw.path) {
+        // Joined to the scene folder, an absolute or UNC path replaces it
+        // and reads (or touches the network for) any file (D910).
+        return Err(SceneError::invalid(format!(
+            "image `{name}`: path `{}` must be a relative path inside the scene folder",
+            raw.path
+        )));
+    }
     let wrap = parse_wrap(raw.wrap.as_deref(), Wrap::Repeat).map_err(|v| bad("WRAP", v))?;
     let filter =
         parse_filter(raw.filter.as_deref(), Filter::Mipmap).map_err(|v| bad("FILTER", v))?;
@@ -995,6 +1040,59 @@ mod tests {
         );
         assert!(bad.is_err(), "an unknown image wrap is an error");
         Ok(())
+    }
+
+    #[test]
+    fn a_control_value_of_the_wrong_json_type_names_the_control_and_the_key() {
+        for (json, key) in [
+            (
+                r#"{ "NAME": "glow", "TYPE": "slider", "DEFAULT": "x" }"#,
+                "DEFAULT",
+            ),
+            (
+                r#"{ "NAME": "glow", "TYPE": "slider", "MIN": true }"#,
+                "MIN",
+            ),
+            (
+                r#"{ "NAME": "glow", "TYPE": "dropdown", "LABELS": [1, 2] }"#,
+                "LABELS",
+            ),
+        ] {
+            let text = format!(r#"{{ "CONTROLS": [ {json} ] }}"#);
+            let message = match SceneDef::parse(&text, "s") {
+                Ok(_) => String::new(),
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                message.contains("`glow`") && message.contains(&format!("`{key}`")),
+                "{key}: the error names the control and the key: {message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_image_path_that_leaves_the_scene_folder_is_refused() {
+        for path in [
+            "../x.png",
+            "a/../../x.png",
+            "/etc/passwd",
+            "\\\\host\\share\\x.png",
+            "//host/share/x.png",
+            "C:\\x.png",
+            "C:x.png",
+            "c:/x.png",
+            "a\\b.png",
+            "",
+        ] {
+            let json = serde_json::json!({ "IMAGES": [ { "NAME": "a", "PATH": path } ] });
+            let result = SceneDef::parse(&json.to_string(), "s");
+            assert!(result.is_err(), "image path {path:?} must be refused");
+        }
+        let ok = SceneDef::parse(
+            r#"{ "IMAGES": [ {"NAME": "a", "PATH": "img/a.png"} ] }"#,
+            "s",
+        );
+        assert!(ok.is_ok(), "a folder-relative path still loads");
     }
 
     #[test]

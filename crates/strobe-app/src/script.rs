@@ -53,6 +53,27 @@ use strobe_script::{
 /// The log target script output is written under.
 pub const LOG_TARGET: &str = "script";
 
+/// Set for a run whose frames must repeat exactly: `--screenshot`, and any
+/// harness (the corpus, the forge) that sets [`DETERMINISTIC_VAR`].
+static DETERMINISTIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The environment variable a harness sets to ask for [`set_deterministic`]'s
+/// behaviour in a process it starts.
+pub const DETERMINISTIC_VAR: &str = "STROBE_DETERMINISTIC";
+
+/// From now on scripts get a seeded `Math.random` and a `Date.now` derived
+/// from `TIME`, so a screenshot, corpus or forge run gives the same frames
+/// every time (D912). The live app never calls it.
+pub fn set_deterministic() {
+    DETERMINISTIC.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_deterministic`] was called or [`DETERMINISTIC_VAR`] is set.
+fn deterministic() -> bool {
+    DETERMINISTIC.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os(DETERMINISTIC_VAR).is_some_and(|value| !value.is_empty())
+}
+
 /// How the script is doing, for the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptState {
@@ -65,8 +86,15 @@ pub enum ScriptState {
         /// The engine's message, with its line.
         message: String,
     },
-    /// Switched off after repeated faults; reloading the scene restarts it.
+    /// Switched off after repeated faults; restarting the script (or
+    /// reloading the scene) runs it again.
     Disabled {
+        /// The last fault.
+        message: String,
+    },
+    /// Three frames in a row ran over the time budget. It waits a moment
+    /// and runs again by itself (D911); restarting it skips the wait.
+    Paused {
         /// The last fault.
         message: String,
     },
@@ -101,7 +129,11 @@ impl ScriptRun {
         controls: &ControlBank,
         meta: &ControlBank,
     ) -> Result<Self, ScriptError> {
-        let host = ScriptHost::new(source, controls, meta, Budget::default())?;
+        let budget = Budget {
+            deterministic: deterministic(),
+            ..Budget::default()
+        };
+        let host = ScriptHost::new(source, controls, meta, budget)?;
         Ok(Self {
             host,
             scene: scene.to_string(),
@@ -247,6 +279,22 @@ impl ScriptRun {
                         .action("script disabled; reload the scene to run it again"),
                 );
                 self.state = ScriptState::Disabled { message };
+            }
+            ScriptStatus::Paused => {
+                // Paused frames come back with this status until the
+                // retry; the message cannot change meanwhile.
+                if matches!(self.state, ScriptState::Paused { .. }) {
+                    return;
+                }
+                let message = fault_text();
+                failure::report(
+                    Failure::new(Subsystem::Script, "update")
+                        .scene(&self.scene)
+                        .asset("script.js")
+                        .message(&message)
+                        .action("script paused; it runs again after a short wait"),
+                );
+                self.state = ScriptState::Paused { message };
             }
         }
     }

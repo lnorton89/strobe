@@ -39,8 +39,11 @@
 //! - An exception or an interrupt is a *fault*: it is logged with its line
 //!   (once per distinct message), reported in [`FrameOutput::status`]
 //!   every time, and the frame's uniforms are
-//!   discarded. Three faulted frames in a row disable the script until the
-//!   host is rebuilt, which is what a reload does.
+//!   discarded. Three thrown frames in a row disable the script until the
+//!   host is rebuilt, which is what a reload does. Three frames in a row
+//!   cut off by the deadline pause it instead (2 s, then 10 s each time)
+//!   and it runs again by itself, since a slow machine is not a broken
+//!   script (D911).
 //!
 //! The crate contains no `unsafe`. Native functions therefore cannot hold
 //! the caller's `&mut ControlBank`; they queue their writes and the host

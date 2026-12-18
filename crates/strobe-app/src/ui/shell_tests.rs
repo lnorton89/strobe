@@ -3044,6 +3044,28 @@ fn text_at(scenario: Scenario, size: (f32, f32), line: &str) -> Result<egui::Pos
 }
 
 #[test]
+fn the_script_banners_restart_button_restarts_the_script() -> Result<()> {
+    // The banner used to say "reload the scene" and hold no button (D911).
+    for kind in ["fault", "disabled"] {
+        let scenario = Scenario {
+            name: "script banner",
+            script: Some(kind),
+            panes: CONTROLS,
+            ..BASE
+        };
+        let size = (1440.0, 900.0);
+        let at = text_at(scenario, size, "Restart script")?;
+        let drawn = draw_events(scenario, size, click_at(at))?;
+        assert!(
+            drawn.all_actions.contains(&Action::RestartScript),
+            "a {kind} banner's button restarts the script: {:?}",
+            drawn.all_actions
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_empty_states_way_on_is_on_screen() -> Result<()> {
     // `empty_state` takes the rest of the pane, so a button added after it
     // was laid out below the pane and clipped away (D488).
