@@ -186,6 +186,8 @@ struct Scenario {
     playlist_dirty: bool,
     /// Another Strobe controls this one: no window buttons (R-20).
     controlled: bool,
+    /// The output is fullscreen on a display.
+    output_fullscreen: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -242,6 +244,7 @@ const BASE: Scenario = Scenario {
     long_scene: false,
     playlist_dirty: false,
     controlled: false,
+    output_fullscreen: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -1546,7 +1549,7 @@ fn draw_events_with(
             monitors: &monitors,
             output_monitor: Some(0),
             output_visible: scenario.output_visible,
-            fullscreen: false,
+            fullscreen: scenario.output_fullscreen,
             maximized: false,
             gl_summary: "native | llvmpipe | 4.5 Mesa",
             audio: AudioPanel {
@@ -4602,7 +4605,7 @@ fn a_card_click_with_a_playlist_loaded_asks_first_and_loads_nothing() -> Result<
 }
 
 #[test]
-fn closing_with_a_dirty_playlist_or_a_visible_output_asks_before_quitting() -> Result<()> {
+fn closing_with_a_dirty_playlist_or_a_fullscreen_output_asks_before_quitting() -> Result<()> {
     // R-20: the title bar's Close is not a quit while a show is up.
     if !crate::prefs::default_custom_title_bar() {
         return Ok(());
@@ -4615,7 +4618,10 @@ fn closing_with_a_dirty_playlist_or_a_visible_output_asks_before_quitting() -> R
             playlist_dirty: true,
             ..BASE
         },
-        BASE,
+        Scenario {
+            output_fullscreen: true,
+            ..BASE
+        },
     ] {
         let mut frames = click_at(corner);
         frames.push(Vec::new());
@@ -4636,6 +4642,25 @@ fn closing_with_a_dirty_playlist_or_a_visible_output_asks_before_quitting() -> R
             scenario.name
         );
     }
+    Ok(())
+}
+
+#[test]
+fn closing_with_a_windowed_output_and_nothing_unsaved_quits_without_asking() -> Result<()> {
+    if !crate::prefs::default_custom_title_bar() {
+        return Ok(());
+    }
+    let size = (1280.0, 720.0);
+    let corner = egui::pos2(size.0 - 0.5, 0.5);
+    let drawn = draw_events(BASE, size, click_at(corner))?;
+    assert!(
+        drawn
+            .all_actions
+            .iter()
+            .any(|action| matches!(action, Action::Quit)),
+        "a windowed output is the normal editing state: {:?}",
+        drawn.all_actions
+    );
     Ok(())
 }
 

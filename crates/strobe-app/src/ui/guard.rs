@@ -51,10 +51,10 @@ pub struct Ask {
 #[must_use]
 pub fn quit_reasons(model: &Model<'_>) -> Vec<&'static str> {
     let mut reasons = Vec::new();
+    // A windowed output is the normal editing state: only one fullscreen
+    // on a display counts.
     if model.output_visible && model.fullscreen {
         reasons.push("the output is fullscreen on the projector");
-    } else if model.output_visible {
-        reasons.push("the output window is showing");
     }
     if model.playlist.show.is_some() {
         reasons.push("a playlist is running");
