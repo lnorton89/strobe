@@ -71,6 +71,10 @@ const WIDE: f32 = 1.45;
 /// The most of a row's width a wide control column takes.
 const WIDE_SHARE: f32 = 0.6;
 
+/// The most of a row's width the words give up to a control that spills out
+/// of its column.
+const MOST_FOR_CONTROL: f32 = 0.7;
+
 /// A switch's track.
 const SWITCH: Vec2 = Vec2::new(52.0, 32.0);
 
@@ -131,7 +135,9 @@ fn flash(ui: &Ui, title: &str, rect: Rect) -> f32 {
 }
 
 /// A page: the title, an optional line under it, and `add`'s groups, in a
-/// column no wider than [`MAX_WIDTH`] at the left of the space.
+/// column no wider than [`MAX_WIDTH`] at the left of the space. An empty
+/// `title` draws none: a pane whose header already says the word (Import,
+/// Playlist, Mappings) does not repeat it as a heading right under it.
 pub fn page<R>(
     ui: &mut Ui,
     theme: &Palette,
@@ -142,13 +148,17 @@ pub fn page<R>(
     let width = ui.available_width().min(MAX_WIDTH);
     ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
-        ui.label(
-            egui::RichText::new(title)
-                .font(theme::title_font())
-                .color(theme::rgb(theme.text)),
-        );
+        if !title.is_empty() {
+            ui.label(
+                egui::RichText::new(title)
+                    .font(theme::title_font())
+                    .color(theme::rgb(theme.text)),
+            );
+        }
         if let Some(lede) = lede {
-            ui.add_space(SPACE_XS);
+            if !title.is_empty() {
+                ui.add_space(SPACE_XS);
+            }
             description(ui, lede, theme.text_muted);
         }
         add(ui)
@@ -177,6 +187,7 @@ pub struct Row<'a> {
     status: Option<(Icon, &'a str, Rgb)>,
     note: Option<(&'a str, Rgb)>,
     enabled: bool,
+    stacked: bool,
 }
 
 impl<'a> Row<'a> {
@@ -189,6 +200,7 @@ impl<'a> Row<'a> {
             status: None,
             note: None,
             enabled: true,
+            stacked: false,
         }
     }
 
@@ -198,6 +210,15 @@ impl<'a> Row<'a> {
     #[must_use]
     pub const fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// Puts the control under the words, the row's full width, at any width:
+    /// for a path or an address that needs the room more than the words
+    /// need a column of their own. Controls still lay out right to left.
+    #[must_use]
+    pub const fn stacked(mut self) -> Self {
+        self.stacked = true;
         self
     }
 
@@ -449,24 +470,38 @@ impl Group<'_> {
         control_width: f32,
         control: impl FnOnce(&mut Ui) -> R,
     ) -> R {
-        if width < STACK_BELOW {
+        if width < STACK_BELOW || row.stacked {
             ui.scope(|ui| {
                 ui.set_width(width);
                 row.show(ui, theme);
             });
             ui.add_space(SPACE_SM);
-            ui.allocate_ui_with_layout(
-                Vec2::new(width, 0.0),
-                Layout::left_to_right(Align::Center).with_main_wrap(true),
-                |ui| {
-                    super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS), None);
-                    control(ui)
-                },
-            )
+            let layout = if row.stacked {
+                Layout::right_to_left(Align::Center).with_main_wrap(true)
+            } else {
+                Layout::left_to_right(Align::Center).with_main_wrap(true)
+            };
+            ui.allocate_ui_with_layout(Vec2::new(width, 0.0), layout, |ui| {
+                super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS), None);
+                control(ui)
+            })
             .inner
         } else {
-            // The gap between the words and the control is the scale's largest step.
-            let text_width = width - control_width - SPACE_LG;
+            // The words get the row's width less the control's own width, not
+            // less its whole column: a single button leaves the rest to the
+            // description. The width is last frame's, drawn (the first frame
+            // reserves the column); the gap is at least the scale's largest
+            // step.
+            let key = ui.scope_id().with(("row-control-width", row.title));
+            let measured = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(key))
+                .unwrap_or(control_width);
+            // A control that spills left of its column (a field wider than
+            // the column) is counted whole, so the words stop short of it.
+            let used = measured.clamp(0.0, width * MOST_FOR_CONTROL);
+            let text_width = width - used - SPACE_LG;
+            let left = ui.cursor().min.x;
             ui.horizontal_top(|ui| {
                 super::cache::spacing_x(ui, 0.0);
                 let text = ui
@@ -480,25 +515,41 @@ impl Group<'_> {
                     )
                     .response
                     .rect;
-                ui.add_space(SPACE_LG);
                 // At least a button's height, so a lone label or chip in the
                 // column centres on the same line as the buttons beside it.
                 let height = text
                     .height()
                     .max(ui.spacing().interact_size.y)
                     .max(widgets::BUTTON_HEIGHT);
-                ui.allocate_ui_with_layout(
+                let column = Rect::from_min_size(
+                    egui::pos2(left + width - control_width, ui.cursor().min.y),
                     Vec2::new(control_width, height),
-                    // Wrapping: controls wider than the column take a second
-                    // line inside it rather than spilling left over the words.
-                    Layout::right_to_left(Align::Center).with_main_wrap(true),
+                );
+                let drawn = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(column)
+                        // Wrapping: controls wider than the column take a
+                        // second line inside it rather than spilling left
+                        // over the words.
+                        .layout(Layout::right_to_left(Align::Center).with_main_wrap(true)),
                     |ui| {
                         super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS), None);
-                        ui.set_min_size(Vec2::new(control_width, height));
                         control(ui)
                     },
-                )
-                .inner
+                );
+                let used_now = column.right() - drawn.response.rect.left();
+                if (used_now - measured).abs() > 0.5 {
+                    ui.ctx().data_mut(|data| data.insert_temp(key, used_now));
+                    ui.ctx().request_repaint();
+                }
+                ui.allocate_rect(
+                    Rect::from_min_size(
+                        column.min,
+                        Vec2::new(control_width, height.max(drawn.response.rect.height())),
+                    ),
+                    Sense::hover(),
+                );
+                drawn.inner
             })
             .inner
         }
@@ -529,14 +580,29 @@ pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool, name: &str) -> Respon
 /// a placeholder fainter than any value so an empty field never reads as a
 /// filled one (UI review S3).
 pub fn field(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str, width: f32) -> Response {
+    /// How much of its strength an empty, unfocused field is drawn at: the
+    /// M3 placeholder is as bright as a label, so an example path read as a
+    /// chosen value beside a disabled Open or Add button.
+    const EMPTY_OPACITY: f32 = 0.72;
     let _ = theme; // Colours reach the widget through the M3 theme (D710).
-    widgets::in_view(
+    let edit_id = ui.next_auto_id().with(("form-field", hint));
+    let resting = text.is_empty() && !ui.memory(|memory| memory.has_focus(edit_id));
+    // Set and restored by hand: a scope per field is a child `Ui` (and its
+    // allocations) on a page of a dozen fields, every frame.
+    let before = ui.opacity();
+    if resting {
+        ui.set_opacity(before * EMPTY_OPACITY);
+    }
+    let response = widgets::in_view(
         ui.add(
             egui_material3::MaterialInput::outlined(text)
                 .placeholder(hint)
+                .edit_id(edit_id)
                 .width(width),
         ),
-    )
+    );
+    ui.set_opacity(before);
+    response
 }
 
 /// Whether `field` just gave up focus because Escape was pressed: the edit

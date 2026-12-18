@@ -178,8 +178,19 @@ pub const NAV_BESIDE: f32 = 620.0;
 /// The width of the category list.
 const NAV_WIDTH: f32 = 200.0;
 
+/// The share of the narrow layout's top row the page picker takes; the
+/// search field has the rest.
+const PICKER_SHARE: f32 = 0.4;
+
+/// The narrowest the page picker gets.
+const PICKER_MIN: f32 = 140.0;
+
 /// The widest a dropdown in a settings row grows.
 const SELECT_WIDTH: f32 = 220.0;
+
+/// The width of a text field in a settings row: the dropdowns' width, so a
+/// page of rows has one shape of control to the right.
+const FIELD_WIDTH: f32 = SELECT_WIDTH;
 
 /// The width of the slot a shortcut's key chip sits in, left-aligned, so the
 /// chips of the Shortcuts page start at one x.
@@ -196,6 +207,7 @@ pub const PRERENDER: &str = "Prerender scenes";
 const SPOUT: &str = "Spout";
 const SPOUT_NAME: &str = "Spout name";
 const SPOUT_CLEAN: &str = "Clean feed";
+const SPOUT_CLEAN_NAME: &str = "Clean feed name";
 const NDI: &str = "NDI";
 const NDI_NAME: &str = "NDI name";
 const NDI_GROUPS: &str = "NDI groups";
@@ -225,7 +237,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 43] = [
+const INDEX: [Entry; 44] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -260,6 +272,11 @@ const INDEX: [Entry; 43] = [
         page: SettingsPage::Output,
         title: SPOUT_CLEAN,
         words: "spout second sender raw pre post unprocessed clean feed blackout",
+    },
+    Entry {
+        page: SettingsPage::Output,
+        title: SPOUT_CLEAN_NAME,
+        words: "spout clean feed sender name rename raw",
     },
     Entry {
         page: SettingsPage::Output,
@@ -547,7 +564,9 @@ fn page_picker(ui: &mut Ui, settings: &mut SettingsUi) {
         .into_iter()
         .map(|page| (page, page.title()))
         .collect();
-    let width = ui.available_width();
+    // Leaves the search field the rest of the row (it sat at zero width when
+    // the picker took it all).
+    let width = (ui.available_width() * PICKER_SHARE).clamp(PICKER_MIN, SELECT_WIDTH);
     if widgets::select(
         ui,
         "settings-page",
@@ -853,7 +872,7 @@ fn sharing(
         group.row(
             Row::new(SPOUT_NAME).description("What a Spout receiver lists. Enter applies it."),
             |ui| {
-                let field = form::field(ui, theme, &mut state.spout_draft, "Strobe", 200.0);
+                let field = form::field(ui, theme, &mut state.spout_draft, "Strobe", FIELD_WIDTH);
                 if form::escaped(ui, &field) {
                     state.spout_draft.clone_from(&state.live.spout_name);
                 } else if field.lost_focus() && commit(&state.spout_draft, &state.live.spout_name) {
@@ -864,15 +883,22 @@ fn sharing(
         let mut clean = state.live.spout_clean;
         let clean_row = Row::new(SPOUT_CLEAN).description(
             "A second Spout sender with the scene before the output's look and mirrors, which \
-             blackout leaves alone: for a mixer that wants the raw picture beside the show. Its \
-             name is typed beside the switch; Enter applies it.",
+             blackout leaves alone: for a mixer that wants the raw picture beside the show.",
         );
-        group.row(clean_row, |ui| {
-            ui.horizontal(|ui| {
-                if form::toggle(ui, theme, &mut clean, SPOUT_CLEAN).changed() {
-                    chosen = Some(SharingEdit::Clean(clean));
-                }
-                let field = form::field(ui, theme, &mut state.clean_draft, "Strobe Clean", 160.0);
+        if group.toggle(clean_row, &mut clean).changed() {
+            chosen = Some(SharingEdit::Clean(clean));
+        }
+        group.row(
+            Row::new(SPOUT_CLEAN_NAME)
+                .description("What a receiver lists for the clean feed. Enter applies it."),
+            |ui| {
+                let field = form::field(
+                    ui,
+                    theme,
+                    &mut state.clean_draft,
+                    "Strobe Clean",
+                    FIELD_WIDTH,
+                );
                 if form::escaped(ui, &field) {
                     state.clean_draft.clone_from(&state.live.spout_clean_name);
                 } else if field.lost_focus()
@@ -880,8 +906,8 @@ fn sharing(
                 {
                     chosen = Some(SharingEdit::CleanName(state.clean_draft.trim().to_owned()));
                 }
-            });
-        });
+            },
+        );
         let mut ndi = state.live.ndi;
         let mut row = Row::new(NDI).description(
             "Sends the picture over the network as NDI, so OBS, vMix, Resolume or NDI Studio \
@@ -900,7 +926,7 @@ fn sharing(
                 "What an NDI receiver lists, after this computer's name. Enter applies it.",
             ),
             |ui| {
-                let field = form::field(ui, theme, &mut state.ndi_draft, "Strobe", 200.0);
+                let field = form::field(ui, theme, &mut state.ndi_draft, "Strobe", FIELD_WIDTH);
                 if form::escaped(ui, &field) {
                     state.ndi_draft.clone_from(&state.live.ndi_name);
                 } else if field.lost_focus() && commit(&state.ndi_draft, &state.live.ndi_name) {
@@ -914,7 +940,7 @@ fn sharing(
                  everyone.",
             ),
             |ui| {
-                let field = form::field(ui, theme, &mut state.groups_draft, "Public", 200.0);
+                let field = form::field(ui, theme, &mut state.groups_draft, "Public", FIELD_WIDTH);
                 if form::escaped(ui, &field) {
                     state.groups_draft.clone_from(&state.live.ndi_groups);
                 } else if field.lost_focus() && state.groups_draft.trim() != state.live.ndi_groups {
@@ -1228,7 +1254,7 @@ fn scene_folders(
                 actions.push(Action::Browse(crate::picker::Purpose::SceneFolder));
             }
             let width = ui.available_size_before_wrap().x;
-            let field = form::field(ui, theme, &mut state.draft, "D:\\VJ\\friends", width);
+            let field = form::field(ui, theme, &mut state.draft, "Folder path", width);
             let entered =
                 field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             if ready && (add.clicked() || entered) {
