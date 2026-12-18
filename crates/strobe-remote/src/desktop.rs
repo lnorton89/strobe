@@ -112,6 +112,9 @@ pub enum Input {
     Cut {},
 }
 
+/// Largest scroll, in logical points, one event or a merged run may carry.
+const SCROLL_LIMIT: f32 = 4096.0;
+
 /// Validate before enqueueing, including nonfinite and oversized input.
 pub fn valid_inputs(events: &[Input]) -> bool {
     let point = |x: f32, y: f32| {
@@ -123,7 +126,7 @@ pub fn valid_inputs(events: &[Input]) -> bool {
             Input::Move { x, y } => point(*x, *y),
             Input::Button { x, y, button, .. } => point(*x, *y) && *button <= 2,
             Input::Scroll { x, y, .. } => {
-                x.is_finite() && y.is_finite() && x.abs() <= 4096.0 && y.abs() <= 4096.0
+                x.is_finite() && y.is_finite() && x.abs() <= SCROLL_LIMIT && y.abs() <= SCROLL_LIMIT
             }
             Input::Key { key, .. } => {
                 !key.is_empty()
@@ -463,6 +466,20 @@ impl Desktop {
                 && let Some(last @ Input::Move { .. }) = state.inputs.back_mut()
             {
                 *last = event;
+                continue;
+            }
+            if let Input::Scroll { x, y, modifiers } = &event
+                && let Some(Input::Scroll {
+                    x: lx,
+                    y: ly,
+                    modifiers: lm,
+                }) = state.inputs.back_mut()
+                && lm == modifiers
+            {
+                // D916: a run of wheel events with the same modifiers is one
+                // scroll of their sum, within the bound `valid_inputs` allows.
+                *lx = (*lx + x).clamp(-SCROLL_LIMIT, SCROLL_LIMIT);
+                *ly = (*ly + y).clamp(-SCROLL_LIMIT, SCROLL_LIMIT);
                 continue;
             }
             if state.inputs.len() >= QUEUE {
@@ -1016,6 +1033,35 @@ mod tests {
             out,
             vec![at(335), press, at(639)],
             "each run of moves is its last position, and the button keeps its place"
+        );
+    }
+
+    #[test]
+    fn a_scroll_burst_is_summed_and_never_fills_the_queue() {
+        let desktop = Desktop::default();
+        desktop.enable(true);
+        assert!(desktop.acquire(1), "lease");
+        let wheel = |y: f32, shift: bool| Input::Scroll {
+            x: 0.0,
+            y,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+        };
+        for _ in 0..500 {
+            assert!(desktop.submit(1, vec![wheel(10.0, false)]), "scroll kept");
+        }
+        assert!(desktop.submit(1, vec![wheel(1.0, true)]), "other modifiers");
+        for _ in 0..2000 {
+            assert!(desktop.submit(1, vec![wheel(10.0, true)]), "clamped run");
+        }
+        let mut out = Vec::new();
+        desktop.drain(&mut out);
+        assert_eq!(out.len(), 2, "two runs, two events: {out:?}");
+        assert!(
+            matches!(&out[0], Input::Scroll { y, .. } if (*y - 4096.0).abs() < 0.01),
+            "sum clamped: {out:?}"
         );
     }
 

@@ -273,7 +273,15 @@ pub fn bar(
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     let typing_id = response.id.with("typing");
     let after_id = response.id.with("type-after");
-    let typing = ui.data(|d| d.get_temp::<String>(typing_id));
+    let mut typing = ui.data(|d| d.get_temp::<String>(typing_id));
+    if typing.is_some() && response.is_pointer_button_down_on() {
+        // A press on the bar outside its field (the field is above it)
+        // closes the number entry and the drag goes on from there. Left
+        // open, it swallowed every drag until a click elsewhere (L-19).
+        ui.data_mut(|d| d.remove::<String>(typing_id));
+        ui.memory_mut(|memory| memory.surrender_focus(typing_id.with("field")));
+        typing = None;
+    }
     let mut out = RailOut::default();
     let span = max - min;
     let usable = span.is_finite() && span.abs() > f32::EPSILON;

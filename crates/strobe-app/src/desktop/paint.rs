@@ -61,6 +61,11 @@ pub(crate) const MAX_TEXTURE_EDGE: usize = 8192;
 /// How many shapes one frame may hold.
 const MAX_SHAPES: usize = 200_000;
 
+/// The most points one path, and the most indices or vertices one mesh,
+/// may carry (L-21): each shape draws something, so a host cannot make the
+/// controller walk a message's whole size in one.
+const MAX_PIECE_POINTS: usize = 16_384;
+
 /// The most texture pixels the controller keeps in all (D874): 64 million
 /// is 256 MB of RGBA, which is more than the font atlas and every
 /// thumbnail of a real show come to, and bounds what a host could make
@@ -1290,10 +1295,16 @@ impl Canvas {
                     if items.len() > MAX_SHAPES {
                         return Err("too many shapes".into());
                     }
+                    if !items.iter().all(item_sized) {
+                        return Err("a shape is too large".into());
+                    }
                     self.items = items;
                 }
                 Shapes::Patch(changed) => {
                     for (at, item) in changed {
+                        if !item_sized(&item) {
+                            return Err("a shape is too large".into());
+                        }
                         let Some(slot) = usize::try_from(at)
                             .ok()
                             .and_then(|at| self.items.get_mut(at))
@@ -1316,6 +1327,9 @@ impl Canvas {
                         .ok_or("a shape splice past the last")?;
                     if self.items.len() - (end - start) + insert.len() > MAX_SHAPES {
                         return Err("too many shapes".into());
+                    }
+                    if !insert.iter().all(item_sized) {
+                        return Err("a shape is too large".into());
                     }
                     self.items.splice(start..end, insert);
                 }
@@ -1584,6 +1598,18 @@ impl Canvas {
                 Shape::Mesh(Arc::new(mesh))
             }
         })
+    }
+}
+
+/// Whether a shape's point, index and vertex counts are within
+/// [`MAX_PIECE_POINTS`].
+fn item_sized(item: &Item) -> bool {
+    match &item.piece {
+        Piece::Path { points, .. } => points.len() <= MAX_PIECE_POINTS,
+        Piece::Mesh {
+            indices, vertices, ..
+        } => indices.len() <= 3 * MAX_PIECE_POINTS && vertices.len() <= MAX_PIECE_POINTS,
+        Piece::Rect { .. } | Piece::Circle { .. } | Piece::Text { .. } => true,
     }
 }
 
@@ -1876,6 +1902,38 @@ mod tests {
         assert!(
             encoder.frames(job(&host, &again, 1, false)).is_empty(),
             "the same text at a new address changes nothing"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_of_too_many_points_is_refused() -> Result<()> {
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let item = |points: usize| Item {
+            clip: Rect::EVERYTHING,
+            transform: TSTransform::IDENTITY,
+            piece: Piece::Path {
+                points: vec![Pos2::ZERO; points],
+                closed: false,
+                fill: Color32::TRANSPARENT,
+                stroke: Stroke::NONE,
+                kind: StrokeKind::Middle,
+            },
+        };
+        let frame = |points| Frame {
+            shapes: Some(Shapes::All(vec![item(points)])),
+            ..Frame::default()
+        };
+        assert!(
+            canvas.apply(&controller, 1, frame(100)).is_ok(),
+            "a small path is drawn"
+        );
+        assert!(
+            canvas
+                .apply(&controller, 2, frame(MAX_PIECE_POINTS + 1))
+                .is_err(),
+            "a path of a million points is refused"
         );
         Ok(())
     }
