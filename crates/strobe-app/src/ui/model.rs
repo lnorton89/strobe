@@ -175,6 +175,8 @@ pub enum Action {
     SkipSection,
     /// Go to this timeline cue.
     JumpToCue(usize),
+    /// Make this timeline cue the next one, without cutting to it (U-23).
+    PlayNextCue(usize),
     /// Run the Generate dialog's form and show the result as a preview.
     GeneratePreview,
     /// Add the previewed section to the playlist.
@@ -273,8 +275,20 @@ pub enum Action {
     /// Store the playing scene (and its active preset) in fav slot `n`,
     /// counted from 0.
     StoreFav(usize),
+    /// Add these library scenes (by name) to the loaded playlist after the
+    /// selected cue, or at its end (U-31).
+    AddScenesToPlaylist(Vec<String>),
+    /// Load a new playlist of these library scenes, one cue each (U-31).
+    NewPlaylistFrom(Vec<String>),
     /// Empty fav slot `n`.
     ClearFav(usize),
+    /// Put fav slot `slot` back as it was: the undo of a store (U-31).
+    RestoreFav {
+        /// The slot, counted from 0.
+        slot: usize,
+        /// What it held; `None` for a slot that was empty.
+        previous: Option<strobe_scene::preset::Fav>,
+    },
     /// Recall fav slot `n`.
     RecallFav(usize),
     /// Run a command from the command table by its id (a macro or the MAP
@@ -486,6 +500,9 @@ pub struct TransportPanel<'a> {
     pub blackout: bool,
     /// Whether there is more than one scene to step through.
     pub can_step: bool,
+    /// Whether Next and Previous follow a narrowed or reordered browser
+    /// rather than the whole library in its own order (U-22).
+    pub browsed: bool,
 }
 
 /// What the LIST pane keeps between frames. Presentation state: none of it

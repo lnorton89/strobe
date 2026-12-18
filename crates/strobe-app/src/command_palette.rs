@@ -63,7 +63,7 @@ use crate::commands::{Bindings, Category, CommandId};
 use crate::library::Library;
 use crate::show::view::CueRow;
 use crate::workspace::Pane;
-use strobe_io::{ActionBank, ControlAction, Verb};
+use strobe_io::{ActionBank, ControlAction, Macro, Verb};
 use strobe_scene::preset::{Fav, FavSlots};
 
 /// What an entry does.
@@ -93,6 +93,11 @@ pub enum Target {
     Controls(ControlAction),
     /// Open the Presets tab, where the controls are saved as a preset.
     SavePreset,
+    /// Make this timeline cue the next one without cutting to it (U-23,
+    /// D929).
+    PlayNext(usize),
+    /// Show this Performance Macro in MAP (U-23, D929).
+    Macro(u32),
 }
 
 impl Target {
@@ -104,7 +109,9 @@ impl Target {
             | Self::PreviewScene(_)
             | Self::ApplyPreset(_)
             | Self::Cue(_)
-            | Self::RecallFav(_) => true,
+            | Self::RecallFav(_)
+            | Self::PlayNext(_)
+            | Self::Macro(_) => true,
             Self::Command(_)
             | Self::Pane(_)
             | Self::Layout(_)
@@ -260,6 +267,7 @@ pub fn content_items(
     presets: &[String],
     cues: &[CueRow],
     favs: &FavSlots,
+    macros: &[Macro],
 ) -> Vec<Item> {
     let mut items = Vec::with_capacity(library.entries.len() * 2 + presets.len() + cues.len());
     for (index, entry) in library.entries.iter().enumerate() {
@@ -296,10 +304,22 @@ pub fn content_items(
         item.aside.clone_from(&row.section_name);
         item
     }));
+    // Play next, after the jumps, so the typed word `jump` ranks them first.
+    items.extend(cues.iter().map(|row| {
+        let verb = format!("Play next, cue {}: ", row.index + 1);
+        let mut item = Item::named(Target::PlayNext(row.index), &verb, &row.scene, "Cue");
+        item.aside.clone_from(&row.section_name);
+        item
+    }));
     items.extend(favs.iter().enumerate().filter_map(|(slot, fav)| {
         let Fav { scene, .. } = fav?;
         let verb = format!("Recall fav {}: ", slot + 1);
         Some(Item::named(Target::RecallFav(slot), &verb, scene, "Fav"))
+    }));
+    items.extend(macros.iter().map(|m| {
+        let mut item = Item::named(Target::Macro(m.id), "Macro: ", &m.name, "Macro");
+        item.aside = m.target.label();
+        item
     }));
     items
 }
@@ -382,6 +402,8 @@ pub struct Sources<'a> {
     pub cues_rev: u64,
     /// The fav slots.
     pub favs: &'a FavSlots,
+    /// The Performance Macros.
+    pub macros: &'a [Macro],
 }
 
 /// What a listing was built from, compared each frame without allocating.
@@ -395,6 +417,7 @@ struct Inputs {
     cues: usize,
     cues_rev: u64,
     favs: Vec<Option<Fav>>,
+    macros: Vec<(u32, String)>,
 }
 
 /// What the palette lists, built once per change of what it lists and
@@ -448,6 +471,11 @@ impl Listing {
                     .iter()
                     .map(Option::as_ref)
                     .eq(sources.favs.iter())
+                && built
+                    .macros
+                    .iter()
+                    .map(|(id, name)| (*id, name.as_str()))
+                    .eq(sources.macros.iter().map(|m| (m.id, m.name.as_str())))
                 && built.layouts.iter().eq(layouts.clone())
         });
         let mut kept = None;
@@ -465,6 +493,7 @@ impl Listing {
                 sources.presets,
                 sources.cues,
                 sources.favs,
+                sources.macros,
             ));
             self.built_from = Some(Inputs {
                 availability: sources.availability,
@@ -475,6 +504,11 @@ impl Listing {
                 cues: sources.cues.len(),
                 cues_rev: sources.cues_rev,
                 favs: sources.favs.iter().map(|fav| fav.cloned()).collect(),
+                macros: sources
+                    .macros
+                    .iter()
+                    .map(|m| (m.id, m.name.clone()))
+                    .collect(),
             });
             self.ranked_for = None;
         }
@@ -892,6 +926,7 @@ mod tests {
             presets,
             &[],
             &FavSlots::default(),
+            &[],
         ));
         all
     }
@@ -938,7 +973,7 @@ mod tests {
             )
             .from_source(crate::library::Source::Synesthesia),
         );
-        let content = content_items(&library, None, &[], &[], &FavSlots::default());
+        let content = content_items(&library, None, &[], &[], &FavSlots::default(), &[]);
         let inks: Vec<(&Target, &str)> = content
             .iter()
             .filter(|item| item.title == "Load: ink")
@@ -990,7 +1025,7 @@ mod tests {
     #[test]
     fn the_playing_scene_is_listed_but_cannot_be_loaded_again() {
         let library = library(&["01-aurora", "02-tunnel"]);
-        let content = content_items(&library, Some(1), &[], &[], &FavSlots::default());
+        let content = content_items(&library, Some(1), &[], &[], &FavSlots::default(), &[]);
         let reason = |target: Target| {
             content
                 .iter()
@@ -1034,6 +1069,7 @@ mod tests {
             cues: &[],
             cues_rev: 0,
             favs: &FavSlots::default(),
+            macros: &[],
         };
         let mut listing = Listing::default();
         let mut selected = Some(0);
@@ -1060,6 +1096,7 @@ mod tests {
             cues: &[],
             cues_rev: 0,
             favs: &FavSlots::default(),
+            macros: &[],
             ..sources
         };
         let stale = selected;
@@ -1112,6 +1149,7 @@ mod tests {
             cues: &[],
             cues_rev: 0,
             favs: &FavSlots::default(),
+            macros: &[],
         };
         let mut listing = Listing::default();
         assert!(
@@ -1148,6 +1186,7 @@ mod tests {
                     cues: &[],
                     cues_rev: 0,
                     favs: &FavSlots::default(),
+                    macros: &[],
                     ..moved_on
                 },
                 layouts.keys(),
@@ -1184,6 +1223,35 @@ mod tests {
     }
 
     #[test]
+    fn play_next_and_macros_are_found_by_name() {
+        let library = library(&["01-aurora", "02-tunnel"]);
+        let cues = vec![cue(0, "01-aurora", "warmup"), cue(1, "02-tunnel", "peak")];
+        let mut set = strobe_io::MacroSet::default();
+        set.pin("Strobe rate", strobe_io::Target::control("rate"));
+        let mut all = everything();
+        all.extend(content_items(
+            &library,
+            None,
+            &[],
+            &cues,
+            &FavSlots::default(),
+            set.all(),
+        ));
+        let next = titles(&all, "play next tunnel");
+        assert_eq!(
+            next.first().map(String::as_str),
+            Some("Play next, cue 2: 02-tunnel"),
+            "got {next:?}"
+        );
+        let found = titles(&all, "strobe rate");
+        assert_eq!(
+            found.first().map(String::as_str),
+            Some("Macro: Strobe rate"),
+            "got {found:?}"
+        );
+    }
+
+    #[test]
     fn a_cue_and_a_fav_slot_are_entries_found_by_their_scene() {
         let library = library(&["01-aurora"]);
         let cues = [cue(0, "01-aurora", "Opening"), cue(1, "03-tunnel", "Peak")];
@@ -1196,12 +1264,13 @@ mod tests {
             },
         );
         let mut all = everything();
-        all.extend(content_items(&library, None, &[], &cues, &favs));
+        all.extend(content_items(&library, None, &[], &cues, &favs, &[]));
         let found = titles(&all, "tunnel");
         assert_eq!(
             found,
             vec![
                 "Jump to cue 2: 03-tunnel".to_string(),
+                "Play next, cue 2: 03-tunnel".to_string(),
                 "Recall fav 3: 03-tunnel".to_string()
             ],
             "the cue then the fav slot; got {found:?}"

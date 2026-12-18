@@ -2799,6 +2799,11 @@ impl Running {
             self.park_live(old, old_stamp);
         }
         self.playing = Some(index);
+        // A learn armed for the old scene's control must not bind silently
+        // to the new scene (U-19).
+        self.remote.engine.cancel_learn();
+        // Undo states belong to the scene they were taken on (U-20).
+        self.ui_state.control_undo.clear();
         self.ui_state.last_scene.clone_from(&entry.name);
         self.pending_resize = None;
         self.load_failure = None;
@@ -3219,10 +3224,16 @@ impl Running {
         }
     }
 
-    /// The scene a step of `delta` would land on.
-    fn step_target(&self, delta: isize) -> Option<usize> {
-        let failed = |index: usize| matches!(self.health.get(index), Some(Health::Failed(_)));
-        crate::library::step(self.playing, self.library.entries.len(), delta, failed)
+    /// The scene a step of `delta` would land on, through what the browser
+    /// shows: its sort, search and filter (U-22, D928).
+    fn step_target(&mut self, delta: isize) -> Option<usize> {
+        let health = &self.health;
+        let failed = |index: usize| matches!(health.get(index), Some(Health::Failed(_)));
+        let order = self
+            .ui_state
+            .browser
+            .visible(&self.library, &self.health, self.library_rev);
+        crate::library::step_in(order, self.playing, delta, failed)
     }
 
     /// Prepares scene `index` in the browser's preview, without touching
@@ -3321,6 +3332,7 @@ impl Running {
             .collect();
         self.library = library;
         self.library_rev += 1;
+        self.ui_state.browser.picked.clear();
         self.playing =
             playing_dir.and_then(|old| self.library.entries.iter().position(|e| e.dir == old));
         self.close_preview();
@@ -3679,6 +3691,7 @@ impl Running {
                 .entries
                 .iter()
                 .position(|entry| entry.dir == session.dir);
+            self.remote.engine.cancel_learn();
             context::set(context::SCENE, &session.name);
         }
         self.scene_loaded_for_perf(now);
@@ -3926,6 +3939,69 @@ impl Running {
                 self.playlist_ui.status = Some((true, format!("Could not change the cue: {why}")));
             }
         }
+    }
+
+    /// Adds the picked library scenes to the loaded playlist, after the
+    /// selected cue or at its end (U-31).
+    fn add_scenes_to_playlist(&mut self, names: &[String]) {
+        let Some(show) = self.stack.show.as_mut() else {
+            return;
+        };
+        let after = self.playlist_ui.selected.and_then(|selected| {
+            show.rows()
+                .iter()
+                .find(|row| row.index == selected)
+                .map(|row| crate::show::edit::At {
+                    section: row.section,
+                    cue: row.cue,
+                })
+        });
+        match crate::show::edit::insert_scenes(show.playlist(), after, names) {
+            Ok((playlist, _)) => {
+                show.replace_playlist(playlist, &self.library);
+                self.playlist_ui.dirty = true;
+                self.playlist_ui.status = None;
+                self.playlist_ui.also.clear();
+                self.ui_state.browser.picked.clear();
+                log::info!("playlist: added {} scenes", names.len());
+                self.say(
+                    Tone::Info,
+                    format!("Added {} scenes to the playlist.", names.len()),
+                );
+            }
+            Err(why) => {
+                self.playlist_ui.status = Some((true, format!("Could not add the scenes: {why}")));
+            }
+        }
+    }
+
+    /// Starts a playlist of the picked library scenes, one cue each, in the
+    /// order picked. A loaded playlist with unsaved edits is not replaced
+    /// (U-31).
+    fn new_playlist_from(&mut self, names: &[String]) {
+        if self.stack.show.is_some() && self.playlist_ui.dirty {
+            self.say(
+                Tone::Warning,
+                "The playlist has unsaved changes. Save it, or unload it, before starting another.",
+            );
+            return;
+        }
+        let playlist = Playlist::new("Picked scenes");
+        let Ok((playlist, _)) = crate::show::edit::insert_scenes(&playlist, None, names) else {
+            return;
+        };
+        self.drop_show();
+        self.playlist_ui.path.clear();
+        self.playlist_ui.dirty = true;
+        self.ui_state.browser.picked.clear();
+        self.start_show(None, playlist, None);
+        self.say(
+            Tone::Info,
+            format!(
+                "A playlist of {} scenes. Save it from the Playlist pane.",
+                names.len()
+            ),
+        );
     }
 
     /// Makes one setting edit to several cues (D230). The selection stays.
@@ -5380,6 +5456,8 @@ impl Running {
                 }
                 Action::MacroKey { id, down } => self.macro_key(id, down),
                 Action::EditCue { at, edit } => self.edit_cue(at, &edit),
+                Action::AddScenesToPlaylist(names) => self.add_scenes_to_playlist(&names),
+                Action::NewPlaylistFrom(names) => self.new_playlist_from(&names),
                 Action::EditCues { ats, edit } => self.edit_cues(&ats, &edit),
                 Action::ReloadPlaylistFromDisk => {
                     if let Some(path) = self.playlist_ui.external_change.take() {
@@ -5488,6 +5566,13 @@ impl Running {
                             Tone::Info,
                             "Jumping to a cue needs a playlist. Open one in Playlist.",
                         );
+                    }
+                }
+                Action::PlayNextCue(index) => {
+                    if self.playlist_command(Command::PlayNext(index)) {
+                        self.say(Tone::Info, "That cue plays next. Nothing was cut.");
+                    } else {
+                        self.say(Tone::Info, "That cue cannot be queued: it is playing, failed, or no playlist is running.");
                     }
                 }
                 Action::LoadPlaylist(text) => self.load_playlist(Path::new(&text)),
@@ -5692,6 +5777,7 @@ impl Running {
                 Action::RenamePreset { from, to } => self.rename_preset(&from, &to),
                 Action::StoreFav(slot) => self.store_fav(slot),
                 Action::ClearFav(slot) => self.remote.favs.clear(slot),
+                Action::RestoreFav { slot, previous } => self.restore_fav(slot, previous),
                 Action::RecallFav(slot) => self.recall_fav(slot),
                 Action::RunCommand(id) => self.run_command(&id),
                 Action::ControlAction(action) => self.control_action(&action),
@@ -6045,6 +6131,12 @@ impl Running {
             );
             return;
         };
+        // Undo is for the scene's own controls (U-20).
+        if matches!(action.bank, strobe_io::ActionBank::Scene) {
+            self.ui_state
+                .control_undo
+                .push(&session.name, &session.controls);
+        }
         let bank = match action.bank {
             strobe_io::ActionBank::Scene => &mut session.controls,
             strobe_io::ActionBank::Meta => &mut session.meta,
@@ -6068,6 +6160,9 @@ impl Running {
             );
             return;
         };
+        self.ui_state
+            .control_undo
+            .push(&session.name, &session.controls);
         match session.apply_preset(name) {
             Ok(problems) => {
                 log::info!("preset \"{name}\" recalled on {}", session.name);
@@ -6161,9 +6256,27 @@ impl Running {
             scene: session.name.clone(),
             preset: session.active_preset.clone(),
         };
+        let previous = self.remote.favs.get(slot).cloned();
         if self.remote.favs.set(slot, fav.clone()) {
             log::info!("fav slot {} holds {} {:?}", slot + 1, fav.scene, fav.preset);
+            let text = format!("Stored {} in fav slot {}.", fav.scene, slot + 1);
+            self.say(Tone::Info, text);
+            // Undo puts back what the slot held, even nothing (U-31, D929).
+            if let Some(notice) = self.notice.as_mut() {
+                notice.offer = Some(("Undo", Action::RestoreFav { slot, previous }));
+            }
         }
+    }
+
+    /// Puts fav slot `slot` back as it was before a store.
+    fn restore_fav(&mut self, slot: usize, previous: Option<strobe_scene::preset::Fav>) {
+        match previous {
+            Some(fav) => {
+                self.remote.favs.set(slot, fav);
+            }
+            None => self.remote.favs.clear(slot),
+        }
+        self.say(Tone::Info, format!("Fav slot {} put back.", slot + 1));
     }
 
     /// Recalls fav slot `slot`: loads its scene if another is playing, then
@@ -7080,6 +7193,7 @@ impl Running {
                 scene_time,
                 blackout: self.blackout,
                 can_step: next.is_some() && next != self.playing,
+                browsed: self.ui_state.browser.is_narrowed(),
             },
         };
         let kept = playing_name;
@@ -7468,6 +7582,7 @@ fn show_transport<'a>(
         scene_time,
         blackout,
         can_step: ready,
+        browsed: false,
     }
 }
 

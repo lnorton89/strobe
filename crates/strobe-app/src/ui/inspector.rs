@@ -66,6 +66,7 @@
 //! each (master, colour, mirror, audio, limit colours) in the same columns.
 
 use super::control_layout::{self, CARD_PAD, Item, Layout, Section, Shape};
+use super::control_undo;
 use super::controls;
 use super::form;
 use super::icon as icons;
@@ -1106,8 +1107,9 @@ fn groups(
             );
             ui.add_space(SPACE_XS);
         }
+        sweep_row(ui, theme, bank, state, scene);
         sections(ui, "scene-groups", scale, scene_layout, |ui, section| {
-            scene_section(ui, theme, bank, state, pins, section, scale);
+            scene_section(ui, theme, bank, state, pins, (section, scene), scale);
         });
         // Bangs are left alone by default and random; say so once, near
         // the end, only if the scene has any.
@@ -1129,6 +1131,88 @@ fn groups(
     state.control_layouts = layouts;
 }
 
+/// What the Controls row's menu chose.
+enum Sweep {
+    Reset,
+    Random,
+    Undo,
+}
+
+/// The row above the groups (U-20, D931): how many controls are off their
+/// defaults, then Reset all, Randomise all and Undo for the last of those.
+fn sweep_row(
+    ui: &mut Ui,
+    theme: &Palette,
+    bank: &mut ControlBank,
+    state: &mut super::state::UiState,
+    scene: &str,
+) {
+    let changed = control_undo::modified(bank);
+    // The words are rebuilt only when the count moves; a frame that did not
+    // change them allocates nothing for them (D800, D931).
+    if state.control_changed.0 != Some(changed) {
+        state.control_changed = (
+            Some(changed),
+            if changed == 0 {
+                "Unchanged".to_string()
+            } else {
+                format!("{changed} changed")
+            },
+        );
+    }
+    let colour = if changed == 0 {
+        theme.text_faint
+    } else {
+        theme.accent
+    };
+    let can = state.control_undo.can_undo(scene);
+    let mut choice = None;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(state.control_changed.1.as_str())
+                .small()
+                .color(theme::rgb(colour)),
+        );
+        // One button; its menu is built only while it is open, so the row
+        // costs a label and a button a frame.
+        let more = widgets::button(ui, theme, None, "Sweep")
+            .on_hover_text("Reset all, Randomise all, or Undo the last sweep");
+        widgets::button_menu(&more, |ui| {
+            if widgets::menu_item(ui, None, "Reset all", true).clicked() {
+                choice = Some(Sweep::Reset);
+                ui.close();
+            }
+            if widgets::menu_item(ui, None, "Randomise all", true).clicked() {
+                choice = Some(Sweep::Random);
+                ui.close();
+            }
+            if widgets::menu_item(ui, None, "Undo the last sweep", can).clicked() {
+                choice = Some(Sweep::Undo);
+                ui.close();
+            }
+        });
+    });
+    match choice {
+        Some(Sweep::Reset) => {
+            state.control_undo.push(scene, bank);
+            for index in 0..bank.defs().len() {
+                bank.set_default(index);
+            }
+        }
+        Some(Sweep::Random) => {
+            state.control_undo.push(scene, bank);
+            for index in 0..bank.defs().len() {
+                bank.randomize(index, || state.random_unit());
+            }
+        }
+        Some(Sweep::Undo) => {
+            state.control_undo.undo(scene, bank);
+        }
+        None => {}
+    }
+    ui.add_space(SPACE_XS);
+}
+
 /// The most height the "no controls" block takes (U-28).
 const EMPTY_BLOCK_HEIGHT: f32 = 220.0;
 
@@ -1143,7 +1227,7 @@ fn scene_section(
     bank: &mut ControlBank,
     state: &mut super::state::UiState,
     pins: &mut controls::Extras<'_>,
-    section: &Section,
+    (section, scene): (&Section, &str),
     scale: controls::Scale,
 ) {
     let narrowed;
@@ -1170,11 +1254,13 @@ fn scene_section(
             HeaderAction::None => {}
             HeaderAction::Toggle => state.set_collapsed(&section.collapse_key, !collapsed),
             HeaderAction::Default => {
+                state.control_undo.push(scene, bank);
                 for index in section.indices() {
                     bank.set_default(index);
                 }
             }
             HeaderAction::Random => {
+                state.control_undo.push(scene, bank);
                 for index in section.indices() {
                     bank.randomize(index, || state.random_unit());
                 }

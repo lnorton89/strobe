@@ -1464,6 +1464,20 @@ fn cue_row(
         ),
     };
     let response = response.on_hover_text(hover);
+    // Right-click: jump here, or queue it to follow the cue now playing
+    // without cutting (U-23, D929).
+    if failure.is_none() {
+        widgets::context_menu(&response, |ui| {
+            if widgets::menu_item(ui, None, "Jump to this cue", true).clicked() {
+                actions.push(Action::JumpToCue(row.index));
+                ui.close();
+            }
+            if widgets::menu_item(ui, None, "Play next (no cut)", !is_now).clicked() {
+                actions.push(Action::PlayNextCue(row.index));
+                ui.close();
+            }
+        });
+    }
     if response.clicked() {
         let list = &mut model.playlist.ui;
         // Ctrl-click adds a cue to the selection or takes it out (D230).

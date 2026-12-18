@@ -210,11 +210,20 @@ pub fn learn_should_end(map: &mut MapUi, armed: Option<&Armed>, in_map: bool, no
     }
 }
 
-/// Drops an armed learn that has waited too long or whose pane was left.
-pub fn guard_learn(model: &mut Model<'_>, in_map: bool, now: f64) {
+/// Whether Esc this frame ends the armed learn: only when one is armed, so
+/// an Esc with nothing to cancel is left for the rest of the shell (U-19).
+pub fn escape_ends_learn(escape: bool, armed: Option<&Armed>) -> bool {
+    escape && armed.is_some()
+}
+
+/// Drops an armed learn that has waited too long, whose pane was left, or
+/// that Esc ended (U-19).
+pub fn guard_learn(model: &mut Model<'_>, in_map: bool, now: f64, escape: bool) {
     let map = &mut *model.remote.ui;
     let engine = &mut model.remote.remote.engine;
-    if learn_should_end(map, engine.armed(), in_map, now) {
+    if escape_ends_learn(escape, engine.armed())
+        || learn_should_end(map, engine.armed(), in_map, now)
+    {
         engine.cancel_learn();
         map.learn_seen = None;
     }
@@ -1941,6 +1950,14 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn esc_ends_an_armed_learn_and_only_that() {
+        let armed = Armed::New(Target::control("zoom"));
+        assert!(escape_ends_learn(true, Some(&armed)), "Esc cancels learn");
+        assert!(!escape_ends_learn(false, Some(&armed)), "no key, no cancel");
+        assert!(!escape_ends_learn(true, None), "nothing armed");
     }
 
     #[test]

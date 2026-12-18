@@ -140,6 +140,7 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         cues: model.playlist.show.map_or(&[], |show| show.rows()),
         cues_rev: model.playlist.show.map_or(0, |show| show.rev()),
         favs: &model.remote.remote.favs,
+        macros: model.remote.remote.engine.macros.all(),
     };
     let ui_state = &mut *model.ui;
     let layouts = &ui_state.layouts;
@@ -292,6 +293,11 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         }
         Target::ApplyPreset(name) => actions.push(Action::RecallPreset(name)),
         Target::Cue(index) => actions.push(Action::JumpToCue(index)),
+        Target::PlayNext(index) => actions.push(Action::PlayNextCue(index)),
+        Target::Macro(id) => {
+            model.ui.panes.open(Pane::Map);
+            model.remote.ui.selected_macro = Some(id);
+        }
         Target::RecallFav(slot) => actions.push(Action::RecallFav(slot)),
         Target::Controls(action) => actions.push(Action::ControlAction(action)),
         Target::SavePreset => model.ui.side_tab = super::side::SideTab::Presets,

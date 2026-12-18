@@ -194,6 +194,9 @@ pub enum Command {
     RestartCue,
     /// Go to a timeline cue.
     JumpTo(usize),
+    /// Make a timeline cue the one the show goes to when the current cue
+    /// ends, or on Next, without cutting to it now (U-23).
+    PlayNext(usize),
     /// Go to the first playable cue of the next section.
     SkipSection,
     /// Flip blackout.
@@ -265,6 +268,9 @@ pub struct PlaylistClock {
     warmed: bool,
     last_beat: BeatInfo,
     failed: Vec<bool>,
+    /// A cue the operator chose to follow the current one, in place of the
+    /// next in order. Cleared on arriving at it.
+    queued: Option<usize>,
     events: Vec<ClockEvent>,
     dropped_events: u64,
 }
@@ -294,6 +300,7 @@ impl PlaylistClock {
             warmed: false,
             last_beat: BeatInfo::SILENT,
             failed: vec![false; count],
+            queued: None,
             events: Vec::with_capacity(MAX_PENDING_EVENTS),
             dropped_events: 0,
         }
@@ -385,9 +392,34 @@ impl PlaylistClock {
         if !matches!(self.state, ClockState::Playing) {
             return None;
         }
+        if let Some(queued) = self.queued_cue() {
+            return Some(queued);
+        }
         self.scan_forward(self.index, self.pass, false, |_| true)
             .found
             .map(|(_, step)| step.index)
+    }
+
+    /// The cue chosen to play next, if one is and it can still play.
+    pub fn queued_cue(&self) -> Option<usize> {
+        self.queued.filter(|index| {
+            *index != self.index && *index < self.timeline.len() && !self.is_failed(*index)
+        })
+    }
+
+    /// Makes `index` the cue that follows the current one, without leaving
+    /// the current one. Refused (`false`) for no such cue, a failed one, the
+    /// one playing, or when nothing is playing (U-23).
+    pub fn play_next(&mut self, index: usize) -> bool {
+        if !matches!(self.state, ClockState::Playing)
+            || index == self.index
+            || index >= self.timeline.len()
+            || self.is_failed(index)
+        {
+            return false;
+        }
+        self.queued = Some(index);
+        true
     }
 
     /// Whether the cue is marked failed.
@@ -521,6 +553,7 @@ impl PlaylistClock {
             Command::Extend(seconds) => self.extend(seconds),
             Command::RestartCue => self.restart_cue(),
             Command::JumpTo(index) => self.jump_to(index),
+            Command::PlayNext(index) => self.play_next(index),
             Command::SkipSection => self.skip_section(),
             Command::ToggleBlackout => {
                 self.set_blackout(!self.blackout);
@@ -924,6 +957,9 @@ impl PlaylistClock {
     /// Makes `index` the active cue, `offset` seconds in. `from` is the cue
     /// the show is arriving from (for a transition), or `None` for a cut-in.
     fn begin_cue(&mut self, index: usize, pass: u64, from: Option<usize>, offset: f64) {
+        if self.queued == Some(index) {
+            self.queued = None;
+        }
         self.abort_transition();
         let bpm = self.bpm_now();
         let Some(cue) = self.timeline.cues().get(index) else {
@@ -1047,6 +1083,13 @@ impl PlaylistClock {
     /// cue's transition or cut in.
     fn advance_forward(&mut self, global: bool, away_from: Option<usize>, transition: bool) {
         let from = self.index;
+        if away_from.is_none()
+            && let Some(queued) = self.queued_cue()
+        {
+            let pass = self.pass;
+            self.begin_cue(queued, pass, transition.then_some(from), 0.0);
+            return;
+        }
         let scan = match away_from {
             Some(section) => self.scan_forward(from, self.pass, global, |step| {
                 self.section_of(step.index) != section

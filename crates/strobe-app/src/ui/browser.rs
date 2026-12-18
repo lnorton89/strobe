@@ -175,6 +175,7 @@ pub fn columns(width: f32, card: CardSize) -> usize {
 pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     header(ui, model, theme, actions);
     selected_tags(ui, model, theme, actions);
+    picked_bar(ui, model, theme, actions);
     ui.add_space(SPACE_XS);
 
     if let Some(error) = model.scan_error {
@@ -205,6 +206,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     } else {
         grid(ui, model, theme, &visible, actions);
     }
+    model.ui.browser.apply_pick(&visible);
     model.ui.browser.put_visible(visible);
 }
 
@@ -665,6 +667,48 @@ fn square_button(
     widgets::tool_button_fitted(ui, theme, icon, tooltip, active, tooltip, false)
 }
 
+/// The names of the scenes picked together, in the order picked.
+fn picked_names(model: &Model<'_>) -> Vec<String> {
+    model
+        .ui
+        .browser
+        .picked
+        .iter()
+        .filter_map(|i| model.library.entries.get(*i))
+        .map(|entry| entry.name.clone())
+        .collect()
+}
+
+/// The row that appears while two or more scenes are picked with Ctrl or
+/// Shift and a click: put them in a playlist (U-31, D930).
+fn picked_bar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
+    let count = model.ui.browser.picked.len();
+    if count < 2 {
+        return;
+    }
+    let show_loaded = model.playlist.show.is_some();
+    ui.add_space(SPACE_XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(format!("{count} scenes picked"))
+                .small()
+                .color(theme::rgb(theme.text_muted)),
+        );
+        if show_loaded
+            && widgets::button(ui, theme, None, &format!("Add {count} scenes to playlist"))
+                .clicked()
+        {
+            actions.push(Action::AddScenesToPlaylist(picked_names(model)));
+        }
+        if widgets::button(ui, theme, None, "New playlist from these").clicked() {
+            actions.push(Action::NewPlaylistFrom(picked_names(model)));
+        }
+        if widgets::button(ui, theme, None, "Clear").clicked() {
+            model.ui.browser.picked.clear();
+        }
+    });
+}
+
 /// The selected scene's tags, and the field that edits them (D264).
 fn selected_tags(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     let library = model.library;
@@ -849,7 +893,7 @@ fn card(
     let unknown = Health::Unknown;
     let health = model.health.get(index).unwrap_or(&unknown);
     let playing = model.playing == Some(index);
-    let selected = model.ui.browser.selected == Some(index);
+    let selected = model.ui.browser.selected == Some(index) || model.ui.browser.is_picked(index);
     let previewed = model.scene_preview.is_some_and(|p| p.index == index);
     let loading = model.loading == Some(entry.name.as_str());
     // By name and folder: a name in both the library and Synesthesia's
@@ -1056,7 +1100,16 @@ fn card(
             .clone()
             .on_hover_text(format!("Tags: {}", entry.tags.join(", ")));
     }
-    if response.clicked() {
+    let modifiers = ui.input(|i| i.modifiers);
+    if response.clicked() && (modifiers.command || modifiers.shift) {
+        // Ctrl adds or drops one scene, Shift takes a range, and nothing
+        // goes live (U-31).
+        if model.ui.browser.selected.is_none() {
+            model.ui.browser.selected = Some(index);
+        }
+        model.ui.browser.pending_pick = Some((index, modifiers.shift));
+    } else if response.clicked() {
+        model.ui.browser.picked.clear();
         model.ui.browser.selected = Some(index);
         // One click makes the scene live (D291), Enter or Space on a focused
         // card too (egui reports both as a click). The second click of a
