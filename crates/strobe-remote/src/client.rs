@@ -170,7 +170,7 @@ impl Connection {
         match self
             .reader
             .read(&mut self.stream)
-            .map_err(|_| invalid("Desktop connection closed or sent an invalid frame"))?
+            .map_err(|error| read_error(&error))?
         {
             Some(Message::Text(text)) => {
                 self.received = self.received.saturating_add(text.len() as u64);
@@ -192,7 +192,13 @@ impl Connection {
                 self.write_masked(0xA, &payload)?;
                 Ok(None)
             }
-            Some(Message::Close(_)) => Err(invalid("Host closed desktop control")),
+            Some(Message::Close(code)) => Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                match code {
+                    Some(code) => format!("The host ended desktop control (code {code})"),
+                    None => "The host ended desktop control".to_string(),
+                },
+            )),
             Some(Message::Pong) | None => Ok(None),
         }
     }
@@ -224,6 +230,52 @@ pub enum Incoming {
         /// The encoded body, for the app to decode.
         body: Vec<u8>,
     },
+}
+
+/// What a failed read means, for the person and the log (D879): the host
+/// closing the socket, the network resetting or aborting it, a timeout, a
+/// frame over the limit and a frame that is not one are different faults
+/// with different cures, so each keeps its own kind and a plain sentence.
+fn read_error(error: &ws::WsError) -> io::Error {
+    use io::ErrorKind as Kind;
+    let (kind, text) = match error {
+        ws::WsError::Closed => (
+            Kind::UnexpectedEof,
+            "The host closed the connection".to_string(),
+        ),
+        ws::WsError::Io(error) => {
+            let kind = error.kind();
+            let text = if kind == Kind::ConnectionReset {
+                "The connection to the host was reset".to_string()
+            } else if kind == Kind::ConnectionAborted {
+                "The connection to the host was aborted".to_string()
+            } else if kind == Kind::TimedOut {
+                "The connection to the host timed out".to_string()
+            } else if kind == Kind::BrokenPipe {
+                "The connection to the host was closed".to_string()
+            } else {
+                format!("The connection to the host failed ({kind}: {error})")
+            };
+            (kind, text)
+        }
+        ws::WsError::TooBig => (
+            Kind::InvalidData,
+            "The host sent a frame that is too large".to_string(),
+        ),
+        ws::WsError::Protocol(why) => (
+            Kind::InvalidData,
+            format!("The host sent a malformed frame ({why})"),
+        ),
+        ws::WsError::NotUtf8 => (
+            Kind::InvalidData,
+            "The host sent a malformed frame (text is not UTF-8)".to_string(),
+        ),
+        ws::WsError::Unsupported => (
+            Kind::InvalidData,
+            "The host sent a malformed frame (a message type this client cannot read)".to_string(),
+        ),
+    };
+    io::Error::new(kind, text)
 }
 
 /// Standard base64 for capture workers.
@@ -452,6 +504,79 @@ mod tests {
         );
         drop(connection);
         let _ = thread.join();
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_read_keeps_what_kind_of_failure_it_was() -> Result<()> {
+        use io::ErrorKind as Kind;
+        let io_error = |kind| ws::WsError::Io(io::Error::new(kind, "os says"));
+        let cases = [
+            (
+                ws::WsError::Closed,
+                Kind::UnexpectedEof,
+                "closed the connection",
+            ),
+            (
+                io_error(Kind::ConnectionReset),
+                Kind::ConnectionReset,
+                "was reset",
+            ),
+            (
+                io_error(Kind::ConnectionAborted),
+                Kind::ConnectionAborted,
+                "was aborted",
+            ),
+            (io_error(Kind::TimedOut), Kind::TimedOut, "timed out"),
+            (
+                io_error(Kind::PermissionDenied),
+                Kind::PermissionDenied,
+                "os says",
+            ),
+            (ws::WsError::TooBig, Kind::InvalidData, "too large"),
+            (
+                ws::WsError::Protocol("reserved bits set"),
+                Kind::InvalidData,
+                "reserved bits set",
+            ),
+            (ws::WsError::NotUtf8, Kind::InvalidData, "malformed"),
+            (ws::WsError::Unsupported, Kind::InvalidData, "malformed"),
+        ];
+        for (error, kind, text) in cases {
+            let mapped = read_error(&error);
+            assert_eq!(mapped.kind(), kind, "{error:?} keeps its kind");
+            assert!(
+                mapped.to_string().contains(text),
+                "{error:?} says {text:?}, not {mapped}"
+            );
+            assert!(
+                !mapped.to_string().contains("invalid frame"),
+                "no catch-all text: {mapped}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_socket_cut_mid_session_reads_as_the_host_closing_it() -> Result<()> {
+        // A real socket: the host side closes with no close frame.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let mut reader = Reader::server(1024);
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        let (host, _) = listener.accept()?;
+        drop(host);
+        let error = reader
+            .read(&mut client)
+            .err()
+            .context("a closed socket is an error")?;
+        let mapped = read_error(&error);
+        assert!(
+            matches!(
+                mapped.kind(),
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+            ),
+            "a cut socket is an end of stream or a reset, not malformed data: {mapped}"
+        );
         Ok(())
     }
 }
