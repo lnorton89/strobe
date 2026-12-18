@@ -1,10 +1,13 @@
 // Volume Clouds — Strobe base library, tier 5.
 
 float density(vec3 p) {
+    // A deck of cloud between y = 0 and y = 1.6, puffier toward the middle.
+    // Outside it the slab is zero, so the density is zero whatever the noise
+    // says (the threshold is above zero): leave before the five octaves.
+    float slab = smoothstep(0.0, 0.5, p.y) * smoothstep(1.6, 0.9, p.y);
+    if (slab <= 0.0) { return 0.0; }
     vec3 q = p + vec3(TIME * 0.3 * speed, 0.0, TIME * 0.6 * speed);
     float n = _fbm(q * 0.45, 4.0);
-    // A deck of cloud between y = 0 and y = 1.6, puffier toward the middle.
-    float slab = smoothstep(0.0, 0.5, p.y) * smoothstep(1.6, 0.9, p.y);
     float threshold = mix(0.68, 0.38, coverage);
     return clamp((n * slab - threshold) * 5.0, 0.0, 1.0);
 }

@@ -1107,6 +1107,38 @@ Not measured: a full app run with the stream on against off (frame times in the
 without glFinish"); that row is the existing `textureFinalPass` check on
 code this change does not touch.
 
+### 2026-12-18: early-outs in three library scenes, RX 580 (LIGHTNING), G-13
+
+`cargo xtask bench -- --size 1280x720` (and `--api gles`, ANGLE D3D11), the
+old scenes read from `origin/master` through `--library`, new against old
+interleaved, `--frames 200`, mean ms a frame. The GPU was shared with other
+sessions, and the first runs were two to ten times slower and useless; the
+table is the quietest of four interleaved rounds (the other rounds agree on
+the direction: the old scenes 12.8 to 19.4, 2.6 to 13.8 and 2.4 to 13.2 ms
+native, the new 6.1 to 8.0, 1.3 to 2.4 and 1.7 to 1.9).
+
+| Scene | Native before | Native after | ANGLE before | ANGLE after |
+|---|---:|---:|---:|---:|
+| 10-volume-clouds | 12.77 | 6.12 (-52%) | 12.00 | 5.60 (-53%) |
+| 12-silicon-atlas | 2.56 | 1.30 (-49%) | 2.53 | 1.52 (-40%) |
+| 22-vr-aurora-fjord | 2.41 | 1.70 (-29%) | 2.23 | 1.79 (-20%) |
+
+- `10-volume-clouds`: `density` computes the slab first and returns 0
+  where it is 0 (the threshold is above zero, so the answer is the same),
+  before the four-octave noise.
+- `12-silicon-atlas`: `chip`, `passive` and `via` return black outside a
+  box that holds everything they draw, and the board's copper traces are
+  skipped where the board mask is 0. Each bound is past the last non-zero
+  smoothstep, so the result is the same.
+- `22-vr-aurora-fjord`: a ribbon more than 4 widths from a curtain's
+  centre (under 1e-7) skips the noise it multiplies.
+- Frames, 1280x720 at the bench's fixed time, before against after
+  (`target/bn` against `target/an`, `target/bg` against `target/ag`):
+  scenes 10 and 12 are byte-identical in both dialects; scene 22 differs in
+  one pixel, by 1/255, in both.
+- Not done: the T480 and 1080p figures, scene 19's half-resolution
+  restructure, and the heavy tags on 09, 20 and 21 (no measured win found).
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

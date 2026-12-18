@@ -70,6 +70,11 @@ vec3 chip(vec2 p, vec2 center, vec2 halfSize, float rotation, float seed) {
     float cs = cos(rotation), sn = sin(rotation);
     vec2 q = p - center;
     q = mat2(cs, -sn, sn, cs) * q;
+    // Nothing below reaches past the pins (1.32 half sizes plus 0.006) and
+    // the edge band (0.006): leave early for the pixels far from the chip.
+    if (abs(q.x) > halfSize.x * 1.33 + 0.012 || abs(q.y) > halfSize.y * 1.33 + 0.012) {
+        return vec3(0.0);
+    }
     float d = boxSdf(q, halfSize, 0.012);
     float body = 1.0 - smoothstep(0.0, 0.004, d);
     float edge = 1.0 - smoothstep(0.002, 0.006, abs(d));
@@ -99,6 +104,10 @@ vec3 chip(vec2 p, vec2 center, vec2 halfSize, float rotation, float seed) {
 
 vec3 passive(vec2 p, vec2 center, vec2 size, float seed) {
     vec2 q = p - center;
+    // The body and rim end 0.003 past `size`.
+    if (abs(q.x) > size.x + 0.005 || abs(q.y) > size.y + 0.005) {
+        return vec3(0.0);
+    }
     float d = boxSdf(q, size, 0.003);
     float body = 1.0 - smoothstep(0.0, 0.003, d);
     float rim = 1.0 - smoothstep(0.001, 0.003, abs(d));
@@ -112,6 +121,7 @@ vec3 passive(vec2 p, vec2 center, vec2 size, float seed) {
 
 vec3 via(vec2 p, vec2 center, float radius) {
     float d = length(p - center);
+    if (d > radius + 0.0035) { return vec3(0.0); }
     float ring = 1.0 - smoothstep(0.0015, 0.003, abs(d - radius));
     float core = 1.0 - smoothstep(radius * 0.28, radius * 0.55, d);
     return ring * vec3(0.09, 0.31, 0.38) + core * vec3(0.015, 0.045, 0.055);
@@ -141,7 +151,7 @@ vec4 renderMain(void) {
     float bevel = 1.0 - smoothstep(0.004, 0.014, abs(boardD));
     col = mix(col, vec3(0.009, 0.026, 0.035), board);
     col += bevel * vec3(0.035, 0.18, 0.21);
-    col += board * boardTrace(p);
+    if (board > 0.0) { col += board * boardTrace(p); }
 
     // Large central GPU package and die.
     col += chip(p, vec2(0.04, 0.02), vec2(0.205, 0.19), -0.035, 3.1);
