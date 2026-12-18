@@ -31,8 +31,10 @@
 //! fails is a [`DownloadFailure`] and the scene it belongs to reads black
 //! there, with the converter's usual warning; it never fails the import.
 //!
-//! A response that is HTML (a challenge page served with status 200) or
-//! empty is refused, so the cache never holds a page named `x.jpg`.
+//! A response that is not a PNG or a JPEG by its first bytes (a challenge
+//! page served with status 200, a JSON body, an empty one) is refused, and
+//! so is a cache file that is not one, which is deleted (D921), so the
+//! cache never holds a page named `x.jpg`.
 
 use super::fetch::{ASSET_TIMEOUT, Endpoints, Fetch, Limits, MAX_ASSET_BYTES};
 use crate::convert::PendingAsset;
@@ -77,11 +79,20 @@ impl AssetCache {
         self.dir.join(sha256_hex(url.as_bytes()))
     }
 
-    /// The cached bytes for `url`, if present and non-empty.
+    /// The cached bytes for `url`, if present and a PNG or JPEG. A file
+    /// that is neither (a captive portal's answer cached before the check
+    /// existed) is deleted, so the next download fetches it again (D921).
     pub fn get(&self, url: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path_for(url))
-            .ok()
-            .filter(|bytes| !bytes.is_empty())
+        let path = self.path_for(url);
+        let bytes = std::fs::read(&path).ok()?;
+        if check(&bytes).is_ok() {
+            return Some(bytes);
+        }
+        if !bytes.is_empty() || path.is_file() {
+            log::warn!("texture cache: {} is not an image; dropped", path.display());
+            let _ = std::fs::remove_file(&path);
+        }
+        None
     }
 
     /// Stores `bytes` for `url`, atomically.
@@ -182,18 +193,23 @@ pub fn download(
     out
 }
 
-/// Whether `bytes` could be a texture: not empty, not a web page.
+/// Whether `bytes` is a texture: a PNG or a JPEG by its signature. That
+/// refuses an empty answer, a web page (a bot check, a captive portal) and
+/// a JSON error body alike, on a download and on a cache hit (D921).
 fn check(bytes: &[u8]) -> Result<(), String> {
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    const JPEG: &[u8] = &[0xff, 0xd8, 0xff];
     if bytes.is_empty() {
         return Err("the response was empty".to_string());
     }
+    if bytes.starts_with(PNG) || bytes.starts_with(JPEG) {
+        return Ok(());
+    }
     let head = bytes.get(..bytes.len().min(64)).unwrap_or_default();
-    // No image format starts with `<`; a challenge page (`<!doctype`,
-    // `<html`, an XML error) always does.
     if head.trim_ascii_start().starts_with(b"<") {
         return Err("the response is a web page, not an image (a bot check?)".to_string());
     }
-    Ok(())
+    Err("the response is not a PNG or JPEG image".to_string())
 }
 
 #[cfg(test)]
@@ -255,13 +271,17 @@ mod tests {
         let cache = AssetCache::new(&dir);
         let endpoints = Endpoints::new("http://mock.test");
         let server = Server {
-            routes: vec![("/media/a/x.jpg", Ok(vec![1, 2, 3]))],
+            routes: vec![("/media/a/x.jpg", Ok(vec![0xff, 0xd8, 0xff, 1]))],
             hits: RefCell::new(Vec::new()),
         };
         let pending = [asset("x.jpg", "/media/a/x.jpg")];
 
         let first = download(&server, &endpoints, &cache, &pending);
-        assert_eq!(first.assets.get("x.jpg"), Some(&vec![1, 2, 3]), "bytes");
+        assert_eq!(
+            first.assets.get("x.jpg"),
+            Some(&vec![0xff, 0xd8, 0xff, 1]),
+            "bytes"
+        );
         assert_eq!(server.hits.borrow().len(), 1, "one request");
         assert_eq!(
             server.hits.borrow().first().map(String::as_str),
@@ -274,7 +294,7 @@ mod tests {
         assert_eq!(server.hits.borrow().len(), 1, "no second request");
         assert_eq!(
             again.assets.get("x.jpg"),
-            Some(&vec![1, 2, 3]),
+            Some(&vec![0xff, 0xd8, 0xff, 1]),
             "same bytes"
         );
 
@@ -286,11 +306,41 @@ mod tests {
     }
 
     #[test]
+    fn a_json_body_is_refused_and_a_poisoned_cache_file_is_fetched_again() -> Result<()> {
+        let dir = scratch("poison")?;
+        let cache = AssetCache::new(&dir);
+        let endpoints = Endpoints::new("http://mock.test");
+        let pending = [asset("x.jpg", "/media/a/x.jpg")];
+        let json = Server {
+            routes: vec![("/media/a/x.jpg", Ok(br#"{"error":"nope"}"#.to_vec()))],
+            hits: RefCell::new(Vec::new()),
+        };
+        let refused = download(&json, &endpoints, &cache, &pending);
+        assert_eq!(refused.failures.len(), 1, "a JSON body is not a texture");
+        // A page cached before the check existed.
+        cache.put(&pending[0].url, b"<html>Sign in to the wifi</html>")?;
+        let good = Server {
+            routes: vec![("/media/a/x.jpg", Ok(vec![0xff, 0xd8, 0xff, 7]))],
+            hits: RefCell::new(Vec::new()),
+        };
+        let got = download(&good, &endpoints, &cache, &pending);
+        assert_eq!(got.from_cache, 0, "the poisoned entry was not a hit");
+        assert_eq!(good.hits.borrow().len(), 1, "fetched again");
+        assert_eq!(
+            cache.get(&pending[0].url),
+            Some(vec![0xff, 0xd8, 0xff, 7]),
+            "the cache now holds the image"
+        );
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn a_failed_texture_is_reported_and_the_others_still_arrive() -> Result<()> {
         let dir = scratch("partial")?;
         let server = Server {
             routes: vec![
-                ("/media/a/ok.png", Ok(vec![9])),
+                ("/media/a/ok.png", Ok(vec![0xff, 0xd8, 0xff, 9])),
                 ("/media/a/bad.png", Err(FetchError::Status { status: 404 })),
             ],
             hits: RefCell::new(Vec::new()),

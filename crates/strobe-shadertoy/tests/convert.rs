@@ -299,6 +299,30 @@ fn a_main_vr_runs_in_a_headset_and_main_image_everywhere_else() -> Result<()> {
 }
 
 #[test]
+fn twenty_thousand_chained_defines_convert_in_under_a_second() -> Result<()> {
+    let mut code = String::from("#define M0 iSampleRate\n");
+    for n in 1..20_000 {
+        code.push_str(&format!("#define M{n} (M{} + 1.0)\n", n - 1));
+    }
+    code.push_str(
+        "const float K = M19999;\n\
+         void mainImage(out vec4 c, in vec2 p) { c = vec4(K / 48000.0); }",
+    );
+    let started = std::time::Instant::now();
+    let converted = convert(&shader(json!([image(&code)]))?, &Options::default())?;
+    let took = started.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "converted in {took:?}"
+    );
+    assert!(
+        text(&converted, "main.glsl")?.contains("#define iSampleRate 44100.0"),
+        "the const reaches iSampleRate through the whole chain"
+    );
+    Ok(())
+}
+
+#[test]
 fn i_sample_rate_reads_the_hosts_rate_except_in_a_const() -> Result<()> {
     let reads = "void mainImage(out vec4 c, in vec2 p) { c = vec4(iSampleRate / 96000.0); }";
     let converted = convert(&shader(json!([image(reads)]))?, &Options::default())?;
