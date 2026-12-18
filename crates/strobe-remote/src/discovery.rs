@@ -30,7 +30,8 @@
 //! a plain set and shown as a label. Connecting still needs the host's
 //! approval (or a trust file), exactly as an address typed by hand does. A
 //! responder answers only private, link-local or loopback addresses (D252)
-//! and at most [`REPLIES_PER_SECOND`] times a second, so it is neither a
+//! and at most [`REPLIES_PER_SECOND`] times a second, and
+//! [`REPLIES_PER_SOURCE`] to any one asker, so it is neither a
 //! public service nor much of an amplifier: an answer is about three times
 //! the size of the question.
 
@@ -61,6 +62,14 @@ pub const MAX_FOUND: usize = 64;
 
 /// Answers a responder sends in any one second, to anyone.
 pub const REPLIES_PER_SECOND: u32 = 20;
+
+/// Answers a responder sends in any one second to one asker (L-18), so a
+/// device that floods questions cannot use up everyone's share.
+pub const REPLIES_PER_SOURCE: u32 = 5;
+
+/// The most askers counted in one second; past it, new ones share the
+/// global limit alone.
+const MAX_SOURCES: usize = 64;
 
 /// The version both datagrams carry.
 const VERSION: u16 = 1;
@@ -212,11 +221,54 @@ impl Drop for Responder {
     }
 }
 
+/// How many answers a responder may still send this second: in all, and to
+/// each asker.
+#[derive(Debug)]
+struct ReplyBudget {
+    window: Instant,
+    sent: u32,
+    by_source: Vec<(IpAddr, u32)>,
+}
+
+impl ReplyBudget {
+    fn new(now: Instant) -> Self {
+        Self {
+            window: now,
+            sent: 0,
+            by_source: Vec::new(),
+        }
+    }
+
+    /// Whether `from` is answered at `now`; counts the answer if so.
+    fn allow(&mut self, from: IpAddr, now: Instant) -> bool {
+        if now.saturating_duration_since(self.window) >= Duration::from_secs(1) {
+            self.window = now;
+            self.sent = 0;
+            self.by_source.clear();
+        }
+        if self.sent >= REPLIES_PER_SECOND {
+            return false;
+        }
+        let known = self.by_source.iter().position(|(ip, _)| *ip == from);
+        if let Some(at) = known {
+            if let Some((_, count)) = self.by_source.get_mut(at) {
+                if *count >= REPLIES_PER_SOURCE {
+                    return false;
+                }
+                *count += 1;
+            }
+        } else if self.by_source.len() < MAX_SOURCES {
+            self.by_source.push((from, 1));
+        }
+        self.sent += 1;
+        true
+    }
+}
+
 /// The responder's loop.
 fn respond(socket: &UdpSocket, advert: &Advert, desktop: &Desktop, stop: &AtomicBool) {
     let mut buffer = [0_u8; MAX_DATAGRAM];
-    let mut window = Instant::now();
-    let mut sent = 0;
+    let mut budget = ReplyBudget::new(Instant::now());
     while !stop.load(Ordering::SeqCst) {
         let (read, from) = match socket.recv_from(&mut buffer) {
             Ok(got) => got,
@@ -238,14 +290,9 @@ fn respond(socket: &UdpSocket, advert: &Advert, desktop: &Desktop, stop: &Atomic
         else {
             continue;
         };
-        if window.elapsed() >= Duration::from_secs(1) {
-            window = Instant::now();
-            sent = 0;
-        }
-        if sent >= REPLIES_PER_SECOND {
+        if !budget.allow(from.ip(), Instant::now()) {
             continue;
         }
-        sent += 1;
         let here = Datagram::Here {
             v: VERSION,
             id: advert.id.clone(),
@@ -537,6 +584,23 @@ mod tests {
                 SocketAddr::from(([192, 168, 1, 255], PORT)),
             ],
             "one directed broadcast per /24"
+        );
+    }
+
+    #[test]
+    fn one_flooding_asker_does_not_use_up_the_budget_of_the_others() {
+        let start = Instant::now();
+        let mut budget = ReplyBudget::new(start);
+        let flooder = IpAddr::from([192, 168, 1, 9]);
+        let answered = (0..500).filter(|_| budget.allow(flooder, start)).count();
+        assert_eq!(answered, REPLIES_PER_SOURCE as usize, "the flooder's share");
+        assert!(
+            budget.allow(IpAddr::from([192, 168, 1, 10]), start),
+            "a second asker is still answered during the flood"
+        );
+        assert!(
+            budget.allow(flooder, start + Duration::from_secs(2)),
+            "and the flooder is answered again next second"
         );
     }
 

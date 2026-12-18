@@ -381,6 +381,25 @@ fn write_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Resul
             header.extend_from_slice(&(len as u64).to_be_bytes());
         }
     }
+    // A small frame goes out in one write: with Nagle off, a header and a
+    // payload written apart are two segments (L-18). The buffer is on the
+    // stack, so nothing is allocated for it.
+    const SMALL: usize = 1024;
+    if payload.len() <= SMALL {
+        let mut whole = [0_u8; SMALL + 4];
+        let (head, rest) = whole.split_at_mut(header.len());
+        head.copy_from_slice(&header);
+        if let Some(body) = rest.get_mut(..payload.len()) {
+            body.copy_from_slice(payload);
+            return stream
+                .write_all(
+                    whole
+                        .get(..header.len() + payload.len())
+                        .unwrap_or_default(),
+                )
+                .and_then(|()| stream.flush());
+        }
+    }
     stream.write_all(&header)?;
     stream.write_all(payload)?;
     stream.flush()
@@ -414,6 +433,31 @@ pub(super) fn write_close(stream: &mut impl Write, code: u16, reason: &str) -> i
 
 #[cfg(test)]
 mod tests {
+    /// Counts the writes it is given.
+    struct Counting(Vec<usize>);
+
+    impl std::io::Write for Counting {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.len());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_small_frame_is_one_write() -> anyhow::Result<()> {
+        let mut out = Counting(Vec::new());
+        write_text(&mut out, "{\"type\":\"pong\"}")?;
+        assert_eq!(out.0, vec![2 + 15], "header and payload in one write");
+        let mut big = Counting(Vec::new());
+        write_text(&mut big, &"x".repeat(5000))?;
+        assert_eq!(big.0.len(), 2, "a large frame keeps the two writes");
+        Ok(())
+    }
+
     use super::*;
     use anyhow::Result;
 

@@ -130,6 +130,11 @@ struct Record {
     /// first used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_sha256: Option<String>,
+    /// The next token issued before that one, if it too is unused (L-15):
+    /// two pages of one phone that authenticate together each get a token,
+    /// and whichever is stored last still works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    older_next_sha256: Option<String>,
     /// For a client paired by trust file (D288): the controller id it
     /// proved. Memory only, like every desktop record; the token digest of
     /// such a record is of a token nobody was given.
@@ -278,6 +283,7 @@ fn valid(record: &Record) -> bool {
         && record.id.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
         && is_digest(&record.token_sha256)
         && record.next_sha256.as_deref().is_none_or(is_digest)
+        && record.older_next_sha256.as_deref().is_none_or(is_digest)
 }
 
 /// `label` cut to [`MAX_LABEL`] characters, controls removed.
@@ -485,6 +491,7 @@ impl Clients {
             last_seen: now,
             token_sha256: token.digest(),
             next_sha256: None,
+            older_next_sha256: None,
             trusted_as: None,
         });
         if let Err(error) = store.save() {
@@ -514,12 +521,20 @@ impl Clients {
         let before = store.records.clone();
         let record = store.records.iter_mut().find(|r| {
             secret::same(candidate.as_bytes(), r.token_sha256.as_bytes())
-                || r.next_sha256
-                    .as_deref()
-                    .is_some_and(|next| secret::same(candidate.as_bytes(), next.as_bytes()))
+                || [&r.next_sha256, &r.older_next_sha256]
+                    .into_iter()
+                    .flatten()
+                    .any(|next| secret::same(candidate.as_bytes(), next.as_bytes()))
         })?;
-        if record.next_sha256.as_deref() == Some(candidate.as_str()) {
-            // The new token's first use: the old one dies.
+        // The unused tokens issued before this connection, newest first.
+        let mut unused: Vec<String> = [record.next_sha256.take(), record.older_next_sha256.take()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if let Some(at) = unused.iter().position(|next| *next == candidate) {
+            // A new token's first use: the old one dies. A sibling issued
+            // beside it stays good until a newer one displaces it.
+            unused.remove(at);
             record.token_sha256 = candidate;
         }
         record.last_seen = now_secs();
@@ -533,7 +548,13 @@ impl Clients {
         let rotated = Token::generate()
             .map_err(|error| log::warn!("remote: no new token this time ({error})"))
             .ok();
-        record.next_sha256 = rotated.as_ref().map(Token::digest);
+        if let Some(token) = &rotated {
+            unused.insert(0, token.digest());
+        }
+        unused.truncate(2);
+        let mut unused = unused.into_iter();
+        record.next_sha256 = unused.next();
+        record.older_next_sha256 = unused.next();
         match store.save() {
             Ok(()) => Some(Authenticated {
                 client_id,
@@ -680,6 +701,7 @@ impl Clients {
             last_seen: now,
             token_sha256: token.digest(),
             next_sha256: None,
+            older_next_sha256: None,
             trusted_as: Some(controller_id.to_owned()),
         });
         Ok(TrustedPairing {
@@ -961,10 +983,9 @@ mod tests {
             .authenticate(first.expose())
             .context("the old token works until the new one is used")?;
         let third = again.rotated.context("and is rotated again")?;
-        assert!(
-            clients.authenticate(second.expose()).is_none(),
-            "the second token was replaced before it was used"
-        );
+        clients
+            .authenticate(second.expose())
+            .context("an unused token issued a moment before still works (L-15)")?;
         clients
             .authenticate(third.expose())
             .context("the latest token works")?;

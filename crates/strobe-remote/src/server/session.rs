@@ -615,6 +615,12 @@ impl<'a> Session<'a> {
         if self.shared.stopping() {
             return Err(End::Close(close::GOING_AWAY, "the remote was switched off"));
         }
+        if self.shared.evicted(self.conn) {
+            return Err(End::Close(
+                close::POLICY,
+                "too many connections from this address",
+            ));
+        }
         if self.shared.revoked(self.conn) {
             return Err(End::Close(close::POLICY, "revoked on the desktop"));
         }
@@ -666,6 +672,7 @@ impl<'a> Session<'a> {
                 if now.saturating_duration_since(self.bucket.last_busy) >= Duration::from_secs(1) {
                     self.bucket.last_busy = now;
                     log::warn!("remote: {} is over its rate; messages dropped", self.peer);
+                    // A failed write ends the connection on its next read.
                     let _ = self.send(&ServerMessage::error(ErrorCode::Busy, "too many messages"));
                 }
                 return Ok(false);
