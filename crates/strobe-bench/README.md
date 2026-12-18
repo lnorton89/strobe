@@ -56,6 +56,7 @@ Every flag is defined in the clap `Cli`:
 | `--probe` | off | Instead of benchmarking, clear, draw into and read back targets at a ladder of sizes plus `--size`, and print the viewport the driver keeps. Writes `probe.md` (D296). |
 | `--share` | off | Instead of benchmarking, time preparing a `--size` picture for Spout and NDI (a fixed-size draw, blackout, the UYVY pack and its asynchronous readback) against the first cut's synchronous readback, and check the NDI ring's pacing at 60 Hz. Writes `share.md` (D573). |
 | `--readback` | off | Instead of benchmarking, check the `textureFinalPass` readback on this context (latency, cost, a busy GPU, a resize, a lost context). Writes `readback.md` (D245). |
+| `--floor` | off | Instead of benchmarking, time what a frame costs before any scene work, with a one-colour scene: the driver round trip, the audio textures' upload, the picture's size and the per-frame `glFinish`, as rows and a split. Writes `floor.md` (G-16, D933). |
 | `--post` | off | Instead of benchmarking, time the output post stage (the meta controls) at `--size`: skipped at neutral, invert alone, every pixel control at once. Writes `post.md` (C-01). |
 | `--meta <pairs>` | none | Meta control values each saved frame is drawn through, `name=value` pairs joined by commas, a colour as three values joined by `:` (`hue=0.75,low_color=1:0:0`), in the stored `0..1` range (D578). Only the PNG goes through the meta stage; the timings and the all-black check use the scene's own frame. |
 | `--api desktop\|gles` | unset | Dialect for headless (desktop by default). In window mode the backend decides, and a contradiction with `--gl` is an error (D72). |
@@ -64,7 +65,7 @@ Every flag is defined in the clap `Cli`:
 | `--filter <text>` | none | Only scenes whose folder name contains the text. |
 | `--out <dir>` | `target/bench` | Output folder: `<scene>.png`, `contact-sheet.png`, `results.md`; or the one report a mode writes (`probe.md`, `post.md`, `share.md`, `readback.md`). |
 
-`--probe`, `--post`, `--share` and `--readback` are modes: at most one at a time.
+`--probe`, `--floor`, `--post`, `--share` and `--readback` are modes: at most one at a time.
 
 Environment: `STROBE_LOG` filters the renderer's log lines on stderr;
 `STROBE_GL_DEBUG=1` shows the driver's own messages; `STROBE_GL_TRACE=1` records
@@ -147,3 +148,4 @@ IDs given here; a gap with no ID is by design, with its decision named.
   synthetic track, not a microphone, so frames stay a pure function of time.
 - Not built for macOS yet: `strobe-gfx` has no CGL provider (D55; backlog
   G-07).
+- The T480's floor (`--floor`), the five library scenes its sweep lacks and a smaller default for scene 07 on it still need a session on that laptop (backlog G-16).

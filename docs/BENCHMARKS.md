@@ -65,6 +65,55 @@ GPUs.
 
 ## Results
 
+### 2026-12-18: the frame's floor, ANGLE against native and the readback row, RX 580 (LIGHTNING), G-16
+
+Machine: LIGHTNING (Windows 10, Radeon RX 580, driver 31.0.21925.1001; native
+`3.3.0 Core Profile Context 26.5.2.260413`, ANGLE 2.1.25847 on D3D11).
+Binary: `release-fast`, commit `ccaa1689` plus the `--floor` mode and the
+paced busy check (D933). `--context window`, 120 timed frames after 90
+warm-up.
+
+**The floor** (`strobe-bench --floor --size 1280x720`; ms per frame, the
+faster of two runs of 300; a one-colour scene, nothing swapped):
+
+| Part | Native | ANGLE-D3D11 |
+|---|---:|---:|
+| `glFinish` with nothing queued | 0.000 | 0.047 |
+| Audio textures' upload (a scene that samples both) | 0.017 | 0.005 |
+| Queueing the frame's calls (16x16) | 0.001 | 0.003 |
+| Waiting for the GPU to drain, per frame (16x16 synced less queued) | 0.076 | 0.049 |
+| The picture's own size (1280x720 synced less 16x16 synced) | 0.024 | 0.027 |
+| The whole bench frame (upload, scene, `glFinish`) | 0.116 | 0.104 |
+
+So on this card the floor is about a tenth of a millisecond, almost all of it
+the wait for the GPU to drain at each frame's `glFinish`. The T480's 3 to 4 ms
+floor is still to be split with the same mode on that laptop (the figures
+above are this machine's, not the T480's).
+
+**ANGLE against native** (mean ms a frame, `--filter` per scene):
+
+| Scene | Native 720p | ANGLE 720p | ANGLE vs native | Native 1080p | ANGLE 1080p | ANGLE vs native |
+|---|---:|---:|---:|---:|---:|---:|
+| 04-voronoi-glass | 0.35 | 0.44 | +26% | 0.63 | 0.88 | +40% |
+| 14-electric-bloom | 0.61 | 0.72 | +18% | 1.18 | 1.46 | +24% |
+| 17-blacklight-carpet | 0.63 | 0.72 | +14% | 1.23 | 1.47 | +20% |
+| 07-reaction-diffusion | 0.39 | 0.36 | -8% | 0.42 | 0.38 | -10% |
+| 09-sdf-cathedral | 1.54 | 1.53 | level | 3.16 | 3.18 | level |
+
+On this driver ANGLE is 14 to 40% slower than native on 04, 14 and 17 (the
+2026-10-13 table below found 04 level; the driver and ANGLE are newer now),
+level on 09 and a little faster on 07. The earlier statement that ANGLE is
+level with native or faster is corrected accordingly; the other machines'
+tables are unchanged and still say what they measured.
+
+**`--readback`'s "Busy GPU" row** failed on native GL and passed on ANGLE.
+It was the bench's loop, not a stall: with no `glFinish` and no swap, the
+native driver queues a frame in 0.02 ms, so ninety frames were issued in
+under two milliseconds and the loop ended before the GPU had finished the
+first, so no picture had arrived. The check now paces its frames at 60 Hz as
+the swap paces the app, and passes on both (native: age mean 2.0, max 2
+frames, 0 reads dropped; ANGLE: mean 2.3, max 3, 29 reads dropped).
+
 ### 2026-12-17: a playlist's precompile in the background (D859, G-08), T480
 
 Machine: the T480 (Windows 11 Pro 26300, Intel UHD Graphics 620, driver
@@ -443,8 +492,9 @@ Profile Context 26.5.2.260413`; ANGLE is Electron 38.2.0's, on D3D11.
 - **Relative cost:** an RX 580 takes about twice a 1080 Ti's time per frame.
 - **The one heavy scene:** `10-volume-clouds` is the only scene under
   60 fps at 1080p (37 fps), and adaptive resolution would carry it.
-- **ANGLE against native:** ANGLE is level with native or faster per
-  frame, as on NVIDIA.
+- **ANGLE against native:** ANGLE was level with native or faster per
+  frame, as on NVIDIA, on this driver in October; on the December driver it
+  is 14 to 40% slower on 04, 14 and 17 (2026-12-18, above).
   - Native's p95 rises to 2.5-2.7 ms on 04, 05 and 08 at 1080p, where
     ANGLE stays flat.
   - ANGLE compiles 12-silicon-atlas in 1588 ms against 8.8 ms native.

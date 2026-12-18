@@ -33,13 +33,14 @@ type is still taken from where you typed it.
 | `cargo xtask ci [lanes] [--strict]` | The commands CI runs, as named lanes (`fmt`, `check`, `test`, `deny`, `generated`, `render`, `build`, `package`, `lint`, `site`, `conventions`; `all` by default) with each host's policy in Rust. CI's jobs call it with `--strict`; `doctor` lists what this machine can run (D533). Stops at the first failure. |
 | `cargo xtask changelog` | Regenerates `CHANGELOG.md` from conventional-commit subjects. |
 | `cargo xtask bench -- <args>` | `cargo run --release -p strobe-bench -- <args>`. |
+| `cargo xtask perfrun [--seconds N] [--limit PERCENT] [-- <app args>]` | Builds the app, plays `playlists/perfrun.toml` for 75 s or more with `STROBE_DIAG_DIR` in `target/perfrun/diag`, reads the `perf:` lines and exits non-zero when the missed-refresh share is over the limit (2%) or no line arrived (D933). |
 | `cargo xtask corpus [--profile p] -- <args>` | Builds `strobe-corpus` and runs it over a folder of scenes (D195, D534). |
 | `cargo xtask symbolicate <dump>` | A minidump as a stack with function names and `file:line`. |
 | `cargo xtask brand`, `credits`, `decisions` | The icons from `assets/brand/*.svg` (D190), `THIRD_PARTY.md` and the release's notices (D491), and `docs/DECISIONS_BY_AREA.md` (D539, written on demand and not committed, D851); each takes `--check`. |
 | `cargo xtask package`, `package-check`, `rc`, `sbom-native` | The release zip and its symbols zip, the checks on an unpacked zip, the release-candidate harness for a real Windows machine (D537), and the native DLLs added to the SBOM (D536). |
 
 The code is in `src/main.rs` (the clap `Cli`) and one module per command:
-`ci`, `changelog`, `bench`, `corpus`, `symbolicate`, `brand`, `credits`,
+`ci`, `changelog`, `bench`, `corpus`, `perfrun`, `symbolicate`, `brand`, `credits`,
 `decisions`, `package`, `rc`, `native` and `process` (running a step with a
 timeout and stopping everything it started).
 
@@ -57,6 +58,7 @@ cargo xtask changelog --check                 # what CI runs; compares released 
 cargo xtask changelog --release v0.2.0        # write a release's section before tagging
 cargo xtask bench -- --size 1280x720          # strobe-bench, in release
 cargo xtask corpus -- --library scenes        # compatibility report (D195)
+cargo xtask perfrun                           # a minute of a fixed playlist in the app (D933)
 cargo xtask symbolicate crash-….dmp           # a crash dump as a readable stack
 cargo xtask brand                             # icon PNGs and .ico from assets/brand/*.svg
 cargo xtask brand --check                     # what CI runs; fails on a stale render

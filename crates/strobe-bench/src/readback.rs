@@ -27,7 +27,8 @@
 //!    difference in the frame's wall time is what the readback costs, GPU
 //!    included. A measurement: it never fails the check, and is flagged
 //!    above a millisecond.
-//! 3. **Busy GPU.** The same heavy scene with no `glFinish`: the age of the
+//! 3. **Busy GPU.** The same heavy scene with no `glFinish`, one frame every
+//!    60 Hz period as the swap paces the app: the age of the
 //!    picture is recorded per frame (never newer than two frames, never
 //!    going backwards, and at least one picture arriving), with the CPU
 //!    time of each `render` call, reported for a person to judge.
@@ -49,6 +50,9 @@ use strobe_scene::scene::SceneDef;
 /// Frames the frame-number encodings count over before wrapping: 2.55
 /// levels of red per frame, enough to read a frame number back exactly.
 const PERIOD: u64 = 100;
+
+/// One frame at 60 Hz, the pace the busy check keeps.
+const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 /// The readback's documented latency, in frames.
 const LATENCY: u64 = 2;
@@ -256,7 +260,16 @@ fn busy(gl: &Gl, caps: &Caps, size: [i32; 2]) -> Result<Check> {
     let mut ages = Vec::new();
     let mut problems = Vec::new();
     let mut newest: Option<u64> = None;
+    let begun = Instant::now();
     for frame in 0..TIMED_FRAMES {
+        // Paced as the app is by the swap (G-16). An unpaced loop queues all
+        // ninety frames in well under a millisecond on a driver that does not
+        // block (the RX 580's native one), ends before the GPU has finished
+        // the first, and so sees no picture arrive: the bench outran the
+        // card, which no show does.
+        if let Some(wait) = (FRAME * u32::try_from(frame)?).checked_sub(begun.elapsed()) {
+            std::thread::sleep(wait);
+        }
         let start = Instant::now();
         render(&mut player, &controls, frame);
         calls.push(start.elapsed().as_secs_f64() * 1000.0);

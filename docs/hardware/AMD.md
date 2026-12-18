@@ -35,7 +35,9 @@ cloud session. It writes only under `target\amd\`.
   - At 1080p the heaviest scenes, native/ANGLE, are 10-volume-clouds
     26.96/25.28 ms (the only one under 60 fps), 12-silicon-atlas
     5.49/5.56 ms and 09-sdf-cathedral 3.39/3.20 ms.
-  - ANGLE is as fast as native or faster almost everywhere.
+  - ANGLE was as fast as native or faster almost everywhere on this
+    driver in October; on the December one it is slower on 04, 14 and 17
+    (BENCHMARKS.md, 2026-12-18).
   - Native's p95 reaches about 2.6 ms on 04, 05 and 08 at 1080p.
   - ANGLE compiles 12-silicon-atlas in 1588 ms, against 8.8 ms native.
 - **Corpus:** desktop 12/12, GLES 12/12.
@@ -525,3 +527,18 @@ before and after alike.
   2,053 ms and 58 late frames; after, it finished in 32.4 s with a worst
   gap of 587 ms and 74 late frames. The 587 ms is a scene's finish and
   first draw, which still run on the frame (D555's cold gap).
+
+## Audio default-device changes (2026-12-18, LIGHTNING, R-01)
+
+Machine: LIGHTNING (Windows 10, Radeon RX 580). Strobe on the default input,
+with the Windows default capture device switched from the HD Audio
+microphone to an NDI Webcam Audio input, then back 15 s later.
+
+- Each switch gave one `stream configuration is no longer valid` error, then
+  a reopen on the new default about 30 ms later, at that device's own rate
+  (48 kHz, then back to 44.1 kHz). There was no retry loop.
+- A `--watch-perf` watcher on the same host saw 59.0 fps throughout, with 0
+  missed frames and a 17.9 ms worst gap across both switches.
+- Not tested: a device that disappears and returns. That needs elevation to
+  disable the device, or a USB input to unplug; the T480 has only its
+  built-in microphone (backlog R-01 stays open for it).

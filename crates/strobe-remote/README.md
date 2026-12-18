@@ -47,8 +47,11 @@ ordinary phone tokens and old stored records never gain this permission.
 A desktop grant is never saved and is revoked when the host switches full
 desktop access off or stops listening.
 One connection leases input at a time. Stop, revoke, overflow and app loss
-release the lease and reset held input. The app supplies JPEG captures at
-at most 5 Hz; the network bridge keeps only the latest frame. Text copied
+release the lease and reset held input. Since D870 the app sends its window as
+drawing data (shapes, text layouts and textures, only what changed) at up to
+30 Hz, and D871 sends only the difference between frames; JPEG captures at
+most 5 Hz remain for an older peer. The network bridge keeps only the latest
+frame. Text copied
 by a host widget is returned explicitly, without reading its OS clipboard.
 The controls also travel as data (D513): once leased, a controller sends
 `desktop_controls_open`, the host publishes its scene and output banks
@@ -150,3 +153,37 @@ messages and HTTP request heads to the decoders and the head reader.
 - Tokens, names and the legacy codes travel only in message bodies, never URLs or logs.
 - The HTTP head reader is separate from the Shadertoy listener's on purpose
   (D250): this one reads with a deadline and hands the rest to the WebSocket.
+
+## Status and known gaps
+
+Open work for this crate is tracked in
+[`IMPLEMENTATION_BACKLOG.md`](../../docs/IMPLEMENTATION_BACKLOG.md) under the
+IDs given here; a gap with no ID is by design, with its decision named.
+
+- The listener, pairing by approval and the phone page are built and tested
+  over real sockets. Real phones are still untested: Android Chrome and iOS
+  Safari over Wi-Fi, and the install prompt, an offline launch and an update
+  through the operator's HTTPS proxy (backlog L-03, L-06, L-07).
+- The soak is not done: several phones, stop and start, Wi-Fi loss, command
+  floods, idle cost and the Windows firewall prompt on a real machine
+  (backlog L-08).
+- The phone page can send into a dead link and call it sent, and a burst of
+  taps arrives late; two faders at once can disconnect the phone (backlog
+  L-12, L-13).
+- One device can hold every connection slot, and two pages of one phone can
+  race a token rotation (backlog L-14, L-15).
+- The phone's lists move under the finger when the show changes, and a
+  pairing request is seen only on the Remote page (backlog L-16, L-17).
+- Revoking and stopping run on the frame, a frame can write the state more
+  than once, discovery replies are not fair between askers, and taps are not
+  timed (backlog L-18).
+- The desktop remote is built (D870) and measured on two machines, but the
+  cause of two dropped sessions is not named, a second drag after a drag on
+  a drawn control row can be swallowed, and the preview's cost on the T480
+  and its bandwidth between two machines are unmeasured (backlog L-11,
+  L-19, L-20).
+- The controller does not bound everything a host sends it, and the host's
+  cursor, mixed-DPI screens and the number of wake-ups are not handled
+  (backlog L-21, L-22).
+- Plain HTTP is for trusted networks only, by design (D252): the page is an
+  installable app only through the operator's own HTTPS proxy (D258).

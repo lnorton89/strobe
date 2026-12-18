@@ -1,0 +1,22 @@
+name = "Perf run: a fixed minute and a half for cargo xtask perfrun"
+loop_mode = "loop"
+
+# Six scenes of the library, from the cheapest to a heavy one, twelve
+# seconds each with a two-second crossfade, so a run of 75 seconds or more
+# carries a load, several transitions and the heavy scene's frames. It is the
+# same every time, which is what makes two runs comparable (G-16, D933).
+[defaults]
+duration = "12s"
+advance = "timer"
+transition = { kind = "crossfade", duration = "2s" }
+
+[[sections]]
+name = "Perf run"
+cues = [
+  { scene = "01-aurora-gradient" },
+  { scene = "02-plasma-pulse" },
+  { scene = "05-domain-warp" },
+  { scene = "07-reaction-diffusion" },
+  { scene = "09-sdf-cathedral" },
+  { scene = "12-silicon-atlas" },
+]

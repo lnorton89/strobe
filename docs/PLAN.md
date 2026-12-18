@@ -1,5 +1,10 @@
 # Strobe — Rust Rebuild of a Synesthesia-Style VJ Engine
 
+> **Historical.** This is the original design plan and its research
+> sources. Where it disagrees with [DECISIONS.md](DECISIONS.md), DECISIONS
+> wins; the state of the work is in [ROADMAP.md](ROADMAP.md) and
+> [IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md).
+
 Working name: **Strobe**. Personal tool. Goals, in priority order:
 
 1. Run Synesthesia-format scenes (`.synScene`) with the **JavaScript control API intact** (`setup`/`update`, `setUniform`, `setControl*`, event handlers).
