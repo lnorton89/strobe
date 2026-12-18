@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
-pub use device::{DeviceChoice, DeviceInfo, DeviceKind, list_devices};
+pub use device::{ChannelPick, DeviceChoice, DeviceInfo, DeviceKind, list_devices};
 
 use crate::analyzer::Analyzer;
 use crate::frame::{AudioFrame, Layout};
@@ -138,6 +138,9 @@ pub struct CaptureConfig {
 
 /// Operator controls shared with the worker.
 pub(crate) struct Controls {
+    /// The channels to read, as [`ChannelPick::to_bits`]; shared with the
+    /// audio callback.
+    pub(crate) channels: Arc<AtomicU32>,
     /// Reactivity gain, as `f32` bits.
     reactivity: AtomicU32,
     /// Audio-speed gain, as `f32` bits.
@@ -156,6 +159,7 @@ impl Controls {
     /// Neutral controls.
     fn new() -> Self {
         Self {
+            channels: Arc::new(AtomicU32::new(ChannelPick::All.to_bits())),
             reactivity: AtomicU32::new(1.0_f32.to_bits()),
             audio_speed: AtomicU32::new(1.0_f32.to_bits()),
             tap_micros: AtomicU64::new(NO_TAP),
@@ -275,6 +279,15 @@ impl Capture {
             .pending_choice
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(choice);
+    }
+
+    /// Chooses which channels of the device are read (P-22). Takes effect
+    /// within one audio buffer, without reopening the device.
+    pub fn set_channels(&self, pick: ChannelPick) {
+        self.shared
+            .controls
+            .channels
+            .store(pick.to_bits(), Ordering::Relaxed);
     }
 
     /// Sets the gain on levels and hits (see [`Analyzer::set_reactivity`]).

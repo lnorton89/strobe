@@ -87,6 +87,18 @@ impl MidiDiffer {
         *self = Self::default();
     }
 
+    /// Forgets what was sent to one device, so its mapped values go out
+    /// again (P-17, D913): the controller connected after Strobe, or a
+    /// message for it was dropped for want of an open port. Keeps the
+    /// send clock, so the values leave at the next due send.
+    pub fn resend_device(&mut self, device: &str) {
+        for (slot, owner) in self.sent.iter_mut().zip(&self.devices) {
+            if owner.as_deref() == Some(device) {
+                *slot = None;
+            }
+        }
+    }
+
     /// Fills `out` (cleared first) with what changed, if a send is due at
     /// `now`. Allocates only when a mapping's source changes, and then sends
     /// every mapping again.
@@ -485,6 +497,30 @@ mod tests {
             run(&mut differ, Instant::now(), &mappings, &scene).is_empty(),
             "nothing to show"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn resending_one_device_re_emits_only_its_values() -> Result<()> {
+        let scene = scene()?;
+        let mappings = vec![cc(Some("faders"), 7, Target::control("speed"))];
+        let mut differ = MidiDiffer::default();
+        let start = Instant::now();
+        let first = run(&mut differ, start, &mappings, &scene);
+        assert_eq!(first.len(), 1, "the fader is shown once");
+        let step = Duration::from_millis(100);
+        assert!(
+            run(&mut differ, start + step, &mappings, &scene).is_empty(),
+            "settled: nothing to send"
+        );
+        differ.resend_device("pads");
+        assert!(
+            run(&mut differ, start + step * 2, &mappings, &scene).is_empty(),
+            "another device's reconnect resends nothing"
+        );
+        differ.resend_device("faders");
+        let again = run(&mut differ, start + step * 3, &mappings, &scene);
+        assert_eq!(again, first, "the late device gets its values again");
         Ok(())
     }
 }

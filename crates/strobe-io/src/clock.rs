@@ -1,0 +1,144 @@
+// ============================================================================
+// Module:       strobe_io::clock
+// Description:  Tempo from MIDI clock: counts the 24-per-beat clock ticks a
+//               DJ mixer or sequencer sends and reads a tempo and a running
+//               state from them.
+//
+// Dependencies: std (time)
+// ============================================================================
+
+//! Tempo from MIDI clock (backlog P-20, D915).
+//!
+//! [`crate::message::parse`] drops system real-time messages on purpose, so
+//! the 24-a-beat clock never floods the queue. A device's callback instead
+//! feeds the bytes it drops to a [`ClockTracker`], which keeps a short ring
+//! of tick times. The tempo is read over the last two beats, so one late
+//! tick does not move it, and a clock that stops sending ticks reads as no
+//! tempo after [`LOST_AFTER`]. A Stop message clears it at once.
+//!
+//! This module is the counting and the arithmetic. Offering the tempo as a
+//! source in Settings > Audio is a separate step (backlog P-20).
+
+use std::time::{Duration, Instant};
+
+/// Clock ticks in a quarter note, fixed by the MIDI specification.
+pub const TICKS_PER_BEAT: usize = 24;
+
+/// Ticks the tempo is averaged over: two beats.
+const WINDOW: usize = TICKS_PER_BEAT * 2;
+
+/// A clock that has been quiet this long is gone.
+pub const LOST_AFTER: Duration = Duration::from_millis(500);
+
+/// System real-time status bytes.
+const CLOCK: u8 = 0xF8;
+const START: u8 = 0xFA;
+const CONTINUE: u8 = 0xFB;
+const STOP: u8 = 0xFC;
+
+/// Reads a tempo from clock ticks.
+#[derive(Clone, Debug, Default)]
+pub struct ClockTracker {
+    /// Tick times, a ring of the latest [`WINDOW`] + 1.
+    ticks: Vec<Instant>,
+    next: usize,
+    running: bool,
+}
+
+impl ClockTracker {
+    /// Takes one real-time byte at `now`; anything else is ignored.
+    pub fn byte(&mut self, status: u8, now: Instant) {
+        match status {
+            CLOCK => self.tick(now),
+            START | CONTINUE => self.running = true,
+            STOP => self.stop(),
+            _ => {}
+        }
+    }
+
+    /// One clock tick.
+    pub fn tick(&mut self, now: Instant) {
+        if self.ticks.len() <= WINDOW {
+            self.ticks.push(now);
+        } else if let Some(slot) = self.ticks.get_mut(self.next) {
+            *slot = now;
+        }
+        self.next = (self.next + 1) % (WINDOW + 1);
+    }
+
+    /// Stop: the tempo is cleared with the ticks.
+    pub fn stop(&mut self) {
+        self.ticks.clear();
+        self.next = 0;
+        self.running = false;
+    }
+
+    /// Whether a Start or Continue came and no Stop since.
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    /// The tempo in beats a minute, once there are two beats of ticks and
+    /// the clock is still arriving at `now`.
+    pub fn bpm(&self, now: Instant) -> Option<f32> {
+        if self.ticks.len() <= WINDOW {
+            return None;
+        }
+        let newest = self.next.checked_sub(1).unwrap_or(WINDOW);
+        let oldest = self.next % (WINDOW + 1);
+        let (newest, oldest) = (*self.ticks.get(newest)?, *self.ticks.get(oldest)?);
+        if now.saturating_duration_since(newest) > LOST_AFTER {
+            return None;
+        }
+        let span = newest.checked_duration_since(oldest)?.as_secs_f32();
+        (span > 0.0).then(|| 60.0 * (WINDOW as f32 / TICKS_PER_BEAT as f32) / span)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    fn feed(tracker: &mut ClockTracker, start: Instant, bpm: f32, ticks: usize) -> Instant {
+        let gap = Duration::from_secs_f32(60.0 / bpm / TICKS_PER_BEAT as f32);
+        let mut at = start;
+        for _ in 0..ticks {
+            tracker.byte(CLOCK, at);
+            at += gap;
+        }
+        at
+    }
+
+    #[test]
+    fn twenty_four_ticks_a_beat_at_128_reads_128_and_stop_clears_it() -> Result<()> {
+        let mut tracker = ClockTracker::default();
+        let start = Instant::now();
+        let end = feed(&mut tracker, start, 128.0, TICKS_PER_BEAT * 4);
+        let bpm = tracker
+            .bpm(end)
+            .ok_or_else(|| anyhow::anyhow!("no tempo"))?;
+        assert!((bpm - 128.0).abs() < 0.3, "read {bpm}");
+        tracker.byte(START, end);
+        assert!(tracker.running(), "started");
+        tracker.byte(STOP, end);
+        assert!(tracker.bpm(end).is_none(), "stop clears the tempo");
+        assert!(!tracker.running(), "and the running state");
+        Ok(())
+    }
+
+    #[test]
+    fn too_few_ticks_or_a_silent_clock_has_no_tempo() -> Result<()> {
+        let mut tracker = ClockTracker::default();
+        let start = Instant::now();
+        let end = feed(&mut tracker, start, 120.0, TICKS_PER_BEAT);
+        assert!(tracker.bpm(end).is_none(), "one beat is not enough");
+        let end = feed(&mut tracker, end, 120.0, TICKS_PER_BEAT * 3);
+        assert!(tracker.bpm(end).is_some(), "now there is");
+        assert!(
+            tracker.bpm(end + Duration::from_secs(2)).is_none(),
+            "a clock that stopped arriving is gone"
+        );
+        Ok(())
+    }
+}
