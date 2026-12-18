@@ -283,4 +283,27 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn info_with_a_crate_at_debug_lets_that_crates_modules_log_debug() -> Result<()> {
+        // `STROBE_LOG=info,strobe_remote=debug`, as the desktop-drop report
+        // used: the session's own module must pass at debug, and the quiet
+        // third parties must stay quiet.
+        let filter =
+            Filter::parse("info,strobe_remote=debug", LevelFilter::Info).quiet_third_parties();
+        assert!(
+            filter.enabled("strobe_remote::server::session", Level::Debug),
+            "a module under the named crate logs debug"
+        );
+        assert!(
+            !filter.enabled("strobe_app::desktop", Level::Debug),
+            "other crates stay at info"
+        );
+        assert_eq!(
+            filter.max_level(),
+            LevelFilter::Debug,
+            "the log macros are not switched off above info"
+        );
+        Ok(())
+    }
 }

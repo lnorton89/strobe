@@ -158,6 +158,19 @@ fullscreen output covers it, Windows hardly repaints it (the event loop
 redraws it at 2 Hz then, D290), so trust the log. To compare with an older
 run, grep the log for `perf:`.
 
+### A desktop session that ended
+
+Both ends say how a desktop session ended, at info (D879). The host's line
+is `remote: ADDR stopped controlling this desktop after N s: HOW`: HOW is end
+of stream with no close frame (the controller or something between closed the
+socket), a read or write error with its kind (`ConnectionReset`,
+`ConnectionAborted`, `TimedOut`), the peer's close frame, a bad frame, or the
+code and reason this host closed with (`idle`, `revoked on the desktop`,
+`desktop input refused`). The controller's `desktop controller: ended (Lost)`
+line gives the same: the host closed, the connection was reset or aborted, a
+frame was too large or malformed. An approved controller then reconnects by
+itself, up to 10 tries.
+
 ### Watching it live from another computer
 
 The same counting goes out once a second to a desktop controller that asks

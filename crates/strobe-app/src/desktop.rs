@@ -1972,9 +1972,12 @@ fn pause(stop: &AtomicBool, wait: Duration) -> bool {
 /// failed-proof limiter.
 fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
     let mut attempt: u32 = 0;
+    // An approved connection that has dropped once and is being brought
+    // back with its saved pairing (D879).
+    let mut resuming = false;
     loop {
         let mut pictured = false;
-        let ended = control(link, (inputs, edits), &mut pictured);
+        let ended = control(link, (inputs, edits), &mut pictured, resuming);
         // However the connection ended, its socket closes now. The
         // interrupter in the slot is a second handle on it, so dropping the
         // connection alone would leave it open: after a timeout the host
@@ -2007,7 +2010,21 @@ fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
         }
         let started = stage == Stage::Live;
         let reason = lost_text(&error.to_string());
-        if link.trust.is_none() {
+        // An approved desktop (a code, or the operator's click) comes back
+        // by itself with the pairing the host gave it, as a trusted one
+        // does, but only for as long as the host has shown it can be
+        // reached: it was live, or it is already coming back, and the
+        // pairing is still held. A host that says no ends it (`control`
+        // has already put that in the view) and the card offers Ask again.
+        let resumable = link.trust.is_some()
+            || ((started || resuming)
+                && link
+                    .credential
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|held| held.address == link.address));
+        if !resumable {
             let how = if started { End::Lost } else { End::Unreachable };
             end(&link.view, how, reason);
             return;
@@ -2022,6 +2039,17 @@ fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
         } else {
             attempt.saturating_add(1)
         };
+        if link.trust.is_none() {
+            if attempt > APPROVED_RETRIES {
+                end(
+                    &link.view,
+                    End::Lost,
+                    format!("{reason} Could not reconnect after {APPROVED_RETRIES} tries."),
+                );
+                return;
+            }
+            resuming = true;
+        }
         let wait = trusted::backoff(attempt);
         if attempt <= 4 || attempt.is_multiple_of(20) {
             log::info!(
@@ -2039,7 +2067,13 @@ fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
             let mut view = link.view.lock().unwrap_or_else(PoisonError::into_inner);
             view.stage = Stage::Reconnecting(attempt);
             view.ready = false;
-            view.note = trusted::retry_text(&reason, attempt);
+            if link.trust.is_some() {
+                view.note = trusted::retry_text(&reason, attempt);
+            } else {
+                // The saved pairing needs no approval (the hint says so).
+                view.reconnecting = true;
+                view.note = resume_text(&reason, attempt);
+            }
         }
         if !pause(&link.stop, wait) {
             return;
@@ -2051,12 +2085,31 @@ fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
     }
 }
 
+/// How many times an approved desktop tries to come back before it says so
+/// and offers Reconnect: 1, 2, 4 and 8 s, then 15 s, about two minutes.
+/// A trusted one never stops (D294): it is for a host nobody is at; this
+/// is for a person who can press the button (D879).
+const APPROVED_RETRIES: u32 = 10;
+
+/// The viewer's line while an approved desktop waits to try again (D879).
+fn resume_text(reason: &str, attempt: u32) -> String {
+    format!(
+        "{} Reconnecting in {} s (attempt {attempt} of {APPROVED_RETRIES}).",
+        reason.trim(),
+        trusted::backoff(attempt).as_secs()
+    )
+}
+
 /// One connection, until it ends or `stop` is set. `pictured` is set once a
-/// frame from the host has arrived on it.
+/// frame from the host has arrived on it. `resume` is a try to come back
+/// after a drop: it presents the saved pairing even if a code was typed
+/// (a code is good once), and a lease the old connection still holds is
+/// waited out rather than called a refusal (D879).
 fn control(
     link: &Link,
     (inputs, edits): (&Receiver<Input>, &Receiver<ControlEdit>),
     pictured: &mut bool,
+    resume: bool,
 ) -> io::Result<()> {
     let Link {
         address,
@@ -2202,7 +2255,7 @@ fn control(
                             .unwrap_or_else(PoisonError::into_inner)
                             .as_ref()
                             .filter(|remembered| {
-                                remembered.address == address && code.trim().is_empty()
+                                remembered.address == address && (resume || code.trim().is_empty())
                             })
                             .map(|remembered| remembered.token.clone());
                         match token {
@@ -2362,6 +2415,14 @@ fn control(
                         "Full desktop control. Edits and file paths apply on the host.".into();
                 }
                 ServerMessage::Error { code, message } => {
+                    if resume && trust.is_none() && code == ErrorCode::Unavailable {
+                        // The host has not yet let go of the lease our old
+                        // connection held (it frees one silent for 12 s,
+                        // D407): the next try, after the backoff, finds it
+                        // free. A host that switched desktop control off
+                        // runs out the tries instead.
+                        return Err(io::Error::other(message));
+                    }
                     if trust.is_some() {
                         // A trusted connection retries unless the host said
                         // no, and then it says why. A pause for failed
@@ -3642,6 +3703,149 @@ mod tests {
             controller.remembers(server.addr()),
             "the approval left a pairing for Reconnect"
         );
+        controller.disconnect();
+        server.stop();
+        Ok(())
+    }
+
+    /// A host and an approved controller, live, over loopback.
+    fn approved_pair() -> Result<(
+        strobe_remote::server::Server,
+        strobe_remote::bridge::AppEnd,
+        Controller,
+    )> {
+        use strobe_remote::{
+            bridge,
+            clients::Clients,
+            server::{Limits, Server, ServerConfig},
+        };
+        let (remote, app) = bridge::bridge(4);
+        app.desktop.enable(true);
+        let mut config = ServerConfig::new(std::net::IpAddr::from([127, 0, 0, 1]), 0);
+        config.limits = Limits {
+            tick: Duration::from_millis(5),
+            ..Limits::default()
+        };
+        let server = Server::start(config, remote, Clients::in_memory())?;
+        let mut controller = Controller::default();
+        controller.controller_id = "foh-laptop-1a2b3c4d".into();
+        controller.address = server.addr().to_string();
+        controller.connect();
+        eventually(|| !server.pairing_requests().is_empty())?;
+        let request = server
+            .pairing_requests()
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("no request"))?;
+        assert!(server.decide(request.id, true), "approved on the host");
+        within(PATIENCE, || {
+            stage_of(&controller) == Stage::Live && app.desktop.active()
+        })?;
+        Ok((server, app, controller))
+    }
+
+    /// Cuts the controller's socket from outside, as a middlebox would.
+    fn cut(controller: &Controller) -> Result<()> {
+        let socket = controller
+            .socket
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let socket = socket
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no socket to cut"))?;
+        socket.shutdown(Shutdown::Both)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_approved_controller_whose_socket_is_cut_reconnects_with_its_pairing_and_no_approval()
+    -> Result<()> {
+        let (server, app, mut controller) = approved_pair()?;
+        app.desktop.publish([32, 32], a_frame()?);
+        within(PATIENCE, || {
+            controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ready
+        })?;
+        cut(&controller)?;
+        within(PATIENCE, || {
+            matches!(stage_of(&controller), Stage::Reconnecting(_)) || {
+                // The retry is quick on loopback: it may already be back.
+                stage_of(&controller) == Stage::Live
+            }
+        })?;
+        // Back by itself, holding the lease again.
+        within(Duration::from_secs(12), || {
+            stage_of(&controller) == Stage::Live && app.desktop.active()
+        })?;
+        assert!(
+            server.pairing_requests().is_empty(),
+            "the saved pairing needed no approval from anyone"
+        );
+        app.desktop.publish([32, 32], a_frame()?);
+        within(PATIENCE, || {
+            controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ready
+        })?;
+        controller.disconnect();
+        within(PATIENCE, || !app.desktop.active())?;
+        server.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn an_approved_controller_waiting_to_reconnect_shows_reconnecting_not_a_dead_card() -> Result<()>
+    {
+        let (server, app, mut controller) = approved_pair()?;
+        // The host goes away: nothing answers the retries.
+        server.stop();
+        drop(app);
+        within(PATIENCE, || {
+            matches!(stage_of(&controller), Stage::Reconnecting(_))
+        })?;
+        {
+            let view = controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            assert!(
+                view.note.contains("Reconnecting in") && view.note.contains("of 10"),
+                "the wait and the limit are named: {}",
+                view.note
+            );
+            assert!(view.reconnecting, "the hint says no approval is needed");
+        }
+        controller.disconnect();
+        Ok(())
+    }
+
+    #[test]
+    fn an_approved_controller_the_host_no_longer_knows_stops_and_asks_again() -> Result<()> {
+        let (server, app, mut controller) = approved_pair()?;
+        // Revoked on the host while the link is down: the drop is followed
+        // by a refusal, which is final, not a loop.
+        server.revoke_all();
+        within(PATIENCE, || {
+            matches!(
+                stage_of(&controller),
+                Stage::Ended(End::Refused | End::Lost)
+            )
+        })?;
+        std::thread::sleep(trusted::backoff(1) + trusted::backoff(2));
+        assert!(
+            matches!(
+                stage_of(&controller),
+                Stage::Ended(End::Refused | End::Lost)
+            ),
+            "it did not go back to trying: {:?}",
+            stage_of(&controller)
+        );
+        assert!(!app.desktop.active(), "the host gave no control");
         controller.disconnect();
         server.stop();
         Ok(())

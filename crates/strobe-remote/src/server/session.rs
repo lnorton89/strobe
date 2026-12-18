@@ -369,11 +369,48 @@ struct Bucket {
 }
 
 /// Why the session ends.
+#[derive(Debug, PartialEq, Eq)]
 enum End {
     /// Send this close frame first.
     Close(u16, &'static str),
     /// The socket is gone; just stop.
     Gone,
+}
+
+/// An I/O error as `kind: message`, so a reset, an abort and a timeout
+/// read differently in a log (D879).
+fn io_text(error: &io::Error) -> String {
+    format!("{:?}: {error}", error.kind())
+}
+
+/// What a failed read says about the peer (D879): a socket the peer closed
+/// with no close frame (end of stream) is a different story from one the
+/// network reset, and neither is a protocol error.
+fn read_failure_text(error: &ws::WsError) -> String {
+    match error {
+        ws::WsError::Closed => {
+            "the peer closed the socket with no close frame (end of stream)".to_string()
+        }
+        ws::WsError::Io(error) => format!("reading failed: {}", io_text(error)),
+        ws::WsError::Protocol(_)
+        | ws::WsError::TooBig
+        | ws::WsError::NotUtf8
+        | ws::WsError::Unsupported => format!("the peer sent a bad frame: {}", error.reason()),
+    }
+}
+
+/// How a session ended, as a clause for the log line (D879).
+fn end_text(end: &End, gone: Option<&str>) -> String {
+    match (end, gone) {
+        (End::Close(code, reason), Some(note)) => {
+            format!("{note}; this host closed with code {code} ({reason})")
+        }
+        (End::Close(code, reason), None) => {
+            format!("this host closed it with code {code} ({reason})")
+        }
+        (End::Gone, Some(note)) => note.to_string(),
+        (End::Gone, None) => "the socket went away; no reason was recorded".to_string(),
+    }
 }
 
 struct Session<'a> {
@@ -436,6 +473,13 @@ struct Session<'a> {
     desktop_open: bool,
     desktop_pairing: bool,
     desktop_authorized: bool,
+    /// When the connection began, for the length of its life in the line
+    /// that says how it ended (D879).
+    began: Instant,
+    /// What the socket said when it went: the error a read or a write
+    /// failed with, or that the peer closed it. [`End::Gone`] carries no
+    /// reason of its own, so [`end_text`] reads it from here (D879).
+    gone: Option<String>,
     /// The `Host` this connection was opened for, if it names the address
     /// the connection reached; `None` refuses trusted pairing (D288).
     host: Option<String>,
@@ -503,6 +547,8 @@ impl<'a> Session<'a> {
             desktop_open: false,
             desktop_pairing: false,
             desktop_authorized: false,
+            began: now,
+            gone: None,
             host,
             trust_challenge: None,
             trusted_client: None,
@@ -517,9 +563,24 @@ impl<'a> Session<'a> {
         };
         // A desktop that controlled this one leaves a line however it went,
         // a socket gone without a close included: the host's window changes
-        // back, and a report should say why (D870).
+        // back, and a report should say why (D870). It says how, too: which
+        // end closed, with what code, or the error the socket gave (D879).
+        // Phones come and go all day; only a connection that was, or was
+        // allowed to be, a desktop is worth a line at info.
+        let how = end_text(&end, self.gone.as_deref());
+        let lived = self.began.elapsed().as_secs();
         if self.desktop_open {
-            log::info!("remote: {} stopped controlling this desktop", self.peer);
+            log::info!(
+                "remote: {} stopped controlling this desktop after {lived} s: {how}",
+                self.peer
+            );
+        } else if self.desktop_authorized {
+            log::info!(
+                "remote: desktop {} disconnected after {lived} s: {how}",
+                self.peer
+            );
+        } else {
+            log::debug!("remote: {} disconnected after {lived} s: {how}", self.peer);
         }
         self.shared.remote.desktop.release(self.conn);
         self.release_macros();
@@ -558,9 +619,7 @@ impl<'a> Session<'a> {
             }
             Ok(None) => {}
             Err(error) => {
-                if let ws::WsError::Io(io) = &error {
-                    log::debug!("remote: reading from {} failed: {io}", self.peer);
-                }
+                self.gone = Some(read_failure_text(&error));
                 return Err(match error.close_code() {
                     Some(code) => {
                         log::info!("remote: {} closed: {}", self.peer, error.reason());
@@ -1138,10 +1197,7 @@ impl<'a> Session<'a> {
                 break;
             }
             if let Err(error) = ws::write_binary(&mut self.stream, &frame.bytes) {
-                if http::timed_out(&error) {
-                    log::warn!("remote: {} is not reading; dropped", self.peer);
-                }
-                result = Err(End::Gone);
+                result = Err(self.write_failed("a paint frame", &error));
                 break;
             }
             self.desktop_revision = Some(frame.revision);
@@ -1179,13 +1235,28 @@ impl<'a> Session<'a> {
 
     /// Writes one message; a write that fails or times out drops the client.
     fn send(&mut self, message: &ServerMessage) -> Result<(), End> {
-        let text = serde_json::to_string(message).map_err(|_| End::Gone)?;
-        ws::write_text(&mut self.stream, &text).map_err(|error| {
-            if http::timed_out(&error) {
-                log::warn!("remote: {} is not reading; dropped", self.peer);
+        let text = match serde_json::to_string(message) {
+            Ok(text) => text,
+            Err(error) => {
+                self.gone = Some(format!("a message could not be encoded: {error}"));
+                return Err(End::Gone);
             }
-            End::Gone
-        })
+        };
+        match ws::write_text(&mut self.stream, &text) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.write_failed("a message", &error)),
+        }
+    }
+
+    /// A write to the socket failed: say so at warn when the peer simply
+    /// stopped reading, and keep the error for the line that ends the
+    /// session, whatever it was (D879).
+    fn write_failed(&mut self, what: &str, error: &io::Error) -> End {
+        if http::timed_out(error) {
+            log::warn!("remote: {} is not reading; dropped", self.peer);
+        }
+        self.gone = Some(format!("writing {what} failed: {}", io_text(error)));
+        End::Gone
     }
 
     /// Lets go of every pad this connection holds (D852). A phone that
@@ -1247,15 +1318,20 @@ impl<'a> Session<'a> {
     fn message(&mut self, message: Message) -> Result<(), End> {
         match message {
             Message::Text(text) => self.text(&text),
-            Message::Ping(payload) => {
-                ws::write_pong(&mut self.stream, &payload).map_err(|_| End::Gone)
-            }
+            Message::Ping(payload) => match ws::write_pong(&mut self.stream, &payload) {
+                Ok(()) => Ok(()),
+                Err(error) => Err(self.write_failed("a pong", &error)),
+            },
             Message::Pong => Ok(()),
             // A host's reader refuses a client's binary frame before this
             // (D870); should one get here, it is the same refusal.
             Message::Binary(_) => Err(End::Close(close::UNSUPPORTED, "binary frames")),
             Message::Close(code) => {
                 log::debug!("remote: {} closed the connection ({code:?})", self.peer);
+                self.gone = Some(match code {
+                    Some(code) => format!("the peer sent a close frame (code {code})"),
+                    None => "the peer sent a close frame".to_string(),
+                });
                 Err(End::Close(close::NORMAL, "bye"))
             }
         }
@@ -1710,5 +1786,50 @@ mod tests {
             "Android before Linux"
         );
         assert_eq!(platform(&head("")), "Device", "unknown");
+    }
+
+    #[test]
+    fn a_session_end_says_who_closed_and_why() -> anyhow::Result<()> {
+        let eof = read_failure_text(&ws::WsError::Closed);
+        assert!(
+            eof.contains("no close frame") && eof.contains("end of stream"),
+            "a socket closed with no close frame says so: {eof}"
+        );
+        let reset = read_failure_text(&ws::WsError::Io(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "reset by peer",
+        )));
+        assert!(
+            reset.contains("ConnectionReset") && reset.contains("reset by peer"),
+            "a reset keeps its kind and message: {reset}"
+        );
+        let bad = read_failure_text(&ws::WsError::TooBig);
+        assert!(
+            bad.contains("bad frame"),
+            "a protocol fault is not a drop: {bad}"
+        );
+        assert_eq!(
+            end_text(&End::Gone, Some(&eof)),
+            eof,
+            "a gone socket is its recorded reason"
+        );
+        assert!(
+            end_text(&End::Gone, None).contains("no reason was recorded"),
+            "and says so when nothing was recorded"
+        );
+        let closed = end_text(&End::Close(1008, "idle"), None);
+        assert!(
+            closed.contains("1008") && closed.contains("idle"),
+            "a close names its code and reason: {closed}"
+        );
+        let both = end_text(
+            &End::Close(1000, "bye"),
+            Some("the peer sent a close frame"),
+        );
+        assert!(
+            both.contains("the peer sent a close frame") && both.contains("1000"),
+            "a peer's close and the answer are both named: {both}"
+        );
+        Ok(())
     }
 }
