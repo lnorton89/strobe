@@ -22,6 +22,7 @@
 //! | `lose-context@60,200` | Two losses, after 60 and after 200 output frames. A bare number after a `lose-context` item adds another frame. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
+//! | `hang@120` | After 120 output frames the frame loop freezes for fifteen seconds (a sleep in the scene frame), so the stall watchdog's log line, its minidump and its recovery line can be checked without a broken driver (R-13). Fires once. |
 //! | `crash@300` | After 300 output frames the process overflows its stack, so a packaged build's crash capture (minidump, report, notifier) can be checked without a debugger (R-04). A stack overflow, not `abort`: on Windows `abort` is `__fastfail`, which no handler sees. |
 //!
 //! Frames count presented output frames over the whole run, across
@@ -52,6 +53,8 @@ pub struct Faults {
     fail_rebuild: Vec<Backend>,
     /// The output-frame count at which the process aborts.
     crash_at: Option<u64>,
+    /// The output-frame count at which the frame loop freezes, until it has.
+    hang_at: Option<u64>,
 }
 
 impl Faults {
@@ -98,11 +101,14 @@ impl Faults {
             } else if let Some(frame) = item.strip_prefix("crash@") {
                 faults.crash_at = Some(frame_number(frame, item)?);
                 after_lose = false;
+            } else if let Some(frame) = item.strip_prefix("hang@") {
+                faults.hang_at = Some(frame_number(frame, item)?);
+                after_lose = false;
             } else if after_lose && item.bytes().all(|b| b.is_ascii_digit()) {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], fail-rebuild:<native|angle> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], fail-rebuild:<native|angle>, hang@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -113,7 +119,10 @@ impl Faults {
 
     /// Whether no fault is configured.
     pub fn is_empty(&self) -> bool {
-        self.lose_at.is_empty() && self.fail_rebuild.is_empty() && self.crash_at.is_none()
+        self.lose_at.is_empty()
+            && self.fail_rebuild.is_empty()
+            && self.crash_at.is_none()
+            && self.hang_at.is_none()
     }
 
     /// Whether the context should die now, with `frames` output frames
@@ -128,6 +137,16 @@ impl Faults {
     /// presented so far.
     pub fn crash_due(&self, frames: u64) -> bool {
         self.crash_at.is_some_and(|at| frames >= at)
+    }
+
+    /// Whether the frame loop should freeze now, with `frames` output
+    /// frames presented so far. Fires once.
+    pub fn hang_due(&mut self, frames: u64) -> bool {
+        if self.hang_at.is_some_and(|at| frames >= at) {
+            self.hang_at = None;
+            return true;
+        }
+        false
     }
 
     /// Whether rebuilding on `backend` should fail.
@@ -148,11 +167,23 @@ impl Faults {
         for backend in &self.fail_rebuild {
             parts.push(format!("rebuilding on {backend} fails"));
         }
+        if let Some(frame) = self.hang_at {
+            parts.push(format!("freeze the frame loop after output frame {frame}"));
+        }
         if let Some(frame) = self.crash_at {
             parts.push(format!("abort after output frame {frame}"));
         }
         parts.join("; ")
     }
+}
+
+/// How long [`hang`] freezes the frame loop: past the watchdog's dump
+/// threshold (ten seconds) and then some, so the recovery is seen too.
+const HANG: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Freezes the calling thread for [`HANG`]. Only `hang@N` calls it.
+pub fn hang() {
+    std::thread::sleep(HANG);
 }
 
 /// Overflows the stack, as `crash_demo overflow` does: the crash every
@@ -264,6 +295,16 @@ mod tests {
     fn a_late_check_still_fires_a_loss_that_was_passed() -> Result<()> {
         let mut faults = Faults::parse("lose-context@60").map_err(anyhow::Error::msg)?;
         assert!(faults.lose_context_due(75), "passed frames count");
+        Ok(())
+    }
+
+    #[test]
+    fn hang_is_parsed_and_fires_once() -> anyhow::Result<()> {
+        let mut faults = Faults::parse("hang@120").map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "configured");
+        assert!(!faults.hang_due(119), "not before");
+        assert!(faults.hang_due(120), "at the frame");
+        assert!(!faults.hang_due(121), "only once");
         Ok(())
     }
 

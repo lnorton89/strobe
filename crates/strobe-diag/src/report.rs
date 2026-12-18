@@ -119,8 +119,15 @@ impl CrashReport {
 /// before the check for a finished `.txt` or `.dmp`: a writer renames its
 /// claim away only after its `.txt` exists, so whoever claims next sees it.
 pub fn claim_stem(dir: &Path) -> io::Result<String> {
+    claim_named(dir, "crash", "")
+}
+
+/// [`claim_stem`] for a report that is not a crash's: `<prefix>-<stamp><suffix>`.
+/// A frame-loop stall is `stall-<stamp>` (R-13) and an exit nobody explained
+/// is `crash-<stamp>-unexplained` (R-12). Both are pruned with the crashes.
+pub fn claim_named(dir: &Path, prefix: &str, suffix: &str) -> io::Result<String> {
     fs::create_dir_all(dir)?;
-    let base = format!("crash-{}", Utc::now().file_stamp());
+    let base = format!("{prefix}-{}{suffix}", Utc::now().file_stamp());
     let mut stem = base.clone();
     let mut attempt = 1;
     loop {
@@ -247,7 +254,7 @@ fn is_stale_partial(path: &Path) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    name.starts_with("crash-")
+    STEM_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
         && path
             .extension()
             .is_some_and(|extension| extension == PARTIAL)
@@ -256,6 +263,9 @@ fn is_stale_partial(path: &Path) -> bool {
             .is_ok_and(|age| age >= PARTIAL_AGE)
 }
 
+/// What a file in the crashes directory starts with: a crash, or a stall.
+const STEM_PREFIXES: [&str; 2] = ["crash-", "stall-"];
+
 /// `crash-…` for a `crash-….txt` or `crash-….dmp` path.
 fn crash_stem(path: &Path) -> Option<String> {
     let extension = path.extension()?.to_str()?;
@@ -263,7 +273,10 @@ fn crash_stem(path: &Path) -> Option<String> {
         return None;
     }
     let stem = path.file_stem()?.to_str()?;
-    stem.starts_with("crash-").then(|| stem.to_string())
+    STEM_PREFIXES
+        .iter()
+        .any(|prefix| stem.starts_with(prefix))
+        .then(|| stem.to_string())
 }
 
 #[cfg(test)]
@@ -322,6 +335,27 @@ mod tests {
             ..sample()
         };
         assert!(report.render().contains("minidump"), "no minidump pointer");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stall_and_an_unexplained_exit_are_pruned_with_the_crashes() -> Result<()> {
+        let dir = scratch("prefixes");
+        fs::create_dir_all(&dir)?;
+        let stall = claim_named(&dir, "stall", "")?;
+        let unexplained = claim_named(&dir, "crash", "-unexplained")?;
+        assert!(stall.starts_with("stall-"), "stall stem: {stall}");
+        assert!(
+            unexplained.ends_with("-unexplained"),
+            "unexplained stem: {unexplained}"
+        );
+        write_text(&dir, &stall, "s")?;
+        write_text(&dir, &unexplained, "u")?;
+        let removed = prune_crashes(&dir, 1);
+        let left = fs::read_dir(&dir)?.count();
+        fs::remove_dir_all(&dir).ok();
+        assert_eq!(removed, 1, "one of the two goes");
+        assert_eq!(left, 1, "one stays");
         Ok(())
     }
 
