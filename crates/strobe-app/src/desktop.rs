@@ -597,6 +597,8 @@ struct View {
     /// The host's UI as drawing data (D870): frames decoded and waiting
     /// for the viewer, in order, by revision.
     paint: VecDeque<(u64, paint::Frame)>,
+    /// What the frames in [`Self::paint`] weigh, inflated (D874).
+    paint_bytes: usize,
     /// The viewer could not use a frame: the worker asks the host to start
     /// again with a whole one.
     paint_resync: bool,
@@ -639,6 +641,9 @@ enum End {
     /// The host could not be reached, or dropped the attempt before it
     /// accepted this desktop.
     Unreachable,
+    /// The host's paint stream is another version's, which this one cannot
+    /// read (D874).
+    Mismatch,
 }
 
 struct Credential {
@@ -1252,6 +1257,14 @@ impl Controller {
             // The host's UI as data (D870), every frame in order: each
             // builds on the ones before.
             while let Some((revision, frame)) = view.paint.pop_front() {
+                if frame.reset {
+                    // A new stream: the rows of the old one must not stay
+                    // over it, whatever the new one's first layout is
+                    // (D874). A layout of this frame's revision arrived
+                    // just before it, and stays.
+                    forget_rows_before(&mut self.layouts, revision);
+                    forget_rows_before(&mut view.layouts, revision);
+                }
                 if let Err(why) = self.canvas.apply(ui.ctx(), revision, frame) {
                     log::warn!(
                         "desktop controller: a paint frame was not usable ({why}); asking for a whole one"
@@ -1262,6 +1275,7 @@ impl Controller {
                     break;
                 }
             }
+            view.paint_bytes = 0;
             if let Some(revision) = self.canvas.revision() {
                 // The rows go under the drawing's revision (D515).
                 self.revision = revision;
@@ -1391,6 +1405,10 @@ impl Controller {
                         ),
                     ),
                     End::Unreachable => ("Could not connect to the host", None),
+                    End::Mismatch => (
+                        "The host is a different Strobe version",
+                        Some("Update Strobe on the host and on this computer to the same version."),
+                    ),
                 };
                 if let Some(texture) = &self.texture {
                     dimmed_image(ui, texture.id(), size);
@@ -1663,6 +1681,12 @@ fn rows_for(
         newest_first.find(|(sent, _)| *sent == revision)
     }
     .map(|(_, layout)| layout)
+}
+
+/// Drops the rows sent before `revision`: a stream that starts again has
+/// none of the last one's.
+fn forget_rows_before(layouts: &mut VecDeque<(u64, ControlLayout)>, revision: u64) {
+    layouts.retain(|(sent, _)| *sent >= revision);
 }
 
 fn wheel_position(event: &Event, hover: Option<Pos2>, rect: egui::Rect) -> Option<Input> {
@@ -2236,6 +2260,7 @@ fn control(
                     {
                         let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
                         view.paint.clear();
+                        view.paint_bytes = 0;
                         view.paint_resync = false;
                     }
                     connection.send(&ClientMessage::DesktopPaintOpen {})?;
@@ -2487,6 +2512,62 @@ const DRAWN_POLL: Duration = Duration::from_millis(4);
 /// drawing (minimised), and the frames build on each other.
 const DRAWN_BACKLOG: usize = 240;
 
+/// How many bytes, inflated, may wait with them (D874): frames are counted
+/// above, but a whole frame is megabytes and an incremental one a few
+/// hundred bytes. 64 MiB is a score of whole frames, which no viewer that
+/// is drawing falls behind by, and bounds what a slow one holds. One frame
+/// alone may pass it.
+const DRAWN_BACKLOG_BYTES: usize = 64 * 1024 * 1024;
+
+/// How soon the controller may ask the host to start the stream again, and
+/// how many times in a window before it stops (D874): a stream that cannot
+/// be kept (a texture the controller refuses, a host that sends nonsense)
+/// would otherwise be asked for again and again, with the host encoding
+/// whole frames for it each time.
+const RESTART_SPACING: Duration = Duration::from_secs(1);
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
+const RESTARTS_ALLOWED: usize = 6;
+
+/// What to do about a wish to start the stream again.
+#[derive(Debug, PartialEq, Eq)]
+enum Restart {
+    Ask,
+    /// One was asked a moment ago.
+    Wait,
+    /// Too many lately: the stream does not work.
+    GiveUp,
+}
+
+/// When the stream was last asked to start again.
+#[derive(Default)]
+struct Restarts {
+    asked: VecDeque<Instant>,
+}
+
+impl Restarts {
+    fn judge(&mut self, now: Instant) -> Restart {
+        while self
+            .asked
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) > RESTART_WINDOW)
+        {
+            self.asked.pop_front();
+        }
+        if self
+            .asked
+            .back()
+            .is_some_and(|at| now.saturating_duration_since(*at) < RESTART_SPACING)
+        {
+            return Restart::Wait;
+        }
+        if self.asked.len() >= RESTARTS_ALLOWED {
+            return Restart::GiveUp;
+        }
+        self.asked.push_back(now);
+        Restart::Ask
+    }
+}
+
 /// Where one connection stands with the UI as drawing data (D870).
 #[derive(Default)]
 struct Drawing {
@@ -2496,6 +2577,8 @@ struct Drawing {
     seen: bool,
     /// Frames are skipped until the whole one asked for arrives.
     discarding: bool,
+    /// How often the stream was asked to start again.
+    restarts: Restarts,
 }
 
 impl Drawing {
@@ -2513,8 +2596,17 @@ impl Drawing {
             connection.set_poll(DRAWN_POLL)?;
             log::info!("desktop controller: the host sends its UI as drawing data");
         }
-        let frame = match paint::decode(body) {
+        let (frame, weight) = match paint::decode_sized(body) {
             Ok(frame) => frame,
+            Err(why @ paint::Undecodable::Format(_)) => {
+                // Another version's stream is not one to ask for again.
+                log::warn!("desktop controller: {why}");
+                let note = "The host is a different Strobe version: its picture cannot be read. \
+                            Update Strobe on both computers to the same version."
+                    .to_string();
+                end(view, End::Mismatch, note);
+                return Err(io::Error::other(why));
+            }
             Err(why) => {
                 log::warn!("desktop controller: a paint frame did not decode ({why})");
                 return self.restart(connection, view);
@@ -2528,7 +2620,10 @@ impl Drawing {
         waiting.ready = true;
         waiting.note = "Full desktop control. Edits and file paths apply on the host.".into();
         waiting.paint.push_back((revision, frame));
-        if waiting.paint.len() > DRAWN_BACKLOG {
+        waiting.paint_bytes = waiting.paint_bytes.saturating_add(weight);
+        if waiting.paint.len() > DRAWN_BACKLOG
+            || (waiting.paint.len() > 1 && waiting.paint_bytes > DRAWN_BACKLOG_BYTES)
+        {
             drop(waiting);
             return self.restart(connection, view);
         }
@@ -2559,12 +2654,22 @@ impl Drawing {
         connection: &mut strobe_remote::client::Connection,
         view: &Mutex<View>,
     ) -> io::Result<()> {
-        view.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .paint
-            .clear();
+        {
+            let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
+            view.paint.clear();
+            view.paint_bytes = 0;
+        }
         self.discarding = true;
-        connection.send(&ClientMessage::DesktopPaintOpen {})
+        match self.restarts.judge(Instant::now()) {
+            Restart::Ask => connection.send(&ClientMessage::DesktopPaintOpen {}),
+            Restart::Wait => Ok(()),
+            Restart::GiveUp => {
+                let note =
+                    lost_text("The host's picture could not be kept in step with this computer's");
+                end(view, End::Lost, note.clone());
+                Err(io::Error::other(note))
+            }
+        }
     }
 }
 
@@ -4808,6 +4913,55 @@ mod tests {
             width(rows_for(&layouts, 8, false)),
             Some(200.0),
             "a picture gets its own"
+        );
+    }
+
+    #[test]
+    fn a_stream_that_starts_again_forgets_the_rows_of_the_last() {
+        let layout = ControlLayout {
+            screen: [100.0, 600.0],
+            rows: Vec::new(),
+        };
+        let mut layouts: VecDeque<(u64, ControlLayout)> =
+            [(3, layout.clone()), (8, layout.clone()), (9, layout)]
+                .into_iter()
+                .collect();
+        forget_rows_before(&mut layouts, 9);
+        assert_eq!(
+            layouts
+                .iter()
+                .map(|(revision, _)| *revision)
+                .collect::<Vec<_>>(),
+            [9],
+            "only the rows sent with the new stream's first frame stay"
+        );
+    }
+
+    #[test]
+    fn a_stream_asked_for_again_and_again_is_asked_less_and_then_given_up() {
+        let start = Instant::now();
+        let mut restarts = Restarts::default();
+        assert_eq!(restarts.judge(start), Restart::Ask, "the first is asked");
+        assert_eq!(
+            restarts.judge(start + Duration::from_millis(10)),
+            Restart::Wait,
+            "one a moment later is the same ask"
+        );
+        let mut at = start;
+        for _ in 1..RESTARTS_ALLOWED {
+            at += RESTART_SPACING;
+            assert_eq!(restarts.judge(at), Restart::Ask, "spaced asks go");
+        }
+        at += RESTART_SPACING;
+        assert_eq!(
+            restarts.judge(at),
+            Restart::GiveUp,
+            "too many in a window ends it"
+        );
+        assert_eq!(
+            restarts.judge(at + RESTART_WINDOW + RESTART_SPACING),
+            Restart::Ask,
+            "a quiet minute forgets them"
         );
     }
 

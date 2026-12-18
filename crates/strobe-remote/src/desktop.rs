@@ -645,7 +645,10 @@ impl Desktop {
         // that are gone go once, empty, so none stay drawn.
         let changed = match &state.paint_layout {
             Some(sent) => *sent != layout,
-            None => !layout.rows.is_empty(),
+            // The first after a restart goes even when empty: the
+            // controller may still carry the old stream's rows, and an
+            // empty layout is what clears them.
+            None => true,
         };
         let layout = (state.controls_wanted && layout.valid() && changed).then(|| {
             state.paint_layout = Some(layout.clone());
@@ -1035,8 +1038,8 @@ mod tests {
         let carried: Vec<bool> = out.iter().map(|frame| frame.layout.is_some()).collect();
         assert_eq!(
             carried,
-            [false, true, false, false, false, true, true, false],
-            "no rows at first sends none; then only a change, the rows leaving included"
+            [true, true, false, false, false, true, true, false],
+            "the first valid layout goes even empty; then only a change, the rows leaving included"
         );
         // A new generation starts over: its first rows go again.
         assert!(desktop.want_paint(1), "paint again");
@@ -1050,6 +1053,42 @@ mod tests {
         assert!(
             out.first().is_some_and(|frame| frame.layout.is_some()),
             "a whole frame brings its rows"
+        );
+    }
+
+    #[test]
+    fn a_restarted_stream_sends_its_first_layout_even_when_it_has_no_rows() {
+        let desktop = Desktop::default();
+        desktop.enable(true);
+        assert!(desktop.acquire(1), "lease");
+        assert!(desktop.want_paint(1), "paint");
+        assert!(desktop.want_controls(1), "controls");
+        let generation = desktop.paint_generation().unwrap_or_default();
+        let with_rows = ControlLayout {
+            screen: [800.0, 600.0],
+            rows: vec![ControlRow {
+                bank: 1,
+                index: 0,
+                rect: [0.1, 0.1, 0.2, 0.05],
+                touch: false,
+            }],
+        };
+        assert!(
+            desktop.publish_paint(generation, b"f", with_rows),
+            "published"
+        );
+        assert!(desktop.want_paint(1), "the stream restarts");
+        let generation = desktop.paint_generation().unwrap_or_default();
+        let empty = ControlLayout {
+            screen: [800.0, 600.0],
+            rows: Vec::new(),
+        };
+        assert!(desktop.publish_paint(generation, b"f", empty), "published");
+        let mut out = Vec::new();
+        desktop.take_paint(1, &mut out);
+        assert!(
+            out.last().is_some_and(|frame| frame.layout.is_some()),
+            "the empty layout clears the rows the controller still carries"
         );
     }
 }
