@@ -1421,9 +1421,14 @@ fn keyboard(
                         holder,
                     )
                 });
+            let typing_note = command
+                .typing_chord()
+                .map(|typing| format!("{} also works while typing.", typing.label()));
             let mut row = Row::new(command.name());
             if custom {
                 row = row.description("Changed from the default.");
+            } else if let Some(note) = &typing_note {
+                row = row.description(note);
             }
             if let Some((text, _, _)) = &clash {
                 row = row.note(text, theme.warning);

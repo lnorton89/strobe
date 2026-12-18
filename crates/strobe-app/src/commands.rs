@@ -19,8 +19,10 @@
 //!
 //! In a VJ app a stray key can change the show, so focus decides:
 //!
-//! - while a **text field** has focus, typing is typing: no command fires,
-//!   and Esc belongs to the field (it leaves it);
+//! - while a **text field** has focus, typing is typing: no plain key fires a
+//!   command, and Esc belongs to the field (it leaves it). Chords with the
+//!   command modifier still fire, except the edit's own (Ctrl+A, C, V, X, Z,
+//!   Y), and blackout has Ctrl+Shift+B for exactly this (U-12);
 //! - while any other **widget** has keyboard focus (a slider, a button),
 //!   the keys it uses itself (arrows, Space) are its own and do not fire
 //!   transport commands, so nudging a slider with the arrow keys never also
@@ -410,6 +412,34 @@ impl CommandId {
         })
     }
 
+    /// A second shortcut that works while a text field has focus (U-12): a
+    /// blackout must never wait on leaving the search box. Shown beside the
+    /// command in Settings.
+    pub fn typing_chord(self) -> Option<Chord> {
+        match self {
+            Self::ToggleBlackout => Some(Chord {
+                shift: true,
+                ..Chord::command(Key::B)
+            }),
+            Self::NextScene
+            | Self::PrevScene
+            | Self::ToggleHold
+            | Self::ExtendCue
+            | Self::RestartCue
+            | Self::SkipSection
+            | Self::BlackoutOn
+            | Self::BlackoutOff
+            | Self::ToggleFullscreen
+            | Self::FocusBrowserSearch
+            | Self::CloseTopmostPane
+            | Self::TapTempo
+            | Self::NewSong
+            | Self::OpenPalette
+            | Self::GenerateControls
+            | Self::ToggleControlsView => None,
+        }
+    }
+
     /// Whether the command uses a key a focused widget (a slider, a button)
     /// uses itself, and so must stand down while one has focus.
     pub fn yields_to_focused_widget(self) -> bool {
@@ -586,8 +616,11 @@ pub fn dispatch(chord: Chord, focus: Focus) -> Option<CommandId> {
 
 /// [`dispatch`] with the operator's overrides.
 pub fn dispatch_with(chord: Chord, focus: Focus, bindings: &Bindings) -> Option<CommandId> {
-    if focus.modal || focus.text_edit {
+    if focus.modal {
         return None;
+    }
+    if focus.text_edit {
+        return dispatch_while_typing(chord, bindings);
     }
     let command = CommandId::ALL
         .into_iter()
@@ -596,6 +629,32 @@ pub fn dispatch_with(chord: Chord, focus: Focus, bindings: &Bindings) -> Option<
         return None;
     }
     Some(command)
+}
+
+/// The keys a text edit uses with the command modifier: select all, copy,
+/// paste, cut, undo, redo.
+const TEXT_EDIT_KEYS: [char; 6] = ['A', 'C', 'V', 'X', 'Z', 'Y'];
+
+/// What a press may do while a text field has focus (U-12): plain keys are
+/// typing, but a chord with the command modifier is not, apart from the ones
+/// the edit itself uses, and blackout has a chord of its own that always
+/// works.
+fn dispatch_while_typing(chord: Chord, bindings: &Bindings) -> Option<CommandId> {
+    if let Some(command) = CommandId::ALL
+        .into_iter()
+        .find(|c| c.typing_chord() == Some(chord))
+    {
+        return Some(command);
+    }
+    if !chord.command {
+        return None;
+    }
+    if matches!(chord.key, Key::Letter(c) if TEXT_EDIT_KEYS.contains(&c)) {
+        return None;
+    }
+    CommandId::ALL
+        .into_iter()
+        .find(|c| bindings.chord(*c) == Some(chord) && !c.yields_to_focused_widget())
 }
 
 #[cfg(test)]
@@ -629,6 +688,54 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_text_field_keeps_plain_keys_and_its_own_chords_but_not_the_rest() {
+        let typing = Focus {
+            text_edit: true,
+            ..FREE
+        };
+        let bindings = Bindings::default();
+        assert_eq!(
+            dispatch_with(Chord::plain(Key::B), typing, &bindings),
+            None,
+            "a plain B is a letter"
+        );
+        assert_eq!(
+            dispatch_with(Chord::plain(Key::Space), typing, &bindings),
+            None,
+            "Space is a space"
+        );
+        for letter in ['A', 'C', 'V', 'X', 'Z', 'Y'] {
+            assert_eq!(
+                dispatch_with(Chord::command(Key::Letter(letter)), typing, &bindings),
+                None,
+                "Ctrl+{letter} belongs to the edit"
+            );
+        }
+        assert_eq!(
+            dispatch_with(Chord::command(Key::Letter('K')), typing, &bindings),
+            Some(CommandId::OpenPalette),
+            "Ctrl+K opens the palette from a field"
+        );
+        let blackout = CommandId::ToggleBlackout.typing_chord();
+        assert!(blackout.is_some(), "blackout has a typing chord");
+        if let Some(chord) = blackout {
+            assert_eq!(
+                dispatch_with(chord, typing, &bindings),
+                Some(CommandId::ToggleBlackout),
+                "the typing chord blacks out"
+            );
+            let modal = Focus {
+                modal: true,
+                ..typing
+            };
+            assert_eq!(
+                dispatch_with(chord, modal, &bindings),
+                None,
+                "a modal still owns the keyboard"
+            );
+        }
+    }
     #[test]
     fn no_shortcut_is_bound_twice() {
         let bound = bound();
@@ -950,13 +1057,13 @@ mod tests {
     }
 
     #[test]
-    fn typing_in_a_text_field_fires_nothing() {
+    fn plain_keys_typed_into_a_text_field_fire_nothing() {
         let typing = Focus {
             text_edit: true,
             widget: true,
             modal: false,
         };
-        for (command, chord) in bound() {
+        for (command, chord) in bound().into_iter().filter(|(_, chord)| !chord.command) {
             assert_eq!(
                 dispatch(chord, typing),
                 None,

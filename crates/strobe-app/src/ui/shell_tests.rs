@@ -4432,3 +4432,126 @@ fn the_macro_strip_spans_the_bar_at_a_wide_window() -> Result<()> {
     );
     Ok(())
 }
+
+/// Ctrl+F, a name, Enter: the search loads the scene and lets go of the
+/// keyboard (U-12).
+fn search_then_enter() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+        Vec::new(),
+        vec![typed("scene-2")],
+        Vec::new(),
+        vec![press(egui::Key::Enter, egui::Modifiers::NONE)],
+        Vec::new(),
+    ]
+}
+
+#[test]
+fn after_a_library_search_loads_a_scene_b_blacks_out() -> Result<()> {
+    let mut frames = search_then_enter();
+    frames.push(vec![press(egui::Key::B, egui::Modifiers::NONE)]);
+    frames.push(Vec::new());
+    let drawn = draw_events(BASE, (1440.0, 900.0), frames)?;
+    assert!(
+        drawn
+            .all_actions
+            .iter()
+            .any(|a| matches!(a, Action::Load(_))),
+        "the Enter loaded a scene: {:?}",
+        drawn.all_actions
+    );
+    assert!(
+        drawn.all_actions.contains(&Action::SetBlackout(true)),
+        "the next B blacks out, it is not typed into the search: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn after_a_library_search_space_the_arrows_and_ctrl_k_work() -> Result<()> {
+    let mut frames = search_then_enter();
+    frames.push(vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)]);
+    frames.push(vec![release(egui::Key::ArrowRight)]);
+    frames.push(vec![ctrl_k()]);
+    frames.push(Vec::new());
+    let drawn = draw_events(BASE, (1440.0, 900.0), frames)?;
+    assert!(
+        drawn.all_actions.contains(&Action::NextScene),
+        "Right is NextScene after the search: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn blackout_and_chords_work_from_inside_a_text_field() -> Result<()> {
+    // Focus the search and type: a plain B is a letter, Ctrl+Shift+B is
+    // the blackout.
+    let drawn = draw_events(
+        BASE,
+        (1440.0, 900.0),
+        vec![
+            vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+            Vec::new(),
+            vec![press(egui::Key::B, egui::Modifiers::NONE)],
+            Vec::new(),
+        ],
+    )?;
+    assert!(
+        !drawn.all_actions.contains(&Action::SetBlackout(true)),
+        "a plain B in the field is typing: {:?}",
+        drawn.all_actions
+    );
+    let drawn = draw_events(
+        BASE,
+        (1440.0, 900.0),
+        vec![
+            vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+            Vec::new(),
+            vec![press(
+                egui::Key::B,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            )],
+            Vec::new(),
+        ],
+    )?;
+    assert!(
+        drawn.all_actions.contains(&Action::SetBlackout(true)),
+        "the blackout chord fires with the search focused: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn the_cue_keys_work_after_a_click_on_a_slider() -> Result<()> {
+    let scenario = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let size = (1920.0, 1080.0);
+    let drawn = draw(scenario, size, 3)?;
+    let Some(label) = texts(&drawn)
+        .into_iter()
+        .find(|(_, line, _)| line == "Blur")
+        .map(|(_, _, rect)| rect)
+    else {
+        return Err(anyhow::anyhow!("no Blur row in the Controls view"));
+    };
+    // The slider is on the label's row, to its right.
+    let at = egui::pos2(label.right() + 120.0, label.center().y);
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(at));
+    frames.push(Vec::new());
+    frames.push(vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)]);
+    frames.push(Vec::new());
+    let drawn = draw_events(scenario, size, frames)?;
+    assert!(
+        drawn.all_actions.contains(&Action::NextScene),
+        "Right after a click on a slider is NextScene, not a nudge: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
