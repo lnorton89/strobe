@@ -98,6 +98,7 @@ pub mod perf;
 pub mod perf_feed;
 pub mod perf_watch;
 pub mod picker;
+pub mod pointer;
 pub mod prefs;
 pub mod prerender;
 pub mod projectors;
