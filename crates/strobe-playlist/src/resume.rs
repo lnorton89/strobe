@@ -20,7 +20,8 @@
 //! not applied to another: adding, removing or reordering cues changes the
 //! identity, and editing a duration does not.
 //!
-//! The file is TOML, five lines, safe to read by eye:
+//! The file is TOML, five lines, safe to read by eye (and, when they say
+//! something, `extend`, `blackout`, `held` and `scene` after them):
 //!
 //! ```toml
 //! identity = "1d0b8b7d3c5a6f21"
@@ -42,7 +43,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 /// Where playback was.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ResumePoint {
     /// The playlist's identity hash when this was saved.
     pub identity: u64,
@@ -54,6 +55,27 @@ pub struct ResumePoint {
     pub pass: u64,
     /// Seconds into the cue.
     pub offset: f64,
+    /// Seconds the operator added to the cue with +30 s (negative if cut
+    /// short): zero if none (D887).
+    pub extend: f64,
+    /// Whether the show was blacked out (D890).
+    pub blackout: bool,
+    /// Whether the cue was held (D890).
+    pub held: bool,
+    /// [`scene_key`] of the cue's scene, so a resume can find the cue again
+    /// in a playlist whose cues changed (D889). `None` in an older file.
+    pub scene: Option<u64>,
+}
+
+/// A stable hash of a scene reference's text (FNV-1a), for finding a cue
+/// again by its scene.
+pub(crate) fn scene_key(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// Why a resume point could not be applied.
@@ -92,15 +114,37 @@ struct Raw {
     pass: u64,
     #[serde(default)]
     offset: f64,
+    #[serde(default)]
+    extend: f64,
+    #[serde(default)]
+    blackout: bool,
+    #[serde(default)]
+    held: bool,
+    #[serde(default)]
+    scene: Option<String>,
 }
 
 impl ResumePoint {
     /// The point as TOML text.
     pub fn to_toml(&self) -> String {
-        format!(
+        let mut text = format!(
             "identity = \"{:016x}\"\nsection = {}\ncue = {}\npass = {}\noffset = {:?}\n",
             self.identity, self.section, self.cue, self.pass, self.offset
-        )
+        );
+        // Optional keys, written only when they say something.
+        if self.extend != 0.0 {
+            text.push_str(&format!("extend = {:?}\n", self.extend));
+        }
+        if self.blackout {
+            text.push_str("blackout = true\n");
+        }
+        if self.held {
+            text.push_str("held = true\n");
+        }
+        if let Some(scene) = self.scene {
+            text.push_str(&format!("scene = \"{scene:016x}\"\n"));
+        }
+        text
     }
 
     /// Reads a point from TOML text.
@@ -121,12 +165,29 @@ impl ResumePoint {
         if !(raw.offset.is_finite() && raw.offset >= 0.0) {
             return Err(fail(format!("{} is not an offset in seconds", raw.offset)));
         }
+        if !raw.extend.is_finite() {
+            return Err(fail(format!(
+                "{} is not an extension in seconds",
+                raw.extend
+            )));
+        }
+        let scene = match raw.scene {
+            Some(text) => Some(
+                u64::from_str_radix(text.trim(), 16)
+                    .map_err(|_| fail(format!("\"{text}\" is not a scene key (16 hex digits)")))?,
+            ),
+            None => None,
+        };
         Ok(Self {
             identity,
             section: raw.section as usize,
             cue: raw.cue as usize,
             pass: raw.pass,
             offset: raw.offset,
+            extend: raw.extend,
+            blackout: raw.blackout,
+            held: raw.held,
+            scene,
         })
     }
 
@@ -216,6 +277,7 @@ mod tests {
             cue: 4,
             pass: 2,
             offset: 37.5,
+            ..ResumePoint::default()
         }
     }
 
@@ -227,6 +289,7 @@ mod tests {
             cue: 0,
             pass: u64::from(u32::MAX) + 7,
             offset: 0.0,
+            ..ResumePoint::default()
         };
         let back = ResumePoint::from_toml(&point.to_toml())?;
         assert_eq!(back.pass, point.pass, "the pass written is the pass read");
@@ -242,6 +305,33 @@ mod tests {
             "layout"
         );
         assert_eq!(ResumePoint::from_toml(&text)?, point(), "round trip");
+        Ok(())
+    }
+
+    #[test]
+    fn the_extension_blackout_hold_and_scene_round_trip_as_optional_keys() -> Result<()> {
+        let full = ResumePoint {
+            extend: 60.0,
+            blackout: true,
+            held: true,
+            scene: Some(0xfeed_beef),
+            ..point()
+        };
+        let text = full.to_toml();
+        assert!(
+            text.contains(
+                "extend = 60.0\nblackout = true\nheld = true\nscene = \"00000000feedbeef\""
+            ),
+            "layout: {text}"
+        );
+        assert_eq!(ResumePoint::from_toml(&text)?, full, "round trip");
+        let old =
+            "identity = \"1d0b8b7d3c5a6f21\"\nsection = 1\ncue = 4\npass = 2\noffset = 37.5\n";
+        assert_eq!(
+            ResumePoint::from_toml(old)?,
+            point(),
+            "a file without the new keys reads as before"
+        );
         Ok(())
     }
 

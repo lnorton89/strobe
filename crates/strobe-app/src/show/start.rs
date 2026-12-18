@@ -85,7 +85,7 @@ pub fn plan(
         Some(point) => match if lenient {
             clock.restore_lenient(point)
         } else {
-            clock.restore(point)
+            clock.restore_following(point)
         } {
             Ok(()) => Start::Resumed {
                 offset: point.offset,
@@ -149,6 +149,7 @@ mod tests {
             cue: 2,
             pass: 0,
             offset: 4.5,
+            ..ResumePoint::default()
         };
         assert_eq!(
             plan(&mut c, Some(&point), NINE, false),
@@ -169,6 +170,7 @@ mod tests {
             cue: 1,
             pass: 0,
             offset: 2.0,
+            ..ResumePoint::default()
         };
         let start = plan(&mut c, Some(&point), NINE, false);
         assert!(
@@ -191,6 +193,7 @@ mod tests {
             cue: 1,
             pass: 0,
             offset: 3.0,
+            ..ResumePoint::default()
         };
         assert_eq!(
             plan(&mut c, Some(&point), NINE, true),
@@ -210,6 +213,7 @@ mod tests {
             cue: 0,
             pass: 0,
             offset: 1.0,
+            ..ResumePoint::default()
         };
         // 09:00:25: 25 seconds in is five seconds into the third cue.
         let start = plan(&mut c, Some(&point), NINE + 25.0, false);
