@@ -47,8 +47,11 @@ ordinary phone tokens and old stored records never gain this permission.
 A desktop grant is never saved and is revoked when the host switches full
 desktop access off or stops listening.
 One connection leases input at a time. Stop, revoke, overflow and app loss
-release the lease and reset held input. The app supplies JPEG captures at
-at most 5 Hz; the network bridge keeps only the latest frame. Text copied
+release the lease and reset held input. Since D870 the app sends its window as
+drawing data (shapes, text layouts and textures, only what changed) at up to
+30 Hz, and D871 sends only the difference between frames; JPEG captures at
+most 5 Hz remain for an older peer. The network bridge keeps only the latest
+frame. Text copied
 by a host widget is returned explicitly, without reading its OS clipboard.
 The controls also travel as data (D513): once leased, a controller sends
 `desktop_controls_open`, the host publishes its scene and output banks
