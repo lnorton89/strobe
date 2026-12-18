@@ -92,6 +92,10 @@ pub const DEFAULT_PORT: u16 = 47812;
 pub struct Limits {
     /// Connections served at once (page loads and sockets together).
     pub max_connections: usize,
+    /// Unpaired connections one address may hold at once (L-14). A fourth
+    /// from the same address ends that address's oldest one instead of
+    /// refusing the newcomer, so one noisy device cannot hold every slot.
+    pub max_per_address: usize,
     /// The largest client message, in bytes.
     pub max_message: usize,
     /// Messages a client may send per second, sustained.
@@ -128,6 +132,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_connections: 8,
+            max_per_address: 3,
             max_message: crate::MAX_MESSAGE_BYTES,
             rate_per_second: 10.0,
             burst: 20.0,
@@ -259,6 +264,10 @@ struct Conn {
     client_id: Option<String>,
     /// Set by a revoke: the connection closes on its next tick.
     revoked: bool,
+    /// Set when a newer connection took this unpaired one's place (L-14).
+    evicted: bool,
+    /// When it was accepted.
+    opened: Instant,
     /// When a message last arrived on it, for [`Shared::reclaim_dead_lease`].
     heard: Instant,
 }
@@ -361,6 +370,56 @@ impl Shared {
     /// Whether connection `conn`'s client was revoked.
     fn revoked(&self, conn: u64) -> bool {
         lock(&self.conns).iter().any(|c| c.id == conn && c.revoked)
+    }
+
+    fn evicted(&self, conn: u64) -> bool {
+        lock(&self.conns).iter().any(|c| c.id == conn && c.evicted)
+    }
+
+    /// Makes room for a connection from `ip` (L-14): when that address
+    /// holds its limit, or the listener is full, the oldest unpaired
+    /// connection (of that address, else of the busiest) is ended. Returns
+    /// whether the newcomer may be served: false when every connection in
+    /// the way is a paired client's.
+    fn make_room(&self, ip: IpAddr) -> bool {
+        let limits = &self.limits;
+        let mut conns = lock(&self.conns);
+        let from_ip = conns
+            .iter()
+            .filter(|c| c.peer.ip() == ip && c.client_id.is_none() && !c.evicted)
+            .count();
+        let full = self.active.load(Ordering::SeqCst) >= limits.max_connections;
+        if from_ip < limits.max_per_address && !full {
+            return true;
+        }
+        // The address at its limit loses its own; a full listener takes the
+        // oldest unpaired one from whichever address holds the most.
+        let busiest = conns
+            .iter()
+            .map(|c| c.peer.ip())
+            .max_by_key(|candidate| conns.iter().filter(|c| c.peer.ip() == *candidate).count());
+        let victim_ip = if from_ip >= limits.max_per_address {
+            Some(ip)
+        } else {
+            busiest
+        };
+        let victim = conns
+            .iter_mut()
+            .filter(|c| c.client_id.is_none() && !c.evicted && Some(c.peer.ip()) == victim_ip)
+            .min_by_key(|c| c.opened);
+        match victim {
+            Some(conn) => {
+                log::info!(
+                    "remote: ended {}'s oldest unpaired connection for a newer one",
+                    conn.peer
+                );
+                conn.evicted = true;
+                // Wakes its thread now; a socket already gone needs nothing.
+                let _ = conn.stream.shutdown(Shutdown::Both);
+                true
+            }
+            None => !full && from_ip < limits.max_per_address,
+        }
     }
 
     fn forget(&self, conn: u64) {
@@ -676,8 +735,16 @@ fn accept_loop(socket: &TcpListener, shared: &Arc<Shared>) {
         }
         // Nagle only delays small frames; a socket that refuses this works.
         let _ = stream.set_nodelay(true);
-        if shared.active.fetch_add(1, Ordering::SeqCst) >= limits.max_connections {
-            shared.active.fetch_sub(1, Ordering::SeqCst);
+        // An evicted connection's thread is still ending, so the count may
+        // run a little over for a moment: by at most one address's share.
+        let served = shared.make_room(peer.ip());
+        if !served
+            || shared.active.fetch_add(1, Ordering::SeqCst)
+                >= limits.max_connections + limits.max_per_address
+        {
+            if served {
+                shared.active.fetch_sub(1, Ordering::SeqCst);
+            }
             // The busy reply is a courtesy: without a shorter timeout it
             // waits the normal one.
             let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
@@ -699,6 +766,8 @@ fn accept_loop(socket: &TcpListener, shared: &Arc<Shared>) {
             stream: handle,
             client_id: None,
             revoked: false,
+            evicted: false,
+            opened: Instant::now(),
             heard: Instant::now(),
         });
         let spawned = std::thread::Builder::new()

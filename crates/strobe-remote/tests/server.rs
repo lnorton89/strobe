@@ -2034,6 +2034,34 @@ fn oversized_and_malformed_messages_are_refused_without_harm() -> Result<()> {
 }
 
 #[test]
+fn a_paired_client_over_its_rate_is_told_busy_and_stays_connected() -> Result<()> {
+    // Two faders at once send about 16 messages a second against a refill
+    // of 10 (L-13): the phone is told busy, never dropped.
+    let rig = rig()?;
+    let (_, _, mut phone) = pair(&rig)?;
+    let act =
+        json!({"type":"act","request_id":"f","act":{"kind":"meta","key":"master","value":0.5}});
+    // Paced against fixed deadlines, not by sleeping between sends: a
+    // host whose sleeps overshoot (macOS CI) would otherwise send under
+    // the rate and never be told busy.
+    let start = std::time::Instant::now();
+    for sent in 0..96_u32 {
+        phone.send(&act)?;
+        let next = start + Duration::from_millis(u64::from(sent + 1) * 1000 / 16);
+        std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+    }
+    // Still connected: after a pause to refill, a ping is answered, and the
+    // replies so far include busy.
+    std::thread::sleep(Duration::from_millis(1200));
+    let seen = until_pong(&mut phone)?;
+    assert!(
+        seen.iter().any(|kind| kind == "error"),
+        "told it is over its rate: {seen:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_flood_is_cut_off() -> Result<()> {
     let rig = rig()?;
     let mut ws = open(&rig)?;
@@ -2243,6 +2271,7 @@ fn a_client_that_stops_reading_is_dropped_not_buffered() -> Result<()> {
 
 #[test]
 fn connections_beyond_the_limit_are_turned_away() -> Result<()> {
+    // Paired clients hold the slots: nobody is unpaired to make room from.
     let rig = rig_with(
         Limits {
             max_connections: 2,
@@ -2250,13 +2279,37 @@ fn connections_beyond_the_limit_are_turned_away() -> Result<()> {
         },
         Clients::in_memory(),
     )?;
-    let _a = open(&rig)?;
-    let _b = open(&rig)?;
+    let (_, _, _a) = pair(&rig)?;
+    let (_, _, _b) = pair(&rig)?;
     let response = http(
         rig.addr(),
         &format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", rig.host()),
     )?;
     assert_eq!(status(&response), 503, "{response:.80}");
+    Ok(())
+}
+
+#[test]
+fn one_address_cannot_hold_every_slot_and_a_paired_client_is_still_served() -> Result<()> {
+    // L-14: eight silent sockets from one address keep three, the oldest
+    // ending as newer ones arrive, and a paired phone is not turned away.
+    let rig = rig()?;
+    let (_, token, mut phone) = pair(&rig)?;
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        silent.push(open(&rig)?);
+    }
+    let unpaired = || {
+        rig.server
+            .connections()
+            .iter()
+            .filter(|c| !c.is_authenticated())
+            .count()
+    };
+    eventually("the extra silent sockets to end", || unpaired() <= 3)?;
+    until_pong(&mut phone)?;
+    let (_, mut second) = authenticate(&rig, &token)?;
+    until_pong(&mut second)?;
     Ok(())
 }
 

@@ -43,8 +43,8 @@
 //!
 //! Every client message goes through [`crate::decode_client`] and costs one
 //! token of a per-connection bucket ([`super::Limits::rate_per_second`],
-//! [`super::Limits::burst`]); an empty bucket closes the connection with
-//! 1008. So do five failed pairing or authentication attempts on one
+//! [`super::Limits::burst`]); an empty bucket closes an unpaired connection with
+//! 1008 and answers a paired one `busy` (L-13). Five failed pairing or authentication attempts on one
 //! connection. A connection that is not authenticated within
 //! [`super::Limits::auth_timeout`], or sends nothing for
 //! [`super::Limits::idle_timeout`], is closed.
@@ -366,6 +366,8 @@ enum Phase {
 struct Bucket {
     tokens: f64,
     last: Instant,
+    /// When a paired client was last told `busy`.
+    last_busy: Instant,
 }
 
 /// Why the session ends.
@@ -523,6 +525,7 @@ impl<'a> Session<'a> {
             bucket: Bucket {
                 tokens: shared.limits.burst,
                 last: now,
+                last_busy: now.checked_sub(Duration::from_secs(1)).unwrap_or(now),
             },
             failures: 0,
             held_macros: Vec::new(),
@@ -612,6 +615,12 @@ impl<'a> Session<'a> {
         if self.shared.stopping() {
             return Err(End::Close(close::GOING_AWAY, "the remote was switched off"));
         }
+        if self.shared.evicted(self.conn) {
+            return Err(End::Close(
+                close::POLICY,
+                "too many connections from this address",
+            ));
+        }
         if self.shared.revoked(self.conn) {
             return Err(End::Close(close::POLICY, "revoked on the desktop"));
         }
@@ -619,8 +628,9 @@ impl<'a> Session<'a> {
             Ok(Some(message)) => {
                 self.heard = Instant::now();
                 self.shared.heard(self.conn);
-                self.spend()?;
-                self.message(message)?;
+                if self.spend()? {
+                    self.message(message)?;
+                }
             }
             Ok(None) => {}
             Err(error) => {
@@ -638,8 +648,11 @@ impl<'a> Session<'a> {
         self.push_state()
     }
 
-    /// Takes one token from the bucket, or ends a flooding connection.
-    fn spend(&mut self) -> Result<(), End> {
+    /// Takes one token from the bucket. A paired client over its rate gets
+    /// `busy` (at most once a second) and `Ok(false)`: its message is
+    /// dropped and the connection stays, so two faders moved at once do not
+    /// disconnect the phone (L-13). Anyone not yet paired is closed.
+    fn spend(&mut self) -> Result<bool, End> {
         let limits = &self.shared.limits;
         // The desktop holding the lease sends its edits as they happen
         // (D513); anyone else keeps the phone's budget.
@@ -655,6 +668,15 @@ impl<'a> Session<'a> {
         self.bucket.last = now;
         self.bucket.tokens = (self.bucket.tokens + elapsed * rate).min(burst);
         if self.bucket.tokens < 1.0 {
+            if matches!(self.phase, Phase::Authenticated(_)) {
+                if now.saturating_duration_since(self.bucket.last_busy) >= Duration::from_secs(1) {
+                    self.bucket.last_busy = now;
+                    log::warn!("remote: {} is over its rate; messages dropped", self.peer);
+                    // A failed write ends the connection on its next read.
+                    let _ = self.send(&ServerMessage::error(ErrorCode::Busy, "too many messages"));
+                }
+                return Ok(false);
+            }
             log::warn!("remote: {} sent too many messages; dropped", self.peer);
             // If the error cannot be sent, the read loop ends this connection
             // on its next turn.
@@ -662,7 +684,7 @@ impl<'a> Session<'a> {
             return Err(End::Close(close::POLICY, "too many messages"));
         }
         self.bucket.tokens -= 1.0;
-        Ok(())
+        Ok(true)
     }
 
     fn timers(&mut self) -> Result<(), End> {
