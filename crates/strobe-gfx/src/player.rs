@@ -432,6 +432,7 @@ impl ScenePlayer {
             vertex,
             started,
             pass_program,
+            pictures: spawn_pictures(scene),
         })
     }
 
@@ -450,6 +451,7 @@ impl ScenePlayer {
             vertex,
             started,
             pass_program,
+            pictures,
         } = pending;
         let extras = extras.as_slice();
         let finished = started
@@ -505,11 +507,30 @@ impl ScenePlayer {
         // report. Real scenes name files that are not there (TORNADO T6: a
         // renamed PNG), and Synesthesia plays them.
         let mut problems = Vec::new();
+        let pictures = match pictures {
+            Some(handle) => handle.join().unwrap_or_else(|_| Pictures {
+                images: def
+                    .images
+                    .iter()
+                    .map(|_| Err("the picture decoder stopped".to_string()))
+                    .collect(),
+                cubemaps: def
+                    .cubemaps
+                    .iter()
+                    .map(|_| Err("the picture decoder stopped".to_string()))
+                    .collect(),
+            }),
+            None => decode_pictures(&scene.dir, &def),
+        };
         let images = def
             .images
             .iter()
-            .map(
-                |image| match load_image(gl, &scene.dir.join(&image.path), image) {
+            .zip(pictures.images)
+            .map(|(image, decoded)| {
+                match decoded
+                    .map_err(PlayerError::Resource)
+                    .and_then(|pixels| upload_rgba(gl, &pixels, image))
+                {
                     Ok(texture) => Ok(texture),
                     Err(error) => {
                         problems.push(AssetProblem {
@@ -527,8 +548,8 @@ impl ScenePlayer {
                         )
                         .map_err(res)
                     }
-                },
-            )
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let black_face = [0_u8, 0, 0, 255];
@@ -539,8 +560,9 @@ impl ScenePlayer {
         let cubemaps = def
             .cubemaps
             .iter()
-            .map(|cube| {
-                let loaded = assets::load_cubemap(&scene.dir, cube).and_then(|cut| {
+            .zip(pictures.cubemaps)
+            .map(|(cube, decoded)| {
+                let loaded = decoded.and_then(|cut| {
                     let [a, b, c, d, e, f] = &cut.faces;
                     gl.texture_cube(cut.size as i32, [a, b, c, d, e, f].map(Vec::as_slice), true)
                 });
@@ -618,6 +640,28 @@ impl ScenePlayer {
             readback: None,
         };
         player.passes = player.allocate_passes(programs, render_size, &[], &[])?;
+        // A FLOAT pass on a context that cannot render floats is 8-bit and a
+        // feedback simulation saturates: said once, with the scene's problems
+        // (G-09).
+        if !caps.float_render {
+            let floats: Vec<String> = player
+                .def
+                .passes
+                .iter()
+                .filter(|pass| pass.float)
+                .map(|pass| pass.target.clone().unwrap_or_else(|| "output".to_string()))
+                .collect();
+            if !floats.is_empty() {
+                player.problems.push(AssetProblem {
+                    asset: floats.join(", "),
+                    path: String::new(),
+                    message: "this graphics driver cannot render floating-point targets, so FLOAT \
+                              passes are stored as 8-bit and may look wrong"
+                        .to_string(),
+                    action: None,
+                });
+            }
+        }
         Ok(player)
     }
 
@@ -1083,6 +1127,25 @@ impl ScenePlayer {
         Ok(())
     }
 
+    /// [`Self::resize`] then [`Self::restart`] in one allocation: every pass
+    /// restarts from black at `render_size`, with each target made once
+    /// (G-12). The recovery path used to size every target, clear it, and
+    /// then allocate them all again. On failure the player is unchanged.
+    pub fn reallocate(&mut self, render_size: [i32; 2]) -> Result<(), PlayerError> {
+        let requested = [render_size[0].max(1), render_size[1].max(1)];
+        let size = final_size(self.pinned, requested);
+        let finals = self.new_finals(size)?;
+        let programs = self.passes.iter().map(|p| Rc::clone(&p.program)).collect();
+        let passes = self.allocate_passes(programs, size, &[], &[])?;
+        let readback = self.new_readback(size)?;
+        self.requested = requested;
+        self.render_size = size;
+        self.finals = finals;
+        self.passes = passes;
+        self.readback = readback;
+        Ok(())
+    }
+
     /// Lets every buffer pass's targets go, `FIXED_SIZE` and literal-size
     /// passes included, keeping the compiled programs and the images: for a
     /// scene parked where nothing draws it, whose next use starts from
@@ -1379,7 +1442,9 @@ impl ScenePlayer {
             } else {
                 self.options.float_precision
             };
-            let format = self.caps.pass_format(pass.float, precision);
+            let format =
+                self.caps
+                    .pass_format(pass.float, precision, pass.filter == Filter::Nearest);
             let sampling = sampling_for(pass.wrap, pass.filter);
             // A pass whose program samples its own target reads what it is
             // writing, which GL leaves undefined: NVIDIA returns the previous
@@ -1664,6 +1729,13 @@ fn texture_limit(caps: &Caps) -> i32 {
     }
 }
 
+/// The most passes a scene may have: each is a program of its own.
+const MAX_PASSES: usize = 64;
+
+/// The most video memory a scene's absolute-size passes may take together
+/// (C-16): half of what a 2 GB laptop can spare.
+const MAX_FIXED_TARGET_BYTES: u64 = 1 << 30;
+
 /// Refuses a scene with a pass of absolute size (a literal size, D194, or
 /// `FIXED_SIZE`, D191) larger than `max_edge` (`GL_MAX_TEXTURE_SIZE`, from
 /// [`Caps`]) on either side, naming the pass, its size and the limit. GL
@@ -1672,10 +1744,40 @@ fn texture_limit(caps: &Caps) -> i32 {
 /// one the shader was written against. Checked once, before anything is
 /// allocated (D410).
 fn check_absolute_sizes(def: &SceneDef, max_edge: i32) -> Result<(), PlayerError> {
+    if def.passes.len() > MAX_PASSES {
+        return Err(PlayerError::Resource(format!(
+            "the scene has {} passes, more than the {MAX_PASSES} a program each can be built for",
+            def.passes.len()
+        )));
+    }
+    let mut bytes: u64 = 0;
     for (index, pass) in def.passes.iter().enumerate() {
         let Some([width, height]) = pass.fixed else {
             continue;
         };
+        // The worst the pass can be stored as: RGBA32F when it asks for
+        // full precision, RGBA16F for other floats, and two targets when it
+        // is double buffered (C-16).
+        let texel: u64 = match (pass.float, pass.full_precision) {
+            (false, _) => 4,
+            (true, false) => 8,
+            (true, true) => 16,
+        };
+        let buffers: u64 = if pass.double_buffer { 2 } else { 1 };
+        bytes = bytes.saturating_add(
+            (width.max(0) as u64)
+                .saturating_mul(height.max(0) as u64)
+                .saturating_mul(texel * buffers),
+        );
+        if bytes > MAX_FIXED_TARGET_BYTES {
+            return Err(PlayerError::Resource(format!(
+                "pass {index} (`{}`) takes the fixed-size passes past {} MiB of video memory \
+                 ({width}x{height} here); give it a smaller WIDTH and HEIGHT, or a \
+                 $WIDTH/$HEIGHT expression, which follows the output",
+                pass.target.as_deref().unwrap_or("unnamed"),
+                MAX_FIXED_TARGET_BYTES >> 20
+            )));
+        }
         if width > max_edge || height > max_edge {
             return Err(PlayerError::Resource(format!(
                 "pass {index} (`{}`) is {width}x{height} pixels, larger than this GPU's texture \
@@ -1751,6 +1853,55 @@ pub struct PendingPlayer {
     started: Vec<Started>,
     /// Which of `started` each pass runs.
     pass_program: Vec<usize>,
+    /// The scene's pictures, being read and decoded on a thread of their
+    /// own (G-10); `None` where threads are not to be had, and the decode
+    /// then happens in `finish`.
+    pictures: Option<std::thread::JoinHandle<Pictures>>,
+}
+
+/// The scene's `IMAGES` and cube maps, decoded to plain pixels: plain data,
+/// so it crosses from the decoder thread to the render thread, which only
+/// uploads it (G-10).
+struct Pictures {
+    images: Vec<Result<image::RgbaImage, String>>,
+    cubemaps: Vec<Result<assets::CubeFaces, String>>,
+}
+
+/// Reads and decodes every picture `def` names, flipped as each asks. No GL.
+fn decode_pictures(dir: &Path, def: &SceneDef) -> Pictures {
+    Pictures {
+        images: def
+            .images
+            .iter()
+            .map(|image| decode_image(&dir.join(&image.path), image))
+            .collect(),
+        cubemaps: def
+            .cubemaps
+            .iter()
+            .map(|cube| assets::load_cubemap(dir, cube))
+            .collect(),
+    }
+}
+
+/// Starts [`decode_pictures`] on its own thread when the scene has any
+/// pictures and the platform gives a thread.
+fn spawn_pictures(scene: &SceneFolder) -> Option<std::thread::JoinHandle<Pictures>> {
+    if scene.def.images.is_empty() && scene.def.cubemaps.is_empty() {
+        return None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = scene.dir.clone();
+        let def = scene.def.clone();
+        std::thread::Builder::new()
+            .name("scene-pictures".to_string())
+            .spawn(move || decode_pictures(&dir, &def))
+            .ok()
+    }
 }
 
 impl std::fmt::Debug for PendingPlayer {
@@ -1767,9 +1918,13 @@ impl PendingPlayer {
     /// will not wait on the driver. A poll, cheap enough for once a frame.
     /// Always true on a driver without background compiles.
     pub fn ready(&self, gl: &Gl) -> bool {
-        self.started
-            .iter()
-            .all(|started| gl.link_finished(&started.program))
+        self.pictures
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+            && self
+                .started
+                .iter()
+                .all(|started| gl.link_finished(&started.program))
     }
 
     /// The scene's title.
@@ -2057,21 +2212,31 @@ fn quantise(value: f32) -> u8 {
 
 /// Decodes an image file into a texture. By default the bottom row comes
 /// first so `_uv` reads it upright; the scene can turn that off.
-fn load_image(gl: &Gl, path: &Path, def: &ImageDef) -> Result<Texture, PlayerError> {
-    let opened = crate::assets::decode_file(path)
-        .map_err(|e| PlayerError::Resource(format!("{}: {e}", path.display())))?;
-    upload_image(gl, opened, def)
+fn decode_image(path: &Path, def: &ImageDef) -> Result<image::RgbaImage, String> {
+    let opened =
+        crate::assets::decode_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(if def.vflip { opened.flipv() } else { opened }.into_rgba8())
 }
 
 /// Uploads a decoded `IMAGES` picture the way `def` asks: flipped if it
-/// says so, with its wrap and filter, mipmapped for `mipmap`. The one path
-/// a file from the scene folder and a picture from the browser both take.
+/// says so, with its wrap and filter, mipmapped for `mipmap`. The path a
+/// picture from the browser takes.
 fn upload_image(
     gl: &Gl,
     opened: image::DynamicImage,
     def: &ImageDef,
 ) -> Result<Texture, PlayerError> {
     let decoded = if def.vflip { opened.flipv() } else { opened }.into_rgba8();
+    upload_rgba(gl, &decoded, def)
+}
+
+/// Uploads pixels already flipped as `def` asks, with its wrap and filter,
+/// mipmapped for `mipmap`: all that is left for the render thread (G-10).
+fn upload_rgba(
+    gl: &Gl,
+    decoded: &image::RgbaImage,
+    def: &ImageDef,
+) -> Result<Texture, PlayerError> {
     let (w, h) = decoded.dimensions();
     let sampling = sampling_for(def.wrap, def.filter);
     let texture = gl

@@ -3126,12 +3126,8 @@ impl Running {
     /// start, script started over (D542). `None`, with the reason logged,
     /// when it cannot be, and the caller loads the scene afresh.
     fn revive(&mut self, mut session: Session, size: [i32; 2], start: f32) -> Option<Session> {
-        if let Err(error) = session.player.resize(size) {
+        if let Err(error) = session.player.reallocate(size) {
             log::warn!("prerender: could not size {}: {error}", session.name);
-            return None;
-        }
-        if let Err(error) = session.player.restart() {
-            log::warn!("prerender: could not clear {}: {error}", session.name);
             return None;
         }
         session.reset_to_start();

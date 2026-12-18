@@ -350,6 +350,9 @@ pub struct Info {
     pub parsed: (u32, u32, bool),
     /// Whether float color attachments are renderable on an ES context.
     pub es_float_render: bool,
+    /// Whether 32-bit float textures filter linearly on an ES context
+    /// (`OES_texture_float_linear`); GLES 3.0 filters only 16-bit floats.
+    pub es_float_linear: bool,
     /// `GL_MAX_TEXTURE_SIZE`.
     pub max_texture_size: i32,
     /// `GL_MAX_TEXTURE_IMAGE_UNITS`: how many textures one fragment shader
@@ -635,6 +638,8 @@ impl Gl {
             // WebGL names its extensions without the `GL_` prefix.
             es_float_render: extensions.contains("GL_EXT_color_buffer_float")
                 || extensions.contains("EXT_color_buffer_float"),
+            es_float_linear: extensions.contains("GL_OES_texture_float_linear")
+                || extensions.contains("OES_texture_float_linear"),
             max_texture_size: self.get_i32(glow::MAX_TEXTURE_SIZE),
             max_texture_units: self.get_i32(glow::MAX_TEXTURE_IMAGE_UNITS),
             gpu_timer,
@@ -1276,6 +1281,7 @@ impl Gl {
         let (_, fmt, ty) = texture.format.raw();
         self.unpack_tightly();
         if texture.target == glow::TEXTURE_1D {
+            // glow has no `glTexSubImage1D`, so the 1D path respecifies.
             self.tex_image_1d(texture.width, texture.format.raw().0, fmt, ty, Some(data));
         } else {
             self.tex_sub_image_2d(texture.width, texture.height, fmt, ty, data);
