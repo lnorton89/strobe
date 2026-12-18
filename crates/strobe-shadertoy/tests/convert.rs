@@ -983,11 +983,16 @@ fn the_writer_is_atomic_and_refuses_to_clobber() -> Result<()> {
             .is_some_and(|e| e.to_string().contains("already exists")),
         "a second import without --force is refused"
     );
-    std::fs::write(dir.join("stale.txt"), "x")?;
+    std::fs::write(dir.join("stale.glsl"), "x")?;
+    std::fs::write(dir.join("mine.txt"), "x")?;
     write(&converted, &library, true)?;
     assert!(
-        !dir.join("stale.txt").exists(),
-        "--force replaces the whole folder"
+        !dir.join("stale.glsl").exists(),
+        "--force replaces the converter's own files"
+    );
+    assert!(
+        dir.join("mine.txt").is_file(),
+        "--force keeps what the user added (D919)"
     );
     assert!(
         Path::new(&dir).join("passes/buffer_d.glsl").is_file(),

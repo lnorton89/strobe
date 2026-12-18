@@ -177,7 +177,9 @@ fn carry_scene_members(old: &Path, staging: &Path) {
                 && !to.exists()
                 && let Some(parent) = to.parent()
             {
+                // Best effort: a picture that is not copied leaves IMAGE_PATH unresolved, as before.
                 let _ = fs::create_dir_all(parent);
+                // Same: the copy is best effort.
                 let _ = fs::copy(&from, &to);
             }
         }

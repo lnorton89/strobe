@@ -37,3 +37,4 @@ vec4 renderMain() {
     mainImage(strobe_color, strobe_fragCoord);
     return strobe_end(strobe_color);
 }
+#undef PI

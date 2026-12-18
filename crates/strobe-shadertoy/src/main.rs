@@ -177,7 +177,10 @@ mod tests {
             "no --out is refused, so nothing lands in the tracked scenes folder"
         );
         let cli = Cli::try_parse_from(["strobe-import", "shader.json", "--out", "x"])?;
-        ensure!(cli.out == PathBuf::from("x"), "the given folder is used");
+        ensure!(
+            cli.out.as_path() == std::path::Path::new("x"),
+            "the given folder is used"
+        );
         Ok(())
     }
 }

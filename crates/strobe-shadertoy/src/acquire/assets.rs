@@ -90,6 +90,7 @@ impl AssetCache {
         }
         if !bytes.is_empty() || path.is_file() {
             log::warn!("texture cache: {} is not an image; dropped", path.display());
+            // Best effort: a stale cache file that stays is dropped again next time.
             let _ = std::fs::remove_file(&path);
         }
         None
