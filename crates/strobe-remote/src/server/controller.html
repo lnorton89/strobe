@@ -281,29 +281,34 @@ body[data-held="true"] .progress div { background: var(--warn); }
 .blackout:disabled { background: var(--panel-raised); color: var(--mute); }
 .blackout[aria-pressed="true"],
 .blackout[aria-pressed="true"]:active:not(:disabled) { background: var(--ground); color: var(--danger); box-shadow: inset 0 0 0 2px var(--danger); }
-/* Feedback floats over the tab bar, whatever tab is open (D767). */
+/* Feedback lays over the top bar, whatever tab is open (D767). Not over
+   the tab bar: BLACKOUT and the cue time sit just above it (D873). The bar
+   under it holds only status and the picker, and taps pass through. */
 .toast {
   position: fixed;
-  left: 50%;
-  bottom: calc(72px + var(--safe-bottom));
+  top: var(--safe-top);
+  left: 0;
+  right: 0;
+  margin: 0;
   z-index: 4;
-  max-width: calc(100% - 32px);
-  padding: 10px 16px;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px calc(16px + var(--safe-right)) 6px calc(16px + var(--safe-left));
   background: var(--panel-raised);
-  border: 1px solid var(--hairline-strong);
+  border-bottom: 1px solid var(--hairline-strong);
   color: var(--text);
   font: 500 13px/1.3 var(--sans);
   text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   opacity: 0;
-  transform: translate(-50%, 8px);
+  transform: translate(0, -8px);
   pointer-events: none;
   transition: opacity var(--speed) ease-out, transform var(--speed) ease-out;
 }
-.toast[data-show="true"] { opacity: 1; transform: translate(-50%, 0); }
-.toast[data-level="bad"] { border-color: var(--warn); color: var(--warn); }
+.toast[data-show="true"] { opacity: 1; transform: translate(0, 0); }
+.toast[data-level="bad"] { border-bottom-color: var(--warn); color: var(--warn); }
 .result { min-height: 1.3em; color: var(--label); font: 11px/1.3 var(--mono); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .result[data-level="bad"] { color: var(--warn); }
 
@@ -542,7 +547,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   .show .foot { grid-column: 2; grid-row: 3; }
   .pad-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .toast { bottom: calc(16px + var(--safe-bottom)); left: calc(50% + 32px); }
+  .toast { min-height: 44px; }
 }
 @media (min-width: 900px) and (min-height: 600px) {
   main, .bar-row { max-width: 1100px; width: 100%; margin: 0 auto; }
