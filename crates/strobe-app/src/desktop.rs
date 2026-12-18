@@ -893,6 +893,8 @@ pub struct Controller {
     /// The rows drawn last frame are still easing, so the viewer wants its
     /// next frame at the ordinary window's rate (D725).
     easing: bool,
+    /// Whether rows were drawn last frame, so a change is logged once.
+    rows_shown: bool,
     /// The connection's session the viewer last drew (D727).
     session: u64,
     /// The host's performance feed as the worker last had it (D567), and
@@ -948,6 +950,7 @@ impl Default for Controller {
             edits: None,
             drawn: None,
             easing: false,
+            rows_shown: false,
             session: 0,
             perf: crate::perf_feed::Feed::default(),
             perf_text: String::new(),
@@ -1603,6 +1606,21 @@ impl Controller {
         let layouts = std::mem::take(&mut self.layouts);
         let shown = rows_for(&layouts, self.revision, self.canvas.ready())
             .filter(|layout| layout.screen[0] > 0.0 && image.width() > 0.0);
+        if shown.is_some() != self.rows_shown {
+            // A press while the rows are away lands on the host's own
+            // picture of them, not on the row drawn here.
+            self.rows_shown = shown.is_some();
+            log::debug!(
+                "desktop controller: control rows {} at revision {} ({} layouts held)",
+                if self.rows_shown {
+                    "drawn"
+                } else {
+                    "not drawn"
+                },
+                self.revision,
+                layouts.len()
+            );
+        }
         if let Some(layout) = shown {
             let [host_width, host_height] = layout.screen;
             let scale = image.width() / host_width;
