@@ -3769,23 +3769,33 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner)
                 .ready
         })?;
+        let session = |controller: &Controller| {
+            controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .session
+        };
+        let before = session(&controller);
+        let frame = a_frame()?;
         cut(&controller)?;
+        // Wait on state, not on the clock: a new session is a new
+        // authentication, whatever the old socket was still doing when it
+        // was cut.
         within(PATIENCE, || {
-            matches!(stage_of(&controller), Stage::Reconnecting(_)) || {
-                // The retry is quick on loopback: it may already be back.
-                stage_of(&controller) == Stage::Live
-            }
-        })?;
-        // Back by itself, holding the lease again.
-        within(Duration::from_secs(12), || {
-            stage_of(&controller) == Stage::Live && app.desktop.active()
+            session(&controller) > before
+                && stage_of(&controller) == Stage::Live
+                && app.desktop.active()
         })?;
         assert!(
             server.pairing_requests().is_empty(),
             "the saved pairing needed no approval from anyone"
         );
-        app.desktop.publish([32, 32], a_frame()?);
+        // The host's picture goes to whoever holds the lease now; publish
+        // until it shows rather than once, in case the first went to the
+        // session that was just released.
         within(PATIENCE, || {
+            app.desktop.publish([32, 32], frame.clone());
             controller
                 .view
                 .lock()
