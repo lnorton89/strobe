@@ -329,7 +329,10 @@ mod tests {
     fn faders_share_one_sender_of_eight_messages_a_second() {
         // L-13: two thumbs must not double the rate.
         assert!(HTML.contains("var FADER_MS = 125;"), "eight a second");
-        assert!(HTML.contains("faderSender.put("), "faders go through one queue");
+        assert!(
+            HTML.contains("faderSender.put("),
+            "faders go through one queue"
+        );
         assert_eq!(
             HTML.matches("kind: \"meta\"").count(),
             1,
