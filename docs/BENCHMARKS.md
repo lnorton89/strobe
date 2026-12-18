@@ -1088,6 +1088,25 @@ Shipping keeps fat LTO all the same (D545): the 160 s is saved only in
 master's post-merge job and in releases, and this bench measured GPU-bound
 frames, not the CPU-side paths LTO could change.
 
+### 2026-12-17: the desktop controller's scene preview, RX 580 (LIGHTNING), D878
+
+What the host pays while a controller has the preview on (D878), measured in
+its parts on the RX 580 (Radeon RX 580, driver 26.5.2, native OpenGL 3.3
+core, window context, 1920x1080 output).
+
+| Part | Where | Cost |
+|---|---|---|
+| Downsample and asynchronous read-back of the output (`FinalPassReader`, pixel-buffer ring and fences), measured with `strobe-bench --readback --context window --gl native --size 1920x1080`, every frame, `glFinish` after each | render thread | +0.041 ms a frame (2.85 ms off, 2.89 ms on). The preview takes one in six frames at 60 fps, so about 0.007 ms a frame on average. |
+| Copy of the 384x216 RGB picture into a pooled buffer | render thread | a 249 KB memcpy per picture, a few hundredths of a ms, ten a second |
+| Flip, fingerprint and JPEG q70 of a 384x216 picture (busy, noisy picture, release build) | worker thread | 0.008 + 0.041 + 3.4 ms; 30.7 KB. A still scene skips the JPEG. About 3% of one core at 10 pictures a second. |
+| Sending | session thread | at most 10 x 31 KB, about 300 KB/s, and 1 per second for a still scene |
+
+Not measured: a full app run with the stream on against off (frame times in the
+`perf:` lines), and the T480 or a network. `--readback` also reported its
+"Busy GPU" row as a failure on this driver ("no picture arrived in 90 frames
+without glFinish"); that row is the existing `textureFinalPass` check on
+code this change does not touch.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

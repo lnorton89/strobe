@@ -910,6 +910,8 @@ struct Running {
     show_feed: crate::lan_show::ShowFeed,
     /// The phone's output preview, while one watches (D765).
     preview_feed: crate::lan_preview::PreviewFeed,
+    /// The scene preview a desktop controller asked for (D878).
+    desktop_preview: crate::lan_preview::PreviewFeed,
     /// The phone's scene pictures (D767): a worker, started on first ask.
     thumb_feed: crate::lan_thumbs::ThumbFeed,
     /// Projector power and its web page (D502).
@@ -1211,6 +1213,7 @@ impl Running {
             controls_sync: crate::remote_controls::Publisher::default(),
             show_feed: crate::lan_show::ShowFeed::default(),
             preview_feed: crate::lan_preview::PreviewFeed::default(),
+            desktop_preview: crate::lan_preview::PreviewFeed::for_desktop(),
             thumb_feed: crate::lan_thumbs::ThumbFeed::default(),
             lan: Lan::new(
                 data_dir.clone(),
@@ -6261,6 +6264,7 @@ impl Running {
         self.posted = self.apply_post(composited);
         self.share_picture(composited);
         self.preview_picture(composited);
+        self.desktop_preview_picture(composited);
         if self.stack.session.is_some() || composited {
             if shown {
                 gl.plain_state();
@@ -6401,6 +6405,35 @@ impl Running {
             wanted,
             Instant::now(),
         );
+    }
+
+    /// Takes a desktop controller's preview of the output (D878) while it
+    /// wants one: the same picture the phone's preview gets, smaller and
+    /// faster, read back without a stall and encoded on a worker. With no
+    /// controller asking nothing here does anything, and the feed's GL
+    /// objects and thread are let go.
+    fn desktop_preview_picture(&mut self, composited: bool) {
+        let Some(desktop) = self
+            .lan
+            .desktop()
+            .filter(|desktop| desktop.preview_wanted())
+        else {
+            self.desktop_preview.stop();
+            return;
+        };
+        let stack = &self.stack;
+        let texture = if self.posted {
+            Some(stack.post.output_texture())
+        } else if composited {
+            Some(stack.compositor.output_texture())
+        } else {
+            stack.session.as_ref().map(|s| s.player.output_texture())
+        };
+        let Some(texture) = texture else {
+            return;
+        };
+        self.desktop_preview
+            .frame_for_desktop(stack.gfx.gl(), texture, &desktop, Instant::now());
     }
 
     /// Hands this frame's finished picture to the senders that are on
@@ -6724,7 +6757,14 @@ impl Running {
         // Another Strobe controls this one (D514): the preview, the one part
         // of the window that changes every frame, would be most of every
         // picture sent and is not wanted there; the output shows the show.
-        let preview_paused = self.lan.desktop_controlled();
+        // A controller that draws the UI as data and asked for it (D878) is
+        // sent a small picture of the output instead, and the preview stays
+        // in this window, where the controller says it sits.
+        let preview_wanted = self
+            .lan
+            .desktop()
+            .is_some_and(|desktop| desktop.preview_wanted());
+        let preview_paused = self.lan.desktop_controlled() && !preview_wanted;
         let preview = if preview_paused {
             None
         } else if self.posted {
@@ -6754,6 +6794,10 @@ impl Running {
                 }
             })
         };
+        let preview_slot = preview
+            .as_ref()
+            .filter(|_| preview_wanted)
+            .map(|preview| preview.texture);
         let scene_preview_image = match (self.stack.preview.as_ref(), self.preview_index) {
             (Some(session), Some(index)) => {
                 let texture = session.player.output_texture();
@@ -7032,6 +7076,10 @@ impl Running {
             .is_some_and(|desktop| desktop.paint_generation().is_some());
         let paint_began = Instant::now();
         let streamer = &mut self.desktop_paint;
+        // The texture this pass draws the preview with goes to a controller
+        // that asked for it as a slot in the drawing order, so what the host
+        // draws over the preview is over it there too (D878).
+        streamer.set_preview(preview_slot);
         let paint_rows = if painting {
             rows.clone()
         } else {

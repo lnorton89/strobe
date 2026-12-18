@@ -159,7 +159,9 @@ impl Connection {
     pub fn receive(&mut self) -> io::Result<Option<ServerMessage>> {
         match self.receive_any()? {
             Some(Incoming::Message(message)) => Ok(Some(message)),
-            Some(Incoming::Paint { .. }) => Err(invalid("Host sent a paint frame unasked")),
+            Some(Incoming::Paint { .. } | Incoming::Preview { .. }) => {
+                Err(invalid("Host sent a paint frame unasked"))
+            }
             None => Ok(None),
         }
     }
@@ -180,6 +182,12 @@ impl Connection {
             }
             Some(Message::Binary(bytes)) => {
                 self.received = self.received.saturating_add(bytes.len() as u64);
+                if let Some((revision, jpeg)) = crate::desktop::read_preview(&bytes) {
+                    return Ok(Some(Incoming::Preview {
+                        revision,
+                        jpeg: jpeg.to_vec(),
+                    }));
+                }
                 let Some((revision, body)) = crate::desktop::read_paint(&bytes) else {
                     return Err(invalid("Host sent an unknown binary message"));
                 };
@@ -229,6 +237,14 @@ pub enum Incoming {
         revision: u64,
         /// The encoded body, for the app to decode.
         body: Vec<u8>,
+    },
+    /// The host's scene preview (D878): a JPEG, which the controller draws
+    /// in the preview's slot of the paint stream.
+    Preview {
+        /// Its revision.
+        revision: u64,
+        /// The JPEG, as sent.
+        jpeg: Vec<u8>,
     },
 }
 

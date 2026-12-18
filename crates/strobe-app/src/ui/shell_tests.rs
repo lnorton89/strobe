@@ -3389,6 +3389,8 @@ fn the_controls_page_draws_the_controls_once_with_the_preview_beside_them() -> R
 
 #[test]
 fn a_controlled_host_says_its_preview_is_off_instead_of_drawing_it() -> Result<()> {
+    // An older controller never asks for the preview (D878), so the host
+    // keeps D514's behaviour for it: `preview_paused` is set while controlled.
     let scenario = Scenario {
         name: "controlled from another Strobe",
         preview_paused: true,
@@ -3404,6 +3406,31 @@ fn a_controlled_host_says_its_preview_is_off_instead_of_drawing_it() -> Result<(
     assert!(
         !rows.iter().any(|line| line == "No scene playing"),
         "and does not claim nothing is playing: {rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_controlled_host_keeps_drawing_its_preview_for_a_controller_that_asked() -> Result<()> {
+    // D878 reopened D514: a controller that asked for the preview gets it, so
+    // the host does not pause its own (`preview_paused` is false) and its
+    // place does not say the preview is off.
+    let scenario = Scenario {
+        name: "controlled from another Strobe, preview asked",
+        preview_paused: false,
+        ..BASE
+    };
+    let drawn = draw(scenario, (1440.0, 900.0), 4)?;
+    let rows: Vec<String> = texts(&drawn).into_iter().map(|(_, line, _)| line).collect();
+    assert!(
+        !rows
+            .iter()
+            .any(|line| line == "Preview off while another Strobe controls this one"),
+        "the preview is drawn, not explained away: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|line| line == "No scene playing"),
+        "and there is a picture in its place: {rows:?}"
     );
     Ok(())
 }

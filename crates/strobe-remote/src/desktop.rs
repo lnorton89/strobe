@@ -282,6 +282,42 @@ pub fn read_paint(bytes: &[u8]) -> Option<(u64, &[u8])> {
     Some((u64::from_le_bytes(*revision), body))
 }
 
+/// What opens every binary scene-preview message on the wire (D878), before
+/// its revision (eight bytes, little-endian) and the JPEG. Where the preview
+/// sits is not in it: the paint stream has a slot for it, in the host's own
+/// drawing order, so what the host draws over its preview is over it on the
+/// controller too.
+pub const PREVIEW_MAGIC: [u8; 4] = *b"SPV1";
+
+/// The largest JPEG one preview message may carry. A 384-pixel picture at
+/// quality 70 is a few tens of KiB; this is generous, and far below
+/// [`MAX_FRAME`].
+pub const MAX_PREVIEW: usize = 512 * 1024;
+
+/// Writes a scene-preview message into `out` (cleared first), reusing its
+/// buffer. `false`, with `out` empty, when the JPEG is not one a controller
+/// would take.
+pub fn write_preview(out: &mut Vec<u8>, revision: u64, jpeg: &[u8]) -> bool {
+    out.clear();
+    if jpeg.is_empty() || jpeg.len() > MAX_PREVIEW {
+        return false;
+    }
+    out.extend_from_slice(&PREVIEW_MAGIC);
+    out.extend_from_slice(&revision.to_le_bytes());
+    out.extend_from_slice(jpeg);
+    true
+}
+
+/// The revision and JPEG of a binary preview message, if it is one and every
+/// part of it is in bounds: a wrong magic, a short header, or a JPEG that is
+/// empty, too big or does not start as one is refused.
+pub fn read_preview(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let rest = bytes.strip_prefix(PREVIEW_MAGIC.as_slice())?;
+    let (revision, jpeg) = rest.split_first_chunk::<8>()?;
+    (!jpeg.is_empty() && jpeg.len() <= MAX_PREVIEW && jpeg.starts_with(&[0xFF, 0xD8]))
+        .then_some((u64::from_le_bytes(*revision), jpeg))
+}
+
 #[derive(Debug, Default)]
 struct State {
     enabled: bool,
@@ -315,6 +351,15 @@ struct State {
     /// (D871). `None` until rows go, and again whenever the stream starts
     /// over.
     paint_layout: Option<ControlLayout>,
+    /// The owner asked for the scene preview (D878). It is sent only while
+    /// the UI goes as drawing data too: a picture of the window carries
+    /// the preview itself.
+    preview_asked: bool,
+    /// The newest preview JPEG: one slot the encoder overwrites, never a
+    /// queue, so a slow connection cannot hold up the paint frames.
+    preview: Vec<u8>,
+    /// Moves with every new picture or keep-alive.
+    preview_revision: u64,
 }
 
 impl State {
@@ -339,6 +384,8 @@ impl State {
         self.controls = None;
         self.edits.clear();
         self.paint_wanted = false;
+        self.preview_asked = false;
+        self.preview.clear();
         self.restart_paint();
     }
 }
@@ -679,6 +726,79 @@ impl Desktop {
         }
         state.paint_bytes = 0;
         out.extend(state.paint.drain(..));
+    }
+
+    /// The owner asks for the scene preview, or stops it (D878). Anyone
+    /// else is refused. The next one goes out whole, with its place.
+    pub fn want_preview(&self, connection: u64, on: bool) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.enabled || state.owner != Some(connection) {
+            return false;
+        }
+        state.preview_asked = on;
+        if !on {
+            state.preview.clear();
+        }
+        state.preview_revision = state.preview_revision.wrapping_add(1);
+        true
+    }
+
+    /// Whether the host should make scene previews: an owner asked for
+    /// them and takes the UI as drawing data (D878). Otherwise the host
+    /// sends nothing and keeps its preview out of the way (D514).
+    pub fn preview_wanted(&self) -> bool {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.owner.is_some() && state.paint_wanted && state.preview_asked
+    }
+
+    /// Replaces the waiting preview with `jpeg`, copied into a buffer kept
+    /// for it (nothing is allocated once it has grown). Refused when no
+    /// owner wants one, or the picture is not one a controller would take.
+    pub fn publish_preview(&self, jpeg: &[u8]) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.owner.is_none()
+            || !state.paint_wanted
+            || !state.preview_asked
+            || jpeg.is_empty()
+            || jpeg.len() > MAX_PREVIEW
+        {
+            return false;
+        }
+        state.preview.clear();
+        state.preview.extend_from_slice(jpeg);
+        state.preview_revision = state.preview_revision.wrapping_add(1);
+        true
+    }
+
+    /// Sends the picture already waiting again, as new: the preview did
+    /// not change, and a controller dims one it has not heard from for
+    /// two seconds (D878).
+    pub fn repeat_preview(&self) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.preview.is_empty() {
+            state.preview_revision = state.preview_revision.wrapping_add(1);
+        }
+    }
+
+    /// Builds the preview message for `connection` into `out`, when it is
+    /// the owner's, wanted, placed, and newer than `seen`; then `seen` is
+    /// that revision. Never waits behind paint frames, which have their own
+    /// queue.
+    pub fn take_preview(&self, connection: u64, seen: &mut Option<u64>, out: &mut Vec<u8>) -> bool {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.owner != Some(connection)
+            || !state.paint_wanted
+            || !state.preview_asked
+            || *seen == Some(state.preview_revision)
+        {
+            return false;
+        }
+        if write_preview(out, state.preview_revision, &state.preview) {
+            *seen = Some(state.preview_revision);
+            true
+        } else {
+            false
+        }
     }
 
     /// Takes the queued control edits, on the app thread.
@@ -1090,5 +1210,128 @@ mod tests {
             out.last().is_some_and(|frame| frame.layout.is_some()),
             "the empty layout clears the rows the controller still carries"
         );
+    }
+
+    /// A stand-in JPEG: the two start-of-image bytes and some body.
+    fn jpeg(tag: u8) -> Vec<u8> {
+        vec![0xFF, 0xD8, tag, tag, 0xFF, 0xD9]
+    }
+
+    #[test]
+    fn a_preview_message_round_trips_and_a_bad_one_is_refused() {
+        let mut bytes = Vec::new();
+        assert!(write_preview(&mut bytes, 77, &jpeg(3)), "written");
+        assert_eq!(&bytes[..4], b"SPV1", "its own magic");
+        assert_eq!(
+            read_preview(&bytes),
+            Some((77, jpeg(3).as_slice())),
+            "revision and picture come back"
+        );
+        // A wrong magic, and a paint frame's.
+        let mut wrong = bytes.clone();
+        wrong[0] = b'X';
+        assert!(read_preview(&wrong).is_none(), "wrong magic");
+        let mut paint = bytes.clone();
+        paint[..4].copy_from_slice(&PAINT_MAGIC);
+        assert!(read_preview(&paint).is_none(), "a paint frame is not one");
+        // Bad lengths: every prefix short of a picture, and an empty or
+        // oversized one.
+        for length in 0..bytes.len() - jpeg(3).len() {
+            assert!(
+                read_preview(&bytes[..length]).is_none(),
+                "{length} bytes is a short header"
+            );
+        }
+        let header = bytes.len() - jpeg(3).len();
+        assert!(read_preview(&bytes[..header]).is_none(), "no picture");
+        let mut huge = bytes[..header].to_vec();
+        huge.extend_from_slice(&[0xFF, 0xD8]);
+        huge.resize(header + MAX_PREVIEW + 1, 0);
+        assert!(read_preview(&huge).is_none(), "a picture over the limit");
+        let mut not_jpeg = bytes[..header].to_vec();
+        not_jpeg.extend_from_slice(b"GIF89a");
+        assert!(read_preview(&not_jpeg).is_none(), "not a JPEG");
+        assert!(!write_preview(&mut bytes, 1, &[]), "no picture");
+        assert!(bytes.is_empty(), "nothing is left half written");
+        assert!(
+            !write_preview(&mut bytes, 1, &[0xFF; MAX_PREVIEW + 1]),
+            "over the limit"
+        );
+    }
+
+    #[test]
+    fn the_host_sends_no_preview_unless_the_owner_asked_and_takes_the_drawing() {
+        let desktop = Desktop::default();
+        desktop.enable(true);
+        assert!(desktop.acquire(1), "lease");
+        assert!(!desktop.publish_preview(&jpeg(1)), "nobody asked");
+        assert!(!desktop.preview_wanted(), "not wanted");
+        assert!(!desktop.want_preview(2, true), "only the owner asks");
+        assert!(desktop.want_preview(1, true), "the owner asks");
+        assert!(
+            !desktop.preview_wanted(),
+            "a picture of the window carries the preview itself: wanted only with the drawing"
+        );
+        assert!(desktop.want_paint(1), "the drawing");
+        assert!(desktop.preview_wanted(), "now wanted");
+        assert!(desktop.publish_preview(&jpeg(1)), "published");
+        let (mut seen, mut out) = (None, Vec::new());
+        assert!(!desktop.take_preview(2, &mut seen, &mut out), "not theirs");
+        assert!(desktop.take_preview(1, &mut seen, &mut out), "the owner's");
+        assert!(
+            !desktop.take_preview(1, &mut seen, &mut out),
+            "the same picture is not sent twice"
+        );
+        assert!(desktop.want_preview(1, false), "turned off");
+        assert!(!desktop.preview_wanted(), "no longer wanted");
+        assert!(!desktop.publish_preview(&jpeg(2)), "refused while off");
+        assert!(
+            !desktop.take_preview(1, &mut seen, &mut out),
+            "nothing goes while it is off"
+        );
+        desktop.release(1);
+        assert!(!desktop.preview_wanted(), "a new lease starts without it");
+    }
+
+    #[test]
+    fn the_newest_preview_wins_and_never_waits_behind_paint_frames() {
+        let desktop = Desktop::default();
+        desktop.enable(true);
+        assert!(desktop.acquire(1), "lease");
+        assert!(desktop.want_paint(1), "drawing");
+        assert!(desktop.want_preview(1, true), "preview");
+        let generation = desktop.paint_generation().unwrap_or_default();
+        assert!(
+            desktop.publish_paint(generation, b"one", ControlLayout::default()),
+            "a paint frame is queued"
+        );
+        // A thousand previews while the connection is not reading.
+        for tag in 0..=255_u8 {
+            for _ in 0..4 {
+                assert!(desktop.publish_preview(&jpeg(tag)), "published");
+            }
+        }
+        assert!(
+            desktop.publish_paint(generation, b"two", ControlLayout::default()),
+            "the paint queue was not touched by them"
+        );
+        let mut frames = Vec::new();
+        desktop.take_paint(1, &mut frames);
+        assert_eq!(frames.len(), 2, "both paint frames are waiting, in order");
+        let (mut seen, mut out) = (None, Vec::new());
+        assert!(desktop.take_preview(1, &mut seen, &mut out), "taken");
+        assert_eq!(
+            read_preview(&out).map(|(_, picture)| picture.to_vec()),
+            Some(jpeg(255)),
+            "only the newest is left"
+        );
+        // The buffer it was built in is reused, not made again.
+        let capacity = out.capacity();
+        assert!(desktop.publish_preview(&jpeg(9)), "another");
+        assert!(desktop.take_preview(1, &mut seen, &mut out), "taken");
+        assert_eq!(out.capacity(), capacity, "no new allocation");
+        // A keep-alive sends the picture again, unchanged.
+        desktop.repeat_preview();
+        assert!(desktop.take_preview(1, &mut seen, &mut out), "kept alive");
     }
 }

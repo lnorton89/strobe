@@ -160,6 +160,26 @@ impl Peer {
         Ok(())
     }
 
+    /// Sends one binary message, unmasked, as a host sends its paint and
+    /// preview frames.
+    pub(super) fn send_binary(&mut self, payload: &[u8]) -> Result<()> {
+        let mut frame = vec![0x82_u8];
+        match u16::try_from(payload.len()) {
+            Ok(length @ 0..=125) => frame.push(length as u8),
+            Ok(length) => {
+                frame.push(126);
+                frame.extend_from_slice(&length.to_be_bytes());
+            }
+            Err(_) => {
+                frame.push(127);
+                frame.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+            }
+        }
+        frame.extend_from_slice(payload);
+        self.stream.write_all(&frame)?;
+        Ok(())
+    }
+
     /// The next whole client frame's text, if one is buffered.
     fn frame(&mut self) -> Result<Option<String>> {
         let Some(&[first, second]) = self.buffered.get(..2) else {

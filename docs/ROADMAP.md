@@ -346,8 +346,11 @@ which backend proved a claim.
   meters the link at the controller and sends only what changed (shapes as
   a delta, text layouts named by content, rows when they change): an idle
   host went from 285 KB/s to 2 KB/s on one machine, with input to frame at
-  a 22-33 ms median. Next: the same readings between the T480 and
-  LIGHTNING.
+  a 22-33 ms median. D878 (2026-12-17) gives the controller the live scene
+  preview back, which D514 had removed: a 384 px JPEG at about 10 fps, sent
+  beside the drawing only when it changed and only to a controller that asked
+  (on by default, with a switch). Next: the same readings between the T480
+  and LIGHTNING.
   Review hardening (2026-10-14): desktop grants end with the switch and are
   never saved, a remote cannot pair devices or open listeners, capture is a
   fenced asynchronous readback, and clipboard text flows only when asked.

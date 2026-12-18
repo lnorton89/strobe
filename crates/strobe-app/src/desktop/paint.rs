@@ -77,7 +77,16 @@ const MAX_CANVAS_GALLEYS: usize = 4 * MAX_GALLEYS;
 /// one (a test pins `EPAINT_VERSION`). A controller refuses a body of
 /// another format with a message, rather than reading it as something
 /// else.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+
+/// The brush key of the host's live scene preview (D878). It is not a
+/// texture the host sends: the controller draws the picture it was sent
+/// separately (an `SPV1` message) in that shape's place, in the shape's own
+/// order, so what the host draws over the preview is over it here too. A
+/// host that does not send the preview names no such key, and one that does
+/// is format 3, which an older controller refuses rather than draws a
+/// preview it cannot place.
+const PREVIEW_SLOT: u64 = u64::MAX;
 
 /// The epaint version [`FORMAT`] was made for; `Cargo.lock` must agree.
 #[cfg(test)]
@@ -324,9 +333,22 @@ pub struct Streamer {
     /// The generation the encoder was last given a whole frame for.
     offered: Option<u64>,
     worker: Option<Worker>,
+    /// The user texture the host draws its live preview with, while a
+    /// controller wants it (D878).
+    preview: Option<u64>,
 }
 
 impl Streamer {
+    /// Names the texture the host draws its preview with this pass, or none
+    /// (D878): shapes that use it go to the controller as the preview's
+    /// slot, in their place in the drawing order.
+    pub fn set_preview(&mut self, texture: Option<TextureId>) {
+        self.preview = match texture {
+            Some(TextureId::User(id)) => Some(id),
+            Some(TextureId::Managed(_)) | None => None,
+        };
+    }
+
     /// Called with every control-window frame's output, before it is
     /// tessellated. Cheap when no controller asks: the textures are noted
     /// and nothing else happens.
@@ -389,6 +411,7 @@ impl Streamer {
             screen: [screen.x, screen.y],
             font_size: ctx.fonts(|fonts| fonts.font_image_resolution()),
             layout,
+            preview: self.preview,
         });
     }
 
@@ -504,6 +527,9 @@ struct Job {
     screen: [f32; 2],
     font_size: [usize; 2],
     layout: ControlLayout,
+    /// The host's user texture that is its live preview (D878), if a
+    /// controller asked for it.
+    preview: Option<u64>,
 }
 
 impl Job {
@@ -532,6 +558,7 @@ impl Job {
         self.frees.extend(later.frees);
         self.shapes = later.shapes;
         self.pixels_per_point = later.pixels_per_point;
+        self.preview = later.preview;
         self.screen = later.screen;
         self.font_size = later.font_size;
         self.layout = later.layout;
@@ -717,12 +744,15 @@ struct Encoder {
     /// The last shapes sent, which the next frame's are sent against.
     last_shapes: Vec<Item>,
     last_sent: Option<Instant>,
+    /// This frame's preview texture (D878).
+    preview: Option<u64>,
 }
 
 impl Encoder {
     /// The frames that carry `job`: usually one, more when textures are
     /// too many for one; none when nothing changed.
     fn frames(&mut self, job: Job) -> Vec<(Frame, ControlLayout)> {
+        self.preview = job.preview;
         let mut head = Frame {
             screen: job.screen,
             pixels_per_point: job.pixels_per_point,
@@ -910,11 +940,15 @@ impl Encoder {
             used,
             wanted,
         } = out;
+        let preview = self.preview;
         let texture = |id: TextureId, wanted: &mut Vec<u64>| match id {
             TextureId::Managed(key) => {
                 wanted.push(key);
                 Some(key)
             }
+            // The live preview keeps its place in the drawing (D878);
+            // any other texture that does not travel is not drawn.
+            TextureId::User(user) if Some(user) == preview => Some(PREVIEW_SLOT),
             TextureId::User(_) => None,
         };
         let piece = match shape {
@@ -1013,14 +1047,37 @@ impl Encoder {
                 // A texture that does not travel (the live preview) is
                 // dropped, not read at the controller as the font atlas,
                 // which is what a mesh without a texture means.
-                let TextureId::Managed(key) = mesh.texture_id else {
-                    return;
-                };
-                wanted.push(key);
-                Piece::Mesh {
-                    texture: Some(key),
-                    indices: mesh.indices.clone(),
-                    vertices: mesh.vertices.clone(),
+                match mesh.texture_id {
+                    TextureId::Managed(key) => {
+                        wanted.push(key);
+                        Piece::Mesh {
+                            texture: Some(key),
+                            indices: mesh.indices.clone(),
+                            vertices: mesh.vertices.clone(),
+                        }
+                    }
+                    // `Painter::image` makes a quad: the preview keeps its
+                    // place as a slot, with its tint (D878).
+                    TextureId::User(user) if Some(user) == preview => {
+                        let Some(first) = mesh.vertices.first() else {
+                            return;
+                        };
+                        Piece::Rect {
+                            rect: mesh.calc_bounds(),
+                            corner_radius: CornerRadius::ZERO,
+                            fill: first.color,
+                            stroke: Stroke::NONE,
+                            stroke_kind: StrokeKind::Middle,
+                            round_to_pixels: None,
+                            blur_width: 0.0,
+                            brush: Some((
+                                Some(PREVIEW_SLOT),
+                                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            )),
+                            angle: 0.0,
+                        }
+                    }
+                    TextureId::User(_) => return,
                 }
             }
             shape @ (Shape::Ellipse(_)
@@ -1146,6 +1203,9 @@ pub struct Canvas {
     /// into last, which most frames reuse.
     meshes: Vec<(Rect, Arc<Mesh>)>,
     placed: Option<(Rect, u64)>,
+    /// The texture the host's preview slot is drawn with, and whether it
+    /// is dimmed (D878); none draws the slot as a dark rectangle.
+    preview: Option<(TextureId, bool)>,
 }
 
 impl Canvas {
@@ -1320,6 +1380,18 @@ impl Canvas {
         Ok(())
     }
 
+    /// Sets what the host's preview slot is drawn with (D878): the picture's
+    /// texture and whether the stream has gone quiet, which dims it. The
+    /// slot keeps its place among the host's shapes, so what the host draws
+    /// over its preview is over it here. `None` draws a dark rectangle, as
+    /// before the first picture or with the preview switched off.
+    pub fn set_preview(&mut self, preview: Option<(TextureId, bool)>) {
+        if self.preview != preview {
+            self.preview = preview;
+            self.placed = None;
+        }
+    }
+
     /// Draws the frame into `rect`, scaled from the host's points.
     pub fn paint(&mut self, painter: &egui::Painter, rect: Rect) {
         let Some(revision) = self.revision else {
@@ -1418,6 +1490,21 @@ impl Canvas {
                 shape.blur_width = *blur_width;
                 shape.angle = *angle;
                 match brush {
+                    Some((Some(PREVIEW_SLOT), _)) => match self.preview {
+                        Some((id, dim)) => {
+                            // The picture is sent top-down, whole.
+                            shape.brush = Some(Arc::new(epaint::Brush {
+                                fill_texture_id: id,
+                                uv: Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            }));
+                            shape.fill = if dim {
+                                Color32::from_gray(80)
+                            } else {
+                                Color32::WHITE
+                            };
+                        }
+                        None => shape.fill = Color32::from_gray(16),
+                    },
                     Some((Some(key), uv)) => match texture(*key) {
                         Some(id) => {
                             shape.brush = Some(Arc::new(epaint::Brush {
@@ -1428,7 +1515,7 @@ impl Canvas {
                         // Not here yet: a dark fill until it is.
                         None => shape.fill = Color32::from_gray(24),
                     },
-                    // The live preview does not travel (D514).
+                    // A texture that does not travel.
                     Some((None, _)) => shape.fill = Color32::from_gray(16),
                     None => {}
                 }
@@ -1579,6 +1666,7 @@ mod tests {
             screen: [400.0, 300.0],
             font_size: ctx.fonts(|fonts| fonts.font_image_resolution()),
             layout: ControlLayout::default(),
+            preview: None,
         }
     }
 
@@ -2145,6 +2233,136 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_preview_keeps_its_slot_in_drawing_order_and_other_user_textures_still_do_not_travel()
+    -> Result<()> {
+        let host = egui::Context::default();
+        let mut output = pass(&host, "Strobe");
+        let uv = Rect::from_min_max(Pos2::new(0.0, 1.0), Pos2::new(1.0, 0.0));
+        let at = |x: f32| Rect::from_min_size(Pos2::new(x, 40.0), egui::vec2(100.0, 60.0));
+        let draw = |shape| ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            transform_after_tessellation: TSTransform::IDENTITY,
+            shape,
+        };
+        let image = |texture, rect| Shape::image(texture, rect, uv, Color32::WHITE);
+        output
+            .shapes
+            .push(draw(image(TextureId::User(7), at(10.0))));
+        output
+            .shapes
+            .push(draw(image(TextureId::User(9), at(200.0))));
+        output.shapes.push(draw(Shape::rect_filled(
+            at(20.0),
+            0.0,
+            Color32::from_rgb(250, 20, 30),
+        )));
+        let mut encoder = Encoder::default();
+        let mut with_preview = job(&host, &output, 1, true);
+        with_preview.preview = Some(7);
+        let frames = encoder.frames(with_preview);
+        let Some(Shapes::All(items)) = frames.first().and_then(|(frame, _)| frame.shapes.clone())
+        else {
+            anyhow::bail!("a whole frame");
+        };
+        let slots: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                matches!(
+                    &item.piece,
+                    Piece::Rect {
+                        brush: Some((Some(PREVIEW_SLOT), _)),
+                        ..
+                    }
+                )
+            })
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(slots.len(), 1, "the preview's texture is a slot, once");
+        let others = items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    &item.piece,
+                    Piece::Rect {
+                        brush: Some((None, _)),
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(others, 0, "another user texture still does not travel");
+
+        let badge = items
+            .iter()
+            .position(|item| {
+                matches!(&item.piece, Piece::Rect { fill, brush: None, .. }
+                    if *fill == Color32::from_rgb(250, 20, 30))
+            })
+            .ok_or_else(|| anyhow::anyhow!("the badge travels"))?;
+        assert!(
+            slots[0] < badge,
+            "the badge is after the preview: {slots:?} {badge}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_slot_draws_the_picture_when_given_one_dimmed_when_stalled_and_dark_without() -> Result<()>
+    {
+        let host = egui::Context::default();
+        let controller = controller();
+        let mut encoder = Encoder::default();
+        let mut output = pass(&host, "Strobe");
+        output.shapes.push(ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            transform_after_tessellation: TSTransform::IDENTITY,
+            shape: Shape::Rect(
+                RectShape::filled(
+                    Rect::from_min_size(Pos2::new(10.0, 40.0), egui::vec2(100.0, 60.0)),
+                    0.0,
+                    Color32::WHITE,
+                )
+                .with_texture(TextureId::User(7), Rect::NOTHING),
+            ),
+        });
+        let mut slot_job = job(&host, &output, 1, true);
+        slot_job.preview = Some(7);
+        let mut canvas = Canvas::default();
+        for (frame, _) in encoder.frames(slot_job) {
+            canvas
+                .apply(&controller, 1, frame)
+                .map_err(anyhow::Error::msg)?;
+        }
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let picture = TextureId::User(41);
+        let find = |canvas: &Canvas, colour: Color32| {
+            canvas.place(rect).iter().any(|(_, mesh)| {
+                mesh.texture_id == picture && mesh.vertices.iter().any(|v| v.color == colour)
+            })
+        };
+        let dark = |canvas: &Canvas| {
+            canvas.place(rect).iter().any(|(_, mesh)| {
+                mesh.texture_id != picture
+                    && mesh
+                        .vertices
+                        .iter()
+                        .any(|v| v.color == Color32::from_gray(16))
+            })
+        };
+        assert!(dark(&canvas), "no picture yet: a dark rectangle");
+        canvas.set_preview(Some((picture, false)));
+        assert!(
+            find(&canvas, Color32::WHITE),
+            "the picture, at full strength"
+        );
+        canvas.set_preview(Some((picture, true)));
+        assert!(find(&canvas, Color32::from_gray(80)), "dimmed when stalled");
+        canvas.set_preview(None);
+        assert!(dark(&canvas), "off: dark again");
+        Ok(())
+    }
     #[test]
     fn a_change_to_what_the_meshes_were_placed_from_drops_the_placement() -> Result<()> {
         let controller = controller();

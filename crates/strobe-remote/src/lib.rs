@@ -185,6 +185,17 @@ pub enum ClientMessage {
     /// with a whole frame. A host from before D870 answers
     /// `invalid_request`, and the controller keeps the pictures.
     DesktopPaintOpen {},
+    /// The desktop lease holder asks for the host's live scene preview
+    /// (`on`), or stops it (D878). While it is on, and the UI goes as
+    /// drawing data, the host sends a small JPEG of its output a few times
+    /// a second as a binary message ([`desktop::PREVIEW_MAGIC`]); the paint
+    /// stream cannot carry the GL texture itself, and holds the preview's
+    /// place in the host's drawing order. A host from before D878 answers
+    /// `invalid_request`, and the controller shows no preview.
+    DesktopPreview {
+        /// Whether the preview is wanted.
+        on: bool,
+    },
     /// Changes the controller made to controls it draws itself (D513).
     DesktopControl {
         /// A bounded batch, applied in order.
@@ -517,7 +528,9 @@ pub fn decode_client(text: &str) -> Result<ClientMessage, ErrorCode> {
         ClientMessage::RequestDesktop { name } => trust::valid_controller_id(name),
         ClientMessage::RequestPair { name } => valid_device_name(name),
         ClientMessage::TrustProof { response } => trust::valid_hex_block(response),
-        ClientMessage::DesktopControlsOpen {} | ClientMessage::DesktopPaintOpen {} => true,
+        ClientMessage::DesktopControlsOpen {}
+        | ClientMessage::DesktopPaintOpen {}
+        | ClientMessage::DesktopPreview { .. } => true,
         ClientMessage::DesktopControl { edits } => desktop::valid_edits(edits),
         ClientMessage::PerfOpen {} | ClientMessage::PerfClose {} => true,
         ClientMessage::ShowOpen {}
@@ -833,6 +846,26 @@ mod tests {
             decode_client(r#"{"type":"desktop_paint_open","x":1}"#).is_err(),
             "no unknown fields"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_preview_request_reads_and_writes_byte_for_byte() -> Result<()> {
+        for (text, on) in [
+            (r#"{"type":"desktop_preview","on":true}"#, true),
+            (r#"{"type":"desktop_preview","on":false}"#, false),
+        ] {
+            let message = decode_client(text).map_err(|e| anyhow::anyhow!("{text}: {e:?}"))?;
+            assert_eq!(message, ClientMessage::DesktopPreview { on }, "{text}");
+            assert_eq!(serde_json::to_string(&message)?, text, "frozen");
+        }
+        for text in [
+            r#"{"type":"desktop_preview"}"#,
+            r#"{"type":"desktop_preview","on":1}"#,
+            r#"{"type":"desktop_preview","on":true,"x":1}"#,
+        ] {
+            assert!(decode_client(text).is_err(), "{text} is refused");
+        }
         Ok(())
     }
 
