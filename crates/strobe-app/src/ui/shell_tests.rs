@@ -4573,6 +4573,8 @@ fn the_cue_keys_work_after_a_click_on_a_slider() -> Result<()> {
         "Right after a click on a slider is NextScene, not a nudge: {:?}",
         drawn.all_actions
     );
+    Ok(())
+}
 
 /// Whether any line of text drawn in the last frame reads `line`.
 fn says(drawn: &Drawn, line: &str) -> bool {
