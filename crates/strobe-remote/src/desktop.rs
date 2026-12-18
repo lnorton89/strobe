@@ -310,6 +310,11 @@ struct State {
     /// owner, a new request, a dropped queue): the encoder then starts
     /// again with a whole frame.
     paint_generation: u64,
+    /// The control rows last sent beside a paint frame: a frame whose rows
+    /// are the same goes without them, and the controller keeps the last
+    /// (D871). `None` until rows go, and again whenever the stream starts
+    /// over.
+    paint_layout: Option<ControlLayout>,
 }
 
 impl State {
@@ -318,6 +323,7 @@ impl State {
         self.paint.clear();
         self.paint_bytes = 0;
         self.paint_generation = self.paint_generation.wrapping_add(1);
+        self.paint_layout = None;
     }
 
     /// Forgets everything the last owner had: its queued input and edits,
@@ -534,6 +540,7 @@ impl Desktop {
             return false;
         }
         state.controls_wanted = true;
+        state.paint_layout = None;
         true
     }
 
@@ -633,14 +640,21 @@ impl Desktop {
         bytes.extend_from_slice(&PAINT_MAGIC);
         bytes.extend_from_slice(&revision.to_le_bytes());
         bytes.extend_from_slice(body);
-        let layout =
-            (state.controls_wanted && layout.valid() && !layout.rows.is_empty()).then(|| {
-                Arc::new(crate::ServerMessage::DesktopLayout {
-                    revision,
-                    screen: layout.screen,
-                    rows: layout.rows,
-                })
-            });
+        // Rows go when they differ from the last sent: a frame with the
+        // same rows leaves the controller on the last ones (D871), and rows
+        // that are gone go once, empty, so none stay drawn.
+        let changed = match &state.paint_layout {
+            Some(sent) => *sent != layout,
+            None => !layout.rows.is_empty(),
+        };
+        let layout = (state.controls_wanted && layout.valid() && changed).then(|| {
+            state.paint_layout = Some(layout.clone());
+            Arc::new(crate::ServerMessage::DesktopLayout {
+                revision,
+                screen: layout.screen,
+                rows: layout.rows,
+            })
+        });
         state.paint_bytes += bytes.len();
         state.paint.push_back(PaintFrame {
             revision,
@@ -981,6 +995,61 @@ mod tests {
             desktop.paint_generation(),
             None,
             "the wish ends with the lease"
+        );
+    }
+    #[test]
+    fn paint_frames_carry_their_rows_only_when_the_rows_change() {
+        let desktop = Desktop::default();
+        desktop.enable(true);
+        assert!(desktop.acquire(1), "lease");
+        assert!(desktop.want_paint(1), "paint");
+        assert!(desktop.want_controls(1), "controls");
+        let generation = desktop.paint_generation().unwrap_or_default();
+        let rows = |left: f32| ControlLayout {
+            screen: [800.0, 600.0],
+            rows: vec![ControlRow {
+                bank: 1,
+                index: 0,
+                rect: [left, 0.1, 0.2, 0.05],
+                touch: false,
+            }],
+        };
+        let empty = ControlLayout {
+            screen: [800.0, 600.0],
+            rows: Vec::new(),
+        };
+        for layout in [
+            empty.clone(),
+            rows(0.1),
+            rows(0.1),
+            ControlLayout::default(),
+            rows(0.1),
+            rows(0.3),
+            empty.clone(),
+            empty,
+        ] {
+            assert!(desktop.publish_paint(generation, b"f", layout), "published");
+        }
+        let mut out = Vec::new();
+        desktop.take_paint(1, &mut out);
+        let carried: Vec<bool> = out.iter().map(|frame| frame.layout.is_some()).collect();
+        assert_eq!(
+            carried,
+            [false, true, false, false, false, true, true, false],
+            "no rows at first sends none; then only a change, the rows leaving included"
+        );
+        // A new generation starts over: its first rows go again.
+        assert!(desktop.want_paint(1), "paint again");
+        let generation = desktop.paint_generation().unwrap_or_default();
+        assert!(
+            desktop.publish_paint(generation, b"f", rows(0.3)),
+            "published"
+        );
+        out.clear();
+        desktop.take_paint(1, &mut out);
+        assert!(
+            out.first().is_some_and(|frame| frame.layout.is_some()),
+            "a whole frame brings its rows"
         );
     }
 }

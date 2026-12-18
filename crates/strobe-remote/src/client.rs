@@ -34,6 +34,9 @@ pub fn host_header(address: SocketAddr) -> String {
 pub struct Connection {
     stream: TcpStream,
     reader: Reader,
+    /// Payload bytes of every message the host sent, text and binary, for
+    /// the controller's link meter.
+    received: u64,
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -107,6 +110,7 @@ impl Connection {
         Ok(Self {
             stream,
             reader: Reader::server(crate::desktop::MAX_FRAME),
+            received: 0,
         })
     }
 
@@ -168,10 +172,14 @@ impl Connection {
             .read(&mut self.stream)
             .map_err(|_| invalid("Desktop connection closed or sent an invalid frame"))?
         {
-            Some(Message::Text(text)) => serde_json::from_str(&text)
-                .map(|message| Some(Incoming::Message(message)))
-                .map_err(|_| invalid("Host sent an unknown message")),
+            Some(Message::Text(text)) => {
+                self.received = self.received.saturating_add(text.len() as u64);
+                serde_json::from_str(&text)
+                    .map(|message| Some(Incoming::Message(message)))
+                    .map_err(|_| invalid("Host sent an unknown message"))
+            }
             Some(Message::Binary(bytes)) => {
+                self.received = self.received.saturating_add(bytes.len() as u64);
                 let Some((revision, body)) = crate::desktop::read_paint(&bytes) else {
                     return Err(invalid("Host sent an unknown binary message"));
                 };
@@ -194,6 +202,13 @@ impl Connection {
     /// go out is not held up behind an idle read.
     pub fn set_poll(&mut self, wait: Duration) -> io::Result<()> {
         self.stream.set_read_timeout(Some(wait))
+    }
+
+    /// The payload bytes the host has sent on this connection so far, every
+    /// message's, before decompression: what the network carried, less the
+    /// WebSocket and TCP framing.
+    pub fn bytes_received(&self) -> u64 {
+        self.received
     }
 }
 

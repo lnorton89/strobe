@@ -95,7 +95,67 @@ pub(crate) struct Frame {
     /// Textures gone.
     pub frees: Vec<u64>,
     /// What the frame draws, or `None` to keep drawing the last.
-    pub shapes: Option<Vec<Item>>,
+    pub shapes: Option<Shapes>,
+}
+
+/// A frame's shapes: all of them, or what changed since the last frame
+/// (D871). A UI with a meter or a clock changes a few shapes a frame, and
+/// sending every shape for them was most of an idle host's bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Shapes {
+    /// Every shape.
+    All(Vec<Item>),
+    /// The last frame's shapes, as many, with these replaced by index.
+    Patch(Vec<(u32, Item)>),
+    /// The last frame's shapes with `remove` of them from `start` replaced
+    /// by `insert`.
+    Splice {
+        start: u32,
+        remove: u32,
+        insert: Vec<Item>,
+    },
+}
+
+/// What turns `old` into `new`, or `None` when they are the same. A patch
+/// that would replace more than half the shapes goes as all of them.
+fn delta(old: &[Item], new: &[Item]) -> Option<Shapes> {
+    if old.is_empty() {
+        return (!new.is_empty()).then(|| Shapes::All(new.to_vec()));
+    }
+    if old.len() == new.len() {
+        let changed: Vec<(u32, Item)> = old
+            .iter()
+            .zip(new)
+            .enumerate()
+            .filter(|(_, (was, now))| was != now)
+            .filter_map(|(at, (_, now))| Some((u32::try_from(at).ok()?, now.clone())))
+            .collect();
+        return if changed.is_empty() {
+            None
+        } else if changed.len() * 2 > new.len() {
+            Some(Shapes::All(new.to_vec()))
+        } else {
+            Some(Shapes::Patch(changed))
+        };
+    }
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let room = old.len().min(new.len()) - prefix;
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let insert = new.get(prefix..new.len() - suffix).unwrap_or_default();
+    if insert.len() * 2 > new.len() {
+        return Some(Shapes::All(new.to_vec()));
+    }
+    Some(Shapes::Splice {
+        start: u32::try_from(prefix).ok()?,
+        remove: u32::try_from(old.len() - prefix - suffix).ok()?,
+        insert: insert.to_vec(),
+    })
 }
 
 /// One shape and the rectangle it is clipped to.
@@ -224,8 +284,20 @@ impl Streamer {
             .get_or_insert_with(|| Worker::start(desktop.clone()));
         let screen = ctx.content_rect().size();
         let whole = self.offered != Some(generation);
-        let start = whole.then(|| Start {
-            atlas: Arc::new(ctx.fonts(|fonts| fonts.image())),
+        let atlas = whole.then(|| ctx.fonts(|fonts| fonts.image()));
+        if atlas.as_ref().is_some_and(|atlas| {
+            atlas
+                .resolution()
+                .iter()
+                .any(|edge| *edge > MAX_TEXTURE_EDGE)
+        }) {
+            // The controller asked during a pass laid out for this
+            // computer's own GPU: the next pass makes the atlas small
+            // enough for any controller (D871), and starts from there.
+            return;
+        }
+        let start = atlas.map(|atlas| Start {
+            atlas: Arc::new(atlas),
             atlas_options: self.font_options.unwrap_or(TextureOptions::LINEAR),
             shadow: self.shadow.clone(),
         });
@@ -457,16 +529,23 @@ fn encode_loop(shared: &(Mutex<Slot>, Condvar), desktop: &Desktop) {
 #[derive(Default)]
 struct Encoder {
     generation: Option<u64>,
-    /// Text layouts named, by where they live: egui keeps a layout that
-    /// did not change from one frame to the next, so the same address is
-    /// the same text.
+    /// The last frame's text layouts by where they live: egui keeps a
+    /// layout that did not change from one frame to the next, so the same
+    /// address is the same text, found without looking at it.
     galleys: HashMap<usize, (u32, Arc<Galley>)>,
+    /// This frame's, becoming [`Self::galleys`] when it is done.
+    this_frame: HashMap<usize, (u32, Arc<Galley>)>,
+    /// Every layout the controller has, by what it holds: a widget that
+    /// lays its text out again each frame makes the same layout at a new
+    /// address, and is named by the number it already has (D871).
+    named: HashMap<u64, Vec<(u32, Arc<Galley>)>>,
+    named_count: usize,
     next_galley: u32,
     /// Every texture as it is now, and the ones the controller has.
     known: HashMap<u64, (Arc<ColorImage>, TextureOptions)>,
     sent: HashSet<u64>,
-    /// The last shapes sent, packed, to tell an unchanged frame.
-    last_shapes: Vec<u8>,
+    /// The last shapes sent, which the next frame's are sent against.
+    last_shapes: Vec<Item>,
     last_sent: Option<Instant>,
 }
 
@@ -482,6 +561,9 @@ impl Encoder {
         };
         if let Some(start) = job.start {
             self.galleys.clear();
+            self.this_frame.clear();
+            self.named.clear();
+            self.named_count = 0;
             self.sent.clear();
             self.known = start.shadow;
             self.last_shapes.clear();
@@ -564,18 +646,26 @@ impl Encoder {
                 self.sent.insert(key);
             }
         }
-        if self.galleys.len() > MAX_GALLEYS {
-            self.galleys.retain(|_, (id, _)| {
-                let keep = used.contains(id);
-                if !keep {
-                    head.forget.push(*id);
-                }
-                keep
-            });
+        self.galleys = std::mem::take(&mut self.this_frame);
+        if self.named_count > MAX_GALLEYS {
+            for bucket in self.named.values_mut() {
+                bucket.retain(|(id, _)| {
+                    let keep = used.contains(id);
+                    if !keep {
+                        head.forget.push(*id);
+                    }
+                    keep
+                });
+            }
+            self.named.retain(|_, bucket| !bucket.is_empty());
+            self.named_count = self.named.values().map(Vec::len).sum();
         }
-        let packed = postcard::to_allocvec(&pieces).unwrap_or_default();
-        let changed = packed != self.last_shapes;
-        if !changed
+        let shapes = if head.reset {
+            Some(Shapes::All(pieces.clone()))
+        } else {
+            delta(&self.last_shapes, &pieces)
+        };
+        if shapes.is_none()
             && !head.reset
             && head.galleys.is_empty()
             && head.forget.is_empty()
@@ -591,7 +681,7 @@ impl Encoder {
             self.last_sent = Some(Instant::now());
             return vec![(head, ControlLayout::default())];
         }
-        self.last_shapes = packed;
+        self.last_shapes = pieces;
         self.last_sent = Some(Instant::now());
         // Textures go first, as many to a frame as fit the budget; the
         // last frame carries the shapes that use them.
@@ -618,7 +708,7 @@ impl Encoder {
             budget += bytes;
             head.textures.push((key, change));
         }
-        head.shapes = Some(pieces);
+        head.shapes = shapes;
         frames.push((head, job.layout));
         frames
     }
@@ -713,16 +803,24 @@ impl Encoder {
             },
             Shape::Text(text) => {
                 let at = Arc::as_ptr(&text.galley) as usize;
-                let id = match self.galleys.get(&at) {
+                let id = match self.galleys.get(&at).or_else(|| self.this_frame.get(&at)) {
                     Some((id, _)) => *id,
                     None => {
-                        let id = self.next_galley;
-                        self.next_galley = self.next_galley.wrapping_add(1);
-                        self.galleys.insert(at, (id, Arc::clone(&text.galley)));
-                        galleys.push((id, Arc::clone(&text.galley)));
-                        id
+                        let bucket = self.named.entry(content_key(&text.galley)).or_default();
+                        match bucket.iter().find(|(_, had)| **had == *text.galley) {
+                            Some((id, _)) => *id,
+                            None => {
+                                let id = self.next_galley;
+                                self.next_galley = self.next_galley.wrapping_add(1);
+                                bucket.push((id, Arc::clone(&text.galley)));
+                                self.named_count += 1;
+                                galleys.push((id, Arc::clone(&text.galley)));
+                                id
+                            }
+                        }
                     }
                 };
+                self.this_frame.insert(at, (id, Arc::clone(&text.galley)));
                 used.insert(id);
                 wanted.push(FONT);
                 Piece::Text {
@@ -752,6 +850,17 @@ impl Encoder {
             piece,
         });
     }
+}
+
+/// What a text layout is keyed by among those the controller has: its job
+/// and the scale it was laid out at, which together decide it. Equal keys
+/// are compared whole before a number is reused.
+fn content_key(galley: &Galley) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    galley.job.hash(&mut hasher);
+    galley.pixels_per_point.to_bits().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Where [`Encoder::flatten`] puts what it finds.
@@ -867,11 +976,42 @@ impl Canvas {
         {
             self.screen = frame.screen;
         }
-        if let Some(items) = frame.shapes {
-            if items.len() > MAX_SHAPES {
-                return Err("too many shapes".into());
+        if let Some(shapes) = frame.shapes {
+            match shapes {
+                Shapes::All(items) => {
+                    if items.len() > MAX_SHAPES {
+                        return Err("too many shapes".into());
+                    }
+                    self.items = items;
+                }
+                Shapes::Patch(changed) => {
+                    for (at, item) in changed {
+                        let Some(slot) = usize::try_from(at)
+                            .ok()
+                            .and_then(|at| self.items.get_mut(at))
+                        else {
+                            return Err("a shape patched past the last".into());
+                        };
+                        *slot = item;
+                    }
+                }
+                Shapes::Splice {
+                    start,
+                    remove,
+                    insert,
+                } => {
+                    let start = usize::try_from(start).map_err(|_| "a splice too far")?;
+                    let end = usize::try_from(remove)
+                        .ok()
+                        .and_then(|remove| start.checked_add(remove))
+                        .filter(|end| *end <= self.items.len())
+                        .ok_or("a shape splice past the last")?;
+                    if self.items.len() - (end - start) + insert.len() > MAX_SHAPES {
+                        return Err("too many shapes".into());
+                    }
+                    self.items.splice(start..end, insert);
+                }
             }
-            self.items = items;
             self.revision = Some(revision);
             self.placed = None;
         }
@@ -1268,6 +1408,162 @@ mod tests {
             frames.first().is_some_and(|(frame, _)| frame.reset),
             "the whole frame starts it"
         );
+    }
+
+    /// A pass of a window with many still rows and one meter whose fill
+    /// follows `level`, as a level meter does every frame.
+    fn meter_pass(ctx: &egui::Context, level: f32, rows: usize) -> Pass {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            for row in 0..rows {
+                ui.label(format!("Row {row}"));
+            }
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(10.0, 280.0), egui::vec2(300.0 * level, 8.0)),
+                0.0,
+                Color32::GREEN,
+            );
+            ui.label("After the meter");
+        });
+        let pass = Pass {
+            shapes: std::mem::take(&mut output.shapes),
+            changes: changes_of(&output.textures_delta),
+            frees: frees_of(&output.textures_delta),
+            pixels_per_point: output.pixels_per_point,
+        };
+        output.textures_delta.clear();
+        pass
+    }
+
+    /// Sends `frames` through the wire into `canvas`.
+    fn deliver(
+        controller: &egui::Context,
+        canvas: &mut Canvas,
+        frames: Vec<(Frame, ControlLayout)>,
+    ) -> Result<usize> {
+        let mut bytes = 0;
+        for (index, (frame, _)) in frames.into_iter().enumerate() {
+            let body = encode(&frame).map_err(anyhow::Error::msg)?;
+            bytes += body.len();
+            let back = decode(&body).map_err(anyhow::Error::msg)?;
+            canvas
+                .apply(controller, index as u64 + 1, back)
+                .map_err(anyhow::Error::msg)?;
+        }
+        Ok(bytes)
+    }
+
+    #[test]
+    fn a_moving_meter_sends_only_its_own_shape_and_the_controller_draws_the_same() -> Result<()> {
+        let host = egui::Context::default();
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let mut encoder = Encoder::default();
+        let first = meter_pass(&host, 0.2, 12);
+        let whole = deliver(
+            &controller,
+            &mut canvas,
+            encoder.frames(job(&host, &first, 1, true)),
+        )?;
+        let moved = meter_pass(&host, 0.7, 12);
+        let frames = encoder.frames(job(&host, &moved, 1, false));
+        let patch = frames
+            .last()
+            .and_then(|(frame, _)| frame.shapes.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("the moved meter sends shapes"))?;
+        assert!(
+            matches!(patch, Shapes::Patch(changed) if changed.len() == 1),
+            "one shape changed, so one goes: {patch:?}"
+        );
+        let small = deliver(&controller, &mut canvas, frames)?;
+        assert!(
+            small * 10 < whole,
+            "the meter costs a sliver of the whole: {small} of {whole}"
+        );
+        assert!(
+            canvas.items == encoder.last_shapes,
+            "the controller has exactly the host's shapes after the patch"
+        );
+        // A row more: the shapes after it move along, and a splice says so.
+        let longer = meter_pass(&host, 0.7, 13);
+        let frames = encoder.frames(job(&host, &longer, 1, false));
+        assert!(
+            frames
+                .last()
+                .is_some_and(|(frame, _)| matches!(frame.shapes, Some(Shapes::Splice { .. }))),
+            "a shape added in the middle is a splice"
+        );
+        deliver(&controller, &mut canvas, frames)?;
+        assert!(
+            canvas.items == encoder.last_shapes,
+            "the controller has exactly the host's shapes after the splice"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_layout_made_again_with_the_same_text_is_not_sent_again() -> Result<()> {
+        let host = egui::Context::default();
+        let first = pass(&host, "Strobe");
+        let mut encoder = Encoder::default();
+        encoder.frames(job(&host, &first, 1, true));
+        // The same pass with every layout copied to a new address, as a
+        // widget that lays its text out each frame makes it.
+        let mut again = pass(&host, "Strobe");
+        for clipped in &mut again.shapes {
+            if let Shape::Text(text) = &mut clipped.shape {
+                text.galley = Arc::new((*text.galley).clone());
+            }
+        }
+        assert!(
+            encoder.frames(job(&host, &again, 1, false)).is_empty(),
+            "the same text at a new address changes nothing"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_patch_or_splice_past_the_shapes_is_refused() -> Result<()> {
+        let host = egui::Context::default();
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let mut encoder = Encoder::default();
+        let first = meter_pass(&host, 0.2, 2);
+        deliver(
+            &controller,
+            &mut canvas,
+            encoder.frames(job(&host, &first, 1, true)),
+        )?;
+        let item = canvas
+            .items
+            .first()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("a shape"))?;
+        let count = u32::try_from(canvas.items.len())?;
+        let past = Frame {
+            shapes: Some(Shapes::Patch(vec![(count, item.clone())])),
+            ..Frame::default()
+        };
+        assert!(
+            canvas.apply(&controller, 9, past).is_err(),
+            "a patch past the last shape is refused"
+        );
+        let splice = Frame {
+            shapes: Some(Shapes::Splice {
+                start: count,
+                remove: 1,
+                insert: vec![item],
+            }),
+            ..Frame::default()
+        };
+        assert!(
+            canvas.apply(&controller, 10, splice).is_err(),
+            "a splice past the last shape is refused"
+        );
+        Ok(())
     }
 
     #[test]
