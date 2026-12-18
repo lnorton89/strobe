@@ -359,12 +359,14 @@ fn picture(ui: &mut Ui, theme: &Palette, thumbs: &mut super::thumbs::Thumbs, ite
 fn listener(ui: &mut Ui, theme: &Palette, panel: &ImportPanel<'_>, actions: &mut Vec<Action>) {
     form::group(ui, theme, "Browser userscript", |group| {
         let mut enabled = panel.listener.enabled;
-        let row = Row::new("Accept shaders from the browser")
-            .description(
-                "Listens on this computer only. The \"Send to Strobe\" userscript on \
-                 shadertoy.com posts a shader here with the token below.",
-            )
-            .note(
+        let mut row = Row::new("Accept shaders from the browser").description(
+            "Listens on this computer only. The \"Send to Strobe\" userscript on \
+             shadertoy.com posts a shader here with the token below.",
+        );
+        // The switch already says on or off; a note is for what it cannot
+        // say: where it listens, or why it failed.
+        if enabled || panel.listener.failed {
+            row = row.note(
                 panel.listener.state,
                 if panel.listener.failed {
                     theme.danger
@@ -372,6 +374,7 @@ fn listener(ui: &mut Ui, theme: &Palette, panel: &ImportPanel<'_>, actions: &mut
                     theme.text_muted
                 },
             );
+        }
         if group.toggle(row, &mut enabled).changed() {
             actions.push(Action::SetImportListener(enabled));
         }

@@ -223,7 +223,7 @@ fn header(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
     let had_focus = search_prelude(ui, model);
     let mut search = None;
     ui.horizontal(|ui| {
-        ui.set_height(30.0);
+        ui.set_height(CONTROL_HEIGHT);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Right to left: refresh at the edge, thumbnails, then New
             // scene.
@@ -243,7 +243,7 @@ fn header(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
     });
     if !one_row {
         ui.horizontal(|ui| {
-            ui.set_height(30.0);
+            ui.set_height(CONTROL_HEIGHT);
             filter_group(ui, model, theme);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 size_switch(ui, model, theme);
@@ -255,6 +255,12 @@ fn header(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
         search_keys(ui, model, &response, actions);
     }
 }
+
+/// The height of every control in the library's header: the buttons, the
+/// search field, the dropdowns and the size switch (an M3 extra-small
+/// button is 32 dp high). The segmented button is 28 dp unless told, and
+/// sat shorter than the New scene button beside it.
+const CONTROL_HEIGHT: f32 = 32.0;
 
 /// From this width the library's header is one row.
 const HEADER_ONE_ROW: f32 = 820.0;
@@ -272,7 +278,7 @@ fn filter_group(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
     // A fixed allocation, laid out left to right even inside the header's
     // right-to-left row: a left-to-right child there claims the whole row.
     ui.allocate_ui_with_layout(
-        Vec2::new(WIDTH, 30.0),
+        Vec2::new(WIDTH, CONTROL_HEIGHT),
         Layout::left_to_right(Align::Center),
         |ui| {
             super::cache::spacing_x(ui, 2.0);
@@ -289,7 +295,7 @@ fn toolbar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Ve
     /// Below this width the button drops its words.
     const LABELLED: f32 = 300.0;
     ui.horizontal(|ui| {
-        ui.set_height(30.0);
+        ui.set_height(CONTROL_HEIGHT);
         let labelled = ui.available_width() >= LABELLED;
         new_scene_button(ui, model, theme, labelled);
         refresh_button(ui, theme, actions);
@@ -348,6 +354,7 @@ fn size_switch(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
     let before = selected;
     let mut group = egui_material3::SegmentedButton::single(&mut selected)
         .id_salt("library-size")
+        .height(CONTROL_HEIGHT)
         .show_check(false);
     for size in CardSize::ALL {
         group =
@@ -372,7 +379,7 @@ fn filter_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
 
     let mut search = None;
     ui.horizontal(|ui| {
-        ui.set_height(30.0);
+        ui.set_height(CONTROL_HEIGHT);
         count_label(ui, model, theme, two_rows);
         if two_rows {
             let width = ui.available_width();
@@ -397,7 +404,7 @@ fn filter_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         let row = SORT_WIDTH + 26.0 + 26.0 + SHOW_WIDTH + ui.spacing().item_spacing.x * 3.0;
         let one_row = ui.available_width() >= row;
         ui.horizontal(|ui| {
-            ui.set_height(30.0);
+            ui.set_height(CONTROL_HEIGHT);
             sort_controls(ui, model, theme);
             if one_row {
                 show_control(ui, model);
@@ -405,7 +412,7 @@ fn filter_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         });
         if !one_row {
             ui.horizontal(|ui| {
-                ui.set_height(30.0);
+                ui.set_height(CONTROL_HEIGHT);
                 show_control(ui, model);
             });
         }
@@ -475,6 +482,24 @@ fn count_label(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, brief: bool)
     }
 }
 
+/// The search field's placeholder for a field `width` wide: the full words
+/// where they fit, then fewer, so a narrow field never shows a cut-off
+/// "Search n...".
+fn search_hint(width: f32) -> &'static str {
+    /// The widths the longer hints need: the icon, the padding and the text.
+    const FULL: f32 = 330.0;
+    const SHORT: f32 = 215.0;
+    if width >= FULL {
+        "Search names, authors and tags   Ctrl+F"
+    } else if width >= SHORT {
+        "Search names, authors and tags"
+    } else if width >= 150.0 {
+        "Search scenes"
+    } else {
+        "Search"
+    }
+}
+
 /// The search field, `width` wide: an M3 outlined field with a search icon
 /// and, while there is text, a clear button.
 fn search_field(
@@ -487,7 +512,7 @@ fn search_field(
     let _ = (theme, had_focus); // The M3 theme colours it, and the input keeps its own focus (D710).
     let has_text = !model.ui.browser.query.is_empty();
     let mut input = egui_material3::MaterialInput::outlined(&mut model.ui.browser.query)
-        .placeholder("Search names, authors and tags   Ctrl+F")
+        .placeholder(search_hint(width))
         .leading_icon(super::m3::symbol(Icon::Search).0)
         .id_salt(SEARCH_ID)
         .edit_id(search_edit_id())
@@ -1388,6 +1413,21 @@ pub(super) fn cover_uv(area: Vec2, image: [f32; 2]) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_placeholder_shortens_before_it_is_cut_off() {
+        let widths = [120.0, 160.0, 240.0, 400.0];
+        let hints: Vec<&str> = widths.into_iter().map(search_hint).collect();
+        assert_eq!(hints.first(), Some(&"Search"), "a narrow field says Search");
+        assert!(
+            hints.windows(2).all(|pair| pair[0].len() <= pair[1].len()),
+            "a wider field never says less: {hints:?}"
+        );
+        assert!(
+            hints.last().is_some_and(|hint| hint.contains("Ctrl+F")),
+            "a wide field has the shortcut: {hints:?}"
+        );
+    }
 
     #[test]
     fn a_picture_of_another_shape_is_cropped_in_the_middle_to_fill() {
