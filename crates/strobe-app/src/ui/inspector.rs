@@ -116,6 +116,7 @@ pub fn show(
     // small laptop, U-09) still reaches every control rather than losing
     // them under the scene's tags.
     let mut chosen_pins = (None, None);
+    let mut chosen_learn: (Option<String>, Option<String>) = (None, None);
     egui::ScrollArea::vertical()
         .id_salt(if page {
             "controls-page-scroll"
@@ -255,6 +256,11 @@ pub fn show(
                     .is_some_and(|bank| bank.defs().is_empty());
                 let idle = model.generate.running.is_none() && model.generate.outcome.is_none();
                 if empty && idle {
+                    // Bounded, so the output controls under it follow it
+                    // instead of waiting past a viewport of blank space and
+                    // a scrollbar for nothing (U-28).
+                    ui.scope(|ui| {
+                    ui.set_max_height(EMPTY_BLOCK_HEIGHT);
                     widgets::empty_state_with(
                         ui,
                         theme,
@@ -269,6 +275,7 @@ pub fn show(
                             }
                         },
                     );
+                    });
                 } else {
                     generate_strip(
                         ui,
@@ -293,11 +300,13 @@ pub fn show(
             let mut scene_pins = controls::Extras {
                 pinned: pinned_scene,
                 chosen: None,
+                learn: None,
                 marks: &scene_marks,
             };
             let mut meta_pins = controls::Extras {
                 pinned: pinned_meta,
                 chosen: None,
+                learn: None,
                 marks: &meta_marks,
             };
             // The folder's full path, so two libraries' folders of one name
@@ -341,21 +350,49 @@ pub fn show(
                         ui_state.control_layouts = layouts;
                     }
                 }
-                None => widgets::empty_state(
-                    ui,
-                    theme,
-                    Icon::Library,
-                    "No scene playing",
-                    "Click a scene in the library to make it live; its controls appear here.",
-                ),
+                None => {
+                    // A way on, not just a sentence (U-28): the side panel
+                    // gets the short wording.
+                    let detail = if page {
+                        "Click a scene in the library to make it live; its controls appear here."
+                    } else {
+                        "Pick a scene to see its controls."
+                    };
+                    widgets::empty_state_with(
+                        ui,
+                        theme,
+                        Icon::Library,
+                        "No scene playing",
+                        detail,
+                        |ui| {
+                            if widgets::primary_button(ui, theme, "Open library").clicked() {
+                                ui_state.panes.open(crate::workspace::Pane::Browser);
+                            }
+                        },
+                    );
+                }
             }
             chosen_pins = (scene_pins.chosen.take(), meta_pins.chosen.take());
+            chosen_learn = (scene_pins.learn.take(), meta_pins.learn.take());
         });
+    // "Map to MIDI or OSC" from a row's menu arms learn for that control
+    // (U-19); the title bar shows it in every view.
+    arm_learn(&mut model.remote.remote.engine, chosen_learn);
     let (scene_chosen, meta_chosen) = chosen_pins;
     for (chosen, meta) in [(scene_chosen, false), (meta_chosen, true)] {
         if let Some((name, pin)) = chosen {
             actions.push(Action::PinMacro { name, meta, pin });
         }
+    }
+}
+
+/// Arms learn for the control a row's menu chose: the scene's, else the
+/// meta bank's (U-19).
+fn arm_learn(engine: &mut strobe_io::Engine, chosen: (Option<String>, Option<String>)) {
+    match chosen {
+        (Some(name), _) => engine.arm_new(strobe_io::Target::control(&name)),
+        (None, Some(name)) => engine.arm_new(strobe_io::Target::meta(&name)),
+        (None, None) => {}
     }
 }
 
@@ -1039,6 +1076,18 @@ fn groups(
     scene_layout.refresh(scene, bank.defs());
     // The pane's one scroll area is around everything below its header.
     ui.scope(|ui| {
+        // A scene with many controls can be narrowed by name (U-21).
+        if bank.defs().len() >= FILTER_FROM {
+            let width = ui.available_width();
+            form::field(
+                ui,
+                theme,
+                &mut state.control_filter,
+                "Filter controls",
+                width,
+            );
+            ui.add_space(SPACE_XS);
+        }
         sections(ui, "scene-groups", scale, scene_layout, |ui, section| {
             scene_section(ui, theme, bank, state, pins, section, scale);
         });
@@ -1062,6 +1111,12 @@ fn groups(
     state.control_layouts = layouts;
 }
 
+/// The most height the "no controls" block takes (U-28).
+const EMPTY_BLOCK_HEIGHT: f32 = 220.0;
+
+/// A scene with at least this many controls gets a filter field (U-21).
+const FILTER_FROM: usize = 8;
+
 /// One section of the scene's controls (D820): a card with its header and,
 /// unless collapsed, its rows. Collapse is remembered per scene.
 fn scene_section(
@@ -1073,6 +1128,18 @@ fn scene_section(
     section: &Section,
     scale: controls::Scale,
 ) {
+    let narrowed;
+    let section = if bank.defs().len() >= FILTER_FROM && !state.control_filter.trim().is_empty() {
+        match control_layout::filtered(section, bank.defs(), &state.control_filter) {
+            Some(found) => {
+                narrowed = found;
+                &narrowed
+            }
+            None => return,
+        }
+    } else {
+        section
+    };
     card(ui, theme, |ui| {
         let collapsed = state.is_collapsed(&section.collapse_key);
         match group_header(
@@ -1455,4 +1522,32 @@ fn group_header(
         },
     );
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use strobe_io::{Armed, Engine, Target};
+
+    #[test]
+    fn a_rows_map_item_arms_learn_for_that_controls_name() -> Result<()> {
+        let mut engine = Engine::default();
+        arm_learn(&mut engine, (Some("zoom".to_string()), None));
+        assert_eq!(
+            engine.armed(),
+            Some(&Armed::New(Target::control("zoom"))),
+            "a scene control arms its own name"
+        );
+        arm_learn(&mut engine, (None, Some("master".to_string())));
+        assert_eq!(
+            engine.armed(),
+            Some(&Armed::New(Target::meta("master"))),
+            "a meta control arms a meta target"
+        );
+        engine.cancel_learn();
+        arm_learn(&mut engine, (None, None));
+        assert_eq!(engine.armed(), None, "no choice arms nothing");
+        Ok(())
+    }
 }

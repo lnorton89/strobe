@@ -395,6 +395,36 @@ fn collapse_key(scene: &str, title: &str, named: bool) -> String {
     format!("{scene}{KEY_SEPARATOR}{made}{title}")
 }
 
+/// A section narrowed to what `query` matches (U-21): the whole section when
+/// its title matches, else the controls whose name matches (underscores
+/// read as spaces, case ignored), and `None` when nothing does. An empty
+/// query keeps everything. Allocates, so it runs only while a filter is
+/// typed.
+pub fn filtered(section: &Section, defs: &[ControlDef], query: &str) -> Option<Section> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() || section.title.to_lowercase().contains(&query) {
+        return Some(section.clone());
+    }
+    let items: Vec<Item> = section
+        .items
+        .iter()
+        .copied()
+        .filter(|item| {
+            defs.get(item.index).is_some_and(|def| {
+                def.name.to_lowercase().replace('_', " ").contains(&query)
+                    || def.name.to_lowercase().contains(&query)
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(Section {
+        items,
+        ..section.clone()
+    })
+}
+
 /// Builds the sections of a scene (see the module docs).
 fn sections(scene: &str, defs: &[ControlDef]) -> Vec<Section> {
     let item = |(index, def): (usize, &ControlDef)| Item {
@@ -478,6 +508,37 @@ mod tests {
         { "NAME": "centre", "TYPE": "xy" },
         { "NAME": "mode", "TYPE": "dropdown", "LABELS": ["a", "b"], "VALUES": [0, 1] }
     ] }"#;
+
+    #[test]
+    fn a_filter_keeps_only_matching_controls_and_their_sections() -> Result<()> {
+        let defs = defs(UNGROUPED)?;
+        let mut layout = Layout::default();
+        layout.refresh("s", &defs);
+        let all = layout.sections();
+        let kept: Vec<Section> = all
+            .iter()
+            .filter_map(|section| filtered(section, &defs, "zo"))
+            .collect();
+        assert_eq!(kept.len(), 1, "only the section holding zoom stays");
+        let names: Vec<&str> = kept
+            .iter()
+            .flat_map(Section::indices)
+            .filter_map(|i| defs.get(i).map(|d| d.name.as_str()))
+            .collect();
+        assert_eq!(names, vec!["zoom"], "and inside it only zoom");
+        let everything = all
+            .iter()
+            .filter_map(|section| filtered(section, &defs, "  "))
+            .count();
+        assert_eq!(everything, all.len(), "a blank query keeps every section");
+        let by_title = all
+            .iter()
+            .filter_map(|section| filtered(section, &defs, "sliders"))
+            .map(|section| section.items.len())
+            .sum::<usize>();
+        assert!(by_title >= 2, "a title match keeps the whole section");
+        Ok(())
+    }
 
     #[test]
     fn a_scene_with_no_groups_is_sorted_by_kind() -> Result<()> {

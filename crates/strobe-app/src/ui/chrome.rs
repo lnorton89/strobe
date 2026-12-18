@@ -361,6 +361,8 @@ pub fn title_bar(
                     );
                 }
 
+                learning_chip(ui, model, theme);
+
                 // Right to left: the window controls against the edge, then
                 // the readouts. Laid out before the middle so the middle is
                 // whatever width is left.
@@ -376,6 +378,29 @@ pub fn title_bar(
                 });
             });
         });
+}
+
+/// A chip naming what learn waits to bind, in every view; a click cancels
+/// it (U-19).
+fn learning_chip(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
+    let engine = &mut model.remote.remote.engine;
+    let Some(armed) = engine.armed() else {
+        return;
+    };
+    let what = match armed {
+        strobe_io::engine::Armed::New(target) => super::map::learn_name(target),
+        strobe_io::engine::Armed::Relearn(index) => engine
+            .mappings
+            .get(*index)
+            .map_or_else(String::new, |m| super::map::learn_name(&m.target)),
+    };
+    let label = format!("LEARNING {what}");
+    if widgets::button(ui, theme, None, &label)
+        .on_hover_text("Move a fader or press a pad to bind it. Click to cancel.")
+        .clicked()
+    {
+        engine.cancel_learn();
+    }
 }
 
 /// Registers the whole bar as a drag surface and double-click-to-maximise.

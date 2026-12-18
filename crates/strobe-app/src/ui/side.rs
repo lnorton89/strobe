@@ -136,6 +136,23 @@ impl SideTab {
 /// keep room in a short window.
 const PREVIEW_SHARE: f32 = 0.38;
 
+/// A panel shorter than this (a 1366x768 laptop's) gives the preview a
+/// smaller share, so the Controls tab keeps six rows in view (U-26).
+const SHORT_PANEL: f32 = 640.0;
+
+/// The preview's share of a [`SHORT_PANEL`].
+const PREVIEW_SHARE_SHORT: f32 = 0.24;
+
+/// The tallest the preview is drawn in a panel `available` high.
+fn preview_cap(available: f32) -> f32 {
+    let share = if available < SHORT_PANEL {
+        PREVIEW_SHARE_SHORT
+    } else {
+        PREVIEW_SHARE
+    };
+    available * share
+}
+
 /// The shortest the preview is drawn: enough to tell a scene from black.
 /// A panel too short to give it this much at [`PREVIEW_SHARE`] leaves it
 /// out.
@@ -143,7 +160,7 @@ const PREVIEW_MIN: f32 = 64.0;
 
 /// The least height the panel needs to keep the fav slots above the tabs.
 /// Below it they are the top of the Presets tab (D283).
-const FAVS_ABOVE: f32 = 360.0;
+const FAVS_ABOVE: f32 = SHORT_PANEL;
 
 /// The height of the status strip.
 const STRIP_HEIGHT: f32 = 26.0;
@@ -170,7 +187,7 @@ pub fn show(
     let favs_above = ui.available_height() >= FAVS_ABOVE;
     // A drawer in a short window has no room for both the picture and the
     // tab's body: the controls win, and PLAY still has the picture.
-    let height = ui.available_height() * PREVIEW_SHARE;
+    let height = preview_cap(ui.available_height());
     if height >= PREVIEW_MIN {
         preview(ui, model, theme, actions, height);
         ui.add_space(SPACE_XS);
@@ -666,6 +683,25 @@ mod tests {
         let quiet = audio_level(0.01);
         let loud = audio_level(0.1);
         assert!(quiet > 0.0 && quiet < loud && loud < 1.0, "{quiet} {loud}");
+    }
+
+    #[test]
+    fn a_laptops_panel_gives_the_controls_more_than_the_picture() {
+        // About what the panel measures under the title bar and transport
+        // at 1366x768.
+        let panel = 560.0;
+        assert!(
+            preview_cap(panel) <= panel * 0.25,
+            "the preview takes a quarter of a short panel at most"
+        );
+        assert!(
+            panel < FAVS_ABOVE,
+            "and the fav slots fold into the Presets tab there"
+        );
+        assert!(
+            preview_cap(900.0) > 900.0 * 0.3,
+            "a tall panel keeps the larger picture"
+        );
     }
 
     #[test]

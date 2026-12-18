@@ -172,12 +172,51 @@ fn disarm_deletions(map: &mut MapUi, remote: &Remote, frame: u64) {
     if map.drawn_frame.saturating_add(1) < frame {
         map.confirm_remove = None;
         map.confirm_forget = None;
+        map.confirm_mapping = None;
     }
     map.drawn_frame = frame;
     if let Some(id) = map.confirm_remove
         && remote.engine.macros.get(id).is_none()
     {
         map.confirm_remove = None;
+    }
+    if let Some(index) = map.confirm_mapping
+        && index >= remote.engine.mappings.len()
+    {
+        map.confirm_mapping = None;
+    }
+}
+
+/// How long learn waits for a message before it gives up, so a controller
+/// touched much later does not bind silently (U-19).
+pub const LEARN_SECONDS: f64 = 20.0;
+
+/// Whether the armed learn should be dropped now: it has waited
+/// [`LEARN_SECONDS`], or it was armed while the MAP pane showed and that
+/// pane has been left. Tracks what it saw in `map`; call it every frame.
+pub fn learn_should_end(map: &mut MapUi, armed: Option<&Armed>, in_map: bool, now: f64) -> bool {
+    let Some(armed) = armed else {
+        map.learn_seen = None;
+        return false;
+    };
+    match &map.learn_seen {
+        Some((seen, since, from_map)) if seen == armed => {
+            now - since >= LEARN_SECONDS || (*from_map && !in_map)
+        }
+        Some(_) | None => {
+            map.learn_seen = Some((armed.clone(), now, in_map));
+            false
+        }
+    }
+}
+
+/// Drops an armed learn that has waited too long or whose pane was left.
+pub fn guard_learn(model: &mut Model<'_>, in_map: bool, now: f64) {
+    let map = &mut *model.remote.ui;
+    let engine = &mut model.remote.remote.engine;
+    if learn_should_end(map, engine.armed(), in_map, now) {
+        engine.cancel_learn();
+        map.learn_seen = None;
     }
 }
 
@@ -1211,8 +1250,17 @@ fn mappings_group(
                 words = words.note(&resolution.reason, theme.text_muted);
             }
             group.row(words, |ui| {
-                if widgets::icon_button(ui, theme, Icon::Close, "Delete this mapping").clicked() {
-                    remove = Some(index);
+                if map.confirm_mapping == Some(index) {
+                    if widgets::button(ui, theme, Some(Icon::Close), "Delete for good").clicked() {
+                        remove = Some(index);
+                    }
+                    if widgets::button(ui, theme, None, "Keep").clicked() {
+                        map.confirm_mapping = None;
+                    }
+                } else if widgets::icon_button(ui, theme, Icon::Close, "Delete this mapping")
+                    .clicked()
+                {
+                    map.confirm_mapping = Some(index);
                 }
                 if widgets::tool_button(
                     ui,
@@ -1248,6 +1296,7 @@ fn mappings_group(
         remote.learned = shifted_after_remove(remote.learned, index);
         remote.engine.cancel_learn();
         map.selected = None;
+        map.confirm_mapping = None;
     }
     if let Some(index) = learn {
         if remote.engine.is_relearning(index) {
@@ -1750,7 +1799,7 @@ fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Ta
 
 /// What the learn banner calls a target: a command by its label, as the
 /// command palette and the macro strip do, not by its raw id.
-fn learn_name(target: &Target) -> String {
+pub(super) fn learn_name(target: &Target) -> String {
     match target {
         Target::Command { id } => {
             CommandId::from_id(id).map_or_else(|| target.label(), |c| c.name().to_string())
@@ -1889,6 +1938,138 @@ mod tests {
             names(&remote),
             ["B", "C", "A"],
             "the focus moved with A, so Enter again moves it on, not B back"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn learn_that_is_left_armed_ends_after_a_wait_or_when_its_pane_is_left() -> Result<()> {
+        let mut map = MapUi::default();
+        let armed = Armed::New(Target::control("zoom"));
+        assert!(
+            !learn_should_end(&mut map, Some(&armed), true, 100.0),
+            "just armed"
+        );
+        assert!(
+            !learn_should_end(&mut map, Some(&armed), true, 100.0 + LEARN_SECONDS - 1.0),
+            "still waiting"
+        );
+        assert!(
+            learn_should_end(&mut map, Some(&armed), true, 100.0 + LEARN_SECONDS),
+            "gives up after the wait"
+        );
+        let mut map = MapUi::default();
+        assert!(!learn_should_end(&mut map, Some(&armed), true, 0.0));
+        assert!(
+            learn_should_end(&mut map, Some(&armed), false, 1.0),
+            "armed in MAP, then MAP was left"
+        );
+        let mut map = MapUi::default();
+        assert!(!learn_should_end(&mut map, Some(&armed), false, 0.0));
+        assert!(
+            !learn_should_end(&mut map, Some(&armed), false, 1.0),
+            "armed from the Controls menu, it outlives MAP not showing"
+        );
+        assert!(
+            !learn_should_end(&mut map, None, false, 2.0),
+            "nothing armed, nothing to end"
+        );
+        assert!(map.learn_seen.is_none(), "and nothing is remembered");
+        Ok(())
+    }
+
+    #[test]
+    fn a_mappings_delete_asks_twice() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-map-del-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let overrides = crate::remote::Overrides {
+            workers: false,
+            read_only: true,
+            ..crate::remote::Overrides::default()
+        };
+        let mut remote = Remote::new(&dir, &overrides, std::time::Instant::now());
+        remote.engine.mappings.push(Mapping::new(
+            Source::MidiCc {
+                device: None,
+                channel: 1,
+                controller: 7,
+            },
+            Target::control("zoom"),
+        ));
+        let ctx = egui::Context::default();
+        let theme = theme::palette();
+        let mut map = MapUi::default();
+        ctx.enable_accesskit();
+        let frame = |remote: &mut Remote, map: &mut MapUi, events: Vec<egui::Event>| {
+            testing::run(
+                &ctx,
+                testing::input(egui::vec2(900.0, 700.0), events),
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let eval = remote.evaluate(None, None, &[]);
+                        let targets = Targets {
+                            scene: None,
+                            meta: None,
+                            presets: &[],
+                        };
+                        mappings_group(ui, &theme, remote, map, &eval, &targets);
+                    });
+                },
+            )
+        };
+        let find = |output: &testing::Pass, label: &str| -> Result<egui::Pos2> {
+            let tree = output
+                .accesskit
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.label().is_some_and(|text| text.starts_with(label)))
+                .filter_map(|(_, node)| node.bounds())
+                .min_by(|a, b| a.y0.total_cmp(&b.y0))
+                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+                .ok_or_else(|| anyhow::anyhow!("no {label} button"))
+        };
+        let click = |at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            [
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(true)],
+                vec![button(false)],
+            ]
+        };
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        for events in click(find(&shown, "Delete this mapping")?) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert_eq!(
+            remote.engine.mappings.len(),
+            1,
+            "one press on Delete keeps the mapping"
+        );
+        assert_eq!(map.confirm_mapping, Some(0), "and arms the second press");
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        for events in click(find(&shown, "Keep")?) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert_eq!(map.confirm_mapping, None, "Keep takes the delete back");
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        for events in click(find(&shown, "Delete this mapping")?) {
+            frame(&mut remote, &mut map, events);
+        }
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        for events in click(find(&shown, "Delete for good")?) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert!(
+            remote.engine.mappings.is_empty(),
+            "Delete for good removes the mapping"
         );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

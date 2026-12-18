@@ -2971,9 +2971,18 @@ fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
 #[test]
 fn the_fav_slots_are_in_reach_from_every_tab_where_the_panel_has_room() -> Result<()> {
     // Synesthesia keeps its fav slots on screen whatever the panel shows,
-    // and a performer reaches for them mid-show (D176, D283).
-    for size in [(1920.0, 1080.0), (1280.0, 720.0), (900.0, 600.0)] {
+    // and a performer reaches for them mid-show (D176, D283). A laptop's
+    // short panel gives the room to the Controls tab and keeps the slots at
+    // the top of the Presets tab (U-26, D924).
+    for (size, every_tab) in [
+        ((1920.0, 1080.0), true),
+        ((1280.0, 720.0), false),
+        ((900.0, 600.0), false),
+    ] {
         for tab in crate::ui::side::SideTab::ALL {
+            if !every_tab && tab != crate::ui::side::SideTab::Presets {
+                continue;
+            }
             let scenario = Scenario {
                 side_tab: tab,
                 ..BASE

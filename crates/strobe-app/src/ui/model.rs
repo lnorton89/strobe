@@ -644,6 +644,14 @@ pub struct MapUi {
     /// are laid out right to left, so Delete is the Tab stop beside Move
     /// later, and a stray Enter there must not lose the macro (U-04).
     pub confirm_remove: Option<u32>,
+    /// The mapping whose deletion waits for a second press, as a macro's
+    /// does (U-19).
+    pub confirm_mapping: Option<usize>,
+    /// What learn was armed for when last seen, when it was first seen
+    /// (seconds of egui time) and whether the MAP pane was showing then:
+    /// learn that is left armed times out, and is dropped when the pane it
+    /// was armed from is left (U-19).
+    pub learn_seen: Option<(strobe_io::engine::Armed, f64, bool)>,
     /// The egui frame the pane was last drawn in: a pane that was away
     /// (closed, or another page showing) takes its armed deletions back.
     pub drawn_frame: u64,
