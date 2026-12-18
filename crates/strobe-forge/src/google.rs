@@ -138,7 +138,12 @@ pub(crate) fn read_answer(
         ) => {
             return Err(anyhow!("the model declined (finishReason {reason})"));
         }
-        Some(_) | None => {}
+        Some("STOP") | None => {}
+        Some(other) => {
+            return Err(anyhow!(
+                "the model stopped for a reason this client does not accept (finishReason {other})"
+            ));
+        }
     }
     if text.trim().is_empty() {
         // Kept, the empty turn would be replayed as the model's answer.
@@ -162,6 +167,7 @@ struct Assembly {
     text: String,
     finish: Option<String>,
     block_reason: Option<String>,
+    chars: usize,
 }
 
 impl Assembly {
@@ -194,6 +200,7 @@ impl Assembly {
                     continue;
                 }
                 if let Some(piece) = part.get("text").and_then(Value::as_str) {
+                    self.chars += piece.chars().count();
                     self.text.push_str(piece);
                 }
             }
@@ -213,7 +220,7 @@ impl Assembly {
             return Err(anyhow!(
                 "the Google stream ended before a finishReason, so the answer is cut short \
                  ({} chars of text had arrived)",
-                self.text.len()
+                self.chars
             ));
         }
         read_answer(
@@ -233,7 +240,7 @@ pub(crate) fn read_stream(
     let mut assembly = Assembly::default();
     stream::run(rx, "Google", limits, |event| {
         let flow = assembly.event(event)?;
-        progress.update(assembly.text.len());
+        progress.update(assembly.chars);
         Ok(flow)
     })?;
     assembly.finish()
@@ -373,7 +380,7 @@ mod tests {
                 chunk(r#"[{"text":"hm","thought":true}]"#, Some("STOP")),
                 "no text",
             ),
-            (chunk("[]", Some("OTHER")), "no text"),
+            (chunk("[]", Some("OTHER")), "OTHER"),
         ];
         for (body, expected) in cases {
             let got = read(&body, 13);
@@ -475,6 +482,16 @@ mod tests {
             model_id("models/gemini-2.5-pro")? == "gemini-2.5-pro",
             "the models/ prefix is dropped"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_finish_reason_is_an_error_naming_it() -> Result<()> {
+        let body = chunk(r#"[{"text":"partial"}]"#, Some("OTHER"));
+        let Err(error) = read(&body, body.len()) else {
+            anyhow::bail!("finishReason OTHER was accepted as success");
+        };
+        ensure!(error.to_string().contains("OTHER"), "{error}");
         Ok(())
     }
 }

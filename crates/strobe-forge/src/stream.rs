@@ -125,6 +125,10 @@ impl SseParser {
                 return None;
             }
             let data = std::mem::take(&mut self.data).join("\n");
+            // A bare `data:` keep-alive carries nothing to parse.
+            if data.is_empty() {
+                return None;
+            }
             return Some(Event { name, data });
         }
         if line.starts_with(':') {
@@ -228,10 +232,9 @@ pub(crate) fn open(
         .map_err(|e| anyhow!("could not reach the {who} API: {e}"))?;
     let status = response.status().as_u16();
     if status != 200 {
-        let text = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| anyhow!("reading the answer from {who}: {e}"))?;
+        let text = response.body_mut().read_to_string().map_err(|e| {
+            anyhow!("the {who} API answered {status}, and reading its error body failed: {e}")
+        })?;
         return Err(http_error(status, &text));
     }
     let mut reader = response.into_body().into_reader();
@@ -592,6 +595,16 @@ mod tests {
         ensure!(
             started.elapsed() < Duration::from_secs(2),
             "ended at the idle deadline, not when the server closed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bare_data_keep_alive_is_not_an_event() -> Result<()> {
+        let got = collect("data:\n\ndata: one\n\ndata: \n\ndata:", 3)?;
+        ensure!(
+            got.len() == 1 && got[0].data == "one",
+            "empty-data events are skipped: {got:?}"
         );
         Ok(())
     }

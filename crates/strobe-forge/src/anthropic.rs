@@ -137,7 +137,14 @@ pub(crate) fn read_message(value: &Value) -> Result<(Value, String)> {
                 "the answer was cut off at max_tokens ({MAX_TOKENS})"
             ));
         }
-        Some(_) | None => {}
+        // `pause_turn` is a long turn the API paused; its text so far is
+        // the answer this client can use. No reason at all is tolerated.
+        Some("end_turn" | "stop_sequence" | "pause_turn") | None => {}
+        Some(other) => {
+            return Err(anyhow!(
+                "the model stopped for a reason this client does not accept (stop_reason {other})"
+            ));
+        }
     }
     let blocks = value.get("content").cloned().unwrap_or_else(|| json!([]));
     let text = blocks
@@ -227,7 +234,7 @@ impl Assembly {
                 let piece = |key: &str| delta.get(key).and_then(Value::as_str).unwrap_or_default();
                 match delta.get("type").and_then(Value::as_str) {
                     Some("text_delta") => {
-                        self.chars += piece("text").len();
+                        self.chars += piece("text").chars().count();
                         self.append(index, "text", piece("text"))?;
                     }
                     Some("thinking_delta") => self.append(index, "thinking", piece("thinking"))?,
@@ -603,6 +610,27 @@ mod tests {
     fn the_request_asks_for_a_stream() -> Result<()> {
         let body = body("claude-opus-5-5", "s", &[]);
         ensure!(body["stream"] == true, "stream: {body}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_stop_reason_is_an_error_naming_it() -> Result<()> {
+        let body = opening()
+            + &start(0, r#"{"type":"text","text":""}"#)
+            + &delta(0, r#"{"type":"text_delta","text":"<file>"}"#)
+            + &end("tool_use", "");
+        let Err(error) = read(&body, body.len()) else {
+            anyhow::bail!("an unknown stop_reason was accepted as success");
+        };
+        ensure!(error.to_string().contains("tool_use"), "{error}");
+        for reason in ["end_turn", "stop_sequence", "pause_turn"] {
+            let body = opening()
+                + &start(0, r#"{"type":"text","text":""}"#)
+                + &delta(0, r#"{"type":"text_delta","text":"ok"}"#)
+                + &end(reason, "");
+            let (_, text) = read(&body, body.len())?;
+            ensure!(text == "ok", "{reason} is a success: {text}");
+        }
         Ok(())
     }
 }

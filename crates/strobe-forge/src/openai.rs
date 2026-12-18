@@ -108,7 +108,12 @@ pub(crate) fn read_answer(text: &str, refusal: &str, finish: Option<&str>) -> Re
                 "the answer was withheld by OpenAI's content filter"
             ));
         }
-        Some(_) | None => {}
+        Some("stop") | None => {}
+        Some(other) => {
+            return Err(anyhow!(
+                "the model stopped for a reason this client does not accept (finish_reason {other})"
+            ));
+        }
     }
     if text.trim().is_empty() {
         // Kept, the empty turn would be replayed as the assistant's answer.
@@ -132,6 +137,7 @@ struct Assembly {
     refusal: String,
     finish: Option<String>,
     done: bool,
+    chars: usize,
 }
 
 impl Assembly {
@@ -155,6 +161,7 @@ impl Assembly {
             return Ok(Flow::Continue);
         };
         if let Some(piece) = choice.pointer("/delta/content").and_then(Value::as_str) {
+            self.chars += piece.chars().count();
             self.text.push_str(piece);
         }
         if let Some(piece) = choice.pointer("/delta/refusal").and_then(Value::as_str) {
@@ -174,7 +181,7 @@ impl Assembly {
             return Err(anyhow!(
                 "the OpenAI stream ended before its finish_reason, so the answer is cut short \
                  ({} chars of text had arrived)",
-                self.text.len()
+                self.chars
             ));
         }
         read_answer(&self.text, &self.refusal, self.finish.as_deref())
@@ -190,7 +197,7 @@ pub(crate) fn read_stream(
     let mut assembly = Assembly::default();
     stream::run(rx, "OpenAI", limits, |event| {
         let flow = assembly.event(event)?;
-        progress.update(assembly.text.len());
+        progress.update(assembly.chars);
         Ok(flow)
     })?;
     assembly.finish()
@@ -414,6 +421,18 @@ mod tests {
     fn the_request_asks_for_a_stream() -> Result<()> {
         let body = body("gpt-5", &[]);
         ensure!(body["stream"] == true, "stream: {body}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_unknown_finish_reason_is_an_error_naming_it() -> Result<()> {
+        let body = chunk(r#"{"content":"partial"}"#, "null")
+            + &chunk("{}", r#""function_call""#)
+            + "data: [DONE]\n\n";
+        let Err(error) = read(&body, body.len()) else {
+            anyhow::bail!("an unknown finish_reason was accepted as success");
+        };
+        ensure!(error.to_string().contains("function_call"), "{error}");
         Ok(())
     }
 }
