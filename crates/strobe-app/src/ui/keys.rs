@@ -103,8 +103,29 @@ pub fn key_from(key: egui::Key) -> Option<Key> {
     }
 }
 
+/// A click or a drag on a slider, a card or a button leaves it focused, and
+/// a focused widget keeps the arrows and Space for itself, so the cue keys
+/// went dead after the first touch (U-13). On the pointer's release the
+/// focus goes back to the show, unless it is a text edit, which keeps it
+/// until Esc or Enter. Tab still walks the widgets and keeps them focused.
+fn surrender_pointer_focus(ctx: &Context) {
+    if ctx.text_edit_focused() {
+        return;
+    }
+    let released = ctx.input(|i| i.pointer.any_released() && !i.key_pressed(egui::Key::Tab));
+    if !released {
+        return;
+    }
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+}
+
 /// Reads this frame's key presses and runs the commands they invoke.
 pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &mut Vec<Action>) {
+    surrender_pointer_focus(ctx);
     let focus = Focus {
         text_edit: ctx.text_edit_focused(),
         widget: ctx.egui_wants_keyboard_input(),

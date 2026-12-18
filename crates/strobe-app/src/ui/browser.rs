@@ -581,7 +581,8 @@ fn search_keys(
             model.ui.browser.selected = Some(index);
             actions.push(Action::Load(index));
         }
-        response.request_focus();
+        // The field lets go of the keyboard (U-12): B, Space and the arrows
+        // are the show's again. The query stays.
     }
     model.ui.browser.put_visible(visible);
 }
