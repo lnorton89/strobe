@@ -131,6 +131,12 @@ pub struct Report {
     /// rewritten one with every control at its default; zero when the
     /// rewrite is faithful.
     pub fidelity: Option<f32>,
+    /// The most any two renders of the original differ, `0..1`: zero for a
+    /// scene that is a pure function of time (D875).
+    pub noise: f32,
+    /// The original's renders differ by more than the visibility threshold,
+    /// so nothing could be measured and nothing was generated (D875).
+    pub unstable: bool,
     /// Every candidate found, in analysis order.
     pub candidates: Vec<CandidateReport>,
     /// The names of the controls written, in the order they are listed.
@@ -304,6 +310,13 @@ impl Report {
             count(&|v| matches!(v, Verdict::Cut { .. })),
             count(&|v| matches!(v, Verdict::DoesNotCompile { .. })),
         );
+        if self.unstable {
+            let _ = writeln!(
+                out,
+                "not a pure function of time: renders of the original differ by {:.5}, so no control was generated",
+                self.noise
+            );
+        }
         let weak = count(&|v| matches!(v, Verdict::Weak { .. }));
         let limited = count(&|v| matches!(v, Verdict::QualityLimit { .. }));
         let unfaithful = count(&|v| matches!(v, Verdict::Unfaithful { .. }));

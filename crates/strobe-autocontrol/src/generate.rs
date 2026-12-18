@@ -280,6 +280,8 @@ pub fn rewrite_chosen(folder: &SceneFolder, choices: &[Choice]) -> Result<Genera
             bind_audio: false,
         },
         fidelity: None,
+        noise: 0.0,
+        unstable: false,
         candidates: Vec::new(),
         kept: chosen
             .iter()
@@ -415,6 +417,16 @@ fn first_line(error: &ScoreError) -> String {
 /// rewrite at its defaults that still counts as the same picture (D259).
 /// On llvmpipe a faithful rewrite measures exactly 0.
 pub const FIDELITY_LIMIT: f32 = 0.001;
+
+/// How many times the original is rendered to learn its own noise (D875):
+/// the largest difference between any two of them is the floor. Two renders
+/// were one sample of a spread that a driver's miscompiled loop makes wide,
+/// and whether the next render fell inside it was a coin toss.
+const NOISE_RENDERS: usize = 4;
+
+/// How many times a rewrite is drawn at the most while it measures over the
+/// fidelity limit (D875).
+const CHECK_RENDERS: usize = 3;
 
 /// Runs the whole engine on `folder`.
 pub fn generate(
@@ -597,8 +609,8 @@ enum Stage {
     OriginalCompiling(PendingRig),
     /// The original's first render, proof it draws and the picture to match.
     OriginalFirst(Rig),
-    /// Its second, to learn the scene's own noise.
-    OriginalSecond(Rig, score::Frames),
+    /// More renders of it, to learn the scene's own noise.
+    OriginalMore(Rig, Vec<score::Frames>),
     /// The scene with every candidate as a control is compiling.
     ScoringCompiling {
         pending: PendingRig,
@@ -638,6 +650,9 @@ enum Stage {
         rig: Rig,
         built: Box<Built>,
         check: Check,
+        /// The smallest difference from the original so far, and how many
+        /// renders gave it (D875).
+        best: Option<(f32, usize)>,
     },
     /// It has returned its result or its error.
     Ended,
@@ -669,7 +684,7 @@ pub struct Job {
     report: Report,
     /// The original's picture, once rendered.
     original: score::Frames,
-    /// How far two renders of the original differ.
+    /// How far the original's renders differ, at most (D875).
     noise: f32,
     placeholders: Vec<String>,
     /// `(id, rank)` of the controls being kept.
@@ -733,6 +748,8 @@ impl Job {
                 bind_audio: options.bind_audio,
             },
             fidelity: None,
+            noise: 0.0,
+            unstable: false,
             candidates: Vec::new(),
             kept: Vec::new(),
             suggestions: Vec::new(),
@@ -771,7 +788,7 @@ impl Job {
             Stage::Start
             | Stage::OriginalCompiling(_)
             | Stage::OriginalFirst(_)
-            | Stage::OriginalSecond(..)
+            | Stage::OriginalMore(..)
             | Stage::ScoringCompiling { .. }
             | Stage::Lone { .. }
             | Stage::LoneCompiling { .. } => Progress {
@@ -856,13 +873,42 @@ impl Job {
                 if self.candidates.is_empty() {
                     return Ok(self.unchanged());
                 }
-                Stage::OriginalSecond(rig, first)
+                Stage::OriginalMore(rig, vec![first])
             }
-            Stage::OriginalSecond(mut rig, first) => {
-                let second = rig.render(&[]).map_err(GenerateError::Original)?;
-                self.noise = score::difference(&first, &second);
-                self.original = first;
+            Stage::OriginalMore(mut rig, mut renders) => {
+                renders.push(rig.render(&[]).map_err(GenerateError::Original)?);
+                if renders.len() < NOISE_RENDERS {
+                    return Ok(Next::Stage(Stage::OriginalMore(rig, renders)));
+                }
                 drop(rig);
+                // The picture the rewrite must match is the one the others
+                // most resemble, and the one farthest from the rest is left
+                // out of the noise: a render a driver got a few pixels wrong
+                // is neither the yardstick nor the scene's noise (D875).
+                let mut order = score::nearest_first(&renders);
+                let nearest = order.first().copied().unwrap_or(0);
+                order.pop();
+                let kept: Vec<score::Frames> = order
+                    .iter()
+                    .filter_map(|index| renders.get(*index).cloned())
+                    .collect();
+                self.noise = score::spread(&kept);
+                self.report.noise = round5(self.noise);
+                self.original = renders.swap_remove(nearest);
+                if self.noise > self.options.score.threshold {
+                    // Every probe would measure the scene's own noise, not
+                    // the control, and the answer would change from run to
+                    // run: say so instead of guessing (D875).
+                    self.report.unstable = true;
+                    log::warn!(
+                        "{}: renders of the original differ by {:.5}, over the {} threshold: \
+                         not a pure function of time, so no control is generated",
+                        self.folder.def.title,
+                        self.noise,
+                        self.options.score.threshold
+                    );
+                    return Ok(Next::Done(Box::new(self.unstable())));
+                }
                 self.start_scoring()?
             }
             Stage::ScoringCompiling {
@@ -948,16 +994,37 @@ impl Job {
                     }));
                 }
                 let rig = self.finish_rig(pending).map_err(GenerateError::Verify)?;
-                Stage::CheckRendering { rig, built, check }
+                Stage::CheckRendering {
+                    rig,
+                    built,
+                    check,
+                    best: None,
+                }
             }
             Stage::CheckRendering {
                 mut rig,
                 built,
                 check,
+                best,
             } => {
                 let frames = rig.render(&[]).map_err(GenerateError::Verify)?;
+                let drawn = score::difference(&self.original, &frames);
+                let (distance, renders) = match best {
+                    Some((smallest, renders)) => (smallest.min(drawn), renders + 1),
+                    None => (drawn, 1),
+                };
+                // Over the limit is drawn again, and the smallest distance
+                // stands: a render a driver got a few pixels wrong is not
+                // the rewrite being unfaithful (D875).
+                if distance > FIDELITY_LIMIT + self.noise && renders < CHECK_RENDERS {
+                    return Ok(Next::Stage(Stage::CheckRendering {
+                        rig,
+                        built,
+                        check,
+                        best: Some((distance, renders)),
+                    }));
+                }
                 drop(rig);
-                let distance = score::difference(&self.original, &frames);
                 return self.checked(*built, check, distance);
             }
             Stage::Ended => return Err(GenerateError::Ended),
@@ -979,16 +1046,29 @@ impl Job {
         Ok(rig)
     }
 
+    /// The scene as it came in, with every candidate marked as not scored
+    /// because the original's own renders disagree (D875).
+    fn unstable(&mut self) -> Generated {
+        for row in &mut self.rows {
+            row.verdict = Verdict::NotScored;
+        }
+        self.untouched()
+    }
+
     /// The scene as it came in, with the verdicts so far.
     fn unchanged(&mut self) -> Next {
+        Next::Done(Box::new(self.untouched()))
+    }
+
+    fn untouched(&mut self) -> Generated {
         let mut report = self.report.clone();
         report.candidates = std::mem::take(&mut self.rows);
-        Next::Done(Box::new(Generated {
+        Generated {
             report,
             sources: self.sources.clone(),
             control_lines: Vec::new(),
             folder: self.folder.clone(),
-        }))
+        }
     }
 
     /// Which candidates to try, and the placeholder names they are tried
