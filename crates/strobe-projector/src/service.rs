@@ -13,7 +13,7 @@
 //! [`Service::start`] runs a thread that:
 //!
 //! 1. refuses to serve without a usable password (`api.password`, at least
-//!    [`crate::config::MIN_PASSWORD`] characters, D516), and says so;
+//!    [`crate::config::SERVING_MIN_PASSWORD`] characters, D516, D904), and says so;
 //! 2. asks [`bind::resolve`] for the address, and waits [`RETRY`] while
 //!    there is none or it is not [`bind::safe`];
 //! 3. binds it, or waits [`RETRY`] when that fails, which is what happens
@@ -47,6 +47,14 @@ pub const RETRY: Duration = Duration::from_secs(15);
 /// How often a listening service checks its address.
 pub const CHECK: Duration = Duration::from_secs(30);
 
+/// How often a listening service runs the full address lookup, which may
+/// start `tailscale` and PowerShell (L-25). Between lookups a cheap local
+/// check, [`address_is_local`], watches the bound address.
+pub const RESOLVE_EVERY: Duration = Duration::from_secs(300);
+
+/// How long [`Service::shutdown`] waits for the supervisor at exit.
+pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(2);
+
 /// How often a followed config file is checked for a change.
 pub const RELOAD: Duration = Duration::from_secs(10);
 
@@ -79,6 +87,12 @@ impl State {
 /// Finds the address to bind; [`bind::resolve`] outside tests.
 pub type Resolver = fn(&Config) -> (Option<Ipv4Addr>, Kind);
 
+/// Whether `ip` is still an address of this machine, checked without
+/// starting a process: a UDP socket binds only to a local address.
+pub fn address_is_local(ip: Ipv4Addr) -> bool {
+    std::net::UdpSocket::bind((ip, 0)).is_ok()
+}
+
 /// The supervisor thread and what it reports.
 #[derive(Debug)]
 pub struct Service {
@@ -95,6 +109,16 @@ impl Service {
 
     /// [`Service::start`] with another address lookup (tests).
     pub fn start_with(shared: Arc<Shared>, resolve: Resolver) -> Self {
+        Self::start_checked(shared, resolve, address_is_local)
+    }
+
+    /// [`Service::start_with`] with the cheap local-address check given
+    /// too (tests).
+    pub fn start_checked(
+        shared: Arc<Shared>,
+        resolve: Resolver,
+        local: fn(Ipv4Addr) -> bool,
+    ) -> Self {
         let state = Arc::new(Mutex::new(State::Waiting("starting".into())));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -102,7 +126,7 @@ impl Service {
             let stop = Arc::clone(&stop);
             thread::Builder::new()
                 .name("projector-service".into())
-                .spawn(move || supervise(&shared, resolve, &state, &stop))
+                .spawn(move || supervise(&shared, resolve, local, &state, &stop))
         };
         let thread = match thread {
             Ok(thread) => Some(thread),
@@ -129,16 +153,36 @@ impl Service {
             .clone()
     }
 
-    /// Stops listening and waits for the supervisor to end.
+    /// Asks the supervisor to stop and returns at once: it may be inside an
+    /// address lookup that starts a process (L-25), and the caller is the
+    /// window's thread. The supervisor closes the page as soon as it
+    /// notices; [`Service::shutdown`] waits for that.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
+        if let Some(thread) = &self.thread {
             thread.thread().unpark();
-            // A join error would mean the thread panicked, and the release
-            // build aborts first; there is nothing left to stop either way.
-            thread.join().ok();
         }
         set(&self.state, State::Stopped);
+    }
+
+    /// [`Service::stop`], then waits up to `limit` for the supervisor to
+    /// end (at exit, so the port is free). Returns whether it ended.
+    pub fn shutdown(&mut self, limit: Duration) -> bool {
+        self.stop();
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        let end = Instant::now() + limit;
+        while !thread.is_finished() {
+            if Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        // A join error would mean the thread panicked, and the release
+        // build aborts first; there is nothing left to stop either way.
+        thread.join().ok();
+        true
     }
 
     /// Runs until the process ends (the headless binary).
@@ -197,7 +241,45 @@ struct Bound {
     mode: crate::config::Bind,
 }
 
-fn supervise(shared: &Arc<Shared>, resolve: Resolver, state: &Mutex<State>, stop: &AtomicBool) {
+/// Decides, each [`CHECK`], whether a listening service must move.
+struct Watch {
+    bound: Bound,
+    resolved_at: Instant,
+}
+
+impl Watch {
+    /// Whether the address, port or bind mode changed. The full lookup runs
+    /// when the bound address is no longer local, the port or mode changed,
+    /// or [`RESOLVE_EVERY`] has passed; otherwise nothing is spawned.
+    fn changed(
+        &mut self,
+        now: &Config,
+        resolve: Resolver,
+        local: fn(Ipv4Addr) -> bool,
+        at: Instant,
+    ) -> bool {
+        if now.api_problem().is_some()
+            || now.api.port != self.bound.port
+            || now.api.bind != self.bound.mode
+        {
+            return true;
+        }
+        let still_local = self.bound.ip.is_some_and(local);
+        if still_local && at.saturating_duration_since(self.resolved_at) < RESOLVE_EVERY {
+            return false;
+        }
+        self.resolved_at = at;
+        resolve(now).0 != self.bound.ip
+    }
+}
+
+fn supervise(
+    shared: &Arc<Shared>,
+    resolve: Resolver,
+    local: fn(Ipv4Addr) -> bool,
+    state: &Mutex<State>,
+    stop: &AtomicBool,
+) {
     while !stop.load(Ordering::Acquire) {
         let config = shared.config();
         if let Some(problem) = config.api_problem() {
@@ -207,7 +289,13 @@ fn supervise(shared: &Arc<Shared>, resolve: Resolver, state: &Mutex<State>, stop
             }
             continue;
         }
+        if let Some(warning) = config.api_warning() {
+            log::warn!("projector page: {warning}");
+        }
         let (ip, kind) = resolve(&config);
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         let Some(ip) = ip.filter(|ip| bind::safe(*ip, &config)) else {
             let shown = ip.map_or_else(|| "none".to_string(), |ip| ip.to_string());
             set(
@@ -223,6 +311,9 @@ fn supervise(shared: &Arc<Shared>, resolve: Resolver, state: &Mutex<State>, stop
             }
             continue;
         };
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
         let address = SocketAddr::from((ip, config.api.port));
         let mut server = match Server::start(address, Arc::clone(shared)) {
             Ok(server) => server,
@@ -245,11 +336,18 @@ fn supervise(shared: &Arc<Shared>, resolve: Resolver, state: &Mutex<State>, stop
                 continue;
             }
         };
+        if stop.load(Ordering::Acquire) {
+            server.stop();
+            break;
+        }
         set(state, State::Listening { address, kind });
-        let bound = Bound {
-            ip: Some(ip),
-            port: config.api.port,
-            mode: config.api.bind,
+        let mut watch = Watch {
+            bound: Bound {
+                ip: Some(ip),
+                port: config.api.port,
+                mode: config.api.bind,
+            },
+            resolved_at: Instant::now(),
         };
         loop {
             if pause(stop, CHECK) {
@@ -257,13 +355,8 @@ fn supervise(shared: &Arc<Shared>, resolve: Resolver, state: &Mutex<State>, stop
                 return;
             }
             let now = shared.config();
-            let current = Bound {
-                ip: resolve(&now).0,
-                port: now.api.port,
-                mode: now.api.bind,
-            };
-            if current != bound || now.api_problem().is_some() {
-                log::warn!("projector page: {bound:?} changed to {current:?}; rebinding");
+            if watch.changed(&now, resolve, local, Instant::now()) {
+                log::warn!("projector page: {:?} changed; rebinding", watch.bound);
                 server.stop();
                 break;
             }
@@ -445,6 +538,76 @@ mod tests {
             "{state:?}"
         );
         assert_eq!(state.url(), None, "no url while waiting");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stable_address_is_looked_up_once_in_five_minutes() -> Result<()> {
+        use std::sync::atomic::AtomicUsize;
+        static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+        fn resolve(_: &Config) -> (Option<Ipv4Addr>, Kind) {
+            LOOKUPS.fetch_add(1, Ordering::SeqCst);
+            (Some(Ipv4Addr::new(10, 1, 10, 155)), Kind::Wifi)
+        }
+        let mut config = Config::default();
+        config.api.password = "stage-left".into();
+        let start = Instant::now();
+        let mut watch = Watch {
+            bound: Bound {
+                ip: Some(Ipv4Addr::new(10, 1, 10, 155)),
+                port: config.api.port,
+                mode: config.api.bind,
+            },
+            resolved_at: start,
+        };
+        // Every 30 s for just under five minutes: still local, no lookup.
+        for tick in 1..10 {
+            let at = start + CHECK * tick;
+            assert!(!watch.changed(&config, resolve, |_| true, at), "stable");
+        }
+        assert_eq!(LOOKUPS.load(Ordering::SeqCst), 0, "no process spawned");
+        assert!(
+            !watch.changed(&config, resolve, |_| true, start + RESOLVE_EVERY),
+            "the five-minute lookup agrees"
+        );
+        assert_eq!(
+            LOOKUPS.load(Ordering::SeqCst),
+            1,
+            "one lookup in five minutes"
+        );
+        // An address that left the machine is looked up at once.
+        assert!(
+            !watch.changed(&config, resolve, |_| false, start + RESOLVE_EVERY + CHECK),
+            "same address after a lookup"
+        );
+        assert_eq!(
+            LOOKUPS.load(Ordering::SeqCst),
+            2,
+            "looked up when not local"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stop_returns_while_a_lookup_is_running() -> Result<()> {
+        fn slow(_: &Config) -> (Option<Ipv4Addr>, Kind) {
+            thread::sleep(Duration::from_secs(3));
+            (None, Kind::Wifi)
+        }
+        let mut service = Service::start_with(shared("stage-left"), slow);
+        thread::sleep(Duration::from_millis(200));
+        let began = Instant::now();
+        service.stop();
+        assert!(
+            began.elapsed() < Duration::from_millis(100),
+            "stop took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(service.state(), State::Stopped, "stopped");
+        assert!(
+            service.shutdown(Duration::from_secs(5)),
+            "the supervisor ends once the lookup returns"
+        );
         Ok(())
     }
 }

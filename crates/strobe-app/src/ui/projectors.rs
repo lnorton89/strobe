@@ -84,7 +84,13 @@ pub fn show(
         units(ui, theme, panel, actions);
     }
     web(ui, theme, panel, actions);
-    connections(ui, theme, panel.form, view.dirty, &view.path, actions);
+    connections(
+        ui,
+        theme,
+        panel.form,
+        (view.dirty, &view.path, &view.warnings),
+        actions,
+    );
 }
 
 /// The chip for a unit's power state.
@@ -277,8 +283,7 @@ fn connections(
     ui: &mut Ui,
     theme: &Palette,
     form: &mut Form,
-    dirty: bool,
-    path: &str,
+    (dirty, path, warnings): (bool, &str, &[String]),
     actions: &mut Vec<Action>,
 ) {
     form::group(ui, theme, "Connections", |group| {
@@ -355,13 +360,17 @@ fn connections(
                 }
             },
         );
-        group.row(
-            Row::new(PASSWORD).description(
-                "What a phone types to open the web page, at least 6 characters. Changing it \
-                 signs every phone out.",
-            ),
-            |ui| secret(ui, theme, &mut form.password, "none: the page stays shut"),
+        let mut password_row = Row::new(PASSWORD).description(
+            "What a phone types to open the web page, at least 8 characters for a new one. \
+             Changing it signs every phone out.",
         );
+        let warnings = warnings.join(" ");
+        if !warnings.is_empty() {
+            password_row = password_row.note(&warnings, theme.warning);
+        }
+        group.row(password_row, |ui| {
+            secret(ui, theme, &mut form.password, "none: the page stays shut");
+        });
         let saved = if dirty {
             "Unsaved changes. Save checks every projector first."
         } else {
