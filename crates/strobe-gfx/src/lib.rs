@@ -43,6 +43,7 @@ pub mod readback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod share;
 pub mod skip;
+pub mod testcard;
 pub mod timing;
 pub mod vr;
 pub mod vr_label;
@@ -59,4 +60,5 @@ pub use player::{
     AudioTextures, FrameInputs, Mouse, Options, PendingPlayer, PlayerError, ScenePlayer,
 };
 pub use post::{Post, PostError};
+pub use testcard::{TestCard, TestCardError};
 pub use timing::GpuTimer;
