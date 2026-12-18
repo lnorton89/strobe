@@ -611,6 +611,19 @@ fn health(
         }
     }
 
+    // Blackout, in the bar's chip group, so it shows in every view (U-14,
+    // D902). Drawn next to the output readout it explains.
+    if model.transport.blackout {
+        widgets::status_chip_over(
+            ui,
+            Icon::Blackout,
+            "Blackout",
+            theme.danger,
+            Some(theme.app),
+        )
+        .on_hover_text("BLACKOUT: the output is dark. Press B to bring it back.");
+    }
+
     let output_level = if model.output_visible {
         Level::Good
     } else {
