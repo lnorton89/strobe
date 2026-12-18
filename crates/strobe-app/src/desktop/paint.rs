@@ -74,7 +74,7 @@ const MAX_CANVAS_GALLEYS: usize = 4 * MAX_GALLEYS;
 /// The format of the encoded body (D874). It is the first four bytes of
 /// every body, and moves whenever [`Frame`] or egui's own serialised types
 /// change, which postcard does not describe: egui's version changing is
-/// one (a test pins [`EPAINT_VERSION`]). A controller refuses a body of
+/// one (a test pins `EPAINT_VERSION`). A controller refuses a body of
 /// another format with a message, rather than reading it as something
 /// else.
 const FORMAT: u32 = 2;
@@ -284,7 +284,7 @@ pub(crate) fn decode(body: &[u8]) -> Result<Frame, Undecodable> {
     decode_sized(body).map(|(frame, _)| frame)
 }
 
-/// [`decode`], and how many bytes the frame inflated to, which is what it
+/// `decode`, and how many bytes the frame inflated to, which is what it
 /// weighs while it waits for the viewer.
 pub(crate) fn decode_sized(body: &[u8]) -> Result<(Frame, usize), Undecodable> {
     let Some((format, body)) = body.split_first_chunk::<4>() else {
