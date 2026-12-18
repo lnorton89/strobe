@@ -43,7 +43,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use strobe_remote::desktop::{ControlLayout, Desktop};
+use strobe_remote::desktop::{ControlLayout, Desktop, MAX_PAINT};
 
 /// The egui texture that holds the font atlas: `TextureId::Managed(0)`.
 const FONT: u64 = 0;
@@ -60,6 +60,33 @@ pub(crate) const MAX_TEXTURE_EDGE: usize = 8192;
 
 /// How many shapes one frame may hold.
 const MAX_SHAPES: usize = 200_000;
+
+/// The most texture pixels the controller keeps in all (D874): 64 million
+/// is 256 MB of RGBA, which is more than the font atlas and every
+/// thumbnail of a real show come to, and bounds what a host could make
+/// this computer hold. Past it the stream starts again.
+const MAX_CANVAS_PIXELS: usize = 64 * 1024 * 1024;
+
+/// The most text layouts the controller keeps (D874): four times what the
+/// host keeps named before it forgets the unused ones ([`MAX_GALLEYS`]).
+const MAX_CANVAS_GALLEYS: usize = 4 * MAX_GALLEYS;
+
+/// The format of the encoded body (D874). It is the first four bytes of
+/// every body, and moves whenever [`Frame`] or egui's own serialised types
+/// change, which postcard does not describe: egui's version changing is
+/// one (a test pins [`EPAINT_VERSION`]). A controller refuses a body of
+/// another format with a message, rather than reading it as something
+/// else.
+const FORMAT: u32 = 2;
+
+/// The epaint version [`FORMAT`] was made for; `Cargo.lock` must agree.
+#[cfg(test)]
+const EPAINT_VERSION: &str = "0.38.0";
+
+/// How many consecutive frames too big for the wire, or that would not
+/// encode, the host tries again after before it stops until the
+/// controller asks anew (D874).
+const MAX_STRIKES: u32 = 3;
 
 /// How many text layouts the host keeps named before it forgets the ones
 /// the current frame does not use. A readout that changes every frame
@@ -215,29 +242,69 @@ pub(crate) enum Piece {
     },
 }
 
-/// Packs a frame for the wire: postcard, then deflate at its fastest.
+/// Packs a frame for the wire: the [`FORMAT`], then postcard deflated at
+/// its fastest.
 pub(crate) fn encode(frame: &Frame) -> Result<Vec<u8>, String> {
     let packed = postcard::to_allocvec(frame).map_err(|e| format!("pack: {e}"))?;
-    let mut out = flate2::write::DeflateEncoder::new(
-        Vec::with_capacity(packed.len() / 3),
-        flate2::Compression::fast(),
-    );
+    let mut head = Vec::with_capacity(4 + packed.len() / 3);
+    head.extend_from_slice(&FORMAT.to_le_bytes());
+    let mut out = flate2::write::DeflateEncoder::new(head, flate2::Compression::fast());
     out.write_all(&packed)
         .map_err(|e| format!("deflate: {e}"))?;
     out.finish().map_err(|e| format!("deflate: {e}"))
 }
 
+/// Why a body did not unpack.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Undecodable {
+    /// The host's [`FORMAT`] is not this one's: a different Strobe version.
+    /// Nothing is read of the rest.
+    Format(u32),
+    /// Damaged or malformed.
+    Bad(String),
+}
+
+impl std::fmt::Display for Undecodable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Format(host) => write!(
+                f,
+                "the host sends paint format {host}, this Strobe reads {FORMAT}"
+            ),
+            Self::Bad(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Undecodable {}
+
 /// Unpacks a frame, refusing one that inflates past [`MAX_INFLATED`].
-pub(crate) fn decode(body: &[u8]) -> Result<Frame, String> {
+#[cfg(test)]
+pub(crate) fn decode(body: &[u8]) -> Result<Frame, Undecodable> {
+    decode_sized(body).map(|(frame, _)| frame)
+}
+
+/// [`decode`], and how many bytes the frame inflated to, which is what it
+/// weighs while it waits for the viewer.
+pub(crate) fn decode_sized(body: &[u8]) -> Result<(Frame, usize), Undecodable> {
+    let Some((format, body)) = body.split_first_chunk::<4>() else {
+        return Err(Undecodable::Bad("the frame has no header".into()));
+    };
+    let format = u32::from_le_bytes(*format);
+    if format != FORMAT {
+        return Err(Undecodable::Format(format));
+    }
     let mut packed = Vec::new();
     flate2::read::DeflateDecoder::new(body)
         .take(MAX_INFLATED + 1)
         .read_to_end(&mut packed)
-        .map_err(|e| format!("inflate: {e}"))?;
+        .map_err(|e| Undecodable::Bad(format!("inflate: {e}")))?;
     if packed.len() as u64 > MAX_INFLATED {
-        return Err("the frame inflates past the limit".into());
+        return Err(Undecodable::Bad("the frame inflates past the limit".into()));
     }
-    postcard::from_bytes(&packed).map_err(|e| format!("unpack: {e}"))
+    let frame =
+        postcard::from_bytes(&packed).map_err(|e| Undecodable::Bad(format!("unpack: {e}")))?;
+    Ok((frame, packed.len()))
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +349,16 @@ impl Streamer {
         let worker = self
             .worker
             .get_or_insert_with(|| Worker::start(desktop.clone()));
+        if worker.take_failed() {
+            // A frame did not encode: the bridge's generation did not
+            // move, so nothing else would have a whole frame made again.
+            self.offered = None;
+        }
+        if worker.stopped_at(generation) {
+            // Frames for this generation failed again and again (D874):
+            // wait for the controller to ask anew rather than loop.
+            return;
+        }
         let screen = ctx.content_rect().size();
         let whole = self.offered != Some(generation);
         let atlas = whole.then(|| ctx.fonts(|fonts| fonts.image()));
@@ -401,6 +478,20 @@ struct Start {
     shadow: HashMap<u64, (Arc<ColorImage>, TextureOptions)>,
 }
 
+impl Start {
+    /// Follows a change egui made to the font atlas after this was taken.
+    fn follow_font(&mut self, change: &ImageDelta) {
+        let ImageData::Color(image) = &change.image;
+        match change.pos {
+            None => {
+                self.atlas = Arc::clone(image);
+                self.atlas_options = change.options;
+            }
+            Some(pos) => blit(Arc::make_mut(&mut self.atlas), pos, image),
+        }
+    }
+}
+
 /// One UI frame for the encoder.
 struct Job {
     generation: u64,
@@ -423,7 +514,21 @@ impl Job {
             *self = later;
             return;
         }
-        self.changes.extend(later.changes);
+        match self.start.as_mut() {
+            // A whole frame sends the atlas as it is when it is made, and
+            // none of the font's changes after (the controller has them in
+            // the atlas): later ones must go into the atlas itself (D874).
+            Some(start) => {
+                for (key, change) in later.changes {
+                    if key == FONT {
+                        start.follow_font(&change);
+                    } else {
+                        self.changes.push((key, change));
+                    }
+                }
+            }
+            None => self.changes.extend(later.changes),
+        }
         self.frees.extend(later.frees);
         self.shapes = later.shapes;
         self.pixels_per_point = later.pixels_per_point;
@@ -442,6 +547,32 @@ struct Worker {
 struct Slot {
     job: Option<Job>,
     stop: bool,
+    /// Frames in a row that were too big for the wire or did not encode.
+    strikes: u32,
+    /// The generation the encoder stopped at after [`MAX_STRIKES`] of them.
+    stopped_at: Option<u64>,
+    /// A frame did not encode, and the bridge's generation did not move.
+    failed: bool,
+}
+
+/// Locks the slot, through a poisoned lock.
+fn locked(slot: &Mutex<Slot>) -> std::sync::MutexGuard<'_, Slot> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Counts a frame that could not go. At [`MAX_STRIKES`] in a row the
+/// encoder stops until the controller asks anew: the generation `next` is
+/// the one the bridge is at now.
+fn strike(slot: &Mutex<Slot>, next: u64, what: &str) {
+    let mut slot = locked(slot);
+    slot.strikes += 1;
+    if slot.strikes >= MAX_STRIKES && slot.stopped_at.is_none() {
+        slot.stopped_at = Some(next);
+        log::error!(
+            "desktop paint: {what}, {} times in a row; stopping until the controller asks again",
+            slot.strikes
+        );
+    }
 }
 
 impl Worker {
@@ -455,6 +586,26 @@ impl Worker {
             log::warn!("desktop paint: the encoder did not start: {error}");
         }
         Self { shared }
+    }
+
+    /// Whether a frame did not encode since the last look.
+    fn take_failed(&self) -> bool {
+        std::mem::take(&mut locked(&self.shared.0).failed)
+    }
+
+    /// Whether the encoder gave up at `generation`. Any other generation
+    /// is a fresh ask, which starts the count again.
+    fn stopped_at(&self, generation: u64) -> bool {
+        let mut slot = locked(&self.shared.0);
+        match slot.stopped_at {
+            Some(at) if at == generation => true,
+            Some(_) => {
+                slot.stopped_at = None;
+                slot.strikes = 0;
+                false
+            }
+            None => false,
+        }
     }
 
     /// Hands over a frame, folding it into one the encoder has not taken.
@@ -503,24 +654,43 @@ fn encode_loop(shared: &(Mutex<Slot>, Condvar), desktop: &Desktop) {
             Some(job) => encoder.frames(job),
             None => encoder.keepalive(),
         };
+        // Frames that all went clear the count of those that did not; a
+        // job with none (one for a generation not started) says nothing.
+        let mut complete = !frames.is_empty();
         for (frame, layout) in frames {
             let Some(generation) = encoder.generation else {
+                complete = false;
                 break;
             };
             match encode(&frame) {
                 Ok(body) => {
+                    let oversize = body.len() > MAX_PAINT;
                     if !desktop.publish_paint(generation, &body, layout) {
                         // The bridge moved on: the next job starts whole.
                         encoder.generation = None;
+                        complete = false;
+                        if oversize {
+                            // The bridge started again for it, so the
+                            // generation is the next one.
+                            strike(slot, generation.wrapping_add(1), "a frame is too big");
+                        }
                         break;
                     }
                 }
                 Err(error) => {
                     log::warn!("desktop paint: a frame did not encode: {error}");
+                    // The bridge's generation did not move: the streamer
+                    // must offer a whole frame again by itself.
+                    locked(slot).failed = true;
                     encoder.generation = None;
+                    complete = false;
+                    strike(slot, generation, "a frame did not encode");
                     break;
                 }
             }
+        }
+        if complete {
+            locked(slot).strikes = 0;
         }
     }
 }
@@ -559,6 +729,7 @@ impl Encoder {
             font_size: job.font_size,
             ..Frame::default()
         };
+        let mut atlas = None;
         if let Some(start) = job.start {
             self.galleys.clear();
             self.this_frame.clear();
@@ -569,9 +740,9 @@ impl Encoder {
             self.last_shapes.clear();
             self.generation = Some(job.generation);
             head.reset = true;
-            head.textures.push((
-                FONT,
-                ImageDelta::full(ImageData::Color(start.atlas), start.atlas_options),
+            atlas = Some(ImageDelta::full(
+                ImageData::Color(start.atlas),
+                start.atlas_options,
             ));
             self.sent.insert(FONT);
         }
@@ -581,6 +752,7 @@ impl Encoder {
             return Vec::new();
         }
         let mut textures = Vec::new();
+        textures.extend(atlas.map(|atlas| (FONT, atlas)));
         for (key, change) in job.changes {
             if key != FONT {
                 let ImageData::Color(image) = &change.image;
@@ -687,9 +859,10 @@ impl Encoder {
         // last frame carries the shapes that use them.
         let mut frames = Vec::new();
         let mut budget = 0;
-        for (key, change) in textures {
-            let bytes =
-                change.image.bytes_per_pixel() * change.image.width() * change.image.height();
+        let bands = textures
+            .into_iter()
+            .flat_map(|(key, change)| in_bands(key, change));
+        for (key, change, bytes) in bands {
             if budget > 0 && budget + bytes > TEXTURE_BUDGET {
                 let carried = Frame {
                     screen: head.screen,
@@ -737,7 +910,7 @@ impl Encoder {
             used,
             wanted,
         } = out;
-        let mut texture = |id: TextureId, wanted: &mut Vec<u64>| match id {
+        let texture = |id: TextureId, wanted: &mut Vec<u64>| match id {
             TextureId::Managed(key) => {
                 wanted.push(key);
                 Some(key)
@@ -798,7 +971,10 @@ impl Encoder {
                     kind: path.stroke.kind,
                 },
                 epaint::ColorMode::UV(_) => {
-                    mesh_piece(Shape::Path(path), tessellator, &mut texture, wanted)
+                    match mesh_piece(Shape::Path(path), tessellator, wanted) {
+                        Some(piece) => piece,
+                        None => return,
+                    }
                 }
             },
             Shape::Text(text) => {
@@ -833,16 +1009,28 @@ impl Encoder {
                     angle: text.angle,
                 }
             }
-            Shape::Mesh(mesh) => Piece::Mesh {
-                texture: texture(mesh.texture_id, wanted),
-                indices: mesh.indices.clone(),
-                vertices: mesh.vertices.clone(),
-            },
+            Shape::Mesh(mesh) => {
+                // A texture that does not travel (the live preview) is
+                // dropped, not read at the controller as the font atlas,
+                // which is what a mesh without a texture means.
+                let TextureId::Managed(key) = mesh.texture_id else {
+                    return;
+                };
+                wanted.push(key);
+                Piece::Mesh {
+                    texture: Some(key),
+                    indices: mesh.indices.clone(),
+                    vertices: mesh.vertices.clone(),
+                }
+            }
             shape @ (Shape::Ellipse(_)
             | Shape::Band(_)
             | Shape::QuadraticBezier(_)
             | Shape::CubicBezier(_)
-            | Shape::Clear(_)) => mesh_piece(shape, tessellator, &mut texture, wanted),
+            | Shape::Clear(_)) => match mesh_piece(shape, tessellator, wanted) {
+                Some(piece) => piece,
+                None => return,
+            },
         };
         pieces.push(Item {
             clip: clip.0,
@@ -850,6 +1038,50 @@ impl Encoder {
             piece,
         });
     }
+}
+
+/// A texture change as pieces that each fit [`TEXTURE_BUDGET`], and what
+/// each weighs. A texture is never split by the frame budget alone, and
+/// one over it would make a frame the wire refuses, again and again
+/// (D874). A whole one goes as an empty texture of its size (which deflate
+/// makes nothing of) and then its rows in bands; a partial one as bands at
+/// its own position.
+fn in_bands(key: u64, change: ImageDelta) -> Vec<(u64, ImageDelta, usize)> {
+    let ImageData::Color(image) = &change.image;
+    let [width, height] = image.resolution();
+    let row = change.image.bytes_per_pixel() * width;
+    let bytes = row * height;
+    if bytes <= TEXTURE_BUDGET || row == 0 || image.pixels().len() != width * height {
+        return vec![(key, change, bytes)];
+    }
+    let rows = (TEXTURE_BUDGET / row).max(1);
+    let [x, y] = change.pos.unwrap_or([0, 0]);
+    let mut out = Vec::new();
+    if change.pos.is_none() {
+        let blank = ColorImage::filled([width, height], Color32::TRANSPARENT);
+        out.push((
+            key,
+            ImageDelta::full(ImageData::Color(Arc::new(blank)), change.options),
+            0,
+        ));
+    }
+    for first in (0..height).step_by(rows) {
+        let count = rows.min(height - first);
+        let Some(pixels) = image.pixels().get(first * width..(first + count) * width) else {
+            break;
+        };
+        let band = ColorImage::new([width, count], pixels.to_vec());
+        out.push((
+            key,
+            ImageDelta::partial(
+                [x, y + first],
+                ImageData::Color(Arc::new(band)),
+                change.options,
+            ),
+            row * count,
+        ));
+    }
+    out
 }
 
 /// What a text layout is keyed by among those the controller has: its job
@@ -874,20 +1106,24 @@ struct Gather<'a> {
     wanted: &'a mut Vec<u64>,
 }
 
-/// Tessellates a shape that does not travel as itself.
+/// Tessellates a shape that does not travel as itself, or `None` when its
+/// texture does not travel either.
 fn mesh_piece(
     shape: Shape,
     tessellator: &mut epaint::Tessellator,
-    texture: &mut impl FnMut(TextureId, &mut Vec<u64>) -> Option<u64>,
     wanted: &mut Vec<u64>,
-) -> Piece {
+) -> Option<Piece> {
     let mut mesh = Mesh::default();
     tessellator.tessellate_shape(shape, &mut mesh);
-    Piece::Mesh {
-        texture: texture(mesh.texture_id, wanted),
+    let TextureId::Managed(key) = mesh.texture_id else {
+        return None;
+    };
+    wanted.push(key);
+    Some(Piece::Mesh {
+        texture: Some(key),
         indices: mesh.indices,
         vertices: mesh.vertices,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -948,20 +1184,27 @@ impl Canvas {
             self.revision = None;
             self.placed = None;
         }
-        for key in frame.frees {
-            self.textures.remove(&key);
-        }
+        let before = (self.font_size, self.pixels_per_point, self.screen);
+        let retextured = !frame.textures.is_empty() || !frame.frees.is_empty();
         for id in frame.forget {
             self.galleys.remove(&id);
         }
+        // As egui does: what is set, then what is freed. A texture changed
+        // and freed in one frame is changed first.
         for (key, change) in frame.textures {
             self.texture(ctx, key, change)?;
+        }
+        for key in frame.frees {
+            self.textures.remove(&key);
         }
         for (id, galley) in frame.galleys {
             if !galley_valid(&galley) {
                 return Err("a text layout is not valid".into());
             }
             self.galleys.insert(id, galley);
+        }
+        if self.galleys.len() > MAX_CANVAS_GALLEYS {
+            return Err("too many text layouts".into());
         }
         if frame.font_size.iter().all(|edge| *edge > 0) {
             self.font_size = frame.font_size;
@@ -975,6 +1218,11 @@ impl Canvas {
             .all(|edge| edge.is_finite() && *edge > 0.0)
         {
             self.screen = frame.screen;
+        }
+        if retextured || before != (self.font_size, self.pixels_per_point, self.screen) {
+            // What the placed meshes were made from changed, though no
+            // shape did.
+            self.placed = None;
         }
         if let Some(shapes) = frame.shapes {
             match shapes {
@@ -1033,6 +1281,15 @@ impl Canvas {
                 image.pixels().len()
             ));
         }
+        let others: usize = self
+            .textures
+            .iter()
+            .filter(|(other, _)| **other != key)
+            .map(|(_, (_, [w, h]))| w * h)
+            .sum();
+        if change.pos.is_none() && !pixels_fit(others, [width, height]) {
+            return Err("the textures hold too many pixels".into());
+        }
         match change.pos {
             None => match self.textures.get_mut(&key) {
                 Some((handle, size)) => {
@@ -1052,7 +1309,9 @@ impl Canvas {
                 let Some((handle, [full_width, full_height])) = self.textures.get_mut(&key) else {
                     return Err("a change to a texture never sent".into());
                 };
-                if x + width > *full_width || y + height > *full_height {
+                let fits = x.checked_add(width).is_some_and(|end| end <= *full_width)
+                    && y.checked_add(height).is_some_and(|end| end <= *full_height);
+                if !fits {
                     return Err("a texture change outside its texture".into());
                 }
                 handle.set_partial([x, y], Arc::clone(image), change.options);
@@ -1239,6 +1498,14 @@ impl Canvas {
             }
         })
     }
+}
+
+/// Whether a texture of `size` fits beside `others` pixels already held.
+fn pixels_fit(others: usize, size: [usize; 2]) -> bool {
+    size[0]
+        .checked_mul(size[1])
+        .and_then(|pixels| pixels.checked_add(others))
+        .is_some_and(|total| total <= MAX_CANVAS_PIXELS)
 }
 
 /// Whether a layout from the host can be tessellated without reading past
@@ -1682,5 +1949,335 @@ mod tests {
                 .all(|(frame, _)| frame.textures.iter().all(|(key, _)| *key != 5)),
             "and not again"
         );
+    }
+
+    /// What the controller's egui holds for texture `key` after `canvas`
+    /// applied frames to it: its own texture manager's changes replayed.
+    fn held(ctx: &egui::Context, canvas: &Canvas, key: u64) -> Result<ColorImage> {
+        let id = canvas
+            .textures
+            .get(&key)
+            .map(|(handle, _)| handle.id())
+            .ok_or_else(|| anyhow::anyhow!("the controller has no texture {key}"))?;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let mut image: Option<ColorImage> = None;
+        for (set, changes) in &output.textures_delta.set {
+            if *set != id {
+                continue;
+            }
+            for change in changes {
+                let ImageData::Color(part) = &change.image;
+                match (&mut image, change.pos) {
+                    (Some(whole), Some(pos)) => blit(whole, pos, part),
+                    (slot, _) => *slot = Some((**part).clone()),
+                }
+            }
+        }
+        output.textures_delta.clear();
+        image.ok_or_else(|| anyhow::anyhow!("no change reached texture {key}"))
+    }
+
+    #[test]
+    fn a_texture_over_the_budget_goes_in_bands_that_each_fit_the_wire() -> Result<()> {
+        let host = egui::Context::default();
+        let output = pass(&host, "Strobe");
+        // An atlas of noise, which deflate cannot shrink.
+        let mut seed: u32 = 0x9e37_79b9;
+        let pixels: Vec<Color32> = (0..2048 * 2048)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let [r, g, b, a] = seed.to_le_bytes();
+                Color32::from_rgba_premultiplied(r, g, b, a)
+            })
+            .collect();
+        let atlas = Arc::new(ColorImage::new([2048, 2048], pixels));
+        let mut whole = job(&host, &output, 1, true);
+        if let Some(start) = whole.start.as_mut() {
+            start.atlas = Arc::clone(&atlas);
+        }
+        let mut encoder = Encoder::default();
+        let frames = encoder.frames(whole);
+        assert!(frames.len() > 4, "many frames: {}", frames.len());
+        assert!(
+            frames.first().is_some_and(|(frame, _)| frame.reset),
+            "the first starts the stream"
+        );
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        for (frame, _) in &frames {
+            let body = encode(frame).map_err(anyhow::Error::msg)?;
+            assert!(
+                body.len() <= MAX_PAINT,
+                "a frame of {} bytes is past the wire's {MAX_PAINT}",
+                body.len()
+            );
+        }
+        deliver(&controller, &mut canvas, frames)?;
+        let held = held(&controller, &canvas, FONT)?;
+        assert!(
+            held.pixels() == atlas.pixels() && held.resolution() == atlas.resolution(),
+            "the controller ends with the host's atlas"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_change_past_the_end_of_the_address_space_is_refused() -> Result<()> {
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let image = Arc::new(ColorImage::new([4, 4], vec![Color32::WHITE; 16]));
+        let whole = Frame {
+            textures: vec![(
+                7,
+                ImageDelta::full(ImageData::Color(Arc::clone(&image)), TextureOptions::LINEAR),
+            )],
+            ..Frame::default()
+        };
+        canvas
+            .apply(&controller, 1, whole)
+            .map_err(anyhow::Error::msg)?;
+        for pos in [[usize::MAX - 1, 0], [0, usize::MAX - 1]] {
+            let wrapped = Frame {
+                textures: vec![(
+                    7,
+                    ImageDelta::partial(
+                        pos,
+                        ImageData::Color(Arc::clone(&image)),
+                        TextureOptions::LINEAR,
+                    ),
+                )],
+                ..Frame::default()
+            };
+            assert!(
+                canvas.apply(&controller, 2, wrapped).is_err(),
+                "a position that wraps is outside the texture: {pos:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_font_change_folded_into_a_pending_whole_frame_still_reaches_the_controller() -> Result<()>
+    {
+        let host = egui::Context::default();
+        let output = pass(&host, "Strobe");
+        let mut whole = job(&host, &output, 1, true);
+        let mut expected = whole
+            .start
+            .as_ref()
+            .map(|start| (*start.atlas).clone())
+            .ok_or_else(|| anyhow::anyhow!("a start"))?;
+        let patch = Arc::new(ColorImage::new([2, 2], vec![Color32::RED; 4]));
+        let mut later = job(&host, &output, 1, false);
+        later.changes = vec![(
+            FONT,
+            ImageDelta::partial(
+                [1, 1],
+                ImageData::Color(Arc::clone(&patch)),
+                TextureOptions::LINEAR,
+            ),
+        )];
+        whole.then(later);
+        blit(&mut expected, [1, 1], &patch);
+        let mut encoder = Encoder::default();
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        deliver(&controller, &mut canvas, encoder.frames(whole))?;
+        let held = held(&controller, &canvas, FONT)?;
+        assert!(
+            held.pixels() == expected.pixels(),
+            "the atlas the controller ends with has the later change"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_and_a_free_of_one_texture_in_one_frame_apply_in_egui_s_order() -> Result<()> {
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let image = Arc::new(ColorImage::new([4, 4], vec![Color32::WHITE; 16]));
+        let whole = Frame {
+            textures: vec![(
+                9,
+                ImageDelta::full(ImageData::Color(Arc::clone(&image)), TextureOptions::LINEAR),
+            )],
+            ..Frame::default()
+        };
+        canvas
+            .apply(&controller, 1, whole)
+            .map_err(anyhow::Error::msg)?;
+        let both = Frame {
+            textures: vec![(
+                9,
+                ImageDelta::partial([0, 0], ImageData::Color(image), TextureOptions::LINEAR),
+            )],
+            frees: vec![9],
+            ..Frame::default()
+        };
+        canvas
+            .apply(&controller, 2, both)
+            .map_err(anyhow::Error::msg)?;
+        assert!(
+            !canvas.textures.contains_key(&9),
+            "the texture is freed after it was changed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_texture_that_does_not_travel_on_a_mesh_is_dropped_not_drawn_as_the_font() {
+        let host = egui::Context::default();
+        let output = pass(&host, "Strobe");
+        let mut encoder = Encoder::default();
+        encoder.frames(job(&host, &output, 1, true));
+        let mut with_preview = job(&host, &output, 1, false);
+        with_preview.changes.clear();
+        with_preview.shapes.push(ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            transform_after_tessellation: TSTransform::IDENTITY,
+            shape: Shape::mesh(Mesh::with_texture(TextureId::User(3))),
+        });
+        assert!(
+            encoder.frames(with_preview).is_empty(),
+            "a mesh of a user texture adds nothing the controller could draw"
+        );
+    }
+
+    #[test]
+    fn a_change_to_what_the_meshes_were_placed_from_drops_the_placement() -> Result<()> {
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let first = Frame {
+            screen: [400.0, 300.0],
+            pixels_per_point: 1.0,
+            shapes: Some(Shapes::All(Vec::new())),
+            ..Frame::default()
+        };
+        canvas
+            .apply(&controller, 1, first)
+            .map_err(anyhow::Error::msg)?;
+        canvas.placed = Some((Rect::ZERO, 1));
+        canvas
+            .apply(&controller, 2, Frame::default())
+            .map_err(anyhow::Error::msg)?;
+        assert!(canvas.placed.is_some(), "an empty frame changes nothing");
+        let rescaled = Frame {
+            pixels_per_point: 2.0,
+            ..Frame::default()
+        };
+        canvas
+            .apply(&controller, 3, rescaled)
+            .map_err(anyhow::Error::msg)?;
+        assert!(
+            canvas.placed.is_none(),
+            "a new scale with no new shapes places again"
+        );
+        canvas.placed = Some((Rect::ZERO, 1));
+        let freed = Frame {
+            frees: vec![4],
+            ..Frame::default()
+        };
+        canvas
+            .apply(&controller, 4, freed)
+            .map_err(anyhow::Error::msg)?;
+        assert!(canvas.placed.is_none(), "a texture freed places again");
+        Ok(())
+    }
+
+    #[test]
+    fn the_controller_holds_bounded_layouts_and_pixels() -> Result<()> {
+        assert!(pixels_fit(0, [8192, 4096]), "a big atlas fits alone");
+        assert!(
+            !pixels_fit(MAX_CANVAS_PIXELS, [1, 1]),
+            "none fit beside a full canvas"
+        );
+        assert!(!pixels_fit(0, [usize::MAX, 2]), "a product that wraps");
+        let host = egui::Context::default();
+        let output = pass(&host, "Strobe");
+        let galley = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) => Some(Arc::clone(&text.galley)),
+                Shape::Noop
+                | Shape::Vec(_)
+                | Shape::Circle(_)
+                | Shape::Ellipse(_)
+                | Shape::LineSegment { .. }
+                | Shape::Path(_)
+                | Shape::Band(_)
+                | Shape::Rect(_)
+                | Shape::Mesh(_)
+                | Shape::QuadraticBezier(_)
+                | Shape::CubicBezier(_)
+                | Shape::Callback(_)
+                | Shape::Clear(_) => None,
+            })
+            .ok_or_else(|| anyhow::anyhow!("a text shape"))?;
+        let many = Frame {
+            galleys: (0..=MAX_CANVAS_GALLEYS as u32)
+                .map(|id| (id, Arc::clone(&galley)))
+                .collect(),
+            ..Frame::default()
+        };
+        assert!(
+            Canvas::default().apply(&controller(), 1, many).is_err(),
+            "more layouts than a host keeps named is refused"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_of_another_format_is_named_as_that_and_not_read() -> Result<()> {
+        let mut body = encode(&Frame::default()).map_err(anyhow::Error::msg)?;
+        assert!(decode(&body).is_ok(), "this format reads");
+        body[0] = body[0].wrapping_add(1);
+        assert!(
+            matches!(decode(&body), Err(Undecodable::Format(host)) if host != FORMAT),
+            "another format is refused as a different version"
+        );
+        assert!(
+            matches!(decode(&[1]), Err(Undecodable::Bad(_))),
+            "a stub is just damaged"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_format_number_is_made_for_the_epaint_this_is_built_with() -> Result<()> {
+        let lock = include_str!("../../../../Cargo.lock");
+        let mut lines = lock.lines();
+        let mut found = None;
+        while let Some(line) = lines.next() {
+            if line == "name = \"epaint\"" {
+                found = lines.next().map(str::to_owned);
+                break;
+            }
+        }
+        assert_eq!(
+            found.as_deref(),
+            Some(format!("version = \"{EPAINT_VERSION}\"").as_str()),
+            "egui's serialised types changed with epaint: bump FORMAT and EPAINT_VERSION (D874)"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn frames_that_keep_failing_stop_the_encoder_until_the_controller_asks_again() {
+        let worker = Worker {
+            shared: Arc::new((Mutex::new(Slot::default()), Condvar::new())),
+        };
+        for _ in 0..MAX_STRIKES {
+            assert!(!worker.stopped_at(7), "not yet");
+            strike(&worker.shared.0, 7, "a frame is too big");
+        }
+        assert!(worker.stopped_at(7), "stopped at the generation it gave up");
+        assert!(!worker.stopped_at(8), "a new ask starts again");
+        assert_eq!(locked(&worker.shared.0).strikes, 0, "with a clean count");
+        locked(&worker.shared.0).failed = true;
+        assert!(worker.take_failed(), "a failed encode is noticed once");
+        assert!(!worker.take_failed(), "and then not again");
     }
 }
