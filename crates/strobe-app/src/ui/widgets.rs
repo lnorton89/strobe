@@ -635,7 +635,10 @@ pub fn select_with_placeholder<T: PartialEq + Clone>(
     width: f32,
     placeholder: &str,
 ) -> Response {
+    // Outlined like the text fields beside it in a row (UI_REVIEW grammar):
+    // one border shape for every box that takes a value.
     let mut select = egui_material3::MaterialSelect::for_value(current)
+        .variant(egui_material3::SelectVariant::Outlined)
         .id_salt(id)
         .width(width)
         .options(options.iter().map(|(value, label)| (value.clone(), *label)));
@@ -775,6 +778,26 @@ pub fn status_chip_over(
     color: Rgb,
     plate: Option<Rgb>,
 ) -> Response {
+    chip_over(ui, icon, text, color, plate, Sense::hover())
+}
+
+/// [`status_chip_over`] that can be clicked: the same pill, so a button
+/// beside a status chip over a picture matches it in height and fill and
+/// reads on any picture (a bare outlined button washed out on a bright one).
+pub fn chip_button_over(ui: &mut Ui, icon: Icon, text: &str, color: Rgb, plate: Rgb) -> Response {
+    let response = chip_over(ui, icon, text, color, Some(plate), Sense::click());
+    focus_ring(ui, &response, CornerRadius::same(RADIUS));
+    in_view(response).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn chip_over(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    color: Rgb,
+    plate: Option<Rgb>,
+    sense: Sense,
+) -> Response {
     /// How strongly the status colour tints the pill: a wash behind text
     /// drawn in the same hue at full strength.
     const TINT: u8 = 38;
@@ -787,7 +810,7 @@ pub fn status_chip_over(
         galley.size().x + glyph + SPACE_XS + SPACE_SM * 2.0,
         galley.size().y + SPACE_XS * 1.5,
     );
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     let painter = ui.painter();
     if let Some(plate) = plate {
         painter.rect_filled(
@@ -796,10 +819,15 @@ pub fn status_chip_over(
             theme::translucent(plate, 224),
         );
     }
+    let tint = if sense.senses_click() && response.hovered() {
+        TINT * 2
+    } else {
+        TINT
+    };
     painter.rect_filled(
         rect,
         CornerRadius::same(RADIUS),
-        theme::translucent(color, TINT),
+        theme::translucent(color, tint),
     );
     icons::paint(
         painter,

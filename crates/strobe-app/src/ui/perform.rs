@@ -355,7 +355,16 @@ fn badges(
             if let Some(words) = words {
                 widgets::status_chip_over(ui, Icon::Output, words, theme.text, Some(theme.app));
             }
-            if offer && widgets::button(ui, theme, None, "Show output").clicked() {
+            if offer
+                && widgets::chip_button_over(
+                    ui,
+                    Icon::Fullscreen,
+                    "Show output",
+                    theme.accent,
+                    theme.app,
+                )
+                .clicked()
+            {
                 actions.push(Action::SetOutputVisible(true));
             }
         });

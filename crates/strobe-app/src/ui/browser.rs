@@ -487,8 +487,8 @@ fn count_label(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, brief: bool)
 /// "Search n...".
 fn search_hint(width: f32) -> &'static str {
     /// The widths the longer hints need: the icon, the padding and the text.
-    const FULL: f32 = 330.0;
-    const SHORT: f32 = 215.0;
+    const FULL: f32 = 400.0;
+    const SHORT: f32 = 300.0;
     if width >= FULL {
         "Search names, authors and tags   Ctrl+F"
     } else if width >= SHORT {

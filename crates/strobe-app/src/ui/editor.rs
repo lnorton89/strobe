@@ -252,7 +252,10 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     let mut selected = doc.active;
     let mut tabs = egui_material3::MaterialTabs::secondary(&mut selected)
         .id_salt("editor-tabs")
-        .scrollable();
+        .scrollable()
+        // The first tab starts at the card's left edge, over the file name
+        // and the code box, not M3's 52 dp scroll inset.
+        .edge_padding(0.0);
     for tab in &doc.tabs {
         let label = if tab.is_dirty() {
             format!("{} \u{2022}", tab.file)

@@ -63,11 +63,6 @@ pub const MAX_MACROS: usize = 6;
 /// The narrowest a macro cell is, in points.
 const CELL_WIDTH: f32 = 168.0;
 
-/// The widest a macro cell grows to when a few of them share a wide strip:
-/// a fader this long is still one movement of the hand, and three cards no
-/// longer sit at the left of an empty bar (UI_REVIEW, Play).
-const CELL_WIDEST: f32 = 360.0;
-
 /// The least a card's value bar is drawn, in points.
 const BAR_LEAST: f32 = 16.0;
 
@@ -82,15 +77,16 @@ pub fn cells_that_fit(width: f32, gap: f32) -> usize {
     (((width + gap) / (CELL_WIDTH + gap)).floor() as usize).clamp(1, MAX_MACROS)
 }
 
-/// How wide each of `count` cells is in `width`: they share it, between
-/// [`CELL_WIDTH`] and [`CELL_WIDEST`]. More cells than fit keep the
-/// narrowest width and scroll.
+/// How wide each of `count` cells is in `width`: they share all of it, so
+/// the strip spans the bar as the empty strip does (a capped cell left
+/// 480 points dead before BLACKOUT at 1600 wide). More cells than fit keep
+/// the narrowest width ([`CELL_WIDTH`]) and scroll.
 pub fn cell_width(width: f32, gap: f32, count: usize) -> f32 {
     if !width.is_finite() || count == 0 {
         return CELL_WIDTH;
     }
     let count = count as f32;
-    ((width - gap * (count - 1.0)) / count).clamp(CELL_WIDTH, CELL_WIDEST)
+    ((width - gap * (count - 1.0)) / count).max(CELL_WIDTH)
 }
 
 /// The first `count` controls of the bank, in declaration order.
@@ -1003,15 +999,16 @@ mod tests {
     }
 
     #[test]
-    fn a_few_cells_share_a_wide_strip_up_to_a_cap() {
+    fn a_few_cells_share_the_whole_strip() {
         let gap = 8.0;
+        let three = cell_width(1580.0, gap, 3);
         assert!(
-            (cell_width(1580.0, gap, 3) - CELL_WIDEST).abs() < f32::EPSILON,
-            "three cards in a 1600 window grow to the cap"
+            (three * 3.0 + gap * 2.0 - 1580.0).abs() < 1e-3,
+            "{three}: three cards in a 1600 window span the strip"
         );
         let two = cell_width(600.0, gap, 2);
         assert!(
-            two > CELL_WIDTH && two < CELL_WIDEST,
+            two > CELL_WIDTH && (two * 2.0 + gap - 600.0).abs() < 1e-3,
             "{two}: two share 600"
         );
         assert!(
