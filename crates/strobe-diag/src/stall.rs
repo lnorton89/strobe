@@ -262,6 +262,10 @@ fn watch_loop() {
                 );
             }
         }
+        // Only the sleep is timed for the suspend check: a dump that took
+        // this thread twenty seconds is not a machine that slept, and must
+        // not forgive the stall and lose its recovery line.
+        last = Instant::now();
     }
 }
 
