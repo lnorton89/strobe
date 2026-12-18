@@ -456,6 +456,7 @@ struct Session<'a> {
     /// The scene preview last sent (D878), and the buffer it is built in.
     desk_preview_revision: Option<u64>,
     desk_preview_out: Vec<u8>,
+    desk_preview_pace: PreviewPace,
     /// This connection asked for the performance feed (D567), and the
     /// sample last sent on it.
     perf_open: bool,
@@ -541,6 +542,7 @@ impl<'a> Session<'a> {
             paint_out: Vec::new(),
             desk_preview_revision: None,
             desk_preview_out: Vec::new(),
+            desk_preview_pace: PreviewPace::default(),
             perf_open: false,
             perf_revision: None,
             show_watch: None,
@@ -1239,7 +1241,7 @@ impl<'a> Session<'a> {
     /// waiting, never before them. It is one slot the encoder overwrites,
     /// so a slow connection costs it pictures, not the paint stream.
     fn push_desktop_preview(&mut self) -> Result<(), End> {
-        if !self.paint_open {
+        if !self.paint_open || !self.desk_preview_pace.due(Instant::now()) {
             return Ok(());
         }
         let mut out = std::mem::take(&mut self.desk_preview_out);
@@ -1249,12 +1251,17 @@ impl<'a> Session<'a> {
             &mut out,
         );
         let result = if taken {
-            ws::write_binary(&mut self.stream, &out).map_err(|error| {
+            let started = Instant::now();
+            let written = ws::write_binary(&mut self.stream, &out).map_err(|error| {
                 if http::timed_out(&error) {
                     log::warn!("remote: {} is not reading; dropped", self.peer);
                 }
                 End::Gone
-            })
+            });
+            if written.is_ok() {
+                self.desk_preview_pace.wrote(started, started.elapsed());
+            }
+            written
         } else {
             Ok(())
         };
@@ -1900,5 +1907,70 @@ mod tests {
             "a peer's close and the answer are both named: {both}"
         );
         Ok(())
+    }
+}
+
+/// How the scene preview adapts to its link (D917): each write is timed, a
+/// slow one pushes the next preview further out (halving its rate, up to a
+/// stop of a few seconds between pictures) and a fast one eases back. The
+/// paint stream and the session are never slowed by it.
+#[derive(Debug, Default)]
+struct PreviewPace {
+    /// Slow writes in a row, net of fast ones; the delay doubles per step.
+    slow: u32,
+    /// No preview is sent before this.
+    not_before: Option<Instant>,
+}
+
+impl PreviewPace {
+    /// A write slower than this says the link is struggling.
+    const SLOW: Duration = Duration::from_millis(150);
+    /// The delay after a slow write, per step, before doubling.
+    const STEP: Duration = Duration::from_millis(100);
+    /// Most doublings: 100 ms << 5 is 3.2 s between pictures.
+    const MAX_STEPS: u32 = 5;
+
+    /// Whether a preview may be sent at `now`.
+    fn due(&self, now: Instant) -> bool {
+        self.not_before.is_none_or(|at| now >= at)
+    }
+
+    /// Records a write that began at `started` and took `took`.
+    fn wrote(&mut self, started: Instant, took: Duration) {
+        if took >= Self::SLOW {
+            self.slow = (self.slow + 1).min(Self::MAX_STEPS);
+            self.not_before = Some(started + took + Self::STEP * (1 << self.slow));
+        } else {
+            self.slow = self.slow.saturating_sub(1);
+            self.not_before = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod preview_pace_tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_link_drops_the_preview_rate_and_a_fast_one_restores_it() {
+        let mut pace = PreviewPace::default();
+        let t0 = Instant::now();
+        assert!(pace.due(t0), "the first preview goes");
+        pace.wrote(t0, Duration::from_millis(400));
+        assert!(!pace.due(t0 + Duration::from_millis(500)), "backed off");
+        let first = pace.not_before;
+        pace.wrote(t0, Duration::from_millis(400));
+        assert!(
+            pace.not_before > first,
+            "a second slow write backs off more"
+        );
+        for _ in 0..20 {
+            pace.wrote(t0, Duration::from_secs(1));
+        }
+        assert_eq!(pace.slow, PreviewPace::MAX_STEPS, "the back-off is bounded");
+        for _ in 0..PreviewPace::MAX_STEPS {
+            pace.wrote(t0, Duration::from_millis(5));
+        }
+        assert!(pace.due(t0), "fast writes lift it");
     }
 }

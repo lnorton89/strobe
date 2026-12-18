@@ -2165,6 +2165,7 @@ fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
     let mut resuming = false;
     loop {
         let mut pictured = false;
+        let began = Instant::now();
         let ended = control(link, (inputs, edits), &mut pictured, resuming);
         // However the connection ended, its socket closes now. The
         // interrupter in the slot is a second handle on it, so dropping the
@@ -2222,11 +2223,7 @@ fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
         // not enough: a host that pairs this laptop and then refuses it the
         // lease (another controller holds it) would otherwise be asked again
         // every second for the whole show.
-        attempt = if pictured {
-            1
-        } else {
-            attempt.saturating_add(1)
-        };
+        attempt = next_attempt(attempt, pictured, began.elapsed());
         if link.trust.is_none() {
             if attempt > APPROVED_RETRIES {
                 end(
@@ -2272,6 +2269,59 @@ fn work(link: &Link, inputs: &Receiver<Input>, edits: &Receiver<ControlEdit>) {
         while edits.try_recv().is_ok() {}
     }
 }
+
+/// A session must live this long for its picture to start the retry
+/// schedule again (D918).
+const LIVED_ENOUGH: Duration = Duration::from_secs(30);
+
+/// The retry attempt after a connection ended. One that showed a picture
+/// and then lived [`LIVED_ENOUGH`] starts again at 1; a host that drops
+/// every session after its first frame keeps counting, so the waits grow
+/// and an approved controller stops (D918).
+fn next_attempt(attempt: u32, pictured: bool, lived: Duration) -> u32 {
+    if pictured && lived >= LIVED_ENOUGH {
+        1
+    } else {
+        attempt.saturating_add(1)
+    }
+}
+
+/// Whether the host may set this computer's clipboard after `sent`: only a
+/// batch with Copy, Cut or a key press with the command modifier asks for
+/// it, not pointer moves (L-21).
+fn opens_clipboard(sent: &[Input]) -> bool {
+    sent.iter().any(|input| match input {
+        Input::Copy {} | Input::Cut {} => true,
+        Input::Key {
+            down: true,
+            modifiers,
+            ..
+        } => modifiers.ctrl || modifiers.mac_cmd,
+        Input::Move { .. }
+        | Input::Button { .. }
+        | Input::Scroll { .. }
+        | Input::Key { .. }
+        | Input::Text { .. }
+        | Input::Paste { .. }
+        | Input::Reset {} => false,
+    })
+}
+
+/// Whether a host's controls are within what one show has: banks and
+/// controls per bank are capped on receipt (L-21).
+fn banks_sized(banks: &[SyncedBank]) -> bool {
+    banks.len() <= MAX_SYNCED_BANKS
+        && banks.iter().all(|bank| {
+            bank.values.len() <= strobe_remote::desktop::MAX_SYNCED_CONTROLS
+                && bank
+                    .defs
+                    .as_ref()
+                    .is_none_or(|defs| defs.len() <= strobe_remote::desktop::MAX_SYNCED_CONTROLS)
+        })
+}
+
+/// Most banks the controller takes in one message (L-21).
+const MAX_SYNCED_BANKS: usize = 64;
 
 /// How many times an approved desktop tries to come back before it says so
 /// and offers Reconnect: 1, 2, 4 and 8 s, then 15 s, about two minutes.
@@ -2549,14 +2599,24 @@ fn control(
                     screen,
                     rows,
                 } => {
+                    let layout = ControlLayout { screen, rows };
+                    // The host applies this to itself before sending; the
+                    // controller does not trust it to have (L-21).
+                    if !layout.valid() {
+                        log::warn!("desktop controller: an invalid control layout was dropped");
+                        continue;
+                    }
                     let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
-                    view.layouts
-                        .push_back((revision, ControlLayout { screen, rows }));
+                    view.layouts.push_back((revision, layout));
                     while view.layouts.len() > LAYOUTS_KEPT {
                         view.layouts.pop_front();
                     }
                 }
                 ServerMessage::DesktopControls { revision, banks } => {
+                    if !banks_sized(&banks) {
+                        log::warn!("desktop controller: oversized controls were dropped");
+                        continue;
+                    }
                     controls.seen = true;
                     let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
                     let banks = with_definitions(banks, view.controls.as_ref());
@@ -2758,10 +2818,12 @@ fn control(
         if authenticated && now >= next_send {
             next_batch(&mut pending, inputs, paused, &mut batch)?;
             if !batch.is_empty() {
-                connection.send(&ClientMessage::DesktopInput {
-                    events: std::mem::take(&mut batch),
-                })?;
-                last_input = Some(now);
+                let sent = std::mem::take(&mut batch);
+                let opens = opens_clipboard(&sent);
+                connection.send(&ClientMessage::DesktopInput { events: sent })?;
+                if opens {
+                    last_input = Some(now);
+                }
                 link.input_sent(now);
                 // A host that sends its controls also takes input faster
                 // from the desktop holding its lease (D513); an older one
@@ -4877,6 +4939,31 @@ mod tests {
     }
 
     #[test]
+    fn five_two_second_sessions_give_growing_waits_and_an_approved_one_stops() {
+        let short = Duration::from_secs(2);
+        let mut attempt = 0;
+        let mut waits = Vec::new();
+        for _ in 0..5 {
+            attempt = next_attempt(attempt, true, short);
+            waits.push(trusted::backoff(attempt));
+        }
+        assert!(
+            waits.windows(2).all(|pair| pair[1] >= pair[0]) && waits[4] > waits[0],
+            "waits grow: {waits:?}"
+        );
+        for _ in 0..APPROVED_RETRIES {
+            attempt = next_attempt(attempt, true, short);
+        }
+        assert!(attempt > APPROVED_RETRIES, "an approved controller stops");
+        assert_eq!(
+            next_attempt(7, true, Duration::from_secs(31)),
+            1,
+            "a session that lived starts again"
+        );
+        assert_eq!(next_attempt(7, false, LIVED_ENOUGH), 8, "no picture counts");
+    }
+
+    #[test]
     fn the_wrong_trust_file_is_refused_once_and_says_why_without_retrying() -> Result<()> {
         let scratch = Scratch::new("wrong")?;
         let host_file = scratch.0.join("host.trust");
@@ -6215,6 +6302,176 @@ mod tests {
                     "the slider moves on a drag after the button was clicked (drawn {drawn}): {moved:?}"
                 );
             }
+            Ok(())
+        }
+
+        /// L-19 experiment (b): a tap on the row, which opens the value
+        /// bar's number entry a moment later, then a drag.
+        #[test]
+        fn a_drag_after_a_tap_on_the_row_and_a_wait_still_moves_it() -> Result<()> {
+            for drawn in [false, true] {
+                let ctx = egui::Context::default();
+                let (mut viewer, edits, _sent, at) =
+                    viewer_with_rows(&ctx, drawn, &[FADE], vec![row()])?;
+                drag(&mut viewer, &ctx, at, at);
+                edits.try_iter().for_each(drop);
+                let to = at + Vec2::new(40.0, 0.0);
+                drag(&mut viewer, &ctx, at, to);
+                let moved: Vec<ControlEdit> = edits.try_iter().collect();
+                assert!(
+                    !moved.is_empty(),
+                    "a drag after a tap and a wait moves the row (drawn {drawn})"
+                );
+            }
+            Ok(())
+        }
+
+        /// L-19 experiment (a): the host's layout and controls are replaced
+        /// between the two drags, and the picture's revision moves on.
+        #[test]
+        fn a_drag_after_the_rows_and_controls_are_replaced_still_moves_it() -> Result<()> {
+            for drawn in [false, true] {
+                let ctx = egui::Context::default();
+                let (mut viewer, edits, _sent, at) =
+                    viewer_with_rows(&ctx, drawn, &[FADE], vec![row()])?;
+                let to = at + Vec2::new(40.0, 0.0);
+                drag(&mut viewer, &ctx, at, to);
+                edits.try_iter().for_each(drop);
+                {
+                    let mut view = view_of(&viewer);
+                    view.controls = Some((2, smooth_bank(0.4)?));
+                    view.layouts.push_back((
+                        2,
+                        ControlLayout {
+                            screen: [640.0, 360.0],
+                            rows: vec![row()],
+                        },
+                    ));
+                }
+                rows_pass(&mut viewer, &ctx, Vec::new());
+                drag(&mut viewer, &ctx, to, at);
+                let moved: Vec<ControlEdit> = edits.try_iter().collect();
+                assert!(
+                    !moved.is_empty(),
+                    "the second drag moves the row after a replacement (drawn {drawn})"
+                );
+            }
+            Ok(())
+        }
+
+        /// L-19 experiment (c): a slow pass holds the whole press, move and
+        /// release at once. egui reads that as a click, not a drag, so the
+        /// row does not move; what matters is that the next drag does.
+        #[test]
+        fn a_press_move_and_release_in_one_pass_does_not_stick_the_row() -> Result<()> {
+            for drawn in [false, true] {
+                let ctx = egui::Context::default();
+                let (mut viewer, edits, _sent, at) =
+                    viewer_with_rows(&ctx, drawn, &[FADE], vec![row()])?;
+                let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let to = at + Vec2::new(40.0, 0.0);
+                rows_pass(&mut viewer, &ctx, vec![Event::PointerMoved(at)]);
+                rows_pass(
+                    &mut viewer,
+                    &ctx,
+                    vec![button(at, true), Event::PointerMoved(to), button(to, false)],
+                );
+                for _ in 0..90 {
+                    rows_pass(&mut viewer, &ctx, Vec::new());
+                }
+                edits.try_iter().for_each(drop);
+                // From the left of where the number entry opens, which
+                // would take a press on its field.
+                drag(&mut viewer, &ctx, at, to);
+                let moved: Vec<ControlEdit> = edits.try_iter().collect();
+                assert!(
+                    !moved.is_empty(),
+                    "the drag after a one-pass gesture moves the row (drawn {drawn})"
+                );
+            }
+            Ok(())
+        }
+
+        /// L-19 (d): keys typed after a press on a row reach the host. This
+        /// passes without any change; the keyboard loss the review traced was
+        /// not reproduced, so nothing was changed for it.
+        #[test]
+        fn a_key_after_a_press_on_a_row_reaches_the_host() -> Result<()> {
+            for drawn in [false, true] {
+                let ctx = egui::Context::default();
+                let (mut viewer, edits, sent, at) =
+                    viewer_with_rows(&ctx, drawn, &[FADE], vec![row()])?;
+                let off_row = at + Vec2::new(0.0, 100.0);
+                drag(&mut viewer, &ctx, off_row, off_row);
+                drag(&mut viewer, &ctx, at, at + Vec2::new(40.0, 0.0));
+                edits.try_iter().for_each(drop);
+                sent.try_iter().for_each(drop);
+                rows_pass(
+                    &mut viewer,
+                    &ctx,
+                    vec![Event::Key {
+                        key: egui::Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                let keys: Vec<Input> = sent.try_iter().collect();
+                assert!(
+                    keys.iter().any(|input| matches!(input, Input::Key { .. })),
+                    "the key reaches the host (drawn {drawn}): {keys:?}"
+                );
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn a_layout_of_a_hundred_thousand_rows_is_dropped_and_clipboard_needs_a_copy() -> Result<()>
+        {
+            let rows = vec![
+                ControlRow {
+                    bank: 9,
+                    index: 0,
+                    rect: [f32::NAN; 4],
+                    touch: false,
+                };
+                100_000
+            ];
+            let layout = ControlLayout {
+                screen: [640.0, 360.0],
+                rows,
+            };
+            assert!(!layout.valid(), "the layout is refused on receipt");
+            let moves = [Input::Move { x: 0.5, y: 0.5 }];
+            assert!(!opens_clipboard(&moves), "moves alone open no clipboard");
+            assert!(opens_clipboard(&[Input::Copy {}]), "copy does");
+            let chord = Input::Key {
+                key: "C".into(),
+                down: true,
+                modifiers: strobe_remote::desktop::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            };
+            assert!(opens_clipboard(&[chord]), "a command chord does");
+            let bank = |controls: usize| SyncedBank {
+                id: 1,
+                title: String::new(),
+                defs: None,
+                values: vec![[0.0; 3]; controls],
+            };
+            assert!(banks_sized(&[bank(10)]), "a normal bank");
+            assert!(!banks_sized(&[bank(100_000)]), "too many controls");
+            assert!(
+                !banks_sized(&(0..1000).map(|_| bank(1)).collect::<Vec<_>>()),
+                "too many banks"
+            );
             Ok(())
         }
 
