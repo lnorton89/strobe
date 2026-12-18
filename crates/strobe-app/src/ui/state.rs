@@ -430,6 +430,8 @@ pub struct UiState {
     /// The sections and columns of the controls, built once per scene and
     /// width (D820). Not saved.
     pub control_layouts: super::control_layout::Layouts,
+    /// The Controls view's filter field (U-21). Not saved.
+    pub control_filter: String,
     theme_id: String,
     /// The operator's reduced-motion switch; `None` follows the system.
     reduced_motion: Option<bool>,
@@ -559,6 +561,7 @@ impl UiState {
             layout_name: String::new(),
             settings: super::settings::SettingsUi::default(),
             control_layouts: super::control_layout::Layouts::default(),
+            control_filter: String::new(),
             last_scene: prefs.last_scene.clone(),
             asking: None,
             recent_playlists: prefs.recent_playlists.clone(),

@@ -133,6 +133,9 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
     // The palette owns the keyboard while it is open, as the modal does.
     let palette_open = model.ui.command_palette.open;
     drop_unseen_captures(model);
+    // Learn left armed times out, and ends when MAP is left (U-19).
+    let in_map = model.ui.panes.shown_in(workspace::Dock::Main) == Some(Pane::Map);
+    map::guard_learn(model, in_map, ui.input(|i| i.time));
     // Capturing a new shortcut owns the keyboard too (D208).
     let capturing = model.ui.hotkeys.capturing.is_some() || model.remote.ui.key_capture.is_some();
     keys::handle(

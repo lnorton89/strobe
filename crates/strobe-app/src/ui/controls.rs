@@ -647,6 +647,9 @@ pub struct Extras<'a> {
     /// What was chosen this frame: a control's name, and pin (`true`) or
     /// unpin.
     pub chosen: Option<(String, bool)>,
+    /// A control whose menu chose "Map to MIDI or OSC" this frame: learn is
+    /// armed for it (U-19).
+    pub learn: Option<String>,
     /// The mappings that drive each control, by the control's index in the
     /// bank. Shorter than the bank, or empty, where nothing is mapped.
     pub marks: &'a [Vec<Mark>],
@@ -659,6 +662,10 @@ fn marks_of<'a>(pins: &Option<&mut Extras<'a>>, index: usize) -> &'a [Mark] {
     let marks: &'a [Vec<Mark>] = pins.as_deref().map_or(&[], |extras| extras.marks);
     marks.get(index).map_or(&[], Vec::as_slice)
 }
+
+/// The menu line that arms learn for a control, and its hover line (U-19).
+const MAP_ITEM: &str = "Map to MIDI or OSC";
+const MAP_HINT: &str = "Move a fader or press a pad next to bind it to this control";
 
 /// Gives `response` (a control's name or button) the pin menu.
 fn pin_menu(response: &Response, def: &ControlDef, pins: &mut Option<&mut Extras<'_>>) {
@@ -674,6 +681,13 @@ fn pin_menu(response: &Response, def: &ControlDef, pins: &mut Option<&mut Extras
         };
         if widgets::menu_item(ui, None, label, true).clicked() {
             pins.chosen = Some((def.name.clone(), pin));
+            ui.close();
+        }
+        if widgets::menu_item(ui, None, MAP_ITEM, true)
+            .on_hover_text(MAP_HINT)
+            .clicked()
+        {
+            pins.learn = Some(def.name.clone());
             ui.close();
         }
     });
@@ -826,6 +840,13 @@ fn row_menu(
             };
             if widgets::menu_item(ui, None, label, true).clicked() {
                 pins.chosen = Some((def.name.clone(), pin));
+                ui.close();
+            }
+            if widgets::menu_item(ui, None, MAP_ITEM, true)
+                .on_hover_text(MAP_HINT)
+                .clicked()
+            {
+                pins.learn = Some(def.name.clone());
                 ui.close();
             }
         }
@@ -2100,6 +2121,7 @@ mod tests {
             let mut extras = Extras {
                 pinned: &[],
                 chosen: None,
+                learn: None,
                 marks,
             };
             let mut extras = Some(&mut extras);
