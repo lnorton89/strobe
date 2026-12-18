@@ -43,6 +43,27 @@ which backend proved a claim.
 
 ### In flight
 
+- **The 2026-12-18 review's first batches are merged (#251 to #267,
+  D881-D927).** The full app and UI review
+  ([reviews/REVIEW_2026-12-18.md](reviews/REVIEW_2026-12-18.md)) listed 97
+  backlog items; 42 are Done and 24 In progress, with what is left written in
+  each entry ([IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md)). Show
+  safety: Close, hand loads and imports ask before they end a show, a scene
+  that killed the process or the GPU is not reopened, warnings are counted
+  until seen, blackout shows in the title bar, and a shown output is paced when
+  vsync does not block (D881, D902). The playlist clock keeps a cue's +30 s,
+  blackout and hold across an edit or a restart (D887-D890). Outputs: a failed
+  Spout or NDI sender reopens, the pointer hides, and a test card exists but has
+  no key yet (D891, D892). Diagnostics: a frame-loop watchdog, a report for an
+  unexplained exit, helper logs apart and a support bundle (D898-D900). The
+  phone and desktop remotes, the projector page, scene paths, scripts, import
+  Replace, audio and MIDI, the renderer, the Controls, Mappings, Playlist and
+  palette panes and three heavy scenes each had a batch (D894, D904, D907-D927).
+  Open: the real-device checks listed in
+  [STATUS_AUDIT.md](STATUS_AUDIT.md), the 31 items no batch has reached
+  (among them the fades U-18, undo U-20, the interface size U-25, the second
+  live slot U-32, encoders P-19, the program cache G-14 and the website's
+  W-05 to W-10) and the 24 left partly done.
 - **After v0.6.0: the code work that needs no device (2026-12-11).**
   A playlist's precompile and the launch prerender compile in the
   background where the driver can, so ANGLE-D3D11 no longer freezes the
