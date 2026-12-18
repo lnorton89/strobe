@@ -5496,6 +5496,215 @@ mod tests {
             Ok(())
         }
 
+        /// A viewer showing the controls `defs` (bank 9, all at zero) as
+        /// `rows` over the host's picture, with a channel for the edits it
+        /// makes and one for the input it sends, and where the first
+        /// slider is on this computer's screen.
+        fn viewer_with_rows(
+            ctx: &egui::Context,
+            drawn: bool,
+            defs: &[&str],
+            rows: Vec<ControlRow>,
+        ) -> Result<(Controller, Receiver<ControlEdit>, Receiver<Input>, Pos2)> {
+            ctx.enable_accesskit();
+            let mut viewer = Controller::staged("192.168.1.20:47812", Staged::Live);
+            {
+                let host = bank(defs)?;
+                let mut view = view_of(&viewer);
+                view.controls = Some((
+                    1,
+                    vec![SyncedBank {
+                        id: 9,
+                        title: "Scene".into(),
+                        defs: Some(
+                            host.defs()
+                                .iter()
+                                .map(strobe_scene::control::ControlDef::to_json)
+                                .collect(),
+                        ),
+                        values: vec![[0.0; 3]; defs.len()],
+                    }],
+                ));
+                view.layouts.push_back((
+                    1,
+                    ControlLayout {
+                        screen: [640.0, 360.0],
+                        rows,
+                    },
+                ));
+                if drawn {
+                    // The host's UI as drawing data (D870), not a picture.
+                    view.image = None;
+                    view.paint.push_back((
+                        1,
+                        paint::Frame {
+                            reset: true,
+                            screen: [640.0, 360.0],
+                            pixels_per_point: 1.0,
+                            font_size: [64, 64],
+                            shapes: Some(paint::Shapes::All(Vec::new())),
+                            ..paint::Frame::default()
+                        },
+                    ));
+                }
+            }
+            let (edits, received) = sync_channel(512);
+            viewer.edits = Some(edits);
+            let (inputs, sent) = sync_channel(512);
+            viewer.sender = Some(inputs);
+            rows_pass(&mut viewer, ctx, Vec::new());
+            let tree = rows_pass(&mut viewer, ctx, Vec::new());
+            let at = tree
+                .as_ref()
+                .and_then(|tree| {
+                    tree.nodes
+                        .iter()
+                        .filter(|(_, node)| node.role() == egui::accesskit::Role::Slider)
+                        .find_map(|(_, node)| node.bounds())
+                })
+                .map(|b| Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+                .ok_or_else(|| anyhow::anyhow!("the rows drew no slider"))?;
+            Ok((viewer, received, sent, on_screen(at, drawn)))
+        }
+
+        const FADE: &str =
+            r#"{ "NAME": "fade", "TYPE": "slider smooth", "MIN": 0, "MAX": 1, "DEFAULT": 0 }"#;
+        const FLASH: &str = r#"{ "NAME": "flash", "TYPE": "bang" }"#;
+
+        fn button_row() -> ControlRow {
+            ControlRow {
+                bank: 9,
+                index: 1,
+                rect: [0.1, 0.5, 0.5, 0.1],
+                touch: false,
+            }
+        }
+
+        /// Where `host` (a point in the host's own window) is on this
+        /// computer's screen: the picture is drawn at the corner of the
+        /// panel `rows_pass` makes, scaled to fit its width.
+        fn on_screen(host: Pos2, drawn: bool) -> Pos2 {
+            let scale = if drawn { 1.0 } else { 660.0 / 640.0 };
+            Pos2::new(60.0 + host.x * scale, 40.0 + host.y * scale)
+        }
+
+        fn rows_pass(
+            viewer: &mut Controller,
+            ctx: &egui::Context,
+            events: Vec<Event>,
+        ) -> Option<egui::accesskit::TreeUpdate> {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(720.0, 440.0),
+                    )),
+                    focused: true,
+                    events,
+                    time: Some(ctx.input(|input| input.time) + 1.0 / 60.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                            left: 60,
+                            top: 40,
+                            right: 0,
+                            bottom: 0,
+                        }))
+                        .show(ui, |ui| viewer.show(ui, &mut actions));
+                },
+            );
+            let tree = output.platform_output.accesskit_update.take();
+            output.drop_without_applying_deltas();
+            tree
+        }
+
+        /// Press at `from`, move to `to`, release, a frame each.
+        fn drag(viewer: &mut Controller, ctx: &egui::Context, from: Pos2, to: Pos2) {
+            let button = |at: Pos2, pressed: bool| Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for events in [
+                vec![Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![Event::PointerMoved(Pos2::new((from.x + to.x) / 2.0, to.y))],
+                vec![Event::PointerMoved(to)],
+                vec![button(to, false)],
+            ]
+            .into_iter()
+            .chain((0..90).map(|_| Vec::new()))
+            {
+                rows_pass(viewer, ctx, events);
+            }
+        }
+
+        #[test]
+        fn a_second_drag_on_a_row_moves_it_as_the_first_did() -> Result<()> {
+            for drawn in [false, true] {
+                for canvas_clicked in [false, true] {
+                    let ctx = egui::Context::default();
+                    let (mut viewer, edits, _sent, at) =
+                        viewer_with_rows(&ctx, drawn, &[FADE], vec![row()])?;
+                    if canvas_clicked {
+                        let off_row = at + Vec2::new(0.0, 100.0);
+                        drag(&mut viewer, &ctx, off_row, off_row);
+                    }
+                    let to = at + Vec2::new(40.0, 0.0);
+                    drag(&mut viewer, &ctx, at, to);
+                    let first: Vec<ControlEdit> = edits.try_iter().collect();
+                    assert!(
+                        !first.is_empty(),
+                        "the first drag moved the row (drawn {drawn}, canvas clicked {canvas_clicked})"
+                    );
+                    // The host's answer comes late, with an older value.
+                    std::thread::sleep(Duration::from_millis(700));
+                    view_of(&viewer).controls = Some((2, smooth_bank(0.1)?));
+                    rows_pass(&mut viewer, &ctx, Vec::new());
+                    // Where the pointer rests, press again and drag back.
+                    drag(&mut viewer, &ctx, to, at);
+                    let second: Vec<ControlEdit> = edits.try_iter().collect();
+                    assert!(
+                        !second.is_empty(),
+                        "the second drag moved the row too (drawn {drawn}, canvas clicked {canvas_clicked})"
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn a_drag_after_a_click_on_a_button_row_moves_the_slider() -> Result<()> {
+            for drawn in [false, true] {
+                let ctx = egui::Context::default();
+                let (mut viewer, edits, _sent, at) =
+                    viewer_with_rows(&ctx, drawn, &[FADE, FLASH], vec![row(), button_row()])?;
+                let button = on_screen(Pos2::new(224.0, 192.0), drawn);
+                let off_row = at + Vec2::new(0.0, 200.0);
+                drag(&mut viewer, &ctx, off_row, off_row);
+                let to = at + Vec2::new(40.0, 0.0);
+                drag(&mut viewer, &ctx, at, to);
+                edits.try_iter().for_each(drop);
+                drag(&mut viewer, &ctx, button, button);
+                let pressed: Vec<ControlEdit> = edits.try_iter().collect();
+                assert!(
+                    pressed.iter().any(|edit| edit.index == 1),
+                    "the button row took the click (drawn {drawn}): {pressed:?}"
+                );
+                drag(&mut viewer, &ctx, to, at);
+                let moved: Vec<ControlEdit> = edits.try_iter().collect();
+                assert!(
+                    moved.iter().any(|edit| edit.index == 0),
+                    "the slider moves on a drag after the button was clicked (drawn {drawn}): {moved:?}"
+                );
+            }
+            Ok(())
+        }
+
         #[test]
         fn a_frame_of_pointer_moves_queues_one_and_a_full_queue_does_not_end_the_session()
         -> Result<()> {
