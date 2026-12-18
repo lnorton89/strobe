@@ -131,7 +131,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             form::page(
                 ui,
                 theme,
-                Pane::Map.title(),
+                "",
                 Some(
                     "Drive scenes from MIDI controllers and OSC: choose what to control, then \
                      move a fader, press a pad or send a message.",

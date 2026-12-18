@@ -235,10 +235,12 @@ fn credits() -> &'static Credits {
     })
 }
 
-/// A link: a quiet button that opens `url` in the browser.
+/// A link: a button that opens `url` in the browser.
 pub fn link(ui: &mut Ui, theme: &Palette, label: &str, url: &str) {
-    let _ = theme; // Colours reach the widget through the M3 theme (D710).
-    if widgets::text_button(ui, None, label)
+    // An outlined button, like the other pages' row controls: a text
+    // button's label sits 12 points in from its container, so its right edge
+    // fell short of the column the buttons end at.
+    if widgets::button(ui, theme, None, label)
         .on_hover_text(url)
         .clicked()
     {

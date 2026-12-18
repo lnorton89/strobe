@@ -522,7 +522,8 @@ impl Library {
             return listed(Err("The library folder itself, listed already.".to_string()));
         }
         if !dir.is_dir() {
-            return listed(Err(format!("Not found: {}", dir.display())));
+            // The row above it already names the folder.
+            return listed(Err("Not found. Is the drive connected?".to_string()));
         }
         match strobe_scene::load::scan_deep(dir, strobe_scene::synesthesia::DEFAULT_DEPTH) {
             Ok(scenes) => {

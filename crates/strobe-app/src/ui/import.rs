@@ -60,7 +60,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             form::page(
                 ui,
                 theme,
-                "Import",
+                "",
                 Some("Shadertoy shaders become scenes in your library, ready to play and edit."),
                 |ui| {
                     shadertoy(ui, model, theme, picking, actions);
@@ -84,7 +84,7 @@ fn shadertoy(
     let mut generate = false;
     form::group(ui, theme, "Shadertoy", |group| {
         let panel = &mut model.import;
-        let mut row = Row::new(SOURCE).description(
+        let mut row = Row::new(SOURCE).stacked().description(
             "An exported .json file, or a shader's id or URL to fetch with your API key. Files \
              can also be dropped anywhere on this window: several at once, or a folder of them, \
              are all imported without playing.",

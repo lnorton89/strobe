@@ -218,7 +218,7 @@ fn units(ui: &mut Ui, theme: &Palette, panel: &mut ProjectorPanel<'_>, actions: 
 
 fn web(ui: &mut Ui, theme: &Palette, panel: &ProjectorPanel<'_>, actions: &mut Vec<Action>) {
     let view = panel.view;
-    form::group(ui, theme, "Web page", |group| {
+    form::group(ui, theme, "From a phone", |group| {
         let (icon, word, colour) = if view.listening {
             (Icon::Check, "Serving", theme.success)
         } else if view.serve_web && view.enabled {

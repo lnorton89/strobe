@@ -1306,7 +1306,7 @@ fn draw_events_with(
             vec!["user-scenes".to_string(), "D:\\VJ\\friends".to_string()];
         ui_state.scene_folders.status = vec![
             "3 scenes".to_string(),
-            "Not found: D:\\VJ\\friends".to_string(),
+            "Not found. Is the drive connected?".to_string(),
         ];
         if !refusal.is_empty() {
             ui_state.scene_folders.draft = "D:\\VJ\\scenes".to_string();
@@ -1770,7 +1770,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1020,
+        1075,
     ),
 ];
 
@@ -4267,6 +4267,141 @@ fn a_click_on_a_section_header_collapses_it() -> Result<()> {
     assert!(
         !rows.iter().any(|(_, line, _)| line == "Blur"),
         "its rows go"
+    );
+    Ok(())
+}
+
+/// The narrow Settings layout (a page picker over the page) keeps its
+/// search field: at the widths where it is drawn, "Search settings" is
+/// there with room, not squeezed out by the picker (UI sweep 2).
+#[test]
+fn narrow_settings_keeps_its_search_field() -> Result<()> {
+    for size in [(1024.0, 640.0), (900.0, 600.0), (683.0, 427.0)] {
+        let scenario = Scenario {
+            settings_page: Some(crate::ui::settings::SettingsPage::Output),
+            panes: &[Pane::Settings],
+            ..BASE
+        };
+        let drawn = draw(scenario, size, 6)?;
+        let rows = texts(&drawn);
+        assert!(
+            rows.iter().any(|(_, line, _)| line == "Search settings"),
+            "the search field is drawn at {size:?}: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A pane's header names it, so the page under it does not say the same
+/// word again as a heading (UI sweep 2).
+#[test]
+fn a_pane_does_not_repeat_its_header_as_a_heading() -> Result<()> {
+    const PANES: [(&[Pane], &str); 3] = [
+        (&[Pane::Import], "import"),
+        (&[Pane::Playlist], "playlist"),
+        (&[Pane::Map], "mappings"),
+    ];
+    for (panes, word) in PANES {
+        let scenario = Scenario { panes, ..BASE };
+        let drawn = draw(scenario, (1366.0, 768.0), 6)?;
+        // Where the page's own heading sat: in the main view, under the
+        // pane's header. The rail's label and the pane's buttons are not it.
+        let said = texts(&drawn)
+            .into_iter()
+            .filter(|(_, line, rect)| {
+                line.trim().eq_ignore_ascii_case(word)
+                    && rect.left() > 90.0
+                    && (100.0..140.0).contains(&rect.top())
+            })
+            .count();
+        assert!(
+            said == 0,
+            "{panes:?}: {word:?} is not repeated as a heading under the header ({said})"
+        );
+    }
+    Ok(())
+}
+
+/// A row's description uses the width its card has, less its control's:
+/// beside one button it stays on one line when it fits, instead of
+/// wrapping in a column sized for the widest control (UI sweep 2).
+#[test]
+fn a_row_description_beside_a_button_uses_the_cards_width() -> Result<()> {
+    let scenario = Scenario {
+        panes: &[Pane::Map],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1366.0, 768.0), 8)?;
+    let rows = texts(&drawn);
+    assert!(
+        rows.iter().any(|(_, line, _)| {
+            line.starts_with("Choose what to control") && line.ends_with("OSC message.")
+        }),
+        "'Add a mapping' reads as one line: {rows:?}"
+    );
+    Ok(())
+}
+
+/// Import's source field has the row's width, under its description,
+/// at 1024 (the 140 px field truncated its hint).
+#[test]
+fn import_gives_its_field_the_row_at_a_small_window() -> Result<()> {
+    let scenario = Scenario {
+        panes: &[Pane::Import],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1024.0, 640.0), 8)?;
+    let rows = texts(&drawn);
+    let (_, _, hint) = rows
+        .iter()
+        .find(|(_, line, _)| line == "file, shader id or URL")
+        .ok_or_else(|| anyhow::anyhow!("the field's hint is drawn whole: {rows:?}"))?;
+    let (_, _, words) = rows
+        .iter()
+        .find(|(_, line, _)| line.starts_with("An exported .json file"))
+        .ok_or_else(|| anyhow::anyhow!("the description is drawn: {rows:?}"))?;
+    assert!(
+        hint.top() >= words.bottom(),
+        "the field is under the description: {hint:?} vs {words:?}"
+    );
+    Ok(())
+}
+
+/// The clean feed's switch and its name are two rows, so the Output page's
+/// name fields (Spout, clean feed) and its Monitor dropdown are each one
+/// control of one shape in the same column, not a switch with a field.
+#[test]
+fn the_output_page_names_its_clean_feed_in_a_row_of_its_own() -> Result<()> {
+    let scenario = Scenario {
+        settings_page: Some(crate::ui::settings::SettingsPage::Output),
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1600.0, 3200.0), 6)?;
+    let rows = texts(&drawn);
+    for title in ["Clean feed", "Clean feed name", "Spout name"] {
+        assert!(
+            rows.iter().any(|(_, line, _)| line.trim() == title),
+            "{title:?} is a row: {rows:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The macro strip spans the bar: its last cell ends near the strip's
+/// right edge at a wide window, as the empty strip does.
+#[test]
+fn the_macro_strip_spans_the_bar_at_a_wide_window() -> Result<()> {
+    let size = (1600.0, 900.0);
+    let drawn = draw(BASE, size, 20)?;
+    let right = texts(&drawn)
+        .into_iter()
+        .filter(|(_, line, rect)| line == "SCENE" && rect.top() > size.1 - 120.0)
+        .map(|(_, _, rect)| rect.left())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        right > size.0 * 0.5,
+        "the last card starts past the middle of the bar: {right}"
     );
     Ok(())
 }

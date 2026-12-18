@@ -116,16 +116,18 @@ fn idle(main: Option<Pane>) -> &'static str {
         }
         Some(Pane::Import) => "Paste a Shadertoy URL or id, or drop a file: it becomes a scene.",
         Some(Pane::Playlist) => {
-            "The playlist: drag scenes in from the library, double-click a cue to jump to it."
+            "Open a playlist file, or generate one from the library by tags, a length and a transition."
         }
         Some(Pane::Editor) => {
             "The scene's files. Save writes them; Save and reload shows the result."
         }
         Some(Pane::Map) => {
-            "Map a MIDI note or an OSC address to any control: press Learn, then move it."
+            "Map a MIDI note or an OSC address to any control: press Add..., then move it."
         }
         Some(Pane::Diagnostics) => "What the machine and the show are doing, and the console.",
-        Some(Pane::Settings) => "Output, audio, appearance, the LAN remote and shortcuts.",
+        Some(Pane::Settings) => {
+            "Output, audio, appearance, library, the LAN remote, projectors, shortcuts and About."
+        }
         Some(Pane::Inspector) => "The panel: preview, controls, playlist, presets and edit.",
     }
 }
@@ -171,4 +173,38 @@ pub fn show(ui: &mut Ui, theme: &Palette, main: Option<Pane>) {
             let pos = egui::pos2(area.left(), area.center().y - galley.size().y / 2.0);
             ui.painter().galley(pos, galley, theme::rgb(colour));
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::settings::SettingsPage;
+
+    #[test]
+    fn the_mappings_hint_names_the_button_that_is_there() {
+        let hint = idle(Some(Pane::Map));
+        assert!(hint.contains("Add"), "the button is Add...: {hint}");
+        assert!(!hint.contains("Learn"), "no Learn button: {hint}");
+    }
+
+    #[test]
+    fn the_settings_hint_names_every_page() {
+        let hint = idle(Some(Pane::Settings)).to_lowercase();
+        for page in SettingsPage::ALL {
+            assert!(
+                hint.contains(&page.title().to_lowercase()),
+                "{} is missing from {hint:?}",
+                page.title()
+            );
+        }
+    }
+
+    #[test]
+    fn the_playlist_hint_does_not_talk_of_cues_that_are_not_there() {
+        let hint = idle(Some(Pane::Playlist));
+        assert!(
+            !hint.contains("double-click") && !hint.contains("drag"),
+            "an empty playlist has nothing to drag or double-click: {hint}"
+        );
+    }
 }

@@ -176,7 +176,7 @@ fn open_row(
                 ui,
                 theme,
                 &mut model.playlist.ui.path,
-                "playlists/example.toml",
+                "Path to a .toml playlist",
                 width,
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -744,7 +744,7 @@ fn empty(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<
             form::page(
                 ui,
                 theme,
-                "Playlist",
+                "",
                 Some(
                     "A show plan: scenes in sections, each cue with its length and transition. \
                      With none loaded, Previous and Next step through the library.",
