@@ -2041,9 +2041,14 @@ fn a_paired_client_over_its_rate_is_told_busy_and_stays_connected() -> Result<()
     let (_, _, mut phone) = pair(&rig)?;
     let act =
         json!({"type":"act","request_id":"f","act":{"kind":"meta","key":"master","value":0.5}});
-    for _ in 0..96 {
+    // Paced against fixed deadlines, not by sleeping between sends: a
+    // host whose sleeps overshoot (macOS CI) would otherwise send under
+    // the rate and never be told busy.
+    let start = std::time::Instant::now();
+    for sent in 0..96_u32 {
         phone.send(&act)?;
-        std::thread::sleep(Duration::from_millis(1000 / 16));
+        let next = start + Duration::from_millis(u64::from(sent + 1) * 1000 / 16);
+        std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
     }
     // Still connected: after a pause to refill, a ping is answered, and the
     // replies so far include busy.
