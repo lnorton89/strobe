@@ -306,6 +306,38 @@ mod tests {
     }
 
     #[test]
+    fn the_page_never_claims_a_send_a_dead_link_cannot_deliver() {
+        // L-12: no "Sent" toast, a stalled link refuses the tap, an answer
+        // is waited for, and what cannot be undone asks twice.
+        assert!(!HTML.contains("result(\"Sent\""), "no optimistic Sent");
+        for needle in [
+            "No answer from Strobe",
+            "bufferedAmount === 0",
+            "QUIET_MS",
+            "var PING_MS = 2000;",
+            "var STALE_MS = 5000;",
+            "Last seen",
+            "result(\"Not connected\"",
+            "data-confirm=\"skip section\"",
+            "data-confirm=\"forget\"",
+        ] {
+            assert!(HTML.contains(needle), "the page lacks {needle}");
+        }
+    }
+
+    #[test]
+    fn faders_share_one_sender_of_eight_messages_a_second() {
+        // L-13: two thumbs must not double the rate.
+        assert!(HTML.contains("var FADER_MS = 125;"), "eight a second");
+        assert!(HTML.contains("faderSender.put("), "faders go through one queue");
+        assert_eq!(
+            HTML.matches("kind: \"meta\"").count(),
+            1,
+            "the queue is the only sender of a fader value"
+        );
+    }
+
+    #[test]
     fn the_page_asks_for_a_name_and_never_for_a_code() {
         assert!(
             HTML.contains("type: \"request_pair\""),

@@ -156,6 +156,11 @@ body[data-conn="stale"] .chip,
 body[data-conn="offline"] .chip { color: var(--warn); border-color: var(--warn); }
 body[data-conn="stale"] .chip::before,
 body[data-conn="offline"] .chip::before { background: var(--warn); }
+body[data-conn="stale"] main,
+body[data-conn="offline"] main { opacity: 0.45; }
+button[aria-disabled="true"] { color: var(--mute); cursor: default; }
+button.confirming { background: var(--warn); color: var(--ground); }
+button[data-confirm] { min-height: 44px; }
 body[data-conn="off"] .chip { color: var(--danger); border-color: var(--danger); }
 body[data-conn="off"] .chip::before { background: var(--danger); }
 .spectrum {
@@ -643,7 +648,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       <button type="button" data-command="next_scene" class="primary big">Next</button>
       <button type="button" data-command="restart_cue">Restart</button>
       <button type="button" data-command="extend_cue">+30 s</button>
-      <button type="button" data-command="skip_section">Skip section</button>
+      <button type="button" data-command="skip_section" data-confirm="skip section">Skip section</button>
       <button id="tap" type="button" data-command="tap_tempo" class="wide">Tap tempo<span class="sub" id="tap-bpm">BPM --</span></button>
     </div>
     <div class="foot">
@@ -711,7 +716,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       <div class="cell"><span class="label">Output</span><span class="v" id="f-output">--</span></div>
       <div class="cell"><span class="label">Control window</span><span class="v" id="f-control">--</span></div>
     </div>
-    <div class="list-head"><button id="forget" type="button" class="ghost">Forget this device</button><button id="install" type="button" class="ghost" hidden>Install app</button></div>
+    <div class="list-head"><button id="forget" type="button" class="ghost" data-confirm="forget">Forget this device</button><button id="install" type="button" class="ghost" hidden>Install app</button></div>
     <p id="transport" class="result">Plain HTTP on your local network. Use it only on a network you trust.</p>
     <p id="ios-hint" class="result" hidden>Add to Home Screen from the Share menu to open it full screen.</p>
   </section>
@@ -756,8 +761,13 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   var NAME_RULE = /^[A-Za-z0-9._'-](?:[A-Za-z0-9 ._'-]{0,30}[A-Za-z0-9._'-])?$/;
   var NOT_UNDERSTOOD = "that message was not understood";
   var PROTOCOL_VERSION = 1;
-  var PING_MS = 5000;
-  var STALE_MS = 12000;
+  // L-12: a ping every 2 s; nothing heard for 3 s means a stalled link (taps
+  // are refused, the page dims), and 5 s means it is dropped and rebuilt.
+  var PING_MS = 2000;
+  var QUIET_MS = 3000;
+  var STALE_MS = 5000;
+  var ANSWER_MS = 1500;
+  var CONFIRM_MS = 3000;
   var BACKOFF = [1, 2, 4, 8, 10];
   var FADER_MS = 125;
   var SETTLE_MS = 800;
@@ -777,6 +787,9 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   var retryTimer = 0;
   var pingTimer = 0;
   var lastHeard = 0;
+  var pendingAnswers = new Map();
+  var confirming = null;
+  var confirmTimer = 0;
   var nextRequest = 1;
   var revision = -1;
   var showRevision = -1;
@@ -901,7 +914,8 @@ body[data-ready="false"] .tabs { visibility: hidden; }
 
   function enable(on) {
     var buttons = document.querySelectorAll("button[data-command], button[data-act]");
-    for (var i = 0; i < buttons.length; i++) { buttons[i].disabled = !on; }
+    // Not `disabled`: a tap on a dead link must still be seen, to say so.
+    for (var i = 0; i < buttons.length; i++) { buttons[i].setAttribute("aria-disabled", on ? "false" : "true"); }
   }
 
   function send(message) {
@@ -910,19 +924,74 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     return true;
   }
 
-  function request(body) {
+  // A message that does something. It is refused, with a toast, when the link
+  // is stalled: bytes already waiting in the socket, or nothing heard from
+  // Strobe for QUIET_MS. Otherwise a tap into a dead link is buffered and
+  // arrives late, with its neighbours (L-12).
+  function linkOk() {
+    return !!socket && socket.readyState === 1 && socket.bufferedAmount === 0 && Date.now() - lastHeard <= QUIET_MS;
+  }
+
+  function request(body, quiet) {
+    if (!live) { result("Not connected", true); return false; }
+    if (!linkOk()) { result("Not connected. Waiting for Strobe", true); return false; }
     var id = "r" + nextRequest;
     nextRequest += 1;
     body.request_id = id;
-    return send(body);
+    if (!send(body)) { return false; }
+    if (!quiet) {
+      // "Sent" is never claimed: the toast comes from the answer, and a
+      // missing answer says so.
+      pendingAnswers.set(id, window.setTimeout(function () {
+        pendingAnswers.delete(id);
+        result("No answer from Strobe", true);
+      }, ANSWER_MS));
+    }
+    return true;
   }
 
-  function act(value) {
-    if (!live) { return false; }
-    return request({ type: "act", act: value });
+  function answered(id) {
+    var timer = pendingAnswers.get(id);
+    if (timer !== undefined) { window.clearTimeout(timer); pendingAnswers.delete(id); }
   }
 
-  function heard() { lastHeard = Date.now(); }
+  function forgetAnswers() {
+    pendingAnswers.forEach(function (timer) { window.clearTimeout(timer); });
+    pendingAnswers.clear();
+  }
+
+  function act(value, quiet) {
+    return request({ type: "act", act: value }, quiet);
+  }
+
+  // Arm, then confirm: a tap that cannot be undone asks for a second one.
+  function confirmed(button, label) {
+    if (confirming === button) {
+      window.clearTimeout(confirmTimer);
+      disarmConfirm();
+      return true;
+    }
+    disarmConfirm();
+    confirming = button;
+    button.setAttribute("data-was", button.textContent);
+    button.textContent = "Tap again: " + label;
+    button.classList.add("confirming");
+    confirmTimer = window.setTimeout(disarmConfirm, CONFIRM_MS);
+    return false;
+  }
+
+  function disarmConfirm() {
+    if (!confirming) { return; }
+    window.clearTimeout(confirmTimer);
+    confirming.textContent = confirming.getAttribute("data-was") || confirming.textContent;
+    confirming.classList.remove("confirming");
+    confirming = null;
+  }
+
+  function heard() {
+    lastHeard = Date.now();
+    if (live && document.body.getAttribute("data-conn") === "stale") { connection("Connected", "live"); }
+  }
 
   // ------------------------------------------------------------ socket
   function connect() {
@@ -961,6 +1030,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     previewOn = false;
     perfOn = false;
     window.clearInterval(pingTimer);
+    forgetAnswers();
     if (old) { try { old.close(1000, "switching"); } catch (e) { /* already closing */ } }
   }
 
@@ -976,6 +1046,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     previewOn = false;
     perfOn = false;
     window.clearInterval(pingTimer);
+    forgetAnswers();
     enable(false);
     if (code === 1008 && /revoked/i.test(reason)) {
       tokens.clear();
@@ -1028,6 +1099,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       case "hosts": renderHosts(message.hosts); break;
       case "thumb": renderThumb(message); break;
       case "command_result":
+        if (message.request_id) { answered(message.request_id); }
         if (message.accepted) { result("Done", false); } else { result("Not done: " + (message.reason || "refused"), true); }
         break;
       case "error": error(message.code, message.message || ""); break;
@@ -1421,6 +1493,31 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   }
 
   // ------------------------------------------------------------ faders
+  var faderSender = {
+    latest: new Map(),
+    last: 0,
+    timer: 0,
+    put: function (key, value) {
+      this.latest.delete(key);
+      this.latest.set(key, value);
+      this.pump();
+    },
+    pump: function () {
+      var self = this;
+      if (!live) { self.latest.clear(); return; }
+      if (self.timer || !self.latest.size) { return; }
+      var wait = FADER_MS - (Date.now() - self.last);
+      if (wait > 0) { self.timer = window.setTimeout(function () { self.timer = 0; self.pump(); }, wait); return; }
+      // The fader that has waited longest goes first.
+      var key = self.latest.keys().next().value;
+      var value = self.latest.get(key);
+      self.latest.delete(key);
+      self.last = Date.now();
+      act({ kind: "meta", key: key, value: value }, true);
+      if (self.latest.size) { self.timer = window.setTimeout(function () { self.timer = 0; self.pump(); }, FADER_MS); }
+    }
+  };
+
   function Fader(element) {
     var self = this;
     var track = element.querySelector(".track");
@@ -1430,10 +1527,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     this.key = element.getAttribute("data-key");
     var value = 0;
     var dragging = false;
-    var pending = null;
-    var lastSent = 0;
     var touched = 0;
-    var timer = 0;
     function draw(v) {
       var pct = (Math.max(0, Math.min(1, v)) * 100).toFixed(1) + "%";
       fill.style.height = pct;
@@ -1441,20 +1535,13 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       label.textContent = Math.round(v * 100);
       track.setAttribute("aria-valuenow", String(Math.round(v * 100)));
     }
-    function flush() {
-      timer = 0;
-      if (pending == null) { return; }
-      lastSent = Date.now();
-      act({ kind: "meta", key: self.key, value: pending });
-      pending = null;
-    }
+    // The page sends for all the faders from one queue, eight messages a
+    // second in all, the newest value of each (L-13).
     function set(v) {
       value = Math.max(0, Math.min(1, v));
       touched = Date.now();
       draw(value);
-      pending = value;
-      var wait = FADER_MS - (Date.now() - lastSent);
-      if (wait <= 0) { flush(); } else if (!timer) { timer = window.setTimeout(flush, wait); }
+      faderSender.put(self.key, value);
     }
     function at(event) {
       var r = track.getBoundingClientRect();
@@ -1479,7 +1566,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     });
     this.show = function (v) {
       // The host's echo lags a move: keep what the finger set for a moment.
-      if (dragging || pending != null || typeof v !== "number" || Date.now() - touched < SETTLE_MS) { return; }
+      if (dragging || faderSender.latest.has(self.key) || typeof v !== "number" || Date.now() - touched < SETTLE_MS) { return; }
       value = v;
       draw(v);
     };
@@ -1669,10 +1756,13 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     if (tabButton) { select(tabButton.getAttribute("data-tab")); return; }
     var host = t.closest("button[data-host]");
     if (host) { switchTo(host.getAttribute("data-host"), host.getAttribute("data-name")); return; }
-    if (!live) { return; }
+    var dead = t.closest("button[data-command], button[data-act], button[data-pick], button[data-go], button[data-fav], button[data-preset], button[data-macro]");
+    if (!live) { if (dead) { result("Not connected", true); } return; }
     var command = t.closest("button[data-command]");
     if (command && !command.disabled) {
-      if (request({ type: "command", command: command.getAttribute("data-command") })) { buzz(); result("Sent", false); }
+      var name = command.getAttribute("data-command");
+      if (command.hasAttribute("data-confirm") && !confirmed(command, command.getAttribute("data-confirm"))) { return; }
+      if (request({ type: "command", command: name })) { buzz(); }
       return;
     }
     var pick = t.closest("button[data-pick]");
@@ -1685,7 +1775,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       var named = kind === "cues" ? (seen && seen.scene) : (seen && seen.name);
       var order = { kind: kind === "cues" ? "cue" : "scene", index: index };
       if (named) { order.name = named; }
-      if (act(order)) { buzz(); result("Sent", false); }
+      if (act(order)) { buzz(); }
       arm(kind, -1);
       return;
     }
@@ -1752,23 +1842,40 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   });
 
   $("forget").addEventListener("click", function () {
+    if (!confirmed($("forget"), "forget")) { return; }
     tokens.clear();
     drop();
     view("pair");
     connect();
   });
 
-  window.setInterval(function () {
-    if (socket && socket.readyState === 1 && lastHeard && Date.now() - lastHeard > STALE_MS) {
+  // Silence for QUIET_MS dims the page and says how long; STALE_MS drops the
+  // link and builds it again.
+  function checkLink() {
+    if (!socket || socket.readyState !== 1 || !lastHeard) { return; }
+    var quiet = Date.now() - lastHeard;
+    if (quiet > STALE_MS) {
       connection("No answer. Reconnecting", "stale");
       enable(false);
       drop();
       later();
+    } else if (quiet > QUIET_MS && live) {
+      connection("No answer. Last seen " + Math.round(quiet / 1000) + " s ago", "stale");
     }
-  }, 1000);
+  }
+  window.setInterval(checkLink, 1000);
 
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "visible" && !socket) { retry = 0; connect(); }
+    // A phone that slept comes back with a socket that looks open: past
+    // QUIET_MS of silence it is treated as dead now, not 5 s from now.
+    if (document.visibilityState === "visible" && socket && lastHeard && Date.now() - lastHeard > QUIET_MS) {
+      connection("No answer. Reconnecting", "stale");
+      enable(false);
+      drop();
+      retry = 0;
+      connect();
+    }
     feeds();
     keepAwake();
   });

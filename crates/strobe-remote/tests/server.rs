@@ -2034,6 +2034,28 @@ fn oversized_and_malformed_messages_are_refused_without_harm() -> Result<()> {
 }
 
 #[test]
+fn a_paired_client_over_its_rate_is_told_busy_and_stays_connected() -> Result<()> {
+    // Two faders at once send about 16 messages a second against a refill
+    // of 10 (L-13): the phone is told busy, never dropped.
+    let rig = rig()?;
+    let (_, _, mut phone) = pair(&rig)?;
+    let act = json!({"type":"act","request_id":"f","act":{"kind":"meta","key":"master","value":0.5}});
+    for _ in 0..48 {
+        phone.send(&act)?;
+        std::thread::sleep(Duration::from_millis(1000 / 16));
+    }
+    // Still connected: a ping is answered, and the replies include busy.
+    let seen = until_pong(&mut phone)?;
+    assert!(
+        seen.iter().any(|kind| kind == "error"),
+        "told it is over its rate: {seen:?}"
+    );
+    std::thread::sleep(Duration::from_millis(1200));
+    until_pong(&mut phone)?;
+    Ok(())
+}
+
+#[test]
 fn a_flood_is_cut_off() -> Result<()> {
     let rig = rig()?;
     let mut ws = open(&rig)?;
