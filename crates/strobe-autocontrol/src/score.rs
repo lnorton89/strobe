@@ -317,6 +317,41 @@ pub fn difference(a: &Frames, b: &Frames) -> f32 {
     }
 }
 
+/// `renders` from the one nearest the rest to the one farthest from it, as
+/// indices: ordered by the sum of each one's [`difference`] from the others,
+/// ties by position. A render a driver got wrong for a few pixels is the
+/// last, so the first is what the scene mostly draws (D875).
+pub fn nearest_first(renders: &[Frames]) -> Vec<usize> {
+    let mut sums: Vec<(usize, f32)> = renders
+        .iter()
+        .enumerate()
+        .map(|(at, left)| {
+            let total = renders
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != at)
+                .map(|(_, right)| difference(left, right))
+                .sum();
+            (at, total)
+        })
+        .collect();
+    sums.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    sums.into_iter().map(|(at, _)| at).collect()
+}
+
+/// The largest [`difference`] between any two of `renders`: how far one scene
+/// at one setting wanders from render to render. Zero for a pure function of
+/// time, and for fewer than two renders.
+pub fn spread(renders: &[Frames]) -> f32 {
+    let mut widest = 0.0_f32;
+    for (at, left) in renders.iter().enumerate() {
+        for right in renders.iter().skip(at + 1) {
+            widest = widest.max(difference(left, right));
+        }
+    }
+    widest
+}
+
 /// Whether every captured pixel is black.
 pub fn is_black(frames: &Frames) -> bool {
     frames.iter().all(|frame| {
@@ -383,6 +418,17 @@ pub enum Broken {
     Black,
 }
 
+/// How many times the default picture is drawn before probing (D875): the
+/// one the others most resemble is the baseline, and the next nearest is a
+/// second baseline for a nudge that needs confirming.
+const BASELINE_RENDERS: usize = 3;
+
+/// A nudge whose first render looked visible, kept while it is drawn again.
+struct Retry {
+    score: f32,
+    black: bool,
+}
+
 /// One candidate to measure: its nudges and its control's index.
 struct Probe {
     nudges: Vec<Vec<f32>>,
@@ -393,7 +439,12 @@ struct Probe {
 /// each nudge of each candidate, as [`measure`] does in one call.
 pub struct Probing {
     probes: Vec<Probe>,
-    baseline: Option<Frames>,
+    /// The default picture, rendered [`BASELINE_RENDERS`] times.
+    baselines: Vec<Frames>,
+    /// Indices into `baselines`, nearest the rest first, once all are drawn.
+    order: Vec<usize>,
+    /// A nudge that looked visible, awaiting a second opinion.
+    retry: Option<Retry>,
     lit: bool,
     /// The candidate being measured.
     at: usize,
@@ -416,7 +467,9 @@ impl Probing {
                     control: *control,
                 })
                 .collect(),
-            baseline: None,
+            baselines: Vec::with_capacity(BASELINE_RENDERS),
+            order: Vec::new(),
+            retry: None,
             lit: false,
             at: 0,
             nudge: 0,
@@ -438,23 +491,62 @@ impl Probing {
 
     /// Renders the next probe. `true` when every candidate is measured.
     pub fn step(&mut self, rig: &mut Rig) -> Result<bool, ScoreError> {
-        let Some(baseline) = &self.baseline else {
-            let baseline = rig.render(&[])?;
-            self.lit = !is_black(&baseline);
-            self.baseline = Some(baseline);
+        if self.baselines.len() < BASELINE_RENDERS {
+            self.baselines.push(rig.render(&[])?);
+            if self.baselines.len() == BASELINE_RENDERS {
+                self.order = nearest_first(&self.baselines);
+                let lit = self.baseline(0).is_some_and(|frames| !is_black(frames));
+                self.lit = lit;
+                return Ok(self.settle());
+            }
+            return Ok(false);
+        }
+        let Some(probe) = self.probes.get(self.at) else {
             return Ok(self.settle());
         };
-        if let Some(probe) = self.probes.get(self.at)
-            && let Some(values) = probe.nudges.get(self.nudge)
-        {
-            let frames = rig.render(&[(probe.control, values.clone())])?;
-            if self.lit && is_black(&frames) {
-                self.broken = Some(Broken::Black);
+        let Some(values) = probe.nudges.get(self.nudge) else {
+            return Ok(self.settle());
+        };
+        let overrides = [(probe.control, values.clone())];
+        let frames = rig.render(&overrides)?;
+        let black = self.lit && is_black(&frames);
+        // The baseline here is the render the others most resemble.
+        let score = self
+            .baseline(0)
+            .map_or(0.0, |baseline| difference(baseline, &frames));
+        match self.retry.take() {
+            None if score > rig.options.threshold || black => {
+                // A picture that looks changed is drawn again against
+                // another baseline, and the smaller difference stands: a
+                // driver that gets a few pixels wrong on one render in
+                // some must not make a dead control look alive (D875).
+                self.retry = Some(Retry { score, black });
             }
-            self.scores.push(difference(baseline, &frames));
-            self.nudge += 1;
+            None => self.record(score, black),
+            Some(first) => {
+                let again = self
+                    .baseline(1)
+                    .map_or(0.0, |baseline| difference(baseline, &frames));
+                self.record(first.score.min(again), first.black && black);
+            }
         }
         Ok(self.settle())
+    }
+
+    /// Baseline `rank`: 0 is the render the others most resemble.
+    fn baseline(&self, rank: usize) -> Option<&Frames> {
+        self.order
+            .get(rank)
+            .and_then(|index| self.baselines.get(*index))
+    }
+
+    /// Takes a nudge's score, and moves on to the next one.
+    fn record(&mut self, score: f32, black: bool) {
+        if black {
+            self.broken = Some(Broken::Black);
+        }
+        self.scores.push(score);
+        self.nudge += 1;
     }
 
     /// Records every candidate whose nudges are all done (one may have
@@ -482,7 +574,12 @@ impl Probing {
     /// One [`Measure`] per probe, in order, and the baseline frames the
     /// differences were taken against.
     pub fn finish(self) -> (Vec<Measure>, Frames) {
-        (self.measures, self.baseline.unwrap_or_default())
+        let baseline = self
+            .order
+            .first()
+            .and_then(|index| self.baselines.into_iter().nth(*index))
+            .unwrap_or_default();
+        (self.measures, baseline)
     }
 }
 
@@ -562,6 +659,34 @@ mod tests {
         let got = difference(&a, &b);
         assert!((got - 1.0 / 6.0).abs() < 1e-6, "got {got}");
         assert_eq!(difference(&a, &a), 0.0, "identical frames");
+    }
+
+    #[test]
+    fn spread_is_the_widest_pair_and_zero_for_one_render() -> anyhow::Result<()> {
+        let frame = |value: u8| vec![vec![value, value, value, 255]];
+        assert_eq!(
+            spread(&[frame(9)]),
+            0.0,
+            "one render has nothing to differ from"
+        );
+        assert_eq!(spread(&[frame(9), frame(9)]), 0.0, "identical renders");
+        let wide = spread(&[frame(0), frame(51), frame(102)]);
+        assert!(
+            (wide - 0.4).abs() < 1e-6,
+            "the 0 and 102 pair is the widest: {wide}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_render_the_others_resemble_comes_first_and_a_stray_last() -> anyhow::Result<()> {
+        let frame = |value: u8| vec![vec![value, value, value, 255]];
+        let renders = [frame(10), frame(200), frame(12), frame(11), frame(13)];
+        let order = nearest_first(&renders);
+        assert_eq!(order.first(), Some(&2), "12 is the middle of the rest");
+        assert_eq!(order.last(), Some(&1), "200 is the stray");
+        assert_eq!(nearest_first(&[]), Vec::<usize>::new(), "nothing to order");
+        Ok(())
     }
 
     #[test]

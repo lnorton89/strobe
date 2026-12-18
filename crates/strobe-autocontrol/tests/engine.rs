@@ -810,6 +810,90 @@ fn candidates_that_break_the_compile_are_dropped_not_fatal() -> Result<()> {
     Ok(())
 }
 
+/// A float buffer of a literal size that no render-size change would touch,
+/// filled by a march with an early `break` through a repeating field (the
+/// shape that made one driver's two renders of the same frame differ, D875),
+/// then read five times by the final pass.
+const MARCH_JSON: &str = r#"{
+    "TITLE": "March probe",
+    "CREDIT": "Strobe",
+    "CONTROLS": [],
+    "PASSES": [ { "TARGET": "marchTex", "FLOAT": true, "WIDTH": 352, "HEIGHT": 198 } ]
+}"#;
+
+const MARCH_GLSL: &str = "\
+float field(vec3 p) {
+    p.z = mod(p.z, 0.02) - 0.01;
+    float d = 1000.0;
+    for (int i = 0; i < 4; i++) {
+        vec3 q = p + vec3(0.3 + 0.07 * float(i), 0.05 * sin(float(i) * 2.0), 0.0);
+        d = min(d, length(max(abs(q) - vec3(0.2, 0.01, 0.01), 0.0)));
+    }
+    return d;
+}
+
+vec4 renderMain(void) {
+    if (PASSINDEX == 0) {
+        vec2 p = (_xy * 2.0 - RENDERSIZE) / RENDERSIZE.y;
+        vec3 ray = normalize(vec3(p, 1.0));
+        float depth = 0.1;
+        float steps = 0.0;
+        float glow = 0.0;
+        bool hit = false;
+        for (int i = 0; i < 80; i++) {
+            float d = field(depth * ray);
+            if (d < 0.0005) {
+                hit = true;
+                break;
+            }
+            glow += 0.01 / sqrt(d);
+            depth += d * 0.04;
+            steps += 1.0;
+        }
+        return vec4(1.0 - steps / 80.0, depth, hit ? 1.0 : 0.0, glow);
+    }
+    vec2 px = vec2(1.0) / vec2(352.0, 198.0);
+    vec4 a = texture(marchTex, _uv) * 6.0 + texture(marchTex, _uv + vec2(px.x, 0.0))
+        + texture(marchTex, _uv - vec2(px.x, 0.0)) + texture(marchTex, _uv + vec2(0.0, px.y))
+        + texture(marchTex, _uv - vec2(0.0, px.y));
+    a /= 10.0;
+    return vec4(a.r, a.g * 0.5, clamp(a.a / 12.0, 0.0, 1.0), 1.0);
+}
+";
+
+#[test]
+fn a_scene_with_a_float_buffer_and_a_breaking_march_renders_the_same_every_time() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let target = scratch("march").join("march.synScene");
+        if target.exists() {
+            std::fs::remove_dir_all(&target)?;
+        }
+        std::fs::create_dir_all(&target)?;
+        std::fs::write(target.join("scene.json"), MARCH_JSON)?;
+        std::fs::write(target.join("main.glsl"), MARCH_GLSL)?;
+        let folder = SceneFolder::load(&target)?;
+        let options = Options::default();
+        let first = generate(gl, &caps, &folder, &options)?;
+        let second = generate(gl, &caps, &folder, &options)?;
+        assert!(
+            !first.report.unstable && first.report.noise == 0.0,
+            "{api:?}: the original's renders differ by {}",
+            first.report.noise
+        );
+        assert_eq!(
+            first.report.detail(),
+            second.report.detail(),
+            "{api:?}: two runs give one report"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_scene_that_does_not_compile_is_reported_not_measured() -> Result<()> {
     let Some(headless) = context(Api::DesktopCore33)? else {
