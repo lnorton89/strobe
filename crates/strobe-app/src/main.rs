@@ -97,6 +97,11 @@ fn main() -> ExitCode {
     if cli.screenshot.is_some() || cli.generate_controls.is_some() {
         dialog::set_unattended();
     }
+    // A screenshot is a pure function of time, a script's own randomness
+    // included (D912).
+    if cli.screenshot.is_some() {
+        strobe_app::script::set_deterministic();
+    }
     // A venue autostart (D450): a crash notice is logged and written, never
     // put in a box over the show, here or in the crash monitor (which learns
     // it when it is started, below). A stop after the windows opened is

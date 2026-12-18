@@ -2340,3 +2340,175 @@ fn the_number_of_script_uniforms_is_bounded() -> Result<()> {
     assert_eq!(errors(&out).len(), 1, "one error: {:?}", out.console);
     Ok(())
 }
+
+// ---- a slow machine is not a broken script (D911) --------------------------------
+
+/// A budget with a short frame and short pauses, so a test can wait one out.
+fn quick_pauses() -> Budget {
+    Budget {
+        frame: Duration::from_millis(15),
+        pause_first: Duration::from_millis(150),
+        pause_later: Duration::from_millis(400),
+        ..relaxed()
+    }
+}
+
+/// `update` loops for ever while `TIME` is below 1, and publishes `v` after.
+const SLOW_THEN_QUIET: &str = r#"
+    function update() {
+        if (TIME < 1) { while (true) {} }
+        setUniform("v", 1);
+    }
+"#;
+
+#[test]
+fn three_over_budget_frames_pause_the_script_and_it_runs_again_afterwards() -> Result<()> {
+    let mut rig = Rig::with_budget(SLOW_THEN_QUIET, &[], quick_pauses())?;
+    assert_eq!(
+        rig.at_time(0.0).status,
+        ScriptStatus::Faulted { consecutive: 1 },
+        "first timeout"
+    );
+    assert_eq!(
+        rig.at_time(0.0).status,
+        ScriptStatus::Faulted { consecutive: 2 },
+        "second timeout"
+    );
+    let third = rig.at_time(0.0);
+    assert_eq!(third.status, ScriptStatus::Paused, "third timeout pauses");
+    assert!(rig.host.is_paused(), "the host says so");
+    assert!(
+        !rig.host.is_disabled(),
+        "a timeout is not a reason to switch the script off for good"
+    );
+    // Quiet again, but still inside the pause: not run yet.
+    assert_eq!(
+        rig.at_time(5.0).status,
+        ScriptStatus::Paused,
+        "inside the pause"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let back = rig.at_time(5.0);
+    assert_eq!(back.status, ScriptStatus::Running, "after the pause");
+    expect_uniform(&back, "v", ExtraType::Float, &[1.0])?;
+    assert!(!rig.host.is_paused(), "and it is running");
+    Ok(())
+}
+
+#[test]
+fn a_script_that_is_still_slow_after_a_pause_pauses_again_for_longer() -> Result<()> {
+    let mut rig = Rig::with_budget(SLOW_THEN_QUIET, &[], quick_pauses())?;
+    for _ in 0..3 {
+        rig.at_time(0.0);
+    }
+    assert!(rig.host.is_paused(), "paused the first time");
+    std::thread::sleep(Duration::from_millis(200));
+    // One more timeout is enough to pause it again.
+    assert_eq!(
+        rig.at_time(0.0).status,
+        ScriptStatus::Paused,
+        "the retry timed out"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        rig.at_time(5.0).status,
+        ScriptStatus::Paused,
+        "the second pause is the longer one"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        rig.at_time(5.0).status,
+        ScriptStatus::Running,
+        "then it runs"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_thrown_error_still_disables_after_three_in_a_row() -> Result<()> {
+    let mut rig = Rig::with_budget(
+        "function update() { throw new Error('boom'); }",
+        &[],
+        quick_pauses(),
+    )?;
+    rig.step();
+    rig.step();
+    assert_eq!(rig.step().status, ScriptStatus::Disabled, "thrown is final");
+    assert!(!rig.host.is_paused(), "not a pause");
+    Ok(())
+}
+
+// ---- a control named like a script global (D912) ---------------------------------
+
+#[test]
+fn a_slider_named_like_the_scripts_function_does_not_replace_it() -> Result<()> {
+    let script = "function update() { setUniform('u', 1); }";
+    let slider = r#"{ "NAME": "update", "TYPE": "slider", "MIN": 0, "MAX": 1, "DEFAULT": 0.5 }"#;
+    let mut rig = Rig::new(script, &[slider])?;
+    let first = rig.step();
+    expect_uniform(&first, "u", ExtraType::Float, &[1.0])?;
+    let second = rig.step();
+    expect_uniform(&second, "u", ExtraType::Float, &[1.0])?;
+    assert_eq!(second.status, ScriptStatus::Running, "still running");
+    let warnings: Vec<&str> = first
+        .console
+        .iter()
+        .chain(&second.console)
+        .filter(|line| line.level == ConsoleLevel::Warn && line.text.contains("`update`"))
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(warnings.len(), 1, "one warning: {warnings:?}");
+    Ok(())
+}
+
+#[test]
+fn a_slider_named_like_an_api_function_leaves_the_api_alone() -> Result<()> {
+    let script = "function update() { setUniform('u', 1); print('x'); }";
+    let sliders = [
+        r#"{ "NAME": "print", "TYPE": "slider", "MIN": 0, "MAX": 1 }"#,
+        r#"{ "NAME": "setUniform", "TYPE": "slider", "MIN": 0, "MAX": 1 }"#,
+        r#"{ "NAME": "uniforms", "TYPE": "slider", "MIN": 0, "MAX": 1 }"#,
+    ];
+    let mut rig = Rig::new(script, &sliders)?;
+    let out = rig.step();
+    expect_uniform(&out, "u", ExtraType::Float, &[1.0])?;
+    assert_eq!(out.status, ScriptStatus::Running, "the API still works");
+    Ok(())
+}
+
+// ---- a seeded Math.random for the harnesses (D912) -------------------------------
+
+/// The `v` a script that draws `Math.random()` and `Date.now()` publishes
+/// over three frames, under `budget`.
+fn random_stream(budget: Budget) -> Result<Vec<f32>> {
+    let script = "function update() { setUniform('r', Math.random()); \
+                  setUniform('t', Date.now() / 1000); }";
+    let mut rig = Rig::with_budget(script, &[], budget)?;
+    let mut seen = Vec::new();
+    for frame in 0..3 {
+        let out = rig.at_time(frame as f32 * 0.5);
+        seen.push(uniform(&out, "r")?.value[0]);
+        seen.push(uniform(&out, "t")?.value[0]);
+    }
+    Ok(seen)
+}
+
+#[test]
+fn a_deterministic_host_gives_one_seed_one_stream_and_another_seed_another() -> Result<()> {
+    let seeded = |seed| Budget {
+        deterministic: true,
+        seed,
+        ..relaxed()
+    };
+    let one = random_stream(seeded(7))?;
+    let again = random_stream(seeded(7))?;
+    let other = random_stream(seeded(8))?;
+    assert_eq!(one, again, "the same seed gives the same stream");
+    assert_ne!(one, other, "another seed gives another stream");
+    let times: Vec<f32> = one.iter().skip(1).step_by(2).copied().collect();
+    assert_eq!(times, vec![0.0, 0.5, 1.0], "Date.now follows TIME");
+    let plain = random_stream(relaxed())?;
+    let plain_again = random_stream(relaxed())?;
+    assert_ne!(plain, plain_again, "the live path keeps the engine's own");
+    Ok(())
+}

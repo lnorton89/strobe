@@ -525,14 +525,24 @@ impl Library {
             // The row above it already names the folder.
             return listed(Err("Not found. Is the drive connected?".to_string()));
         }
-        match strobe_scene::load::scan_deep(dir, strobe_scene::synesthesia::DEFAULT_DEPTH) {
-            Ok(scenes) => {
-                let fresh: Vec<PathBuf> = scenes
+        match strobe_scene::load::scan_deep_report(dir, strobe_scene::synesthesia::DEFAULT_DEPTH) {
+            Ok(scan) => {
+                let stopped_early = scan.stopped_early;
+                let fresh: Vec<PathBuf> = scan
+                    .scenes
                     .into_iter()
                     .filter(|scene| self.entries.iter().all(|entry| entry.dir != *scene))
                     .collect();
                 let count = fresh.len();
                 self.entries.extend(entries(fresh, Source::Folder));
+                if stopped_early {
+                    log::warn!("scene folder {} was only partly scanned", dir.display());
+                    // The folder was too big to list whole: say so, once,
+                    // where the folder is listed (D912).
+                    return listed(Err(format!(
+                        "{count} listed, then stopped: too many files here. Narrow the folder."
+                    )));
+                }
                 listed(Ok(count))
             }
             Err(error) => {

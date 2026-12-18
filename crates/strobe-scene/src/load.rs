@@ -221,11 +221,20 @@ pub fn scan(library: &Path) -> Result<Vec<PathBuf>, SceneError> {
     })?;
     let mut found: Vec<PathBuf> = entries
         .filter_map(Result::ok)
+        .filter(|entry| !is_staging(&entry.file_name()))
         .map(|entry| entry.path())
         .filter(|path| path.join("main.glsl").is_file())
         .collect();
     found.sort();
     Ok(found)
+}
+
+/// Whether a folder or file name is one the app keeps for itself while it
+/// works: a dot-prefixed name, such as an import's `.name.importing`, a
+/// kept `.name.replaced` (D600) or a copy's `.copying`. Never a scene
+/// (D912).
+fn is_staging(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with('.'))
 }
 
 /// The most folders [`scan_deep`] looks into, so a scene folder setting that
@@ -238,27 +247,74 @@ const MAX_VISITS: usize = 20_000;
 /// links are not descended into, a subfolder that cannot be read is
 /// skipped, and the walk stops after [`MAX_VISITS`] folders.
 pub fn scan_deep(root: &Path, depth: usize) -> Result<Vec<PathBuf>, SceneError> {
+    let scan = scan_deep_report(root, depth)?;
+    if scan.stopped_early {
+        log::warn!(
+            "{}: scanned {MAX_VISITS} entries and stopped, so some scenes are not listed; \
+             narrow the folder",
+            root.display()
+        );
+    }
+    Ok(scan.scenes)
+}
+
+/// What [`scan_deep_report`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scan {
+    /// The scene folders, sorted by path.
+    pub scenes: Vec<PathBuf>,
+    /// Whether the walk stopped at the entry limit, so the list is partial.
+    pub stopped_early: bool,
+}
+
+/// [`scan_deep`] that says whether it stopped at the limit (D912).
+pub fn scan_deep_report(root: &Path, depth: usize) -> Result<Scan, SceneError> {
+    scan_limited(root, depth, MAX_VISITS)
+}
+
+/// [`scan_deep_report`] with the entry limit given.
+fn scan_limited(root: &Path, depth: usize, limit: usize) -> Result<Scan, SceneError> {
     let entries = fs::read_dir(root).map_err(|source| SceneError::Io {
         path: root.to_path_buf(),
         source,
     })?;
-    let mut found = Vec::new();
-    let mut visits = 0;
-    walk(entries, depth, &mut found, &mut visits);
-    found.sort();
-    Ok(found)
+    let mut walk_state = Walk {
+        found: Vec::new(),
+        visits: 0,
+        limit,
+        stopped_early: false,
+    };
+    walk(entries, depth, &mut walk_state);
+    walk_state.found.sort();
+    Ok(Scan {
+        scenes: walk_state.found,
+        stopped_early: walk_state.stopped_early,
+    })
 }
 
-/// [`scan_deep`]'s walk over one folder's `entries`.
-fn walk(entries: fs::ReadDir, depth: usize, found: &mut Vec<PathBuf>, visits: &mut usize) {
+/// What [`walk`] carries down the tree.
+struct Walk {
+    found: Vec<PathBuf>,
+    visits: usize,
+    limit: usize,
+    stopped_early: bool,
+}
+
+/// [`scan_deep`]'s walk over one folder's `entries`. Dot-prefixed names
+/// are the app's own staging folders and are skipped.
+fn walk(entries: fs::ReadDir, depth: usize, state: &mut Walk) {
     for entry in entries.filter_map(Result::ok) {
-        if *visits >= MAX_VISITS {
+        if is_staging(&entry.file_name()) {
+            continue;
+        }
+        if state.visits >= state.limit {
+            state.stopped_early = true;
             return;
         }
-        *visits += 1;
+        state.visits += 1;
         let path = entry.path();
         if path.join("main.glsl").is_file() {
-            found.push(path);
+            state.found.push(path);
             continue;
         }
         // `file_type` does not follow links, so a link is never descended.
@@ -267,7 +323,7 @@ fn walk(entries: fs::ReadDir, depth: usize, found: &mut Vec<PathBuf>, visits: &m
             && folder
             && let Ok(inner) = fs::read_dir(&path)
         {
-            walk(inner, depth - 1, found, visits);
+            walk(inner, depth - 1, state);
         }
     }
 }
@@ -358,6 +414,36 @@ mod tests {
             names(scan_deep(&root, 10)?),
             ["a/b.synScene", "a/c/d.synScene", "top.synScene"],
             "all of them, and nothing inside a scene"
+        );
+        fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_walk_past_the_limit_says_so_and_staging_folders_are_not_scenes() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("strobe-scan-limit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for name in ["a", "b", "c", "d", "e", "f"] {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("main.glsl"), "x")?;
+        }
+        for name in [".x.replaced", ".y.importing", ".z.copying"] {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("main.glsl"), "x")?;
+        }
+        let limited = scan_limited(&root, 1, 4)?;
+        assert!(limited.stopped_early, "six scenes, a limit of four");
+        assert_eq!(limited.scenes.len(), 4, "the first four are listed");
+        let whole = scan_deep_report(&root, 1)?;
+        assert!(!whole.stopped_early, "under the real limit");
+        assert_eq!(whole.scenes.len(), 6, "dot-prefixed folders are not scenes");
+        assert_eq!(
+            scan(&root)?.len(),
+            6,
+            "scan skips them too: {:?}",
+            scan(&root)?
         );
         fs::remove_dir_all(&root)?;
         Ok(())

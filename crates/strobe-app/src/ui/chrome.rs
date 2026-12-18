@@ -235,6 +235,10 @@ impl Readouts {
                 self.script.push_str("Script disabled");
                 self.script_level = Level::Bad;
             }
+            Some(ScriptState::Paused { .. }) => {
+                self.script.push_str("Script paused");
+                self.script_level = Level::Warn;
+            }
             Some(ScriptState::Running) | None => {}
         }
     }

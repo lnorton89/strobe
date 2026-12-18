@@ -763,6 +763,23 @@ fn print_global_keys(ctx: &Ctx<'_>, shared: &Shared) {
     );
 }
 
+/// Replaces `Math.random` with a generator seeded from the host's seed, and
+/// `Date.now` with `TIME` in milliseconds, so a script that randomises on
+/// its own gives the same frames on every run (D912).
+pub(crate) fn install_deterministic<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>) -> Result<()> {
+    let math: Object<'js> = ctx.globals().get("Math")?;
+    let random = Rc::clone(shared);
+    math.set(
+        "random",
+        Function::new(ctx.clone(), move || -> f64 {
+            f64::from(random.state.borrow_mut().next_unit())
+        })?,
+    )?;
+    let _: Value<'js> =
+        ctx.eval("Date.now = function () { return Math.floor(globalThis.TIME * 1000); };")?;
+    Ok(())
+}
+
 /// Installs every native function as a global of `ctx`.
 pub(crate) fn install<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>) -> Result<()> {
     let globals = ctx.globals();

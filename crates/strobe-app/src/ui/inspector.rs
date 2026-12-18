@@ -241,7 +241,7 @@ pub fn show(
                 return;
             }
             if let Some(state) = model.script {
-                script_status(ui, theme, state);
+                script_status(ui, theme, state, actions);
             }
             ui.add_space(SPACE_XS);
 
@@ -981,7 +981,7 @@ fn range(kept: &Kept) -> String {
 
 /// One line (or a short paragraph) on how the scene's script is doing: a
 /// dead script must be visible without opening the console.
-fn script_status(ui: &mut Ui, theme: &Palette, state: &ScriptState) {
+fn script_status(ui: &mut Ui, theme: &Palette, state: &ScriptState, actions: &mut Vec<Action>) {
     match state {
         ScriptState::Running => {
             ui.horizontal(|ui| {
@@ -1006,15 +1006,33 @@ fn script_status(ui: &mut Ui, theme: &Palette, state: &ScriptState) {
             theme,
             Tone::Warning,
             &format!("script.js fault ({consecutive} in a row): {message}"),
-            |_| {},
+            |ui| restart_button(ui, theme, actions),
         ),
         ScriptState::Disabled { message } => widgets::banner(
             ui,
             theme,
             Tone::Error,
-            &format!("script.js disabled: {message}. Reload the scene to run it again."),
-            |_| {},
+            &format!("script.js disabled: {message}"),
+            |ui| restart_button(ui, theme, actions),
         ),
+        ScriptState::Paused { message } => widgets::banner(
+            ui,
+            theme,
+            Tone::Warning,
+            &format!("script.js paused, it runs again shortly: {message}"),
+            |ui| restart_button(ui, theme, actions),
+        ),
+    }
+}
+
+/// The banner's "Restart script" button: evaluates `script.js` again, with
+/// the scene's controls and picture left as they are (D911).
+fn restart_button(ui: &mut Ui, theme: &Palette, actions: &mut Vec<Action>) {
+    if widgets::button(ui, theme, None, "Restart script")
+        .on_hover_text("Run script.js again from its start. The scene stays as it is.")
+        .clicked()
+    {
+        actions.push(Action::RestartScript);
     }
 }
 

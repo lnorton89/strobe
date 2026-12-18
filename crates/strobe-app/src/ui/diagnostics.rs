@@ -276,6 +276,10 @@ fn script_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
             Some((Tone::Error, "disabled")),
             format!("disabled: {message}"),
         ),
+        Some(ScriptState::Paused { message }) => (
+            Some((Tone::Warning, "paused")),
+            format!("paused, runs again shortly: {message}"),
+        ),
     };
     card(
         ui,

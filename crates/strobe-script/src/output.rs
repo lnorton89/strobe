@@ -68,6 +68,10 @@ pub enum ScriptStatus {
     /// Too many faults in a row: the script no longer runs, and the last
     /// good uniforms stay in force until the host is rebuilt.
     Disabled,
+    /// Three frames in a row ran past the time budget. The script waits
+    /// out a pause (2 s, then 10 s each time) and runs again by itself; the
+    /// last good uniforms stay in force meanwhile (D911).
+    Paused,
 }
 
 /// Everything one [`crate::ScriptHost::frame`] call produced.

@@ -49,6 +49,8 @@ pub enum Action {
     ClosePreview,
     /// Reload the current scene from disk.
     Reload,
+    /// Start the playing scene's script over, as a load would (D911).
+    RestartScript,
     /// Generate controls for the playing scene in a worker process (D202).
     GenerateControls,
     /// Stop the generate worker.

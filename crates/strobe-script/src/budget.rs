@@ -44,6 +44,17 @@ pub struct Budget {
     /// the same calls give the same values, which is what makes a
     /// randomising scene testable.
     pub seed: u64,
+    /// Whether the script's own `Math.random` and `Date.now` are made a
+    /// pure function of the seed and of `TIME`, so a corpus, forge or
+    /// screenshot run gives the same frames every time (D912). Off for the
+    /// live path, which keeps the engine's own.
+    pub deterministic: bool,
+    /// How long a script waits after three frames in a row ran over
+    /// [`Self::frame`], before it is tried again (D911).
+    pub pause_first: Duration,
+    /// The wait after every later run of over-budget frames, once the
+    /// first retry has also failed.
+    pub pause_later: Duration,
 }
 
 impl Default for Budget {
@@ -55,6 +66,9 @@ impl Default for Budget {
             memory_limit: 64 * MIB,
             max_stack: 256 * 1024,
             seed: 0x5EED_5EED_5EED_5EED,
+            deterministic: false,
+            pause_first: Duration::from_secs(2),
+            pause_later: Duration::from_secs(10),
         }
     }
 }

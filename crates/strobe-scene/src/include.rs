@@ -225,14 +225,63 @@ fn include_target(line: &str) -> Option<&str> {
     inner.get(..end).filter(|name| !name.is_empty())
 }
 
+/// The biggest file an `#include` reads. A real shader library file is a
+/// few kilobytes; this stops a scene including a huge file (D910).
+const MAX_INCLUDE_BYTES: u64 = 1024 * 1024;
+
+/// Whether `name` is rooted: a leading separator, a drive or scheme colon,
+/// a UNC prefix or a NUL. Such a name is never looked up, because joined to
+/// a folder it would replace it (D910).
+fn is_rooted(name: &str) -> bool {
+    use std::path::Component;
+    name.starts_with(['/', '\\'])
+        || name.contains([':', '\0'])
+        || Path::new(name)
+            .components()
+            .any(|part| matches!(part, Component::RootDir | Component::Prefix(_)))
+}
+
+/// Whether the file at `path` is inside one of the folders `roots` (the
+/// scene folder and the search folders), after symlinks and `..` are
+/// resolved, and small enough to include.
+fn inside_a_root(path: &Path, context: &Context<'_>) -> bool {
+    let Ok(real) = fs::canonicalize(path) else {
+        return false;
+    };
+    if fs::metadata(&real).is_ok_and(|meta| meta.len() > MAX_INCLUDE_BYTES) {
+        return false;
+    }
+    let scene = if context.scene_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        context.scene_dir
+    };
+    std::iter::once(scene)
+        .chain(context.search.iter().map(PathBuf::as_path))
+        .filter_map(|root| fs::canonicalize(root).ok())
+        .any(|root| real.starts_with(root))
+}
+
 /// The first readable file `name` names, by the lookup order above, and its
-/// text.
+/// text. A rooted name finds nothing, and neither does a name whose file
+/// is outside the scene folder and the library folders (`..` climbing out,
+/// or a symlink): the `#include` line is left for the driver to name
+/// (D910).
 fn resolve(name: &str, dir: &Path, context: &Context<'_>) -> Option<(PathBuf, String)> {
+    // A backslash is a separator, as scenes written on Windows use it.
+    let name = name.replace('\\', "/");
+    let name = name.as_str();
+    if is_rooted(name) {
+        return None;
+    }
     std::iter::once(dir)
         .chain(std::iter::once(context.scene_dir))
         .chain(context.search.iter().map(PathBuf::as_path))
         .map(|base| base.join(name))
         .find_map(|candidate| {
+            if matches!(context.files, Files::Disk) && !inside_a_root(&candidate, context) {
+                return None;
+            }
             let text = context.files.read(&candidate)?;
             Some((candidate, text))
         })
@@ -349,6 +398,118 @@ mod tests {
         let main = "#include \"nowhere.glsl\"\nvec4 renderMain() { return vec4(1.0); }\n";
         let out = expand(main.to_string(), &scene.0, &[]);
         assert_eq!(out, main, "unchanged");
+        Ok(())
+    }
+
+    #[test]
+    fn a_rooted_or_escaping_include_is_left_unexpanded() -> Result<()> {
+        let outer = Scratch::new("escape")?;
+        let scene = outer.0.join("scene");
+        fs::create_dir_all(&scene)?;
+        fs::write(
+            outer.0.join("secret.glsl"),
+            "float secret() { return 1.0; }\n",
+        )?;
+        fs::write(scene.join("ok.glsl"), "float ok() { return 1.0; }\n")?;
+        let secret = outer.0.join("secret.glsl");
+        let absolute = secret.to_string_lossy().replace('\\', "/");
+        let mut names = vec![
+            "../secret.glsl".to_string(),
+            "sub/../../secret.glsl".to_string(),
+            "..\\secret.glsl".to_string(),
+            absolute,
+            "/etc/passwd".to_string(),
+            "\\\\host\\share\\x.glsl".to_string(),
+            "//host/share/x.glsl".to_string(),
+            "C:/Windows/win.ini".to_string(),
+            "C:secret.glsl".to_string(),
+            "CON".to_string(),
+            "nul.glsl".to_string(),
+            "COM1".to_string(),
+        ];
+        names.push(secret.to_string_lossy().into_owned());
+        for name in names {
+            let main = format!("#include \"{name}\"\nvec4 renderMain() {{ return vec4(1.0); }}\n");
+            let out = expand(main.clone(), &scene, &[]);
+            assert_eq!(out, main, "{name:?} is left unexpanded");
+        }
+        let fine = expand("#include \"ok.glsl\"\n".to_string(), &scene, &[]);
+        assert!(
+            fine.contains("float ok()"),
+            "a plain name still works: {fine}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_backslash_in_an_include_is_a_separator() -> Result<()> {
+        let scene = Scratch::new("backslash")?;
+        fs::create_dir_all(scene.0.join("lib"))?;
+        fs::write(scene.0.join("lib/k.glsl"), "#define K 2.0\n")?;
+        let out = expand("#include \"lib\\k.glsl\"\n".to_string(), &scene.0, &[]);
+        assert!(out.contains("#define K"), "lib\\k.glsl found: {out}");
+        let main = "#include \"..\\..\\x.glsl\"\n";
+        assert_eq!(expand(main.to_string(), &scene.0, &[]), main, "escape left");
+        Ok(())
+    }
+
+    #[test]
+    fn a_library_files_own_dot_dot_stays_inside_its_library() -> Result<()> {
+        let scene = Scratch::new("lygia-scene")?;
+        let outer = Scratch::new("lygia")?;
+        let library = outer.0.join("lib");
+        fs::create_dir_all(library.join("math"))?;
+        fs::write(library.join("k.glsl"), "#define K 2.0\n")?;
+        fs::write(
+            library.join("math/t.glsl"),
+            "#include \"../k.glsl\"\n#include \"../../outside.glsl\"\n",
+        )?;
+        fs::write(
+            outer.0.join("outside.glsl"),
+            "float outside() { return 1.0; }\n",
+        )?;
+        let main = "#include \"math/t.glsl\"\n";
+        let out = expand(main.to_string(), &scene.0, std::slice::from_ref(&library));
+        assert!(out.contains("#define K"), "lygia's own ../ works: {out}");
+        assert!(
+            !out.contains("float outside()"),
+            "a ../ out of the library finds nothing: {out}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_huge_included_file_is_left_unexpanded() -> Result<()> {
+        let scene = Scratch::new("huge")?;
+        let big = "x".repeat(usize::try_from(MAX_INCLUDE_BYTES)? + 1);
+        fs::write(scene.0.join("big.glsl"), big)?;
+        let main = "#include \"big.glsl\"\n";
+        let out = expand(main.to_string(), &scene.0, &[]);
+        assert_eq!(out, main, "over the size cap");
+        Ok(())
+    }
+
+    #[test]
+    fn a_symlink_out_of_the_scene_folder_is_not_followed() -> Result<()> {
+        let outer = Scratch::new("symlink")?;
+        let scene = outer.0.join("scene");
+        fs::create_dir_all(&scene)?;
+        fs::write(
+            outer.0.join("secret.glsl"),
+            "float secret() { return 1.0; }\n",
+        )?;
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(outer.0.join("secret.glsl"), scene.join("l.glsl"));
+        #[cfg(windows)]
+        let linked =
+            std::os::windows::fs::symlink_file(outer.0.join("secret.glsl"), scene.join("l.glsl"));
+        if linked.is_err() {
+            // Creating a symlink needs a privilege on Windows; nothing to test.
+            return Ok(());
+        }
+        let main = "#include \"l.glsl\"\n";
+        let out = expand(main.to_string(), &scene, &[]);
+        assert_eq!(out, main, "the link out is not followed");
         Ok(())
     }
 
