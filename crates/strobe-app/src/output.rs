@@ -30,8 +30,13 @@
 //!   receiver, nothing is packed or read back at all; an optional cap limits
 //!   how many frames a second go out.
 //!
-//! A sender that fails is said once and dropped, and frames go nowhere until
-//! the operator changes the setting: a shared output never stops the show.
+//! A sender that fails is said once and dropped, and frames go nowhere while
+//! it is down: a shared output never stops the show. Each frame the senders
+//! the operator asked for are checked, and one that is down is opened again
+//! on a backoff of one second doubling to thirty (D570, backlog M-09), on
+//! the render thread, where Spout needs the context current. Only the change
+//! of state is said: the failure once, "back" once, and a try that fails
+//! again is silent.
 //!
 //! The GPU side ([`GpuShare`]: the stage and the Spout sender, both bound to
 //! the GL context) lives in the app's context stack and goes with it; a
@@ -44,7 +49,8 @@ use strobe_gfx::caps::Caps;
 use strobe_gfx::gl::{Gl, Texture};
 use strobe_gfx::share::{ShareStage, Want};
 use strobe_output::{
-    Layout, NdiOptions, NdiSender, Output, Pixels, SharedTexture, SpoutSender, Status,
+    Backoff, Layout, NdiOptions, NdiSender, Output, Pixels, Problem, SharedTexture, Sink,
+    SpoutSender, Status,
 };
 
 /// How often NDI's receiver count is asked, and the status line redrawn.
@@ -110,6 +116,9 @@ struct NdiAsk {
 /// The senders' state that outlives a context, and what Settings shows.
 pub(crate) struct Sharing {
     ndi: Option<Output>,
+    /// When each sender that is down is tried again: Spout, the clean feed,
+    /// NDI (M-09).
+    retry: [Backoff; 3],
     /// The Spout name last applied (`Some(None)` for off); `None` until the
     /// first apply, or after a context change.
     asked_spout: Option<Option<String>>,
@@ -129,8 +138,8 @@ pub(crate) struct Sharing {
     failed_size: Option<Option<[i32; 2]>>,
     /// The clean feed's stage failed at that size.
     clean_failed_size: Option<Option<[i32; 2]>>,
-    /// When NDI last packed a frame, for the cap.
-    last_pack: Option<Instant>,
+    /// When NDI's next frame is due, for the cap.
+    next_pack: Option<Instant>,
     receivers: Option<u32>,
     polled: Option<Instant>,
     /// NDI frames sent since `counted_from`, for the measured rate.
@@ -151,6 +160,7 @@ impl Sharing {
     pub(crate) fn new() -> Self {
         Self {
             ndi: None,
+            retry: [Backoff::new(); 3],
             asked_spout: None,
             asked_clean: None,
             asked_ndi: None,
@@ -162,7 +172,7 @@ impl Sharing {
             stage_note: String::new(),
             failed_size: None,
             clean_failed_size: None,
-            last_pack: None,
+            next_pack: None,
             receivers: None,
             polled: None,
             counted: 0,
@@ -191,6 +201,8 @@ impl Sharing {
     pub(crate) fn context_changed(&mut self) {
         self.asked_spout = None;
         self.asked_clean = None;
+        self.retry[0].recovered();
+        self.retry[1].recovered();
     }
 
     /// Applies `live`: opens a sender that was turned on or renamed, closes
@@ -205,6 +217,7 @@ impl Sharing {
             .is_some_and(|asked| asked.as_deref() == spout_wanted);
         if !spout_same {
             gpu.spout = None;
+            self.retry[0].recovered();
             self.spout_note.clear();
             self.spout_size = None;
             gpu.spout = spout_wanted.and_then(|name| open_spout(name, &mut self.spout_note));
@@ -218,6 +231,7 @@ impl Sharing {
             .is_some_and(|asked| asked.as_deref() == clean_wanted);
         if !clean_same || !spout_same {
             gpu.clean = None;
+            self.retry[1].recovered();
             self.clean_note.clear();
             self.clean_size = None;
             gpu.clean = clean_wanted.and_then(|name| {
@@ -244,6 +258,7 @@ impl Sharing {
         if !ndi_same {
             // The old sender goes first: two of the same name fight.
             self.ndi = None;
+            self.retry[2].recovered();
             self.ndi_note.clear();
             self.receivers = None;
             self.polled = None;
@@ -279,8 +294,11 @@ impl Sharing {
             }
             changed = true;
         }
-        let interval =
-            (live.ndi_fps > 0).then(|| Duration::from_secs_f64(1.0 / f64::from(live.ndi_fps)));
+        // No cap sends at the 60 fps the sender advertises (M-12), not at the
+        // display's rate: a 144 Hz output would otherwise send 144 frames a
+        // second under a 60 fps label.
+        let paced = if live.ndi_fps == 0 { 60 } else { live.ndi_fps };
+        let interval = Some(Duration::from_secs_f64(1.0 / f64::from(paced)));
         if interval != self.interval {
             self.interval = interval;
             changed = true;
@@ -293,8 +311,99 @@ impl Sharing {
     }
 
     /// Whether anything is being shared, so the frame can skip all of this.
+    /// A sender that is asked for but down counts: the frame is where it is
+    /// opened again (M-09).
     pub(crate) fn active(&self, gpu: &GpuShare) -> bool {
-        gpu.spout.is_some() || gpu.clean.is_some() || self.ndi.is_some()
+        gpu.spout.is_some() || gpu.clean.is_some() || self.ndi.is_some() || self.asks_for_senders()
+    }
+
+    /// Whether the operator has any sender turned on, up or down.
+    fn asks_for_senders(&self) -> bool {
+        matches!(self.asked_spout, Some(Some(_)))
+            || matches!(self.asked_clean, Some(Some(_)))
+            || matches!(self.asked_ndi, Some(Some(_)))
+    }
+
+    /// Opens again each sender that is turned on and down, when its backoff
+    /// says so. Returns whether a note or the status line changed.
+    fn revive(&mut self, gpu: &mut GpuShare, now: Instant) -> bool {
+        let mut changed = false;
+        if let Some(Some(name)) = self.asked_spout.as_ref()
+            && down(gpu.spout.as_ref())
+        {
+            let name = name.clone();
+            changed |= revive(
+                &mut gpu.spout,
+                &name,
+                &mut self.retry[0],
+                &mut self.spout_note,
+                now,
+                || SpoutSender::open(&name).map(|sender| Box::new(sender) as Box<dyn Sink>),
+            );
+            if gpu
+                .spout
+                .as_ref()
+                .is_some_and(|out| out.status() == Status::Live)
+            {
+                self.spout_size = None;
+            }
+        }
+        if let Some(Some(name)) = self.asked_clean.as_ref()
+            && down(gpu.clean.as_ref())
+            // The clean feed that was refused the main sender's name is not
+            // a failure to retry.
+            && !matches!(&self.asked_spout, Some(Some(main)) if main.trim() == name.trim())
+        {
+            let name = name.clone();
+            changed |= revive(
+                &mut gpu.clean,
+                &name,
+                &mut self.retry[1],
+                &mut self.clean_note,
+                now,
+                || SpoutSender::open(&name).map(|sender| Box::new(sender) as Box<dyn Sink>),
+            );
+            if gpu
+                .clean
+                .as_ref()
+                .is_some_and(|out| out.status() == Status::Live)
+            {
+                self.clean_size = None;
+            }
+        }
+        if let Some(Some(ask)) = self.asked_ndi.as_ref()
+            && down(self.ndi.as_ref())
+        {
+            let options = NdiOptions {
+                name: ask.name.clone(),
+                groups: ask.groups.clone(),
+                fps: ask.fps,
+            };
+            changed |= revive(
+                &mut self.ndi,
+                &options.name,
+                &mut self.retry[2],
+                &mut self.ndi_note,
+                now,
+                || NdiSender::open(&options).map(|sender| Box::new(sender) as Box<dyn Sink>),
+            );
+            if self
+                .ndi
+                .as_ref()
+                .is_some_and(|out| out.status() == Status::Live)
+            {
+                // Receivers are counted again from the new sender.
+                self.receivers = None;
+                self.polled = None;
+                self.counted = 0;
+                self.counted_from = None;
+            }
+        }
+        if changed {
+            self.refresh_note();
+            self.refresh_status(gpu);
+        }
+        changed
     }
 
     /// Hands this frame's picture to every open sender: `pictures.show` (the
@@ -319,7 +428,7 @@ impl Sharing {
         if !self.active(gpu) {
             return false;
         }
-        let mut changed_note = false;
+        let mut changed_note = self.revive(gpu, now);
         let poll = self.polled.is_none_or(|at| now.duration_since(at) >= POLL);
         if poll {
             self.polled = Some(now);
@@ -329,10 +438,10 @@ impl Sharing {
             .ndi
             .as_ref()
             .is_some_and(|ndi| ndi.status() == Status::Live);
-        let due = pack_due(self.interval, self.last_pack, now);
+        let due = pack_due(self.interval, self.next_pack, now);
         let pixels = ndi_live && self.receivers != Some(0) && due;
         if pixels {
-            self.last_pack = Some(now);
+            self.next_pack = pack_next(self.interval, self.next_pack, now);
         }
         let want = Want {
             size: self.size,
@@ -573,6 +682,60 @@ fn down_reason(output: &Output) -> Option<&str> {
         .flatten()
 }
 
+/// Whether a sender is down: never opened, or taken down by a failure.
+fn down(output: Option<&Output>) -> bool {
+    output.is_none_or(|output| output.status() != Status::Live)
+}
+
+/// One try at opening a sender that is down, if its backoff says it is time:
+/// `open` makes the new sink, which replaces the failed one in `slot` (or
+/// fills an empty one). A failed try doubles the wait and is not said again;
+/// a good one clears the note and says "back" once. Returns whether the note
+/// changed.
+fn revive(
+    slot: &mut Option<Output>,
+    name: &str,
+    backoff: &mut Backoff,
+    note: &mut String,
+    now: Instant,
+    open: impl FnOnce() -> Result<Box<dyn Sink>, Problem>,
+) -> bool {
+    if !backoff.due(now) {
+        return false;
+    }
+    match open() {
+        Ok(sink) => {
+            match slot.as_mut() {
+                Some(output) => {
+                    output.reopen(sink);
+                }
+                None => *slot = Some(Output::open(name, sink)),
+            }
+            backoff.recovered();
+            let changed = !note.is_empty();
+            note.clear();
+            log::info!("sharing: `{name}` is back");
+            changed
+        }
+        Err(problem) => {
+            log::debug!(
+                "sharing: `{name}` is still down ({problem}); trying again in {} s",
+                (backoff.wait() * 2)
+                    .min(strobe_output::backoff::CEILING)
+                    .as_secs()
+            );
+            backoff.missed(now);
+            // A sender that never opened has its first reason from `apply`;
+            // one that had never said anything gets this one.
+            if note.is_empty() {
+                *note = problem.to_string();
+                return true;
+            }
+            false
+        }
+    }
+}
+
 /// Opens a Spout sender named `name`. The failure is worded for the console
 /// and the Settings row.
 fn open_spout(name: &str, note: &mut String) -> Option<Output> {
@@ -588,15 +751,30 @@ fn open_spout(name: &str, note: &mut String) -> Option<Output> {
     }
 }
 
+/// How early a frame may be taken for its deadline: under a millisecond, so
+/// float rounding in a 60 Hz show's frame times never skips a whole frame.
+const PACK_SLACK: Duration = Duration::from_millis(1);
+
 /// Whether NDI's frame-rate cap lets this frame be packed: always without a
-/// cap or before the first pack, otherwise once `interval` has nearly
-/// passed. A quarter interval of slack, so a 30 fps cap on a 60 Hz show takes
-/// every other frame rather than drifting below 30.
-fn pack_due(interval: Option<Duration>, last: Option<Instant>, now: Instant) -> bool {
-    match (interval, last) {
-        (Some(interval), Some(last)) => now.duration_since(last) + interval / 4 >= interval,
+/// cap or before the first pack, otherwise once the deadline `next` is
+/// reached. Deadlines are a fixed `interval` apart ([`pack_next`]), so a show
+/// at any refresh rate sends the capped rate on average: a 144 Hz output
+/// capped at 60 packs 60 a second, not the 72 that a gap measured from the
+/// last frame gives.
+fn pack_due(interval: Option<Duration>, next: Option<Instant>, now: Instant) -> bool {
+    match (interval, next) {
+        (Some(_), Some(next)) => now + PACK_SLACK >= next,
         _ => true,
     }
+}
+
+/// The deadline after a frame packed at `now`: one `interval` after the one
+/// it met, so the rate does not drift with the display's; after a stall that
+/// would leave it in the past, one `interval` from now.
+fn pack_next(interval: Option<Duration>, due: Option<Instant>, now: Instant) -> Option<Instant> {
+    let interval = interval?;
+    let next = due.unwrap_or(now) + interval;
+    Some(if next <= now { now + interval } else { next })
 }
 
 /// Opens an NDI sender for `ask`.
@@ -629,6 +807,9 @@ fn open_ndi(ask: &NdiAsk, note: &mut String) -> Option<Output> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn nothing_is_opened_or_said_while_both_are_off() {
@@ -732,12 +913,12 @@ mod tests {
     fn packed_in_a_second(hz: u32, cap: u32) -> u32 {
         let interval = Some(Duration::from_secs_f64(1.0 / f64::from(cap)));
         let start = Instant::now();
-        let mut last = None;
+        let mut next = None;
         let mut packed = 0;
         for frame in 0..hz {
             let now = start + Duration::from_secs_f64(f64::from(frame) / f64::from(hz));
-            if pack_due(interval, last, now) {
-                last = Some(now);
+            if pack_due(interval, next, now) {
+                next = pack_next(interval, next, now);
                 packed += 1;
             }
         }
@@ -749,17 +930,40 @@ mod tests {
         for (hz, cap, want) in [
             (60, 30, 30),
             (60, 60, 60),
-            (75, 30, 38),
-            (144, 30, 36),
-            (144, 60, 72),
+            (75, 30, 30),
+            (144, 30, 30),
+            (144, 60, 60),
             (30, 60, 30),
         ] {
             let got = packed_in_a_second(hz, cap);
-            assert_eq!(got, want, "a {hz} Hz show capped at {cap} fps packs {want}");
+            assert!(
+                got.abs_diff(want) <= 1,
+                "a {hz} Hz show capped at {cap} fps packs about {want}, not {got}"
+            );
         }
         assert!(
             pack_due(None, Some(Instant::now()), Instant::now()),
-            "no cap packs every frame"
+            "no interval packs every frame"
+        );
+    }
+
+    #[test]
+    fn no_cap_paces_at_the_advertised_sixty_on_a_fast_display() {
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let live = SharingPref::default();
+        sharing.apply(&live, &mut gpu);
+        assert_eq!(
+            sharing
+                .interval
+                .map(|i| (1.0 / i.as_secs_f64()).round() as u32),
+            Some(60),
+            "no cap means the sender's 60 fps"
+        );
+        let got = packed_in_a_second(144, 60);
+        assert!(
+            got.abs_diff(60) <= 1,
+            "144 Hz with no cap packs about 60, not {got}"
         );
     }
 
@@ -774,5 +978,103 @@ mod tests {
             sharing.apply(&live, &mut gpu),
             "after a rebuild the Spout choice is applied again"
         );
+    }
+
+    /// A sink that takes every frame and counts two receivers.
+    struct Flaky {
+        sent: Arc<AtomicUsize>,
+    }
+
+    impl Sink for Flaky {
+        fn send(&mut self, _pixels: Pixels<'_>) -> Result<(), Problem> {
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn receivers(&self) -> Option<u32> {
+            Some(2)
+        }
+    }
+
+    #[test]
+    fn a_sender_that_failed_is_opened_again_on_the_backoff_and_said_once() -> Result<()> {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let tries = AtomicUsize::new(0);
+        let open = || -> Result<Box<dyn Sink>, Problem> {
+            if tries.fetch_add(1, Ordering::SeqCst) < 3 {
+                Err(Problem::new("the runtime is not up"))
+            } else {
+                Ok(Box::new(Flaky { sent: sent.clone() }))
+            }
+        };
+        let start = Instant::now();
+        let mut backoff = Backoff::new();
+        let mut note = String::from("NDI stopped: the network went");
+        let mut slot: Option<Output> = None;
+        // Down from the start: nothing for the first second.
+        assert!(!revive(
+            &mut slot,
+            "show",
+            &mut backoff,
+            &mut note,
+            start,
+            open
+        ));
+        assert_eq!(
+            tries.load(Ordering::SeqCst),
+            0,
+            "not tried in the frame that found it"
+        );
+        let mut now = start;
+        let mut said = 0;
+        let mut tried_at = Vec::new();
+        for _ in 0..40 {
+            now += Duration::from_secs(1);
+            let before = tries.load(Ordering::SeqCst);
+            if revive(&mut slot, "show", &mut backoff, &mut note, now, open) {
+                said += 1;
+            }
+            if tries.load(Ordering::SeqCst) != before {
+                tried_at.push((now - start).as_secs());
+            }
+            if slot.is_some() {
+                break;
+            }
+        }
+        assert_eq!(tried_at, [1, 3, 7, 15], "1 s, then 2, 4, 8 s apart");
+        assert_eq!(said, 1, "only the recovery changes the note");
+        assert!(note.is_empty(), "the note is cleared on recovery");
+        let output = slot.as_mut().ok_or_else(|| anyhow::anyhow!("no output"))?;
+        assert_eq!(output.status(), Status::Live, "the sender is live again");
+        assert_eq!(output.receivers(), Some(2), "receivers are counted again");
+        assert_eq!(
+            backoff.wait(),
+            strobe_output::backoff::FIRST,
+            "the wait starts over"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_sender_in_a_slot_is_reopened_in_place() -> Result<()> {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let mut slot = Some(Output::new("show"));
+        let mut backoff = Backoff::new();
+        let mut note = String::new();
+        let start = Instant::now();
+        revive(&mut slot, "show", &mut backoff, &mut note, start, || {
+            Err(Problem::new("unused"))
+        });
+        let changed = revive(
+            &mut slot,
+            "show",
+            &mut backoff,
+            &mut note,
+            start + Duration::from_secs(2),
+            || Ok(Box::new(Flaky { sent: sent.clone() }) as Box<dyn Sink>),
+        );
+        assert!(!changed, "no note to clear");
+        assert!(!down(slot.as_ref()), "the down output is live again");
+        Ok(())
     }
 }

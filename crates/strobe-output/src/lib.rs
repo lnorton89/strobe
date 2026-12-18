@@ -47,6 +47,7 @@
 //! for `syn_Media` (D575). The app drives them through `strobe-capture`'s
 //! supervisor, as it does a webcam.
 
+pub mod backoff;
 pub mod frame;
 pub mod ndi;
 pub mod ndi_receive;
@@ -58,6 +59,7 @@ pub mod spout;
 pub mod spout_receive;
 pub mod texture;
 
+pub use backoff::Backoff;
 pub use frame::{Frame, Layout, Pixels};
 pub use ndi::{NdiOptions, NdiSender};
 pub use ndi_receive::{NdiFinder, NdiReceiver};

@@ -741,6 +741,8 @@ struct Running {
     /// `audio-song` cues, or takes the operator's word (D489).
     song: SongWatch,
     mouse: MouseTracker,
+    /// Whether the pointer shows over the output (M-10).
+    pointer: crate::pointer::Pointer,
     /// Local time for `strobe_Date`, with its UTC offset cached.
     local_date: LocalDate,
 
@@ -1276,6 +1278,7 @@ impl Running {
                 .with_ambient(cli.audio == AudioArg::Ambient)
                 .with_controller(cli.control.is_some()),
             mouse: MouseTracker::default(),
+            pointer: crate::pointer::Pointer::default(),
             local_date: LocalDate::from_system(),
             song: SongWatch::new(),
             render_scale,
@@ -1988,8 +1991,11 @@ impl Running {
         self.poll_loading();
         // Fullscreen can change with the console unseen (F11 on the output,
         // a controller, a monitor arriving), and the request follows it.
-        self.awake
-            .follow(self.stack.output.window().fullscreen().is_some());
+        let fullscreen = self.stack.output.window().fullscreen().is_some();
+        let sharing = self.share.active(&self.stack.share);
+        self.awake.follow(fullscreen, sharing);
+        self.pointer
+            .follow(self.stack.output.window(), fullscreen, Instant::now());
         let compiling = self
             .stack
             .show
@@ -2261,6 +2267,7 @@ impl Running {
             }
         } else if is_output && let WindowEvent::CursorMoved { position, .. } = &event {
             self.mouse.moved([position.x as f32, position.y as f32]);
+            self.pointer.moved(Instant::now());
         } else if is_output && let WindowEvent::MouseInput { state, button, .. } = &event {
             let button = match button {
                 MouseButton::Left => Some(Button::Left),
@@ -6735,8 +6742,11 @@ impl Running {
         self.desktop_events = desktop_events;
         self.audio.refresh_status(now);
         // Sleep and the screen saver wait while the show is up (D556).
-        self.awake
-            .follow(self.stack.output.window().fullscreen().is_some());
+        let fullscreen = self.stack.output.window().fullscreen().is_some();
+        let sharing = self.share.active(&self.stack.share);
+        self.awake.follow(fullscreen, sharing);
+        self.pointer
+            .follow(self.stack.output.window(), fullscreen, Instant::now());
         if self
             .notice
             .as_ref()
