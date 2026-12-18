@@ -414,11 +414,13 @@ fn write_synced(path: &Path, temp: &Path, text: &str) -> Result<(), PresetError>
         let path = path.to_path_buf();
         move |source| PresetError::Io { path, source }
     };
-    let mut file = std::fs::File::create(temp).map_err(io(temp))?;
-    file.write_all(text.as_bytes())
-        .and_then(|()| file.sync_all())
-        .map_err(io(temp))?;
-    drop(file);
+    {
+        // Closed at the end of this block, before the rename.
+        let mut file = std::fs::File::create(temp).map_err(io(temp))?;
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(io(temp))?;
+    }
     std::fs::rename(temp, path).map_err(|source| {
         // The rename already failed and is reported; the leftover is cleared on the next load.
         let _ = std::fs::remove_file(temp);
