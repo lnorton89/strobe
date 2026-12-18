@@ -1146,6 +1146,7 @@ fn draw_events_with(
     accesskit: bool,
 ) -> Result<Drawn> {
     let ctx = egui::Context::default();
+    shot_fonts(&ctx);
     if accesskit {
         ctx.enable_accesskit();
     }
@@ -2385,6 +2386,18 @@ fn shoot(drawn: &mut Drawn, size: (f32, f32), path: &std::path::Path) -> Result<
     Ok(true)
 }
 
+/// Installs the app's faces on `ctx` when the run is taking screenshots.
+/// The app calls [`super::fonts::install`] at start-up; a bare context has
+/// only egui's faces, which have none of the Material Symbols, so every
+/// icon in a picture was a missing-glyph box. The assertions keep egui's
+/// own metrics on every machine (the module header), so this is for
+/// `STROBE_UI_SHOTS` runs only.
+fn shot_fonts(ctx: &egui::Context) {
+    if std::env::var_os("STROBE_UI_SHOTS").is_some() {
+        super::fonts::install(ctx);
+    }
+}
+
 /// Writes every scenario at every size, and at the logical sizes a 150%
 /// display gives small windows, to the folder `STROBE_UI_SHOTS` names.
 /// Without the variable it does nothing: it is for looking, and the
@@ -2466,6 +2479,7 @@ const VIEWER_STATES: [(&str, crate::desktop::Staged); 12] = [
 /// when a controller is active: it replaces the shell.
 fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> Result<Drawn> {
     let ctx = egui::Context::default();
+    shot_fonts(&ctx);
     crate::ui::theme::apply(
         &ctx,
         crate::palette::fallback(),
@@ -2754,6 +2768,56 @@ fn opaque_over(shape: &egui::epaint::ClippedShape, area: Rect) -> bool {
         false
     }
     covers(&shape.shape, shape.clip_rect, area)
+}
+
+/// The macro strip's cards keep their text inside them: a card's sub-line
+/// is one line, so the value bar and its readout are not pushed out of the
+/// strip and cut by the panel's clip (UI review, 640x480).
+#[test]
+fn no_text_in_the_macro_strip_is_cut_off_at_any_size() -> Result<()> {
+    let sizes = SIZES.iter().copied().chain(SMALL_SIZES);
+    let mut failures = Vec::new();
+    for size in sizes {
+        for scenario in scenarios()
+            .into_iter()
+            .filter(|s| s.name.starts_with("macro strip"))
+        {
+            let drawn = draw(scenario, size, 20)?;
+            let strip_top = size.1 - crate::ui::transport::HEIGHT;
+            for clipped in &drawn.shapes {
+                let egui::Shape::Text(text) = &clipped.shape else {
+                    continue;
+                };
+                for row in &text.galley.rows {
+                    let whole = row
+                        .rect_without_leading_space()
+                        .translate(text.pos.to_vec2());
+                    let line: String = row.glyphs.iter().map(|g| g.chr).collect();
+                    let clip = clipped.clip_rect;
+                    let in_strip = whole.top() >= strip_top + crate::ui::transport::HEIGHT / 2.0;
+                    if in_strip
+                        && whole.height() > 0.0
+                        && clip.is_positive()
+                        && clip.intersects(whole)
+                        && (whole.bottom() > clip.bottom() + 0.5
+                            || whole.right() > clip.right() + 0.5)
+                    {
+                        failures.push(format!(
+                            "{} at {size:?}: {line:?} {whole:?} is cut by {clip:?}",
+                            scenario.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} cut lines:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    Ok(())
 }
 
 #[test]

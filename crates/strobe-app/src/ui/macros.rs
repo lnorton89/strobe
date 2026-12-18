@@ -458,6 +458,24 @@ fn header(ui: &mut Ui, theme: &Palette, badge: &str, name: &str, tag: Option<&st
     });
 }
 
+/// A small line of `text` cut to one line of `width` with an ellipsis, the
+/// whole of it in the tooltip.
+fn one_line(ui: &mut Ui, text: &str, colour: crate::color::Rgb, width: f32) {
+    let galley = widgets::truncated(
+        ui,
+        text,
+        egui::TextStyle::Small.resolve(ui.style()),
+        colour,
+        width,
+    );
+    let elided = galley.elided;
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, theme::rgb(colour));
+    if elided {
+        response.on_hover_text(text);
+    }
+}
+
 /// One macro card. Returns what its context menu asked for.
 fn cell(
     ui: &mut Ui,
@@ -503,11 +521,9 @@ fn cell(
                         State::Broken => "broken",
                         State::Resolved | State::Learning | State::Conflict => "",
                     };
-                    ui.label(
-                        egui::RichText::new(sentence)
-                            .small()
-                            .color(theme::rgb(theme.text_muted)),
-                    );
+                    // Beside the icon, in what is left of the card.
+                    let room = ui.available_width();
+                    one_line(ui, sentence, theme.text_muted, room);
                 });
                 return;
             }
@@ -522,11 +538,9 @@ fn cell(
             // A conflict is said, with its own cause, and the card stays
             // playable: nothing is blocked (D713, D751).
             if state == State::Conflict {
-                ui.label(
-                    egui::RichText::new(&card.resolution.reason)
-                        .small()
-                        .color(theme::rgb(theme.warning)),
-                );
+                // One line, whole in the tooltip: a second line would push
+                // the value bar and its readout past the card's bottom.
+                one_line(ui, &card.resolution.reason, theme.warning, width);
             }
             let Ok(flat) = flat else { return };
             body(ui, theme, &flat, &mut reach, view, width, actions);
