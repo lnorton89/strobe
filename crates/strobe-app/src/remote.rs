@@ -109,6 +109,9 @@ pub struct Line {
     pub source: Option<Source>,
 }
 
+/// How many of the latest lines a new message may fold into.
+const FOLD_WINDOW: usize = 8;
+
 /// The last things heard.
 #[derive(Clone, Debug, Default)]
 pub struct Activity {
@@ -116,19 +119,25 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Adds a line, or folds it into the previous one when it is the same
-    /// source with the same result (a fader moving).
+    /// Adds a line, or folds it into the latest line of the same source when
+    /// that has the same result and is among the last [`FOLD_WINDOW`] lines
+    /// (a fader moving, or two moved together; P-21, D914).
     ///
     /// Returns whether it started a new line, which is when the caller logs
     /// it: a fader sweep is one line in the log, not hundreds.
     pub fn note(&mut self, at: f32, text: String, result: String, source: Option<Source>) -> bool {
-        if let (Some(last), Some(source)) = (self.lines.back_mut(), source.as_ref())
-            && last.source.as_ref() == Some(source)
-            && last.result == result
+        if let Some(source) = source.as_ref()
+            && let Some(line) = self
+                .lines
+                .iter_mut()
+                .rev()
+                .take(FOLD_WINDOW)
+                .find(|line| line.source.as_ref() == Some(source))
+            && line.result == result
         {
-            last.at = at;
-            last.text = text;
-            last.count = last.count.saturating_add(1);
+            line.at = at;
+            line.text = text;
+            line.count = line.count.saturating_add(1);
             return false;
         }
         if self.lines.len() >= LOG_LINES {
@@ -265,6 +274,12 @@ pub struct FeedbackOut {
     sender: Option<strobe_io::feedback::Sender>,
     values: Vec<strobe_io::feedback::Value>,
     target: Option<std::net::SocketAddr>,
+    /// The host name being looked up, or looked up last, and its port.
+    lookup: Option<(String, u16)>,
+    /// The OSC settings as last applied, for the loop check on an answer.
+    settings: OscSettings,
+    /// Resolves host names, if not the system's (a test's).
+    resolver: Option<strobe_io::feedback::Resolver>,
     /// Why the feedback setting cannot be used, for the MAP pane.
     pub note: Option<String>,
 }
@@ -272,12 +287,89 @@ pub struct FeedbackOut {
 impl FeedbackOut {
     /// Applies the settings: starts the sender the first time it has
     /// somewhere to send (never without the workers, as in screenshot
-    /// mode), and sends everything again to a new target.
+    /// mode), and sends everything again to a new target. A host name is
+    /// looked up on the sender's side and the answer taken in [`Self::frame`]
+    /// (P-16, D915); an address literal is used at once.
     fn configure(&mut self, settings: &OscSettings, workers: bool) {
-        let target = match strobe_io::feedback::target(settings) {
-            Ok(target) => {
+        use strobe_io::feedback::{Plan, plan};
+        self.settings = settings.clone();
+        let target = match plan(settings) {
+            Ok(Plan::Off) => {
                 self.note = None;
-                target
+                self.lookup = None;
+                None
+            }
+            Ok(Plan::Address(address)) => {
+                self.note = None;
+                self.lookup = None;
+                Some(address)
+            }
+            Ok(Plan::Lookup { host, port }) => {
+                let key = (host, port);
+                if self.lookup.as_ref() == Some(&key) || !workers {
+                    return;
+                }
+                self.ensure_sender();
+                let Some(sender) = &self.sender else {
+                    return;
+                };
+                sender.resolve(&key.0, key.1);
+                self.note = Some(format!("looking up {}...", key.0));
+                self.lookup = Some(key);
+                None
+            }
+            Err(why) => {
+                log::warn!("OSC feedback: {why}");
+                self.note = Some(why);
+                self.lookup = None;
+                None
+            }
+        };
+        self.apply_target(target, workers);
+    }
+
+    fn ensure_sender(&mut self) {
+        if self.sender.is_none() {
+            let started = match &self.resolver {
+                Some(resolver) => strobe_io::feedback::Sender::start_with(resolver.clone()),
+                None => strobe_io::feedback::Sender::start(),
+            };
+            self.sender = started
+                .map_err(|e| log::warn!("OSC feedback: no thread: {e}"))
+                .ok();
+        }
+    }
+
+    fn apply_target(&mut self, target: Option<std::net::SocketAddr>, workers: bool) {
+        if target == self.target {
+            return;
+        }
+        self.target = target;
+        if target.is_some() && workers {
+            self.ensure_sender();
+        }
+        if let Some(sender) = &self.sender {
+            sender.retarget(target);
+        }
+        self.differ.resend_all();
+    }
+
+    /// Takes the answer of a host name lookup, if one has ended.
+    fn poll_lookup(&mut self) {
+        let Some(answer) = self.sender.as_ref().and_then(|s| s.take_resolved()) else {
+            return;
+        };
+        if self.lookup.as_ref() != Some(&(answer.host.clone(), answer.port)) {
+            // The setting moved on while it was looking.
+            return;
+        }
+        let checked = answer
+            .address
+            .and_then(|a| strobe_io::feedback::check_loop(&self.settings, a).map(|()| a));
+        let target = match checked {
+            Ok(address) => {
+                self.note = None;
+                Some(address)
             }
             Err(why) => {
                 log::warn!("OSC feedback: {why}");
@@ -285,19 +377,7 @@ impl FeedbackOut {
                 None
             }
         };
-        if target == self.target {
-            return;
-        }
-        self.target = target;
-        if target.is_some() && self.sender.is_none() && workers {
-            self.sender = strobe_io::feedback::Sender::start()
-                .map_err(|e| log::warn!("OSC feedback: no thread: {e}"))
-                .ok();
-        }
-        if let Some(sender) = &self.sender {
-            sender.retarget(target);
-        }
-        self.differ.resend_all();
+        self.apply_target(target, true);
     }
 
     /// Where feedback is going, if anywhere.
@@ -320,6 +400,7 @@ impl FeedbackOut {
         meta: Option<&strobe_scene::control::ControlBank>,
         state: strobe_io::feedback::ShowState,
     ) {
+        self.poll_lookup();
         let Some(sender) = self.sender.as_ref().filter(|_| self.target.is_some()) else {
             return;
         };
@@ -338,6 +419,8 @@ pub struct MidiFeedbackOut {
     differ: strobe_io::midi_feedback::MidiDiffer,
     sender: Option<strobe_io::midi_feedback::Sender>,
     out: Vec<strobe_io::midi_feedback::MidiOut>,
+    /// Devices to send everything again to, reused each frame.
+    undelivered: Vec<std::sync::Arc<str>>,
 }
 
 impl MidiFeedbackOut {
@@ -383,6 +466,10 @@ impl Remote {
         let Some(sender) = out.sender.as_ref() else {
             return;
         };
+        sender.take_undelivered(&mut out.undelivered);
+        for device in out.undelivered.drain(..) {
+            out.differ.resend_device(&device);
+        }
         out.differ.collect(
             now,
             &self.engine.mappings,
@@ -531,7 +618,7 @@ impl Remote {
                     .activity
                     .note(at, text.clone(), outcome.label(), Some(source))
                 {
-                    log::info!("show control: {text}: {}", outcome.label());
+                    log::trace!("show control: {text}: {}", outcome.label());
                 }
             }
             return;
@@ -561,7 +648,7 @@ impl Remote {
             .activity
             .note(at, text.clone(), result.clone(), Some(source))
         {
-            log::info!("show control: {text}: {result}");
+            log::trace!("show control: {text}: {result}");
         }
     }
 
@@ -577,6 +664,8 @@ impl Remote {
             Status::Devices(list) => self.devices = list,
             Status::DeviceFound(key) => {
                 log::info!("MIDI: {key} connected");
+                // A controller that came after Strobe has not been lit yet.
+                self.midi_feedback.differ.resend_device(&key);
                 self.activity
                     .note(at, format!("MIDI: {key} connected"), String::new(), None);
             }
@@ -902,6 +991,112 @@ mod tests {
             workers: false,
             ..Overrides::default()
         }
+    }
+
+    #[test]
+    fn a_slow_host_lookup_does_not_stall_set_osc_and_the_note_updates_after() -> Result<()> {
+        let dir = dir("slowlookup")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        let to: std::net::SocketAddr = "10.0.0.9:9000".parse()?;
+        remote.feedback.resolver = Some(strobe_io::feedback::Resolver::new(move |_, _| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            Ok(to)
+        }));
+        let settings = OscSettings {
+            feedback: true,
+            feedback_host: "tablet.local".to_string(),
+            feedback_port: 9000,
+            ..OscSettings::default()
+        };
+        let begun = Instant::now();
+        remote.feedback.configure(&settings, true);
+        assert!(
+            begun.elapsed() < std::time::Duration::from_millis(50),
+            "configure does not wait for the lookup"
+        );
+        assert!(
+            remote.feedback.note.is_some(),
+            "the pane is told it is looking"
+        );
+        let again = Instant::now();
+        remote.feedback.configure(&settings, true);
+        assert!(
+            again.elapsed() < std::time::Duration::from_millis(50),
+            "an unchanged host is not looked up again"
+        );
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while remote.feedback.target().is_none() && Instant::now() < deadline {
+            remote.feedback.poll_lookup();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(remote.feedback.target(), Some(to), "the answer is used");
+        assert!(remote.feedback.note.is_none(), "the note clears");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_device_found_after_a_settled_differ_re_emits_its_mapped_values() -> Result<()> {
+        let dir = dir("late-device")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        remote.engine.mappings.push(Mapping::new(
+            Source::MidiCc {
+                device: Some("faders".into()),
+                channel: 1,
+                controller: 7,
+            },
+            Target::control("speed"),
+        ));
+        let raw: strobe_scene::json::RawControl =
+            serde_json::from_str(r#"{ "NAME": "speed", "TYPE": "slider" }"#)?;
+        let scene = ControlBank::new(vec![strobe_scene::control::ControlDef::from_raw(&raw)?])?;
+        let start = Instant::now();
+        let step = std::time::Duration::from_millis(100);
+        let collect = |remote: &mut Remote, at: Instant| {
+            let out = &mut remote.midi_feedback;
+            out.differ.collect(
+                at,
+                &remote.engine.mappings,
+                &remote.engine.macros,
+                Some(&scene),
+                None,
+                &mut out.out,
+            );
+            out.out.len()
+        };
+        assert_eq!(collect(&mut remote, start), 1, "shown once");
+        assert_eq!(collect(&mut remote, start + step), 0, "settled");
+        remote.status(Status::DeviceFound("faders".into()), 1.0);
+        assert_eq!(
+            collect(&mut remote, start + step * 2),
+            1,
+            "the controller that came late is sent its value"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn two_controls_moved_together_make_two_lines() {
+        let mut log = Activity::default();
+        let cc = |controller| Source::MidiCc {
+            device: Some("pad".into()),
+            channel: 1,
+            controller,
+        };
+        let mut new_lines = 0;
+        for n in 0..100_u32 {
+            let controller = if n % 2 == 0 { 7 } else { 8 };
+            if log.note(
+                1.0,
+                format!("CC {controller} = {n}"),
+                "applied".into(),
+                Some(cc(controller)),
+            ) {
+                new_lines += 1;
+            }
+        }
+        assert_eq!(log.len(), 2, "one line per source");
+        assert_eq!(new_lines, 2, "only the first of each is a new line to log");
     }
 
     #[test]

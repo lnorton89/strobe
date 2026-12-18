@@ -437,6 +437,16 @@ impl Analyzer {
         self.spectra = Spectra::new(self.layout, sample_rate, bins);
     }
 
+    /// Forgets the loudness the levels are measured against (P-18, D913), for
+    /// a source that may be much quieter or louder than the last: the
+    /// level and onset normalisers start again from their floors, so the
+    /// first beats of the new source read full scale instead of a tenth.
+    /// The clocks, the beat grid and the tempo are untouched (D328).
+    pub fn rebase_gain(&mut self) {
+        self.rms_peak = [PeakTracker::new(RMS_FLOOR); CHANNELS];
+        self.flux_peak = [PeakTracker::new(FLUX_FLOOR); CHANNELS];
+    }
+
     /// The texture sizes this analyser produces.
     pub fn layout(&self) -> Layout {
         self.layout

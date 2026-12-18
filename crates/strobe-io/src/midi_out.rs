@@ -25,9 +25,9 @@
 //! Without the `midi` feature the sender starts and drops everything.
 
 use crate::midi_feedback::MidiOut;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 /// Messages that can wait for the thread.
@@ -37,6 +37,33 @@ const QUEUE: usize = 256;
 /// device thread reads it, so a build without `midi` does not have it.
 #[cfg(feature = "midi")]
 const RESCAN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Device keys the thread could not deliver to, shared with the frame.
+#[derive(Clone, Debug, Default)]
+struct Undelivered(Arc<Mutex<Vec<Arc<str>>>>);
+
+impl Undelivered {
+    #[cfg(any(feature = "midi", test))]
+    fn push(&self, key: &str) {
+        if let Ok(mut keys) = self.0.lock()
+            && !keys.iter().any(|k| k.as_ref() == key)
+        {
+            keys.push(Arc::from(key));
+        }
+    }
+
+    fn take(&self, into: &mut Vec<Arc<str>>) {
+        // Busy for a moment: the frame asks again next time.
+        if let Ok(mut keys) = self.0.try_lock() {
+            into.append(&mut keys);
+        }
+    }
+}
+
+/// How long a device with no open port waits before its values are sent
+/// again and its port tried again.
+#[cfg(any(feature = "midi", test))]
+const RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
 enum Job {
     Send(MidiOut),
@@ -48,6 +75,7 @@ enum Job {
 pub struct Sender {
     jobs: SyncSender<Job>,
     dropped: Arc<AtomicU64>,
+    undelivered: Undelivered,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -68,12 +96,15 @@ impl Sender {
     /// When the OS will not start a thread.
     pub fn start() -> std::io::Result<Self> {
         let (jobs, queue) = sync_channel(QUEUE);
+        let undelivered = Undelivered::default();
+        let theirs = undelivered.clone();
         let thread = std::thread::Builder::new()
             .name("strobe-midi-out".to_string())
-            .spawn(move || run(&queue))?;
+            .spawn(move || run(&queue, theirs))?;
         Ok(Self {
             jobs,
             dropped: Arc::new(AtomicU64::new(0)),
+            undelivered,
             thread: Some(thread),
         })
     }
@@ -88,6 +119,14 @@ impl Sender {
                 }
             }
         }
+    }
+
+    /// Moves the devices whose messages were dropped for want of an open
+    /// port (and are due a retry) into `into`; the caller resends their
+    /// values (P-17, D913). Never waits, and allocates only when there is
+    /// one to report.
+    pub fn take_undelivered(&self, into: &mut Vec<Arc<str>>) {
+        self.undelivered.take(into);
     }
 
     /// Messages dropped because the queue was full.
@@ -111,70 +150,155 @@ impl Drop for Sender {
     }
 }
 
+/// Opens ports for the sender's thread. A trait so a test can script a port
+/// that is busy the first time.
+#[cfg(any(feature = "midi", test))]
+trait Backend {
+    type Conn: Connection;
+    /// Tries to open the output port for `key`; `Err` when it has none yet
+    /// or would not open.
+    fn open(&mut self, key: &str) -> Result<Self::Conn, ()>;
+}
+
+/// An open output port.
+#[cfg(any(feature = "midi", test))]
+trait Connection {
+    /// Sends one message; `Err` when the device went away.
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
+}
+
+/// The sender thread's state: open ports, and the devices whose messages
+/// were dropped for want of one, which are tried again every [`RETRY`].
+#[cfg(any(feature = "midi", test))]
+struct Router<B: Backend> {
+    backend: B,
+    open: std::collections::HashMap<String, B::Conn>,
+    /// Device key to when it is next reported as undelivered.
+    pending: std::collections::HashMap<String, std::time::Instant>,
+    undelivered: Undelivered,
+}
+
+#[cfg(any(feature = "midi", test))]
+impl<B: Backend> Router<B> {
+    fn new(backend: B, undelivered: Undelivered) -> Self {
+        Self {
+            backend,
+            open: std::collections::HashMap::new(),
+            pending: std::collections::HashMap::new(),
+            undelivered,
+        }
+    }
+
+    /// Sends one message, opening the port first if need be. A message with
+    /// nowhere to go is dropped, and its device is marked for a retry.
+    fn handle(&mut self, out: &MidiOut, now: std::time::Instant) {
+        let key = out.device.as_ref();
+        if !self.open.contains_key(key) {
+            match self.backend.open(key) {
+                Ok(connection) => {
+                    log::info!("MIDI feedback: sending to {key}");
+                    self.open.insert(key.to_string(), connection);
+                    self.pending.remove(key);
+                }
+                Err(()) => {
+                    self.pending.entry(key.to_string()).or_insert(now + RETRY);
+                    return;
+                }
+            }
+        }
+        if let Some(connection) = self.open.get_mut(key)
+            && let Err(error) = connection.send(&out.bytes)
+        {
+            log::warn!("MIDI feedback: {key} stopped taking messages ({error}); closed");
+            self.open.remove(key);
+            self.pending.insert(key.to_string(), now + RETRY);
+        }
+    }
+
+    /// Reports each device whose retry is due, so the frame sends its
+    /// values again and the next message tries the port.
+    fn tick(&mut self, now: std::time::Instant) {
+        for (key, due) in &mut self.pending {
+            if *due <= now {
+                *due = now + RETRY;
+                log::debug!("MIDI feedback: {key} has no open port; its values are sent again");
+                self.undelivered.push(key);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "midi")]
-fn run(queue: &Receiver<Job>) {
+mod ports {
+    use super::{Backend, Connection, RESCAN};
     use crate::message::device_keys;
     use midir::{MidiOutput, MidiOutputConnection};
-    use std::collections::HashMap;
     use std::time::Instant;
 
-    let mut open: HashMap<String, MidiOutputConnection> = HashMap::new();
-    let mut last_scan: Option<Instant> = None;
-    let mut known: Vec<String> = Vec::new();
-    while let Ok(job) = queue.recv() {
-        let out = match job {
-            Job::Send(out) => out,
-            Job::Stop => return,
-        };
-        let key = out.device.as_ref();
-        if !open.contains_key(key) {
-            let due = last_scan.is_none_or(|at| at.elapsed() >= RESCAN);
-            if !due && !known.iter().any(|k| k == key) {
-                continue;
+    impl Connection for MidiOutputConnection {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            MidiOutputConnection::send(self, bytes).map_err(|e| e.to_string())
+        }
+    }
+
+    /// The system's output ports, read again at most every [`RESCAN`].
+    #[derive(Default)]
+    pub(super) struct Midir {
+        last_scan: Option<Instant>,
+        known: Vec<String>,
+    }
+
+    impl Backend for Midir {
+        type Conn = MidiOutputConnection;
+
+        fn open(&mut self, key: &str) -> Result<MidiOutputConnection, ()> {
+            let due = self.last_scan.is_none_or(|at| at.elapsed() >= RESCAN);
+            if !due && !self.known.iter().any(|k| k == key) {
+                return Err(());
             }
             if due {
-                last_scan = Some(Instant::now());
+                self.last_scan = Some(Instant::now());
             }
-            let Ok(scanner) = MidiOutput::new("strobe-out-scan") else {
-                continue;
-            };
+            let scanner = MidiOutput::new("strobe-out-scan").map_err(|_| ())?;
             let ports = scanner.ports();
             let names: Vec<String> = ports
                 .iter()
                 .map(|port| scanner.port_name(port).unwrap_or_default())
                 .collect();
-            known = device_keys(names.iter().map(String::as_str));
-            let Some(port) = known
+            self.known = device_keys(names.iter().map(String::as_str));
+            let port = self
+                .known
                 .iter()
                 .position(|k| k == key)
                 .and_then(|i| ports.get(i))
-            else {
-                continue;
-            };
-            match scanner.connect(port, "strobe-feedback") {
-                Ok(connection) => {
-                    log::info!("MIDI feedback: sending to {key}");
-                    open.insert(key.to_string(), connection);
-                }
-                Err(error) => {
-                    log::warn!("MIDI feedback: {key} would not open: {error}");
-                    // Not tried again before the next scan.
-                    known.retain(|k| k != key);
-                    continue;
-                }
-            }
-        }
-        if let Some(connection) = open.get_mut(key)
-            && let Err(error) = connection.send(&out.bytes)
-        {
-            log::warn!("MIDI feedback: {key} stopped taking messages ({error}); closed");
-            open.remove(key);
+                .ok_or(())?;
+            scanner.connect(port, "strobe-feedback").map_err(|error| {
+                log::warn!("MIDI feedback: {key} would not open: {error}");
+                // Not tried again before the next scan.
+                self.known.retain(|k| k != key);
+            })
         }
     }
 }
 
+#[cfg(feature = "midi")]
+fn run(queue: &Receiver<Job>, undelivered: Undelivered) {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::{Duration, Instant};
+
+    let mut router = Router::new(ports::Midir::default(), undelivered);
+    loop {
+        match queue.recv_timeout(Duration::from_secs(1)) {
+            Ok(Job::Send(out)) => router.handle(&out, Instant::now()),
+            Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        router.tick(Instant::now());
+    }
+}
+
 #[cfg(not(feature = "midi"))]
-fn run(queue: &Receiver<Job>) {
+fn run(queue: &Receiver<Job>, _undelivered: Undelivered) {
     while let Ok(job) = queue.recv() {
         if let Job::Stop = job {
             return;
@@ -201,6 +325,71 @@ mod tests {
         assert_eq!(sender.dropped(), 0, "ten fit in the queue");
         // Nothing can be opened for that key, so nothing is waited on.
         drop(sender);
+        Ok(())
+    }
+
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    struct Port(Rc<Cell<u32>>);
+    impl Connection for Port {
+        fn send(&mut self, _bytes: &[u8]) -> Result<(), String> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+
+    /// Refuses the first `busy` opens, as a port another program holds.
+    struct Scripted {
+        busy: u32,
+        sent: Rc<Cell<u32>>,
+    }
+    impl Backend for Scripted {
+        type Conn = Port;
+        fn open(&mut self, _key: &str) -> Result<Port, ()> {
+            if self.busy > 0 {
+                self.busy -= 1;
+                return Err(());
+            }
+            Ok(Port(Rc::clone(&self.sent)))
+        }
+    }
+
+    #[test]
+    fn a_busy_port_is_reported_after_the_retry_delay_and_then_opens() -> Result<()> {
+        let sent = Rc::new(Cell::new(0));
+        let undelivered = Undelivered::default();
+        let mut router = Router::new(
+            Scripted {
+                busy: 1,
+                sent: Rc::clone(&sent),
+            },
+            undelivered.clone(),
+        );
+        let message = MidiOut {
+            device: Arc::from("pads"),
+            bytes: [0x90, 1, 127],
+        };
+        let start = Instant::now();
+        router.handle(&message, start);
+        assert_eq!(
+            sent.get(),
+            0,
+            "the first open failed, the message was dropped"
+        );
+        let mut keys = Vec::new();
+        router.tick(start + Duration::from_secs(5));
+        undelivered.take(&mut keys);
+        assert!(keys.is_empty(), "not before the retry delay");
+        router.tick(start + RETRY);
+        undelivered.take(&mut keys);
+        assert_eq!(keys.len(), 1, "the device is reported for a resend");
+        router.handle(&message, start + RETRY);
+        assert_eq!(sent.get(), 1, "the second open succeeded without a replug");
+        router.tick(start + RETRY * 3);
+        undelivered.take(&mut keys);
+        assert_eq!(keys.len(), 1, "an open port is not reported again");
         Ok(())
     }
 }

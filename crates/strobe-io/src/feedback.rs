@@ -50,9 +50,9 @@
 use crate::config::OscSettings;
 use crate::event::Arg;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use strobe_scene::control::{Bang, ControlBank, ControlKind};
 
@@ -239,18 +239,118 @@ impl Differ {
     }
 }
 
+/// What the settings ask of feedback, decided without any network lookup
+/// (P-16, D915).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// Feedback is off.
+    Off,
+    /// The host is an address, so the target is known now.
+    Address(SocketAddr),
+    /// The host is a name: it must be looked up, off the caller's thread
+    /// ([`Sender::resolve`]).
+    Lookup {
+        /// The name.
+        host: String,
+        /// The port.
+        port: u16,
+    },
+}
+
+/// Reads the settings without a lookup: an address literal is final, a name
+/// is left for [`Sender::resolve`], and a loop into the listener is refused.
+pub fn plan(settings: &OscSettings) -> Result<Plan, String> {
+    if !settings.feedback {
+        return Ok(Plan::Off);
+    }
+    let host = settings.feedback_host.trim();
+    match host.parse::<IpAddr>() {
+        Ok(ip) => {
+            let address = SocketAddr::new(ip, settings.feedback_port);
+            check_loop(settings, address)?;
+            Ok(Plan::Address(address))
+        }
+        Err(_) if host.is_empty() => Err("feedback host is empty".to_string()),
+        Err(_) => Ok(Plan::Lookup {
+            host: host.to_string(),
+            port: settings.feedback_port,
+        }),
+    }
+}
+
+/// Refuses a feedback address that would loop into the OSC listener.
+///
+/// # Errors
+///
+/// A sentence for the UI.
+pub fn check_loop(settings: &OscSettings, address: SocketAddr) -> Result<(), String> {
+    let local = |ip: IpAddr| ip.is_loopback() || ip.is_unspecified();
+    if settings.enabled && settings.feedback_port == settings.port && local(address.ip()) {
+        return Err(format!(
+            "feedback to this computer's port {} would loop into the OSC listener; use another port",
+            settings.port
+        ));
+    }
+    Ok(())
+}
+
+/// Looks a host name up; the system's resolver, or a test's.
+#[derive(Clone)]
+pub struct Resolver(Arc<LookupFn>);
+
+type LookupFn = dyn Fn(&str, u16) -> Result<SocketAddr, String> + Send + Sync;
+
+impl Resolver {
+    /// A resolver that calls `lookup`.
+    pub fn new(
+        lookup: impl Fn(&str, u16) -> Result<SocketAddr, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(lookup))
+    }
+
+    fn lookup(&self, host: &str, port: u16) -> Result<SocketAddr, String> {
+        (self.0)(host, port)
+    }
+}
+
+impl std::fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Resolver")
+    }
+}
+
+/// The system's resolver: the first address `host:port` has.
+pub fn system_resolver() -> Resolver {
+    Resolver::new(|host, port| {
+        (host, port)
+            .to_socket_addrs()
+            .map_err(|e| format!("feedback host \"{host}\": {e}"))?
+            .next()
+            .ok_or_else(|| format!("feedback host \"{host}\" has no address"))
+    })
+}
+
+/// The end of a lookup started by [`Sender::resolve`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// The name asked for.
+    pub host: String,
+    /// The port asked for.
+    pub port: u16,
+    /// Its address, or why there is none.
+    pub address: Result<SocketAddr, String>,
+}
+
 /// Where feedback goes, from the settings: `Ok(None)` when it is off,
-/// `Err` (a sentence for the UI) when the setting cannot be used.
+/// `Err` (a sentence for the UI) when the setting cannot be used. A host
+/// name is looked up here, and the lookup blocks; the app uses [`plan`] and
+/// [`Sender::resolve`] instead.
 pub fn target(settings: &OscSettings) -> Result<Option<SocketAddr>, String> {
     if !settings.feedback {
         return Ok(None);
     }
     let host = settings.feedback_host.trim();
-    let address = (host, settings.feedback_port)
-        .to_socket_addrs()
-        .map_err(|e| format!("feedback host \"{host}\": {e}"))?
-        .next()
-        .ok_or_else(|| format!("feedback host \"{host}\" has no address"))?;
+    let address = system_resolver().lookup(host, settings.feedback_port)?;
     let local = |ip: IpAddr| ip.is_loopback() || ip.is_unspecified();
     if settings.enabled && settings.feedback_port == settings.port && local(address.ip()) {
         return Err(format!(
@@ -270,6 +370,8 @@ enum Job {
 pub struct Sender {
     queue: SyncSender<Job>,
     dropped: Arc<AtomicU64>,
+    resolver: Resolver,
+    resolved: Arc<Mutex<Option<Resolved>>>,
 }
 
 impl std::fmt::Debug for Job {
@@ -292,6 +394,11 @@ impl std::fmt::Debug for Sender {
 impl Sender {
     /// Starts the thread, sending nowhere until [`Self::retarget`].
     pub fn start() -> std::io::Result<Self> {
+        Self::start_with(system_resolver())
+    }
+
+    /// Starts the thread with `resolver` for host names.
+    pub fn start_with(resolver: Resolver) -> std::io::Result<Self> {
         let (queue, jobs) = sync_channel(QUEUE);
         std::thread::Builder::new()
             .name("strobe-osc-feedback".to_string())
@@ -299,7 +406,38 @@ impl Sender {
         Ok(Self {
             queue,
             dropped: Arc::new(AtomicU64::new(0)),
+            resolver,
+            resolved: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Looks `host` up on a thread of its own and keeps the answer for
+    /// [`Self::take_resolved`]; never waits. A newer lookup replaces an
+    /// older answer.
+    pub fn resolve(&self, host: &str, port: u16) {
+        let resolver = self.resolver.clone();
+        let slot = Arc::clone(&self.resolved);
+        let host = host.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("strobe-osc-resolve".to_string())
+            .spawn(move || {
+                let address = resolver.lookup(&host, port);
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(Resolved {
+                        host,
+                        port,
+                        address,
+                    });
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("OSC feedback: no thread for the lookup: {error}");
+        }
+    }
+
+    /// The answer of the latest lookup, once, if it has ended. Never waits.
+    pub fn take_resolved(&self) -> Option<Resolved> {
+        self.resolved.try_lock().ok()?.take()
     }
 
     /// Sends from now on to `to`, or nowhere.
@@ -572,6 +710,59 @@ mod tests {
         ] {
             assert_eq!(source_ip(to.parse()?), from.parse::<IpAddr>()?, "{to}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_host_name_is_left_for_the_sender_and_an_address_is_not() -> Result<()> {
+        let mut settings = OscSettings {
+            feedback: true,
+            feedback_host: "tablet.local".to_string(),
+            ..OscSettings::default()
+        };
+        assert_eq!(
+            plan(&settings),
+            Ok(Plan::Lookup {
+                host: "tablet.local".to_string(),
+                port: settings.feedback_port
+            }),
+            "a name is not looked up by plan"
+        );
+        settings.feedback_host = "10.0.0.9".to_string();
+        assert!(
+            matches!(plan(&settings), Ok(Plan::Address(_))),
+            "an address is final"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_slow_lookup_does_not_block_the_caller() -> Result<()> {
+        let to: SocketAddr = "10.0.0.9:9000".parse()?;
+        let sender = Sender::start_with(Resolver::new(move |_, _| {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(to)
+        }))?;
+        let begun = Instant::now();
+        sender.resolve("tablet.local", 9000);
+        assert!(
+            begun.elapsed() < Duration::from_millis(50),
+            "resolve returns at once"
+        );
+        assert!(sender.take_resolved().is_none(), "not answered yet");
+        let mut answer = None;
+        for _ in 0..100 {
+            answer = sender.take_resolved();
+            if answer.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            answer.map(|r| r.address),
+            Some(Ok(to)),
+            "the answer arrives when the lookup ends"
+        );
         Ok(())
     }
 }

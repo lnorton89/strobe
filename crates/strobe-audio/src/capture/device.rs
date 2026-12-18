@@ -36,7 +36,7 @@
 //! thread falls behind, samples are dropped rather than waited for.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{DeviceId, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
@@ -80,6 +80,63 @@ pub enum DeviceChoice {
     DefaultLoopback,
     /// A specific device from [`list_devices`].
     ById(String),
+}
+
+/// Which of a device's channels feed the analyser (P-22, D914). Averaging
+/// every channel dilutes the programme on inputs 1-2 of an eight-channel
+/// interface fourfold, and an inverted pair cancels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChannelPick {
+    /// The average of every channel.
+    #[default]
+    All,
+    /// One channel, counted from 0.
+    One(u8),
+    /// The average of this channel and the next, counted from 0.
+    Pair(u8),
+}
+
+impl ChannelPick {
+    /// The choice as a number for an atomic.
+    pub(crate) fn to_bits(self) -> u32 {
+        match self {
+            Self::All => 0,
+            Self::One(n) => 0x100 | u32::from(n),
+            Self::Pair(n) => 0x200 | u32::from(n),
+        }
+    }
+
+    /// The inverse of [`Self::to_bits`]; anything unknown is `All`.
+    pub(crate) fn from_bits(bits: u32) -> Self {
+        let n = (bits & 0xFF) as u8;
+        match bits & !0xFF {
+            0x100 => Self::One(n),
+            0x200 => Self::Pair(n),
+            _ => Self::All,
+        }
+    }
+}
+
+/// One frame of interleaved samples as a mono sample. A choice past the
+/// device's last channel uses the last one.
+pub(crate) fn mix_frame<T: Copy>(
+    frame: &[T],
+    pick: ChannelPick,
+    convert: impl Fn(T) -> f32,
+) -> f32 {
+    let last = frame.len().saturating_sub(1);
+    let at = |n: usize| frame.get(n.min(last)).map_or(0.0, |s| convert(*s));
+    match pick {
+        ChannelPick::All => {
+            let sum: f32 = frame.iter().map(|s| convert(*s)).sum();
+            sum / frame.len().max(1) as f32
+        }
+        ChannelPick::One(n) => at(usize::from(n)),
+        ChannelPick::Pair(n) => {
+            let first = usize::from(n);
+            0.5 * (at(first) + at(first + 1))
+        }
+    }
 }
 
 /// A device name for display, tolerating backends that cannot give one.
@@ -198,25 +255,23 @@ fn build<T>(
     config: StreamConfig,
     mut producer: Producer<f32>,
     health: Health,
+    pick: Arc<AtomicU32>,
 ) -> Result<cpal::Stream, CaptureError>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
     let channels = usize::from(config.channels.max(1));
-    let scale = 1.0 / channels as f32;
     device
         .build_input_stream(
             config,
             move |data: &[T], _| {
+                let pick = ChannelPick::from_bits(pick.load(Ordering::Relaxed));
                 for frame in data.chunks(channels) {
-                    let mut sum = 0.0_f32;
-                    for sample in frame {
-                        sum += (*sample).to_sample::<f32>();
-                    }
+                    let mono = mix_frame(frame, pick, |s| s.to_sample::<f32>());
                     // A full ring means the analysis thread is behind: drop
                     // the sample. Blocking here would stall the driver.
-                    let _ = producer.push(sum * scale);
+                    let _ = producer.push(mono);
                 }
             },
             move |error| {
@@ -256,7 +311,11 @@ fn fallback_name(device: &cpal::Device) -> String {
 
 /// Opens the input device named `pulse`, else `pipewire`, among the host's
 /// inputs. `first` is the error that sent us here, returned if neither opens.
-fn open_sound_server(host: &cpal::Host, first: CaptureError) -> Result<Opened, CaptureError> {
+fn open_sound_server(
+    host: &cpal::Host,
+    first: CaptureError,
+    pick: &Arc<AtomicU32>,
+) -> Result<Opened, CaptureError> {
     let Ok(inputs) = host.input_devices() else {
         return Err(first);
     };
@@ -265,7 +324,7 @@ fn open_sound_server(host: &cpal::Host, first: CaptureError) -> Result<Opened, C
     let Some(device) = fallback_index(&names).and_then(|i| devices.get(i)) else {
         return Err(first);
     };
-    match open_device(device) {
+    match open_device(device, pick) {
         Ok(opened) => {
             log::info!(
                 "default input unavailable ({first}); using the {} device",
@@ -283,20 +342,86 @@ fn open_sound_server(host: &cpal::Host, first: CaptureError) -> Result<Opened, C
 /// Opens `choice` and starts it playing. On Linux a default input that will
 /// not open falls back to a `pulse` or `pipewire` device (see
 /// [`open_sound_server`]).
-pub(crate) fn open(choice: &DeviceChoice) -> Result<Opened, CaptureError> {
+pub(crate) fn open(choice: &DeviceChoice, pick: &Arc<AtomicU32>) -> Result<Opened, CaptureError> {
     let host = cpal::default_host();
-    let first = match find_device(&host, choice).and_then(|device| open_device(&device)) {
+    let first = match find_device(&host, choice).and_then(|device| open_device(&device, pick)) {
         Ok(opened) => return Ok(opened),
         Err(error) => error,
     };
     if cfg!(target_os = "linux") && *choice == DeviceChoice::DefaultInput {
-        return open_sound_server(&host, first);
+        return open_sound_server(&host, first, pick);
     }
     Err(first)
 }
 
+/// How much a sample format is preferred, `None` when [`open_device`] cannot
+/// read it. Lower is better: `f32` needs no conversion.
+fn format_rank(format: SampleFormat) -> Option<u8> {
+    const READABLE: [SampleFormat; 8] = [
+        SampleFormat::F32,
+        SampleFormat::I16,
+        SampleFormat::I24,
+        SampleFormat::I32,
+        SampleFormat::F64,
+        SampleFormat::U16,
+        SampleFormat::I8,
+        SampleFormat::U8,
+    ];
+    READABLE
+        .iter()
+        .position(|f| *f == format)
+        .and_then(|rank| u8::try_from(rank).ok())
+}
+
+/// The best of `formats` this code can read: the index of the lowest
+/// [`format_rank`].
+fn best_format(formats: &[SampleFormat]) -> Option<usize> {
+    formats
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| format_rank(*f).map(|rank| (rank, i)))
+        .min()
+        .map(|(_, i)| i)
+}
+
+/// When the device's default format is one we cannot read (a 24-bit or
+/// 8-bit device), another of its input configurations that we can (P-18,
+/// D913), at the default's rate where it allows.
+fn alternative_config(
+    device: &cpal::Device,
+    default: &cpal::SupportedStreamConfig,
+) -> Option<cpal::SupportedStreamConfig> {
+    let ranges: Vec<_> = device.supported_input_configs().ok()?.collect();
+    let formats: Vec<SampleFormat> = ranges.iter().map(|r| r.sample_format()).collect();
+    // Prefer a readable format at the default's rate and channel count.
+    let same_shape: Vec<usize> = (0..ranges.len())
+        .filter(|&i| {
+            ranges.get(i).is_some_and(|r| {
+                r.channels() == default.channels()
+                    && r.try_with_sample_rate(default.sample_rate()).is_some()
+            })
+        })
+        .collect();
+    let pool: Vec<SampleFormat> = same_shape
+        .iter()
+        .filter_map(|&i| formats.get(i).copied())
+        .collect();
+    let chosen = match best_format(&pool).and_then(|i| same_shape.get(i)) {
+        Some(&i) => ranges.get(i)?.try_with_sample_rate(default.sample_rate()),
+        None => best_format(&formats)
+            .and_then(|i| ranges.get(i))
+            .map(|r| r.with_max_sample_rate()),
+    }?;
+    log::info!(
+        "audio input: default format {:?} is not readable; using {:?}",
+        default.sample_format(),
+        chosen.sample_format()
+    );
+    Some(chosen)
+}
+
 /// Opens one device and starts it playing.
-fn open_device(device: &cpal::Device) -> Result<Opened, CaptureError> {
+fn open_device(device: &cpal::Device, pick: &Arc<AtomicU32>) -> Result<Opened, CaptureError> {
     let name = display_name(device);
 
     // A render device has no input configs; its output config describes the
@@ -308,6 +433,11 @@ fn open_device(device: &cpal::Device) -> Result<Opened, CaptureError> {
         device.default_output_config()
     }
     .map_err(|e| CaptureError::Stream(e.to_string()))?;
+    let supported = if loopback || format_rank(supported.sample_format()).is_some() {
+        supported
+    } else {
+        alternative_config(device, &supported).unwrap_or(supported)
+    };
 
     let config = supported.config();
     let sample_rate = config.sample_rate;
@@ -320,15 +450,21 @@ fn open_device(device: &cpal::Device) -> Result<Opened, CaptureError> {
 
     let format = supported.sample_format();
     let stream = if format == SampleFormat::F32 {
-        build::<f32>(device, config, producer, health.clone())?
+        build::<f32>(device, config, producer, health.clone(), Arc::clone(pick))?
     } else if format == SampleFormat::F64 {
-        build::<f64>(device, config, producer, health.clone())?
+        build::<f64>(device, config, producer, health.clone(), Arc::clone(pick))?
     } else if format == SampleFormat::I16 {
-        build::<i16>(device, config, producer, health.clone())?
+        build::<i16>(device, config, producer, health.clone(), Arc::clone(pick))?
     } else if format == SampleFormat::I32 {
-        build::<i32>(device, config, producer, health.clone())?
+        build::<i32>(device, config, producer, health.clone(), Arc::clone(pick))?
     } else if format == SampleFormat::U16 {
-        build::<u16>(device, config, producer, health.clone())?
+        build::<u16>(device, config, producer, health.clone(), Arc::clone(pick))?
+    } else if format == SampleFormat::I24 {
+        build::<cpal::I24>(device, config, producer, health.clone(), Arc::clone(pick))?
+    } else if format == SampleFormat::I8 {
+        build::<i8>(device, config, producer, health.clone(), Arc::clone(pick))?
+    } else if format == SampleFormat::U8 {
+        build::<u8>(device, config, producer, health.clone(), Arc::clone(pick))?
     } else {
         return Err(CaptureError::UnsupportedFormat(format!("{format:?}")));
     };
@@ -370,6 +506,39 @@ mod tests {
             "only exact names match"
         );
         assert!(fallback_index(&[]).is_none(), "no devices, no fallback");
+        Ok(())
+    }
+
+    #[test]
+    fn a_chosen_pair_or_channel_is_read_from_a_six_channel_frame() -> Result<()> {
+        let frame = [0.5_f32, 0.3, 0.0, 0.0, 0.0, 0.0];
+        let mix = |pick| mix_frame(&frame, pick, |s| s);
+        assert!(
+            (mix(ChannelPick::All) - 0.8 / 6.0).abs() < 1e-6,
+            "all channels dilute the programme"
+        );
+        assert!(
+            (mix(ChannelPick::Pair(0)) - 0.4).abs() < 1e-6,
+            "inputs 1-2 read at full strength"
+        );
+        assert!((mix(ChannelPick::One(1)) - 0.3).abs() < 1e-6, "one channel");
+        assert!(
+            (mix(ChannelPick::Pair(5)) - 0.0).abs() < 1e-6,
+            "a pair past the end uses the last channel"
+        );
+        for pick in [ChannelPick::All, ChannelPick::One(7), ChannelPick::Pair(3)] {
+            assert_eq!(ChannelPick::from_bits(pick.to_bits()), pick, "{pick:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_format_choice_prefers_f32_and_skips_what_cannot_be_read() -> Result<()> {
+        use SampleFormat::{F32, I16, I64, U16, U64};
+        assert_eq!(best_format(&[I64, U64]), None, "nothing readable");
+        assert_eq!(best_format(&[I64, U16, I16]), Some(2), "i16 beats u16");
+        assert_eq!(best_format(&[I16, F32]), Some(1), "f32 beats i16");
+        assert_eq!(best_format(&[]), None, "no configurations");
         Ok(())
     }
 

@@ -262,6 +262,52 @@ fn levels_stay_in_range_under_a_clipped_square_wave() -> Result<()> {
 }
 
 #[test]
+fn a_rebase_lets_a_much_quieter_source_read_loud_without_moving_the_clocks() -> Result<()> {
+    let loud = fixtures::kicks(120.0, 6.0, RATE);
+    let quiet: Vec<f32> = fixtures::kicks(120.0, 2.0, RATE)
+        .iter()
+        .map(|x| x * 0.03)
+        .collect();
+    let best_level = |rebase: bool| -> Result<(f32, f32, f32)> {
+        let mut analyzer = Analyzer::new(RATE);
+        offline::run(&mut analyzer, &loud, FPS, |_, _| {});
+        let before = get(analyzer.frame(), "syn_BeatTime")?;
+        if rebase {
+            analyzer.rebase_gain();
+        }
+        let mut best = 0.0_f32;
+        let mut first_failure = Ok(());
+        offline::run(
+            &mut analyzer,
+            &quiet[..RATE as usize],
+            FPS,
+            |_, frame| match get(frame, "syn_Level") {
+                Ok(level) => best = best.max(level),
+                Err(error) => first_failure = Err(error),
+            },
+        );
+        first_failure?;
+        let after = get(analyzer.frame(), "syn_BeatTime")?;
+        Ok((best, before, after))
+    };
+    let (kept, _, _) = best_level(false)?;
+    let (rebased, before, after) = best_level(true)?;
+    assert!(
+        rebased > 0.5,
+        "a source 30 dB down reads above 0.5 within a second after a rebase: {rebased}"
+    );
+    assert!(
+        kept < rebased,
+        "without it the old peak holds it down: {kept}"
+    );
+    assert!(
+        after >= before,
+        "the beat clock carried on: {before} then {after}"
+    );
+    Ok(())
+}
+
+#[test]
 fn reactivity_scales_levels_and_stays_clamped() -> Result<()> {
     let signal = fixtures::tone(60.0, 0.05, 3.0, RATE);
     let level_with = |gain: f32| -> Result<f32> {

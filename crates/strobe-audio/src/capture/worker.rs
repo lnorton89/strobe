@@ -162,6 +162,8 @@ pub(crate) fn run(
     // missing is retried every two seconds, and saying so every time would
     // bury the rest of the log (and the UI console).
     let mut warned: Option<String> = None;
+    // The name of the device last opened, to rebase levels on a change.
+    let mut last_device: Option<String> = None;
     // When the live stream opened, and how many streams in a row failed
     // soon after opening (for the reopen backoff).
     let mut opened_at = Instant::now();
@@ -219,17 +221,33 @@ pub(crate) fn run(
 
         if live.is_none() && now >= next_retry {
             shared.set_state(CaptureState::Recovering);
+            // The open below can block for seconds, and the published frame
+            // stays as it is until it returns. Step the analyser with no
+            // new samples first, so that frame is a decayed one and not
+            // the last loud pass (P-18, D913).
+            analyzer.analyze(now.duration_since(last_pass).as_secs_f32());
+            last_pass = now;
+            publish(shared, analyzer.frame(), &mut spare);
             // Opening blocks (enumerating devices, a sound server's
             // fallback): time the stream from when it is open, or a slow
             // open reads as a stall at once and as a stream that lasted,
             // defeating the quick-failure backoff. The rest of the pass
             // (the watchdog, the retry timer, the analyser's step) runs
             // from that instant too, never from before the stream existed.
-            let (outcome, returned) = timed(Instant::now, || device::open(&choice));
+            let (outcome, returned) = timed(Instant::now, || {
+                device::open(&choice, &shared.controls.channels)
+            });
             now = returned;
             match outcome {
                 Ok(opened) => {
                     follow_rate(&mut analyzer, opened.sample_rate);
+                    // Another source may be far quieter or louder: measure
+                    // its levels afresh (P-18, D913). The same device coming
+                    // back keeps its history.
+                    if last_device.as_deref() != Some(opened.name.as_str()) {
+                        analyzer.rebase_gain();
+                    }
+                    last_device = Some(opened.name.clone());
                     log::info!("capturing `{}` at {} Hz", opened.name, opened.sample_rate);
                     warned = None;
                     watchdog.opened(now);
