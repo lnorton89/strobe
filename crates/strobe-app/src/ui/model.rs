@@ -642,6 +642,9 @@ pub struct MapUi {
     /// are laid out right to left, so Delete is the Tab stop beside Move
     /// later, and a stray Enter there must not lose the macro (U-04).
     pub confirm_remove: Option<u32>,
+    /// The egui frame the pane was last drawn in: a pane that was away
+    /// (closed, or another page showing) takes its armed deletions back.
+    pub drawn_frame: u64,
     /// The search box.
     pub search: String,
     /// The OSC port field while it is being edited.

@@ -123,6 +123,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     let remote = &mut *panel.remote;
     let map = &mut *panel.ui;
     let bindings = panel.bindings;
+    disarm_deletions(map, remote, ui.ctx().cumulative_frame_nr());
     egui::ScrollArea::vertical()
         .id_salt("map-scroll")
         .auto_shrink([false, false])
@@ -163,6 +164,23 @@ struct Targets<'a> {
 
 // ---------------------------------------------------------------- learn
 
+/// Takes back a deletion armed for a second press when the pane was not
+/// drawn in the frame before this one (it was closed, or another page was
+/// showing), or the macro it names is gone: a stray Enter on return must
+/// not delete something the person no longer sees armed.
+fn disarm_deletions(map: &mut MapUi, remote: &Remote, frame: u64) {
+    if map.drawn_frame.saturating_add(1) < frame {
+        map.confirm_remove = None;
+        map.confirm_forget = None;
+    }
+    map.drawn_frame = frame;
+    if let Some(id) = map.confirm_remove
+        && remote.engine.macros.get(id).is_none()
+    {
+        map.confirm_remove = None;
+    }
+}
+
 /// The banner shown while learn is armed, or a learned source is taken.
 fn learn_banner(ui: &mut Ui, theme: &Palette, remote: &mut Remote) {
     let engine = &mut remote.engine;
@@ -194,11 +212,11 @@ fn learn_banner(ui: &mut Ui, theme: &Palette, remote: &mut Remote) {
         return;
     };
     let what = match &armed {
-        Armed::New(target) => target.label(),
+        Armed::New(target) => learn_name(target),
         Armed::Relearn(index) => engine
             .mappings
             .get(*index)
-            .map_or_else(String::new, |m| m.target.label()),
+            .map_or_else(String::new, |m| learn_name(&m.target)),
     };
     let mut cancel = false;
     ui.add_space(SPACE_MD);
@@ -1665,13 +1683,14 @@ fn control_picker(
             .collect();
         // Picking fills the name field beside it; nothing stays chosen.
         let mut chosen = String::new();
-        if widgets::select(
+        if widgets::select_with_placeholder(
             ui,
             "add-control",
             "Target",
             &mut chosen,
             &options,
             FIELD * 0.8,
+            "Pick one",
         )
         .changed()
         {
@@ -1726,6 +1745,23 @@ fn form_target(form: &super::model::AddForm, targets: &Targets<'_>) -> Option<Ta
             name: text.to_string(),
         }),
         AddKind::Macro => text.parse().ok().map(|id| Target::Macro { id }),
+    }
+}
+
+/// What the learn banner calls a target: a command by its label, as the
+/// command palette and the macro strip do, not by its raw id.
+fn learn_name(target: &Target) -> String {
+    match target {
+        Target::Command { id } => {
+            CommandId::from_id(id).map_or_else(|| target.label(), |c| c.name().to_string())
+        }
+        Target::Control { .. }
+        | Target::Meta { .. }
+        | Target::Cue { .. }
+        | Target::FavSlot { .. }
+        | Target::Preset { .. }
+        | Target::Macro { .. }
+        | Target::Action(_) => target.label(),
     }
 }
 
@@ -2035,5 +2071,64 @@ mod tests {
         );
         assert_eq!(text, "9000", "unfocused, the field shows the saved setting");
         Ok(())
+    }
+
+    #[test]
+    fn an_armed_deletion_is_taken_back_when_the_pane_was_away_or_its_row_is_gone() -> Result<()> {
+        use strobe_io::Macro;
+        let dir = std::env::temp_dir().join(format!("strobe-map-disarm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let overrides = crate::remote::Overrides {
+            workers: false,
+            read_only: true,
+            ..crate::remote::Overrides::default()
+        };
+        let mut remote = Remote::new(&dir, &overrides, std::time::Instant::now());
+        let id = remote
+            .engine
+            .macros
+            .add(Macro::new("A", Target::control("A")));
+        let mut map = MapUi {
+            confirm_remove: Some(id),
+            confirm_forget: Some(0),
+            ..MapUi::default()
+        };
+        disarm_deletions(&mut map, &remote, 10);
+        assert_eq!(
+            (map.confirm_remove, map.confirm_forget),
+            (None, None),
+            "a pane first drawn at frame 10 was away before it"
+        );
+        map.confirm_remove = Some(id);
+        disarm_deletions(&mut map, &remote, 11);
+        assert_eq!(
+            map.confirm_remove,
+            Some(id),
+            "drawn in the frame before: still armed"
+        );
+        disarm_deletions(&mut map, &remote, 13);
+        assert_eq!(map.confirm_remove, None, "a gap of frames means closed");
+        map.confirm_remove = Some(id + 100);
+        disarm_deletions(&mut map, &remote, 14);
+        assert_eq!(
+            map.confirm_remove, None,
+            "a macro that is no longer shown is not armed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn the_learn_banner_names_a_command_by_its_label() {
+        assert_eq!(
+            learn_name(&Target::command("next_scene")),
+            "Next scene",
+            "the label, not the raw id"
+        );
+        assert_eq!(
+            learn_name(&Target::command("no_such_command")),
+            "command: no_such_command",
+            "an unknown id falls back to the target's own label"
+        );
     }
 }
