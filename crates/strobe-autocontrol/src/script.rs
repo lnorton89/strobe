@@ -51,6 +51,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use strobe_scene::SceneFolder;
 use strobe_scene::assemble::ExtraType;
 use strobe_scene::directives::Branches;
+use strobe_scene::glsl::Kind;
 use strobe_scene::names::{is_glsl_identifier, is_reserved};
 
 /// One JavaScript token, as much as the scan needs.
@@ -551,7 +552,7 @@ pub fn scan(script: &str) -> Vec<Found> {
 
 /// GLSL type words that, written before an identifier at global scope,
 /// declare it.
-const DECLARING: [&str; 16] = [
+const DECLARING: [&str; 55] = [
     "float",
     "int",
     "uint",
@@ -562,12 +563,51 @@ const DECLARING: [&str; 16] = [
     "ivec2",
     "ivec3",
     "ivec4",
+    "uvec2",
+    "uvec3",
+    "uvec4",
+    "bvec2",
+    "bvec3",
+    "bvec4",
     "mat2",
     "mat3",
     "mat4",
+    "mat2x2",
+    "mat2x3",
+    "mat2x4",
+    "mat3x2",
+    "mat3x3",
+    "mat3x4",
+    "mat4x2",
+    "mat4x3",
+    "mat4x4",
     "sampler2D",
+    "sampler3D",
+    "samplerCube",
+    "sampler2DArray",
+    "sampler2DShadow",
+    "isampler2D",
+    "isampler3D",
+    "isamplerCube",
+    "isampler2DArray",
+    "usampler2D",
+    "usampler3D",
+    "usamplerCube",
+    "usampler2DArray",
     "void",
     "struct",
+    "double",
+    "dvec2",
+    "dvec3",
+    "dvec4",
+    "dmat2",
+    "dmat3",
+    "dmat4",
+    "sampler1D",
+    "sampler2DRect",
+    "samplerBuffer",
+    "sampler2DMS",
+    "atomic_uint",
 ];
 
 /// `text` with every line the preprocessor drops blanked out (the
@@ -590,24 +630,74 @@ fn kept_lines(text: &str) -> String {
 
 /// The identifiers `sources` already declares at global scope (variables,
 /// uniforms and functions), and every identifier they mention.
+///
+/// A declaration is a type word (or a declared struct's name) just before
+/// the identifier, outside braces and outside parentheses, so a function's
+/// parameters do not count; or an identifier that follows a comma at that
+/// depth inside a statement that opens with a type, as `b` in
+/// `uniform float a, b;`.
 fn glsl_names(sources: &Sources) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut declared = BTreeSet::new();
     let mut mentioned = BTreeSet::new();
-    for (path, text) in sources.iter() {
-        let text = kept_lines(text);
-        let scan = Scan::new(path, &text);
+    let texts: Vec<(&str, String)> = sources
+        .iter()
+        .map(|(path, text)| (path, kept_lines(text)))
+        .collect();
+    let scans: Vec<Scan<'_>> = texts
+        .iter()
+        .map(|(path, text)| Scan::new(path, text))
+        .collect();
+    // User struct types, from every file, so `Light l;` reads as a
+    // declaration wherever the struct came from.
+    let mut structs: BTreeSet<&str> = BTreeSet::new();
+    for scan in &scans {
+        for i in 1..scan.len() {
+            if scan.is_any_ident(i) && scan.t(i - 1) == "struct" {
+                structs.insert(scan.t(i));
+            }
+        }
+    }
+    for scan in &scans {
         for i in 0..scan.len() {
             if !scan.is_any_ident(i) {
                 continue;
             }
             let name = scan.t(i);
             mentioned.insert(name.to_string());
-            if i > 0 && scan.brace_depth(i) == 0 && DECLARING.contains(&scan.t(i - 1)) {
+            if i == 0 || scan.brace_depth(i) != 0 || scan.paren_depth(i) != 0 {
+                continue;
+            }
+            let before = scan.t(i - 1);
+            if DECLARING.contains(&before)
+                || (structs.contains(before) && scan.is_any_ident(i - 1))
+                || (scan.is(i - 1, ",") && opens_with_type(scan, i, &structs))
+            {
                 declared.insert(name.to_string());
             }
         }
     }
     (declared, mentioned)
+}
+
+/// Whether the global statement token `i` sits in begins with a type: some
+/// token before it, back to the previous `;`, `}` or directive, is a type
+/// word or struct name at brace and parenthesis depth 0.
+fn opens_with_type(scan: &Scan<'_>, i: usize, structs: &BTreeSet<&str>) -> bool {
+    let mut j = i;
+    while j > 0 {
+        j -= 1;
+        if scan.is(j, ";") || scan.is(j, "}") || scan.kind(j) == Some(Kind::Directive) {
+            return false;
+        }
+        if scan.brace_depth(j) == 0
+            && scan.paren_depth(j) == 0
+            && scan.is_any_ident(j)
+            && (DECLARING.contains(&scan.t(j)) || structs.contains(scan.t(j)))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// What a scene's GLSL needs a name to be, from how it uses it.
@@ -1051,6 +1141,70 @@ mod tests {
         let kept = "const float\n  tint = 1.0\n;\nvec4 renderMain() { return vec4(tint); }\n";
         let got = declared(&folder_with(kept, "uniforms.tint = [1, 0, 0];\n")?);
         assert!(got.is_empty(), "a live declaration still wins: {got:?}");
+        Ok(())
+    }
+
+    /// The script uniforms `shader` leaves for the script to declare, as
+    /// names, when the script sets every name in `names`.
+    fn left_over(shader: &str, names: &[&str]) -> Result<Vec<String>> {
+        let script: String = names
+            .iter()
+            .map(|n| format!("setUniform('{n}', 1);\n"))
+            .collect();
+        Ok(uniforms(&folder_with(shader, &script)?)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect())
+    }
+
+    #[test]
+    fn a_function_parameter_does_not_declare_its_name() -> Result<()> {
+        let shader = "float hash(float seed) { return seed; }\n\
+                      float proto(vec2 spin);\n\
+                      vec4 renderMain() { return vec4(seed + spin); }\n";
+        let got = left_over(shader, &["seed", "spin"])?;
+        assert_eq!(
+            got,
+            vec!["seed", "spin"],
+            "parameters are local, so the script still declares both"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_declarator_in_a_list_is_declared() -> Result<()> {
+        let shader = "uniform float a, b;\nvec2 p = vec2(1.0, 2.0), q = vec2(f(1.0, 2.0)), r;\n\
+                      vec4 renderMain() { return vec4(a + b + p.x + q.x + r.x + c); }\n";
+        let got = left_over(shader, &["a", "b", "p", "q", "r", "c"])?;
+        assert_eq!(got, vec!["c"], "only the undeclared name is left");
+        Ok(())
+    }
+
+    #[test]
+    fn more_global_types_declare() -> Result<()> {
+        let shader = "uniform bvec2 flags;\nuniform uvec3 ids;\nuniform mat3x3 m;\n\
+                      uniform samplerCube env;\nuniform sampler3D vol;\nuniform sampler2DArray layers;\n\
+                      uniform isampler2D ints;\nuniform usampler2D uints;\n\
+                      vec4 renderMain() { return vec4(0.0); }\n";
+        let names = [
+            "flags", "ids", "m", "env", "vol", "layers", "ints", "uints", "free",
+        ];
+        let got = left_over(shader, &names)?;
+        assert_eq!(got, vec!["free"], "each new type word declares its name");
+        Ok(())
+    }
+
+    #[test]
+    fn a_struct_typed_global_is_a_declaration() -> Result<()> {
+        let shader = "struct Beam { vec3 dir; float power; };\n\
+                      Beam lamp;\nBeam lamps[3];\nconst Beam fixed = Beam(vec3(0.0), 1.0);\n\
+                      vec4 renderMain() { Beam local; return vec4(lamp.power); }\n";
+        let got = left_over(shader, &["lamp", "lamps", "fixed", "Beam", "free"])?;
+        assert_eq!(
+            got,
+            vec!["free"],
+            "the struct's name and its variables are taken"
+        );
         Ok(())
     }
 }
