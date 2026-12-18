@@ -533,7 +533,18 @@ impl Prefs {
         if self.version < 3 && self.reduced_motion == Some(false) {
             self.reduced_motion = None;
         }
-        self.version = VERSION;
+        // A file a newer build wrote keeps its number: this build only
+        // knows version `VERSION`, and stamping that over the newer one
+        // would make the newer build migrate migrated data again after a
+        // rollback.
+        if self.version > VERSION {
+            log::warn!(
+                "settings written by a newer Strobe (version {}); keeping that version",
+                self.version
+            );
+        } else {
+            self.version = VERSION;
+        }
     }
 
     /// Loads the file, or the defaults. The second value says what was not
@@ -1116,6 +1127,11 @@ width = 0.0
                 .and_then(|t| t.get("x"))
                 .is_some_and(|x| x.as_array().is_some_and(|x| x.len() == 2)),
             "a whole unknown table: {saved}"
+        );
+        assert_eq!(
+            table.get("version").and_then(toml::Value::as_integer),
+            Some(9),
+            "the newer file's version is kept: {saved}"
         );
         let again = Prefs::from_text(&saved).map_err(anyhow::Error::msg)?;
         assert_eq!(again, prefs, "and they survive another round");

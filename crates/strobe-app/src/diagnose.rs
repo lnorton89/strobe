@@ -14,11 +14,17 @@
 //! in as the report's "Session" section.
 //!
 //! GL is probed with a **headless** context (an EGL device display, no
-//! window), desktop 3.3 core first and then GLES 3.0. That answers "does
-//! this machine have a GL driver at all, and which one", which is the
-//! question a bug report needs. It cannot see a WGL-only driver on Windows;
-//! there the windowed context's facts are in the session log header and in
-//! every crash report instead, and the report says so.
+//! window), desktop 3.3 core first and then GLES 3.0, which answers "does
+//! this machine have a GL driver at all, and which one"; it cannot see a
+//! WGL-only driver on Windows. A native window probe would, but winit makes
+//! one event loop per process and the ANGLE probe below needs it, so it is
+//! not here yet (backlog R-14), nor are MIDI ports and the monitor list. The
+//! audio inputs follow, under a deadline.
+//!
+//! The report is built **one probe at a time** and the file is written
+//! before the first probe and after each ([`report_in_steps`]): a driver
+//! call that hangs or kills the process leaves a file whose last row names
+//! the probe that did not finish.
 //!
 //! The release build has no console on Windows, so the report is also saved
 //! as `diagnose.txt` beside the logs and its location is shown in a dialog.
@@ -32,6 +38,41 @@ use strobe_diag::context::{GL_BACKEND, GL_RENDERER, GL_VENDOR, GL_VERSION};
 use strobe_diag::{diag, paths};
 use strobe_gfx::offscreen::{self, ContextMode, Request};
 use strobe_gfx::{Api, Backend, GlChoice, Headless};
+
+/// The command-line flags that make a run a helper, not the show, and the
+/// name each gives its log (R-15). Helpers: they open no show, so their
+/// logs must not rotate the show's away.
+const HELPER_FLAGS: [(&str, &str); 8] = [
+    ("--screenshot", "screenshot"),
+    ("--diagnose", "diagnose"),
+    ("--watch-perf", "watch-perf"),
+    ("--list-cameras", "list"),
+    ("--list-spout", "list"),
+    ("--list-ndi", "list"),
+    ("--generate-controls", "generate"),
+    ("--make-remote-trust", "trust"),
+];
+
+/// What a process with these arguments is: a helper run when one of
+/// [`HELPER_FLAGS`] is among them (alone or as `--flag=value`), else the
+/// show. A plain scan, because the logger must start before the arguments
+/// are parsed so that a parse failure is logged.
+pub fn role_of<I>(args: I) -> strobe_diag::Role
+where
+    I: IntoIterator,
+    I::Item: AsRef<std::ffi::OsStr>,
+{
+    for arg in args {
+        let Some(arg) = arg.as_ref().to_str() else {
+            continue;
+        };
+        let flag = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+        if let Some((_, role)) = HELPER_FLAGS.iter().find(|(known, _)| *known == flag) {
+            return strobe_diag::Role::Helper(role);
+        }
+    }
+    strobe_diag::Role::Show
+}
 
 /// The GL facts a headless probe can find, as report rows.
 pub fn gl_rows() -> Vec<(String, String)> {
@@ -78,11 +119,19 @@ fn previous_path(path: &Path) -> PathBuf {
 
 /// Saves `text` at `path`, first moving a report already there to
 /// [`previous_path`], replacing the one before it.
+#[cfg(test)]
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    save_step(path, text, true)
+}
+
+/// `save`, moving the old report aside only when `rotate`: the steps of
+/// one run write the same file over and over, and only the first of them
+/// has a previous run's report to keep.
+fn save_step(path: &Path, text: &str, rotate: bool) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if path.exists() {
+    if rotate && path.exists() {
         let previous = previous_path(path);
         // `rename` does not replace an existing file on every Windows
         // filesystem, so the older copy goes first. Absent is fine.
@@ -96,20 +145,134 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Builds the report: system, build and environment, then the GL probe and
-/// the ANGLE DLLs beside the program.
-pub fn report() -> String {
-    let mut rows = gl_rows();
+/// Report rows, `(name, value)`.
+type Rows = Vec<(String, String)>;
+
+/// One probe of the report: a name for its in-flight row and what finds
+/// the rows.
+pub struct Step<'a> {
+    /// What the probe is called in its "did not finish" row.
+    pub name: &'a str,
+    /// Finds the rows.
+    pub probe: Box<dyn FnOnce() -> Rows + 'a>,
+}
+
+/// Builds the report one probe at a time, handing the text so far to
+/// `saved` before the first probe and around each one (R-14). A probe that
+/// hangs or kills the process (a bad driver, a stuck device enumeration)
+/// leaves the file written with the system section and a
+/// `probe.<name>: started, did not finish` row for it, instead of nothing.
+/// Returns the finished report.
+pub fn report_in_steps(steps: Vec<Step<'_>>, mut saved: impl FnMut(&str)) -> String {
+    let mut rows: Rows = Vec::new();
+    saved(&diag::system_report(&rows));
+    for step in steps {
+        rows.push((
+            format!("probe.{}", step.name),
+            "started, did not finish: a hang or crash in this probe".to_string(),
+        ));
+        saved(&diag::system_report(&rows));
+        let found = (step.probe)();
+        rows.pop();
+        rows.extend(found);
+        saved(&diag::system_report(&rows));
+    }
+    diag::system_report(&rows)
+}
+
+/// The report's probes: GL (headless), the audio
+/// inputs (under a deadline), and on Windows the ANGLE and Spout DLLs beside the program and
+/// the ANGLE that actually loads.
+pub fn steps() -> Vec<Step<'static>> {
+    let mut steps = vec![
+        Step {
+            name: "gl-headless",
+            probe: Box::new(gl_rows),
+        },
+        Step {
+            name: "audio",
+            probe: Box::new(|| within(AUDIO_DEADLINE, "audio.inputs", audio_rows)),
+        },
+    ];
     if cfg!(windows)
         && let Some(dir) = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf))
     {
-        rows.push(("angle".to_string(), angle_status(&dir)));
-        rows.push(("spout".to_string(), spout_status(&dir)));
-        rows.push(("angle.loaded".to_string(), angle_loaded()));
+        let beside = dir.clone();
+        steps.push(Step {
+            name: "dlls",
+            probe: Box::new(move || {
+                vec![
+                    ("angle".to_string(), angle_status(&beside)),
+                    ("spout".to_string(), spout_status(&beside)),
+                ]
+            }),
+        });
+        steps.push(Step {
+            name: "angle-loaded",
+            probe: Box::new(|| vec![("angle.loaded".to_string(), angle_loaded())]),
+        });
     }
-    diag::system_report(&rows)
+    steps
+}
+
+/// Builds the whole report without saving it in between.
+pub fn report() -> String {
+    report_in_steps(steps(), |_| {})
+}
+
+/// How long listing the audio devices may take: a machine with no audio
+/// service can hold the enumeration indefinitely, and `--diagnose` must exit.
+const AUDIO_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Runs `work` on a thread and waits up to `deadline`; a probe that is still
+/// running then becomes a `timed out` row under `name` and the thread is left
+/// behind (the process ends without it).
+fn within(
+    deadline: std::time::Duration,
+    name: &str,
+    work: impl FnOnce() -> Rows + Send + 'static,
+) -> Rows {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("strobe-diagnose-probe".to_string())
+        .spawn(move || {
+            // The receiver is gone when the deadline passed; nobody waits.
+            sender.send(work()).ok();
+        });
+    if let Err(error) = spawned {
+        return vec![(name.to_string(), format!("no probe thread ({error})"))];
+    }
+    receiver.recv_timeout(deadline).unwrap_or_else(|_| {
+        vec![(
+            name.to_string(),
+            format!("timed out after {} s", deadline.as_secs()),
+        )]
+    })
+}
+
+/// The audio inputs, as the capture would list them.
+fn audio_rows() -> Rows {
+    match strobe_audio::capture::list_devices() {
+        Ok(devices) if devices.is_empty() => {
+            vec![("audio.inputs".to_string(), "none found".to_string())]
+        }
+        Ok(devices) => devices
+            .iter()
+            .map(|device| {
+                (
+                    "audio.input".to_string(),
+                    format!(
+                        "{}{}",
+                        device.name,
+                        if device.is_default { " (default)" } else { "" }
+                    ),
+                )
+            })
+            .collect(),
+        Err(error) => vec![("audio.inputs".to_string(), format!("cannot list ({error})"))],
+    }
 }
 
 /// Which ANGLE actually starts, from the version string of a headless
@@ -229,10 +392,17 @@ pub fn spout_status(dir: &Path) -> String {
 /// console on Windows) shows where it was saved, in a box that does not
 /// hold the process open (D499).
 pub fn run() {
-    let text = report();
-    println!("{text}");
     let path = report_path();
-    match save(&path, &text) {
+    let mut first = true;
+    // The file is written before the first probe and after each, so a probe
+    // that hangs or crashes leaves a report that says which (R-14).
+    let text = report_in_steps(steps(), |text| {
+        // A step that cannot be saved is reported once, below, by the final
+        // save; the run goes on.
+        save_step(&path, text, std::mem::take(&mut first)).ok();
+    });
+    println!("{text}");
+    match save_step(&path, &text, false) {
         Ok(()) => println!(
             "Saved to {} (the run before is {})",
             path.display(),
@@ -252,6 +422,109 @@ pub fn run() {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn helper_flags_make_a_helper_role_and_nothing_else_does() -> Result<()> {
+        use strobe_diag::Role;
+        let helper = |args: &[&str]| role_of(args.iter().copied());
+        assert_eq!(helper(&["strobe"]), Role::Show, "a bare launch is the show");
+        assert_eq!(
+            helper(&["strobe", "--scene", "05", "--fullscreen"]),
+            Role::Show,
+            "show flags are the show"
+        );
+        assert_eq!(
+            helper(&["strobe", "--screenshot", "out"]),
+            Role::Helper("screenshot"),
+            "a screenshot run"
+        );
+        assert_eq!(
+            helper(&["strobe", "--screenshot=out", "--scene", "05"]),
+            Role::Helper("screenshot"),
+            "the = form"
+        );
+        assert_eq!(
+            helper(&["strobe", "--diagnose"]),
+            Role::Helper("diagnose"),
+            "diagnose"
+        );
+        assert_eq!(
+            helper(&["strobe", "--generate-controls", "a.synScene"]),
+            Role::Helper("generate"),
+            "a generate worker"
+        );
+        assert_eq!(
+            helper(&["strobe", "--list-ndi"]),
+            Role::Helper("list"),
+            "a list flag"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_probe_that_outlives_its_deadline_becomes_a_timed_out_row() -> Result<()> {
+        let rows = within(std::time::Duration::from_millis(50), "slow", || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            vec![("late".to_string(), "never read".to_string())]
+        });
+        assert_eq!(
+            rows,
+            vec![("slow".to_string(), "timed out after 0 s".to_string())],
+            "the row says so"
+        );
+        let fast = within(std::time::Duration::from_secs(5), "fast", || {
+            vec![("a".to_string(), "b".to_string())]
+        });
+        assert_eq!(fast.len(), 1, "a quick probe returns its rows");
+        Ok(())
+    }
+
+    #[test]
+    fn a_probe_that_never_returns_leaves_a_row_naming_it_in_the_saved_file() -> Result<()> {
+        use std::cell::RefCell;
+        let saves: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let seen_during: RefCell<String> = RefCell::new(String::new());
+        let steps = vec![
+            Step {
+                name: "first",
+                probe: Box::new(|| vec![("first.row".to_string(), "found".to_string())]),
+            },
+            Step {
+                name: "second",
+                probe: Box::new(|| {
+                    // The file as it stands while this probe runs.
+                    *seen_during.borrow_mut() = saves.borrow().last().cloned().unwrap_or_default();
+                    vec![("second.row".to_string(), "found".to_string())]
+                }),
+            },
+        ];
+        let text = report_in_steps(steps, |text| saves.borrow_mut().push(text.to_string()));
+        let during = seen_during.borrow();
+        assert!(
+            during.contains("probe.second") && during.contains("did not finish"),
+            "the file during the second probe names it:\n{during}"
+        );
+        assert!(
+            during.contains("first.row"),
+            "and keeps the first probe's rows:\n{during}"
+        );
+        assert!(
+            saves
+                .borrow()
+                .first()
+                .is_some_and(|first| !first.contains("probe.")),
+            "the system section is saved before any probe"
+        );
+        assert!(
+            text.contains("first.row") && text.contains("second.row"),
+            "the final report has both:\n{text}"
+        );
+        assert!(
+            !text.contains("did not finish"),
+            "and no unfinished row:\n{text}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_folder_without_spouts_library_says_spout_cannot_start() -> Result<()> {

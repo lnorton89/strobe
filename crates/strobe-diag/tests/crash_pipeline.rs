@@ -123,6 +123,105 @@ fn a_panic_leaves_a_report_with_context_failures_log_and_backtrace() -> Result<(
     Ok(())
 }
 
+/// R-12: an exit with no goodbye and no dump is told from a clean one. The
+/// demo's `vanish` mode ends the process the way End Task does.
+#[test]
+fn an_exit_with_no_goodbye_leaves_an_unexplained_report() -> Result<()> {
+    let dir = scratch("vanish");
+    let crashes = run_demo("vanish", &dir)?;
+    let reports = wait_for(&crashes, "txt")?;
+    let name = reports
+        .first()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let text = first_text(&crashes)?;
+    fs::remove_dir_all(&dir)?;
+    assert!(name.ends_with("-unexplained.txt"), "report was {name}");
+    for needle in [
+        "unexplained exit",
+        "demo is about to fail",
+        "09-sdf-cathedral",
+    ] {
+        assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+    }
+    Ok(())
+}
+
+/// R-13: a frozen frame loop is logged after three seconds and dumped
+/// after ten, and the process is not stopped (it finishes normally).
+#[test]
+fn a_frozen_frame_loop_leaves_a_stall_report_and_the_process_lives() -> Result<()> {
+    let dir = scratch("hang");
+    let crashes = run_demo("hang", &dir)?;
+    let stalls: Vec<String> = fs::read_dir(&crashes)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("stall-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let text = match stalls.iter().find(|name| name.ends_with(".txt")) {
+        Some(name) => fs::read_to_string(crashes.join(name))?,
+        None => String::new(),
+    };
+    let logs = wait_for(&dir.join("logs"), "log")?;
+    let log = fs::read_to_string(logs.first().ok_or_else(|| anyhow!("no log"))?)?;
+    fs::remove_dir_all(&dir)?;
+    assert!(
+        text.contains("frame loop stalled for") && text.contains("scene cathedral")
+            || text.contains("09-sdf-cathedral"),
+        "stall report was:\n{text}"
+    );
+    assert!(
+        log.contains("frame loop stalled for"),
+        "the log was:\n{log}"
+    );
+    assert!(log.contains("frame loop recovered"), "the log was:\n{log}");
+    assert!(
+        log.contains("demo finished normally"),
+        "the process was stopped:\n{log}"
+    );
+    if cfg!(windows) {
+        assert!(
+            stalls.iter().any(|name| name.ends_with(".dmp")),
+            "no stall dump among {stalls:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A run that says goodbye leaves nothing, on any platform (the Linux-only
+/// twin above also checks the log).
+#[test]
+fn a_clean_exit_says_goodbye_and_leaves_no_report() -> Result<()> {
+    let dir = scratch("goodbye");
+    let crashes = run_demo("ok", &dir)?;
+    // The monitor writes its report just after the link closes.
+    std::thread::sleep(Duration::from_secs(2));
+    let left = fs::read_dir(&crashes).map(Iterator::count).unwrap_or(0);
+    fs::remove_dir_all(&dir).ok();
+    assert_eq!(left, 0, "a clean exit left {left} crash files");
+    Ok(())
+}
+
+/// The abort that leaves no dump on Windows (a fast-fail) still leaves a
+/// report now: the unexplained one. On Linux it is the native crash's.
+#[test]
+fn an_abort_leaves_a_report_on_every_platform() -> Result<()> {
+    let dir = scratch("abort-any");
+    let crashes = run_demo("abort", &dir)?;
+    let text = first_text(&crashes)?;
+    fs::remove_dir_all(&dir)?;
+    assert!(
+        text.contains("unexplained exit") || text.contains("native crash"),
+        "an abort left no usable report:\n{text}"
+    );
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn an_abort_leaves_a_minidump_and_a_companion_report() -> Result<()> {

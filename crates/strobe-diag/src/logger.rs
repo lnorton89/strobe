@@ -176,13 +176,20 @@ impl Logger {
     /// Builds a logger, opens the session file, and starts the writer
     /// thread. Failure to open the file degrades to memory and stderr.
     pub fn new(config: LoggerConfig) -> Self {
+        Self::for_role(config, None)
+    }
+
+    /// [`Logger::new`] for a helper run in `helper` (R-15): its file is
+    /// `helper-<role>-…` under a rotation of its own, and the show's logs
+    /// are never looked at. `None` is the show.
+    pub fn for_role(config: LoggerConfig, helper: Option<&str>) -> Self {
         clock::start();
         let dropped = Arc::new(AtomicU64::new(0));
         let mut notes = Vec::new();
         let opened = config
             .dir
             .as_deref()
-            .and_then(|dir| match open_session_file(dir) {
+            .and_then(|dir| match open_log_file(dir, helper) {
                 Ok(opened) => Some(opened),
                 Err(error) => {
                     notes.push(format!(
@@ -414,6 +421,38 @@ fn format_record(
     )
 }
 
+/// Helper logs kept on disk (R-15), apart from the show's [`KEEP_LOGS`].
+pub const KEEP_HELPER_LOGS: usize = 5;
+
+/// The log for a run: a helper's own file under its own rotation, or the
+/// show's.
+fn open_log_file(dir: &Path, helper: Option<&str>) -> std::io::Result<(File, PathBuf)> {
+    match helper {
+        Some(role) => open_helper_file(dir, role),
+        None => open_session_file(dir),
+    }
+}
+
+/// Creates a helper run's log, `helper-<role>-<stamp>-<pid>.log`, first
+/// deleting the oldest helper logs so at most [`KEEP_HELPER_LOGS`] remain.
+/// The show's `strobe-*.log` files are never looked at (R-15): ten helper
+/// runs during a show used to evict the show's own log.
+fn open_helper_file(dir: &Path, role: &str) -> std::io::Result<(File, PathBuf)> {
+    fs::create_dir_all(dir)?;
+    prune_logs_named(dir, "helper-", KEEP_HELPER_LOGS.saturating_sub(1));
+    let name = format!(
+        "helper-{role}-{}-{}.log",
+        Utc::now().file_stamp(),
+        std::process::id()
+    );
+    let path = dir.join(name);
+    let file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)?;
+    Ok((file, path))
+}
+
 /// Creates the session file, first deleting the oldest logs so at most
 /// [`KEEP_LOGS`] remain afterwards.
 fn open_session_file(dir: &Path) -> std::io::Result<(File, PathBuf)> {
@@ -441,6 +480,11 @@ fn open_session_file(dir: &Path) -> std::io::Result<(File, PathBuf)> {
 /// with `FILE_SHARE_DELETE`) both let it be deleted, so it is the count,
 /// [`KEEP_LOGS`], that keeps a recent session's log.
 pub fn prune_old_logs(dir: &Path, keep: usize) -> usize {
+    prune_logs_named(dir, "strobe-", keep)
+}
+
+/// [`prune_old_logs`] for the logs whose names start with `prefix`.
+fn prune_logs_named(dir: &Path, prefix: &str, keep: usize) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -450,7 +494,7 @@ pub fn prune_old_logs(dir: &Path, keep: usize) -> usize {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("strobe-") && name.ends_with(".log"))
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".log"))
         })
         .map(|path| {
             let time = rotate::modified(&path);
@@ -595,6 +639,14 @@ static LOGGER: OnceLock<Logger> = OnceLock::new();
 /// exists.
 pub fn init() -> Result<Option<PathBuf>, log::SetLoggerError> {
     init_with(LoggerConfig::from_env())
+}
+
+/// [`init`] for a helper run in `role` (R-15), or the show for `None`.
+pub fn init_for(role: Option<&'static str>) -> Result<Option<PathBuf>, log::SetLoggerError> {
+    let logger = LOGGER.get_or_init(|| Logger::for_role(LoggerConfig::from_env(), role));
+    log::set_logger(logger)?;
+    log::set_max_level(logger.filter.max_level());
+    Ok(logger.path.clone())
 }
 
 /// Installs a logger with an explicit configuration.
@@ -1038,6 +1090,44 @@ mod tests {
         fs::remove_dir_all(&dir)?;
         assert_eq!(count, KEEP_LOGS, "ten logs including {}", path.display());
         Ok(())
+    }
+
+    #[test]
+    fn fifteen_helper_runs_leave_the_shows_ten_logs_alone() -> Result<()> {
+        let dir = scratch("helpers");
+        fs::create_dir_all(&dir)?;
+        let show: Vec<PathBuf> = (0..KEEP_LOGS)
+            .map(|index| dir.join(format!("strobe-20250101-0000{index:02}-1.log")))
+            .collect();
+        for path in &show {
+            fs::write(path, "x")?;
+        }
+        for _ in 0..15 {
+            let (_file, path) = open_helper_file(&dir, "screenshot")?;
+            // Same pid and second: each run's name must still be its own.
+            fs::rename(
+                &path,
+                dir.join(format!("helper-screenshot-{}.log", rotate_name())),
+            )?;
+        }
+        let kept_show = show.iter().filter(|path| path.exists()).count();
+        let helpers = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("helper-"))
+            .count();
+        fs::remove_dir_all(&dir)?;
+        assert_eq!(kept_show, KEEP_LOGS, "the show's logs are all still there");
+        assert!(
+            helpers <= KEEP_HELPER_LOGS,
+            "helper logs rotate on their own: {helpers}"
+        );
+        Ok(())
+    }
+
+    /// A name no earlier call returned.
+    fn rotate_name() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        NEXT.fetch_add(1, Ordering::Relaxed)
     }
 
     #[test]

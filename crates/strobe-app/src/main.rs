@@ -29,7 +29,8 @@
 //! 1. register the notifier (how a person is told about a crash);
 //! 2. if this process is the crash *monitor* (the same executable, started
 //!    with a hidden argument), run that and exit;
-//! 3. `strobe_diag::init()`: logger, panic hook, background system probe;
+//! 3. `strobe_diag::init_as(role)`: logger, panic hook and, for the show
+//!    only, the background system probe and the crash-file prune (R-15);
 //! 4. `--diagnose` prints the report and exits;
 //! 5. arm native crash capture and hold the handle for the whole run;
 //! 6. open the windows (the GL context's facts go into the session
@@ -65,8 +66,10 @@ fn main() -> ExitCode {
     if strobe_diag::crash::run_monitor_if_requested(std::env::args_os()) {
         return ExitCode::SUCCESS;
     }
-    // 3.
-    let session = strobe_diag::init();
+    // 3. A helper run (screenshot, diagnose, a list flag, a generate
+    // worker) logs on its own and leaves the show's logs and crash reports
+    // alone (R-15).
+    let session = strobe_diag::init_as(diagnose::role_of(std::env::args_os()));
 
     let cli = match cli::Cli::try_parse() {
         Ok(cli) => cli,
@@ -157,7 +160,11 @@ fn main() -> ExitCode {
         None => strobe_diag::context::clear_pass(),
     });
 
+    // A frozen frame loop is logged and dumped (R-13); the loop's first beat
+    // arms it, and a shutdown disarms it, since closing can be slow.
+    strobe_diag::stall::start();
     let outcome = run(cli);
+    strobe_diag::stall::disarm();
     strobe_diag::logger::flush(FLUSH_TIMEOUT);
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

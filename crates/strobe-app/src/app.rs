@@ -308,6 +308,9 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // The frame loop is alive: one counter bump for the stall watchdog
+        // (R-13).
+        strobe_diag::stall::beat(strobe_diag::stall::Phase::Housekeeping);
         if let Some(running) = self.running.as_mut() {
             let wake = running.schedule(event_loop);
             event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
@@ -6283,6 +6286,7 @@ impl Running {
     /// the player's own targets, which is what the control preview paints.
     fn scene_frame(&mut self, surface: Surface) {
         let started = Instant::now();
+        strobe_diag::stall::enter(strobe_diag::stall::Phase::Render);
         let shown = surface == Surface::Output;
         let size = self.stack.output.window().inner_size();
         if size.width == 0 || size.height == 0 {
@@ -6297,6 +6301,14 @@ impl Running {
         }
         if self.faults.lose_context_due(self.output_frames) {
             self.inject_loss();
+        }
+        if self.faults.hang_due(self.output_frames) {
+            log::error!(
+                "{}: freezing the frame loop on purpose after {} output frames",
+                fault::ENV,
+                self.output_frames
+            );
+            fault::hang();
         }
         if self.faults.crash_due(self.output_frames) {
             log::error!(

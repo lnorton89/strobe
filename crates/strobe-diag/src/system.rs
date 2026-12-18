@@ -81,7 +81,39 @@ pub fn cached() -> Option<&'static SystemInfo> {
 
 /// The probe result, running the probe now if nothing has yet.
 pub fn info() -> &'static SystemInfo {
-    CACHE.get_or_init(probe)
+    CACHE.get_or_init(|| {
+        let found = probe();
+        // The session log says what the machine was (R-16), once, when the
+        // probe has finished: a log read alone, with no crash report beside
+        // it, still names the OS, CPU and memory.
+        log::info!("{}", describe(&found));
+        found
+    })
+}
+
+/// The `system:` line of the session log: what the probe found, on one
+/// line, each missing fact left out.
+pub fn describe(info: &SystemInfo) -> String {
+    let mut parts = Vec::new();
+    if let Some(os) = &info.os {
+        parts.push(format!("os {os}"));
+    }
+    if let Some(cpu) = &info.cpu_model {
+        parts.push(format!("cpu {cpu}"));
+    }
+    if let Some(cores) = info.cpu_cores {
+        parts.push(format!("{cores} logical cores"));
+    }
+    if let Some(ram) = info.ram_bytes {
+        parts.push(format!("ram {}", format_bytes(ram)));
+    }
+    if info.timed_out {
+        parts.push("probe timed out, some facts missing".to_string());
+    }
+    if parts.is_empty() {
+        parts.push("nothing could be probed".to_string());
+    }
+    format!("system: {}", parts.join(", "))
 }
 
 fn probe() -> SystemInfo {
@@ -335,6 +367,32 @@ fn ram_bytes(tools: &mut Tools) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_line_names_what_was_found_and_skips_what_was_not() -> anyhow::Result<()> {
+        let info = SystemInfo {
+            os: Some("Windows 10 Pro 22H2".to_string()),
+            cpu_model: Some("Intel(R) Core(TM) i5-3320M".to_string()),
+            cpu_cores: Some(4),
+            ram_bytes: Some(8 * 1024 * 1024 * 1024),
+            timed_out: false,
+        };
+        assert_eq!(
+            describe(&info),
+            "system: os Windows 10 Pro 22H2, cpu Intel(R) Core(TM) i5-3320M, 4 logical cores, ram 8.0 GiB",
+            "every fact"
+        );
+        let bare = SystemInfo {
+            timed_out: true,
+            ..SystemInfo::default()
+        };
+        assert_eq!(
+            describe(&bare),
+            "system: probe timed out, some facts missing",
+            "a probe that found nothing says why"
+        );
+        Ok(())
+    }
     use anyhow::{Result, anyhow};
 
     #[test]

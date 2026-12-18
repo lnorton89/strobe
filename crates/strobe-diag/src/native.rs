@@ -86,3 +86,46 @@ pub(crate) fn client_area_animation() -> Option<bool> {
         unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
     (ok != 0).then_some(on != 0)
 }
+
+/// `GetProcessMemoryInfo` on this process: the working set and the private
+/// bytes (the commit charge), or `None` when Windows refused the call.
+#[cfg(windows)]
+pub(crate) fn process_memory() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>()).ok()?,
+        ..PROCESS_MEMORY_COUNTERS_EX::default()
+    };
+    // SAFETY: `GetCurrentProcess` returns the pseudo-handle for this
+    // process, which needs no closing and is valid for the call. The
+    // documented contract of `GetProcessMemoryInfo` is that `ppsmemCounters`
+    // points to a writable `PROCESS_MEMORY_COUNTERS` (the `_EX` struct
+    // begins with one) of `cb` bytes, and `counters` is exactly that: live,
+    // aligned, on this stack frame, `cb` set to its size, referenced by
+    // nothing else. A failure is a 0 return, which is checked; the struct is
+    // read only after a success.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    };
+    (ok != 0).then_some((counters.WorkingSetSize as u64, counters.PrivateUsage as u64))
+}
+
+/// `GetProcessHandleCount` on this process, or `None` when Windows refused.
+#[cfg(windows)]
+pub(crate) fn process_handle_count() -> Option<u32> {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut count: u32 = 0;
+    // SAFETY: `GetCurrentProcess` is the always-valid pseudo-handle. The
+    // second argument must point to one writable `u32` the call fills, and
+    // `count` is a live, aligned local nothing else references. A failure is
+    // a 0 return, which is checked; `count` is read only after a success.
+    let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) };
+    (ok != 0).then_some(count)
+}

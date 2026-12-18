@@ -100,7 +100,7 @@ use crate::failure::{Failure, Subsystem};
 use crate::fixed::Fixed;
 use crate::notify::{self, CrashKind, CrashNotice};
 use crate::report::{self, CrashReport};
-use crate::{context, failure, logger, native, panic_hook, paths};
+use crate::{context, failure, logger, native, panic_hook, paths, unexplained};
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler};
 use minidumper::{Client, LoopAction, MinidumpBinary, Server, ServerHandler, SocketName};
 use std::ffi::OsString;
@@ -160,6 +160,17 @@ const KIND_PANIC_REPORT: u32 = 4;
 const KIND_CRASH_INFO: u32 = 5;
 /// The last note: the monitor need not wait for more.
 const KIND_NOTES_END: u32 = 6;
+/// The app's first message: the session log's path (empty when there is
+/// none). The monitor writes an unexplained-exit report only for an app
+/// that said hello (R-12).
+const KIND_HELLO: u32 = 7;
+/// The app's last message of a clean shutdown (R-12): a link that closes
+/// without it is an exit nobody explained.
+const KIND_GOODBYE: u32 = 8;
+/// Sent on a connection of its own before a dump request: the dump is of a
+/// live, frozen process, not of a crash, so the monitor names it `stall-*`,
+/// writes a stall report and keeps running (R-13). The text is the headline.
+const KIND_STALL: u32 = 9;
 
 /// How long the monitor keeps reading the notes after the dump. The crash
 /// path sends them at once, so this is for a crashed process that stalls
@@ -185,6 +196,10 @@ struct Received {
     log: Vec<String>,
     panic_report: Option<PathBuf>,
     info: Option<String>,
+    /// The session log, from the app's hello.
+    log_path: Option<PathBuf>,
+    /// Whether the app said goodbye.
+    goodbye: bool,
 }
 
 impl Received {
@@ -202,6 +217,8 @@ impl Received {
             KIND_LOG => self.log = text.lines().map(str::to_string).collect(),
             KIND_PANIC_REPORT => self.panic_report = Some(PathBuf::from(text.as_ref())),
             KIND_CRASH_INFO => self.info = Some(text.into_owned()),
+            KIND_HELLO => self.log_path = Some(PathBuf::from(text.as_ref())),
+            KIND_GOODBYE => self.goodbye = true,
             // KIND_NOTES_END carries nothing; the handler acts on it.
             _ => {}
         }
@@ -442,14 +459,96 @@ struct MonitorState {
     /// The dump's path, or why it was not written. Kept here until the
     /// server has acknowledged the dump and let the crashed app go.
     dump: Option<Result<PathBuf, String>>,
+    /// A stall dump being taken (R-13): its headline, and its stem once the
+    /// dump's file is made. Kept apart from `stem` and `dump`, which belong
+    /// to a crash that ends the monitor.
+    stall: Option<Stall>,
+}
+
+/// A frame-loop stall's dump in progress.
+#[derive(Debug)]
+struct Stall {
+    headline: String,
+    stem: Option<String>,
 }
 
 impl MonitorState {
+    /// Writes the report of a stall whose dump has been taken, or failed,
+    /// and forgets the stall: the monitor carries on, the app is alive.
+    fn finish_stall(&mut self, dir: &Path, dump: Result<PathBuf, String>) {
+        let Some(stall) = self.stall.take() else {
+            return;
+        };
+        let (dump, error) = match dump {
+            Ok(path) => (Some(path), None),
+            Err(error) => (None, Some(error)),
+        };
+        // What arrived with the stall is this stall's; a crash later sends
+        // its own.
+        let received = Received {
+            context: self.received.context.clone(),
+            failures: std::mem::take(&mut self.received.failures),
+            log: std::mem::take(&mut self.received.log),
+            info: Some(stall.headline),
+            ..Received::default()
+        };
+        // The stall's own headline must not outlive it as the hello's note.
+        self.received.info = None;
+        let mut report = received.report(dump.as_deref(), error.as_deref());
+        report.kind = "frame loop stall".to_string();
+        report.details.push((
+            "note".to_string(),
+            "the process was alive and was not stopped; the dump is of the frozen process"
+                .to_string(),
+        ));
+        report.probe_system = false;
+        let stem = match stall.stem {
+            Some(stem) => Ok(stem),
+            None => report::claim_named(dir, "stall", ""),
+        };
+        let written = stem.and_then(|stem| report::write_text(dir, &stem, &report.render()));
+        if let Err(error) = written {
+            write_trouble(dir, &format!("strobe crash monitor: stall report: {error}"));
+        }
+    }
+
+    /// The report for an exit with no goodbye and no dump (R-12), or `None`
+    /// when the exit is explained, or the app never said hello.
+    fn finish_unexplained(&mut self, dir: &Path) -> Option<CrashNotice> {
+        let received = &self.received;
+        if received.goodbye || received.panic_report.is_some() {
+            return None;
+        }
+        let log_path = received.log_path.clone()?;
+        let log_text = unexplained::read_tail(&log_path, unexplained::TAIL_BYTES);
+        let report = unexplained::report(
+            received.context.clone(),
+            &log_path,
+            log_text.as_deref(),
+            panic_hook::LOG_TAIL,
+            received.info.as_deref(),
+        );
+        let written = report::claim_named(dir, "crash", unexplained::SUFFIX)
+            .and_then(|stem| report::write_text(dir, &stem, &report.render()));
+        if let Err(error) = written {
+            write_trouble(
+                dir,
+                &format!("strobe crash monitor: unexplained report: {error}"),
+            );
+        }
+        // No notice: nobody is at the dead app's window, and an End Task
+        // is not worth a message box.
+        None
+    }
+
     /// Writes the companion report (or annotates the panic report) and
     /// returns what to tell the person; `None` when there was no dump
     /// request, or when the panic hook has already told them.
     fn finish(&mut self, dir: &Path) -> Option<CrashNotice> {
-        let (dump, dump_error) = match self.dump.take()? {
+        let Some(outcome) = self.dump.take() else {
+            return self.finish_unexplained(dir);
+        };
+        let (dump, dump_error) = match outcome {
             Ok(path) => (Some(path), None),
             Err(error) => (None, Some(error)),
         };
@@ -537,6 +636,17 @@ impl MonitorHandler {
     /// Claims the dump's stem (the panic report's, when one came first)
     /// and creates its file in `dir`.
     fn create_in(dir: &Path, state: &mut MonitorState) -> std::io::Result<(File, PathBuf)> {
+        if let Some(stall) = state.stall.as_mut() {
+            // A stall's dump has a stem of its own and is nobody's crash.
+            let stem = report::claim_named(dir, "stall", "")?;
+            let path = dir.join(format!("{stem}.dmp"));
+            let file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            stall.stem = Some(stem);
+            return Ok((file, path));
+        }
         let stem = match state
             .received
             .panic_report
@@ -577,12 +687,18 @@ impl ServerHandler for MonitorHandler {
         // so the failure is recorded here or the crash leaves no trace.
         let created = Self::create_in(&self.dir, &mut state);
         if let Err(error) = &created {
-            state.dump = Some(Err(format!(
+            let message = format!(
                 "the dump file could not be made in {}: {error}",
                 self.dir.display()
-            )));
-            // No dump follows, so the notes' deadline starts now.
-            self.wait_for_notes();
+            );
+            if state.stall.is_some() {
+                // Only a stall: report it and carry on.
+                state.finish_stall(&self.dir, Err(message));
+            } else {
+                state.dump = Some(Err(message));
+                // No dump follows, so the notes' deadline starts now.
+                self.wait_for_notes();
+            }
         }
         created
     }
@@ -601,7 +717,15 @@ impl ServerHandler for MonitorHandler {
             }
             Err(error) => Err(error.to_string()),
         };
-        self.state().dump = Some(outcome);
+        let mut state = self.state();
+        if state.stall.is_some() {
+            // A stall (R-13): the app is alive. Report it; the monitor
+            // keeps its place for a crash or a goodbye.
+            state.finish_stall(&self.dir, outcome);
+            return LoopAction::Continue;
+        }
+        state.dump = Some(outcome);
+        drop(state);
         // The notes follow the dump, so their deadline starts once it is
         // written: a slow dump must not use up their time (R-04).
         self.wait_for_notes();
@@ -609,9 +733,20 @@ impl ServerHandler for MonitorHandler {
     }
 
     fn on_message(&self, kind: u32, buffer: Vec<u8>) {
+        if kind == KIND_STALL {
+            let headline = String::from_utf8_lossy(&buffer).into_owned();
+            self.state().stall = Some(Stall {
+                headline,
+                stem: None,
+            });
+            return;
+        }
         if kind == KIND_NOTES_END {
-            // Everything the report needs has arrived.
-            self.shutdown.store(true, Ordering::SeqCst);
+            // Everything the report needs has arrived; a stall's notes do
+            // not end the monitor.
+            if self.state().stall.is_none() {
+                self.shutdown.store(true, Ordering::SeqCst);
+            }
             return;
         }
         self.state().received.apply(kind, &buffer);
@@ -635,7 +770,7 @@ impl ServerHandler for MonitorHandler {
 
 /// Keeps native crash capture alive. Drop it at the end of `main`.
 pub struct MonitorHandle {
-    _handler: CrashHandler,
+    _handler: Arc<CrashHandler>,
     child: Arc<Mutex<Child>>,
     /// Dropping this stops the watcher thread; see [`watch_monitor`].
     stop_watch: Option<Sender<()>>,
@@ -692,6 +827,13 @@ impl Drop for MonitorHandle {
     fn drop(&mut self) {
         // Before the monitor can exit: a shutdown is not a death to report.
         drop(self.stop_watch.take());
+        disarm_stall_dumps();
+        if let Some(link) = self.client.get() {
+            // A clean exit says so (R-12): a link that closes without this
+            // is reported as an exit nobody explained. Best effort: a
+            // monitor that is gone has nobody to tell.
+            link.dump.send_message(KIND_GOODBYE, []).ok();
+        }
         if !self.is_connected() {
             let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
             // The monitor is abandoned (crash capture is off, logged above);
@@ -737,6 +879,8 @@ pub fn start_monitor() -> Option<MonitorHandle> {
         }
     };
     set_ptracer(&handler, child.id());
+    let handler = Arc::new(handler);
+    arm_stall_dumps(&handler, &name);
     log::info!(
         "native crash capture armed (monitor pid {}, socket {name})",
         child.id()
@@ -875,6 +1019,7 @@ fn spawn_connector(slot: Arc<OnceLock<Link>>, name: String) {
                             })
                             // Logged above; the dump link alone still works.
                             .ok();
+                        say_hello(&dump);
                         // First connection wins; there is only ever one.
                         slot.set(Link { dump, notes }).ok();
                         log::info!(
@@ -929,6 +1074,9 @@ fn spawn_connector(slot: Arc<OnceLock<Link>>, name: String) {
 /// bound only for the dump's acknowledgement, which the monitor sends or
 /// its death breaks.
 fn on_crash(path: &CrashPath, crash: &CrashContext) -> CrashEventResult {
+    if STALL_PENDING.load(Ordering::SeqCst) {
+        return stall_dump(crash);
+    }
     let Some(link) = path.link.get() else {
         return CrashEventResult::Handled(false);
     };
@@ -945,6 +1093,134 @@ fn on_crash(path: &CrashPath, crash: &CrashContext) -> CrashEventResult {
     }
     logger::flush_for_crash(logger::CRASH_FLUSH_TIMEOUT);
     CrashEventResult::Handled(dumped)
+}
+
+/// Tells the monitor what an exit with no goodbye will be reported from
+/// (R-12): the session facts as they are now, then the session log's path.
+/// The path comes last and is the hello: the monitor reports an unexplained
+/// exit only for an app that said it.
+fn say_hello(dump: &Client) {
+    let facts: String = context::snapshot()
+        .iter()
+        .map(|(key, value)| format!("{key}={}\n", value.replace(['\n', '\r'], " ")))
+        .collect();
+    // Best effort: a monitor that refuses these has no use for the app.
+    dump.send_message(KIND_CONTEXT, facts).ok();
+    let log = logger::log_file().map_or_else(String::new, |path| path.display().to_string());
+    // Best effort, as above.
+    dump.send_message(KIND_HELLO, log).ok();
+}
+
+// ------------------------------------------------------- the stall's dump
+
+/// Set while a stall dump is being taken, so [`on_crash`] (called by the
+/// simulated exception) knows it is not a crash. A bare atomic: the crash
+/// path must not take a lock to ask.
+static STALL_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// What a stall dump needs, kept for the life of the monitor.
+#[derive(Default)]
+struct StallSlot {
+    /// Simulates the exception that asks for the dump. Windows only: the
+    /// exception filter's simulation is the supported way to get a
+    /// `CrashContext` of a process that has not crashed.
+    #[cfg(windows)]
+    handler: Option<Arc<CrashHandler>>,
+    /// The monitor's socket, for the stall's connection of its own.
+    socket: String,
+    /// The report's headline for this stall.
+    headline: String,
+}
+
+static STALL_SLOT: Mutex<Option<StallSlot>> = Mutex::new(None);
+
+fn stall_slot() -> std::sync::MutexGuard<'static, Option<StallSlot>> {
+    STALL_SLOT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg_attr(
+    not(windows),
+    expect(unused_variables, reason = "only Windows simulates the exception")
+)]
+fn arm_stall_dumps(handler: &Arc<CrashHandler>, socket: &str) {
+    *stall_slot() = Some(StallSlot {
+        #[cfg(windows)]
+        handler: Some(Arc::clone(handler)),
+        socket: socket.to_string(),
+        headline: String::new(),
+    });
+}
+
+fn disarm_stall_dumps() {
+    *stall_slot() = None;
+}
+
+/// Asks the monitor for a minidump of this live, frozen process, named
+/// `stall-*.dmp`, and a `stall-*.txt` beside it (R-13). The process is not
+/// stopped. Returns whether the monitor took the dump: `false` where this
+/// is not supported (everywhere but Windows for now), when there is no
+/// monitor, or when it failed, and the caller writes its own report.
+///
+/// Call it from the watchdog thread, never the frame loop.
+pub fn request_stall_dump(headline: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let handler = {
+            let mut slot = stall_slot();
+            let Some(slot) = slot.as_mut() else {
+                return false;
+            };
+            slot.headline = headline.to_string();
+            slot.handler.clone()
+        };
+        let Some(handler) = handler else {
+            return false;
+        };
+        STALL_PENDING.store(true, Ordering::SeqCst);
+        let result = handler.simulate_exception(None);
+        STALL_PENDING.store(false, Ordering::SeqCst);
+        matches!(result, CrashEventResult::Handled(true))
+    }
+    #[cfg(not(windows))]
+    {
+        // Nothing to ask here: only Windows takes a dump of a live process.
+        let _ = headline;
+        false
+    }
+}
+
+/// The simulated exception's callback: the stall's notes and then its dump,
+/// over a connection of its own, so the crash path's two links are still
+/// there for a real crash. A healthy thread, so it may allocate and wait.
+fn stall_dump(crash: &CrashContext) -> CrashEventResult {
+    let (socket_name, headline) = {
+        let slot = stall_slot();
+        match slot.as_ref() {
+            Some(slot) => (slot.socket.clone(), slot.headline.clone()),
+            None => return CrashEventResult::Handled(false),
+        }
+    };
+    let Ok(client) = socket(&socket_name, Client::with_name) else {
+        return CrashEventResult::Handled(false);
+    };
+    // Best effort, each: the dump below is what matters.
+    client.send_message(KIND_STALL, headline.as_bytes()).ok();
+    let mut buffer = Vec::with_capacity(MESSAGE_CAP);
+    write_notes(
+        &mut buffer,
+        |kind, bytes| {
+            if kind != KIND_NOTES_END {
+                // Best effort: the dump below is what matters.
+                client.send_message(kind, bytes).ok();
+            }
+        },
+        |out| {
+            use std::fmt::Write as _;
+            // A full buffer cuts the headline; what fits is still sent.
+            out.write_str(&headline).ok();
+        },
+    );
+    CrashEventResult::Handled(client.request_dump(crash).is_ok())
 }
 
 /// Runs the crash path's notes once, sending nothing, when capture is
@@ -1149,6 +1425,121 @@ mod tests {
     fn linux_signals_are_named() -> Result<()> {
         assert!(signal_name(11).starts_with("SIGSEGV"), "11 is SIGSEGV");
         assert!(signal_name(6).starts_with("SIGABRT"), "6 is SIGABRT");
+        Ok(())
+    }
+
+    /// A monitor state that was told hello with a log file, as the app does.
+    fn greeted(dir: &Path) -> Result<MonitorState> {
+        let log = dir.join("session.log");
+        fs::write(
+            &log,
+            "   1.0s INFO  [main] t: perf: 60.0 fps over 60 s\n   2.0s INFO  [main] t: last line\n",
+        )?;
+        let mut state = MonitorState::default();
+        state.received.apply(KIND_CONTEXT, b"scene.name=cathedral");
+        state
+            .received
+            .apply(KIND_HELLO, log.to_string_lossy().as_bytes());
+        Ok(state)
+    }
+
+    fn files_with(dir: &Path, needle: &str) -> Vec<String> {
+        fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.contains(needle))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_link_that_closes_with_no_goodbye_and_no_dump_leaves_an_unexplained_report() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "strobe-diag-test-{}-unexplained",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir)?;
+        let mut state = greeted(&dir)?;
+        let notice = state.finish(&dir);
+        let reports = files_with(&dir, "-unexplained.txt");
+        let text = match reports.first() {
+            Some(name) => fs::read_to_string(dir.join(name))?,
+            None => String::new(),
+        };
+        fs::remove_dir_all(&dir)?;
+        assert!(notice.is_none(), "no message box for an exit nobody saw");
+        assert_eq!(reports.len(), 1, "one report: {reports:?}");
+        for needle in [
+            "unexplained exit",
+            "last line",
+            "perf: 60.0 fps",
+            "cathedral",
+        ] {
+            assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_goodbye_leaves_no_report_and_neither_does_an_app_that_never_said_hello() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-goodbye", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let mut polite = greeted(&dir)?;
+        polite.received.apply(KIND_GOODBYE, b"");
+        polite.finish(&dir);
+        MonitorState::default().finish(&dir);
+        let reports = files_with(&dir, ".txt");
+        fs::remove_dir_all(&dir)?;
+        assert!(reports.is_empty(), "a clean exit left {reports:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stall_dump_is_reported_as_a_stall_and_does_not_end_the_monitor() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-diag-test-{}-stall", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let handler = monitor(dir.clone(), Duration::from_secs(60));
+        handler.on_message(KIND_HELLO, b"".to_vec());
+        handler.on_message(
+            KIND_STALL,
+            b"frame loop stalled for 10 s: scene cathedral".to_vec(),
+        );
+        handler.on_message(KIND_CONTEXT, b"scene.name=cathedral".to_vec());
+        handler.on_message(KIND_NOTES_END, b"".to_vec());
+        assert!(
+            !handler.shutdown.load(Ordering::SeqCst),
+            "a stall's notes do not stop the monitor"
+        );
+        let (file, dump) = handler.create_minidump_file()?;
+        let name = dump
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let action = handler.on_minidump_created(Ok(MinidumpBinary {
+            file,
+            path: dump.clone(),
+            contents: None,
+        }));
+        let reports = files_with(&dir, "stall-");
+        let state = handler.state();
+        let crashed = state.dump.is_some();
+        drop(state);
+        let text = fs::read_to_string(dump.with_extension("txt")).unwrap_or_default();
+        fs::remove_dir_all(&dir)?;
+        assert!(name.starts_with("stall-"), "the dump is a stall's: {name}");
+        assert!(
+            matches!(action, LoopAction::Continue),
+            "the server keeps running"
+        );
+        assert!(!crashed, "a stall is not recorded as the crash");
+        assert_eq!(reports.len(), 2, "a dump and a report: {reports:?}");
+        for needle in ["frame loop stall", "stalled for 10 s", "cathedral"] {
+            assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+        }
         Ok(())
     }
 

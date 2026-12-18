@@ -52,6 +52,7 @@
 
 pub mod accessibility;
 pub mod buildinfo;
+pub mod bundle;
 pub mod clock;
 pub mod context;
 pub mod crash;
@@ -70,9 +71,12 @@ pub mod notify;
 pub mod panic_hook;
 pub mod paths;
 pub mod power;
+pub mod process;
 pub mod report;
 mod rotate;
+pub mod stall;
 pub mod system;
+mod unexplained;
 
 pub use panic_hook::install_panic_hook;
 
@@ -109,23 +113,87 @@ pub struct Session {
     pub log_file: Option<PathBuf>,
 }
 
-/// Starts the clock, installs the logger and the panic hook, logs the
-/// build and starts the background system probe. Safe to call once, early;
-/// a second call (or another global logger) leaves the first in place and
-/// reports no log file.
+/// What this process is for, which decides how much of the show's
+/// diagnostics it may touch (R-15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The show, or anything that can become one: its session log rotates
+    /// among the newest ten, it prunes old crash reports and probes the
+    /// machine.
+    Show,
+    /// A helper run (a screenshot, `--diagnose`, a list flag, a generate
+    /// worker, a perf watch), named for its log file. It logs to
+    /// `logs/helper-<name>-…log` under a rotation of its own, prunes no
+    /// show log and no crash file, and starts no system probe.
+    Helper(&'static str),
+}
+
+impl Role {
+    /// The helper's name, or `None` for the show.
+    pub const fn helper(self) -> Option<&'static str> {
+        match self {
+            Self::Show => None,
+            Self::Helper(name) => Some(name),
+        }
+    }
+
+    /// Whether this run owns the show's logs and crash reports: it prunes
+    /// old crash files and probes the machine at start.
+    pub const fn owns_the_show_files(self) -> bool {
+        matches!(self, Self::Show)
+    }
+}
+
+/// [`init_as`] for the show.
 pub fn init() -> Session {
+    init_as(Role::Show)
+}
+
+/// Starts the clock, installs the logger and the panic hook, logs the
+/// build and, for the show, starts the background system probe. Safe to
+/// call once, early; a second call (or another global logger) leaves the
+/// first in place and reports no log file.
+pub fn init_as(role: Role) -> Session {
     clock::start();
-    let log_file = logger::init().ok().flatten();
+    let log_file = logger::init_for(role.helper()).ok().flatten();
     if let Some(path) = &log_file {
         context::set("log.file", path.display());
     }
     install_panic_hook();
-    // Old crash files go now, at start-up, never during a show (D396).
-    let pruned = report::prune_crashes(&paths::crashes_dir(), report::KEEP_CRASHES);
-    if pruned > 0 {
-        log::info!("removed {pruned} files of old crash reports");
+    if role.owns_the_show_files() {
+        // Old crash files go now, at start-up, never during a show (D396).
+        let pruned = report::prune_crashes(&paths::crashes_dir(), report::KEEP_CRASHES);
+        if pruned > 0 {
+            log::info!("removed {pruned} files of old crash reports");
+        }
+        system::probe_in_background();
     }
-    system::probe_in_background();
     log::info!("strobe {} starting", buildinfo::summary());
+    if let Role::Helper(name) = role {
+        log::info!("helper run: {name} (its own log, the show's files untouched)");
+    }
     Session { log_file }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    #[test]
+    fn a_helper_touches_neither_the_show_files_nor_the_probe() -> Result<()> {
+        assert!(Role::Show.owns_the_show_files(), "the show owns its files");
+        assert!(Role::Show.helper().is_none(), "the show is no helper");
+        let helper = Role::Helper("screenshot");
+        assert!(
+            !helper.owns_the_show_files(),
+            "a helper prunes and probes nothing"
+        );
+        assert_eq!(
+            helper.helper(),
+            Some("screenshot"),
+            "its log is named for it"
+        );
+        Ok(())
+    }
 }

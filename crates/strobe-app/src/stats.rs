@@ -117,6 +117,66 @@ pub const PERF_WINDOW: Duration = Duration::from_secs(60);
 /// is what the adaptive controller acts on (D316).
 const LATE_FACTOR: f32 = 1.5;
 
+/// A gap between frames is a hitch worth a log line past this many frame
+/// budgets (R-16)...
+const HITCH_BUDGETS: f32 = 4.0;
+
+/// ...and past this many milliseconds, so a 144 Hz display's four budgets
+/// (28 ms) are not one.
+const HITCH_MIN_MS: f32 = 100.0;
+
+/// The most often a `hitch:` line is written; the gaps in between are
+/// counted into the next line.
+const HITCH_EVERY: Duration = Duration::from_secs(5);
+
+/// Whether a gap of `ms` between frames at `budget_ms` is a hitch.
+fn is_hitch(ms: f32, budget_ms: f32) -> bool {
+    ms > HITCH_MIN_MS && ms > budget_ms * HITCH_BUDGETS
+}
+
+/// Rate-limits the `hitch:` line: a stuttering show must not fill its log
+/// with the stutter. A burst of a hundred gaps is one line and a count.
+#[derive(Debug, Default)]
+pub struct HitchLimiter {
+    last_line: Option<Instant>,
+    /// Gaps since the last line.
+    held_back: u32,
+}
+
+impl HitchLimiter {
+    /// A hitch at `now`: `Some(n)` when a line is due, `n` being the gaps
+    /// held back since the previous line; `None` when this one is counted
+    /// for the next line.
+    pub fn admit(&mut self, now: Instant) -> Option<u32> {
+        let due = self
+            .last_line
+            .is_none_or(|last| now.duration_since(last) >= HITCH_EVERY);
+        if due {
+            self.last_line = Some(now);
+            return Some(std::mem::take(&mut self.held_back));
+        }
+        self.held_back = self.held_back.saturating_add(1);
+        None
+    }
+}
+
+/// The `hitch:` line: how long the gap was, when, in which scene and what
+/// the frame loop was last doing.
+fn hitch_line(ms: f32, budget_ms: f32, held_back: u32) -> String {
+    let scene = strobe_diag::context::get(strobe_diag::context::SCENE)
+        .unwrap_or_else(|| "none".to_string());
+    let mut line = format!(
+        "hitch: {ms:.0} ms between frames (budget {budget_ms:.1} ms), uptime {:.1} s, scene \
+         {scene}, last phase: {}",
+        strobe_diag::clock::uptime().as_secs_f64(),
+        strobe_diag::stall::current_phase().name()
+    );
+    if held_back > 0 {
+        line.push_str(&format!(" ({held_back} more since the last hitch line)"));
+    }
+    line
+}
+
 /// A minute of frame timings, summarised for the log.
 ///
 /// TORNADO T10 ran a fullscreen show at 48 to 56 fps with the GPU busy for
@@ -150,6 +210,8 @@ pub struct PerfWindow {
     /// Per part of a control redraw, in [`ControlTimes`]' order: summed
     /// milliseconds.
     part_sums: [f32; 4],
+    /// Limits the `hitch:` lines. Not part of a window: it survives one.
+    hitches: HitchLimiter,
 }
 
 /// Where one control-window redraw spent its time (TORNADO T12: the swap
@@ -191,6 +253,11 @@ impl PerfWindow {
             if ms > budget_ms * LATE_FACTOR {
                 self.late += 1;
             }
+            if is_hitch(ms, budget_ms)
+                && let Some(held_back) = self.hitches.admit(now)
+            {
+                log::warn!("{}", hitch_line(ms, budget_ms, held_back));
+            }
             self.misses.add(ms, cadence_for(budget_ms));
         }
         self.last_frame = Some(now);
@@ -224,8 +291,14 @@ impl PerfWindow {
     /// frame recorded, and the window starts over (keeping the last frame's
     /// time so the next interval is measured across the boundary).
     pub fn take_due(&mut self, now: Instant) -> Option<String> {
-        self.take_after(now, PERF_WINDOW)
-            .map(|summary| summary.line())
+        self.take_after(now, PERF_WINDOW).map(|summary| {
+            let mut line = summary.line();
+            // Once a minute, one system call (R-16).
+            if let Some(memory) = strobe_diag::process::sample() {
+                line.push_str(&memory.describe());
+            }
+            line
+        })
     }
 
     /// The window's numbers when `period` has passed since its first frame,
@@ -260,6 +333,7 @@ impl PerfWindow {
         *self = Self {
             started: Some(now),
             last_frame: self.last_frame,
+            hitches: std::mem::take(&mut self.hitches),
             ..Self::default()
         };
         Some(summary)
@@ -649,6 +723,48 @@ impl SwapPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gap_is_a_hitch_past_four_budgets_and_a_hundred_milliseconds() {
+        assert!(!is_hitch(50.0, 16.7), "three budgets is not one");
+        assert!(!is_hitch(90.0, 16.7), "five budgets but under 100 ms");
+        assert!(is_hitch(120.0, 16.7), "over both");
+        assert!(
+            !is_hitch(120.0, 33.3),
+            "at 30 fps 120 ms is under four budgets"
+        );
+    }
+
+    #[test]
+    fn a_burst_of_a_hundred_hitches_is_one_line_and_a_count() {
+        let mut limiter = HitchLimiter::default();
+        let start = Instant::now();
+        let mut lines = Vec::new();
+        for index in 0..100_u64 {
+            let at = start + Duration::from_millis(index * 10);
+            if let Some(held_back) = limiter.admit(at) {
+                lines.push(held_back);
+            }
+        }
+        assert_eq!(lines, [0], "one line, with nothing held back before it");
+        let later = limiter.admit(start + Duration::from_secs(7));
+        assert_eq!(later, Some(99), "the next line counts the ninety-nine");
+    }
+
+    #[test]
+    fn the_hitch_line_says_when_where_and_in_what_phase() {
+        let line = hitch_line(240.0, 16.7, 3);
+        for needle in [
+            "hitch: 240 ms",
+            "budget 16.7 ms",
+            "uptime",
+            "scene",
+            "last phase",
+            "3 more",
+        ] {
+            assert!(line.contains(needle), "missing `{needle}` in: {line}");
+        }
+    }
 
     #[test]
     fn the_pacer_slows_on_a_sustained_wait_and_resumes_with_hysteresis() {

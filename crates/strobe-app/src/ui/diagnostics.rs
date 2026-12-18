@@ -55,6 +55,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         .show(ui, |ui| {
             cards(ui, model, theme);
             needs_work(ui, model, theme, actions);
+            support(ui, theme);
             console(ui, model, theme, actions);
         });
 }
@@ -399,6 +400,58 @@ fn needs_work(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut Vec
             }
         },
     );
+}
+
+/// The logs and crash folders one click away, and the support bundle
+/// (R-17): a zip of the diagnostics, the last two session logs, the newest
+/// crash report and the settings, with user paths, addresses and secrets
+/// taken out. A minidump goes in only behind its own checkbox. The disk
+/// work runs on `strobe-diag`'s own thread, never in the paint path.
+fn support(ui: &mut Ui, theme: &Palette) {
+    let id = egui::Id::unique("diagnostics support dump");
+    let mut with_dump: bool = ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
+    card_frame(
+        ui,
+        theme,
+        "Support",
+        None,
+        |_| {},
+        |ui| {
+            ui.add_space(SPACE_XS);
+            ui.horizontal_wrapped(|ui| {
+                if widgets::button(ui, theme, None, "Open logs folder").clicked() {
+                    strobe_diag::bundle::start(strobe_diag::bundle::Job::OpenLogs);
+                }
+                if widgets::button(ui, theme, None, "Open crash reports").clicked() {
+                    strobe_diag::bundle::start(strobe_diag::bundle::Job::OpenCrashes);
+                }
+                if widgets::button(ui, theme, None, "Export support bundle").clicked() {
+                    strobe_diag::bundle::start(strobe_diag::bundle::Job::Export {
+                        settings: crate::prefs::path(),
+                        with_dump,
+                    });
+                }
+            });
+            ui.checkbox(
+                &mut with_dump,
+                "Include the newest minidump (a copy of the process's memory: it can hold paths, scene data and anything that was open)",
+            );
+            ui.label(
+                egui::RichText::new(
+                    "The bundle holds diagnose.txt, this and the last session log, the newest \
+                     crash report and the settings. User names in paths, network addresses and \
+                     secrets are removed.",
+                )
+                .font(theme::description_font())
+                .color(theme::rgb(theme.text_muted)),
+            );
+            let said = strobe_diag::bundle::status();
+            if !said.is_empty() {
+                ui.label(egui::RichText::new(said).color(theme::rgb(theme.text)));
+            }
+        },
+    );
+    ui.data_mut(|data| data.insert_temp(id, with_dump));
 }
 
 /// The console, as a card [`CONSOLE_HEIGHT`] high whose lines scroll

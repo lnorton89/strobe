@@ -17,6 +17,13 @@
 //! - `panic-abort-profile`: same as `panic`; run it from a build with
 //!   `panic = "abort"` (release) to see the panic report and the minidump
 //!   of the abort that follows share one file stem.
+//! - `vanish`: `std::process::exit(0)` without letting the crash capture
+//!   say goodbye, as End Task or a power cut would end the process. The
+//!   monitor writes `crash-*-unexplained.txt` (R-12).
+//! - `hang`: the frame loop beats once and then freezes for fifteen
+//!   seconds. The watchdog logs the stall and, after ten seconds, writes
+//!   `stall-*.txt` (and on Windows `stall-*.dmp`) without ending the process
+//!   (R-13).
 //! - `ok`: exits normally, leaving only a session log.
 //!
 //! Output goes to `STROBE_DIAG_DIR` if set, else the per-user data
@@ -110,6 +117,19 @@ fn main() {
             eprintln!("value: {}", values[index]);
         }
         "abort" => std::process::abort(),
+        "hang" => {
+            strobe_diag::stall::start();
+            strobe_diag::stall::beat(strobe_diag::stall::Phase::Render);
+            std::thread::sleep(Duration::from_secs(15));
+            strobe_diag::stall::beat(strobe_diag::stall::Phase::Idle);
+            std::thread::sleep(Duration::from_secs(2));
+            log::info!("demo finished normally");
+        }
+        "vanish" => {
+            strobe_diag::logger::flush(Duration::from_secs(2));
+            // The handle's drop is the goodbye; exiting skips it.
+            std::process::exit(0);
+        }
         "overflow" => eprintln!("depth sum: {}", recurse(0)),
         _ => log::info!("demo finished normally"),
     }
