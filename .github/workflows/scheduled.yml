@@ -18,6 +18,7 @@ on:
       - rust-toolchain.toml
       - scripts/native-deps.json
       - scripts/fetch-angle.ps1
+      - scripts/check-angle-pin.sh
       - .github/workflows/scheduled.yml
 
 permissions:
@@ -59,7 +60,9 @@ jobs:
     # pin, so an upstream change under the same URL fails here first, and
     # it names any newer release in the same major line, as a notice: a bump
     # is a deliberate commit, never automatic (Electron 44+ no longer ships
-    # the DLLs, docs/AGENT_RESEARCH.md section 8).
+    # the DLLs, docs/AGENT_RESEARCH.md section 8). A pin more than three
+    # majors behind Electron's latest fails the weekly run (D934), because
+    # imported shaders go through that ANGLE.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The pinned archive is still the pinned bytes
@@ -91,6 +94,22 @@ jobs:
             echo "Electron $newer is newer than the pinned $version." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "The pinned $version is the newest v${major} release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: The pinned major is still supported
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -r .angle.version scripts/native-deps.json)
+          latest=$(gh api repos/electron/electron/releases/latest --jq .tag_name)
+          # A pull request that touches this file only shows the state; the
+          # weekly run is what fails (D934).
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            scripts/check-angle-pin.sh "$version" "$latest" || echo "::warning::the weekly run fails on this (D934)"
+          else
+            scripts/check-angle-pin.sh "$version" "$latest"
           fi
 
   nix:
