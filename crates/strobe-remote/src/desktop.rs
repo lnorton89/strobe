@@ -283,9 +283,10 @@ pub fn read_paint(bytes: &[u8]) -> Option<(u64, &[u8])> {
 }
 
 /// What opens every binary scene-preview message on the wire (D878), before
-/// its revision (eight bytes, little-endian), where the preview sits in the
-/// host's window (four `f32`, little-endian: x, y, width, height, as
-/// fractions of the window, as D515's rows) and the JPEG.
+/// its revision (eight bytes, little-endian) and the JPEG. Where the preview
+/// sits is not in it: the paint stream has a slot for it, in the host's own
+/// drawing order, so what the host draws over its preview is over it on the
+/// controller too.
 pub const PREVIEW_MAGIC: [u8; 4] = *b"SPV1";
 
 /// The largest JPEG one preview message may carry. A 384-pixel picture at
@@ -293,54 +294,28 @@ pub const PREVIEW_MAGIC: [u8; 4] = *b"SPV1";
 /// [`MAX_FRAME`].
 pub const MAX_PREVIEW: usize = 512 * 1024;
 
-/// Whether `rect` (x, y, width, height as fractions of the host's window)
-/// is a real place inside it.
-pub fn valid_preview_rect(rect: [f32; 4]) -> bool {
-    let [x, y, width, height] = rect;
-    rect.iter().all(|value| value.is_finite())
-        && x >= 0.0
-        && y >= 0.0
-        && width > 0.0
-        && height > 0.0
-        && x + width <= 1.0 + 1e-3
-        && y + height <= 1.0 + 1e-3
-}
-
 /// Writes a scene-preview message into `out` (cleared first), reusing its
-/// buffer. `false`, with `out` empty, when the place or the JPEG is not
-/// one a controller would take.
-pub fn write_preview(out: &mut Vec<u8>, revision: u64, rect: [f32; 4], jpeg: &[u8]) -> bool {
+/// buffer. `false`, with `out` empty, when the JPEG is not one a controller
+/// would take.
+pub fn write_preview(out: &mut Vec<u8>, revision: u64, jpeg: &[u8]) -> bool {
     out.clear();
-    if !valid_preview_rect(rect) || jpeg.is_empty() || jpeg.len() > MAX_PREVIEW {
+    if jpeg.is_empty() || jpeg.len() > MAX_PREVIEW {
         return false;
     }
     out.extend_from_slice(&PREVIEW_MAGIC);
     out.extend_from_slice(&revision.to_le_bytes());
-    for value in rect {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
     out.extend_from_slice(jpeg);
     true
 }
 
-/// The revision, place and JPEG of a binary preview message, if it is one
-/// and every part of it is in bounds: a wrong magic, a short header, a
-/// place outside the window, or a JPEG that is empty, too big or does not
-/// start as one is refused.
-pub fn read_preview(bytes: &[u8]) -> Option<(u64, [f32; 4], &[u8])> {
+/// The revision and JPEG of a binary preview message, if it is one and every
+/// part of it is in bounds: a wrong magic, a short header, or a JPEG that is
+/// empty, too big or does not start as one is refused.
+pub fn read_preview(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let rest = bytes.strip_prefix(PREVIEW_MAGIC.as_slice())?;
-    let (revision, rest) = rest.split_first_chunk::<8>()?;
-    let (place, jpeg) = rest.split_first_chunk::<16>()?;
-    let (words, _) = place.as_chunks::<4>();
-    let mut rect = [0.0_f32; 4];
-    for (value, word) in rect.iter_mut().zip(words) {
-        *value = f32::from_le_bytes(*word);
-    }
-    (valid_preview_rect(rect)
-        && !jpeg.is_empty()
-        && jpeg.len() <= MAX_PREVIEW
-        && jpeg.starts_with(&[0xFF, 0xD8]))
-    .then_some((u64::from_le_bytes(*revision), rect, jpeg))
+    let (revision, jpeg) = rest.split_first_chunk::<8>()?;
+    (!jpeg.is_empty() && jpeg.len() <= MAX_PREVIEW && jpeg.starts_with(&[0xFF, 0xD8]))
+        .then_some((u64::from_le_bytes(*revision), jpeg))
 }
 
 #[derive(Debug, Default)]
@@ -383,9 +358,7 @@ struct State {
     /// The newest preview JPEG: one slot the encoder overwrites, never a
     /// queue, so a slow connection cannot hold up the paint frames.
     preview: Vec<u8>,
-    /// Where the preview sits in the host window, as fractions of it.
-    preview_rect: Option<[f32; 4]>,
-    /// Moves with every new picture, move of its place, or keep-alive.
+    /// Moves with every new picture or keep-alive.
     preview_revision: u64,
 }
 
@@ -413,7 +386,6 @@ impl State {
         self.paint_wanted = false;
         self.preview_asked = false;
         self.preview.clear();
-        self.preview_rect = None;
         self.restart_paint();
     }
 }
@@ -779,18 +751,6 @@ impl Desktop {
         state.owner.is_some() && state.paint_wanted && state.preview_asked
     }
 
-    /// Notes where the host's UI drew the preview this pass, as fractions
-    /// of its window, or that it drew none. A new place is a new revision,
-    /// so the controller moves the picture without waiting for another.
-    pub fn set_preview_place(&self, rect: Option<[f32; 4]>) {
-        let rect = rect.filter(|rect| valid_preview_rect(*rect));
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.preview_rect != rect {
-            state.preview_rect = rect;
-            state.preview_revision = state.preview_revision.wrapping_add(1);
-        }
-    }
-
     /// Replaces the waiting preview with `jpeg`, copied into a buffer kept
     /// for it (nothing is allocated once it has grown). Refused when no
     /// owner wants one, or the picture is not one a controller would take.
@@ -833,10 +793,7 @@ impl Desktop {
         {
             return false;
         }
-        let Some(rect) = state.preview_rect else {
-            return false;
-        };
-        if write_preview(out, state.preview_revision, rect, &state.preview) {
+        if write_preview(out, state.preview_revision, &state.preview) {
             *seen = Some(state.preview_revision);
             true
         } else {
@@ -1263,13 +1220,12 @@ mod tests {
     #[test]
     fn a_preview_message_round_trips_and_a_bad_one_is_refused() {
         let mut bytes = Vec::new();
-        let rect = [0.25, 0.125, 0.5, 0.5];
-        assert!(write_preview(&mut bytes, 77, rect, &jpeg(3)), "written");
+        assert!(write_preview(&mut bytes, 77, &jpeg(3)), "written");
         assert_eq!(&bytes[..4], b"SPV1", "its own magic");
         assert_eq!(
             read_preview(&bytes),
-            Some((77, rect, jpeg(3).as_slice())),
-            "revision, place and picture come back"
+            Some((77, jpeg(3).as_slice())),
+            "revision and picture come back"
         );
         // A wrong magic, and a paint frame's.
         let mut wrong = bytes.clone();
@@ -1295,20 +1251,12 @@ mod tests {
         let mut not_jpeg = bytes[..header].to_vec();
         not_jpeg.extend_from_slice(b"GIF89a");
         assert!(read_preview(&not_jpeg).is_none(), "not a JPEG");
-        // A place outside the window or not a number.
-        for bad in [
-            [f32::NAN, 0.0, 0.5, 0.5],
-            [0.0, 0.0, 0.0, 0.5],
-            [0.6, 0.0, 0.6, 0.5],
-            [-0.1, 0.0, 0.5, 0.5],
-            [0.0, 0.0, f32::INFINITY, 0.5],
-        ] {
-            assert!(
-                !write_preview(&mut bytes, 1, bad, &jpeg(1)),
-                "{bad:?} is not a place in the window"
-            );
-            assert!(bytes.is_empty(), "nothing is left half written");
-        }
+        assert!(!write_preview(&mut bytes, 1, &[]), "no picture");
+        assert!(bytes.is_empty(), "nothing is left half written");
+        assert!(
+            !write_preview(&mut bytes, 1, &[0xFF; MAX_PREVIEW + 1]),
+            "over the limit"
+        );
     }
 
     #[test]
@@ -1316,7 +1264,6 @@ mod tests {
         let desktop = Desktop::default();
         desktop.enable(true);
         assert!(desktop.acquire(1), "lease");
-        desktop.set_preview_place(Some([0.1, 0.1, 0.4, 0.4]));
         assert!(!desktop.publish_preview(&jpeg(1)), "nobody asked");
         assert!(!desktop.preview_wanted(), "not wanted");
         assert!(!desktop.want_preview(2, true), "only the owner asks");
@@ -1353,7 +1300,6 @@ mod tests {
         assert!(desktop.acquire(1), "lease");
         assert!(desktop.want_paint(1), "drawing");
         assert!(desktop.want_preview(1, true), "preview");
-        desktop.set_preview_place(Some([0.0, 0.0, 1.0, 1.0]));
         let generation = desktop.paint_generation().unwrap_or_default();
         assert!(
             desktop.publish_paint(generation, b"one", ControlLayout::default()),
@@ -1375,7 +1321,7 @@ mod tests {
         let (mut seen, mut out) = (None, Vec::new());
         assert!(desktop.take_preview(1, &mut seen, &mut out), "taken");
         assert_eq!(
-            read_preview(&out).map(|(_, _, picture)| picture.to_vec()),
+            read_preview(&out).map(|(_, picture)| picture.to_vec()),
             Some(jpeg(255)),
             "only the newest is left"
         );
@@ -1384,21 +1330,8 @@ mod tests {
         assert!(desktop.publish_preview(&jpeg(9)), "another");
         assert!(desktop.take_preview(1, &mut seen, &mut out), "taken");
         assert_eq!(out.capacity(), capacity, "no new allocation");
-        // A move of the place alone sends the picture again, in its new
-        // place, and a keep-alive sends it unchanged.
-        desktop.set_preview_place(Some([0.5, 0.5, 0.25, 0.25]));
-        assert!(desktop.take_preview(1, &mut seen, &mut out), "moved");
-        assert_eq!(
-            read_preview(&out).map(|(_, rect, _)| rect),
-            Some([0.5, 0.5, 0.25, 0.25]),
-            "at its new place"
-        );
+        // A keep-alive sends the picture again, unchanged.
         desktop.repeat_preview();
         assert!(desktop.take_preview(1, &mut seen, &mut out), "kept alive");
-        desktop.set_preview_place(None);
-        assert!(
-            !desktop.take_preview(1, &mut seen, &mut out),
-            "no place, nothing to show"
-        );
     }
 }

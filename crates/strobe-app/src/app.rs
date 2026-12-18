@@ -6794,6 +6794,10 @@ impl Running {
                 }
             })
         };
+        let preview_slot = preview
+            .as_ref()
+            .filter(|_| preview_wanted)
+            .map(|preview| preview.texture);
         let scene_preview_image = match (self.stack.preview.as_ref(), self.preview_index) {
             (Some(session), Some(index)) => {
                 let texture = session.player.output_texture();
@@ -7041,19 +7045,12 @@ impl Running {
         let ui_started = Instant::now();
         let mut drawn = Vec::new();
         let mut screen = egui::Rect::NOTHING;
-        let mut preview_at = None;
         self.stack.ui.run(window, |ui| {
             crate::remote_controls::note_rows(ui.ctx(), note_rows);
-            crate::remote_controls::note_preview(ui.ctx(), preview_wanted);
             if model.lan.controller.active() {
                 model.lan.controller.show(ui, &mut actions);
             } else {
                 shell::show(ui, shell_state, &mut model, &mut actions);
-            }
-            if preview_wanted {
-                preview_at = crate::remote_controls::drawn_preview(ui.ctx())
-                    .zip(Some(ui.ctx().content_rect()))
-                    .and_then(|(rect, screen)| crate::remote_controls::place_in(screen, rect));
             }
             if note_rows {
                 drawn = crate::remote_controls::drawn_rows(ui.ctx());
@@ -7067,11 +7064,6 @@ impl Running {
         // pixel throughput rather than of the UI).
         self.stats.record_ui(ran);
         let desktop = self.lan.desktop();
-        if let Some(desktop) = desktop.as_ref() {
-            // Where this pass drew the preview, for a controller that
-            // asked for it (D878); nothing is stored while none did.
-            desktop.set_preview_place(preview_at);
-        }
         let rows = match (desktop.as_ref(), self.stack.session.as_ref()) {
             (Some(_), Some(session)) if !drawn.is_empty() => {
                 self.controls_sync
@@ -7084,6 +7076,10 @@ impl Running {
             .is_some_and(|desktop| desktop.paint_generation().is_some());
         let paint_began = Instant::now();
         let streamer = &mut self.desktop_paint;
+        // The texture this pass draws the preview with goes to a controller
+        // that asked for it as a slot in the drawing order, so what the host
+        // draws over the preview is over it there too (D878).
+        streamer.set_preview(preview_slot);
         let paint_rows = if painting {
             rows.clone()
         } else {

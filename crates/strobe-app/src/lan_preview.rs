@@ -515,7 +515,6 @@ mod tests {
         anyhow::ensure!(desktop.acquire(1), "lease");
         anyhow::ensure!(desktop.want_paint(1), "drawing");
         anyhow::ensure!(desktop.want_preview(1, true), "preview");
-        desktop.set_preview_place(Some([0.0, 0.0, 1.0, 1.0]));
         let mut sink = DesktopSink {
             desktop: desktop.clone(),
             print: None,

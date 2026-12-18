@@ -182,10 +182,9 @@ impl Connection {
             }
             Some(Message::Binary(bytes)) => {
                 self.received = self.received.saturating_add(bytes.len() as u64);
-                if let Some((revision, rect, jpeg)) = crate::desktop::read_preview(&bytes) {
+                if let Some((revision, jpeg)) = crate::desktop::read_preview(&bytes) {
                     return Ok(Some(Incoming::Preview {
                         revision,
-                        rect,
                         jpeg: jpeg.to_vec(),
                     }));
                 }
@@ -239,13 +238,11 @@ pub enum Incoming {
         /// The encoded body, for the app to decode.
         body: Vec<u8>,
     },
-    /// The host's scene preview (D878): a JPEG and where it sits in the
-    /// host's window.
+    /// The host's scene preview (D878): a JPEG, which the controller draws
+    /// in the preview's slot of the paint stream.
     Preview {
         /// Its revision.
         revision: u64,
-        /// x, y, width, height, as fractions of the host's window.
-        rect: [f32; 4],
         /// The JPEG, as sent.
         jpeg: Vec<u8>,
     },

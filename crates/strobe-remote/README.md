@@ -61,9 +61,9 @@ scaled with the picture (D515, D519).
 From D870 the host sends its UI as binary `SPF1` drawing frames after
 `desktop_paint_open`, and from D878 a controller that sends
 `desktop_preview {on}` (on by default) also gets the live scene preview as a
-binary `SPV1` message: the revision, where the preview sits in the host's
-window (fractions), and a JPEG of at most 384 px, about ten a second, only
-when it changed. It lives in one newest-wins slot, so it never queues behind
+binary `SPV1` message: the revision and a JPEG of at most 384 px, about ten a
+second, only when it changed. The controller draws it at the preview's slot in
+the paint stream, in the host's drawing order. It lives in one newest-wins slot, so it never queues behind
 paint frames. A host from before D878 answers `invalid_request`.
 See [the user guide](../../docs/USER_GUIDE.md#control-another-strobe-desktop).
 

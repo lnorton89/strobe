@@ -188,9 +188,9 @@ pub enum ClientMessage {
     /// The desktop lease holder asks for the host's live scene preview
     /// (`on`), or stops it (D878). While it is on, and the UI goes as
     /// drawing data, the host sends a small JPEG of its output a few times
-    /// a second as a binary message ([`desktop::PREVIEW_MAGIC`]), with where
-    /// the preview sits in its window; the paint stream cannot carry the
-    /// GL texture itself. A host from before D878 answers
+    /// a second as a binary message ([`desktop::PREVIEW_MAGIC`]); the paint
+    /// stream cannot carry the GL texture itself, and holds the preview's
+    /// place in the host's drawing order. A host from before D878 answers
     /// `invalid_request`, and the controller shows no preview.
     DesktopPreview {
         /// Whether the preview is wanted.

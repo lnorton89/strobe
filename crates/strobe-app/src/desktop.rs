@@ -615,9 +615,6 @@ struct View {
 /// One scene preview from the host (D878).
 struct PreviewPicture {
     revision: u64,
-    /// Where it sits in the host's window: x, y, width, height, as
-    /// fractions of it.
-    rect: [f32; 4],
     image: Arc<egui::ColorImage>,
     /// When it arrived, to tell a stalled stream from a live one.
     at: Instant,
@@ -631,7 +628,6 @@ struct ShownPreview {
     image: Option<Arc<egui::ColorImage>>,
     /// The revision of the picture last taken.
     revision: Option<u64>,
-    rect: Option<[f32; 4]>,
     heard: Option<Instant>,
     /// It was drawn dimmed, as stalled, last frame.
     dim: bool,
@@ -651,17 +647,6 @@ const PREVIEW_STALL: Duration = Duration::from_secs(2);
 /// The largest edge of a preview picture the viewer decodes. The host
 /// sends 384; a picture much bigger is not one of its own.
 const PREVIEW_MAX_EDGE: u32 = 1024;
-
-/// Where a preview given as fractions of the host's window lands inside
-/// `canvas`, the rectangle that window is drawn in (D878): the drawing is
-/// 1:1 or fitted, and the preview is scaled the same way.
-fn preview_place(canvas: egui::Rect, fractions: [f32; 4]) -> egui::Rect {
-    let [x, y, width, height] = fractions;
-    egui::Rect::from_min_size(
-        canvas.min + Vec2::new(x * canvas.width(), y * canvas.height()),
-        Vec2::new(width * canvas.width(), height * canvas.height()),
-    )
-}
 
 /// Decodes a preview JPEG, bounded: a picture over [`PREVIEW_MAX_EDGE`] on
 /// either edge, or one that is not a JPEG, is refused.
@@ -1364,7 +1349,6 @@ impl Controller {
             match &view.preview {
                 Some(picture) if self.shown_preview.revision != Some(picture.revision) => {
                     self.shown_preview.revision = Some(picture.revision);
-                    self.shown_preview.rect = Some(picture.rect);
                     self.shown_preview.heard = Some(picture.at);
                     let same = self
                         .shown_preview
@@ -1668,40 +1652,33 @@ impl Controller {
         covered
     }
 
-    /// Draws the host's scene preview over the drawing (D878), in the place
-    /// the host says its own preview is, scaled as the drawing is: dimmed
-    /// when the stream has gone quiet for [`PREVIEW_STALL`]. Returns where
-    /// it drew, for the tests.
-    fn draw_preview(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) -> Option<egui::Rect> {
+    /// Tells the drawing what its preview slot shows (D878): the host's
+    /// scene preview, in the place and drawing order of the host's own, so
+    /// what the host draws over its preview is over it here. Dimmed when the
+    /// stream has gone quiet for [`PREVIEW_STALL`]; a dark rectangle before
+    /// the first picture or with the preview off.
+    fn sync_preview(&mut self, ui: &egui::Ui) {
         self.shown_preview.dim = false;
-        if !self.preview_on.load(Ordering::Relaxed) {
-            return None;
-        }
-        let (Some(texture), Some(fractions), Some(heard)) = (
+        let on = self.preview_on.load(Ordering::Relaxed);
+        let slot = match (
+            on,
             self.shown_preview.texture.as_ref(),
-            self.shown_preview.rect,
             self.shown_preview.heard,
-        ) else {
-            return None;
+        ) {
+            (true, Some(texture), Some(heard)) => {
+                let quiet = heard.elapsed();
+                if quiet > PREVIEW_STALL {
+                    self.shown_preview.dim = true;
+                } else {
+                    // Come back to dim it when it has been quiet long enough.
+                    ui.ctx()
+                        .request_repaint_after(PREVIEW_STALL.saturating_sub(quiet));
+                }
+                Some((texture.id(), self.shown_preview.dim))
+            }
+            _ => None,
         };
-        let place = preview_place(canvas, fractions);
-        ui.painter().image(
-            texture.id(),
-            place,
-            egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-        let quiet = heard.elapsed();
-        if quiet > PREVIEW_STALL {
-            self.shown_preview.dim = true;
-            ui.painter()
-                .rect_filled(place, 0.0, egui::Color32::from_black_alpha(150));
-        } else {
-            // Come back to dim it when it has been quiet long enough.
-            ui.ctx()
-                .request_repaint_after(PREVIEW_STALL.saturating_sub(quiet));
-        }
-        Some(place)
+        self.canvas.set_preview(slot);
     }
 
     /// Whether a blank code would reconnect to the address shown.
@@ -1749,8 +1726,8 @@ impl Controller {
             Vec2::new(width * scale, height * scale),
             egui::Sense::click_and_drag(),
         );
+        self.sync_preview(ui);
         self.canvas.paint(ui.painter(), rect);
-        self.draw_preview(ui, rect);
         if !ready {
             self.local_drag = false;
             ui.painter()
@@ -2394,16 +2371,12 @@ fn control(
                 // Not a message: the input below still goes this loop.
                 None
             }
-            Some(strobe_remote::client::Incoming::Preview {
-                revision,
-                rect,
-                jpeg,
-            }) => {
+            Some(strobe_remote::client::Incoming::Preview { revision, jpeg }) => {
                 heard = Instant::now();
                 // Not a frame of the drawing: it neither keeps the host
                 // "heard" for the paused check nor answers an input.
                 if preview.asked && preview.on {
-                    preview.take(view, revision, rect, &jpeg);
+                    preview.take(view, revision, &jpeg);
                 }
                 None
             }
@@ -3016,7 +2989,7 @@ impl PreviewAsk {
     /// Takes one picture from the host: decoded here, on the worker, and
     /// left in the view as the newest. A picture that will not decode is
     /// dropped and logged; the connection carries on.
-    fn take(&mut self, view: &Mutex<View>, revision: u64, rect: [f32; 4], jpeg: &[u8]) {
+    fn take(&mut self, view: &Mutex<View>, revision: u64, jpeg: &[u8]) {
         self.seen = true;
         let image = match &self.last_image {
             Some(image) if self.last_jpeg == jpeg => Arc::clone(image),
@@ -3036,7 +3009,6 @@ impl PreviewAsk {
         };
         view.lock().unwrap_or_else(PoisonError::into_inner).preview = Some(PreviewPicture {
             revision,
-            rect,
             image,
             at: Instant::now(),
         });
@@ -6273,10 +6245,10 @@ mod tests {
         }
 
         /// A binary preview message as the host sends it.
-        fn a_preview(revision: u64, rect: [f32; 4], jpeg: &[u8]) -> Result<Vec<u8>> {
+        fn a_preview(revision: u64, jpeg: &[u8]) -> Result<Vec<u8>> {
             let mut bytes = Vec::new();
             anyhow::ensure!(
-                strobe_remote::desktop::write_preview(&mut bytes, revision, rect, jpeg),
+                strobe_remote::desktop::write_preview(&mut bytes, revision, jpeg),
                 "a valid preview message"
             );
             Ok(bytes)
@@ -6291,15 +6263,13 @@ mod tests {
             controller.connect();
             let mut peer = host.accept()?;
             peer.pair_by_code()?;
-            let rect = [0.25, 0.25, 0.5, 0.5];
-            peer.send_binary(&a_preview(1, rect, &a_jpeg(32, 18, 120)?)?)?;
+            peer.send_binary(&a_preview(1, &a_jpeg(32, 18, 120)?)?)?;
             within(PATIENCE, || view_of(&controller).preview.is_some())?;
             {
                 let view = view_of(&controller);
                 let Some(picture) = view.preview.as_ref() else {
                     anyhow::bail!("a picture was decoded");
                 };
-                assert_eq!(picture.rect, rect, "with the place the host gave");
                 assert_eq!(
                     picture.image.resolution(),
                     [32, 18],
@@ -6310,8 +6280,8 @@ mod tests {
             // goes on and the next real one is taken.
             let mut broken = vec![0xFF, 0xD8];
             broken.extend_from_slice(&[7; 40]);
-            peer.send_binary(&a_preview(2, rect, &broken)?)?;
-            peer.send_binary(&a_preview(3, [0.0, 0.0, 1.0, 1.0], &a_jpeg(16, 16, 40)?)?)?;
+            peer.send_binary(&a_preview(2, &broken)?)?;
+            peer.send_binary(&a_preview(3, &a_jpeg(16, 16, 40)?)?)?;
             within(PATIENCE, || {
                 view_of(&controller)
                     .preview
@@ -6410,8 +6380,8 @@ mod tests {
             controller.connect();
             let mut peer = host.accept()?;
             peer.pair_by_code()?;
-            let mut short = a_preview(1, [0.0, 0.0, 1.0, 1.0], &a_jpeg(8, 8, 9)?)?;
-            short.truncate(20);
+            let mut short = a_preview(1, &a_jpeg(8, 8, 9)?)?;
+            short.truncate(10);
             peer.send_binary(&short)?;
             within(PATIENCE, || view_of(&controller).stage != Stage::Live)?;
             assert_ne!(
@@ -6425,17 +6395,13 @@ mod tests {
         }
     }
 
-    /// The preview's rectangle in the viewer, from what `show` drew.
-    fn preview_rect_drawn(
-        shown: &egui::FullOutput,
-        texture: egui::TextureId,
-    ) -> Option<egui::Rect> {
+    /// The meshes the viewer drew, in drawing order.
+    fn meshes_drawn(shown: &egui::FullOutput) -> Vec<Arc<egui::Mesh>> {
         shown
             .shapes
             .iter()
-            .find_map(|clipped| match &clipped.shape {
-                egui::Shape::Rect(rect) if rect.fill_texture_id() == texture => Some(rect.rect),
-                egui::Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Mesh(mesh) => Some(Arc::clone(mesh)),
                 egui::Shape::Noop
                 | egui::Shape::Vec(_)
                 | egui::Shape::Circle(_)
@@ -6444,18 +6410,23 @@ mod tests {
                 | egui::Shape::Path(_)
                 | egui::Shape::Rect(_)
                 | egui::Shape::Text(_)
-                | egui::Shape::Mesh(_)
                 | egui::Shape::QuadraticBezier(_)
                 | egui::Shape::CubicBezier(_)
                 | egui::Shape::Band(_)
                 | egui::Shape::Clear(_)
                 | egui::Shape::Callback(_) => None,
             })
+            .collect()
+    }
+
+    /// Whether a mesh has a vertex of `colour`.
+    fn has_colour(mesh: &egui::Mesh, colour: egui::Color32) -> bool {
+        mesh.vertices.iter().any(|vertex| vertex.color == colour)
     }
 
     #[test]
-    fn the_viewer_draws_the_preview_in_the_hosts_rect_scaled_like_the_drawing_and_dims_a_stalled_one()
-    -> Result<()> {
+    fn the_preview_keeps_its_place_in_the_hosts_drawing_order_so_badges_stay_over_it() -> Result<()>
+    {
         let scratch = Scratch::new("preview-place")?;
         let file = scratch.0.join("venue.trust");
         let secret = venue_trust::create_file(&file)?;
@@ -6463,33 +6434,53 @@ mod tests {
         let mut controller = trusted_controller(&file, server.addr());
         controller.connect();
         within(PATIENCE, || app.desktop.preview_wanted())?;
-        // The host: its UI for the drawing, its preview's place and picture.
+        // The host's UI: its preview (a user texture), then a badge drawn
+        // over it, as the LIVE badges and the Show output chip are.
         let host = egui::Context::default();
         let mut streamer = paint::Streamer::default();
-        let mut output = host.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    Pos2::ZERO,
-                    Vec2::new(800.0, 600.0),
-                )),
-                ..egui::RawInput::default()
-            },
-            |ui| {
-                ui.heading("Strobe at the host");
-            },
-        );
-        streamer.offer(
-            &host,
-            (
-                &output.shapes,
-                &output.textures_delta,
-                output.pixels_per_point,
-            ),
-            Some(&app.desktop),
-            ControlLayout::default(),
-        );
-        output.textures_delta.clear();
-        app.desktop.set_preview_place(Some([0.25, 0.25, 0.5, 0.5]));
+        let slot_texture = egui::TextureId::User(5);
+        streamer.set_preview(Some(slot_texture));
+        let badge = egui::Color32::from_rgb(250, 20, 30);
+        // Two passes: the first, laid out for this computer's own GPU, waits
+        // for an atlas a controller can take (D871).
+        for _ in 0..2 {
+            let mut output = host.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(800.0, 600.0),
+                    )),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    ui.heading("Strobe at the host");
+                    let place =
+                        egui::Rect::from_min_size(Pos2::new(200.0, 150.0), Vec2::new(400.0, 300.0));
+                    ui.painter().image(
+                        slot_texture,
+                        place,
+                        egui::Rect::from_min_max(Pos2::new(0.0, 1.0), Pos2::new(1.0, 0.0)),
+                        egui::Color32::WHITE,
+                    );
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(Pos2::new(210.0, 160.0), Vec2::new(60.0, 20.0)),
+                        0.0,
+                        badge,
+                    );
+                },
+            );
+            streamer.offer(
+                &host,
+                (
+                    &output.shapes,
+                    &output.textures_delta,
+                    output.pixels_per_point,
+                ),
+                Some(&app.desktop),
+                ControlLayout::default(),
+            );
+            output.textures_delta.clear();
+        }
         let jpeg = {
             let rgb = vec![90_u8; 64 * 36 * 3];
             let mut out = Vec::new();
@@ -6524,33 +6515,54 @@ mod tests {
             shown.textures_delta.clear();
             shown
         };
-        let shown = show(&mut controller, Vec2::new(1000.0, 700.0));
+        // Frames arrive as the host's worker makes them: show until the
+        // drawing has its slot.
+        let until = Instant::now() + PATIENCE;
+        let mut shown = show(&mut controller, Vec2::new(1000.0, 700.0));
+        while Instant::now() < until
+            && !controller
+                .shown_preview
+                .texture
+                .as_ref()
+                .is_some_and(|texture| {
+                    meshes_drawn(&shown)
+                        .iter()
+                        .any(|mesh| mesh.texture_id == texture.id())
+                })
+        {
+            std::thread::sleep(Duration::from_millis(10));
+            shown = show(&mut controller, Vec2::new(1000.0, 700.0));
+        }
         let Some(texture) = controller.shown_preview.texture.as_ref().map(|t| t.id()) else {
             anyhow::bail!("the preview was uploaded into its texture");
         };
-        let canvas = Pos2::ZERO;
-        let Some(rect) = preview_rect_drawn(&shown, texture) else {
-            anyhow::bail!("the preview was drawn");
+        let meshes = meshes_drawn(&shown);
+        let Some(slot) = meshes.iter().position(|mesh| mesh.texture_id == texture) else {
+            anyhow::bail!("the preview was drawn in its slot");
         };
-        assert_eq!(
-            rect.size(),
-            Vec2::new(400.0, 300.0),
-            "half the host's window each way, 1:1 as the drawing is"
-        );
+        let Some(badge_at) = meshes.iter().position(|mesh| has_colour(mesh, badge)) else {
+            anyhow::bail!("the badge was drawn");
+        };
         assert!(
-            (rect.min - canvas - Vec2::new(200.0, 150.0)).length() < 40.0,
-            "a quarter of the window in from its corner: {rect:?}"
+            badge_at > slot,
+            "what the host drew over its preview is over it here: preview {slot}, badge {badge_at}"
         );
-        let origin = rect.min - Vec2::new(200.0, 150.0);
+        let size = meshes[slot].calc_bounds().size();
+        assert!(
+            (size - Vec2::new(400.0, 300.0)).length() < 2.0,
+            "the host's own rectangle, 1:1: {size:?}"
+        );
         // A viewer window half the host's: the drawing is fitted, and the
         // preview with it.
         let shown = show(&mut controller, Vec2::new(400.0, 300.0));
-        let Some(small) = preview_rect_drawn(&shown, texture) else {
+        let meshes = meshes_drawn(&shown);
+        let Some(small) = meshes.iter().find(|mesh| mesh.texture_id == texture) else {
             anyhow::bail!("the preview was drawn in the smaller window");
         };
         assert!(
-            (small.size() - Vec2::new(200.0, 150.0)).length() < 1.0,
-            "scaled with the drawing: {small:?} (the full-size one began at {origin:?})"
+            (small.calc_bounds().size() - Vec2::new(200.0, 150.0)).length() < 2.0,
+            "scaled with the drawing: {:?}",
+            small.calc_bounds()
         );
         // Quiet for over two seconds: dimmed, and the app is told to redraw.
         let long_ago = Instant::now().checked_sub(Duration::from_secs(3));
@@ -6572,17 +6584,39 @@ mod tests {
         );
         let shown = show(&mut controller, Vec2::new(1000.0, 700.0));
         assert!(controller.shown_preview.dim, "a stalled stream is dimmed");
-        let dimmed = shown.shapes.iter().any(|clipped| {
-            matches!(&clipped.shape, egui::Shape::Rect(rect)
-                if rect.fill == egui::Color32::from_black_alpha(150))
-        });
-        assert!(dimmed, "with a dark layer over the picture");
-        // Turned off here: not drawn at all.
+        let meshes = meshes_drawn(&shown);
+        assert!(
+            meshes
+                .iter()
+                .any(|mesh| mesh.texture_id == texture
+                    && has_colour(mesh, egui::Color32::from_gray(80))),
+            "the preview is drawn darker, in its place"
+        );
+        // Turned off here: the slot is a dark rectangle, and the badge is
+        // still over it.
         controller.preview_on.store(false, Ordering::Relaxed);
         let shown = show(&mut controller, Vec2::new(1000.0, 700.0));
+        let meshes = meshes_drawn(&shown);
         assert!(
-            preview_rect_drawn(&shown, texture).is_none(),
-            "off means off"
+            meshes.iter().all(|mesh| mesh.texture_id != texture),
+            "off means the picture is not drawn"
+        );
+        // Untextured shapes share one mesh, in drawing order: where the first
+        // vertex of a colour sits, mesh and vertex, says what is over what.
+        let first = |colour: egui::Color32| {
+            meshes.iter().enumerate().find_map(|(at, mesh)| {
+                mesh.vertices
+                    .iter()
+                    .position(|vertex| vertex.color == colour)
+                    .map(|vertex| (at, vertex))
+            })
+        };
+        let (Some(dark), Some(over)) = (first(egui::Color32::from_gray(16)), first(badge)) else {
+            anyhow::bail!("the slot is a dark rectangle, with the badge drawn");
+        };
+        assert!(
+            over > dark,
+            "the badge is over the dark slot: {dark:?} {over:?}"
         );
         controller.disconnect();
         server.stop();
