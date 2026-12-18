@@ -34,8 +34,9 @@ use std::path::{Path, PathBuf};
 pub const FILE_NAME: &str = "projectors.json";
 
 /// The shortest password the web page accepts (D516): something a person
-/// types on a phone, not a token, but not a single word either.
-pub const MIN_PASSWORD: usize = 6;
+/// types on a phone, not a token, but not a single word either. Eight since
+/// D904, with the lockout and the keyed cookie.
+pub const MIN_PASSWORD: usize = 8;
 
 /// The default web page port.
 pub const DEFAULT_PORT: u16 = 8780;
@@ -304,7 +305,7 @@ impl Config {
         }
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, format!("{text}\n"))?;
+        write_private(&temporary, format!("{text}\n").as_bytes())?;
         std::fs::rename(&temporary, path)
     }
 
@@ -329,6 +330,12 @@ impl Config {
             }
             if projector.ip.trim().is_empty() {
                 problems.push(format!("projector '{key}' missing 'ip'"));
+            } else if projector.ip.trim().parse::<std::net::IpAddr>().is_err() {
+                problems.push(format!(
+                    "projector '{key}': 'ip' must be an address such as 192.168.50.11, not the \
+                     name '{}' (a name is looked up on every command)",
+                    projector.ip.trim()
+                ));
             }
             if projector.protocol != "pjlink" {
                 problems.push(format!(
@@ -368,6 +375,23 @@ impl Config {
     pub fn subnet(&self) -> Option<Subnet> {
         Subnet::parse(&self.network.projector_subnet)
     }
+}
+
+/// Writes `bytes` to `path` readable by its owner alone (mode 0600 on Unix;
+/// the passwords are in it) and flushed to disk before the caller renames it
+/// into place.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Whether `key` can name a unit in a URL path: ASCII letters, digits and
@@ -520,6 +544,36 @@ mod tests {
         assert!(config.api_problem().is_some(), "too short");
         config.api.password = "jazz-hands".into();
         assert_eq!(config.api_problem(), None, "a typed password serves");
+        Ok(())
+    }
+
+    #[test]
+    fn a_host_name_is_not_an_address() -> Result<()> {
+        let mut config: Config = serde_json::from_str(EXAMPLE)?;
+        assert!(config.problems().is_empty(), "{:?}", config.problems());
+        let mut named = Projector::new("Lobby", "projector.local");
+        named.pjlink_password.clear();
+        config.projectors.insert("lobby".into(), named);
+        let problems = config.problems().join("\n");
+        assert!(
+            problems.contains("not the name 'projector.local'"),
+            "{problems}"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_file_is_private_on_unix() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir =
+            std::env::temp_dir().join(format!("strobe-projector-mode-{}", std::process::id()));
+        let path = dir.join(FILE_NAME);
+        let config: Config = serde_json::from_str(EXAMPLE)?;
+        config.save(&path)?;
+        let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(mode, 0o600, "owner only");
         Ok(())
     }
 

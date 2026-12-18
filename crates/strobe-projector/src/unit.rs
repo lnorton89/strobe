@@ -192,6 +192,10 @@ pub struct Status {
     pub ok: bool,
 }
 
+/// NTCONTROL answers that mean "not now", not "no": busy, and a command
+/// the unit cannot execute in its present state (warming or cooling).
+const NT_TRANSITION: [&str; 2] = ["ER401", "ERR3"];
+
 /// A call the fallback can make over either protocol.
 #[derive(Clone, Copy, Debug)]
 enum Call {
@@ -324,6 +328,20 @@ impl Unit {
         &self,
         what: &str,
         deadline: Instant,
+        attempt: impl FnMut() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.with_retry_until(what, deadline, deadline, attempt)
+    }
+
+    /// [`Unit::with_retry`] with a longer allowance for a unit that is in
+    /// transition: PJLink's ERR3 and NTCONTROL's busy and "cannot be
+    /// executed now" answers are retried until `transition`, a refused
+    /// connection only until `refused` (L-23).
+    fn with_retry_until<T>(
+        &self,
+        what: &str,
+        refused: Instant,
+        transition: Instant,
         mut attempt: impl FnMut() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut delay = self.timing.first_backoff;
@@ -331,7 +349,7 @@ impl Unit {
             match attempt() {
                 Ok(value) => return Ok(value),
                 Err(error) => {
-                    let out_of_time = Instant::now() + delay > deadline;
+                    let out_of_time = Instant::now() + delay > transition;
                     match &error {
                         Error::PjLink {
                             code: PjLinkCode::Err3,
@@ -343,8 +361,17 @@ impl Unit {
                                 delay.as_secs_f64()
                             );
                         }
+                        Error::NtControl { code, .. }
+                            if NT_TRANSITION.contains(code) && !out_of_time =>
+                        {
+                            log::info!(
+                                "{}: {what} -> {code}, retrying in {:.1}s",
+                                self.key,
+                                delay.as_secs_f64()
+                            );
+                        }
                         Error::Refused(_) => {
-                            if out_of_time {
+                            if Instant::now() + delay > refused {
                                 return Err(Error::Transport(format!(
                                     "{}: connection refused for {:.0}s",
                                     self.ip,
@@ -383,14 +410,21 @@ impl Unit {
         let target = if on { Power::On } else { Power::Off };
         let started = Instant::now();
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let deadline = started + self.timing.retry_budget;
+        // The budgets run from here, not from the call: a command queued
+        // behind another on the same unit must not spend its waiting on
+        // the other's.
+        let began = Instant::now();
+        let deadline = began + self.timing.retry_budget;
+        // A cool-down outlasts the retry budget (the PT-DZ6700 takes about
+        // 172 s), so a transition is waited out for `wait_timeout` (L-23).
+        let transition = began + self.timing.wait_timeout.max(self.timing.retry_budget);
         let mut state = self.power_state(Some(deadline))?;
         while state.transitional() {
-            if Instant::now() > deadline {
+            if Instant::now() > transition {
                 return Err(Error::Failed(format!(
                     "still {} after {:.0}s; not sending power command",
                     state.name(),
-                    self.timing.retry_budget.as_secs_f64()
+                    transition.duration_since(began).as_secs_f64()
                 )));
             }
             log::info!(
@@ -399,14 +433,16 @@ impl Unit {
                 state.name()
             );
             thread::sleep(self.timing.poll_interval);
-            state = self.power_state(Some(deadline))?;
+            state = self.power_state(Some(Instant::now() + self.timing.retry_budget))?;
         }
+        // Refused connections get a fresh budget from here.
+        let deadline = deadline.max(Instant::now() + self.timing.retry_budget);
         let mut sent = false;
         if state != target {
             // Whether the closure below sent a power command: the unit may
             // have reached the target by itself since the first read.
             let mut commanded = false;
-            self.with_retry("POWR set", deadline, || {
+            self.with_retry_until("POWR set", deadline, transition.max(deadline), || {
                 // Re-check right before sending: never command a unit that
                 // started a transition since the first read.
                 let now = Power::from_code(&self.call(Call::Power)?);
@@ -434,7 +470,7 @@ impl Unit {
             elapsed_s: 0.0,
         };
         if wait {
-            let seen = self.wait_for(&target, started + self.timing.wait_timeout)?;
+            let seen = self.wait_for(&target, began + self.timing.wait_timeout)?;
             result.reached = Some(target.name().to_string());
             result.states_seen = seen;
         }

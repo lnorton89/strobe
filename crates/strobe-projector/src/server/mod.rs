@@ -5,7 +5,7 @@
 //               password-to-cookie exchange, and the listener that serves
 //               them on one address.
 //
-// Dependencies: serde_json, sha2, log; std::net, std::thread;
+// Dependencies: serde_json, log; std::net, std::thread;
 //               crate::{audit, config, unit, wire}; self::http
 // ============================================================================
 
@@ -38,11 +38,13 @@
 //! another, at most [`MAX_CONNECTIONS`] at once: a power command can hold
 //! its connection for the 90 s retry budget.
 
+pub mod auth;
 pub mod http;
 
 use crate::audit::Audit;
 use crate::config::{self, Config};
 use crate::unit::{self, Timing, Unit};
+pub use auth::session;
 use http::{Head, HeadError, Reply};
 use serde_json::{Map, Value, json};
 use std::io;
@@ -144,19 +146,6 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0_u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// What a signed-in browser's cookie holds for `password` (D516): a
-/// SHA-256 of it under this page's own label, as hex. The cookie is sent in
-/// the clear with every request, so it is not the password itself, and it
-/// changes when the password does.
-pub fn session(password: &str) -> String {
-    use sha2::{Digest as _, Sha256};
-    let digest = Sha256::new()
-        .chain_update(b"strobe-projector session v1\n")
-        .chain_update(password.as_bytes())
-        .finalize();
-    crate::wire::hex(&digest)
-}
-
 /// The password the request presents in `Authorization: Bearer`.
 fn bearer(head: &Head) -> Option<String> {
     head.header("authorization")
@@ -164,17 +153,63 @@ fn bearer(head: &Head) -> Option<String> {
         .map(|given| given.trim().to_string())
 }
 
-/// Whether the request carries the configured password, or the cookie
-/// made from it.
-fn authorized(head: &Head, password: &str) -> bool {
+/// What the request presents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Credential {
+    /// The configured password, or a live cookie made from it.
+    Valid,
+    /// A password or cookie that is wrong or has expired.
+    Wrong,
+    /// Neither.
+    Missing,
+}
+
+/// Judges the password or cookie `head` carries.
+fn credential(head: &Head, password: &str) -> Credential {
     if password.is_empty() {
-        return false;
+        return Credential::Missing;
     }
-    bearer(head)
-        .is_some_and(|given| !given.is_empty() && same(given.as_bytes(), password.as_bytes()))
-        || head
-            .cookie(COOKIE)
-            .is_some_and(|given| same(given.as_bytes(), session(password).as_bytes()))
+    let given = bearer(head);
+    let cookie = head.cookie(COOKIE);
+    if given.is_none() && cookie.is_none() {
+        return Credential::Missing;
+    }
+    let bearer_ok = given
+        .as_ref()
+        .is_some_and(|given| !given.is_empty() && same(given.as_bytes(), password.as_bytes()));
+    let cookie_ok = cookie
+        .as_ref()
+        .is_some_and(|given| auth::session_valid(given, password, auth::unix_now()));
+    if bearer_ok || cookie_ok {
+        Credential::Valid
+    } else {
+        Credential::Wrong
+    }
+}
+
+/// The reply that turns a request away, or `None` to let it through: 429
+/// while the address is locked out (even for the right password), the
+/// form or 401 for no or a wrong password, and a miss counted against the
+/// address for a wrong one (L-24).
+fn gate(shared: &Shared, head: &Head, peer: IpAddr, password: &str, page: bool) -> Option<Reply> {
+    let now = Instant::now();
+    if let Some(left) = auth::lockout().locked(peer, now) {
+        note_denied(shared, peer, head, "DENIED locked out");
+        return Some(
+            Reply::json(429, &json!({"error": "too many wrong passwords; wait"}))
+                .with_header(format!("Retry-After: {}", left.as_secs() + 1)),
+        );
+    }
+    match credential(head, password) {
+        Credential::Valid => None,
+        Credential::Missing => Some(reject(shared, peer, head, page)),
+        Credential::Wrong => {
+            if auth::lockout().miss(peer, now) {
+                log::warn!("projector page: {peer} locked out after wrong passwords");
+            }
+            Some(reject(shared, peer, head, page))
+        }
+    }
 }
 
 /// The unit key and action in `/api/power/{key}/{on|off}`.
@@ -212,16 +247,17 @@ pub fn handle(head: &Head, peer: IpAddr, shared: &Shared) -> Reply {
             if let Some((content_type, body)) = asset(path) {
                 return Reply::bytes(200, content_type, body);
             }
-            if !authorized(head, &config.api.password) {
-                let page = !path.starts_with("/api") && path != "/login";
-                return reject(shared, &source, head, page);
+            let page = !path.starts_with("/api") && path != "/login";
+            if let Some(reply) = gate(shared, head, peer, &config.api.password, page) {
+                return reply;
             }
             if path == "/login" {
                 // Hex, so nothing in it could break the header.
                 return Reply::empty(204).with_header(format!(
                     "Set-Cookie: {COOKIE}={}; HttpOnly; SameSite=Strict; Path=/; \
-                     Max-Age=31536000",
-                    session(&config.api.password)
+                     Max-Age={}",
+                    session(&config.api.password),
+                    auth::LIFETIME.as_secs()
                 ));
             }
             if path == "/" {
@@ -246,8 +282,8 @@ pub fn handle(head: &Head, peer: IpAddr, shared: &Shared) -> Reply {
             }
         }
         "POST" => {
-            if !authorized(head, &config.api.password) {
-                return reject(shared, &source, head, false);
+            if let Some(reply) = gate(shared, head, peer, &config.api.password, false) {
+                return reply;
             }
             match power_route(path) {
                 Some((target, on)) => power(shared, &config, &source, target, on),
@@ -258,14 +294,25 @@ pub fn handle(head: &Head, peer: IpAddr, shared: &Shared) -> Reply {
     }
 }
 
-/// The password form or the API's 401, and an audit line.
-fn reject(shared: &Shared, source: &str, head: &Head, page: bool) -> Reply {
-    shared.audit.record(
-        source,
-        "-",
-        &format!("{} {}", head.method, head.path()),
-        "DENIED no/wrong password",
-    );
+/// Writes a denied request down, at most one line per source per ten
+/// seconds and a few per ten seconds overall, in the denial log and not the
+/// command log, with the path cut short (L-24).
+fn note_denied(shared: &Shared, peer: IpAddr, head: &Head, result: &str) {
+    /// The longest path written.
+    const PATH_CHARS: usize = 80;
+    if !auth::denied_log().allow(peer, Instant::now()) {
+        return;
+    }
+    let path: String = head.path().chars().take(PATH_CHARS).collect();
+    let method: String = head.method.chars().take(8).collect();
+    shared
+        .audit
+        .record_denied(&peer.to_string(), &format!("{method} {path}"), result);
+}
+
+/// The password form or the API's 401, and a denial line.
+fn reject(shared: &Shared, peer: IpAddr, head: &Head, page: bool) -> Reply {
+    note_denied(shared, peer, head, "DENIED no/wrong password");
     if page {
         Reply::html(401, LOGIN).with_header("WWW-Authenticate: Bearer".to_string())
     } else {
@@ -485,13 +532,106 @@ mod tests {
         }
     }
 
+    /// Each call comes from an address of its own, so the tests that send
+    /// wrong passwords do not lock each other out.
     fn request(text: &str) -> Result<Reply> {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let n = u32::try_from(NEXT.fetch_add(1, Ordering::Relaxed))?;
+        let [_, a, b, c] = n.to_be_bytes();
+        request_from(
+            IpAddr::V4(Ipv4Addr::new(10 + (a & 0x7f), a, b, c)),
+            text,
+            &shared(),
+        )
+    }
+
+    fn request_from(peer: IpAddr, text: &str, shared: &Shared) -> Result<Reply> {
         let head = http::read_head(
             &mut format!("{text}\r\n\r\n").as_bytes(),
             Instant::now() + Duration::from_secs(5),
         )
         .map_err(|error| anyhow!("{error:?}"))?;
-        Ok(handle(&head, IpAddr::V4(Ipv4Addr::LOCALHOST), &shared()))
+        Ok(handle(&head, peer, shared))
+    }
+
+    #[test]
+    fn ten_wrong_tries_lock_an_address_out_even_for_the_right_password() -> Result<()> {
+        let peer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77));
+        let shared = shared();
+        let mut statuses = Vec::new();
+        for n in 0..10 {
+            let reply = request_from(
+                peer,
+                &format!("GET /api/units HTTP/1.1\r\nAuthorization: Bearer wrong-{n}"),
+                &shared,
+            )?;
+            statuses.push(reply.status);
+        }
+        assert_eq!(
+            statuses[..5],
+            [401; 5],
+            "the first five are plain misses: {statuses:?}"
+        );
+        assert_eq!(statuses[5..], [429; 5], "then locked: {statuses:?}");
+        let right = request_from(
+            peer,
+            &format!("GET /api/units HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}"),
+            &shared,
+        )?;
+        assert_eq!(right.status, 429, "the right password is refused too");
+        assert!(
+            right
+                .headers
+                .iter()
+                .any(|line| line.starts_with("Retry-After:")),
+            "{:?}",
+            right.headers
+        );
+        let elsewhere = request_from(
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 78)),
+            &format!("GET /api/units HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}"),
+            &shared,
+        )?;
+        assert_eq!(elsewhere.status, 200, "another address is not affected");
+        Ok(())
+    }
+
+    #[test]
+    fn a_flood_of_denied_requests_leaves_the_command_record_alone() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-projector-flood-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut shared = shared();
+        shared.audit = Audit::new(&dir);
+        shared.audit.record("10.9.9.9", "sony", "off", "OK");
+        let long = "a".repeat(8000);
+        for n in 0..5_000_u32 {
+            let [_, a, b, c] = n.to_be_bytes();
+            request_from(
+                IpAddr::V4(Ipv4Addr::new(198, a, b, c)),
+                &format!("GET /{long} HTTP/1.1"),
+                &shared,
+            )?;
+        }
+        let commands = std::fs::read_to_string(dir.join("commands.log"))?;
+        assert!(
+            commands.contains("action=off"),
+            "the earlier line survives: {commands}"
+        );
+        assert_eq!(commands.lines().count(), 1, "nothing else in it");
+        let denied = std::fs::read_to_string(dir.join("denied.log"))?;
+        assert!(
+            denied.lines().count() <= usize::try_from(auth::DENIED_BUDGET)?,
+            "{} denied lines",
+            denied.lines().count()
+        );
+        assert!(
+            denied.lines().all(|line| line.len() < 300),
+            "the path is cut short"
+        );
+        assert!(!dir.join("commands.log.1").exists(), "no rotation");
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
     }
 
     #[test]
@@ -566,26 +706,27 @@ mod tests {
             .iter()
             .find(|line| line.starts_with("Set-Cookie:"))
             .ok_or_else(|| anyhow!("no cookie"))?;
+        let value = cookie
+            .split(&format!("{COOKIE}="))
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .ok_or_else(|| anyhow!("no value"))?
+            .to_string();
         assert!(
-            cookie.contains(&format!("{COOKIE}={}", session(PASSWORD)))
-                && !cookie.contains(PASSWORD),
+            auth::session_valid(&value, PASSWORD, auth::unix_now()) && !cookie.contains(PASSWORD),
             "the session, not the password: {cookie}"
         );
         assert!(
             cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"),
             "{cookie}"
         );
-        let page = request(&format!(
-            "GET / HTTP/1.1\r\nCookie: {COOKIE}={}",
-            session(PASSWORD)
-        ))?;
+        let page = request(&format!("GET / HTTP/1.1\r\nCookie: {COOKIE}={value}"))?;
         assert_eq!(page.status, 200, "the cookie opens the page");
         assert_eq!(page.body, PAGE.as_bytes(), "the page");
         let raw = request(&format!("GET / HTTP/1.1\r\nCookie: {COOKIE}={PASSWORD}"))?;
         assert_eq!(raw.status, 401, "the password itself is not a cookie");
-        assert_ne!(
-            session(PASSWORD),
-            session("stage-right"),
+        assert!(
+            !auth::session_valid(&value, "stage-right", auth::unix_now()),
             "another password, another cookie: changing it signs everyone out"
         );
         Ok(())

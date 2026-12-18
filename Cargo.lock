@@ -3945,6 +3945,8 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
+ "getrandom 0.4.4",
+ "hmac",
  "jiff",
  "log",
  "md-5",

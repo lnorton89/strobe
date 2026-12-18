@@ -202,6 +202,8 @@ fn answer_pjlink(stream: TcpStream, state: &Mutex<State>) {
 struct FakeNtControl {
     port: u16,
     on: Arc<Mutex<bool>>,
+    /// Until then, `PON` and `POF` answer `ER401` (warming or cooling).
+    busy_until: Arc<Mutex<Option<Instant>>>,
 }
 
 impl FakeNtControl {
@@ -209,18 +211,30 @@ impl FakeNtControl {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         let on = Arc::new(Mutex::new(false));
+        let busy_until = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&on);
+        let busy = Arc::clone(&busy_until);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let on = Arc::clone(&shared);
-                thread::spawn(move || answer_ntcontrol(stream, &on, password));
+                let busy = Arc::clone(&busy);
+                thread::spawn(move || answer_ntcontrol(stream, &on, &busy, password));
             }
         });
-        Ok(Self { port, on })
+        Ok(Self {
+            port,
+            on,
+            busy_until,
+        })
     }
 }
 
-fn answer_ntcontrol(stream: TcpStream, on: &Mutex<bool>, password: &str) {
+fn answer_ntcontrol(
+    stream: TcpStream,
+    on: &Mutex<bool>,
+    busy_until: &Mutex<Option<Instant>>,
+    password: &str,
+) {
     const NONCE: &str = "0b2c13f4";
     let Ok(mut writer) = stream.try_clone() else {
         return;
@@ -237,7 +251,12 @@ fn answer_ntcontrol(stream: TcpStream, on: &Mutex<bool>, password: &str) {
         None => "ERRA".to_string(),
         Some(command) => {
             let mut on = on.lock().unwrap_or_else(PoisonError::into_inner);
+            let busy = busy_until
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some_and(|until| Instant::now() < until);
             match command {
+                "00PON" | "00POF" if busy => "ER401".to_string(),
                 "00QPW" => format!("00{}", if *on { "001" } else { "000" }),
                 "00PON" => {
                     *on = true;
@@ -350,6 +369,87 @@ fn a_cool_down_is_waited_out_before_on() -> Result<()> {
     assert!(
         !fake.with(|s| s.violation),
         "never commanded mid-transition"
+    );
+    Ok(())
+}
+
+#[test]
+fn on_pressed_during_a_cool_down_longer_than_the_retry_budget_waits_it_out() -> Result<()> {
+    let fake = FakePjLink::start()?;
+    // The unit cools for 1.5 s, longer than the 1 s retry budget.
+    fake.with(|s| {
+        s.power = '2';
+        s.busy_until = Instant::now() + Duration::from_millis(1500);
+    });
+    let timing = Timing {
+        retry_budget: Duration::from_secs(1),
+        ..FAST
+    };
+    let result = fake
+        .unit(PASSWORD)
+        .with_timing(timing)
+        .set_power(true, false)?;
+    assert!(
+        result.sent,
+        "the command was sent after the cool-down: {result:?}"
+    );
+    assert_eq!(
+        fake.with(|s| s.power_commands),
+        1,
+        "exactly one power command"
+    );
+    assert!(
+        !fake.with(|s| s.violation),
+        "never commanded mid-transition"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_transition_that_never_ends_still_fails_at_the_wait_timeout() -> Result<()> {
+    let fake = FakePjLink::start()?;
+    fake.with(|s| {
+        s.power = '2';
+        s.busy_until = Instant::now() + Duration::from_secs(60);
+    });
+    let timing = Timing {
+        retry_budget: Duration::from_millis(200),
+        wait_timeout: Duration::from_millis(600),
+        ..FAST
+    };
+    let result = fake
+        .unit(PASSWORD)
+        .with_timing(timing)
+        .set_power(true, false);
+    assert!(result.is_err(), "gives up: {result:?}");
+    assert_eq!(fake.with(|s| s.power_commands), 0, "nothing sent");
+    Ok(())
+}
+
+#[test]
+fn ntcontrol_busy_answers_are_waited_out() -> Result<()> {
+    let closed = closed_port()?;
+    let nt_fake = FakeNtControl::start("panasonic")?;
+    *nt_fake
+        .busy_until
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) =
+        Some(Instant::now() + Duration::from_millis(1500));
+    let timing = Timing {
+        retry_budget: Duration::from_secs(1),
+        ..FAST
+    };
+    let unit = Unit::new("fake", &Projector::new("Fake", "127.0.0.1"))
+        .with_pjlink(PjLink::new("127.0.0.1", PASSWORD).with_port(closed))
+        .with_ntcontrol(Some(
+            NtControl::new("127.0.0.1", "admin1", "panasonic").with_port(nt_fake.port),
+        ))
+        .with_timing(timing);
+    let result = unit.set_power(true, false)?;
+    assert_eq!(result.via, Via::NtControl, "{result:?}");
+    assert!(
+        *nt_fake.on.lock().unwrap_or_else(PoisonError::into_inner),
+        "on after the transition"
     );
     Ok(())
 }

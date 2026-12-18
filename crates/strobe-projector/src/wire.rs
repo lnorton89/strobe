@@ -19,6 +19,7 @@ use crate::error::Error;
 use md5::{Digest as _, Md5};
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a TCP connect may take.
@@ -34,13 +35,41 @@ const LINE_DEADLINE: Duration = Duration::from_secs(15);
 /// The longest line a projector sends, in bytes.
 const MAX_LINE: usize = 512;
 
+/// The addresses of `host:port`: an address literal at once, a name looked
+/// up on a thread of its own and given up on after [`CONNECT_TIMEOUT`], so
+/// a resolver that hangs cannot hold a power command (L-24).
+fn resolve(host: &str, port: u16) -> io::Result<Vec<std::net::SocketAddr>> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let name = host.to_string();
+    thread::Builder::new()
+        .name("projector-resolve".into())
+        .spawn(move || {
+            // The receiver may have given up; there is nobody to tell.
+            sender
+                .send(
+                    (name.as_str(), port)
+                        .to_socket_addrs()
+                        .map(Iterator::collect),
+                )
+                .ok();
+        })?;
+    receiver.recv_timeout(CONNECT_TIMEOUT).unwrap_or_else(|_| {
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "name lookup timed out",
+        ))
+    })
+}
+
 /// Connects to `host:port`, mapping a refusal to [`Error::Refused`] (which
 /// the retry policy retries) and anything else to [`Error::Transport`].
 pub fn connect(host: &str, port: u16) -> Result<TcpStream, Error> {
     let where_ = format!("{host}:{port}");
-    let addresses = (host, port)
-        .to_socket_addrs()
-        .map_err(|error| Error::Transport(format!("{where_} {error}")))?;
+    let addresses =
+        resolve(host, port).map_err(|error| Error::Transport(format!("{where_} {error}")))?;
     let mut last = Error::Transport(format!("{where_} has no address"));
     for address in addresses {
         match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
