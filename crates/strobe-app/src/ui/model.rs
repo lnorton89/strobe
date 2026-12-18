@@ -663,6 +663,9 @@ pub struct MapUi {
     /// belongs to: the second click deletes (P-07). The scene is part of it
     /// because two scenes can each have a "Default".
     pub delete_armed: Option<(Option<String>, String)>,
+    /// The filled fav slot whose "store here" was pressed once: the second
+    /// press replaces it (U-31, D927).
+    pub fav_armed: Option<usize>,
     /// The macro waiting for its key to be pressed (D228).
     pub key_capture: Option<u32>,
     /// Why the last key offered to a macro was refused.

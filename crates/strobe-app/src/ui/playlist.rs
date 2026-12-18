@@ -1196,10 +1196,10 @@ pub(super) fn timeline(
         && let Some(index) = current
     {
         model.playlist.ui.scrolled_to = current;
-        let offset = (index as f32 * theme::row_height() - ui.available_height() / 2.0).max(0.0);
+        let offset = (index as f32 * cue_row_height() - ui.available_height() / 2.0).max(0.0);
         area = area.vertical_scroll_offset(offset);
     }
-    let output = area.show_rows(ui, theme::row_height(), rows.len(), |ui, range| {
+    let output = area.show_rows(ui, cue_row_height(), rows.len(), |ui, range| {
         for position in range {
             if let Some(row) = rows.get(position) {
                 cue_row(ui, model, show, theme, row, current, next, actions);
@@ -1297,7 +1297,7 @@ fn cue_row(
         || model.playlist.ui.also.contains(&row.index);
     let width = ui.available_width();
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(width, theme::row_height()), Sense::click());
+        ui.allocate_exact_size(Vec2::new(width, cue_row_height()), Sense::click());
     let id = egui::Id::unique(("cue-row", row.index));
     let fill = widgets::selection_fill(ui, theme, id, selected, response.hovered(), theme.panel);
     ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
@@ -1344,7 +1344,11 @@ fn cue_row(
     );
     let text_x = rect.left() + SPACE_MD + 18.0;
     let state_width = 64.0;
-    let text_width = (rect.right() - text_x - SPACE_SM - state_width).max(40.0);
+    // Two lines: the scene, then what the cue does; the length and the
+    // clock are right-aligned columns, so the eye runs down them (U-29).
+    let right = rect.right() - SPACE_SM;
+    let length_right = right - state_width;
+    let text_width = (length_right - LENGTH_COLUMN - text_x - SPACE_SM).max(40.0);
     let name_colour = if failure.is_some() {
         theme.text_faint
     } else if is_now {
@@ -1372,43 +1376,54 @@ fn cue_row(
         Some(selected),
         CornerRadius::ZERO,
     );
-    let detail = match (failure, &row.wall) {
-        (Some(_), _) => format!(
-            "skipped: its scene failed to compile   {}",
-            row.section_name
-        ),
-        (None, Some(wall)) => format!(
-            "at {} \u{b7} {} \u{b7} {} \u{b7} {} \u{b7} {wall}",
-            view::clock(row.start),
-            row.length_label,
-            row.transition_label,
-            row.section_name
-        ),
-        (None, None) => format!(
-            "at {} \u{b7} {} \u{b7} {} \u{b7} {}",
-            view::clock(row.start),
-            row.length_label,
-            row.transition_label,
-            row.section_name
-        ),
-    };
-    let detail_colour = if failure.is_some() {
+    let meta_font = egui::FontId::new(META_SIZE, egui::FontFamily::Proportional);
+    let meta_colour = if failure.is_some() {
         theme.danger
     } else {
         theme.text_muted
     };
+    let meta_y = rect.bottom() - inset - META_SIZE - 3.0;
+    // Right column of line two: when it starts.
+    let clock_text = match (failure, &row.wall) {
+        (Some(_), _) => String::new(),
+        (None, Some(wall)) => format!("at {} \u{b7} {wall}", view::clock(row.start)),
+        (None, None) => format!("at {}", view::clock(row.start)),
+    };
+    let clock_galley =
+        ui.painter()
+            .layout_no_wrap(clock_text, meta_font.clone(), theme::rgb(meta_colour));
+    let clock_width = clock_galley.size().x;
+    ui.painter().galley(
+        egui::pos2(right - clock_width, meta_y),
+        clock_galley,
+        theme::rgb(meta_colour),
+    );
+    if failure.is_none() {
+        // Right column of line one: how long it runs.
+        ui.painter().text(
+            egui::pos2(length_right, rect.top() + inset),
+            egui::Align2::RIGHT_TOP,
+            &row.length_label,
+            egui::TextStyle::Body.resolve(ui.style()),
+            theme::rgb(theme.text),
+        );
+    }
+    let detail = match failure {
+        Some(_) => format!(
+            "skipped: its scene failed to compile   {}",
+            row.section_name
+        ),
+        None => format!("{} \u{b7} {}", row.transition_label, row.section_name),
+    };
     let galley = widgets::truncated(
         ui,
         &detail,
-        egui::TextStyle::Small.resolve(ui.style()),
-        detail_colour,
-        text_width,
+        meta_font,
+        meta_colour,
+        (right - clock_width - SPACE_MD - text_x).max(40.0),
     );
-    ui.painter().galley(
-        egui::pos2(text_x, rect.bottom() - galley.size().y - inset - 1.0),
-        galley,
-        theme::rgb(detail_colour),
-    );
+    ui.painter()
+        .galley(egui::pos2(text_x, meta_y), galley, theme::rgb(meta_colour));
 
     // The state, at the right edge: words and an icon.
     let state: Option<(Icon, &str, _)> = if failure.is_some() {
@@ -1423,7 +1438,6 @@ fn cue_row(
         None
     };
     if let Some((icon, word, colour)) = state {
-        let right = rect.right() - SPACE_SM;
         icons::paint(
             ui.painter(),
             Rect::from_center_size(
@@ -1445,7 +1459,7 @@ fn cue_row(
     let hover = match failure {
         Some(reason) => format!("{}: {reason}", row.scene),
         None => format!(
-            "Double-click to jump here. {} control override(s).",
+            "Double-click or press Enter to jump here. {} control override(s).",
             row.overrides
         ),
     };
@@ -1466,9 +1480,25 @@ fn cue_row(
             list.also.clear();
         }
     }
-    if response.double_clicked() && failure.is_none() {
+    // Enter on the focused row jumps, as a double click does (U-23); the
+    // click it also makes has already selected the row.
+    let enter = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if (response.double_clicked() || enter) && failure.is_none() {
         actions.push(Action::JumpToCue(row.index));
     }
+}
+
+/// The size of a cue row's second line: what the cue does and when it
+/// starts, large enough to read across a booth (U-29).
+const META_SIZE: f32 = 12.0;
+
+/// The room the length column takes beside the state.
+const LENGTH_COLUMN: f32 = 52.0;
+
+/// A cue row's height: two lines, and never less than a list row.
+fn cue_row_height() -> f32 {
+    let inset = theme::density().row_inset();
+    theme::row_height().max(2.0 * inset + 14.0 + META_SIZE + 4.0)
 }
 
 /// Whether a paste this frame goes to a text field, not to the cue list

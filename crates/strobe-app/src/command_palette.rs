@@ -33,6 +33,15 @@
 //! commands teaches the operator they do not exist. Choosing one does
 //! nothing but keep the palette open.
 //!
+//! ## Cues, fav slots and control actions (D925)
+//!
+//! Each cue of the loaded playlist is **Jump to cue N: scene**, each filled
+//! fav slot is **Recall fav N: scene**, and the control actions the Controls
+//! pane has (Reset and Randomise, for the scene's controls and the meta
+//! ones) and **Save preset** (which opens the Presets tab) are commands of
+//! their own. A scene is also found by its author and its tags, but only
+//! when the query is there as typed, and after every title match.
+//!
 //! ## Scenes and presets (D262)
 //!
 //! Each library scene is two entries, **Load** and **Preview**, and each
@@ -52,7 +61,10 @@
 
 use crate::commands::{Bindings, Category, CommandId};
 use crate::library::Library;
+use crate::show::view::CueRow;
 use crate::workspace::Pane;
+use strobe_io::{ActionBank, ControlAction, Verb};
+use strobe_scene::preset::{Fav, FavSlots};
 
 /// What an entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +85,14 @@ pub enum Target {
     PreviewScene(usize),
     /// Recall this preset of the playing scene.
     ApplyPreset(String),
+    /// Jump to this cue of the playlist, by its place in the timeline (D925).
+    Cue(usize),
+    /// Recall fav slot `n`, counted from 0 (D925).
+    RecallFav(usize),
+    /// Reset or randomise controls, as the Controls pane's buttons do.
+    Controls(ControlAction),
+    /// Open the Presets tab, where the controls are saved as a preset.
+    SavePreset,
 }
 
 impl Target {
@@ -80,8 +100,17 @@ impl Target {
     /// pane or a layout; those rank after exact command matches.
     fn is_content(&self) -> bool {
         match self {
-            Self::LoadScene(_) | Self::PreviewScene(_) | Self::ApplyPreset(_) => true,
-            Self::Command(_) | Self::Pane(_) | Self::Layout(_) | Self::ControlDesktop => false,
+            Self::LoadScene(_)
+            | Self::PreviewScene(_)
+            | Self::ApplyPreset(_)
+            | Self::Cue(_)
+            | Self::RecallFav(_) => true,
+            Self::Command(_)
+            | Self::Pane(_)
+            | Self::Layout(_)
+            | Self::ControlDesktop
+            | Self::Controls(_)
+            | Self::SavePreset => false,
         }
     }
 }
@@ -98,6 +127,9 @@ pub struct Item {
     pub name_at: usize,
     /// The group shown beside it, also matched for commands.
     pub category: &'static str,
+    /// More words that find a scene (its author and tags), matched as
+    /// typed and after every title match; empty for the rest (D925).
+    pub aside: String,
     /// The shortcut, as the operator has bound it.
     pub shortcut: Option<String>,
     /// Why it cannot run now, if it cannot.
@@ -112,6 +144,7 @@ impl Item {
             title: format!("{verb}{name}"),
             name_at: verb.len(),
             category,
+            aside: String::new(),
             shortcut: None,
             unavailable: None,
         }
@@ -147,6 +180,7 @@ pub fn items(bindings: &Bindings, availability: Availability, layouts: &[String]
             title: command.name().to_owned(),
             name_at: 0,
             category: category_name(command.category()),
+            aside: String::new(),
             shortcut: bindings.chord(command).map(|chord| chord.label()),
             unavailable: unavailable(command, availability),
         })
@@ -156,6 +190,7 @@ pub fn items(bindings: &Bindings, availability: Availability, layouts: &[String]
         title: format!("Show {}", pane.title()),
         name_at: 0,
         category: "Pane",
+        aside: String::new(),
         shortcut: None,
         unavailable: None,
     }));
@@ -164,14 +199,50 @@ pub fn items(bindings: &Bindings, availability: Availability, layouts: &[String]
         title: "Control another Strobe\u{2026}".to_owned(),
         name_at: 0,
         category: "Remote",
+        aside: String::new(),
         shortcut: None,
         unavailable: None,
+    });
+    let no_scene = (!availability.playing).then_some("no scene playing");
+    let control_actions = [
+        ("Reset the controls", Verb::Default, ActionBank::Scene),
+        ("Randomise the controls", Verb::Random, ActionBank::Scene),
+        ("Reset the meta controls", Verb::Default, ActionBank::Meta),
+        (
+            "Randomise the meta controls",
+            Verb::Random,
+            ActionBank::Meta,
+        ),
+    ];
+    items.extend(control_actions.into_iter().map(|(title, verb, bank)| Item {
+        target: Target::Controls(ControlAction {
+            verb,
+            bank,
+            group: None,
+            name: None,
+        }),
+        title: title.to_owned(),
+        name_at: 0,
+        category: "Controls",
+        aside: String::new(),
+        shortcut: None,
+        unavailable: no_scene,
+    }));
+    items.push(Item {
+        target: Target::SavePreset,
+        title: "Save preset\u{2026}".to_owned(),
+        name_at: 0,
+        category: "Controls",
+        aside: String::new(),
+        shortcut: None,
+        unavailable: no_scene,
     });
     items.extend(layouts.iter().map(|name| Item {
         target: Target::Layout(name.clone()),
         title: format!("Layout: {name}"),
         name_at: 0,
         category: "Layout",
+        aside: String::new(),
         shortcut: None,
         unavailable: None,
     }));
@@ -183,8 +254,14 @@ const PLAYING_NOW: &str = "playing now";
 
 /// One Load and one Preview entry per library scene, in library order, then
 /// one Apply entry per preset of the playing scene (D262).
-pub fn content_items(library: &Library, playing: Option<usize>, presets: &[String]) -> Vec<Item> {
-    let mut items = Vec::with_capacity(library.entries.len() * 2 + presets.len());
+pub fn content_items(
+    library: &Library,
+    playing: Option<usize>,
+    presets: &[String],
+    cues: &[CueRow],
+    favs: &FavSlots,
+) -> Vec<Item> {
+    let mut items = Vec::with_capacity(library.entries.len() * 2 + presets.len() + cues.len());
     for (index, entry) in library.entries.iter().enumerate() {
         let live = (playing == Some(index)).then_some(PLAYING_NOW);
         // Synesthesia's scenes say so where the category goes, so a name in
@@ -199,6 +276,9 @@ pub fn content_items(library: &Library, playing: Option<usize>, presets: &[Strin
             category,
         );
         preview.unavailable = live;
+        let aside = aside(&entry.author, &entry.tags);
+        load.aside.clone_from(&aside);
+        preview.aside = aside;
         items.push(load);
         items.push(preview);
     }
@@ -210,7 +290,30 @@ pub fn content_items(library: &Library, playing: Option<usize>, presets: &[Strin
             "Preset",
         )
     }));
+    items.extend(cues.iter().map(|row| {
+        let verb = format!("Jump to cue {}: ", row.index + 1);
+        let mut item = Item::named(Target::Cue(row.index), &verb, &row.scene, "Cue");
+        item.aside.clone_from(&row.section_name);
+        item
+    }));
+    items.extend(favs.iter().enumerate().filter_map(|(slot, fav)| {
+        let Fav { scene, .. } = fav?;
+        let verb = format!("Recall fav {}: ", slot + 1);
+        Some(Item::named(Target::RecallFav(slot), &verb, scene, "Fav"))
+    }));
     items
+}
+
+/// An author and tags as one searchable line.
+fn aside(author: &str, tags: &[String]) -> String {
+    let mut text = author.to_owned();
+    for tag in tags {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(tag);
+    }
+    text
 }
 
 fn category_name(category: Category) -> &'static str {
@@ -273,6 +376,12 @@ pub struct Sources<'a> {
     pub playing: Option<usize>,
     /// The playing scene's presets.
     pub presets: &'a [String],
+    /// The loaded playlist's cues, none without one.
+    pub cues: &'a [CueRow],
+    /// The playlist's revision, bumped when its cues change.
+    pub cues_rev: u64,
+    /// The fav slots.
+    pub favs: &'a FavSlots,
 }
 
 /// What a listing was built from, compared each frame without allocating.
@@ -283,6 +392,9 @@ struct Inputs {
     playing: Option<usize>,
     presets: Vec<String>,
     layouts: Vec<String>,
+    cues: usize,
+    cues_rev: u64,
+    favs: Vec<Option<Fav>>,
 }
 
 /// What the palette lists, built once per change of what it lists and
@@ -329,6 +441,13 @@ impl Listing {
                 && built.library_rev == sources.library_rev
                 && built.playing == sources.playing
                 && built.presets.as_slice() == sources.presets
+                && built.cues == sources.cues.len()
+                && built.cues_rev == sources.cues_rev
+                && built
+                    .favs
+                    .iter()
+                    .map(Option::as_ref)
+                    .eq(sources.favs.iter())
                 && built.layouts.iter().eq(layouts.clone())
         });
         let mut kept = None;
@@ -344,6 +463,8 @@ impl Listing {
                 sources.library,
                 sources.playing,
                 sources.presets,
+                sources.cues,
+                sources.favs,
             ));
             self.built_from = Some(Inputs {
                 availability: sources.availability,
@@ -351,6 +472,9 @@ impl Listing {
                 playing: sources.playing,
                 presets: sources.presets.to_vec(),
                 layouts,
+                cues: sources.cues.len(),
+                cues_rev: sources.cues_rev,
+                favs: sources.favs.iter().map(|fav| fav.cloned()).collect(),
             });
             self.ranked_for = None;
         }
@@ -427,6 +551,12 @@ pub fn rank(items: &[Item], query: &str) -> Vec<usize> {
             let best = if item.target.is_content() {
                 better(score(&item.title, &query), score(item.name(), &query))
                     .map(|found| (Tier::Content, found.cost()))
+                    .or_else(|| {
+                        // Author and tags: only as typed, after every title.
+                        score(&item.aside, &query)
+                            .filter(|found| found.exact())
+                            .map(|found| (Tier::Aside, found.cost()))
+                    })
             } else {
                 let title = score(&item.title, &query).map(|found| {
                     let tier = if found.exact() {
@@ -461,6 +591,8 @@ enum Tier {
     Exact,
     /// A scene or preset, matched in any way.
     Content,
+    /// A scene's author or tag matched as typed.
+    Aside,
     /// A command, pane or layout title matched with gaps or mid-word.
     Loose,
     /// A command's category matched.
@@ -754,7 +886,13 @@ mod tests {
 
     fn with_content(library: &Library, playing: Option<usize>, presets: &[String]) -> Vec<Item> {
         let mut all = everything();
-        all.extend(content_items(library, playing, presets));
+        all.extend(content_items(
+            library,
+            playing,
+            presets,
+            &[],
+            &FavSlots::default(),
+        ));
         all
     }
 
@@ -800,7 +938,7 @@ mod tests {
             )
             .from_source(crate::library::Source::Synesthesia),
         );
-        let content = content_items(&library, None, &[]);
+        let content = content_items(&library, None, &[], &[], &FavSlots::default());
         let inks: Vec<(&Target, &str)> = content
             .iter()
             .filter(|item| item.title == "Load: ink")
@@ -852,7 +990,7 @@ mod tests {
     #[test]
     fn the_playing_scene_is_listed_but_cannot_be_loaded_again() {
         let library = library(&["01-aurora", "02-tunnel"]);
-        let content = content_items(&library, Some(1), &[]);
+        let content = content_items(&library, Some(1), &[], &[], &FavSlots::default());
         let reason = |target: Target| {
             content
                 .iter()
@@ -893,6 +1031,9 @@ mod tests {
             library_rev: 1,
             playing: Some(1),
             presets: &none,
+            cues: &[],
+            cues_rev: 0,
+            favs: &FavSlots::default(),
         };
         let mut listing = Listing::default();
         let mut selected = Some(0);
@@ -916,6 +1057,9 @@ mod tests {
             library_rev: 2,
             playing: Some(1),
             presets: &presets,
+            cues: &[],
+            cues_rev: 0,
+            favs: &FavSlots::default(),
             ..sources
         };
         let stale = selected;
@@ -965,6 +1109,9 @@ mod tests {
             library_rev: 1,
             playing: Some(0),
             presets: &presets,
+            cues: &[],
+            cues_rev: 0,
+            favs: &FavSlots::default(),
         };
         let mut listing = Listing::default();
         assert!(
@@ -998,6 +1145,9 @@ mod tests {
             listing.update(
                 Sources {
                     presets: &other_presets,
+                    cues: &[],
+                    cues_rev: 0,
+                    favs: &FavSlots::default(),
                     ..moved_on
                 },
                 layouts.keys(),
@@ -1005,6 +1155,95 @@ mod tests {
                 &mut None
             ),
             "another scene's presets build again"
+        );
+    }
+
+    fn cue(index: usize, scene: &str, section: &str) -> CueRow {
+        CueRow {
+            index,
+            section: 0,
+            cue: index,
+            section_name: section.to_string(),
+            scene: scene.to_string(),
+            start: 0.0,
+            duration: 60.0,
+            length_label: "1:00".to_string(),
+            transition_label: "cut".to_string(),
+            open_ended: false,
+            overrides: 0,
+            wall: None,
+            origins: strobe_playlist::SettingOrigins {
+                duration: strobe_playlist::Origin::Builtin,
+                advance: strobe_playlist::Origin::Builtin,
+                transition: strobe_playlist::Origin::Builtin,
+                meta: strobe_playlist::Origin::Builtin,
+            },
+            preset: None,
+            media: None,
+        }
+    }
+
+    #[test]
+    fn a_cue_and_a_fav_slot_are_entries_found_by_their_scene() {
+        let library = library(&["01-aurora"]);
+        let cues = [cue(0, "01-aurora", "Opening"), cue(1, "03-tunnel", "Peak")];
+        let mut favs = FavSlots::default();
+        favs.set(
+            2,
+            Fav {
+                scene: "03-tunnel".to_string(),
+                preset: None,
+            },
+        );
+        let mut all = everything();
+        all.extend(content_items(&library, None, &[], &cues, &favs));
+        let found = titles(&all, "tunnel");
+        assert_eq!(
+            found,
+            vec![
+                "Jump to cue 2: 03-tunnel".to_string(),
+                "Recall fav 3: 03-tunnel".to_string()
+            ],
+            "the cue then the fav slot; got {found:?}"
+        );
+        let section = titles(&all, "peak");
+        assert_eq!(
+            section.first().map(String::as_str),
+            Some("Jump to cue 2: 03-tunnel"),
+            "a cue is found by its section too; got {section:?}"
+        );
+        assert!(
+            titles(&all, "reset the c")
+                .iter()
+                .any(|t| t == "Reset the controls"),
+            "the control actions are listed"
+        );
+    }
+
+    #[test]
+    fn a_scene_is_found_by_its_tag_after_every_title_match() {
+        let mut library = library(&["01-aurora", "02-ember"]);
+        if let Some(entry) = library.entries.get_mut(1) {
+            entry.tags = vec!["aurora-like".to_string(), "warm".to_string()];
+            entry.author = "Pat".to_string();
+        }
+        let all = with_content(&library, None, &[]);
+        let found = titles(&all, "warm");
+        assert_eq!(
+            found.first().map(String::as_str),
+            Some("Load: 02-ember"),
+            "a tag finds the scene; got {found:?}"
+        );
+        let author = titles(&all, "pat");
+        assert!(
+            author.iter().any(|t| t == "Preview: 02-ember"),
+            "an author finds the scene; got {author:?}"
+        );
+        let both = titles(&all, "aurora");
+        assert_eq!(
+            both.first().map(String::as_str),
+            Some("Load: 01-aurora"),
+            "the title match comes before the tag match; got {both:?}"
         );
     }
 }
