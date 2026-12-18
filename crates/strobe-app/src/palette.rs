@@ -240,6 +240,8 @@ impl Palette {
             Mode::Light => Rgb::new(0, 0, 0),
         };
 
+        let selection = accent.lerp(panel, 0.80);
+
         let control = match &spec.control {
             Some(text) => Rgb::parse(text)?,
             // Derived by pulling the lifted surface a third of the way
@@ -266,7 +268,7 @@ impl Palette {
             // Faint text is pulled back towards the panel rather than
             // made more transparent, so it composites identically
             // whatever surface it lands on.
-            text_faint: text_muted.lerp(panel, 0.42),
+            text_faint: faint_text(text_muted, panel, &[app, panel, raised, hover, selection]),
             text_on_accent: if accent.prefers_light_text() {
                 Rgb::new(255, 255, 255)
             } else {
@@ -291,7 +293,7 @@ impl Palette {
             // accent bar down its leading edge (`ui::widgets`) —
             // which reads as selection at a glance from across the
             // window, and costs the text nothing.
-            selection: accent.lerp(panel, 0.80),
+            selection,
             selection_text: text,
             control,
             control_hover: control.lerp(text, 0.28),
@@ -555,6 +557,29 @@ pub fn fallback() -> &'static Palette {
     })
 }
 
+/// The least contrast faint text keeps against every surface it can land
+/// on (WCAG AA for normal text, U-15, D902).
+const FAINT_CONTRAST: f32 = 4.5;
+
+/// Faint text: `text_muted` pulled towards the panel, but only as far as
+/// it still reads at [`FAINT_CONTRAST`] on every surface in `surfaces`.
+/// A theme whose muted text is already near the limit gets (nearly) no
+/// dimming, which is the point: hints are for reading (D902).
+fn faint_text(text_muted: Rgb, panel: Rgb, surfaces: &[Rgb]) -> Rgb {
+    let mut amount = 0.42_f32;
+    while amount > 0.0 {
+        let candidate = text_muted.lerp(panel, amount);
+        if surfaces
+            .iter()
+            .all(|surface| candidate.contrast(*surface) >= FAINT_CONTRAST)
+        {
+            return candidate;
+        }
+        amount -= 0.02;
+    }
+    text_muted
+}
+
 /// Where user theme files live: `themes/` under Strobe's data directory.
 #[must_use]
 pub fn user_theme_dir() -> Option<PathBuf> {
@@ -649,6 +674,12 @@ mod tests {
                     "{name}: primary text on {label} is {primary:.2}:1, \
                      below the {TEXT_CONTRAST}:1 this app's 12px lists need"
                 );
+                let faint = theme.text_faint.contrast(surface);
+                assert!(
+                    faint >= SECONDARY_CONTRAST,
+                    "{name}: faint (hint) text on {label} is {faint:.2}:1, \
+                     below WCAG AA's {SECONDARY_CONTRAST}:1 (U-15)"
+                );
                 let secondary = theme.text_muted.contrast(surface);
                 assert!(
                     secondary >= SECONDARY_CONTRAST,
@@ -689,6 +720,32 @@ mod tests {
                 on_selection >= SECONDARY_CONTRAST,
                 "{name}: text on a selected row is {on_selection:.2}:1"
             );
+        }
+    }
+
+    #[test]
+    fn chip_text_reads_on_the_chip_in_every_theme() {
+        // A status chip (`widgets::chip_over`) draws its words in the
+        // status colour over a 15% wash of that colour on the app surface
+        // (U-15). Words that are read, not just noticed, need AA.
+        for theme in catalog().themes() {
+            let name = &theme.name;
+            for (label, color) in [
+                ("accent", theme.accent),
+                ("danger", theme.danger),
+                ("warning", theme.warning),
+                ("success", theme.success),
+            ] {
+                for (surface_label, surface) in [("app", theme.app), ("panel", theme.panel)] {
+                    let plate = surface.lerp(color, 38.0 / 255.0);
+                    let ratio = color.contrast(plate);
+                    assert!(
+                        ratio >= SECONDARY_CONTRAST,
+                        "{name}: {label} chip text on {surface_label} is {ratio:.2}:1, \
+                         below WCAG AA's {SECONDARY_CONTRAST}:1 (U-15)"
+                    );
+                }
+            }
         }
     }
 

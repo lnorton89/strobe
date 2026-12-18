@@ -56,7 +56,7 @@ pub const HOST: &str = "Connect by address";
 pub const USE_TRUST: &str = "Use a trust file (venue mode)";
 
 /// The width of the address and path fields.
-const FIELD: f32 = 200.0;
+const FIELD: f32 = 220.0;
 
 /// Draws the requests waiting for an answer, "This computer" and "Paired
 /// devices".
@@ -433,16 +433,10 @@ pub fn network(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>) {
             );
         }
         group.row(row, |ui| {
-            form::field(
-                ui,
-                theme,
-                panel.address,
-                "this computer's LAN address",
-                FIELD,
-            );
+            form::field(ui, theme, panel.address, "LAN address", FIELD);
         });
         group.row(Row::new("Port").enabled(!running), |ui| {
-            form::field(ui, theme, panel.port, "47812", FIELD / 2.0);
+            form::field(ui, theme, panel.port, "47812", FIELD);
         });
     });
 }

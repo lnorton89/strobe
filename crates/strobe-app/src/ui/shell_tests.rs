@@ -2821,6 +2821,32 @@ fn no_text_in_the_macro_strip_is_cut_off_at_any_size() -> Result<()> {
 }
 
 #[test]
+fn blackout_shows_in_the_title_bar_and_dims_the_preview() -> Result<()> {
+    let blackout = Scenario {
+        name: "blackout",
+        blackout: true,
+        ..BASE
+    };
+    let live = texts(&draw(BASE, (1366.0, 768.0), 3)?);
+    assert!(
+        !live.iter().any(|(_, line, _)| line == "Blackout"),
+        "the title bar shows no blackout chip while the output is live"
+    );
+    let chip = texts(&draw(blackout, (1366.0, 768.0), 3)?)
+        .iter()
+        .find(|(_, line, _)| line == "Blackout")
+        .map(|(_, _, rect)| *rect);
+    let chip = chip.ok_or_else(|| anyhow::anyhow!("no Blackout chip in the title bar"))?;
+    assert!(
+        chip.max.y <= 40.0,
+        "the Blackout chip is in the title bar, not lower down ({chip:?})"
+    );
+    // The scenarios carry no picture, so the dimmed preview and its label
+    // are checked in the screenshots, not here.
+    Ok(())
+}
+
+#[test]
 fn nothing_is_painted_over_blackout_at_any_size() -> Result<()> {
     let sizes = SIZES.iter().copied().chain(SMALL_SIZES);
     for size in sizes {

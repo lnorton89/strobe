@@ -276,6 +276,22 @@ pub fn preview_in(
 
     let blackout = model.transport.blackout;
     if blackout {
+        // The picture dims under the border, so the control window never
+        // looks live from across a booth (U-14, D902).
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme::translucent(theme.app, 200));
+        if rect.width() >= 200.0 {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "OUTPUT DARK",
+                FontId::new(
+                    (rect.width() / 14.0).clamp(14.0, 40.0),
+                    egui::FontFamily::Proportional,
+                ),
+                theme::rgb(theme.danger),
+            );
+        }
         ui.painter().rect_stroke(
             rect,
             CornerRadius::ZERO,
