@@ -92,7 +92,7 @@ pub(crate) fn client_area_animation() -> Option<bool> {
 #[cfg(windows)]
 pub(crate) fn process_memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
@@ -108,7 +108,7 @@ pub(crate) fn process_memory() -> Option<(u64, u64)> {
     // nothing else. A failure is a 0 return, which is checked; the struct is
     // read only after a success.
     let ok = unsafe {
-        GetProcessMemoryInfo(
+        K32GetProcessMemoryInfo(
             GetCurrentProcess(),
             (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
             counters.cb,

@@ -13,13 +13,13 @@
 //! graphics stack and the audio devices, so they are probed here and passed
 //! in as the report's "Session" section.
 //!
-//! GL is probed twice. A **headless** context (an EGL device display, no
-//! window), desktop 3.3 core first and then GLES 3.0, answers "does this
-//! machine have a GL driver at all, and which one"; it cannot see a
-//! WGL-only driver on Windows, so a **native window** context is opened as
-//! well (`gl.native`), the way the show opens one (R-14). The audio inputs
-//! follow. MIDI ports and the monitor list need an event loop or a new
-//! enumerator in `strobe-io` and are not here yet (backlog R-14).
+//! GL is probed with a **headless** context (an EGL device display, no
+//! window), desktop 3.3 core first and then GLES 3.0, which answers "does
+//! this machine have a GL driver at all, and which one"; it cannot see a
+//! WGL-only driver on Windows. A native window probe would, but winit makes
+//! one event loop per process and the ANGLE probe below needs it, so it is
+//! not here yet (backlog R-14), nor are MIDI ports and the monitor list. The
+//! audio inputs follow, under a deadline.
 //!
 //! The report is built **one probe at a time** and the file is written
 //! before the first probe and after each ([`report_in_steps`]): a driver
@@ -124,7 +124,7 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     save_step(path, text, true)
 }
 
-/// [`save`], moving the old report aside only when `rotate`: the steps of
+/// `save`, moving the old report aside only when `rotate`: the steps of
 /// one run write the same file over and over, and only the first of them
 /// has a previous run's report to keep.
 fn save_step(path: &Path, text: &str, rotate: bool) -> std::io::Result<()> {
@@ -180,8 +180,8 @@ pub fn report_in_steps(steps: Vec<Step<'_>>, mut saved: impl FnMut(&str)) -> Str
     diag::system_report(&rows)
 }
 
-/// The report's probes: GL (headless, then a native window), the audio
-/// inputs, and on Windows the ANGLE and Spout DLLs beside the program and
+/// The report's probes: GL (headless), the audio
+/// inputs (under a deadline), and on Windows the ANGLE and Spout DLLs beside the program and
 /// the ANGLE that actually loads.
 pub fn steps() -> Vec<Step<'static>> {
     let mut steps = vec![
@@ -190,12 +190,8 @@ pub fn steps() -> Vec<Step<'static>> {
             probe: Box::new(gl_rows),
         },
         Step {
-            name: "gl-native-window",
-            probe: Box::new(|| vec![("gl.native".to_string(), native_gl())]),
-        },
-        Step {
             name: "audio",
-            probe: Box::new(audio_rows),
+            probe: Box::new(|| within(AUDIO_DEADLINE, "audio.inputs", audio_rows)),
         },
     ];
     if cfg!(windows)
@@ -226,31 +222,34 @@ pub fn report() -> String {
     report_in_steps(steps(), |_| {})
 }
 
-/// What a native window context (WGL on Windows, GLX or EGL elsewhere, no
-/// ANGLE) reports: the driver a real show would run on. The headless probe
-/// above cannot see a WGL-only driver.
-fn native_gl() -> String {
-    let request = Request {
-        mode: ContextMode::Window,
-        api: Some(Api::DesktopCore33),
-        gl: GlChoice::Only(Backend::Native),
-        tiny: false,
-        window_size: None,
-    };
-    match offscreen::run(&request, |_| {}, |gl, _, _| gl.info()) {
-        Ok(info) => format!(
-            "{} {} on {} ({})",
-            info.vendor,
-            info.version,
-            info.renderer,
-            if info.version.contains("3.3") || info.version.starts_with(['4', '5']) {
-                "a 3.3 core context opened"
-            } else {
-                "opened, but not a 3.3 core context"
-            }
-        ),
-        Err(error) => format!("no native OpenGL 3.3 core window context ({error})"),
+/// How long listing the audio devices may take: a machine with no audio
+/// service can hold the enumeration indefinitely, and `--diagnose` must exit.
+const AUDIO_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Runs `work` on a thread and waits up to `deadline`; a probe that is still
+/// running then becomes a `timed out` row under `name` and the thread is left
+/// behind (the process ends without it).
+fn within(
+    deadline: std::time::Duration,
+    name: &str,
+    work: impl FnOnce() -> Rows + Send + 'static,
+) -> Rows {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("strobe-diagnose-probe".to_string())
+        .spawn(move || {
+            // The receiver is gone when the deadline passed; nobody waits.
+            sender.send(work()).ok();
+        });
+    if let Err(error) = spawned {
+        return vec![(name.to_string(), format!("no probe thread ({error})"))];
     }
+    receiver.recv_timeout(deadline).unwrap_or_else(|_| {
+        vec![(
+            name.to_string(),
+            format!("timed out after {} s", deadline.as_secs()),
+        )]
+    })
 }
 
 /// The audio inputs, as the capture would list them.
@@ -459,6 +458,24 @@ mod tests {
             Role::Helper("list"),
             "a list flag"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_probe_that_outlives_its_deadline_becomes_a_timed_out_row() -> Result<()> {
+        let rows = within(std::time::Duration::from_millis(50), "slow", || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            vec![("late".to_string(), "never read".to_string())]
+        });
+        assert_eq!(
+            rows,
+            vec![("slow".to_string(), "timed out after 0 s".to_string())],
+            "the row says so"
+        );
+        let fast = within(std::time::Duration::from_secs(5), "fast", || {
+            vec![("a".to_string(), "b".to_string())]
+        });
+        assert_eq!(fast.len(), 1, "a quick probe returns its rows");
         Ok(())
     }
 
