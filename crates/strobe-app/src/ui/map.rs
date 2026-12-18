@@ -633,6 +633,7 @@ fn macros_group(
             let selected = map.selected_macro == Some(id);
             let learning = remote.engine.is_learning_target(&Target::Macro { id });
             let mut pinned = found.pinned;
+            let mut buttons_left = f32::INFINITY;
             let ((), rect) = group.row_rect(row, |ui| {
                 if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro").clicked() {
                     remove = Some(id);
@@ -678,8 +679,16 @@ fn macros_group(
                 if disclosure(ui, theme, selected) {
                     map.selected_macro = if selected { None } else { Some(id) };
                 }
+                buttons_left = ui.min_rect().left();
             });
-            if let Some(dropped) = drag_row(group.ui(), theme, rect, id, position) {
+            // The drag takes the row up to its buttons, never over them: an
+            // area sensing drags laid over a button after it took the
+            // button's press, so no button on the row answered a click.
+            let handle = egui::Rect::from_min_max(
+                rect.min,
+                egui::pos2(buttons_left.min(rect.right()), rect.bottom()),
+            );
+            if let Some(dropped) = drag_row(group.ui(), theme, rect, handle, id, position) {
                 moved = Some(dropped);
             }
             if pinned != found.pinned {
@@ -777,19 +786,20 @@ fn move_button_id(id: u32, tip: &str) -> egui::Id {
 /// A macro being dragged to a new place in the list (D713).
 struct MacroDrag(u32);
 
-/// Lets the macro row in `rect` be dragged, and takes a dragged macro
-/// dropped on it: above its middle lands before it, below lands after.
-/// Returns the macro dropped and where, as [`strobe_io::MacroSet::move_to`]
-/// counts. The row's buttons still take clicks: this senses drags only.
+/// Lets the macro row in `rect` be dragged by `handle`, the row left of
+/// its buttons, and takes a dragged macro dropped on it: above its middle
+/// lands before it, below lands after. Returns the macro dropped and
+/// where, as [`strobe_io::MacroSet::move_to`] counts.
 fn drag_row(
     ui: &mut Ui,
     theme: &Palette,
     rect: egui::Rect,
+    handle: egui::Rect,
     id: u32,
     position: usize,
 ) -> Option<(u32, usize)> {
     let response = ui.interact(
-        rect,
+        handle,
         egui::Id::unique(("macro-drag", id)),
         egui::Sense::drag(),
     );
@@ -1833,6 +1843,103 @@ mod tests {
             names(&remote),
             ["B", "C", "A"],
             "the focus moved with A, so Enter again moves it on, not B back"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_mouse_click_on_a_macro_rows_buttons_reaches_them_past_the_drag() -> Result<()> {
+        use strobe_io::Macro;
+        let dir = std::env::temp_dir().join(format!("strobe-map-click-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let overrides = crate::remote::Overrides {
+            workers: false,
+            read_only: true,
+            ..crate::remote::Overrides::default()
+        };
+        let mut remote = Remote::new(&dir, &overrides, std::time::Instant::now());
+        for name in ["A", "B"] {
+            remote
+                .engine
+                .macros
+                .add(Macro::new(name, Target::control(name)));
+        }
+        let names = |remote: &Remote| -> Vec<String> {
+            remote
+                .engine
+                .macros
+                .all()
+                .iter()
+                .map(|m| m.name.clone())
+                .collect()
+        };
+        let ctx = egui::Context::default();
+        let theme = theme::palette();
+        let size = egui::vec2(900.0, 700.0);
+        let mut map = MapUi::default();
+        let bindings = crate::commands::Bindings::default();
+        let frame = |remote: &mut Remote, map: &mut MapUi, events: Vec<egui::Event>| {
+            testing::run(&ctx, testing::input(size, events), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let eval = remote.evaluate(None, None, &[]);
+                    macros_group(ui, &theme, remote, map, &eval, &bindings);
+                });
+            })
+        };
+        ctx.enable_accesskit();
+        // Where a button labelled `label` sits on the top row.
+        let find = |output: &testing::Pass, label: &str| -> Result<egui::Pos2> {
+            let tree = output
+                .accesskit
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+            tree.nodes
+                .iter()
+                .filter(|(_, node)| node.label().is_some_and(|text| text.starts_with(label)))
+                .filter_map(|(_, node)| node.bounds())
+                .min_by(|a, b| a.y0.total_cmp(&b.y0))
+                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+                .ok_or_else(|| anyhow::anyhow!("no {label} button"))
+        };
+        let click = |at: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            [
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(true)],
+                vec![button(false)],
+            ]
+        };
+        let first = frame(&mut remote, &mut map, Vec::new());
+        let later = find(&first, "Move later")?;
+        for events in click(later) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert_eq!(names(&remote), ["B", "A"], "a click on Move later moves A");
+        let was = remote.engine.macros.all().first().map(|m| m.pinned);
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        let pin = find(&shown, "Pin")?;
+        for events in click(pin) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert_eq!(
+            remote.engine.macros.all().first().map(|m| m.pinned),
+            was.map(|pinned| !pinned),
+            "a click on the pin toggle flips the top macro's pin"
+        );
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        let open = find(&shown, "Show")?;
+        for events in click(open) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert!(
+            map.selected_macro.is_some(),
+            "a click on the disclosure opens the row"
         );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
