@@ -1484,6 +1484,7 @@ fn a_point_beyond_the_playlist_or_on_failed_cues_is_handled() -> Result<()> {
         cue: 9,
         pass: 0,
         offset: 0.0,
+        ..ResumePoint::default()
     };
     assert_eq!(
         clock.restore(&beyond),
@@ -1498,6 +1499,7 @@ fn a_point_beyond_the_playlist_or_on_failed_cues_is_handled() -> Result<()> {
         cue: 0,
         pass: 0,
         offset: 5.0,
+        ..ResumePoint::default()
     };
     clock.restore(&on_failed)?;
     assert_eq!(current(&clock)?, 1, "resumes at the next playable cue");
@@ -1512,6 +1514,7 @@ fn a_point_beyond_the_playlist_or_on_failed_cues_is_handled() -> Result<()> {
         cue: 0,
         pass: 0,
         offset: 0.0,
+        ..ResumePoint::default()
     };
     assert_eq!(
         stuck.restore(&point),
@@ -1531,6 +1534,7 @@ fn a_restored_offset_never_runs_past_the_end() -> Result<()> {
         cue: 0,
         pass: 0,
         offset: 500.0,
+        ..ResumePoint::default()
     };
     clock.restore(&point)?;
     assert_eq!(current(&clock)?, 0, "still on the cue it was restored to");
@@ -2045,6 +2049,7 @@ fn resuming_on_a_cue_that_is_gone_starts_the_next_from_its_start() -> Result<()>
         cue: 0,
         pass: 0,
         offset: 170.0,
+        ..ResumePoint::default()
     };
     if let Some(cue) = playlist
         .sections
@@ -2063,5 +2068,107 @@ fn resuming_on_a_cue_that_is_gone_starts_the_next_from_its_start() -> Result<()>
         "from its start, not 170 s in: {}",
         clock.elapsed()
     );
+    Ok(())
+}
+
+// ---- batch 4: resume, extension, previous after the end -------------------
+
+#[test]
+fn a_saved_extension_survives_a_restore_into_a_new_clock() -> Result<()> {
+    let mut clock = cuts(&[120.0, 10.0]);
+    clock.tick(0.0, &BeatInfo::SILENT);
+    clock.extend(30.0);
+    clock.extend(30.0);
+    let mut now = 0.0;
+    run(&mut clock, &mut now, 150.0, Grid::SILENT);
+    let point = clock
+        .resume_point()
+        .ok_or_else(|| anyhow::anyhow!("a playing clock has a point"))?;
+    assert_eq!(point.extend, 60.0, "the point carries the extension");
+    let text = point.to_toml();
+    let back = ResumePoint::from_toml(&text)?;
+
+    let mut fresh = cuts(&[120.0, 10.0]);
+    fresh.restore_lenient(&back)?;
+    assert_eq!(
+        fresh.cue_length(),
+        180.0,
+        "the new clock has the same length"
+    );
+    let mut later = 0.0;
+    run(&mut fresh, &mut later, 10.0, Grid::SILENT);
+    assert_eq!(current(&fresh)?, 0, "still on the extended cue 10 s on");
+    Ok(())
+}
+
+#[test]
+fn a_blackout_and_a_hold_ride_the_resume_point() -> Result<()> {
+    let mut clock = cuts(&[10.0, 10.0]);
+    clock.tick(0.0, &BeatInfo::SILENT);
+    clock.set_blackout(true);
+    clock.hold();
+    let point = clock
+        .resume_point()
+        .ok_or_else(|| anyhow::anyhow!("a playing clock has a point"))?;
+    let mut fresh = cuts(&[10.0, 10.0]);
+    fresh.restore(&ResumePoint::from_toml(&point.to_toml())?)?;
+    assert!(fresh.is_blackout(), "blacked out again");
+    assert!(fresh.is_held(), "held again");
+    assert!(
+        fresh
+            .drain_events()
+            .any(|event| event == ClockEvent::BlackoutChanged(true)),
+        "and it says so"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_point_for_an_edited_playlist_follows_its_cue_by_scene() -> Result<()> {
+    let mut old = show(&[10.0, 10.0, 10.0], TransitionSpec::cut(), LoopMode::Stop);
+    let mut clock = clock_for(&old);
+    clock.tick(0.0, &BeatInfo::SILENT);
+    clock.jump_to(2);
+    let point = clock
+        .resume_point()
+        .ok_or_else(|| anyhow::anyhow!("a point"))?;
+    // The first cue's scene is swapped for another at the venue.
+    if let Some(cue) = old
+        .sections
+        .first_mut()
+        .and_then(|section| section.cues.first_mut())
+    {
+        cue.scene = SceneRef::Library("swapped".into());
+    }
+    let mut fresh = clock_for(&old);
+    assert!(
+        matches!(
+            fresh.restore(&point),
+            Err(ResumeError::IdentityMismatch { .. })
+        ),
+        "the strict restore refuses"
+    );
+    fresh.restore_following(&point)?;
+    assert_eq!(current(&fresh)?, 2, "the same cue, found by its scene");
+    Ok(())
+}
+
+#[test]
+fn previous_and_restart_bring_back_the_last_cue_after_the_end() -> Result<()> {
+    for restart in [false, true] {
+        let mut clock = cuts(&[10.0, 10.0]);
+        clock.tick(0.0, &BeatInfo::SILENT);
+        clock.next_cue();
+        clock.next_cue();
+        assert_eq!(clock.state(), ClockState::Ended, "ended");
+        let revived = if restart {
+            clock.restart_cue()
+        } else {
+            clock.previous_cue()
+        };
+        assert!(revived, "revived (restart={restart})");
+        assert_eq!(current(&clock)?, 1, "the last cue plays again");
+        assert_eq!(clock.elapsed(), 0.0, "from its start");
+    }
     Ok(())
 }

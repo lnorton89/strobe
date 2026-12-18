@@ -1557,3 +1557,96 @@ fn a_scale_change_during_a_crossfade_keeps_the_outgoing_picture() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn an_extended_cue_is_not_ended_by_an_edit_to_the_playlist() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = library_of(
+        "edit-extended",
+        &[("red", "{}", RED_SHADER), ("green", "{}", GREEN_SHADER)],
+    )?;
+    let mut rig = Rig::new(&headless)?;
+    let mut playlist = Playlist::new("edit extended");
+    let mut section = Section::new("all");
+    section.cues.push(cue_of("red", 2.0, TransitionSpec::cut()));
+    section
+        .cues
+        .push(cue_of("green", 2.0, TransitionSpec::cut()));
+    playlist.sections.push(section);
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.load(&mut show)?;
+    for _ in 0..30 {
+        rig.frame(&mut show);
+    }
+    // +30 s twice: a minute on a 2-second cue.
+    show.command(Command::Extend(30.0));
+    show.command(Command::Extend(30.0));
+    let at = strobe_app::show::edit::At { section: 0, cue: 1 };
+    let longer = strobe_app::show::edit::CueEdit::SetDuration(Some(DurationSpec::Seconds(60.0)));
+    let (edited, _) = strobe_app::show::edit::apply(show.playlist(), at, &longer)
+        .map_err(|why| anyhow!("the edit was refused: {why}"))?;
+    show.replace_playlist(edited, &library.library);
+    rig.load(&mut show)?;
+    // Five seconds: well past the cue's own 2 s, far short of its 62 s.
+    for _ in 0..300 {
+        rig.frame(&mut show);
+    }
+    assert_eq!(
+        show.clock().current(),
+        Some(0),
+        "the extended cue is still on after the edit"
+    );
+    assert!(
+        show.clock().cue_length() > 60.0,
+        "and still carries its extension ({} s)",
+        show.clock().cue_length()
+    );
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn a_show_resumed_from_a_blacked_out_point_reports_blackout_on_its_first_frame() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = library_of(
+        "resume-black",
+        &[("red", "{}", RED_SHADER), ("green", "{}", GREEN_SHADER)],
+    )?;
+    let mut rig = Rig::new(&headless)?;
+    let mut playlist = Playlist::new("resume black");
+    let mut section = Section::new("all");
+    section
+        .cues
+        .push(cue_of("red", 20.0, TransitionSpec::cut()));
+    section
+        .cues
+        .push(cue_of("green", 20.0, TransitionSpec::cut()));
+    playlist.sections.push(section);
+    let timeline = strobe_playlist::Timeline::from_playlist(
+        &playlist,
+        &strobe_playlist::TimelineConfig::default(),
+    );
+    let point = strobe_playlist::ResumePoint {
+        identity: timeline.identity(),
+        section: 0,
+        cue: 1,
+        offset: 3.0,
+        blackout: true,
+        ..strobe_playlist::ResumePoint::default()
+    };
+    let mut show = Show::new(None, playlist, &library.library, Some(point), None);
+    rig.load(&mut show)?;
+    let report = show.frame(&mut rig.env(), DT, DT);
+    assert_eq!(
+        report.blackout,
+        Some(true),
+        "the first frame says the show is blacked out"
+    );
+    assert_eq!(show.clock().current(), Some(1), "on the saved cue");
+    show.finish();
+    Ok(())
+}

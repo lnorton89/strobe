@@ -121,6 +121,9 @@ fn cue_pairs(cue: &Cue) -> Vec<(String, String)> {
     if !cue.enabled {
         pairs.push(("enabled".to_string(), "false".to_string()));
     }
+    if let Some(note) = &cue.note {
+        pairs.push(("note".to_string(), quote(note)));
+    }
     pairs
 }
 
@@ -334,6 +337,7 @@ mod tests {
         let mut cue = Cue::new(SceneRef::Library("voronoi-geode".into()));
         cue.preset = Some("slow".into());
         cue.media = Some(PathBuf::from("media/loop"));
+        cue.note = Some("wait for the singer, \"quietly\"".into());
         morning.cues.push(cue);
         let mut cue = Cue::new(SceneRef::Path(PathBuf::from("scenes/ink.synScene")));
         cue.settings.duration = Some(DurationSpec::Bars(32));

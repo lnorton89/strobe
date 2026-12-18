@@ -63,7 +63,7 @@
 //! [`dropped_events`](PlaylistClock::dropped_events) rather than queued.
 
 use crate::model::{AudioEventKind, LoopMode, SceneRef, TransitionKind};
-use crate::resume::{ResumeError, ResumePoint};
+use crate::resume::{ResumeError, ResumePoint, scene_key};
 use crate::schedule::Placement;
 use crate::tempo::BeatInfo;
 use crate::timeline::{MIN_CUE_SECONDS, Timeline, TimelineCue};
@@ -246,6 +246,12 @@ pub struct PlaylistClock {
     base_len: f64,
     /// Seconds added or removed by `extend`.
     extension: f64,
+    /// An extension a restore wants the next `begin_cue` to start with
+    /// (D887); taken, and zeroed, by it.
+    carry_extension: f64,
+    /// The cue and pass that were playing when the playlist ended, so
+    /// Previous and Restart can bring it back (D888).
+    last_played: Option<(usize, u64)>,
     /// Whether the active cue's length is counted in beats.
     beat_locked: bool,
     /// While waiting for a downbeat: the bar the computed end fell in.
@@ -276,6 +282,8 @@ impl PlaylistClock {
             elapsed: 0.0,
             base_len: 0.0,
             extension: 0.0,
+            carry_extension: 0.0,
+            last_played: None,
             beat_locked: false,
             lock_bar: None,
             lock_waited: 0.0,
@@ -535,6 +543,9 @@ impl PlaylistClock {
     /// Goes to the previous playable cue. At the start of a non-looping
     /// playlist it restarts the first cue instead.
     pub fn previous_cue(&mut self) -> bool {
+        if self.revive_last() {
+            return true;
+        }
         if !matches!(self.state, ClockState::Playing) {
             return false;
         }
@@ -593,8 +604,27 @@ impl PlaylistClock {
         true
     }
 
+    /// After the playlist has ended, plays the cue that was last on again
+    /// from its start (D888). `false` if the playlist has not ended that way.
+    fn revive_last(&mut self) -> bool {
+        if !matches!(self.state, ClockState::Ended) {
+            return false;
+        }
+        let Some((index, pass)) = self.last_played else {
+            return false;
+        };
+        if self.is_failed(index) {
+            return false;
+        }
+        self.begin_cue(index, pass, None, 0.0);
+        true
+    }
+
     /// Starts the active cue again from its beginning (no transition).
     pub fn restart_cue(&mut self) -> bool {
+        if self.revive_last() {
+            return true;
+        }
         if !matches!(self.state, ClockState::Playing) {
             return false;
         }
@@ -701,7 +731,47 @@ impl PlaylistClock {
             cue: cue.resolved.cue,
             pass: self.pass,
             offset: self.elapsed,
+            extend: self.extension,
+            blackout: self.blackout,
+            held: self.held,
+            scene: Some(scene_key(&cue.resolved.scene.to_text())),
         })
+    }
+
+    /// [`restore`](Self::restore), and when the point was saved for another
+    /// playlist, a try at finding its cue again by its scene: the cue at the
+    /// saved position if it still plays that scene, else the nearest cue that
+    /// does (D889). Still refused if the point has no scene, or none matches.
+    pub fn restore_following(&mut self, point: &ResumePoint) -> Result<(), ResumeError> {
+        let refused = match self.restore(point) {
+            Err(error @ ResumeError::IdentityMismatch { .. }) => error,
+            other => return other,
+        };
+        let Some(key) = point.scene else {
+            return Err(refused);
+        };
+        let nearest = self
+            .timeline
+            .cues()
+            .iter()
+            .filter(|cue| scene_key(&cue.resolved.scene.to_text()) == key)
+            .map(|cue| (cue.resolved.section, cue.resolved.cue))
+            .min_by_key(|&(section, cue)| {
+                (
+                    (section, cue) != (point.section, point.cue),
+                    section.abs_diff(point.section),
+                    cue.abs_diff(point.cue),
+                )
+            });
+        let Some((section, cue)) = nearest else {
+            return Err(refused);
+        };
+        let moved = ResumePoint {
+            section,
+            cue,
+            ..*point
+        };
+        self.restore_lenient(&moved)
     }
 
     /// Resumes at a saved point, refusing one saved for a different
@@ -731,6 +801,7 @@ impl PlaylistClock {
             .find_authored(point.section, point.cue)
             .ok_or(missing)?;
         // A failed cue resumes at the next playable one, from its start.
+        let mut same_cue = false;
         let (index, offset) = if self.is_failed(wanted) {
             let scan = self.scan_forward(wanted, point.pass, true, |_| true);
             match scan.found {
@@ -738,6 +809,7 @@ impl PlaylistClock {
                 None => return Err(ResumeError::NothingPlayable),
             }
         } else if self.is_authored_at(wanted, point.section, point.cue) {
+            same_cue = true;
             (wanted, point.offset)
         } else {
             // The saved cue is disabled or gone, so this is the next one:
@@ -745,7 +817,15 @@ impl PlaylistClock {
             // as far in, at worst at its own end (D746).
             (wanted, 0.0)
         };
+        // The extension belongs to the cue it was made on.
+        if same_cue {
+            self.carry_extension = point.extend;
+        }
         self.begin_cue(index, point.pass, None, offset);
+        self.set_blackout(point.blackout);
+        if point.held {
+            self.hold();
+        }
         Ok(())
     }
 
@@ -869,14 +949,20 @@ impl PlaylistClock {
         self.index = index;
         self.pass = pass;
         self.base_len = base;
-        self.extension = 0.0;
+        let carried = std::mem::take(&mut self.carry_extension);
+        self.extension = if carried.is_finite() {
+            carried.max(-base)
+        } else {
+            0.0
+        };
+        self.last_played = None;
         self.beat_locked = locked;
         self.lock_bar = None;
         self.lock_waited = 0.0;
         // Never resume past the end of a timed cue: it would end on the
         // first tick, skipping the rest of the show for want of a millisecond.
         self.elapsed = if has_timer {
-            offset.min((base - 0.001).max(0.0))
+            offset.min((base + self.extension - 0.001).max(0.0))
         } else {
             offset
         };
@@ -906,6 +992,9 @@ impl PlaylistClock {
     }
 
     fn end(&mut self) {
+        if matches!(self.state, ClockState::Playing) {
+            self.last_played = Some((self.index, self.pass));
+        }
         self.abort_transition();
         self.state = ClockState::Ended;
         self.warmed = false;

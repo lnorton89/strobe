@@ -124,6 +124,9 @@ pub struct Cue {
     /// A disabled cue stays in the file but is never played, scheduled or
     /// precompiled.
     pub enabled: bool,
+    /// A line for the operator about this cue ("wait for the singer"). Not
+    /// inherited and not played: it is only shown (P-15).
+    pub note: Option<String>,
 }
 
 impl Cue {
@@ -136,6 +139,7 @@ impl Cue {
             settings: CueSettings::default(),
             overrides: BTreeMap::new(),
             enabled: true,
+            note: None,
         }
     }
 }

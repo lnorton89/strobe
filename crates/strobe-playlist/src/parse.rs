@@ -129,6 +129,7 @@ struct RawCue {
     meta: Option<BTreeMap<String, Spanned<Value>>>,
     overrides: Option<BTreeMap<String, Spanned<Value>>>,
     enabled: Option<Spanned<bool>>,
+    note: Option<Spanned<String>>,
 }
 
 /// Converts raw values into the model, reporting positions in `text`.
@@ -241,6 +242,11 @@ impl Reader<'_> {
             settings,
             overrides,
             enabled: raw.enabled.as_ref().is_none_or(|flag| *flag.get_ref()),
+            note: raw
+                .note
+                .as_ref()
+                .map(|note| note.get_ref().trim().to_string())
+                .filter(|note| !note.is_empty()),
         })
     }
 

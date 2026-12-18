@@ -220,6 +220,7 @@ mod tests {
             cue,
             pass: 0,
             offset,
+            ..ResumePoint::default()
         }
     }
 
