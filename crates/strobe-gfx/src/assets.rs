@@ -107,9 +107,28 @@ fn open(path: &Path) -> Result<RgbaImage, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+thread_local! {
+    /// How many pictures this thread has decoded, for tests that assert a
+    /// thread decodes none (G-10).
+    static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_decode() {
+    DECODES.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// How many pictures (scene images and cube faces) the calling thread has
+/// decoded so far. A test reads it before and after a scene load to prove
+/// the render thread decoded nothing (G-10).
+#[must_use]
+pub fn decodes_on_this_thread() -> usize {
+    DECODES.with(std::cell::Cell::get)
+}
+
 /// Decodes an image by its content, not its extension: a real Synesthesia
 /// scene ships a PNG named `skytex.jpg`, and Synesthesia shows it (D196).
 pub(crate) fn decode_file(path: &Path) -> Result<image::DynamicImage, String> {
+    note_decode();
     image::ImageReader::open(path)
         .map_err(|e| e.to_string())?
         .with_guessed_format()

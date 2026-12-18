@@ -115,8 +115,36 @@ impl Mailbox {
     }
 
     /// Offers the newest picture, replacing one not yet taken, and ends a
-    /// failure.
+    /// failure. A picture whose bytes do not match its size is never the
+    /// newest (G-11): it is a failure, said once on the change from good to
+    /// bad, and black until a sound picture comes.
     pub fn put(&self, frame: LiveFrame) {
+        let sound = (frame.width as usize)
+            .checked_mul(frame.height as usize)
+            .and_then(|texels| texels.checked_mul(4))
+            == Some(frame.rgba.len());
+        if !sound {
+            self.with(|slot| {
+                slot.stats.put += 1;
+                if !slot.failed {
+                    slot.failed = true;
+                    slot.reason = Some((
+                        format!(
+                            "a {}x{} picture arrived with {} bytes",
+                            frame.width,
+                            frame.height,
+                            frame.rgba.len()
+                        ),
+                        "the source is sending damaged pictures".to_string(),
+                    ));
+                }
+                if let Some(old) = slot.fresh.take() {
+                    slot.spare = Some(old.rgba);
+                }
+                slot.spare = Some(frame.rgba);
+            });
+            return;
+        }
         self.with(|slot| {
             slot.stats.put += 1;
             slot.failed = false;
@@ -261,6 +289,36 @@ mod tests {
         assert!(mailbox.failed(), "still black");
         mailbox.put(frame(1));
         assert!(!mailbox.failed(), "a picture ends it");
+    }
+
+    #[test]
+    fn a_hundred_malformed_pictures_are_one_report_and_never_shown() {
+        let mailbox = Mailbox::new();
+        mailbox.put(frame(2));
+        let mut reports = 0;
+        let bad = || LiveFrame {
+            width: 4,
+            height: 4,
+            rgba: vec![0; 10],
+            captured: None,
+        };
+        for _ in 0..100 {
+            mailbox.put(bad());
+            assert!(mailbox.take().is_none(), "a bad picture is never newest");
+            if mailbox.take_reason().is_some() {
+                reports += 1;
+            }
+        }
+        assert_eq!(reports, 1, "one report for the run of bad pictures");
+        assert!(mailbox.failed(), "black while bad");
+        mailbox.put(frame(2));
+        assert!(!mailbox.failed(), "a sound picture recovers");
+        assert!(mailbox.take().is_some(), "and is shown");
+        mailbox.put(bad());
+        assert!(
+            mailbox.take_reason().is_some(),
+            "breaking again reports again"
+        );
     }
 
     #[test]

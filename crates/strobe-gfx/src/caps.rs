@@ -54,6 +54,9 @@ pub struct Caps {
     pub has_1d_textures: bool,
     /// Whether float color attachments are renderable.
     pub float_render: bool,
+    /// Whether RGBA32F textures filter linearly: always on desktop, on ES
+    /// only with `OES_texture_float_linear` (G-09).
+    pub full_float_filter: bool,
 }
 
 impl Caps {
@@ -66,16 +69,20 @@ impl Caps {
             // Desktop GL 3.0+ requires float color attachments; ES 3.0
             // needs EXT_color_buffer_float (ANGLE on D3D11 exposes it).
             float_render: !es || info.es_float_render,
+            full_float_filter: !es || info.es_float_linear,
             info,
         }
     }
 
-    /// The storage format for a pass.
-    pub fn pass_format(&self, float: bool, precision: FloatPrecision) -> Format {
+    /// The storage format for a pass. `nearest` says the pass is sampled
+    /// without filtering: a full-precision pass that is filtered falls to
+    /// RGBA16F where the driver cannot filter RGBA32F, instead of sampling
+    /// black (G-09).
+    pub fn pass_format(&self, float: bool, precision: FloatPrecision, nearest: bool) -> Format {
         match (float && self.float_render, precision) {
             (false, _) => Format::Rgba8,
-            (true, FloatPrecision::Full) => Format::Rgba32f,
-            (true, FloatPrecision::Half) => Format::Rgba16f,
+            (true, FloatPrecision::Full) if self.full_float_filter || nearest => Format::Rgba32f,
+            (true, FloatPrecision::Full | FloatPrecision::Half) => Format::Rgba16f,
         }
     }
 }
@@ -86,6 +93,7 @@ mod tests {
 
     fn info(parsed: (u32, u32, bool), es_float_render: bool) -> Info {
         Info {
+            es_float_linear: false,
             version: String::new(),
             renderer: String::new(),
             vendor: String::new(),
@@ -120,20 +128,44 @@ mod tests {
     fn float_passes_fall_back_to_8_bit_without_float_render() {
         let caps = Caps::from_info(info((3, 0, true), false));
         assert_eq!(
-            caps.pass_format(true, FloatPrecision::Full),
+            caps.pass_format(true, FloatPrecision::Full, false),
             Format::Rgba8,
             "no float render"
         );
         let desktop = Caps::from_info(info((3, 3, false), false));
         assert_eq!(
-            desktop.pass_format(true, FloatPrecision::Half),
+            desktop.pass_format(true, FloatPrecision::Half, false),
             Format::Rgba16f,
             "half"
         );
         assert_eq!(
-            desktop.pass_format(false, FloatPrecision::Full),
+            desktop.pass_format(false, FloatPrecision::Full, false),
             Format::Rgba8,
             "not float"
+        );
+    }
+
+    #[test]
+    fn a_filtered_full_precision_pass_falls_to_half_where_the_driver_cannot_filter_32_bit() {
+        // GLES 3.0 with EXT_color_buffer_float and no OES_texture_float_linear.
+        let caps = Caps::from_info(info((3, 0, true), true));
+        assert!(caps.float_render, "floats render");
+        assert!(!caps.full_float_filter, "but RGBA32F does not filter");
+        assert_eq!(
+            caps.pass_format(true, FloatPrecision::Full, false),
+            Format::Rgba16f,
+            "filtered: half, not black"
+        );
+        assert_eq!(
+            caps.pass_format(true, FloatPrecision::Full, true),
+            Format::Rgba32f,
+            "nearest-sampled: full is fine"
+        );
+        let desktop = Caps::from_info(info((3, 3, false), false));
+        assert_eq!(
+            desktop.pass_format(true, FloatPrecision::Full, false),
+            Format::Rgba32f,
+            "desktop filters 32-bit"
         );
     }
 }

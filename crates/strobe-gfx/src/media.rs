@@ -244,8 +244,11 @@ impl Media {
             }
             (Ok(()), None) => live.showing = false,
             (Err(message), _) => {
+                // Said on the change from good to bad only (G-11).
+                if live.showing {
+                    self.failure = Some(message);
+                }
                 live.showing = false;
-                self.failure = Some(message);
             }
         }
         live.mailbox.give_back(frame.rgba);

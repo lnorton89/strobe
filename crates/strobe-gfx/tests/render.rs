@@ -1567,6 +1567,158 @@ fn image_wrap_filter_and_vflip_options_are_honoured() -> Result<()> {
 }
 
 #[test]
+fn finishing_a_scene_decodes_no_picture_on_the_render_thread() -> Result<()> {
+    // G-10: the pictures are read and decoded on a worker from `begin` on;
+    // `finish` only uploads. The counter is per thread, so a decode here
+    // would show.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("off-thread-images");
+    std::fs::create_dir_all(&dir)?;
+    let mut picture = image::RgbaImage::new(64, 64);
+    picture.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+    picture.save(dir.join("big.png"))?;
+    let json = r#"{ "IMAGES": [ {"NAME": "pic", "PATH": "big.png"} ] }"#;
+    let shader = "vec4 renderMain() { return vec4(texture(pic, vec2(0.5)).rgb, 1.0); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut scene = folder(json, shader)?;
+        scene.dir = dir.clone();
+        let before = strobe_gfx::assets::decodes_on_this_thread();
+        let pending = ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+        let started = std::time::Instant::now();
+        while !pending.ready(gl) {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{api:?}: the build never became ready"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut player = pending.finish(gl, &caps)?;
+        assert_eq!(
+            strobe_gfx::assets::decodes_on_this_thread(),
+            before,
+            "{api:?}: the render thread decoded nothing"
+        );
+        assert!(
+            player.take_asset_problems().is_empty(),
+            "{api:?}: the picture loaded on the worker all the same"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_float_pass_on_a_driver_without_float_rendering_is_a_warning() -> Result<()> {
+    // G-09: the pass falls to 8-bit, and the scene's problems say so.
+    let json = r#"{ "PASSES": [ {"TARGET": "sim", "FLOAT": true} ] }"#;
+    let shader = "vec4 renderMain() { return texture(sim, _uv); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let mut caps = Caps::from_info(gl.info());
+        caps.float_render = false;
+        let scene = folder(json, shader)?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let problems = player.take_asset_problems();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.asset.contains("sim") && p.message.contains("floating-point")),
+            "{api:?}: a FLOAT pass without float rendering is warned about: {problems:?}"
+        );
+        let mut healthy = Caps::from_info(gl.info());
+        healthy.float_render = true;
+        let mut ok = ScenePlayer::new(gl, &healthy, &scene, [32, 18], Options::default())?;
+        assert!(
+            ok.take_asset_problems().is_empty(),
+            "{api:?}: no warning where floats render"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reallocating_makes_each_target_once_where_resize_then_restart_made_them_twice() -> Result<()> {
+    // G-12: the recovery path's allocation count, by the trace's texture events.
+    let json = r#"{ "PASSES": [ {"TARGET": "a", "FLOAT": true}, {"TARGET": "b"} ] }"#;
+    let shader = "vec4 renderMain() { return texture(a, _uv) + texture(b, _uv); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let count = |events: Vec<Event>| {
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::Texture { .. }))
+                .count()
+        };
+        gl.trace_capture();
+        player.resize([64, 36])?;
+        player.restart()?;
+        let twice = count(gl.trace_take());
+        gl.trace_capture();
+        player.reallocate([32, 18])?;
+        let once = count(gl.trace_take());
+        assert!(once > 0, "{api:?}: targets were allocated");
+        assert_eq!(
+            once * 2,
+            twice,
+            "{api:?}: one allocation where there were two ({once} vs {twice})"
+        );
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+    }
+    Ok(())
+}
+
+#[test]
+fn too_many_passes_or_too_much_fixed_target_memory_is_a_load_error_naming_it() -> Result<()> {
+    // C-16: two huge float double-buffered passes, and a hundred passes.
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let mut caps = Caps::from_info(gl.info());
+        caps.info.max_texture_size = 16384;
+        let json = r#"{ "PASSES": [
+            {"TARGET": "one", "WIDTH": 16384, "HEIGHT": 16384, "FLOAT": true, "FULL_PRECISION": true, "DOUBLE_BUFFER": true},
+            {"TARGET": "two", "WIDTH": 16384, "HEIGHT": 16384, "FLOAT": true, "FULL_PRECISION": true, "DOUBLE_BUFFER": true} ] }"#;
+        let scene = folder(json, "vec4 renderMain() { return texture(one, _uv); }")?;
+        let error = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("one") && error.contains("MiB"),
+            "{api:?}: the error names the pass and the budget: `{error}`"
+        );
+        let passes: Vec<String> = (0..100)
+            .map(|i| format!(r#"{{"TARGET": "p{i}"}}"#))
+            .collect();
+        let json = format!(r#"{{ "PASSES": [ {} ] }}"#, passes.join(", "));
+        let scene = folder(&json, "vec4 renderMain() { return texture(p0, _uv); }")?;
+        let error = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("101 passes"),
+            "{api:?}: the error counts the passes: `{error}`"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_shadertoy_audio_texture_is_512_by_2_and_resampled_from_the_spectrum() -> Result<()> {
     // Row 0 (v = 0.25) is the spectrum, row 1 (v = 0.75) the waveform;
     // blue reports the texture's width through textureSize.
