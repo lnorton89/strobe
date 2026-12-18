@@ -2304,7 +2304,16 @@ impl Running {
             // The response's repaint request needs no action: the control
             // window repaints on its own 30 Hz timer, and nothing else
             // reads whether egui consumed the event.
-            let _response = self.stack.ui.on_window_event(window, &event);
+            // A screenshot has no pointer: the window opens under wherever
+            // the real one happens to be, and a tooltip (or a hover state)
+            // over the rail would be in every shot.
+            let pointer = matches!(
+                event,
+                WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. }
+            );
+            if !(pointer && self.screenshot.is_some()) {
+                let _response = self.stack.ui.on_window_event(window, &event);
+            }
         }
     }
 
