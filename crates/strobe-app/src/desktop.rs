@@ -1364,19 +1364,20 @@ impl Controller {
                     );
                 }
             }
-            Stage::Reconnecting(attempt) => {
+            Stage::Reconnecting(_) => {
                 // The attempt changes on its own schedule, with no input.
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 if let Some(texture) = &self.texture {
                     dimmed_image(ui, texture.id(), size);
                 }
-                let heading = format!("Reconnecting\u{2026} (attempt {attempt})");
+                // The attempt is in the note beneath, with the wait; not twice.
+                let heading = "Reconnecting\u{2026}";
                 let advice = if self.texture.is_some() {
                     "The dimmed picture is the last image the host sent. It is read-only."
                 } else {
                     "Nothing has been received from the host yet."
                 };
-                card(ui.ctx(), &heading, &[note.as_str(), advice], None);
+                card(ui.ctx(), heading, &[note.as_str(), advice], None);
             }
             Stage::Ended(how) => {
                 let (heading, advice) = match how {
@@ -4610,7 +4611,7 @@ mod tests {
         let mut retrying = Controller::staged("192.168.1.20:47812", Staged::Retrying(3));
         let seen = look(&mut retrying, &ctx, size);
         assert!(
-            seen.text.contains("Reconnecting\u{2026} (attempt 3)"),
+            seen.text.contains("Reconnecting\u{2026}") && seen.text.contains("(attempt 3)"),
             "{}",
             seen.text
         );

@@ -1095,11 +1095,35 @@ pub fn banner(
     message: &str,
     buttons: impl FnOnce(&mut Ui),
 ) {
+    banner_in(ui, theme, tone, message, buttons, false);
+}
+
+/// [`banner`] whose message is always shown whole, wrapped above its
+/// buttons, never cut to one line: for a request someone must read before
+/// answering (who is asking to control the show).
+pub fn banner_whole(
+    ui: &mut Ui,
+    theme: &Palette,
+    tone: Tone,
+    message: &str,
+    buttons: impl FnOnce(&mut Ui),
+) {
+    banner_in(ui, theme, tone, message, buttons, true);
+}
+
+fn banner_in(
+    ui: &mut Ui,
+    theme: &Palette,
+    tone: Tone,
+    message: &str,
+    buttons: impl FnOnce(&mut Ui),
+    whole: bool,
+) {
     /// Below this width the message gets its own wrapped row instead of
     /// sharing the first one with the tone word and the buttons.
     const WIDE: f32 = 520.0;
     let colour = tone.colour(theme);
-    let wide = ui.available_width() >= WIDE;
+    let wide = !whole && ui.available_width() >= WIDE;
     // Called in the first row when wide, in a wrapping row of its own when
     // not: one or the other, never both.
     let mut buttons = Some(buttons);
@@ -1211,6 +1235,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_whole_banner_shows_all_of_its_message_beside_wide_buttons() {
+        let message = "Android at 192.168.1.31 wants to control the show, and a second \
+                       sentence so that no single line of a 900 point window can hold it.";
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        theme::apply(&ctx, &theme, theme::Density::default());
+        let raw = crate::ui::testing::input(Vec2::new(900.0, 600.0), Vec::new());
+        let pass = crate::ui::testing::run(&ctx, raw, |ui| {
+            banner_whole(ui, &theme, Tone::Warning, message, |ui| {
+                let _ = button(ui, &theme, None, "Deny");
+                let _ = primary_button(ui, &theme, "Approve");
+            });
+        });
+        let mut seen = String::new();
+        for clipped in &pass.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                for row in &text.galley.rows {
+                    seen.extend(row.glyphs.iter().map(|g| g.chr));
+                    seen.push(' ');
+                }
+            }
+        }
+        let squashed = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            squashed(&seen).contains(&squashed(message)),
+            "every word of the request is on screen, none cut to an ellipsis: {seen}"
+        );
+        assert!(!seen.contains('\u{2026}'), "no ellipsis in {seen}");
     }
 
     /// Draws `f` in a headless egui pass and returns the size of what it

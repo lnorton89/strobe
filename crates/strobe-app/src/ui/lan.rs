@@ -133,7 +133,7 @@ fn requests(ui: &mut Ui, theme: &Palette, panel: &LanPanel<'_>, actions: &mut Ve
             None => format!("{} wants to control the show.", request.label),
         };
         ui.add_space(theme::SPACE_MD);
-        widgets::banner(ui, theme, Tone::Warning, &message, |ui| {
+        widgets::banner_whole(ui, theme, Tone::Warning, &message, |ui| {
             if widgets::button(ui, theme, None, "Deny").clicked() {
                 actions.push(Action::DecideRemotePairing {
                     id: request.id,
