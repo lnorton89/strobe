@@ -268,6 +268,9 @@ fn inside_a_root(path: &Path, context: &Context<'_>) -> bool {
 /// or a symlink): the `#include` line is left for the driver to name
 /// (D910).
 fn resolve(name: &str, dir: &Path, context: &Context<'_>) -> Option<(PathBuf, String)> {
+    // A backslash is a separator, as scenes written on Windows use it.
+    let name = name.replace('\\', "/");
+    let name = name.as_str();
     if is_rooted(name) {
         return None;
     }
@@ -435,6 +438,18 @@ mod tests {
             fine.contains("float ok()"),
             "a plain name still works: {fine}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_backslash_in_an_include_is_a_separator() -> Result<()> {
+        let scene = Scratch::new("backslash")?;
+        fs::create_dir_all(scene.0.join("lib"))?;
+        fs::write(scene.0.join("lib/k.glsl"), "#define K 2.0\n")?;
+        let out = expand("#include \"lib\\k.glsl\"\n".to_string(), &scene.0, &[]);
+        assert!(out.contains("#define K"), "lib\\k.glsl found: {out}");
+        let main = "#include \"..\\..\\x.glsl\"\n";
+        assert_eq!(expand(main.to_string(), &scene.0, &[]), main, "escape left");
         Ok(())
     }
 

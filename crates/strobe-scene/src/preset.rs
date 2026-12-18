@@ -390,7 +390,7 @@ pub fn valid_name(name: &str) -> bool {
 /// Whether `name` is a Windows device (`CON`, `NUL`, `COM1`, `LPT9` ...),
 /// which Windows treats as the device whatever follows a dot, so a file of
 /// that name cannot be made (D912).
-fn is_device_name(name: &str) -> bool {
+pub(crate) fn is_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end();
     let upper = stem.to_ascii_uppercase();
     matches!(

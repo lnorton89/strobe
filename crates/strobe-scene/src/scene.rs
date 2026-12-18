@@ -523,26 +523,64 @@ pub fn is_folder_relative(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
+/// The path an image whose own path was refused is given: a name no file
+/// has, so the picture reads black like a missing one (D910).
+const REFUSED_IMAGE: &str = "(refused path)";
+
+/// `path` as a `/`-separated path inside the scene folder, or `None`. A
+/// backslash is a separator, as scenes written on Windows use it. `.` and
+/// a `..` that stays inside are folded away; a `..` that climbs out, a
+/// rooted, UNC or drive path, a `:` and a Windows device name are refused
+/// (D910).
+fn contained_path(path: &str) -> Option<String> {
+    if path.contains([':', '\0']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    let unified = path.replace('\\', "/");
+    if unified.starts_with('/') {
+        return None;
+    }
+    for part in unified.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            normal if crate::preset::is_device_name(normal) => return None,
+            normal => parts.push(normal),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
 /// Validates one image.
 fn image_def(raw: &RawImage) -> Result<ImageDef, SceneError> {
     let name = raw.name.trim().to_string();
     let bad = |key: &str, value: String| {
         SceneError::invalid(format!("image `{name}`: unknown {key} `{value}`"))
     };
-    if !is_folder_relative(&raw.path) {
-        // Joined to the scene folder, an absolute or UNC path replaces it
-        // and reads (or touches the network for) any file (D910).
-        return Err(SceneError::invalid(format!(
-            "image `{name}`: path `{}` must be a relative path inside the scene folder",
+    // Joined to the scene folder, an absolute or UNC path replaces it and
+    // reads (or touches the network for) any file (D910). A path that is
+    // not inside the folder drops this one picture, not the scene: the
+    // sampler stays declared and reads black, as a missing file does.
+    let path = if raw.path.is_empty() {
+        String::new()
+    } else if let Some(inside) = contained_path(&raw.path) {
+        inside
+    } else {
+        log::warn!(
+            "image `{name}`: path `{}` is not inside the scene folder, so the picture is not loaded",
             raw.path
-        )));
-    }
+        );
+        REFUSED_IMAGE.to_string()
+    };
     let wrap = parse_wrap(raw.wrap.as_deref(), Wrap::Repeat).map_err(|v| bad("WRAP", v))?;
     let filter =
         parse_filter(raw.filter.as_deref(), Filter::Mipmap).map_err(|v| bad("FILTER", v))?;
     Ok(ImageDef {
         name: name.clone(),
-        path: raw.path.clone(),
+        path,
         wrap,
         filter,
         vflip: raw.vflip.unwrap_or(true),
@@ -1071,9 +1109,19 @@ mod tests {
     }
 
     #[test]
-    fn an_image_path_that_leaves_the_scene_folder_is_refused() {
-        for path in [
+    fn an_image_path_that_leaves_the_scene_folder_drops_the_image_not_the_scene() -> Result<()> {
+        let path_of = |path: &str| -> Result<String> {
+            let json = serde_json::json!({ "IMAGES": [ { "NAME": "a", "PATH": path } ] });
+            let def = SceneDef::parse(&json.to_string(), "s")?;
+            Ok(def
+                .images
+                .first()
+                .map(|i| i.path.clone())
+                .unwrap_or_default())
+        };
+        for bad in [
             "../x.png",
+            "..\\..\\x.png",
             "a/../../x.png",
             "/etc/passwd",
             "\\\\host\\share\\x.png",
@@ -1081,18 +1129,24 @@ mod tests {
             "C:\\x.png",
             "C:x.png",
             "c:/x.png",
-            "a\\b.png",
-            "",
+            "CON",
+            "img\\nul.png",
         ] {
-            let json = serde_json::json!({ "IMAGES": [ { "NAME": "a", "PATH": path } ] });
-            let result = SceneDef::parse(&json.to_string(), "s");
-            assert!(result.is_err(), "image path {path:?} must be refused");
+            assert_eq!(
+                path_of(bad)?,
+                REFUSED_IMAGE,
+                "{bad:?} loads the scene with that picture refused"
+            );
         }
-        let ok = SceneDef::parse(
-            r#"{ "IMAGES": [ {"NAME": "a", "PATH": "img/a.png"} ] }"#,
-            "s",
-        );
-        assert!(ok.is_ok(), "a folder-relative path still loads");
+        for (written, kept) in [
+            ("img/a.png", "img/a.png"),
+            ("images\\foo.png", "images/foo.png"),
+            ("a/../b.png", "b.png"),
+            ("./c.png", "c.png"),
+        ] {
+            assert_eq!(path_of(written)?, kept, "{written:?} is inside the folder");
+        }
+        Ok(())
     }
 
     #[test]
