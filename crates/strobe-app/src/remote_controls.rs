@@ -338,7 +338,16 @@ impl Mirror {
             let mut copy = match kept {
                 Some(copy) => copy,
                 None => match rebuild(synced) {
-                    Ok(copy) => copy,
+                    Ok(copy) => {
+                        // A rebuild gives the rows new widgets: a drag held
+                        // across one is lost, so a report should show it.
+                        log::debug!(
+                            "remote controls: \"{}\" (bank {}) built afresh at revision {revision}",
+                            synced.title,
+                            synced.id
+                        );
+                        copy
+                    }
                     Err(error) => {
                         log::warn!("remote controls: cannot show \"{}\": {error}", synced.title);
                         continue;
