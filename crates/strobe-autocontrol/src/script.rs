@@ -24,19 +24,33 @@
 //!
 //! - The type comes from the call's shape: two to four loose numbers, an
 //!   array or object literal of that many components, or a
-//!   `Float32Array([...])` give `vec2`..`vec4`; anything else (one number,
-//!   a variable, a boolean) gives `float`. The first call for a name wins,
+//!   `Float32Array([...])` give `vec2`..`vec4`; a lone number or boolean is
+//!   a `float`. These are **firm**. The first firm call for a name wins,
 //!   as in the script runtime.
-//! - A name built at run time (`"spectrum_" + i`, or a template string)
-//!   gives a prefix; every identifier in the scene's GLSL that starts with
-//!   it is declared, with that call's type.
+//! - A value that is not a literal (a variable, a call, an expression) is
+//!   **soft**, and the type is settled in two steps (D872). First the
+//!   script's own definition of the variable: an array or object literal,
+//!   `new Float32Array([...])`, or `new Ctor(...)` whose constructor sets
+//!   `this.x`, `this.y`, ... (or a later `v.z = ...`) is as wide as its
+//!   highest component. Then the scene's GLSL: a swizzle on the name
+//!   (`.xy`, `.z`, `.rgb`) makes it a vector at least that wide, never a
+//!   float, and `vecN v = name;` makes it exactly `vecN`. Where neither
+//!   decides it is a `float`.
+//! - A name built at run time (`"spectrum_" + i`, a template string, in a
+//!   `setUniform` or in `uniforms[...]`) gives a prefix; every identifier in
+//!   the scene's GLSL that starts with it is declared, each typed by its own
+//!   use.
+//! - A helper that forwards its parameter as the name
+//!   (`function setColor(n, h) { setUniform(n, h, 1, 1) }`) makes each call
+//!   with a literal name create that uniform, typed by the helper's call.
 //! - A name the scene already declares (a control, a pass target, an
 //!   image, a global in its GLSL) is left alone, as the app does.
 
 use crate::source::{Scan, Sources};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use strobe_scene::SceneFolder;
 use strobe_scene::assemble::ExtraType;
+use strobe_scene::directives::Branches;
 use strobe_scene::names::{is_glsl_identifier, is_reserved};
 
 /// One JavaScript token, as much as the scan needs.
@@ -133,8 +147,13 @@ pub enum UniformName {
 pub struct Found {
     /// Its name, or the prefix of the names it stands for.
     pub name: UniformName,
-    /// Its GLSL type, from the call's shape.
+    /// Its GLSL type, from the call's shape or the script's definition of
+    /// the value.
     pub ty: ExtraType,
+    /// Whether the call's own shape settles the type (several numbers, a
+    /// literal array or object, a lone number). A soft one (a variable, a
+    /// call) can be widened by how the scene's GLSL uses the name.
+    pub firm: bool,
 }
 
 /// The index of the bracket that closes the one at `open`.
@@ -177,10 +196,20 @@ fn items(tokens: &[Js<'_>], from: usize, to: usize) -> Vec<(usize, usize)> {
     out
 }
 
-/// How many components one value expression spans: an array or object
-/// literal, or a typed array of one, counts its items; anything else is
-/// one.
-fn components(tokens: &[Js<'_>], from: usize, to: usize) -> usize {
+/// The width a component letter stands for (`x` is 1, `w` is 4).
+fn component_width(letter: &str) -> Option<usize> {
+    match letter {
+        "x" => Some(1),
+        "y" => Some(2),
+        "z" => Some(3),
+        "w" => Some(4),
+        _ => None,
+    }
+}
+
+/// How many items an array or object literal spans when it is the whole
+/// value in `tokens[from..to]`, also inside `new Float32Array(...)`.
+fn literal_items(tokens: &[Js<'_>], from: usize, to: usize) -> Option<usize> {
     let mut at = from;
     // `new Float32Array([...])`
     if matches!(tokens.get(at), Some(Js::Ident("new")))
@@ -189,21 +218,108 @@ fn components(tokens: &[Js<'_>], from: usize, to: usize) -> usize {
     {
         at += 3;
     }
-    match tokens.get(at) {
-        Some(Js::Punct('[' | '{')) => {
-            let Some(close) = closing(tokens, at) else {
-                return 1;
-            };
-            // The literal must be the whole value (`[1, 2].map(f)` is not).
-            let whole = (close + 1..to).all(|j| tokens.get(j) == Some(&Js::Punct(')')));
-            if whole {
-                items(tokens, at + 1, close).len()
-            } else {
-                1
+    if !matches!(tokens.get(at), Some(Js::Punct('[' | '{'))) {
+        return None;
+    }
+    let close = closing(tokens, at)?;
+    // The literal must be the whole value (`[1, 2].map(f)` is not).
+    let whole = (close + 1..to).all(|j| tokens.get(j) == Some(&Js::Punct(')')));
+    whole.then(|| items(tokens, at + 1, close).len())
+}
+
+/// The highest component (`x`..`w`) that `this.` is given in the body of
+/// the function or class `ctor`, as a width; 1 when none or unknown.
+fn class_width(tokens: &[Js<'_>], ctor: &str) -> usize {
+    let mut width = 1;
+    for (index, token) in tokens.iter().enumerate() {
+        let defines = *token == Js::Ident(ctor)
+            && index > 0
+            && matches!(tokens.get(index - 1), Some(Js::Ident("function" | "class")));
+        if !defines {
+            continue;
+        }
+        let Some(open) = (index + 1..tokens.len().min(index + 64)).find(|&j| {
+            matches!(tokens.get(j), Some(Js::Punct('{')))
+                && !tokens
+                    .get(index + 1..j)
+                    .is_some_and(|between| between.contains(&Js::Punct(';')))
+        }) else {
+            continue;
+        };
+        let Some(close) = closing(tokens, open) else {
+            continue;
+        };
+        for at in open..close {
+            if let (Some(Js::Ident("this")), Some(Js::Punct('.')), Some(Js::Ident(field))) =
+                (tokens.get(at), tokens.get(at + 1), tokens.get(at + 2))
+            {
+                width = width.max(component_width(field).unwrap_or(1));
             }
         }
-        Some(Js::Punct(_) | Js::Ident(_) | Js::Str(..) | Js::Number) | None => 1,
+        break;
     }
+    width
+}
+
+/// How wide the script makes the variable `name`: its first definition as a
+/// literal or `new Ctor(...)`, or the highest `name.x`..`name.w` it ever
+/// mentions. 1 when nothing says; never past 4.
+fn variable_width(tokens: &[Js<'_>], name: &str) -> usize {
+    let mut width = 1;
+    let mut defined = false;
+    for (index, token) in tokens.iter().enumerate() {
+        if *token != Js::Ident(name)
+            || (index > 0 && tokens.get(index - 1) == Some(&Js::Punct('.')))
+        {
+            continue;
+        }
+        match (tokens.get(index + 1), tokens.get(index + 2)) {
+            (Some(Js::Punct('=')), next) if next != Some(&Js::Punct('=')) && !defined => {
+                let end = expression_end(tokens, index + 2);
+                if let Some(count) = literal_items(tokens, index + 2, end) {
+                    width = width.max(count);
+                    defined = true;
+                } else if let (Some(Js::Ident("new")), Some(Js::Ident(ctor))) =
+                    (tokens.get(index + 2), tokens.get(index + 3))
+                {
+                    width = width.max(class_width(tokens, ctor));
+                    defined = true;
+                }
+            }
+            (Some(Js::Punct('.')), Some(Js::Ident(field))) => {
+                width = width.max(component_width(field).unwrap_or(1));
+            }
+            _ => {}
+        }
+    }
+    if width > 4 { 1 } else { width }
+}
+
+/// The width of one value expression, and whether its shape settles it:
+/// literals are firm, a variable, a `new Ctor()` or anything else is soft.
+fn value_shape(tokens: &[Js<'_>], from: usize, to: usize) -> (usize, bool) {
+    if let Some(count) = literal_items(tokens, from, to) {
+        return (count, true);
+    }
+    match (tokens.get(from), to - from.min(to)) {
+        (Some(Js::Number | Js::Ident("true" | "false")), 1) => (1, true),
+        (Some(Js::Ident("new")), _) => match (tokens.get(from + 1), tokens.get(from + 2)) {
+            (Some(Js::Ident(ctor)), Some(Js::Punct('('))) => (class_width(tokens, ctor), false),
+            _ => (1, false),
+        },
+        (Some(Js::Ident(name)), 1) => (variable_width(tokens, name), false),
+        _ => (1, false),
+    }
+}
+
+/// The type and firmness of a call's value arguments, if they make one.
+fn classify(tokens: &[Js<'_>], values: &[(usize, usize)]) -> Option<(ExtraType, bool)> {
+    let (count, firm) = match values {
+        [] => return None,
+        [(from, to)] => value_shape(tokens, *from, *to),
+        more => (more.len(), true),
+    };
+    type_of(count).map(|ty| (ty, firm))
 }
 
 /// The end of the expression starting at `from`: the first `;`, `,` or
@@ -246,15 +362,93 @@ fn name_at(tokens: &[Js<'_>], at: usize, end: usize) -> Option<UniformName> {
     Some(UniformName::Exact(text))
 }
 
+/// A function that has a name for a parameter, with its body's token span.
+struct Func {
+    name: String,
+    params: Vec<String>,
+    body: (usize, usize),
+}
+
+/// Every `function name(a, b) { ... }` in the script.
+fn functions(tokens: &[Js<'_>]) -> Vec<Func> {
+    let mut out = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if *token != Js::Ident("function") {
+            continue;
+        }
+        let (Some(Js::Ident(name)), Some(Js::Punct('('))) =
+            (tokens.get(index + 1), tokens.get(index + 2))
+        else {
+            continue;
+        };
+        let Some(close) = closing(tokens, index + 2) else {
+            continue;
+        };
+        if tokens.get(close + 1) != Some(&Js::Punct('{')) {
+            continue;
+        }
+        let Some(end) = closing(tokens, close + 1) else {
+            continue;
+        };
+        let params = items(tokens, index + 3, close)
+            .into_iter()
+            .map(|(from, _)| match tokens.get(from) {
+                Some(Js::Ident(param)) => (*param).to_string(),
+                _ => String::new(),
+            })
+            .collect();
+        out.push(Func {
+            name: (*name).to_string(),
+            params,
+            body: (close + 1, end),
+        });
+    }
+    out
+}
+
+/// A helper that passes one of its own parameters on as a uniform's name.
+struct Forwarder {
+    /// The helper.
+    name: String,
+    /// Which argument is the name.
+    param: usize,
+    /// The type its `setUniform` gives.
+    ty: ExtraType,
+    /// Whether that type is firm.
+    firm: bool,
+}
+
+/// Records `item` unless the name has one already; a firm type replaces a
+/// soft one, and a soft one widens a soft one.
+fn push(found: &mut Vec<Found>, item: Found) {
+    match found.iter_mut().find(|f| f.name == item.name) {
+        None => found.push(item),
+        Some(old) if !old.firm && item.firm => *old = item,
+        Some(old) if !old.firm && !item.firm => {
+            if width_of(item.ty) > width_of(old.ty) {
+                old.ty = item.ty;
+            }
+        }
+        Some(_) => {}
+    }
+}
+
+/// The number of components of `ty`.
+pub(crate) fn width_of(ty: ExtraType) -> usize {
+    match ty {
+        ExtraType::Float => 1,
+        ExtraType::Vec2 => 2,
+        ExtraType::Vec3 => 3,
+        ExtraType::Vec4 => 4,
+    }
+}
+
 /// Every uniform `script` creates, in source order, first call per name.
 pub fn scan(script: &str) -> Vec<Found> {
     let tokens = lex(script);
+    let funcs = functions(&tokens);
     let mut found: Vec<Found> = Vec::new();
-    let push = |found: &mut Vec<Found>, item: Found| {
-        if !found.iter().any(|f| f.name == item.name) {
-            found.push(item);
-        }
-    };
+    let mut forwarders: Vec<Forwarder> = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
             // `setUniform("name", ...)`
@@ -266,19 +460,32 @@ pub fn scan(script: &str) -> Vec<Found> {
                 let Some(((name_from, name_to), values)) = args.split_first() else {
                     continue;
                 };
-                let Some(name) = name_at(&tokens, *name_from, *name_to) else {
+                let Some((ty, firm)) = classify(&tokens, values) else {
                     continue;
                 };
-                let count = match values {
-                    [] => continue,
-                    [(from, to)] => components(&tokens, *from, *to),
-                    more => more.len(),
-                };
-                if let Some(ty) = type_of(count) {
-                    push(&mut found, Found { name, ty });
+                if let Some(name) = name_at(&tokens, *name_from, *name_to) {
+                    push(&mut found, Found { name, ty, firm });
+                    continue;
+                }
+                // `setUniform(param, ...)` inside a helper: its callers
+                // name the uniform.
+                if let (Some(Js::Ident(param)), 1) = (tokens.get(*name_from), name_to - name_from)
+                    && let Some(func) = funcs
+                        .iter()
+                        .filter(|f| f.body.0 < index && index < f.body.1)
+                        .min_by_key(|f| f.body.1 - f.body.0)
+                    && let Some(position) = func.params.iter().position(|p| p == param)
+                {
+                    forwarders.push(Forwarder {
+                        name: func.name.clone(),
+                        param: position,
+                        ty,
+                        firm,
+                    });
                 }
             }
-            // `uniforms.name = ...` and `uniforms["name"] = ...`
+            // `uniforms.name = ...`, `uniforms["name"] = ...` and
+            // `uniforms["pre" + x] = ...`
             Js::Ident("uniforms")
                 if index == 0 || tokens.get(index - 1) != Some(&Js::Punct('.')) =>
             {
@@ -286,10 +493,14 @@ pub fn scan(script: &str) -> Vec<Found> {
                     (Some(Js::Punct('.')), Some(Js::Ident(field))) => {
                         (UniformName::Exact((*field).to_string()), index + 3)
                     }
-                    (Some(Js::Punct('[')), Some(Js::Str(text, false)))
-                        if tokens.get(index + 3) == Some(&Js::Punct(']')) =>
-                    {
-                        (UniformName::Exact((*text).to_string()), index + 4)
+                    (Some(Js::Punct('[')), Some(Js::Str(..))) => {
+                        let Some(close) = closing(&tokens, index + 1) else {
+                            continue;
+                        };
+                        let Some(name) = name_at(&tokens, index + 2, close) else {
+                            continue;
+                        };
+                        (name, close + 1)
                     }
                     _ => continue,
                 };
@@ -299,11 +510,40 @@ pub fn scan(script: &str) -> Vec<Found> {
                     continue;
                 }
                 let end = expression_end(&tokens, eq + 1);
-                if let Some(ty) = type_of(components(&tokens, eq + 1, end)) {
-                    push(&mut found, Found { name, ty });
+                let (count, firm) = value_shape(&tokens, eq + 1, end);
+                if let Some(ty) = type_of(count) {
+                    push(&mut found, Found { name, ty, firm });
                 }
             }
             Js::Ident(_) | Js::Str(..) | Js::Number | Js::Punct(_) => {}
+        }
+    }
+    // `helper("name", ...)` for each helper that forwards its name.
+    for (index, token) in tokens.iter().enumerate() {
+        let Js::Ident(callee) = token else {
+            continue;
+        };
+        let called = tokens.get(index + 1) == Some(&Js::Punct('('))
+            && !matches!(
+                index.checked_sub(1).and_then(|before| tokens.get(before)),
+                Some(Js::Punct('.') | Js::Ident("function"))
+            );
+        if !called {
+            continue;
+        }
+        let Some(forwarder) = forwarders.iter().find(|f| f.name == *callee) else {
+            continue;
+        };
+        let Some(close) = closing(&tokens, index + 1) else {
+            continue;
+        };
+        let args = items(&tokens, index + 2, close);
+        let Some((from, to)) = args.get(forwarder.param) else {
+            continue;
+        };
+        if let Some(name) = name_at(&tokens, *from, *to) {
+            let (ty, firm) = (forwarder.ty, forwarder.firm);
+            push(&mut found, Found { name, ty, firm });
         }
     }
     found
@@ -330,13 +570,32 @@ const DECLARING: [&str; 16] = [
     "struct",
 ];
 
+/// `text` with every line the preprocessor drops blanked out (the
+/// `#ifdef KODELIFE` blocks real scenes carry), newlines kept so offsets
+/// and line numbers hold. A name declared only there is not declared.
+fn kept_lines(text: &str) -> String {
+    let mut branches = Branches::dialect(false);
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let directive = line.trim_start().strip_prefix('#');
+        let conditional = directive.is_some_and(|rest| branches.follow(rest));
+        if conditional || !branches.active() {
+            out.extend(line.chars().map(|c| if c == '\n' { c } else { ' ' }));
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 /// The identifiers `sources` already declares at global scope (variables,
 /// uniforms and functions), and every identifier they mention.
 fn glsl_names(sources: &Sources) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut declared = BTreeSet::new();
     let mut mentioned = BTreeSet::new();
     for (path, text) in sources.iter() {
-        let scan = Scan::new(path, text);
+        let text = kept_lines(text);
+        let scan = Scan::new(path, &text);
         for i in 0..scan.len() {
             if !scan.is_any_ident(i) {
                 continue;
@@ -349,6 +608,81 @@ fn glsl_names(sources: &Sources) -> (BTreeSet<String>, BTreeSet<String>) {
         }
     }
     (declared, mentioned)
+}
+
+/// What a scene's GLSL needs a name to be, from how it uses it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Use {
+    /// The fewest components that satisfy every swizzle on it.
+    at_least: usize,
+    /// The width `vecN v = name;` demands.
+    exactly: Option<usize>,
+}
+
+/// The width a swizzle such as `xy`, `z` or `rgb` reaches, if it is one
+/// (all letters from one of `xyzw`, `rgba`, `stpq`). A single component
+/// still means a vector, so the least is 2.
+fn swizzle_width(text: &str) -> Option<usize> {
+    if text.is_empty() || text.len() > 4 {
+        return None;
+    }
+    let set = ["xyzw", "rgba", "stpq"]
+        .into_iter()
+        .find(|set| text.chars().all(|c| set.contains(c)))?;
+    let highest = text.chars().filter_map(|c| set.find(c)).max()?;
+    Some((highest + 1).max(2))
+}
+
+/// How `sources` uses each identifier: swizzled (`name.xy`) or assigned to
+/// a declared vector (`vec3 v = name;`).
+fn glsl_uses(sources: &Sources) -> BTreeMap<String, Use> {
+    let mut uses: BTreeMap<String, Use> = BTreeMap::new();
+    for (path, text) in sources.iter() {
+        let text = kept_lines(text);
+        let scan = Scan::new(path, &text);
+        for i in 0..scan.len() {
+            if !scan.is_any_ident(i) || (i > 0 && scan.is(i - 1, ".")) {
+                continue;
+            }
+            if scan.is(i + 1, ".")
+                && scan.is_any_ident(i + 2)
+                && let Some(width) = swizzle_width(scan.t(i + 2))
+            {
+                let entry = uses.entry(scan.t(i).to_string()).or_default();
+                entry.at_least = entry.at_least.max(width);
+            }
+            let target = match scan.t(i.wrapping_sub(3)) {
+                "vec2" => Some(2),
+                "vec3" => Some(3),
+                "vec4" => Some(4),
+                _ => None,
+            };
+            if i >= 3
+                && target.is_some()
+                && scan.is_any_ident(i - 2)
+                && scan.is(i - 1, "=")
+                && scan.is(i + 1, ";")
+            {
+                uses.entry(scan.t(i).to_string()).or_default().exactly = target;
+            }
+        }
+    }
+    uses
+}
+
+/// The type to declare for a found uniform, once the scene's GLSL has been
+/// consulted: a firm type stands; a soft one is the width the GLSL asks
+/// for, or the script's width, whichever is wider, and never narrower than
+/// a swizzle reaches.
+fn settle(found: &Found, usage: Option<&Use>) -> ExtraType {
+    let Some(usage) = usage.filter(|_| !found.firm) else {
+        return found.ty;
+    };
+    let width = match usage.exactly {
+        Some(exact) => exact,
+        None => width_of(found.ty).max(usage.at_least),
+    };
+    type_of(width).unwrap_or(found.ty)
 }
 
 /// The uniforms to declare for `folder`'s script, with their types, in
@@ -368,7 +702,9 @@ pub fn uniforms(folder: &SceneFolder) -> Vec<(String, ExtraType)> {
     taken.extend(def.images.iter().map(|i| i.name.clone()));
     taken.extend(def.cubemaps.iter().map(|c| c.name.clone()));
     taken.extend(def.transition_uniforms.iter().map(|t| t.name.clone()));
-    let (declared, mentioned) = glsl_names(&Sources::from_folder(folder));
+    let sources = Sources::from_folder(folder);
+    let (declared, mentioned) = glsl_names(&sources);
+    let uses = glsl_uses(&sources);
     taken.extend(declared);
 
     let mut out: Vec<(String, ExtraType)> = Vec::new();
@@ -383,13 +719,13 @@ pub fn uniforms(folder: &SceneFolder) -> Vec<(String, ExtraType)> {
     };
     for item in found {
         match &item.name {
-            UniformName::Exact(name) => add(name, item.ty, &mut out),
+            UniformName::Exact(name) => add(name, settle(&item, uses.get(name)), &mut out),
             UniformName::Prefix(prefix) => {
                 for name in mentioned
                     .iter()
                     .filter(|n| n.len() > prefix.len() && n.starts_with(prefix.as_str()))
                 {
-                    add(name, item.ty, &mut out);
+                    add(name, settle(&item, uses.get(name)), &mut out);
                 }
             }
         }
@@ -504,6 +840,217 @@ mod tests {
             vec!["script_time", "spectrum_0", "spectrum_1"],
             "a control, a uniform and a function of the scene, and a reserved name, are skipped"
         );
+        Ok(())
+    }
+
+    fn folder_with(shader: &str, script: &str) -> Result<SceneFolder> {
+        Ok(SceneFolder {
+            dir: std::path::PathBuf::from("."),
+            def: SceneDef::parse("{}", "t")?,
+            shader: shader.to_string(),
+            pass_shaders: Vec::new(),
+            script: Some(script.to_string()),
+        })
+    }
+
+    fn declared(folder: &SceneFolder) -> Vec<(String, ExtraType)> {
+        uniforms(folder)
+    }
+
+    #[test]
+    fn a_bracket_name_built_at_run_time_is_a_prefix() {
+        let got = types(
+            "uniforms['band_' + i] = v;\n\
+             uniforms[`tri${n}x`] = 1;\n\
+             uniforms['mix' + k + (j ? 'a' : 'b')] = w;\n\
+             uniforms['plain'] = 2;\n\
+             uniforms[name] = 3;\n",
+        );
+        assert_eq!(
+            got,
+            vec![
+                (UniformName::Prefix("band_".to_string()), ExtraType::Float),
+                (UniformName::Prefix("tri".to_string()), ExtraType::Float),
+                (UniformName::Prefix("mix".to_string()), ExtraType::Float),
+                exact("plain", ExtraType::Float),
+            ],
+            "a string followed by more, or a template, is a prefix; a bare variable is nothing"
+        );
+    }
+
+    #[test]
+    fn a_variable_is_as_wide_as_the_script_defines_it() {
+        let got = types(
+            "var pos = [0.1, 0.2];\n\
+             var tint = {r: 1, g: 0, b: 0};\n\
+             var buf = new Float32Array([1, 2, 3, 4]);\n\
+             function Spot() { this.x = 0; this.y = 0; this.z = 0; this.speed = 1; }\n\
+             var spot = new Spot();\n\
+             class Pair { constructor() { this.x = 1; this.y = 2; } }\n\
+             var pair = new Pair();\n\
+             var late = makeThing();\n\
+             late.x = 1; late.y = 2; late.z = 3;\n\
+             var plain = 4;\n\
+             setUniform('a', pos); setUniform('b', tint); setUniform('c', buf);\n\
+             uniforms.d = spot; uniforms.e = pair; uniforms.f = late;\n\
+             uniforms.g = plain; uniforms.h = spot.speed; uniforms.i = unknown;\n",
+        );
+        assert_eq!(
+            got,
+            vec![
+                exact("a", ExtraType::Vec2),
+                exact("b", ExtraType::Vec3),
+                exact("c", ExtraType::Vec4),
+                exact("d", ExtraType::Vec3),
+                exact("e", ExtraType::Vec2),
+                exact("f", ExtraType::Vec3),
+                exact("g", ExtraType::Float),
+                exact("h", ExtraType::Float),
+                exact("i", ExtraType::Float),
+            ],
+            "literals, constructors and later component writes give the width"
+        );
+    }
+
+    #[test]
+    fn a_helper_that_forwards_its_name_creates_what_its_callers_name() {
+        let got = types(
+            "function setTint(label, h, s) {\n\
+               setUniform(\n\
+                 label\n\
+               , h * s\n\
+               , h\n\
+               , s\n\
+               );\n\
+             }\n\
+             function setPoint(label, v) { setUniform(label, v.a, v.b); }\n\
+             function update() {\n\
+               setTint('warm', 0.1, 0.5);\n\
+               setTint('cool', 0.6, 0.5);\n\
+               setPoint(\"spot\" + 1, q);\n\
+               other.setTint('not_this', 1, 2);\n\
+             }\n",
+        );
+        assert_eq!(
+            got,
+            vec![
+                exact("warm", ExtraType::Vec3),
+                exact("cool", ExtraType::Vec3),
+                (UniformName::Prefix("spot".to_string()), ExtraType::Vec2),
+            ],
+            "the helper's own call has no usable name; its callers do"
+        );
+    }
+
+    #[test]
+    fn a_soft_value_takes_its_type_from_how_the_glsl_uses_it() -> Result<()> {
+        let shader = "vec4 renderMain() {\n\
+             vec2 p = gaze.xy * 2.0 + vec2(sway);\n\
+             float h = lift.z;\n\
+             vec3 c = tone;\n\
+             vec3 d = vec3(wrapped);\n\
+             float k = level;\n\
+             vec2 e = held;\n\
+             return vec4(p, h + k + d.x, c.r + e.x + shade.rgb.x);\n\
+             }\n";
+        let script = "var g = compute(); var l = compute();\n\
+             setUniform('gaze', g); setUniform('lift', l); setUniform('tone', t);\n\
+             setUniform('sway', s); setUniform('wrapped', w); setUniform('level', v);\n\
+             setUniform('held', [1, 2, 3]);\n\
+             setUniform('shade', t);\n";
+        let got = declared(&folder_with(shader, script)?);
+        let get = |name: &str| got.iter().find(|(n, _)| n == name).map(|(_, ty)| *ty);
+        assert_eq!(
+            get("gaze"),
+            Some(ExtraType::Vec2),
+            "a .xy swizzle is a vec2"
+        );
+        assert_eq!(
+            get("lift"),
+            Some(ExtraType::Vec3),
+            "a .z swizzle reaches a vec3"
+        );
+        assert_eq!(get("tone"), Some(ExtraType::Vec3), "vec3 c = tone");
+        assert_eq!(
+            get("sway"),
+            Some(ExtraType::Float),
+            "a constructor is no proof"
+        );
+        assert_eq!(
+            get("wrapped"),
+            Some(ExtraType::Float),
+            "vec3(name) is no proof"
+        );
+        assert_eq!(
+            get("level"),
+            Some(ExtraType::Float),
+            "nothing decides: float"
+        );
+        assert_eq!(
+            get("held"),
+            Some(ExtraType::Vec3),
+            "a firm literal is not overruled by the GLSL"
+        );
+        assert_eq!(
+            get("shade"),
+            Some(ExtraType::Vec3),
+            "a swizzle of a swizzle's source: rgb"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_script_width_and_the_glsl_width_meet_at_the_wider() -> Result<()> {
+        let shader = "vec4 renderMain() { return vec4(pt.xy, other.xy, 0.0, 1.0); }\n";
+        let script = "function Spot() { this.x = 0; this.y = 0; this.z = 0; }\n\
+             var s = new Spot();\n\
+             uniforms.pt = s; uniforms.other = unknown;\n\
+             uniforms['arr_' + 1] = unknown;\n";
+        let got = declared(&folder_with(shader, script)?);
+        assert_eq!(
+            got,
+            vec![
+                ("pt".to_string(), ExtraType::Vec3),
+                ("other".to_string(), ExtraType::Vec2),
+            ],
+            "a vec3 object read by .xy stays a vec3; an unknown one read by .xy is a vec2"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_time_prefix_types_each_matching_name_by_its_use() -> Result<()> {
+        let shader = "vec4 renderMain() {\n\
+             vec2 a = lane_0.xy;\n\
+             return vec4(a, lane_1 + lane_2, 1.0);\n\
+             }\n";
+        let script = "for (var i = 0; i < 3; i++) { uniforms['lane_' + i] = el(i); }\n";
+        let got = declared(&folder_with(shader, script)?);
+        assert_eq!(
+            got,
+            vec![
+                ("lane_0".to_string(), ExtraType::Vec2),
+                ("lane_1".to_string(), ExtraType::Float),
+                ("lane_2".to_string(), ExtraType::Float),
+            ],
+            "each name follows its own use"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_declared_only_in_a_dropped_branch_is_still_the_scripts() -> Result<()> {
+        let shader = "#ifdef EDITOR_ONLY\nconst vec3\n  tint = vec3(1.0)\n;\n#endif\n\
+             vec4 renderMain() { return vec4(tint, 1.0); }\n";
+        let got = declared(&folder_with(shader, "uniforms.tint = [1, 0, 0];\n")?);
+        assert_eq!(
+            got,
+            vec![("tint".to_string(), ExtraType::Vec3)],
+            "the preprocessor drops the branch, so the script's uniform is the only one"
+        );
+        let kept = "const float\n  tint = 1.0\n;\nvec4 renderMain() { return vec4(tint); }\n";
+        let got = declared(&folder_with(kept, "uniforms.tint = [1, 0, 0];\n")?);
+        assert!(got.is_empty(), "a live declaration still wins: {got:?}");
         Ok(())
     }
 }
