@@ -2,7 +2,7 @@
 
 **Purpose:** one evidence-based register of every known unfinished or not-yet-verified project area. This is the implementation companion to ROADMAP.md, STATUS_AUDIT.md, PLAN.md, UI_IMPLEMENTATION_PLAN.md, GFX_API_RESEARCH.md, and REMOTE_CONTROL_PWA_RESEARCH.md. It consolidates their open work; it does not re-label untested work as complete.
 
-**Last reconciled:** 2026-12-18: the full app and UI review ([plan](reviews/REVIEW_2026-12-18.md)) appended 97 items, each marked "review 2026-12-18" (R-11 to R-21, U-12 to U-32, C-09 to C-16, I-10 to I-16, P-10 to P-23, M-09 to M-12, L-12 to L-25, W-05 to W-10, G-09 to G-16, D-08 to D-11); the older entries, the gates and the queue were not re-read for it (D-09); 2026-12-16 against master after D859-D868 (G-08, M-08, U-10, U-11, W-03 and I-07 as their entries say); 2026-12-11 after v0.6.0 (R-03 and D-07 for its release-candidate runs, L-04 for D856, I-02 for D857); 2026-12-05 against master after D700-D715 (P-06's remote half, C-07's wording, the execution queue's media line); 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
+**Last reconciled:** 2026-12-18, after the review's first batches (#251 to #267, D881 to D927): 42 of the 97 items are Done (code and tests, any hardware check an item still owes said in its entry) and 24 are In progress with what is left written in their Work line (R-14, R-16, R-17, U-13, U-17, U-21, U-23, U-24, U-27, U-29, U-31, C-13, C-16, I-13, P-15, P-18, P-20, P-22, M-11, L-18, L-19, L-20, G-12, G-13); the other 31 are untouched (R-19, U-18, U-20, U-22, U-25, U-30, U-32, I-10, I-14 to I-16, P-11, P-13, P-19, P-23, L-16, L-17, L-22, W-05 to W-10, G-14 to G-16, D-08 to D-11); 2026-12-18 earlier: the full app and UI review ([plan](reviews/REVIEW_2026-12-18.md)) appended 97 items, each marked "review 2026-12-18" (R-11 to R-21, U-12 to U-32, C-09 to C-16, I-10 to I-16, P-10 to P-23, M-09 to M-12, L-12 to L-25, W-05 to W-10, G-09 to G-16, D-08 to D-11); the older entries, the gates and the queue were not re-read for it (D-09); 2026-12-16 against master after D859-D868 (G-08, M-08, U-10, U-11, W-03 and I-07 as their entries say); 2026-12-11 after v0.6.0 (R-03 and D-07 for its release-candidate runs, L-04 for D856, I-02 for D857); 2026-12-05 against master after D700-D715 (P-06's remote half, C-07's wording, the execution queue's media line); 2026-12-01 against master after v0.5.1 (R-10 closed by D566, M-06 for D576, R-03 and D-07 for v0.5.0's release-candidate run); 2026-11-05 for R-09, D-06, G-01 and I-06; 2026-11-04 before v0.3.0, against the merged audit follow-ups (D533-D545), the website's deploy (D525) and D540 (R-03, R-05, R-09, W-01, W-03 and D-07 updated), with commit hashes moved to master's rewritten history; 2026-10-27 against the T480's Tasks 46-50 (R-03, R-04, C-02, I-05, G-05, D-06 updated; G-08 and R-09 added), for L-09 (D502) and for D-05 (D497); 2026-10-26 against every crate README's "Status and known gaps" (D490: C-07, I-06, D-05, D-06, R-07 and R-08 added, M-05 and R-03 updated), and C-01, C-08 and I-05 against Synesthesia 1.25.4 (TORNADO T25, D492), after G-05 and G-06 (D485) and scene transitions (D489); the UI items reflect D464-D484 in ROADMAP.md and UI_REVIEW.md.
 
 ## How to use this register
 
@@ -116,59 +116,59 @@
 - **Acceptance:** `cargo deny check advisories` passes with no `chrono` entry (done). `localtime`'s tests and the projector's audit tests pass.
 
 ### R-11 A scene that kills the process or the GPU is not reopened
-- **Status:** Open (review 2026-12-18; confirmed in code, the GPU half plausible: no real reset has been seen, R-07).
+- **Status:** Done (#253, D881, 2026-12-18; review 2026-12-18). `launch_scene` reads a run marker (`run-marker.txt`, in `STROBE_DIAG_DIR` or the data folder) naming the scene being loaded, removed at a clean exit: a stale one skips that scene with a notice, and two unclean exits in a row start with no scene. `recovery::Culprits` quarantines a scene after a `Guilty` reset or a second lost context, marks it `Health::Failed` and leaves the output blank with a notice. Tests: `launch_scene`, the marker and two quarantine cases. No real driver reset has been seen (R-07).
 - **Priority and effort:** P1, M.
 - **Evidence:** `strobe-app/src/app.rs` reopens `ui_state.last_scene` at launch, and `launch_scene` takes no "the last run died" fact; `show/resume.rs` resumes the same cue. `recover` reloads the playing scene after a context loss whatever `ResetStatus` says (`Guilty` is only logged), and `recovery.rs` gives up after `MAX_REBUILDS = 4` in 60 s, which ends the app. D450's launcher restarts Strobe after a stop. `KEEP_CRASHES` is 20, so a loop prunes the first, causal dump.
-- **Work:** a run marker written at start and removed on a clean exit, naming the scene and cue being loaded or played. On a start that finds a stale marker: skip that scene (the library's first scene, or the playlist's next cue), say so in a notice with "Open report", and start with no scene after two unclean exits in a row; keep the first crash of a loop out of pruning. In `recover`, a `Guilty` reset, or the same scene losing the context twice, loads the previous scene or a blank, marks the scene `Health::Failed`, and skips it in a playlist. `STROBE_FAULT` gains a guilty-reset variant.
+- **Work:** Left: keep the first crash of a loop out of pruning (`KEEP_CRASHES` is still 20), a guilty-reset variant of `STROBE_FAULT`, the `crash@N` drill run twice under `STROBE_DIAG_DIR`, and the marker naming the cue (a playlist's death is not blamed on a scene, D881).
 - **Acceptance:** a unit test on `launch_scene` (previous run died while playing X gives not-X); a `recovery.rs` policy test (two guilty losses for one scene quarantine it); the `STROBE_FAULT=crash@N` drill run twice under `STROBE_DIAG_DIR` does not reload the crashing scene the second time.
 
 ### R-12 An exit with no crash report is told from a clean one
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#256, D898, 2026-12-18; review 2026-12-18). The app says hello (session facts and log path) and, at a clean exit, goodbye on the monitor link; a link that closes with neither a goodbye nor a dump leaves `crash-<stamp>-unexplained.txt` with the start-up facts, the log tail and the last `perf:` line. `crash_pipeline.rs` runs real processes on Windows, `crash_demo` has `vanish` and `hang` modes, and an `abort` now leaves a `.txt`.
 - **Priority and effort:** P1, M.
 - **Evidence:** `strobe-diag/src/crash.rs` treats a monitor disconnect as "normal shutdown or death" and the app sends no goodbye. `abort()`, an allocation failure, End Task and a power cut leave nothing in `crashes/`; the session log just stops.
-- **Work:** the app sends a goodbye note on the monitor link at a clean shutdown; the monitor takes the log path, and when the link drops with no goodbye and no dump it writes `crash-<stamp>-unexplained.txt` with the log tail, the last `perf:` line and the last context. R-11's run marker covers the case where the monitor died too.
+- **Work:** none left in code. The new `crash_pipeline.rs` tests have run on Windows only.
 - **Acceptance:** in `strobe-diag/tests/crash_pipeline.rs`, an app that connects and exits without a goodbye leaves an `unexplained` report and one that says goodbye leaves none; the `crash_demo` example gains an `abort` mode that now yields a `.txt` on Windows.
 
 ### R-13 A watchdog for a frozen frame loop
-- **Status:** Open (review 2026-12-18; confirmed absent).
+- **Status:** Done (#256, #263, D898, 2026-12-18; review 2026-12-18). `strobe_diag::stall`: the loop beats once per event-loop turn; a thread logs at ERROR after 3 s, asks the monitor for a minidump (a third monitor connection, so a real crash keeps its links) and writes `stall-*.txt` after 10 s without stopping the app, and logs the recovery; the state machine is a pure tested type; `STROBE_FAULT=hang@N` is the drill. #263 fixed a slow dump being timed as a sleeping machine, which had lost the recovery line.
 - **Priority and effort:** P1, M.
 - **Evidence:** the only watchdogs are the capture ones (`live.rs`, `share_input.rs`, audio) and the monitor's own connect check; nothing watches the event loop. A driver call, a compile or a deadlock that freezes the projector leaves a log whose last line is an ordinary `perf:` line.
-- **Work:** the frame loop stores a frame counter and a phase label each frame (an atomic store, nothing else on the frame path). A watchdog thread in `strobe-diag` checks it each second: after 3 s without progress it logs once at ERROR "frame loop stalled for N s: scene, pass, phase" and flushes; after about 10 s it asks the monitor for a minidump of the live process and writes `stall-*.txt` without aborting; it logs the recovery and the stall's length. `fault.rs` gains `hang@N`.
+- **Work:** Left: the stall minidump is Windows only (elsewhere the app writes the `.txt`); a Linux or macOS dump is not built.
 - **Acceptance:** a `STROBE_FAULT=hang@120` drill writes the stall line and a `stall-*.dmp` within about 12 s; a unit test of the stall state machine in the style of `recovery.rs`.
 
 ### R-14 `--diagnose` sees native GL, audio, displays and MIDI, and survives a bad driver
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** In progress (#256, D900, 2026-12-18; review 2026-12-18): `--diagnose` is saved before the first probe and after each, so a hang or crash leaves a `probe.<name>: started, did not finish` row, and it has a native window GL row (`gl.native`) and the audio inputs.
 - **Priority and effort:** P2, M.
 - **Evidence:** `strobe-app/src/diagnose.rs` `gl_rows` probes headless EGL only, and its own note says a WGL-only driver is invisible to it; `report()` has no audio, display or MIDI rows though the module docs promise the audio device; `run()` saves once at the end, and `main.rs` runs it before the crash monitor starts, so a hang or crash in a probe leaves no file.
-- **Work:** a native probe through the same hidden-window request as `angle_loaded` (vendor, renderer, versions, robustness, KHR_debug); rows for audio inputs, monitors (size, refresh, scale) and MIDI ports; write the system section first and append each probe, or run the GL probes in a child process with a deadline, so a crash or hang becomes a row.
+- **Work:** Left: MIDI port and monitor rows (`strobe-io` has no public MIDI enumerator, and monitors need an event loop); the child-process-with-a-deadline variant (D900 chose write-per-probe, so a hang is a row but is not ended); the T480 run that names the native GL 3.3 context.
 - **Acceptance:** a unit test on the row builder; a test that a probe child killed at its deadline yields a "timed out" row and the file is still written; on the T480 the report names the native GL 3.3 context.
 
 ### R-15 Helper runs do not rotate the show's logs
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#256, D899, 2026-12-18; review 2026-12-18). `init_as(Role)`: helper runs (`--screenshot`, `--diagnose`, list flags, the generate worker, `--watch-perf`, `--make-remote-trust`) log to `logs/helper-<role>-*.log` with their own rotation of five, never prune show logs or crash files and start no system probe.
 - **Priority and effort:** P2, S.
 - **Evidence:** `main.rs` calls `strobe_diag::init()` before the command line is parsed, so each Generate controls worker (`generate.rs` spawns the app's own exe), `--screenshot`, `--diagnose`, `--watch-perf` and the list flags opens a session log, prunes to `KEEP_LOGS = 10`, prunes crash files and starts the PowerShell system probe. Ten helper runs during a show evict the show's own log (D397 counts on ten being enough).
-- **Work:** `init` takes a role. A helper logs to `logs/helper-<role>-<pid>.log` with its own small rotation, never prunes show logs or crash files, and skips or caches the system probe.
+- **Work:** none left.
 - **Acceptance:** a `strobe-diag` test that fifteen helper inits leave ten show logs untouched and start no system probe.
 
 ### R-16 The session log says what the machine was and when it hitched
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** In progress (#256, 2026-12-18; review 2026-12-18): a `system:` line when the probe finishes; a rate-limited `hitch:` line (over four budgets and 100 ms, with scene, uptime, last phase and a held-back count); working set, private bytes and handle count on the `perf:` line (`GetProcessMemoryInfo` and `GetProcessHandleCount` as leaves in `native.rs`, `/proc/self` on Linux).
 - **Priority and effort:** P2, M (three small parts).
 - **Evidence:** `system::info()` reaches only `--diagnose` and crash reports; the session log has the build line alone, never the OS, CPU, RAM, the display list with sizes, rates and scale, or a scale-factor change. The minute `perf:` line (`stats.rs`) has a worst gap and late counts with no time and no cause. Nothing samples process memory or handles, which R-02's work had to do from outside.
-- **Work:** one `system:` line when the probe finishes and a `displays:` line at start and on each change; the default audio device and rate at start. A rate-limited `hitch:` line for a gap over four budgets and 100 ms, with the uptime, the scene and the last phase (load, compile, control redraw, swap, recovery). Working set, private bytes and handle count appended to the `perf:` line (`GetProcessMemoryInfo` and `GetProcessHandleCount` as leaves in `native.rs`, `/proc/self/statm` on Linux).
+- **Work:** Left: the `displays:` line (at start and on each change) and the default audio device line, which live in `app.rs` and `audio.rs`; a T480 log showing all of them.
 - **Acceptance:** unit tests for the display description and its change detection, the hitch limiter (a burst of 100 gaps gives one line and a count) and the memory sample's formatting; a T480 log showing all three.
 
 ### R-17 A support bundle, and the logs one click away
-- **Status:** Open (review 2026-12-18; confirmed absent). `docs/BUG_REPORTING.md` proposes the flow; no register item held it.
+- **Status:** In progress (#256, D900, 2026-12-18; review 2026-12-18): `strobe_diag::bundle` (a pure plan and redaction of user paths, IPv4 but not loopback and `token=`/`secret=`/`password=`/`*key=`/`auth=`, size caps, a dependency-free stored zip) and a Support card in Diagnostics: open the logs folder, open crash reports, export a bundle, a minidump behind its own checkbox. The disk work runs on a `strobe-diag` thread.
 - **Priority and effort:** P2, L.
 - **Evidence:** `ui/diagnostics.rs` has status cards, the Needs-work list and a console, with no action that opens the logs or crash folder, shows the latest report or exports anything. `docs/DEBUGGING.md` says reports hold the user name in paths and paired phones' LAN addresses.
-- **Work:** in Diagnostics and the palette: open the logs folder, open the latest crash report, "the last run ended unexpectedly" (with R-12), and Export: a zip of `diagnose.txt`, this and the last session log, the newest crash `.txt` and the settings with secrets removed, a dump only behind its own warned checkbox, with user paths, IPv4 addresses and tokens redacted. The plan (file list and redaction) is a pure function.
+- **Work:** Left: the palette entries and the "the last run ended unexpectedly" notice (palette and `app.rs`); the bundle's `crash-*-unexplained.txt` is what that notice would point at.
 - **Acceptance:** unit tests for the redaction (user paths, addresses, `key=`), that no `.dmp` is included unless asked, and that no file passes the size cap.
 
 ### R-18 An older build keeps a newer settings file's version
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#256, 2026-12-18; review 2026-12-18). A newer settings file keeps its version and a warning says so.
 - **Priority and effort:** P3, S.
 - **Evidence:** `prefs.rs` `migrate` ends with `self.version = VERSION` whatever the file said; the test that loads `version = 9` checks only that unknown keys survive (D780). After a rollback saves the file, the newer build runs its migrations again over migrated data.
-- **Work:** write `max(file version, VERSION)` and log "settings written by a newer Strobe (version N)".
+- **Work:** none left.
 - **Acceptance:** a `prefs.rs` round trip: version 9 in, version 9 out.
 
 ### R-19 Release hygiene: protected tags, an ageing ANGLE pin, an update notice
@@ -179,17 +179,17 @@
 - **Acceptance:** `gh api repos/<owner>/<repo>/rulesets` lists the tag ruleset; the workflow fails on a fake old pin; the decision exists.
 
 ### R-20 Quitting mid-show asks first
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#253, D881, 2026-12-18; review 2026-12-18). Close asks once (`ui::guard`) when the output is shown, a playlist runs or anything is unsaved (Ctrl+Q and `--venue` stay immediate); while another Strobe controls this one the title bar has no window buttons and `host::window_commands_allowed` drops viewport commands; Esc in the output does nothing and Shift+Esc or F11 leaves fullscreen. Shell tests and `output_escape_leaves_fullscreen` cover it.
 - **Priority and effort:** P1, S.
 - **Evidence:** the title bar's close button pushes `Action::Quit` (`ui/chrome.rs`), `app.rs` sets `self.quit` with no check, and `CloseRequested` on the control window exits; nothing looks at a running show, a visible output, `playlist_ui.dirty` or an unsaved Editor document. A desktop controller sees the same drawn button (D870), and D275 accepts that it can quit the host; a controller's Minimise also leaves it on a paused picture with no way back. In the output window Esc leaves fullscreen before command dispatch, so a stray Esc drops the projector to a window.
-- **Work:** a `Confirmation` naming the reason when the output is shown or fullscreen, a playlist runs or anything is unsaved; Ctrl+Q, `--venue` and a task kill stay immediate. While another Strobe controls this one, draw the title bar without its window buttons and drop window commands from a remote pass. Esc in the output window does nothing (F11 or Shift+Esc leaves fullscreen).
+- **Work:** none left.
 - **Acceptance:** tests that `Action::Quit` with a dirty playlist or a running show raises the confirmation, that a remote pass yields no viewport command, and an `output_key` test for Esc.
 
 ### R-21 The output is paced even when the driver ignores vsync
-- **Status:** Open (review 2026-12-18; plausible: traced, no such driver here).
+- **Status:** Done (#253, D881, 2026-12-18; review 2026-12-18). `pacing::SwapPacer` takes the median of 120 swap intervals; under 0.6 of the display period the shown window is paced like a hidden one, logged once and re-checked each minute. Unit tests cover the 6.9 ms against 16.7 ms decision and the re-check.
 - **Priority and effort:** P2, S.
 - **Evidence:** `app.rs` sets `vsync = true` whenever `set_swap_interval` returns `Ok`, then re-requests a shown output's redraw every `OUTPUT_PERIOD` (6.9 ms) and relies on the swap to block. A control-panel "vertical sync off", or a compositor that does not block, returns `Ok` and renders at up to 144 fps on a 60 Hz projector: more than twice the GPU work and heat on an old laptop, with zero missed refreshes reported.
-- **Work:** while vsync is assumed, take the median swap interval over 120 frames; under 0.6 of the display period, pace the shown window with `hidden_period(budget)` and log it once; re-check each minute.
+- **Work:** none left in code. The acceptance's run with the driver's vsync forced off, whose `perf:` lines show the display's rate, has not been done.
 - **Acceptance:** a unit test of the pacing decision with 6.9 ms intervals against a 16.7 ms budget; a run with the driver's vsync forced off whose `perf:` lines show the display's rate.
 
 ## Epic U — Performer UI and app workflows
@@ -264,45 +264,45 @@
 - **Acceptance:** captures of a scene with a short dropdown and a mapped control at both densities (D563); the macro cards' gestures match the rows' (D862, tested in `macros`), with the differences (height, no name inside the bar, a bar menu) logged there.
 
 ### U-12 Show keys work after a library search, and chords work while typing
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#255, D885, 2026-12-18; review 2026-12-18). Enter that loads a scene no longer takes the focus back and the query stays; `commands::dispatch_while_typing` lets chords with the command modifier through a text field except Ctrl+A, C, V, X, Z and Y; blackout has Ctrl+Shift+B (`CommandId::typing_chord`), shown on its row in Settings > Keyboard. Shell tests cover B, Space, the arrows and Ctrl+K after a search, and the chords from inside a text field.
 - **Priority and effort:** P1, S.
 - **Evidence:** `ui/browser.rs` `search_keys` loads the scene on Enter and then calls `response.request_focus()`, so the search field keeps the keyboard; `commands.rs` `dispatch_with` returns `None` for every command while a text field or a modal has focus, Ctrl chords included. After Ctrl+F, a name and Enter, B types a "b" into the search (and re-filters the library) instead of blacking out, and Space, T, the arrows and Ctrl+K do nothing, with nothing on screen saying why. D134's test stops at the Enter.
-- **Work:** give up the focus after an Enter that loaded (keep the query); let chords with the command modifier through a text field, except the ones a text edit uses itself (A, C, V, X, Z, Y); give blackout a second default chord that works while typing, shown in the shortcut list.
+- **Work:** none left.
 - **Acceptance:** shell tests: focus the search, Enter, press B, expect `SetBlackout(true)`; Ctrl+K opens the palette while the search has focus; the blackout chord fires from inside a text field.
 
 ### U-13 The cue keys work after a click on a slider or a card
-- **Status:** Open (review 2026-12-18; plausible: traced, egui's focus-on-click not run).
+- **Status:** In progress (#255, D885, 2026-12-18; review 2026-12-18): `keys::surrender_pointer_focus` drops the focus of a non-text widget when the pointer is released (not on a Tab frame). Caveat: in the headless harness a click on a card or a control bar leaves nothing focused, so `the_cue_keys_work_after_a_click_on_a_slider` passes with and without the change; it holds the behaviour but does not reproduce the failure, so the fix is defensive.
 - **Priority and effort:** P1, M.
 - **Evidence:** `commands.rs` `yields_to_focused_widget` is true for Next, Previous, Hold and Skip section, and `ui/keys.rs` sets `focus.widget` from `egui_wants_keyboard_input()`. D134 recorded this for sliders and the one remedy is that a click on the preview surrenders the focus (`ui/perform.rs`). No test clicks a slider or a card and then presses Right.
-- **Work:** treat widget focus as blocking only when it was reached with Tab or is a text edit, or surrender the focus on pointer release from a non-text widget; a short hint when a show key is swallowed.
+- **Work:** Left: a real mouse on a real window (LIGHTNING) to see whether a click on a slider or a card ever keeps Right, Left, Space from the cue commands; the short hint when a show key is swallowed is not built.
 - **Acceptance:** a shell test: click a slider, press Right, expect `NextScene`; the Tab walk tests (`tab_walks_every_view_and_each_stop_is_named_and_ringed`) still pass.
 
 ### U-14 Blackout is unmistakable in every view
-- **Status:** Open (review 2026-12-18; seen in real screenshots on LIGHTNING).
+- **Status:** Done (#261, D902, 2026-12-18; review 2026-12-18). A danger-coloured Blackout chip in the title bar (`ui/chrome.rs` `health()`), and the preview dimmed under its border with an OUTPUT DARK label (`ui/perform.rs`).
 - **Priority and effort:** P1, S.
 - **Evidence:** with `--blackout` at 1366x768 the only signs are the transport button turning solid red ("BLACKOUT ON", about 130x36 px) and a thin red frame with a small pill on the preview, which still shows the full bright picture; the title bar still reads "Output hidden" and has no blackout chip. From two metres the control window looks live.
-- **Work:** a danger-coloured Blackout chip in the title bar's chip group; the preview dimmed with a larger label while blacked out (`ui/perform.rs`); optionally the transport strip tinted.
+- **Work:** none left.
 - **Acceptance:** a shell test that with blackout on the title bar paints the chip and the preview is drawn dimmed, at every size `nothing_is_painted_over_blackout_at_any_size` covers.
 
 ### U-15 Hint text and Daylight's chips reach 4.5:1
-- **Status:** Open (review 2026-12-18; measured from real screenshots).
+- **Status:** Done (#261, D902, 2026-12-18; review 2026-12-18). `text_faint` is derived to read at 4.5:1 on app, panel, raised, hover and selection in every theme, Daylight's accent and warning are darkened so chip text passes, and new theme tests assert both.
 - **Priority and effort:** P1, S.
 - **Evidence:** `palette.rs` derives `text_faint` as `text_muted` mixed 42% into the panel, and the theme tests check only `text` and `text_muted`. Measured: the status-bar hint 3.65:1, the library card's source tag 3.02:1, the empty macro strip's hint 3.33:1, the command palette's category tags and footer about 1.8:1, and the same status bar on Daylight 2.39:1. On Daylight the "Show output" chip's text is 3.72:1 and the title bar's fps meter nearly vanishes. High contrast passes (4.9 to 5.3:1).
-- **Work:** raise `text_faint`'s floor so it passes on `app`, `panel` and `raised` in every theme, or use `text_muted` for hints; darken Daylight's accent where it is chip text; draw the meter's track from `border` or `text_muted`.
+- **Work:** none left.
 - **Acceptance:** the theme tests assert `text_faint` and chip text at 4.5:1 or more on each surface in each theme (the loop `every_text_role_reads_on_its_container_in_every_theme` uses).
 
 ### U-16 A stray click or a browser import does not end a running playlist
-- **Status:** Open (review 2026-12-18; confirmed in code). D150 chose that a hand load unloads the show; the new evidence is how many one-click paths now reach it.
+- **Status:** Done (#253, D881, 2026-12-18; review 2026-12-18). A card click, a preview "Load this scene" and a palette load ask once while a show is loaded, with Preview as the cancel button; MIDI, OSC, LAN and cues stay immediate. An import that finishes while a show is loaded or a scene is live only adds the scene and posts a notice with Play (Preview over a show). Shell tests cover the card click and `import_loads_scene`.
 - **Priority and effort:** P1, S.
 - **Evidence:** `app.rs` `load_from` calls `unload_show("a scene was loaded by hand")` with no question. One click on a library card (the default main view, D291), a fav slot, a palette "Load", and any single finished import, "Send to Strobe" from a browser tab included (`drain_imports` calls `show_imported`), all go through it. The only sign is a 12-second notice, and getting back means reopening the playlist and its whole precompile.
-- **Work:** while a show is loaded, a card click and a fav or palette load ask once (Preview as the default button); MIDI and OSC loads stay immediate. An import that finishes while a show is loaded or a scene is live only adds the scene and posts a notice with Play. A setting for the old behaviour.
+- **Work:** Left: the setting for the old hand-load behaviour is not built; a fav slot's load is not listed among the paths that ask.
 - **Acceptance:** shell tests that a card click with a show loaded raises the confirmation and no `Action::Load`; an app test that a listener import with a show loaded leaves `stack.show` and the live session unchanged and the library one longer.
 
 ### U-17 Opening or unloading a playlist asks before it discards edits
-- **Status:** Open (review 2026-12-18; confirmed in code). Extends U-07.
+- **Status:** In progress (#253, D881, 2026-12-18; review 2026-12-18): Unload and Open (a typed path) over a running or edited playlist ask.
 - **Priority and effort:** P2, M.
 - **Evidence:** `load_playlist` runs `drop_show()` and then clears `dirty`; Unload in `ui/playlist.rs` is one click beside Save. The Unsaved chip is the only warning (D213 protects only against an external file change), and the old show is dropped before the new one has compiled.
-- **Work:** with unsaved edits or a running show, ask Save, Discard or Cancel; keep the old show playing until the new one reaches `Phase::Ready`, then swap.
+- **Work:** Left: the picker's Open path, and keeping the old show playing until the new one reaches `Phase::Ready`; the second acceptance test (the old show's picture presented until then) is not written.
 - **Acceptance:** tests that `LoadPlaylist` and Unload with `dirty` raise the confirmation, and that the old show's picture is presented until the new show is ready.
 
 ### U-18 A fade for hand loads and for blackout
@@ -313,10 +313,10 @@
 - **Acceptance:** a render test of a mid-transition frame for a hand load (the style of `strobe-gfx/tests/compositor.rs`); a unit test of the blackout ramp and a render test that a mid-fade frame lies between the scene and black.
 
 ### U-19 Learn from the control itself, visibly, and no one-click mapping delete
-- **Status:** Open (review 2026-12-18; confirmed in code). Extends U-04.
+- **Status:** Done (#266, D922, 2026-12-18; review 2026-12-18). "Map to MIDI or OSC" in a control's menu arms learn for that control; a LEARNING chip in the title bar in every view; learn ends after 20 s or when MAP is left (`shell::show` runs `map::guard_learn` every frame); a mapping's delete asks twice, as a macro's does.
 - **Priority and effort:** P1, M.
 - **Evidence:** a control row's menu (`ui/controls.rs` `row_menu`) offers only Reset and Pin as a macro; mapping a slider means the Mappings view, Add, a kind, the control's name, Learn, the knob, and back. An armed Learn shows only inside `ui/map.rs`, never times out, and is not cancelled by leaving the pane, Esc or a scene change, so the next controller touch binds silently, and mappings are not driven meanwhile. A mapping's X (`ui/map.rs`) removes it at once, beside Learn, with its range, curve, invert and takeover; macros got two presses in #236.
-- **Work:** "Map to MIDI/OSC" in the row and pin menus, arming `Target::Control` for that name; a LEARNING chip in the title bar in every view, click to cancel; cancel on leaving Mappings or after about 20 s; two presses or an Undo notice for a mapping's delete.
+- **Work:** Left: Esc and a scene change do not cancel learn (the key handler is outside that batch's files, D922); a learn armed from a Controls menu is not tied to MAP.
 - **Acceptance:** tests that the menu item arms the control's name, that `armed()` is `None` after the pane closes or the time passes, a shell test for the chip, and a delete test in the style of the macro delete tests.
 
 ### U-20 A safety net for a look: undo, a modified mark, a backup on Replace
@@ -327,10 +327,10 @@
 - **Acceptance:** a session test that Random then Undo restores the bank bit for bit; a preset test that Replace leaves the previous file's contents recoverable.
 
 ### U-21 A filter for the Controls view
-- **Status:** Open (review 2026-12-18; confirmed absent).
+- **Status:** In progress (#266, D923, 2026-12-18; review 2026-12-18): a name filter for scenes with eight or more controls.
 - **Priority and effort:** P2, M.
 - **Evidence:** `ui/inspector.rs`, `ui/controls.rs` and `control_layout.rs` have no search; a scene with forty controls in eight groups is found by scrolling and collapsing.
-- **Work:** a filter field at the top of the Controls tab and page that narrows `control_layout`'s sections to matching names and groups, and a "changed from default" toggle.
+- **Work:** Left: the "changed from default" toggle and Ctrl+F focusing the filter.
 - **Acceptance:** a `control_layout` unit test that a query keeps only matching items and their sections; a shell test that Ctrl+F in Controls focuses it.
 
 ### U-22 Next and Previous follow what the browser shows
@@ -341,17 +341,17 @@
 - **Acceptance:** an app test that with favourites only, Next lands on the next favourite.
 
 ### U-23 Cues from the keyboard and the palette, and the palette's missing targets
-- **Status:** Open (review 2026-12-18; confirmed in code). Extends U-01 and U-10.
+- **Status:** In progress (#267, D925, 2026-12-18; review 2026-12-18): the palette lists Jump to cue N, Recall fav N, Reset and Randomise (scene and meta controls) and Save preset, and finds scenes by author and tag after every title match; Enter on a focused cue row jumps; +30 s is on the transport while a show is loaded.
 - **Priority and effort:** P2, M.
 - **Evidence:** only a double click on a cue row pushes `JumpToCue` (`ui/playlist.rs`); Enter on a focused row selects. +30 s, Restart and Skip section are buttons on the Playlist pane alone; the transport has Previous, Hold and Next. The palette's `Target` has commands, panes, layouts, scenes and presets, but no cue, fav slot, macro, Reset, Randomise or Save preset (UI_DESIGN section 25 lists them), and matches scenes on the title only while the library search also reads author and tags.
-- **Work:** Enter on a cue row jumps (or offers Jump and Play next); "Play next" sets the next cue without cutting; +30 s on the transport when a show is loaded; palette targets for cues, fav slots, macros and the control actions, and author and tags as lower-ranked match text.
+- **Work:** Left: "Play next" (a next cue set without cutting), which needs a clock change; palette entries for macros.
 - **Acceptance:** a Tab walk plus Enter that yields `JumpToCue`; palette rank tests for a cue and a tagged scene.
 
 ### U-24 Warnings stay until seen
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** In progress (#253, D881, 2026-12-18; review 2026-12-18): `warnings::Warnings` records every `say` and the context-rebuilt notice, the title bar shows "N warnings" until clicked, and a history of 30 is kept; unit tests cover it outliving the banner and a later notice, the acknowledgement and the bounded history.
 - **Priority and effort:** P1, M.
 - **Evidence:** `app.rs` keeps one notice for 12 seconds (`NOTICE_SECONDS`) and `say` overwrites it, so "Saved" replaces a warning. In `show/run.rs` a skipped cue only logs, a resumed or refused resume only logs (the show silently starts at cue 1 when the playlist's cue order, scenes or enabled flags changed since the last run), and a playlist whose every scene failed says it "has ended". The per-scene failures do reach the failure store and the library row.
-- **Work:** a persistent indicator with a count in the title bar for warnings that matter in a show (a skipped cue, audio lost, output lost, a refused resume), cleared by acknowledging; `say` becomes a queue with a history; notices for "Resumed at cue N", "the playlist changed, starting at the top (Jump to cue N)" and "nothing in this playlist can play".
+- **Work:** Left: the playlist's own notices are not wired: a skipped cue, "Resumed at cue N", a refused resume ("the playlist changed, starting at the top") and "nothing in this playlist can play", with their `tests/show.rs` cases.
 - **Acceptance:** tests that a failed cue raises an indicator that outlives 12 s and a second notice; `tests/show.rs` cases for the notice after a good and a refused resume and for a playlist with every scene missing.
 
 ### U-25 An interface size setting
@@ -362,31 +362,31 @@
 - **Acceptance:** the at-any-size shell tests (`nothing_is_painted_over_blackout_at_any_size`, `no_text_is_drawn_over_other_text_at_any_size`) pass at 125% and 150%.
 
 ### U-26 The side panel keeps six controls in view at 1366x768
-- **Status:** Open (review 2026-12-18; seen in real screenshots). Extends U-09.
+- **Status:** Done (#266, D924, 2026-12-18; review 2026-12-18). A short side panel gives the preview less room and folds the FAV row into Presets; the FAV-in-reach shell test now expects the fold below 1080p.
 - **Priority and effort:** P2, M.
 - **Evidence:** at 1366x768 with the Library open, the side panel's preview (366x206), transport and FAV row take about 400 px, leaving the Controls tab about 230 px: two rows and a cut third, with a scrollbar. UI_DESIGN says the essentials never scroll.
-- **Work:** cap the preview's height by the window's (`ui/side.rs`), or fold the FAV row into the tab bar below 800 pt.
+- **Work:** none left.
 - **Acceptance:** a shell test at 1366x768 with the Library open asserting at least six control rows fit the side Controls body.
 
 ### U-27 Settings rows speak one grammar
-- **Status:** Open (review 2026-12-18; seen in real screenshots). Follows D880.
+- **Status:** In progress (#261, D902, 2026-12-18; review 2026-12-18): Settings > Remote's fields share the 220 px width and the Network placeholder is shorter.
 - **Priority and effort:** P3, S.
 - **Evidence:** Settings > Audio's Reactivity and Audio speed sliders are the library's pill, gap and marker with a small dim value, where the Controls pane uses value bars. Settings > Remote's text fields are three widths (about 200, 200 and 100 px against Output's 220) and the Address placeholder is cut off. On Remote, Projectors, Mappings and Output a status pill with an info icon repeats what the switch beside it already says. Appearance uses the Presets tab's star icon, and its Reduce motion hint names an environment variable.
-- **Work:** the value-bar widget for settings sliders; `FIELD_WIDTH` for Remote's fields with Connect on its own line and a shorter placeholder; a status pill only when it says more than the control; another icon for Appearance and the variable moved to the docs.
+- **Work:** Left: the value-bar widget for the settings sliders; the status pill that repeats its switch; Appearance's star icon and the environment variable named in its Reduce motion hint; the layout test extended to Remote and the painted-pixel test.
 - **Acceptance:** the layout test that a field's right edge equals a dropdown's, extended to Remote; a shell test that a plain on/off row paints no pill; a painted-pixel test that a settings slider's fill reaches its marker.
 
 ### U-28 Empty states offer the next step, and show no phantom scrollbar
-- **Status:** Open (review 2026-12-18; seen in real screenshots).
+- **Status:** Done (#266, D924, 2026-12-18; review 2026-12-18). An Open library button on the empty Controls page, and the no-controls block no longer pushes the output controls under a blank viewport.
 - **Priority and effort:** P3, S.
 - **Evidence:** with no scene, the Controls page is an 840x560 card holding one 12 px sentence and no button, and the same "No scene playing" appears in four places. With a scene that has no controls, the pane shows a scrollbar thumb over the top 45% of its track beside empty content (`ui/inspector.rs`'s empty state).
-- **Work:** an "Open library" button on the empty Controls page and a shorter side-panel state; size the empty block to the area so no scrollbar shows.
+- **Work:** none left.
 - **Acceptance:** shell tests that the empty Controls page paints a button whose click opens the Library, and that a scene without controls gives content no taller than its viewport.
 
 ### U-29 The cue list and the time readout can be read from a metre away
-- **Status:** Open (review 2026-12-18; seen in real screenshots). Extends U-07.
+- **Status:** In progress (#267, D926, 2026-12-18; review 2026-12-18): a caption (SCENE TIME, REMAINING, ELAPSED, STARTS IN) over the transport time; cue rows are two lines with 12 pt meta and right-aligned length and clock columns.
 - **Priority and effort:** P3, M.
 - **Evidence:** a cue row is one line of about 11 px text with three time formats and no headers ("at 9:38 · 1:30 · fade-through-black 0:02 · Afternoon · 09:09:37"), the same size at 1920x1080; the list scrolls to NOW so the first cues sit above the fold behind "Disabled cues". The transport's time has no caption and its sign switches meaning (`-` remaining, `+` elapsed). A library card is marked PLAYING, but the card the NEXT slot names is not marked.
-- **Work:** a two-line cue row with a larger title and right-aligned duration and clock columns; a caption (REMAINING or ELAPSED) over the time; a NEXT badge on the library card.
+- **Work:** Left: the NEXT badge on the library card (`ui/browser.rs`).
 - **Acceptance:** shell tests that cue meta text is at least 12 pt at 1920x1080, a unit test of the caption per cue kind, and a card painting test for NEXT.
 
 ### U-30 The renderer line can be read whole and copied
@@ -397,10 +397,10 @@
 - **Acceptance:** a test that the full renderer string is reachable from the row and that Copy puts it on the clipboard.
 
 ### U-31 Several scenes at once into a playlist, and fav slots that ask before overwriting
-- **Status:** Open (review 2026-12-18; confirmed in code). Extends U-07.
+- **Status:** In progress (#267, D927, 2026-12-18; review 2026-12-18): a filled fav slot asks (a second press of the same slot stores) before Store replaces it; an empty slot still stores at once.
 - **Priority and effort:** P3, M.
 - **Evidence:** `ui/browser.rs` holds one `selected` scene and a drag carries one; Generate's pool is typed text. A click on an empty fav slot stores at once, and "Store the playing scene here" overwrites a filled slot with no question (`ui/presets.rs`).
-- **Work:** Shift and Ctrl multi-select in the browser, "Add N scenes after the cue", and "New playlist from these, from favourites, from the current search"; an overwrite of a fav slot asks, and a Stored notice offers Undo.
+- **Work:** Left: Shift and Ctrl multi-select in the browser, "Add N scenes after the cue" and "New playlist from these", and the Undo on the Stored notice.
 - **Acceptance:** shell tests that a multi-select plus Add yields N insert edits, and that overwriting a filled slot needs a second press.
 
 ### U-32 A second live slot: stage the next look, then mix it in
@@ -483,59 +483,59 @@
 - **Acceptance:** met: a fixture's pixel equals the engine's formula in both dialects; the cap is documented in `ssf.glsl` and the crate README.
 
 ### C-09 A scene's pictures, includes and startup preset stay inside what the operator chose
-- **Status:** Open (review 2026-12-18; the paths confirmed in code, the preset half plausible).
+- **Status:** Done (#259, D910, 2026-12-18; review 2026-12-18). `IMAGES` paths must be folder-relative; `#include` refuses rooted names and anything resolving outside the scene or search folders (symlinks and `..` followed), with a 1 MiB cap; a startup preset's media applies at load only when folder-relative.
 - **Priority and effort:** P1, S.
 - **Evidence:** `strobe-scene/src/scene.rs` `image_def` stores an `IMAGES` path unchecked, where pass sources and `MEDIA` go through `is_folder_relative`; `strobe-gfx/src/player.rs` then joins it to the scene's folder, and a join with an absolute or UNC path replaces the base. `include.rs` `resolve` joins any quoted name the same way. A downloaded scene can make a load read any local file or touch an SMB path, which on Windows can send the user's credentials hash to another host. A scene folder's own `presets/default.json` can name `camera:`, a live source or a UNC path as its media, and `startup_media` applies it at load with no question (D223 stores a chosen path as chosen, which is right for the operator's own choice).
-- **Work:** refuse an `IMAGES` path that is not folder-relative (or load it black with an asset problem, as a missing file is); in `resolve`, refuse a rooted name and keep `..` inside the scene's folder, a search folder or the including library's root; cap an included file's size. Honour a startup preset's media only when it is folder-relative, or ask once.
+- **Work:** none left.
 - **Acceptance:** `SceneDef::parse` tests that `../x.png`, a drive path and a UNC path are refused; `include.rs` tests (its scratch-folder helper) that an absolute include and an escaping `..` are left unexpanded while lygia's own `../` still works; a session test that a non-library scene's startup preset with `camera:` does not reach `startup_media`.
 
 ### C-10 A script slowed by the machine is not switched off for good
-- **Status:** Open (review 2026-12-18; plausible: the code is as described, how often real stalls hit it is unmeasured). D62 and D325 set the fault policy; neither considers a timeout caused by load.
+- **Status:** Done (#259, D911, 2026-12-18; review 2026-12-18). Over-budget frames are told from throws; three in a row pause the script (2 s, then 10 s) and retry; the banners get a Restart script button. A thrown error still disables (D911).
 - **Priority and effort:** P2, M.
 - **Evidence:** `strobe-script/src/host.rs` counts a wall-clock budget interrupt (4 ms) like a thrown error; three in a row (`MAX_CONSECUTIVE_FAULTS`) set `disabled` for the life of the scene. The Inspector's banner says "Reload the scene to run it again" and passes a no-op action, though `Session::restart_script` exists. A power-saving state, a window drag or a virus scan on an old laptop can cost three slow frames.
-- **Work:** tell "interrupted" from "threw"; for timeouts back off and retry (2 s, then 10 s) instead of disabling; a "Restart script" button on the Disabled and Faulted banners.
+- **Work:** none left in code. The 4 ms budget measured against real scripts on the T480 has not been done.
 - **Acceptance:** a `conformance.rs` test that three over-budget frames then a quiet one leave the script running, or bring it back after the back-off; a shell test that the banner's button restarts it. Measure the 4 ms budget against real scripts on the T480.
 
 ### C-11 Preset files: flushed before the rename, and no device names
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#259, D912, 2026-12-18; review 2026-12-18). Preset writes are synced before the rename, device names are refused and stale `.tmp` files are cleared.
 - **Priority and effort:** P3, S.
 - **Evidence:** `strobe-scene/src/preset.rs` `save` and `rename` write a temporary file and rename it with no `sync_all`, where the Editor's and the settings' writers sync first; a power cut seconds after a save can leave a short file over the old preset. `valid_name` accepts `CON`, `NUL`, `COM1` and the like, which Windows treats as devices even with an extension (`strobe-shadertoy`'s `names.rs` already guards them).
-- **Work:** one write-sync-rename helper in `strobe-scene`; refuse reserved device stems in `valid_name`; clear stale `.tmp` files when presets are listed.
+- **Work:** none left.
 - **Acceptance:** `preset.rs` tests that no `.tmp` is left after a save and a rename, and that `CON`, `nul.x`, `COM3` and `LPT9` are refused.
 
 ### C-12 A control named like a script global does not stop the script
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#259, D912, 2026-12-18; review 2026-12-18). A control named like an API, builtin or script function is not written as a global, with one warning.
 - **Priority and effort:** P3, S.
 - **Evidence:** `strobe-script/src/host.rs` `Globals::write` sets every scalar control as a global each frame, and `names.rs` `is_reserved` does not hold the script API's names. A slider called `update` replaces the script's `function update` with a number; `run` finds no function and the script stops with no fault. `print`, `inputs` and `uniforms` break in their own ways.
-- **Work:** skip writing a control whose name is an installed API name or an existing function global, with one warning; the control stays reachable through `setControl`.
+- **Work:** none left.
 - **Acceptance:** a `conformance.rs` test that a slider named `update` beside `function update(){ setUniform('u', 1) }` still publishes `u` and warns once.
 
 ### C-13 `scene.json` values of the wrong JSON type do not refuse the whole scene
-- **Status:** Open (review 2026-12-18; a compatibility question: what Synesthesia accepts here is unverified). With C-07 and Q6.
+- **Status:** In progress (#259, D912, 2026-12-18; review 2026-12-18): errors now name the control and the key. The Synesthesia probe is recorded as Q35 and S15; no lenient readers were added.
 - **Priority and effort:** P3, M.
 - **Evidence:** `strobe-scene/src/json.rs` types `DEFAULT`, `MIN`, `MAX` as numbers or number lists, `LABELS` as strings and pass flags as booleans, so `"DEFAULT": true`, `"LABELS": [1, 2, 4]`, `"MIN": "0"` or `"FLOAT": 1` fail the scene with serde's untagged-enum message. Elsewhere the loader is lenient (D196, D412, D704, D721).
-- **Work:** a probe scene with each form saved into Synesthesia (`tools/syn-probes`) to see what it accepts; lenient readers for the forms it does accept, each with one warning; an error that names the control and the key for the rest.
+- **Work:** Left: run the probe scene (`tools/syn-probes`) in Synesthesia 1.25.4 (S15), then add a lenient reader with one warning for each form it accepts.
 - **Acceptance:** the probe's result recorded in OPEN_QUESTIONS; `json.rs` tests that the accepted forms load with a warning and that `"DEFAULT": "x"` still fails, naming its control.
 
 ### C-14 Seeded `Math.random` for the harnesses
-- **Status:** Open (review 2026-12-18; confirmed in code). With C-05.
+- **Status:** Done (#259, D912, 2026-12-18; review 2026-12-18). A seeded `Math.random` and a `TIME`-derived `Date.now` for `--screenshot` or `STROBE_DETERMINISTIC`.
 - **Priority and effort:** P3, S.
 - **Evidence:** `Budget::seed` seeds only `randomizeControl` and `randomizeGroup`; the QuickJS context's own `Math.random` and `Date.now` are untouched, so a scene that randomises in its own script gives different frames on each corpus, forge or screenshot run (the library's script scene avoids `Math.random` for this reason).
-- **Work:** when the host is asked for determinism (the corpus, the forge, `--screenshot`), replace `Math.random` with a generator seeded from `Budget::seed` and derive `Date.now` from `TIME`; the app's live path keeps the default.
+- **Work:** none left.
 - **Acceptance:** a `conformance.rs` test that two hosts with one seed give the same stream and another seed a different one.
 
 ### C-15 A library scan says when it stopped early and skips staging folders
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#259, D912, 2026-12-18; review 2026-12-18). Dot-prefixed folders are skipped in the scans and a truncation is reported for scene folders.
 - **Priority and effort:** P3, S.
 - **Evidence:** `strobe-scene/src/load.rs` `walk` returns at 20,000 entries and `scan_deep` reports nothing, so a scene folder pointed at a big tree lists part of it with no reason given. `scan` and `walk` accept dot-prefixed folders, so an import's `.name.importing`, `.name.replaced` (kept when its delete fails, D600) and a copy's `.copying` list as duplicate scenes; only `watch.rs` skips them.
-- **Work:** return the truncation with the result and show it once ("scanned 20,000 entries, stopped: narrow the folder"); skip dot-prefixed names in both walks.
+- **Work:** none left.
 - **Acceptance:** `load.rs` tests that a tree over the limit reports truncation and that a `.x.replaced` folder holding `main.glsl` is not listed.
 
 ### C-16 A budget for a scene's render targets
-- **Status:** Open (review 2026-12-18; plausible: the missing check is confirmed, the failure depends on the driver). Follows D410.
+- **Status:** In progress (#262, D908, 2026-12-18; review 2026-12-18): load refuses more than 64 passes, or over 1 GiB of fixed-size pass targets at their worst storage format, naming the pass; passes sized from the output are not counted (the adaptive scaler governs them).
 - **Priority and effort:** P3, M.
 - **Evidence:** `strobe-gfx/src/player.rs` `pass_size` and `check_absolute_sizes` clamp each side to the texture limit and nothing sums the bytes or counts the passes; two 16384-square float double-buffered passes, or hundreds of passes (a program each), are accepted and fail late in the driver, or page a 2 GB laptop. `resize` and `restart` allocate the new targets while the old are alive, by design ("on failure the player is unchanged"), so a 4K float feedback scene peaks at twice its size on each adaptive step.
-- **Work:** at load, sum width x height x bytes x buffers over the passes and refuse past a budget by the pass's name, with a pass-count cap; for a footprint over a threshold, free before allocating on the restart paths.
+- **Work:** Left: the free-before-allocate half: the peak of a 4K float feedback scene on each adaptive `resize` or `restart` (old and new targets alive together) is unchanged.
 - **Acceptance:** a render test in the style of `a_literal_pass_larger_than_the_texture_limit_is_a_load_error_naming_it` for two huge float passes and for 100 passes.
 
 ## Epic I — Import and auto-controls
@@ -606,24 +606,24 @@
 - **Acceptance:** a render test with the app's default options: a buffer adding 1/4096 a frame still advances after 5000 frames; the goldens show `FULL_PRECISION` and `DOUBLE_BUFFER` only on feedback buffers and the four-buffer chain test's pixels are unchanged; the cost on the T480 recorded.
 
 ### I-11 Replace keeps what the user added, and never trades textures for black
-- **Status:** Open (review 2026-12-18; confirmed in code). With I-04.
+- **Status:** Done (#264, D919, 2026-12-18; review 2026-12-18). A Replace import keeps what the user added (presets, `TAGS`, the `IMAGE_PATH` picture and other files) and keeps the old textures when the re-import is offline or gets a 403.
 - **Priority and effort:** P1, M.
 - **Evidence:** `convert/write.rs` `swap_in` renames the old folder aside and deletes it whole: `presets/`, `TAGS`, the scene's picture and controls saved by Generate (D488) go with it, and the dialog says only that it "swaps its folder for a fresh import". I-08 and I-09 tell users to re-import to upgrade. `import_json` writes a Replace even when texture downloads failed, and never looks at the old folder's `images/`, so a re-import offline, or while the site answers 403, replaces working textures with black.
-- **Work:** carry `presets/`, `TAGS`, `IMAGE_PATH` with its file and user-added files into the staged folder before the swap, or keep the old folder outside the scan with a timestamp; seed the downloads from the old folder's `images/`, and refuse the Replace when a texture the old copy had is still missing; say in the dialog what is kept.
+- **Work:** none left.
 - **Acceptance:** a `tests/convert.rs` test: import, add a preset and tags, re-import with replace, both survive; a test that an offline Replace keeps its textures and adds no warning; an app test of the dialog's text.
 
 ### I-12 The converter's name aliases end with the pass
-- **Status:** Open (review 2026-12-18; confirmed by trace, not run).
+- **Status:** Done (#264, D920, 2026-12-18; review 2026-12-18). The converter's name aliases are `#undef`ed after the generated `renderMain`, so a shader with a local `vec2 _uv` compiles; one golden changes by a single `#undef PI` line.
 - **Priority and effort:** P2, S.
 - **Evidence:** `convert/shim.rs` emits `#define _uv strobe_user__uv` (and for `_xy`, `_uvc`, `RENDERSIZE` and the other assembler names) whenever the pass mentions the word, a local or a parameter included, and never undefines it; `strobe-scene/src/assemble.rs` then appends its epilogue, which assigns `_xy`, `_uv` and `_uvc`. A shader whose `mainImage` only has a local `vec2 _uv` fails to compile on the undeclared `strobe_user__uv`, though it runs on Shadertoy. The `name_collisions` fixture covers `PI` and `tanh` only.
-- **Work:** emit `#undef` for each alias after the generated `renderMain`.
+- **Work:** none left.
 - **Acceptance:** a fixture with `vec2 _uv`, `vec2 _xy` and `float RENDERSIZE` locals compiles and renders in both dialects.
 
 ### I-13 Import housekeeping: bad cache entries, renamed shaders, the CLI's default folder
-- **Status:** Open (review 2026-12-18; confirmed in code; the clock and macro-scan parts are nits).
+- **Status:** In progress (#264, D921, 2026-12-18; review 2026-12-18): texture signature check on download and on a cache hit, an earlier import keeps its folder under a new title, `strobe-import --out` is required, and `reads_in_const` uses a worklist.
 - **Priority and effort:** P3, S each.
 - **Evidence:** `acquire/assets.rs` `check` refuses only an empty body or one starting with `<`, and a cache hit is not checked, so a captive portal's 200 answer is cached under the texture's URL for good and every shader using that texture reads black. The folder is `slug(title)-id` and Exists is keyed on the folder, so a shader its author retitled imports as a duplicate. `strobe-import --out` defaults to the tracked `scenes/` folder, against D547. `reads_in_const` re-scans every `#define` to a fixpoint, super-linear in their count on a pass that mentions `iSampleRate`. The host import clock steps by differences of the f32 scene time, so its steps jitter by one ulp many hours in (no drift; I-08's test checks the average only).
-- **Work:** require a PNG or JPEG signature on download and on a cache hit, deleting a bad entry; find an existing import by its `SOURCE` id before choosing a folder; default `--out` to the app's imports folder or require it; propagate macros with a worklist; step the clock by the frame's `dt`.
+- **Work:** Left: stepping the host import clock by the frame's `dt` (a nit; no drift).
 - **Acceptance:** tests that a JSON body is refused and a poisoned cache file refetched; that the same id under a new title raises Exists for the old folder; that the CLI's default is not `scenes`; that 20,000 chained defines convert in under a second.
 
 ### I-14 `iMouse` as Shadertoy gives it, with a control behind it
@@ -706,10 +706,10 @@
 - **Acceptance:** a test switches live to synthetic to live an hour in and checks every clock moves less than a frame's step across each switch, the beat offset is whole, and the bars do not move.
 
 ### P-10 A cue's +30 s survives a playlist edit and a restart
-- **Status:** Open (review 2026-12-18; confirmed in code). D433 and D434 cover hold and warm-up across an edit, not the extension.
+- **Status:** Done (#254, D887, 2026-12-18; review 2026-12-18). `ResumePoint` has an optional `extend`; `restore_lenient` hands it to `begin_cue`, which counts it before clamping the offset, and it applies only when the point lands on the same cue. A clock test and `an_extended_cue_is_not_ended_by_an_edit_to_the_playlist` cover it.
 - **Priority and effort:** P1, M.
 - **Evidence:** `show/run.rs` `replace_playlist` builds a new `PlaylistClock` from `resume_point()`, which has no extension; `strobe-playlist/src/clock.rs` `begin_cue` zeroes the extension and clamps the offset to the cue's base length. A 2:00 cue extended twice and 2:30 in ends on the first tick after any edit in the Playlist pane or an external save, mid-song, and the same after a crash and resume.
-- **Work:** an optional `extend` in `ResumePoint` and its file; `begin_cue` applies it before the clamp; `replace_playlist` and `restore_lenient` pass it.
+- **Work:** none left.
 - **Acceptance:** a clock test: extend twice, save the point, restore into a new clock, still playing 10 s later; a `tests/show.rs` test that `replace_playlist` on an extended cue does not end it.
 
 ### P-11 Next during a crossfade does not pop
@@ -720,10 +720,10 @@
 - **Acceptance:** a headless test that presses Next at progress 0.4 and bounds the mean pixel difference between the frames before and after.
 
 ### P-12 A restart returns to the show as it was: lenient resume, blackout and hold
-- **Status:** Open (review 2026-12-18; confirmed in code). D452 keeps "no `--playlist`, no playlist" and that stands; this is about what a resume restores.
+- **Status:** Done (#254, D889, D890, 2026-12-18; review 2026-12-18). The resume point also saves `scene`, `blackout` and `held` as optional keys; `restore_following` finds the cue by scene on an identity mismatch (the same position first, else the nearest) and `start::plan` uses it; `restore_lenient` re-applies blackout and hold. Tests: the `resume.rs` round trip with an old file, clock tests, and a show test that a blacked-out resume reports blackout on its first frame.
 - **Priority and effort:** P1, M.
 - **Evidence:** the resume point holds the playlist's identity, section, cue, pass and offset. The identity hashes the name, the sections and each cue's scene and enabled flag, so swapping one scene at the venue refuses the resume and the show starts at cue 1 (told only to the log, U-24). Blackout and hold are not saved: a machine that crashes while blacked out between sets comes back showing the scene to a dark room.
-- **Work:** on an identity mismatch, follow the saved cue by its scene name where it still exists; save `blackout` and `held` in the resume file as optional keys and apply blackout before the first presented frame; optionally the active session's control targets with the same writer.
+- **Work:** Left: the optional "control targets" of the active session are not saved.
 - **Acceptance:** a `resume.rs` round trip with the new keys; a headless test that a show resumed from a blacked-out point presents a black first frame; a test that a one-cue edit still resumes at the same cue.
 
 ### P-13 Unsaved playlist edits survive a crash, and Save keeps the previous file
@@ -734,38 +734,38 @@
 - **Acceptance:** a file test that two saves leave the first in `.bak`; a show test that 30 s after an edit the autosave parses to the edited playlist and a restart offers the recovery.
 
 ### P-14 Previous and Restart work after the last cue
-- **Status:** Open (review 2026-12-18; confirmed in code). D670 revives an ended playlist by a jump only.
+- **Status:** Done (#254, D888, 2026-12-18; review 2026-12-18). The clock remembers the last cue and pass at `end()`; Previous and Restart replay it from its start (not if it has since failed). A clock test covers both after Next on the last cue.
 - **Priority and effort:** P3, S.
 - **Evidence:** `previous_cue` and `restart_cue` return false unless the clock is playing, and the resume point is cleared when the playlist ends, so a stray Next on the last cue of a set cannot be taken back from a MIDI pad or the keyboard.
-- **Work:** remember the last index and pass at `end()` and let Previous and Restart revive from them; keep the resume point a few seconds past the end.
+- **Work:** Left: keeping the resume file a few seconds past the end is not done.
 - **Acceptance:** clock tests: Next on the last cue then Previous plays it again; Next then Restart replays it.
 
 ### P-15 A note on a cue
-- **Status:** Open (review 2026-12-18; a feature). Extends U-07.
+- **Status:** In progress (#254, 2026-12-18; review 2026-12-18): `Cue.note`, uninherited, parsed and written, with the write round-trip test.
 - **Priority and effort:** P3, M.
 - **Evidence:** `strobe-playlist`'s `Cue` has no note, and `RawCue` refuses unknown keys, so `note = "..."` is a parse error; a TOML comment is kept by a save but never shown.
-- **Work:** an optional, uninherited `note` on a cue, written by `write.rs`, shown on the cue card and beside NEXT in the transport, and sent to the phone page.
+- **Work:** Left: drawing the note on the cue card and beside NEXT in the transport, sending it to the phone page, and the shell test.
 - **Acceptance:** a parse and write round trip, and a shell test that the note is drawn.
 
 ### P-16 A feedback host's name is looked up off the UI thread
-- **Status:** Open (review 2026-12-18; confirmed in code). With P-05.
+- **Status:** Done (#260, D915, 2026-12-18; review 2026-12-18). Host names are resolved off the caller's thread, the note updates when the lookup ends and an unchanged host is skipped.
 - **Priority and effort:** P2, S.
 - **Evidence:** `strobe-io/src/feedback.rs` `target()` calls `to_socket_addrs()`, a blocking lookup, from `FeedbackOut::configure`, which `Action::SetOsc` runs on the UI and frame thread for any change to an OSC row, and again at start. A tablet's name that does not answer stalls the window and the output for seconds. An address literal does no lookup.
-- **Work:** resolve on the feedback sender's thread and report the result to the Mappings pane; skip the lookup when the host and port did not change.
+- **Work:** none left.
 - **Acceptance:** a test with a resolver that sleeps 3 s: `set_osc` returns within 50 ms and the note updates when the lookup ends.
 
 ### P-17 A controller that connects late gets its lights, and a busy port is retried
-- **Status:** Open (review 2026-12-18; the feedback half confirmed in code, the retry half plausible and by a documented choice). With P-04 and P-05.
+- **Status:** Done (#260, D913, 2026-12-18; review 2026-12-18). The sender resends on `DeviceFound`, retries a failed output port every 10 s, and a scripted-backend test covers it.
 - **Priority and effort:** P1, S.
 - **Evidence:** `MidiDiffer` marks a value sent when it queues it, `midi_out` quietly drops a message for a device with no open port, and `Status::DeviceFound` only logs (`resend_all` runs only when the sender starts). A controller powered on after Strobe, or replugged mid-show, stays dark until each control happens to change. A port that failed to open because another program held it is skipped until a replug or Rescan.
-- **Work:** on `DeviceFound`, resend that device's mapped values; un-mark a value dropped for want of a port; retry a failed port every 10 s or so, logging at debug.
+- **Work:** none left.
 - **Acceptance:** a `remote.rs` test that `DeviceFound` after a settled differ re-emits every mapped value; a scripted-port test that a second open succeeds without a replug.
 
 ### P-18 Audio device changes: levels within a second, no frozen frame, more formats, a fresh list
-- **Status:** Open (review 2026-12-18; plausible: each traced, their size depends on the devices). With R-01.
+- **Status:** In progress (#260, D913, 2026-12-18; review 2026-12-18): `Analyzer::rebase_gain` on a new device; a decayed frame is published before a blocking open (instead of opening on a helper thread, since cpal streams are thread-bound); fallback through `supported_input_configs`; I24, I8 and U8 are read.
 - **Priority and effort:** P2, M.
 - **Evidence:** the analyser's `rms_peak` and `flux_peak` (10 s decay) are not rebased when the device changes, so a source 20 dB quieter reads near a tenth for about 25 s (D328 keeps the clocks and the tempo on purpose and says nothing of the gain). `device::open` runs inline in the capture worker before `analyze` and `publish`, so a slow or failing open (retried every 2 s) freezes the last published frame, a bass level included, instead of letting it decay. Only `default_input_config()` is tried, and a sample format outside F32, F64, I16, I32 and U16 fails without looking at the device's other configurations. The device list is read at start and on Refresh only.
-- **Work:** `Analyzer::rebase_gain()` on a successful open of another device; publish a decaying frame before an open, or open on a helper thread; fall back through `supported_input_configs()`; refresh the list when Settings > Audio opens and when capture fails.
+- **Work:** Left: refreshing the device list when Settings > Audio opens and when capture fails (the Settings half), and its shell test.
 - **Acceptance:** an analyser test: loud kicks, rebase, a tone at -30 dB reads above 0.5 within a second with the beat clocks continuous; a worker test that frames published during a one-second open decay; a unit test of the format choice; a shell test that opening the page refreshes once.
 
 ### P-19 Encoders, 14-bit faders, velocity and pressure
@@ -776,24 +776,24 @@
 - **Acceptance:** engine tests: ten `+1` messages in one frame move a slider ten steps; `CC1=64, CC33=127` reads 0.5039; a note at velocity 64 drives a slider to 0.504 in velocity mode.
 
 ### P-20 Tempo from MIDI clock
-- **Status:** Open (review 2026-12-18; confirmed absent, no decision). With P-02.
+- **Status:** In progress (#260, D915, 2026-12-18; review 2026-12-18): `strobe_io::clock::ClockTracker`, a tested tracker that turns 24 ticks a beat into a tempo and a running state.
 - **Priority and effort:** P3, M.
 - **Evidence:** `strobe-io/src/message.rs` drops the real-time bytes (clock, start, stop) on purpose, to protect the queue; tempo comes from audio analysis or tap only, so a DJ mixer or a sequencer that sends clock cannot lock the beat.
-- **Work:** count clock ticks in the MIDI callback itself (24 a beat), derive the tempo and running state over a short window, publish it about ten times a second, and offer it as a tempo source in Settings > Audio. Ableton Link is a separate decision.
+- **Work:** Left: feeding it from the MIDI callback, publishing the tempo, and a tempo source in Settings > Audio.
 - **Acceptance:** a unit test feeding 24 ticks a beat at 128 BPM reads 128 within 0.3, and stop clears it.
 
 ### P-21 Moving two controls at once does not flood the log
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#260, D914, 2026-12-18; review 2026-12-18). The activity log folds per source over the last eight lines, builds the description only for a new line and logs at trace.
 - **Priority and effort:** P3, S.
 - **Evidence:** `strobe-app/src/remote.rs` `Activity::note` folds a message only into the previous line; two faders moved together alternate, so each event builds two strings and writes an info line, about 120 a second.
-- **Work:** fold per source over the last few sources, build the description only for a new line, and log at trace.
+- **Work:** none left.
 - **Acceptance:** beside `the_activity_log_folds_a_sweep_into_one_line_and_is_bounded`: 100 alternating messages on two CCs give two lines.
 
 ### P-22 Choosing input channels, and an audio delay
-- **Status:** Open (review 2026-12-18; features, confirmed absent). With R-01.
+- **Status:** In progress (#260, D914, 2026-12-18; review 2026-12-18): `ChannelPick` downmix (one channel or a pair) and `Capture::set_channels`.
 - **Priority and effort:** P3, M.
 - **Evidence:** `strobe-audio/src/capture/device.rs` averages every channel to mono, so the programme on inputs 1-2 of an 8-channel interface is diluted fourfold and an inverted pair cancels; Settings > Audio has no channel or trim. Nothing can delay or advance the audio's effect against the picture for a delayed PA or a capture chain (the beat grid's latency is a fixed 30 ms).
-- **Work:** a saved channel choice per device (one channel or a pair) used by the downmix; an "Audio sync" setting of about plus or minus 200 ms (a short queue of published frames for delay, a beat-grid shift for advance).
+- **Work:** Left: the channel choice in Settings > Audio, saved per device, and the audio delay ("Audio sync") with its `frame_at` test.
 - **Acceptance:** a downmix test with a six-channel buffer and a chosen pair; a test that `frame_at` returns the frame from `now - delay` without allocating.
 
 ### P-23 `hold_on` and `hold_off`
@@ -920,31 +920,31 @@
 - **Dependencies:** the Vive Pro, SteamVR and Khronos's `openxr_loader.dll`.
 
 ### M-09 A Spout or NDI sender that failed comes back by itself
-- **Status:** Open (review 2026-12-18; confirmed in code). D570 says the host reopens a failed sender after a backoff; nothing does.
+- **Status:** Done (#252, D891, 2026-12-18; review 2026-12-18). A Spout, clean-feed or NDI sender that is down is opened again on a 1 s doubling to 30 s backoff (`strobe_output::Backoff`) from `Sharing::frame` on the render thread; only the change of state is said, and receivers are recounted on recovery. Tests: the schedule, and a fake sink that fails three opens then recovers (retries at 1, 3, 7 and 15 s).
 - **Priority and effort:** P1, M.
 - **Evidence:** `strobe_output::Output::reopen` has no caller outside its tests; `strobe-app/src/output.rs` `Sharing::apply` opens a sender only when the asked name or options change, and a failed open is not retried either. One failed send after a resize or a driver blip, or a start before the network is up, leaves the feed to the mixer or OBS dead for the night with one line in Settings, while the show plays on.
-- **Work:** a per-sender backoff (1 s doubling to 30 s) in `Sharing`: when the sender is down and its time has come, open it again (Spout on the render thread with the context current), clear the note and say "back" once.
+- **Work:** none left in code. The real check on LIGHTNING (killing and restoring the NDI runtime's reach) has not been done.
 - **Acceptance:** an `output::tests` case with a sink that fails N times: reopened on the schedule, said once, receivers counted again; then a real check on LIGHTNING by killing and restoring the NDI runtime's reach.
 
 ### M-10 The pointer is hidden on the output
-- **Status:** Open (review 2026-12-18; confirmed absent).
+- **Status:** Done (#252, D891, 2026-12-18; review 2026-12-18). `pointer::Pointer` hides the pointer over the output while fullscreen and after 2 s idle when windowed; moves still reach the scene's mouse. Tested on a fake window.
 - **Priority and effort:** P1, S.
 - **Evidence:** nothing in the app calls `set_cursor_visible`; a pointer resting where the fullscreen output opens, or dragged across to the projector, is drawn on the audience's picture.
-- **Work:** hide the cursor over the output while fullscreen, or after two seconds without movement, and keep delivering its moves to the scene's mouse.
+- **Work:** none left in code. The check on a second display has not been done.
 - **Acceptance:** a test of the hide rule on a fake window; a check on a second display.
 
 ### M-11 A test card for setting up a projector
-- **Status:** Open (review 2026-12-18; a feature, confirmed absent). Keystone, corner pin and edge blend are absent too and are a larger, later decision.
+- **Status:** In progress (#252, D892, 2026-12-18; review 2026-12-18): `strobe_gfx::TestCard` (grid, corner marks, 16:9 and 4:3 frames, a 16-step ramp, a moving bar) as its own pass into its own target, with render tests at known pixels in both dialects and the input picture untouched.
 - **Priority and effort:** P2, M.
 - **Evidence:** no test pattern, grid or bars exists outside test fixtures; focus, corners, aspect and overscan are set up today on whatever scene is playing.
-- **Work:** a built-in output test card (grid, corner marks, 16:9 and 4:3 frames, a grey ramp, a moving bar) on a command and a key, drawn over the final picture so Spout and NDI carry it and the clean feed does not; then decide whether a four-corner warp in the post stage earns its place.
+- **Work:** Left: a command and a key for it in `app.rs`, drawing it over the final picture so Spout and NDI carry it and the clean feed does not (the Pictures swap), and a look on a real projector; then the decision on a four-corner warp.
 - **Acceptance:** a render test of known pixels (corners, ramp steps) in both dialects, with the clean feed untouched.
 
 ### M-12 Sharing keeps the machine awake, and NDI's rate matches what it says
-- **Status:** Open (review 2026-12-18; plausible: traced, the effect depends on the power plan and the receiver). D556 predates sharing.
+- **Status:** Done (#252, D891, 2026-12-18; review 2026-12-18). `KeepAwake::follow(fullscreen, sharing)` holds one request for either reason and logs which; NDI with no cap paces at the advertised 60 fps with fixed deadlines, so 144 Hz at 60 packs about 60.
 - **Priority and effort:** P3, S.
 - **Evidence:** `KeepAwake::follow` holds the display request only while the output is fullscreen, so a windowed or hidden output that feeds Spout or NDI can idle to sleep mid-set. `NdiSender::open` advertises 60 fps when the cap is 0 while the app sends at the display's rate, 75 or 144 on such outputs.
-- **Work:** hold the request while sharing is active and log what holds it; with no cap, send at the advertised rate or advertise the measured one, and show it in the status line.
+- **Work:** none left.
 - **Acceptance:** an `awake` test that sharing with a windowed output holds one request; the synthetic-clock test extended: no cap on 144 Hz gives about 60 packs a second.
 
 ## Epic L — LAN remote and PWA
@@ -1005,31 +1005,31 @@
 - **Acceptance:** a click shows on the controller within about 80 ms on wired or good Wi-Fi; an idle host sends under 1 KB a second; the host's show keeps its frames while controlled, as with no controller.
 
 ### L-12 The phone page never sends into a dead link or calls it "Sent"
-- **Status:** Open (review 2026-12-18; plausible: the page's code is confirmed, late delivery depends on the browser and the network). Refines D253's 12-second stale rule. With L-07.
+- **Status:** Done (#251, D894, 2026-12-18; review 2026-12-18). The page refuses taps into a stalled link, shows no optimistic "Sent", toasts "no answer", pings every 2 s with a 5 s stale limit, dims when stale, and arms then confirms Skip section and Forget.
 - **Priority and effort:** P1, M.
 - **Evidence:** `controller.html` `send()` checks only that the socket is open and the click handler shows "Sent" at once; the stale mark comes after 12 s of silence with a ping every 5 s, and on becoming visible again the page reconnects only when it has no socket. Taps during a six-second Wi-Fi stall are buffered and can all arrive together: three Nexts at once, or a Skip section. Once disconnected, only buttons with `data-command` or `data-act` are disabled: preset and macro buttons stay live and do nothing silently, and the scene, time and BLACKOUT state keep their last values undimmed. Skip section is one tap, and Forget this device (36 px, beside Install) drops the token with no question.
-- **Work:** refuse to send when `bufferedAmount` is not zero or nothing was heard for 3 s; show "Sent" only on the `command_result`, and "No answer from Strobe" after 1.5 s; ping every 2 s with a 5 s stale limit; treat a wake after 3 s of silence as stale and reconnect; dim the whole page with "last seen N s ago" and toast "Not connected" on a tap; arm-then-confirm for Skip section and Forget, at 44 px.
+- **Work:** none left in code. The acceptance's real phone walked out of Wi-Fi range has not been done.
 - **Acceptance:** a Node WebSocket harness with a black-holed server: no frame is written after the stale mark and the toast says no answer; page tests that a tap while closed toasts and that Skip section needs a second tap. Then a real phone walked out of Wi-Fi range.
 
 ### L-13 Two faders at once do not disconnect the phone
-- **Status:** Open (review 2026-12-18; confirmed in code). With L-04.
+- **Status:** Done (#251, D894, 2026-12-18; review 2026-12-18). A paired client over its rate gets Busy and keeps its connection (an unpaired one is still closed with 1008); the page sends all faders from one queue at 8 a second.
 - **Priority and effort:** P1, S.
 - **Evidence:** each fader on the phone page sends every 125 ms, eight a second; an authenticated phone's bucket refills at 10 a second with a burst of 20, and `session.rs` `spend()` closes the socket with 1008 when it is empty. Two thumbs on Master and Brightness send 16 a second, and with pings and picture requests the page drops to "Disconnected" after about three seconds, mid-gesture.
-- **Work:** one page-level sender for all faders capped at eight a second in total, newest value per fader; on the host, an authenticated client over its rate gets Busy and a dropped message, not a close (the close stays for the unauthenticated).
+- **Work:** none left.
 - **Acceptance:** a `tests/server.rs` case: an authenticated client sending 16 `act` messages a second for 6 s stays connected; `a_flood_is_cut_off` still holds for an unpaired client.
 
 ### L-14 One device cannot hold every connection slot
-- **Status:** Open (review 2026-12-18; confirmed in code). With L-04; D252 states the limit of eight, not this.
+- **Status:** Done (#251, D894, 2026-12-18; review 2026-12-18). A per-address cap on unpaired connections, with eviction of the oldest.
 - **Priority and effort:** P2, M.
 - **Evidence:** `server/mod.rs` `accept_loop` counts eight connections in all with no per-address cap; a silent socket holds a slot for 5 s and one that says hello and pings for 120 s without ever pairing. A guest laptop on the venue's Wi-Fi looping connects keeps the operator's phone at 503.
-- **Work:** a per-address limit of about three; evict the oldest unauthenticated connection instead of refusing a newcomer; keep some slots for authenticated sessions; a shorter wait before hello.
+- **Work:** none left.
 - **Acceptance:** `tests/server.rs`: one address opens eight silent sockets and a paired client from another is still served; one address cannot hold more than its limit.
 
 ### L-15 Token rotation tolerates two pages of one phone
-- **Status:** Open (review 2026-12-18; plausible and narrow: it needs the two `paired` answers to be stored out of order). With L-03.
+- **Status:** Done (#251, D894, 2026-12-18; review 2026-12-18). Two unused rotation tokens are kept.
 - **Priority and effort:** P3, S.
 - **Evidence:** `clients.rs` `authenticate_at` replaces the pending next token on every authentication, and the existing test asserts that an unused one is replaced. A home-screen app and a browser tab share one stored token; reconnecting together after a wake, the page that stores last can hold a token that is neither current nor pending, is refused, clears its tokens and needs approval again mid-show.
-- **Work:** keep two or three unused next digests per client and retire the older when one is used, or do not mint a new one while one issued in the last minute is unused; the page ignores an older token arriving through the `storage` event.
+- **Work:** none left.
 - **Acceptance:** a `clients.rs` test: authenticate twice with one token, then with the first rotated token, and succeed.
 
 ### L-16 The phone's lists hold still, and a jump names the list it was read from
@@ -1047,31 +1047,31 @@
 - **Acceptance:** a shell test with one waiting request in Perform; a banner text test for a duplicate name.
 
 ### L-18 Remote housekeeping: revoke and stop off the frame, one write per frame, fair discovery, timed taps
-- **Status:** Open (review 2026-12-18; confirmed in code; each small).
+- **Status:** In progress (#251, D894, 2026-12-18; review 2026-12-18): a per-source discovery limit beside the global one, and a small WebSocket frame in one write.
 - **Priority and effort:** P3, M in all.
 - **Evidence:** `Lan::revoke`, `revoke_all` and turning desktop access off save the client store on the calling thread (a sync, with up to ten 20 ms retries on Windows), and `Lan::stop` joins the accept thread and the discovery responder inline, where `follow_address` already hands the same teardown to a thread: a click mid-show can cost the output 100 to 300 ms. `server/ws.rs` `write_frame` writes the header and the payload separately with Nagle off, two segments a message on a 60-a-second paint stream. `discovery.rs` answers from one budget of 20 replies a second for every asker, so one flooding device empties everyone's host list. A phone's tap tempo is timed by when the host's frame reads it, so Wi-Fi jitter of tens of milliseconds bends the tempo.
-- **Work:** apply a revoke in memory and save on a background thread; tear the listener down on a thread in `stop`; one buffered write for a small frame; a per-source reply limit beside the global one; an optional page-clock time on `tap_tempo`, used for the intervals.
+- **Work:** Left: revoke and stop off the frame (`Lan::revoke`, `revoke_all`, turning desktop access off and `Lan::stop` still run on the calling thread), and a phone-clock time on `tap_tempo`.
 - **Acceptance:** a `lan.rs` test that revoke returns while the save lock is held (the style of `the_control_window_does_not_wait_for_the_client_list_to_reach_the_disk`); a `ws.rs` test that a small frame is one write; a discovery test that a second source is answered during a flood; a test that taps 500 ms apart on the phone's clock read 120 BPM whatever their arrival times.
 
 ### L-19 The swallowed second drag: three experiments, and the keyboard after a row
-- **Status:** Open (review 2026-12-18; the drag is unexplained, see L-11; the keyboard loss is plausible by trace).
+- **Status:** In progress (#265, D916-D918, 2026-12-18; review 2026-12-18): reproduced headlessly. A tap on a value bar opens its number entry after 0.3 s, and while open the bar ignored every drag until focus left the field; a press on the bar outside the field now closes it. The other two experiments (rows replaced between drags, a whole gesture in one pass) and the keyboard after a row press did not reproduce, so nothing was changed for them and tests pin them.
 - **Priority and effort:** P1, S for the experiments.
 - **Evidence:** traced, a press on a drawn row is decided per press and egui clears a stuck drag at the next release, so a state that lasts "until a click elsewhere" must live in a widget or in focus. Candidates, most testable first: (a) the row stops being drawn or its bank copy is rebuilt around the first edit (`rows_for` wants an exact revision when not carried; `draw_row` returns false when the bank or target is missing), so the press goes to the host instead: #249's debug lines log exactly this; (b) the value bar's number entry (`ui/controls.rs`): a press and release within 6 px and 0.8 s opens a text field 0.3 s later and drags are ignored while it is open, ending only when it loses focus; a true drag cannot open it, so this fits only if a tap landed on the row, but no test taps a row and waits; (c) a press, a long move and a release inside one of the viewer's 33 ms or 500 ms passes gives egui no drag; (d) the focus rule below. Separately, a press on a row does not ask for focus on the picture (`desktop.rs` `interact`), egui drops the picture's focus, `Input::Reset` goes to the host, and keys typed afterwards are not forwarded until a click on the picture: nudge a slider, then type in the host's library search, and the keys vanish.
-- **Work:** run the third two-machine pass with #249's logging before changing anything. Add a test that taps a row, waits 0.35 s, then drags (expected to fail if (b) is real) and a debug log when number entry opens and closes; log the events and frames between a press and its release on a row; a hotkey that dumps the dragged id, the focused id, whether number entry is open, the layer under the pointer and whether a button is down. Give the picture its focus back when a row press ends and no row field wants the keyboard.
+- **Work:** Left: the two-machine confirmation (L-11, run 3, with #249's logging) that the fix is the swallowed drag the operator saw; the keyboard-after-a-row case, which did not reproduce.
 - **Acceptance:** the cause named in L-11 from a log or a failing test, then a test that holds it fixed; a test in the style of `a_second_drag_on_a_row_moves_it_as_the_first_did`: a row press, then a key, and the key reaches the host.
 
 ### L-20 A desktop session survives a scroll burst, a slow link and a flapping host
-- **Status:** Open (review 2026-12-18; the scroll overflow confirmed in code, the other two plausible). Candidates for L-11's two unexplained drops, which D879's logging should now name.
+- **Status:** In progress (#265, D916, D917, D918, 2026-12-18; review 2026-12-18): the host sums a run of scroll events with the same modifiers, so 500 scrolls fit under the 128-slot queue; the scene preview times each write and backs off its rate on a slow link, never the session; the controller's retry count restarts only after a session that lived 30 s.
 - **Priority and effort:** P1, M.
 - **Evidence:** `strobe-remote/src/desktop.rs` `submit` merges only consecutive pointer moves (D726); every wheel event takes one of 128 slots, the host drains once per control-window frame, and the 129th event ends the lease, so scrolling the library through a one-second host hitch (a scene compile) drops the session. `push_paint` and `push_desktop_preview` write blocking with a 2 s timeout that ends the session, and the preview (a 384 px JPEG every 100 ms while the picture changes) has no feedback from the link; it has never been run across routed Wi-Fi, where L-11's runs predate it. In the controller's `work()`, the retry count returns to 1 whenever a session showed a picture, so a host that drops each session after its first frame is redialled every second without end, a whole frame each time.
-- **Work:** sum consecutive scroll events with the same modifiers, clamped as `valid_inputs` allows; time each preview write and halve the preview's rate or stop it, never the session, when writes are slow; a longer timeout or a partial-write buffer for paint frames; reset the retry count only after a session that lived 30 s. On the next two-machine run, read both logs for "not reading", "too many messages", "desktop input refused" and "peer closed", with the preview off and then on.
+- **Work:** Left: a timeout-ended preview write still ends the session; the paced-write server test with a real slow reader (the pacer has a unit test); reading both logs on the next two-machine run (L-11).
 - **Acceptance:** a `strobe-remote` test that 500 scrolls are accepted with the queue under 128; a `tests/server.rs` case with a slow reader that keeps its session and loses preview frames; a schedule test that five two-second sessions give growing waits and an approved controller stops after ten. L-11's "idle under 1 KB a second" stated as measured with the preview off.
 
 ### L-21 The controller bounds what a host sends it
-- **Status:** Open (review 2026-12-18; confirmed in code; the clipboard part is D275's rule read strictly). Follows D874.
+- **Status:** Done (#265, D916, 2026-12-18; review 2026-12-18). The controller drops an invalid layout, caps banks and controls, caps path points and mesh sizes, and opens the clipboard window only after Copy, Cut or a command chord.
 - **Priority and effort:** P2, S.
 - **Evidence:** on the controller, a `DesktopLayout` message's rows go into the view without `ControlLayout::valid()` or the row cap, which only the host applies to itself; the bank count of `DesktopControls` is unbounded; a path piece's point count is bounded only by the whole message's size. The controller draws a widget per row each frame, so whatever answers at the address typed in (plain HTTP, the host is not authenticated to the controller) can stall the controller's own show. The host may set the controller's clipboard for 3 s after any input batch, pointer moves included, so in practice whenever the pointer is over the picture.
-- **Work:** drop an invalid layout and cap rows and banks on receipt; cap points per path and indices per mesh in `Canvas::apply`; open the clipboard window only after a batch with Copy, Cut or a key press with the command modifier.
+- **Work:** none left.
 - **Acceptance:** a test that a layout of 100,000 rows with NaN rectangles draws nothing within a time bound; a worker test that a clipboard message after moves alone is ignored.
 
 ### L-22 Desktop remote polish: the host's cursor, mixed DPI, fewer wake-ups
@@ -1082,24 +1082,24 @@
 - **Acceptance:** a paint round-trip test that the cursor survives; a screenshot pair at 1.0 and 1.5 scale; host CPU and wake-ups over ten controlled idle minutes against the baseline in BENCHMARKS.md.
 
 ### L-23 Projector power: On waits out the whole cool-down, on PJLink and on the fallback
-- **Status:** Open (review 2026-12-18; the wait budget confirmed in code, the fallback plausible: it has never switched a real unit, L-09).
+- **Status:** Done (#257, D904, 2026-12-18; review 2026-12-18). `set_power` waits out a transition for `wait_timeout` (not the 90 s retry budget), NTCONTROL busy and ER401 answers are retried, and the budgets start once the unit lock is held. Tests with scaled fakes: one power command after a cool-down longer than the retry budget, an NTCONTROL unit that answers ER401 for a while, and a transition that never ends.
 - **Priority and effort:** P1, S.
 - **Evidence:** `strobe-projector/src/unit.rs` `set_power` waits while the unit is in transition against `retry_budget` (90 s) and then fails with "still cooling after 90s; not sending power command", though the PT-DZ6700 cools for about 172 s and a 300 s `wait_timeout` exists for after the command. Off, then On half a minute later, shows "working" for 90 s and fails; the operator must press again. It is a safe refusal: no command is sent. Over NTCONTROL, `power_code` reads only on or off, so cooling reads as off, and `with_retry` does not retry the fallback's busy or warming errors, so the wait is skipped there.
-- **Work:** use `wait_timeout` for the transition wait and keep 90 s for refused retries, or queue "on when cooled" and show the expected end in Settings and on the page; retry NTCONTROL's busy and transition errors as PJLink's are.
+- **Work:** none left in code. No real unit has been switched (L-09).
 - **Acceptance:** `unit` tests with a fake that cools longer than the retry budget (scaled timings): `set_power(true)` succeeds after the cool-down with exactly one power command; a fake NTCONTROL unit that answers "transition" for N seconds is waited out.
 
 ### L-24 The projector page: a session that cannot be cracked offline, a throttle, a safe audit log
-- **Status:** Open (review 2026-12-18; confirmed in code). D516 chose the hash cookie and plain HTTP; the throttle and the audit flood are new.
+- **Status:** Done (#257, D904, 2026-12-18; review 2026-12-18). An HMAC cookie with an expiry from a random per-process secret (so a restart signs phones out), five misses lock an address for 60 s (429), denied requests go to `denied.log` with a per-source and a global cap, `MIN_PASSWORD` is 8 (a password of 6 or 7 characters stops serving the page until changed), the config is saved 0600 and synced, a projector's address must be a literal, and name lookups have a deadline.
 - **Priority and effort:** P2, M.
 - **Evidence:** `strobe-projector/src/server/mod.rs`: the session cookie is one unsalted SHA-256 of a fixed label and the password, valid for a year, the password may be six characters, and wrong passwords are neither counted nor delayed, so one sniffed cookie can be attacked offline at hash speed or replayed. Every denied request writes an audit line with its path, up to 8 KB; the log keeps 10 files of 1 MB, so about 1,300 unauthenticated requests rotate the real record of who switched the projectors away. `config.rs` `save` writes the passwords without a restricted mode on Unix and without a sync, and a host name in a projector's address field is resolved with no time limit before the connect timeout applies.
-- **Work:** an HMAC cookie from a random per-install secret with an expiry, rotated on a password change; five misses from an address lock it out for a minute (429); a longer minimum password or a generated one; truncate the audited path and write one denied line per source per 10 s, or keep denials in their own file; mode 0600 and a sync on save; require an address literal or resolve with a deadline.
+- **Work:** none left.
 - **Acceptance:** `server` tests: ten wrong tries get 429 even for the right password after; the cookie cannot be derived from the password; 5,000 denied requests leave earlier OK lines in the log; a Unix permission test and a `problems()` test for a host name.
 
 ### L-25 The projector page service does not block or spawn PowerShell every 30 s
-- **Status:** Open (review 2026-12-18; plausible: traced, cost unmeasured).
+- **Status:** Done (#257, D904, 2026-12-18; review 2026-12-18). A cheap local-address check each 30 s with the full lookup only when it fails or every 5 minutes; `Service::stop` returns at once and `Service::shutdown(limit)` joins with a limit.
 - **Priority and effort:** P3, S.
 - **Evidence:** `strobe-projector/src/service.rs` re-resolves its bind address every 30 s, which in automatic mode runs `tailscale` and then PowerShell's `Get-NetIPAddress` with no timeout; `Service::stop` joins that thread, and the app calls it on the main thread when the operator toggles the page, changes the port or turns control off, so the window and the output can freeze for the length of a PowerShell start.
-- **Work:** check cheaply that the bound address is still local and run the spawning resolve only when that fails or every five minutes; make `stop` set its flag and return, joining only at exit with a limit.
+- **Work:** none left.
 - **Acceptance:** `service` tests: a stable address gives at most one resolve in five minutes; with a resolver that sleeps 3 s, `stop()` returns within 100 ms.
 
 ## Epic W — The website's shader sandbox
@@ -1253,38 +1253,38 @@
 - **Acceptance:** the cost of a hand load and of a playlist's precompile on ANGLE is measured on the T480; the fallback order or loading path is decided with a decision, and a hand-loaded scene on ANGLE does not freeze the output for seconds.
 
 ### G-09 Float targets are filtered only where the driver can, and a missing float pass is said
-- **Status:** Open (review 2026-12-18; the missing check is confirmed in code, the wrong picture is plausible: it needs a GLES 3.0 driver without the extension).
+- **Status:** Done (#262, D908, 2026-12-18; review 2026-12-18). `Caps::full_float_filter` (from `OES_texture_float_linear` on ES): a filtered full-precision pass falls back to RGBA16F without it, and a `FLOAT` pass on a driver without float rendering adds a scene problem.
 - **Priority and effort:** P2, M.
 - **Evidence:** `strobe-gfx/src/caps.rs` enables RGBA32F on GLES when `EXT_color_buffer_float` is present and never looks for `OES_texture_float_linear`; `gl/mod.rs` gives every 2D target linear filtering. GLES 3.0 makes RGBA16F filterable but not RGBA32F, so a `FULL_PRECISION` pass on such a driver samples black with no error. On a context that cannot render floats at all (`color_buffer_half_float` alone), a `FLOAT` pass falls to 8-bit silently and a feedback simulation saturates, though `SceneReport.passes[].format` has the fact.
-- **Work:** a `full_float_filter` capability (true on desktop; on GLES only with the extension); without it choose RGBA16F for a full-precision pass that is not nearest-filtered. Compare the report's format with the request in the app's load path and warn once per scene in the scene's problems.
+- **Work:** none left in code. The final GPU run under WSL did not happen (it could not start, HCS out of resources).
 - **Acceptance:** a `FakeDriver` test in `caps.rs` for a GLES driver with float rendering and no float-linear extension, asserting the fallback; a test that a `FLOAT` pass on a driver without float rendering yields a warning.
 
 ### G-10 Scene pictures are decoded off the frame thread
-- **Status:** Open (review 2026-12-18; confirmed in code).
+- **Status:** Done (#262, D907, 2026-12-18; review 2026-12-18). Scene images and cube maps are read and decoded on a worker started by `ScenePlayer::begin`; `PendingPlayer::ready` also waits for it and `finish` only uploads. `finishing_a_scene_decodes_no_picture_on_the_render_thread` counts decodes per thread.
 - **Priority and effort:** P1, M.
 - **Evidence:** `strobe-gfx/src/player.rs`: `PendingScene::finish` runs `assemble`, which decodes every `IMAGES` file and all six faces of a cubemap with `image::open` on the render thread, then uploads them; the app calls `finish()` from `pump_loads` on the frame thread, and `launch_scene` and the playlist's `ready_now` block on it. The shaders compile in the background and the pictures do not. One 4K JPEG costs about 100 to 300 ms on the T480, a visible freeze of the playing scene on each load and at a cue's precompile.
-- **Work:** read and decode the image files on a worker when `begin` starts (the bytes are plain data and can cross threads) and hand the decoded pixels to `finish`, which only uploads; limit the uploads per frame.
+- **Work:** Left: the per-frame upload limit and the bench figure for the frame gap while a 4096-square picture loads; the final GPU run under WSL.
 - **Acceptance:** a render test with a counting decoder that `finish()` decodes nothing after `begin` plus a join; a bench or log figure for the frame gap while a scene with a 4096-square picture loads behind a playing one.
 
 ### G-11 A bad media frame is reported once
-- **Status:** Open (review 2026-12-18; plausible: the store already folds repeats (D381), the log does not).
+- **Status:** Done (#262, D907, 2026-12-18; review 2026-12-18). `Mailbox::put` rejects a frame whose byte length does not match its size, so it is never the newest; the source reads as failed (black) and is reported once per good-to-bad change, and a GL upload error reports on that change only. A unit test with 100 bad frames gives one report and one more after a recovery and a second break.
 - **Priority and effort:** P2, S.
 - **Evidence:** `strobe-app/src/media.rs` `upload` returns an error when a live frame's dimensions do not match its bytes, `apply` raises a failure, and the frame loop asks the source again next frame, so a camera or share source stuck on a malformed frame writes an error line and bumps the store's count every frame for hours, and the scene keeps its last texture with no fallback.
-- **Work:** report on the change of state only (bad after good, good after bad) and show the black fallback while it is bad; validate the size where the frame is produced so a bad one never becomes "newest".
+- **Work:** none left.
 - **Acceptance:** a unit test with a source that yields 100 malformed frames: one report; one more after it recovers and breaks again.
 
 ### G-12 Small per-frame and reload waste in the renderer
-- **Status:** Open (review 2026-12-18; confirmed in code, unmeasured, low).
+- **Status:** In progress (#262, D908, 2026-12-18; review 2026-12-18): `ScenePlayer::reallocate` replaces `resize` followed by `restart`, and the app's `revive()` calls it.
 - **Priority and effort:** P3, S.
 - **Evidence:** the app's `revive()` calls `resize`, which allocates and clears every target, then `restart`, which allocates them all again (twice the allocation after a recovery, at the moment the GPU is least healthy). The 1D audio textures are respecified with `glTexImage2D` each frame where the 2D path uses `glTexSubImage2D`.
-- **Work:** one path that reallocates once at the given size; allocate the audio textures once and update them in place.
+- **Work:** Left: the 1D audio textures updated in place (`glow` has no `glTexSubImage1D` wrapper), the bench figures on ANGLE in BENCHMARKS.md, and the test that counts framebuffer creations across a revive.
 - **Acceptance:** a test that counts framebuffer creations across a revive (the style of the state-query counter); bench figures before and after on ANGLE in BENCHMARKS.md.
 
 ### G-13 The four heaviest library scenes skip work they throw away
-- **Status:** Open (review 2026-12-18; measured on LIGHTNING's RX 580 with scratch copies of the scenes, pictures compared; the T480 figures are estimates from BENCHMARKS.md's ratios).
+- **Status:** In progress (#258, 2026-12-18; review 2026-12-18): early-outs in `10-volume-clouds`, `12-silicon-atlas` and `22-vr-aurora-fjord`. At 1280x720 on the RX 580, native before to after: 12.77 to 6.12 ms, 2.56 to 1.30 ms and 2.41 to 1.70 ms (ANGLE: 12.00 to 5.60, 2.53 to 1.52, 2.23 to 1.79); scenes 10 and 12 are byte-identical in both dialects and 22 differs in one pixel by 1/255 (BENCHMARKS.md).
 - **Priority and effort:** P1, M in all (S each).
 - **Evidence:** `10-volume-clouds` evaluates five octaves of noise at every march step before testing the slab it multiplies by; returning when the slab is zero took it from 12.6 to 5.6 ms at 720p (28.0 to 12.6 ms at 1080p), pixel-identical. BENCHMARKS.md has it at about 210 ms a frame at 720p on the T480. `12-silicon-atlas` shades about 76 instances a pixel with only a bounding-circle test; culling on position took it from 2.52 to 0.47 ms at 720p with at most 1/255 difference, and its long `main` compiles in about 1.7 s on ANGLE. `22-vr-aurora-fjord`'s ribbon loop went from 2.37 to 1.59 ms with an early-out. `19-vr-orbital-nebula` (62 ms at 1080p on the T480) wants its nebula in a half-resolution pass and a quality control for its mote cells. No comparable win was found in 09, 20 or 21.
-- **Work:** apply the three early-outs; restructure 19; tag 09, 20 and 21 as heavy in their `scene.json`.
+- **Work:** Left: restructure `19-vr-orbital-nebula` (nebula in a half-resolution pass, a quality control for its mote cells); tag 09, 20 and 21 as heavy in their `scene.json`; the T480 and 1080p numbers.
 - **Acceptance:** `strobe-bench` at 720p and 1080p before and after in BENCHMARKS.md; `cargo xtask corpus` clean in both dialects; scene 10's frame hash unchanged and the others within 2/255 of the committed frames.
 
 ### G-14 Compiled programs are kept on disk between runs

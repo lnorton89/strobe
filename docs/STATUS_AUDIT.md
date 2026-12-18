@@ -1,6 +1,6 @@
 # Strobe status and gap audit
 
-_Last reconciled: 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
+_Last reconciled: 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 
 This is an implementation handoff, not a claim that every platform path
@@ -1197,6 +1197,45 @@ survives export.
 - [ ] Document a clean-machine install, a smoke test, and the
   symbolication steps. Portable-crate CI is not a working macOS app; that
   still needs a suitable GL context provider.
+
+## P1: the 2026-12-18 review's first batches
+
+The review ([reviews/REVIEW_2026-12-18.md](reviews/REVIEW_2026-12-18.md))
+found 97 items and #251 to #267 closed or advanced 66 of them
+([IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md) says which, with what
+is left). Each came with unit, shell or headless tests in CI. The boxes below
+are for evidence beyond that: what ran on a real machine, and what a real
+machine or person still owes. A change that CI covers fully is not repeated
+here.
+
+- [x] The playlist clock and resume (P-10, P-12, P-14, D887-D890): the GL show
+  tests skip on Windows, so `--test show` ran under WSL Debian with Mesa and
+  `STROBE_REQUIRE_HEADLESS_GL=1` on LIGHTNING: 23 passed (#254).
+- [x] The stall watchdog and the unexplained-exit report (R-12, R-13, D898):
+  `crash_pipeline.rs` runs real processes on Windows, and a slow dump on a
+  loaded Windows CI runner showed the watchdog timing the dump as a sleep;
+  #263 fixed it (run 50396016594).
+- [x] Three early-outs in library scenes (G-13, #258): 1280x720 on LIGHTNING's
+  RX 580, native and ANGLE, interleaved runs, in [BENCHMARKS.md](BENCHMARKS.md).
+  Not on the T480.
+- [ ] Output (M-09, M-10): kill and restore the NDI runtime's reach on
+  LIGHTNING and watch the sender come back; the hidden pointer on a second
+  display.
+- [ ] Output pacing (R-21): a run with the driver's vsync forced off, whose
+  `perf:` lines show the display's rate.
+- [ ] The phone page (L-12, D894): a real phone walked out of Wi-Fi range.
+- [ ] The desktop remote (L-19 to L-21, D916-D918): L-11's third two-machine
+  run with #249's logging, to confirm the swallowed second drag is the number
+  entry that held it, and the preview off then on.
+- [ ] Projector power (L-23, D904): a real unit through a cool-down (L-09).
+- [ ] The renderer (G-09 to G-12, C-16, D907, D908): the final GPU run of
+  `strobe-gfx`'s tests (WSL could not start after the last test fix), the
+  frame gap while a 4096-square picture loads, and the bench figures for
+  `reallocate`.
+- [ ] Diagnostics on the T480 (R-14, R-16): the native GL 3.3 row, and a log
+  with the `system:`, `hitch:` and memory fields.
+- [ ] Cue keys after a click (U-13): a real mouse on a real window; the
+  headless test passes with and without the fix.
 
 ## Regression traps
 
