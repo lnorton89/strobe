@@ -279,6 +279,8 @@
   - 28 loop bounds and 6 `FAR`s kept, now one Quality control a scene, and tiny controls next to a strong one are cut; two scenes' rewrites changed the default picture (0.020, 0.0076), now a fidelity gate drops the offending controls;
   - misses: speeds in `#define` bodies, `TIME / k`, and colours in `#define`s and `const vec3`s, now found.
 
+  A run on a real GPU (Radeon RX 580, native) over 90 private community scenes refused 8 as "the original scene does not compile" (script uniforms typed `float` that the GLSL reads as vectors, run-time bracket names, helpers that forward the name, and consts in a dropped `#ifdef`); now 0 of 90 (D872).
+
   Left: a re-run of T26 on TORNADO to confirm on the real scenes and a real GPU.
 - **Work:** connect the engine to Import/Inspector; confirm the speed control does not incorrectly follow st_speed; tune candidate naming/grouping/ranges on real community scenes; preserve deterministic output; allow user review before audio bindings are enabled.
 - **Acceptance:** all library scenes with controls stripped and every tunable fixture produce reviewable controls; structural fixtures can legitimately report no useful controls; accepted defaults preserve the original render; no generated loop control can hang the GPU.
