@@ -390,7 +390,7 @@ impl Sent {
 
 /// A 64-bit fingerprint of a capture, eight bytes a step: about a
 /// millisecond for a 1080p window where compressing it takes tens (D514).
-fn fingerprint(pixels: &[u8]) -> u64 {
+pub(crate) fn fingerprint(pixels: &[u8]) -> u64 {
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let (words, tail) = pixels.as_chunks::<8>();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325 ^ pixels.len() as u64;
@@ -605,6 +605,88 @@ struct View {
     /// Moves with every session the host accepts on this connection's
     /// worker: a trusted reconnect is a new one (D727).
     session: u64,
+    /// The host's scene preview (D878), decoded off the viewer's thread:
+    /// the newest, since an older one is never worth showing.
+    preview: Option<PreviewPicture>,
+    /// The host takes the preview request, so the viewer offers its switch.
+    preview_supported: bool,
+}
+
+/// One scene preview from the host (D878).
+struct PreviewPicture {
+    revision: u64,
+    /// Where it sits in the host's window: x, y, width, height, as
+    /// fractions of it.
+    rect: [f32; 4],
+    image: Arc<egui::ColorImage>,
+    /// When it arrived, to tell a stalled stream from a live one.
+    at: Instant,
+}
+
+/// The preview the viewer shows: one texture kept for the connection and set
+/// again for each new picture, and where and since when it is drawn.
+#[derive(Default)]
+struct ShownPreview {
+    texture: Option<egui::TextureHandle>,
+    image: Option<Arc<egui::ColorImage>>,
+    /// The revision of the picture last taken.
+    revision: Option<u64>,
+    rect: Option<[f32; 4]>,
+    heard: Option<Instant>,
+    /// It was drawn dimmed, as stalled, last frame.
+    dim: bool,
+}
+
+impl ShownPreview {
+    /// Lets go of the picture shown, and what it was drawn from.
+    fn forget(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// How long the preview may go without a new picture before the viewer
+/// dims it (D878). A still scene is sent again every second.
+const PREVIEW_STALL: Duration = Duration::from_secs(2);
+
+/// The largest edge of a preview picture the viewer decodes. The host
+/// sends 384; a picture much bigger is not one of its own.
+const PREVIEW_MAX_EDGE: u32 = 1024;
+
+/// Where a preview given as fractions of the host's window lands inside
+/// `canvas`, the rectangle that window is drawn in (D878): the drawing is
+/// 1:1 or fitted, and the preview is scaled the same way.
+fn preview_place(canvas: egui::Rect, fractions: [f32; 4]) -> egui::Rect {
+    let [x, y, width, height] = fractions;
+    egui::Rect::from_min_size(
+        canvas.min + Vec2::new(x * canvas.width(), y * canvas.height()),
+        Vec2::new(width * canvas.width(), height * canvas.height()),
+    )
+}
+
+/// Decodes a preview JPEG, bounded: a picture over [`PREVIEW_MAX_EDGE`] on
+/// either edge, or one that is not a JPEG, is refused.
+fn decode_preview(jpeg: &[u8]) -> io::Result<egui::ColorImage> {
+    let dimensions = image::ImageReader::with_format(Cursor::new(jpeg), image::ImageFormat::Jpeg)
+        .into_dimensions()
+        .map_err(io::Error::other)?;
+    if dimensions.0 == 0
+        || dimensions.1 == 0
+        || dimensions.0 > PREVIEW_MAX_EDGE
+        || dimensions.1 > PREVIEW_MAX_EDGE
+    {
+        return Err(io::Error::other("Host preview exceeds its limits"));
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(jpeg), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(PREVIEW_MAX_EDGE);
+    limits.max_image_height = Some(PREVIEW_MAX_EDGE);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().map_err(io::Error::other)?.to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [dimensions.0 as usize, dimensions.1 as usize],
+        image.as_raw(),
+    ))
 }
 
 /// How many frames' layouts a controller keeps: the picture shown is at
@@ -839,6 +921,12 @@ pub struct Controller {
     /// Where this computer's status line sits over the drawing: the
     /// pointer there stays here.
     overlay: Option<egui::Rect>,
+    /// Whether the person wants the host's scene preview (D878): on until
+    /// they turn it off, kept across connections. The worker reads it.
+    preview_on: Arc<AtomicBool>,
+    /// The preview drawn over the host's (D878).
+    shown_preview: ShownPreview,
+    preview_supported: bool,
 }
 
 impl Default for Controller {
@@ -881,6 +969,9 @@ impl Default for Controller {
             link_text: String::new(),
             canvas: paint::Canvas::default(),
             overlay: None,
+            preview_on: Arc::new(AtomicBool::new(true)),
+            shown_preview: ShownPreview::default(),
+            preview_supported: false,
         }
     }
 }
@@ -1011,6 +1102,7 @@ impl Controller {
             stop: Arc::clone(&self.stop),
             socket: Arc::clone(&self.socket),
             credential: Arc::clone(&self.credential),
+            preview_wish: Arc::clone(&self.preview_on),
             trust,
         };
         let (sender, inputs) = sync_channel(512);
@@ -1125,6 +1217,8 @@ impl Controller {
         self.link_text.clear();
         self.texture = None;
         self.texture_context = None;
+        self.shown_preview.forget();
+        self.preview_supported = false;
         self.revision = 0;
         self.focused = false;
         self.input_note.clear();
@@ -1150,6 +1244,15 @@ impl Controller {
             || view.controls.as_ref().map(|(revision, _)| *revision) != self.controls_revision
             || view.perf.taken() != self.perf.taken()
             || !view.paint.is_empty()
+            || view
+                .preview
+                .as_ref()
+                .is_some_and(|picture| self.shown_preview.revision != Some(picture.revision))
+            || (self.shown_preview.dim
+                != view
+                    .preview
+                    .as_ref()
+                    .is_some_and(|picture| picture.at.elapsed() > PREVIEW_STALL))
     }
 
     /// Status for Settings or the always-visible viewer toolbar.
@@ -1253,7 +1356,42 @@ impl Controller {
                 self.controls_revision = None;
                 self.layouts.clear();
                 self.canvas.clear();
+                self.shown_preview.forget();
             }
+            // The host's scene preview (D878): the newest picture goes into
+            // the one texture kept for it, only when it is a new picture; a
+            // still scene's repeat moves the clock and nothing else.
+            match &view.preview {
+                Some(picture) if self.shown_preview.revision != Some(picture.revision) => {
+                    self.shown_preview.revision = Some(picture.revision);
+                    self.shown_preview.rect = Some(picture.rect);
+                    self.shown_preview.heard = Some(picture.at);
+                    let same = self
+                        .shown_preview
+                        .image
+                        .as_ref()
+                        .is_some_and(|image| Arc::ptr_eq(image, &picture.image));
+                    if !same || self.shown_preview.texture.is_none() {
+                        match &mut self.shown_preview.texture {
+                            Some(texture) => {
+                                texture
+                                    .set(Arc::clone(&picture.image), egui::TextureOptions::LINEAR);
+                            }
+                            None => {
+                                self.shown_preview.texture = Some(ui.ctx().load_texture(
+                                    "remote preview",
+                                    Arc::clone(&picture.image),
+                                    egui::TextureOptions::LINEAR,
+                                ));
+                            }
+                        }
+                        self.shown_preview.image = Some(Arc::clone(&picture.image));
+                    }
+                }
+                Some(_) => {}
+                None => self.shown_preview.forget(),
+            }
+            self.preview_supported = view.preview_supported;
             // The host's UI as data (D870), every frame in order: each
             // builds on the ones before.
             while let Some((revision, frame)) = view.paint.pop_front() {
@@ -1325,6 +1463,9 @@ impl Controller {
             Stage::Live | Stage::Ended(_) => "Return to local Strobe",
         };
         let live = matches!(stage, Stage::Live);
+        let preview_offered = self.preview_supported && self.canvas.ready();
+        let preview_wish = &self.preview_on;
+        let preview_on = preview_wish.load(Ordering::Relaxed);
         let shown = egui::Area::new(egui::Id::unique("desktop controller status"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-8.0, -1.0))
@@ -1332,6 +1473,19 @@ impl Controller {
                 ui.horizontal(|ui| {
                     if !input_note.is_empty() {
                         ui.small(input_note.as_str());
+                    }
+                    if live && preview_offered {
+                        // The host's live preview (D878): on until turned off.
+                        let label = if preview_on { "Hide preview" } else { "Show preview" };
+                        if ui
+                            .add(egui::Button::new(label).small())
+                            .on_hover_text(
+                                "The host's scene preview, sent as a small picture a few times a second",
+                            )
+                            .clicked()
+                        {
+                            preview_wish.store(!preview_on, Ordering::Relaxed);
+                        }
                     }
                     let label = ui.small(format!("Controlling {address}"));
                     if live {
@@ -1514,6 +1668,42 @@ impl Controller {
         covered
     }
 
+    /// Draws the host's scene preview over the drawing (D878), in the place
+    /// the host says its own preview is, scaled as the drawing is: dimmed
+    /// when the stream has gone quiet for [`PREVIEW_STALL`]. Returns where
+    /// it drew, for the tests.
+    fn draw_preview(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) -> Option<egui::Rect> {
+        self.shown_preview.dim = false;
+        if !self.preview_on.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (Some(texture), Some(fractions), Some(heard)) = (
+            self.shown_preview.texture.as_ref(),
+            self.shown_preview.rect,
+            self.shown_preview.heard,
+        ) else {
+            return None;
+        };
+        let place = preview_place(canvas, fractions);
+        ui.painter().image(
+            texture.id(),
+            place,
+            egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+        let quiet = heard.elapsed();
+        if quiet > PREVIEW_STALL {
+            self.shown_preview.dim = true;
+            ui.painter()
+                .rect_filled(place, 0.0, egui::Color32::from_black_alpha(150));
+        } else {
+            // Come back to dim it when it has been quiet long enough.
+            ui.ctx()
+                .request_repaint_after(PREVIEW_STALL.saturating_sub(quiet));
+        }
+        Some(place)
+    }
+
     /// Whether a blank code would reconnect to the address shown.
     fn remembers_current(&self) -> bool {
         parse_host(&self.address).is_ok_and(|address| self.remembers(address))
@@ -1560,6 +1750,7 @@ impl Controller {
             egui::Sense::click_and_drag(),
         );
         self.canvas.paint(ui.painter(), rect);
+        self.draw_preview(ui, rect);
         if !ready {
             self.local_drag = false;
             ui.painter()
@@ -1937,6 +2128,8 @@ struct Link {
     stop: Arc<AtomicBool>,
     socket: Arc<Mutex<Option<TcpStream>>>,
     credential: Arc<Mutex<Option<Credential>>>,
+    /// Whether the person wants the host's scene preview (D878).
+    preview_wish: Arc<AtomicBool>,
     /// Prove this trust file instead of a code, and retry on a drop.
     trust: Option<trusted::Plan>,
 }
@@ -2121,6 +2314,7 @@ fn control(
         socket,
         credential,
         trust,
+        preview_wish,
     } = link;
     let address = *address;
     let approval_limit = *approval_limit;
@@ -2155,6 +2349,9 @@ fn control(
     // The UI as drawing data (D870), asked for before both: the newest
     // request, so a host without it refuses it first.
     let mut drawing = Drawing::default();
+    // The scene preview (D878), asked for before the drawing: it is the
+    // newest request of all.
+    let mut preview = PreviewAsk::default();
     // Pings sent and pongs heard on this connection, and the pong that
     // closes the answers to the requests sent on authentication (D728).
     let mut pings: u64 = 0;
@@ -2195,6 +2392,19 @@ fn control(
                 drawing.take(&mut connection, view, revision, &body)?;
                 *pictured = true;
                 // Not a message: the input below still goes this loop.
+                None
+            }
+            Some(strobe_remote::client::Incoming::Preview {
+                revision,
+                rect,
+                jpeg,
+            }) => {
+                heard = Instant::now();
+                // Not a frame of the drawing: it neither keeps the host
+                // "heard" for the paused check nor answers an input.
+                if preview.asked && preview.on {
+                    preview.take(view, revision, rect, &jpeg);
+                }
                 None
             }
             None => None,
@@ -2316,6 +2526,20 @@ fn control(
                         view.paint_bytes = 0;
                         view.paint_resync = false;
                     }
+                    // The preview before all of them (D878): a host from
+                    // before it refuses it first, and a host that has it
+                    // has every other request too. It is sent with the
+                    // person's wish as it stands, so the answer shows
+                    // whether the host knows it either way.
+                    preview = PreviewAsk::default();
+                    {
+                        let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
+                        view.preview = None;
+                        view.preview_supported = false;
+                    }
+                    preview.on = preview_wish.load(Ordering::Relaxed);
+                    connection.send(&ClientMessage::DesktopPreview { on: preview.on })?;
+                    preview.asked = true;
                     connection.send(&ClientMessage::DesktopPaintOpen {})?;
                     connection.send(&ClientMessage::PerfOpen {})?;
                     perf.asked = true;
@@ -2346,6 +2570,21 @@ fn control(
                     let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
                     let banks = with_definitions(banks, view.controls.as_ref());
                     view.controls = Some((revision, banks));
+                }
+                ServerMessage::Error {
+                    code: ErrorCode::InvalidRequest,
+                    message,
+                } if preview.asked
+                    && !preview.seen
+                    && !preview.confirmed
+                    && fence.is_some_and(|fence| pongs < fence)
+                    && message == strobe_remote::NOT_UNDERSTOOD =>
+                {
+                    // A host from before D878 has no preview to send: the
+                    // drawing alone, as before. It is the first refusal,
+                    // since its request went first (D728).
+                    preview.asked = false;
+                    log::info!("desktop controller: the host sends no scene preview");
                 }
                 ServerMessage::Error {
                     code: ErrorCode::InvalidRequest,
@@ -2504,6 +2743,26 @@ fn control(
         }
         if drawing.seen {
             drawing.follow(&mut connection, view)?;
+        }
+        if authenticated && preview.asked {
+            // Every answer to the requests sent on authentication is in
+            // once the pong to the ping behind them is: a host that
+            // would refuse the preview has by now, and the person's switch
+            // may be offered (and sent) without risking an error here.
+            if !preview.confirmed && fence.is_some_and(|fence| pongs >= fence) {
+                preview.confirmed = true;
+                view.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .preview_supported = true;
+            }
+            let wish = preview_wish.load(Ordering::Relaxed);
+            if preview.confirmed && wish != preview.on {
+                connection.send(&ClientMessage::DesktopPreview { on: wish })?;
+                preview.on = wish;
+                if !wish {
+                    view.lock().unwrap_or_else(PoisonError::into_inner).preview = None;
+                }
+            }
         }
         if authenticated && now >= next_send {
             next_batch(&mut pending, inputs, paused, &mut batch)?;
@@ -2731,6 +2990,56 @@ impl Drawing {
                 Err(io::Error::other(note))
             }
         }
+    }
+}
+
+/// Where one connection stands with the host's scene preview (D878).
+#[derive(Default)]
+struct PreviewAsk {
+    /// `desktop_preview` was sent and not refused.
+    asked: bool,
+    /// The host's answers to the first requests are all in, and none of
+    /// them refused it: it takes the preview request, and the switch may
+    /// be used.
+    confirmed: bool,
+    /// A picture came, so the host sends them.
+    seen: bool,
+    /// What the host was last told: whether the preview is wanted.
+    on: bool,
+    /// The last picture's JPEG and its decoded image: a still scene is sent
+    /// again as it was, and is not decoded again.
+    last_jpeg: Vec<u8>,
+    last_image: Option<Arc<egui::ColorImage>>,
+}
+
+impl PreviewAsk {
+    /// Takes one picture from the host: decoded here, on the worker, and
+    /// left in the view as the newest. A picture that will not decode is
+    /// dropped and logged; the connection carries on.
+    fn take(&mut self, view: &Mutex<View>, revision: u64, rect: [f32; 4], jpeg: &[u8]) {
+        self.seen = true;
+        let image = match &self.last_image {
+            Some(image) if self.last_jpeg == jpeg => Arc::clone(image),
+            Some(_) | None => match decode_preview(jpeg) {
+                Ok(image) => {
+                    self.last_jpeg.clear();
+                    self.last_jpeg.extend_from_slice(jpeg);
+                    let image = Arc::new(image);
+                    self.last_image = Some(Arc::clone(&image));
+                    image
+                }
+                Err(why) => {
+                    log::warn!("desktop controller: a preview picture was refused ({why})");
+                    return;
+                }
+            },
+        };
+        view.lock().unwrap_or_else(PoisonError::into_inner).preview = Some(PreviewPicture {
+            revision,
+            rect,
+            image,
+            at: Instant::now(),
+        });
     }
 }
 
@@ -5949,5 +6258,334 @@ mod tests {
                 .map_err(|_| anyhow::anyhow!("the encoder ended badly"))?;
             Ok(())
         }
+
+        /// A small real JPEG of one shade.
+        fn a_jpeg(width: u32, height: u32, shade: u8) -> Result<Vec<u8>> {
+            let rgb = vec![shade; (width * height * 3) as usize];
+            let mut out = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70).encode(
+                &rgb,
+                width,
+                height,
+                image::ExtendedColorType::Rgb8,
+            )?;
+            Ok(out)
+        }
+
+        /// A binary preview message as the host sends it.
+        fn a_preview(revision: u64, rect: [f32; 4], jpeg: &[u8]) -> Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            anyhow::ensure!(
+                strobe_remote::desktop::write_preview(&mut bytes, revision, rect, jpeg),
+                "a valid preview message"
+            );
+            Ok(bytes)
+        }
+
+        #[test]
+        fn the_hosts_scene_preview_is_decoded_kept_and_switched_off_by_the_viewer() -> Result<()> {
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            let rect = [0.25, 0.25, 0.5, 0.5];
+            peer.send_binary(&a_preview(1, rect, &a_jpeg(32, 18, 120)?)?)?;
+            within(PATIENCE, || view_of(&controller).preview.is_some())?;
+            {
+                let view = view_of(&controller);
+                let Some(picture) = view.preview.as_ref() else {
+                    anyhow::bail!("a picture was decoded");
+                };
+                assert_eq!(picture.rect, rect, "with the place the host gave");
+                assert_eq!(
+                    picture.image.resolution(),
+                    [32, 18],
+                    "decoded off the viewer's thread"
+                );
+            }
+            // A picture that is a JPEG in name only is dropped; the session
+            // goes on and the next real one is taken.
+            let mut broken = vec![0xFF, 0xD8];
+            broken.extend_from_slice(&[7; 40]);
+            peer.send_binary(&a_preview(2, rect, &broken)?)?;
+            peer.send_binary(&a_preview(3, [0.0, 0.0, 1.0, 1.0], &a_jpeg(16, 16, 40)?)?)?;
+            within(PATIENCE, || {
+                view_of(&controller)
+                    .preview
+                    .as_ref()
+                    .is_some_and(|picture| picture.revision == 3)
+            })?;
+            assert_eq!(stage_of(&controller), Stage::Live, "{}", controller.note());
+            // The host answered every first request: the switch is offered,
+            // and turning it off is told to the host and clears the picture.
+            controller.send(Input::Reset {});
+            peer.wait_for(|message| matches!(message, ClientMessage::DesktopInput { .. }))?;
+            within(PATIENCE, || view_of(&controller).preview_supported)?;
+            controller.preview_on.store(false, Ordering::Relaxed);
+            peer.wait_for(|message| {
+                matches!(message, ClientMessage::DesktopPreview { on: false })
+            })?;
+            within(PATIENCE, || view_of(&controller).preview.is_none())?;
+            controller.preview_on.store(true, Ordering::Relaxed);
+            peer.wait_for(|message| matches!(message, ClientMessage::DesktopPreview { on: true }))?;
+            // The preview was the first of the requests (D728): a host that
+            // does not know it refuses it before any other.
+            let asked: Vec<&ClientMessage> = peer
+                .seen()
+                .iter()
+                .filter(|message| {
+                    matches!(
+                        message,
+                        ClientMessage::DesktopPreview { .. }
+                            | ClientMessage::DesktopPaintOpen {}
+                            | ClientMessage::PerfOpen {}
+                    )
+                })
+                .collect();
+            assert_eq!(
+                asked.first(),
+                Some(&&ClientMessage::DesktopPreview { on: true }),
+                "the preview request goes first, on by default: {asked:?}"
+            );
+            controller.disconnect();
+            Ok(())
+        }
+
+        #[test]
+        fn a_host_from_before_the_preview_is_not_asked_again_and_the_session_goes_on() -> Result<()>
+        {
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            // The first refusal is the preview's, since it was asked first.
+            peer.send(&ServerMessage::Error {
+                code: ErrorCode::InvalidRequest,
+                message: strobe_remote::NOT_UNDERSTOOD.into(),
+            })?;
+            peer.frame_at(1, &a_frame()?)?;
+            within(PATIENCE, || view_of(&controller).ready)?;
+            controller.send(Input::Reset {});
+            peer.wait_for(|message| matches!(message, ClientMessage::DesktopInput { .. }))?;
+            controller.preview_on.store(false, Ordering::Relaxed);
+            controller.send(Input::Reset {});
+            peer.wait_for(|message| matches!(message, ClientMessage::DesktopInput { .. }))?;
+            assert_eq!(stage_of(&controller), Stage::Live, "{}", controller.note());
+            assert!(
+                !view_of(&controller).preview_supported,
+                "no switch is offered for a host that cannot send a picture"
+            );
+            let previews = peer
+                .seen()
+                .iter()
+                .filter(|message| matches!(message, ClientMessage::DesktopPreview { .. }))
+                .count();
+            assert_eq!(
+                previews, 1,
+                "asked once, and not again when the switch moved"
+            );
+            assert!(
+                peer.seen()
+                    .iter()
+                    .any(|message| matches!(message, ClientMessage::DesktopPaintOpen {})),
+                "the drawing was still asked for, and its answer is not the preview's"
+            );
+            controller.disconnect();
+            Ok(())
+        }
+
+        #[test]
+        fn a_preview_message_with_a_bad_magic_or_length_ends_the_session_as_any_unknown_binary_does()
+        -> Result<()> {
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            let mut short = a_preview(1, [0.0, 0.0, 1.0, 1.0], &a_jpeg(8, 8, 9)?)?;
+            short.truncate(20);
+            peer.send_binary(&short)?;
+            within(PATIENCE, || view_of(&controller).stage != Stage::Live)?;
+            assert_ne!(
+                stage_of(&controller),
+                Stage::Live,
+                "a message that is not a preview ends the session: {}",
+                controller.note()
+            );
+            controller.disconnect();
+            Ok(())
+        }
+    }
+
+    /// The preview's rectangle in the viewer, from what `show` drew.
+    fn preview_rect_drawn(
+        shown: &egui::FullOutput,
+        texture: egui::TextureId,
+    ) -> Option<egui::Rect> {
+        shown
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill_texture_id() == texture => Some(rect.rect),
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                egui::Shape::Noop
+                | egui::Shape::Vec(_)
+                | egui::Shape::Circle(_)
+                | egui::Shape::Ellipse(_)
+                | egui::Shape::LineSegment { .. }
+                | egui::Shape::Path(_)
+                | egui::Shape::Rect(_)
+                | egui::Shape::Text(_)
+                | egui::Shape::Mesh(_)
+                | egui::Shape::QuadraticBezier(_)
+                | egui::Shape::CubicBezier(_)
+                | egui::Shape::Band(_)
+                | egui::Shape::Clear(_)
+                | egui::Shape::Callback(_) => None,
+            })
+    }
+
+    #[test]
+    fn the_viewer_draws_the_preview_in_the_hosts_rect_scaled_like_the_drawing_and_dims_a_stalled_one()
+    -> Result<()> {
+        let scratch = Scratch::new("preview-place")?;
+        let file = scratch.0.join("venue.trust");
+        let secret = venue_trust::create_file(&file)?;
+        let (server, app) = trusted_host(&secret, 0)?;
+        let mut controller = trusted_controller(&file, server.addr());
+        controller.connect();
+        within(PATIENCE, || app.desktop.preview_wanted())?;
+        // The host: its UI for the drawing, its preview's place and picture.
+        let host = egui::Context::default();
+        let mut streamer = paint::Streamer::default();
+        let mut output = host.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(800.0, 600.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                ui.heading("Strobe at the host");
+            },
+        );
+        streamer.offer(
+            &host,
+            (
+                &output.shapes,
+                &output.textures_delta,
+                output.pixels_per_point,
+            ),
+            Some(&app.desktop),
+            ControlLayout::default(),
+        );
+        output.textures_delta.clear();
+        app.desktop.set_preview_place(Some([0.25, 0.25, 0.5, 0.5]));
+        let jpeg = {
+            let rgb = vec![90_u8; 64 * 36 * 3];
+            let mut out = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70).encode(
+                &rgb,
+                64,
+                36,
+                image::ExtendedColorType::Rgb8,
+            )?;
+            out
+        };
+        anyhow::ensure!(app.desktop.publish_preview(&jpeg), "the host publishes it");
+        within(PATIENCE, || {
+            let view = controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            view.preview.is_some() && !view.paint.is_empty()
+        })?;
+        let viewer = egui::Context::default();
+        let show = |controller: &mut Controller, size: Vec2| {
+            let mut shown = viewer.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, size)),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    let mut actions = Vec::new();
+                    controller.show(ui, &mut actions);
+                },
+            );
+            shown.textures_delta.clear();
+            shown
+        };
+        let shown = show(&mut controller, Vec2::new(1000.0, 700.0));
+        let Some(texture) = controller.shown_preview.texture.as_ref().map(|t| t.id()) else {
+            anyhow::bail!("the preview was uploaded into its texture");
+        };
+        let canvas = Pos2::ZERO;
+        let Some(rect) = preview_rect_drawn(&shown, texture) else {
+            anyhow::bail!("the preview was drawn");
+        };
+        assert_eq!(
+            rect.size(),
+            Vec2::new(400.0, 300.0),
+            "half the host's window each way, 1:1 as the drawing is"
+        );
+        assert!(
+            (rect.min - canvas - Vec2::new(200.0, 150.0)).length() < 40.0,
+            "a quarter of the window in from its corner: {rect:?}"
+        );
+        let origin = rect.min - Vec2::new(200.0, 150.0);
+        // A viewer window half the host's: the drawing is fitted, and the
+        // preview with it.
+        let shown = show(&mut controller, Vec2::new(400.0, 300.0));
+        let Some(small) = preview_rect_drawn(&shown, texture) else {
+            anyhow::bail!("the preview was drawn in the smaller window");
+        };
+        assert!(
+            (small.size() - Vec2::new(200.0, 150.0)).length() < 1.0,
+            "scaled with the drawing: {small:?} (the full-size one began at {origin:?})"
+        );
+        // Quiet for over two seconds: dimmed, and the app is told to redraw.
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(3));
+        controller.shown_preview.heard = long_ago;
+        if let (Some(picture), Some(at)) = (
+            controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .preview
+                .as_mut(),
+            long_ago,
+        ) {
+            picture.at = at;
+        }
+        assert!(
+            controller.needs_redraw(),
+            "going quiet is something to draw"
+        );
+        let shown = show(&mut controller, Vec2::new(1000.0, 700.0));
+        assert!(controller.shown_preview.dim, "a stalled stream is dimmed");
+        let dimmed = shown.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(rect)
+                if rect.fill == egui::Color32::from_black_alpha(150))
+        });
+        assert!(dimmed, "with a dark layer over the picture");
+        // Turned off here: not drawn at all.
+        controller.preview_on.store(false, Ordering::Relaxed);
+        let shown = show(&mut controller, Vec2::new(1000.0, 700.0));
+        assert!(
+            preview_rect_drawn(&shown, texture).is_none(),
+            "off means off"
+        );
+        controller.disconnect();
+        server.stop();
+        Ok(())
     }
 }

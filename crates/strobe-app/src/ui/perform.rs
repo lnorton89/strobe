@@ -256,6 +256,8 @@ pub fn preview_in(
 
     let fit = fit_inside(area.size() - Vec2::splat(SPACE_XS * 2.0), image.aspect);
     let rect = Rect::from_center_size(area.center(), fit);
+    // Where a controller draws the live picture over this window (D878).
+    crate::remote_controls::noted_preview(ui, rect);
     // The player's targets are bottom-up, egui's texture space is top-down.
     let uv = Rect::from_min_max(egui::pos2(0.0, 1.0), egui::pos2(1.0, 0.0));
     ui.painter().image(

@@ -910,6 +910,8 @@ struct Running {
     show_feed: crate::lan_show::ShowFeed,
     /// The phone's output preview, while one watches (D765).
     preview_feed: crate::lan_preview::PreviewFeed,
+    /// The scene preview a desktop controller asked for (D878).
+    desktop_preview: crate::lan_preview::PreviewFeed,
     /// The phone's scene pictures (D767): a worker, started on first ask.
     thumb_feed: crate::lan_thumbs::ThumbFeed,
     /// Projector power and its web page (D502).
@@ -1211,6 +1213,7 @@ impl Running {
             controls_sync: crate::remote_controls::Publisher::default(),
             show_feed: crate::lan_show::ShowFeed::default(),
             preview_feed: crate::lan_preview::PreviewFeed::default(),
+            desktop_preview: crate::lan_preview::PreviewFeed::for_desktop(),
             thumb_feed: crate::lan_thumbs::ThumbFeed::default(),
             lan: Lan::new(
                 data_dir.clone(),
@@ -6261,6 +6264,7 @@ impl Running {
         self.posted = self.apply_post(composited);
         self.share_picture(composited);
         self.preview_picture(composited);
+        self.desktop_preview_picture(composited);
         if self.stack.session.is_some() || composited {
             if shown {
                 gl.plain_state();
@@ -6401,6 +6405,35 @@ impl Running {
             wanted,
             Instant::now(),
         );
+    }
+
+    /// Takes a desktop controller's preview of the output (D878) while it
+    /// wants one: the same picture the phone's preview gets, smaller and
+    /// faster, read back without a stall and encoded on a worker. With no
+    /// controller asking nothing here does anything, and the feed's GL
+    /// objects and thread are let go.
+    fn desktop_preview_picture(&mut self, composited: bool) {
+        let Some(desktop) = self
+            .lan
+            .desktop()
+            .filter(|desktop| desktop.preview_wanted())
+        else {
+            self.desktop_preview.stop();
+            return;
+        };
+        let stack = &self.stack;
+        let texture = if self.posted {
+            Some(stack.post.output_texture())
+        } else if composited {
+            Some(stack.compositor.output_texture())
+        } else {
+            stack.session.as_ref().map(|s| s.player.output_texture())
+        };
+        let Some(texture) = texture else {
+            return;
+        };
+        self.desktop_preview
+            .frame_for_desktop(stack.gfx.gl(), texture, &desktop, Instant::now());
     }
 
     /// Hands this frame's finished picture to the senders that are on
@@ -6724,7 +6757,14 @@ impl Running {
         // Another Strobe controls this one (D514): the preview, the one part
         // of the window that changes every frame, would be most of every
         // picture sent and is not wanted there; the output shows the show.
-        let preview_paused = self.lan.desktop_controlled();
+        // A controller that draws the UI as data and asked for it (D878) is
+        // sent a small picture of the output instead, and the preview stays
+        // in this window, where the controller says it sits.
+        let preview_wanted = self
+            .lan
+            .desktop()
+            .is_some_and(|desktop| desktop.preview_wanted());
+        let preview_paused = self.lan.desktop_controlled() && !preview_wanted;
         let preview = if preview_paused {
             None
         } else if self.posted {
@@ -7001,12 +7041,19 @@ impl Running {
         let ui_started = Instant::now();
         let mut drawn = Vec::new();
         let mut screen = egui::Rect::NOTHING;
+        let mut preview_at = None;
         self.stack.ui.run(window, |ui| {
             crate::remote_controls::note_rows(ui.ctx(), note_rows);
+            crate::remote_controls::note_preview(ui.ctx(), preview_wanted);
             if model.lan.controller.active() {
                 model.lan.controller.show(ui, &mut actions);
             } else {
                 shell::show(ui, shell_state, &mut model, &mut actions);
+            }
+            if preview_wanted {
+                preview_at = crate::remote_controls::drawn_preview(ui.ctx())
+                    .zip(Some(ui.ctx().content_rect()))
+                    .and_then(|(rect, screen)| crate::remote_controls::place_in(screen, rect));
             }
             if note_rows {
                 drawn = crate::remote_controls::drawn_rows(ui.ctx());
@@ -7020,6 +7067,11 @@ impl Running {
         // pixel throughput rather than of the UI).
         self.stats.record_ui(ran);
         let desktop = self.lan.desktop();
+        if let Some(desktop) = desktop.as_ref() {
+            // Where this pass drew the preview, for a controller that
+            // asked for it (D878); nothing is stored while none did.
+            desktop.set_preview_place(preview_at);
+        }
         let rows = match (desktop.as_ref(), self.stack.session.as_ref()) {
             (Some(_), Some(session)) if !drawn.is_empty() => {
                 self.controls_sync

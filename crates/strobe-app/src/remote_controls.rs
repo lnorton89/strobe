@@ -290,6 +290,66 @@ pub fn drawn_rows(ctx: &egui::Context) -> Vec<Drawn> {
         .unwrap_or_default()
 }
 
+fn preview_noting_id() -> egui::Id {
+    egui::Id::unique("remote controls: noting the preview")
+}
+
+fn preview_drawn_id() -> egui::Id {
+    egui::Id::unique("remote controls: preview drawn")
+}
+
+/// Asks the coming UI pass to note where it draws the scene preview, or
+/// stops it: only while a controller wants the preview (D878).
+pub fn note_preview(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(preview_noting_id(), on);
+        data.remove::<Option<egui::Rect>>(preview_drawn_id());
+    });
+}
+
+/// Notes that the scene preview was drawn in `rect`, if the pass is noting
+/// (D878). Two previews can share a window (the side panel's and PLAY's);
+/// the largest visible one is the one a controller draws over.
+pub fn noted_preview(ui: &egui::Ui, rect: egui::Rect) {
+    let ctx = ui.ctx();
+    if ctx.data(|data| data.get_temp::<bool>(preview_noting_id())) != Some(true) {
+        return;
+    }
+    let visible = rect.intersect(ui.clip_rect());
+    if !visible.is_positive() {
+        return;
+    }
+    ctx.data_mut(|data| {
+        let kept = data.get_temp_mut_or_default::<Option<egui::Rect>>(preview_drawn_id());
+        if kept.is_none_or(|kept| kept.area() < visible.area()) {
+            *kept = Some(visible);
+        }
+    });
+}
+
+/// The scene preview's place this pass drew, taken.
+pub fn drawn_preview(ctx: &egui::Context) -> Option<egui::Rect> {
+    ctx.data_mut(|data| data.remove_temp::<Option<egui::Rect>>(preview_drawn_id()))
+        .flatten()
+        .filter(|rect| rect.is_positive())
+}
+
+/// `rect` as fractions of `screen`: x, y, width, height, the place a
+/// controller draws the preview at (D878). `None` when either is empty.
+pub fn place_in(screen: egui::Rect, rect: egui::Rect) -> Option<[f32; 4]> {
+    if !screen.is_positive() || !rect.is_positive() {
+        return None;
+    }
+    let size = screen.size();
+    let at = rect.min - screen.min;
+    Some([
+        at.x / size.x,
+        at.y / size.y,
+        rect.width() / size.x,
+        rect.height() / size.y,
+    ])
+}
+
 /// One bank as the controller holds it.
 struct Copy {
     id: u64,
@@ -923,6 +983,55 @@ mod tests {
             [true, false, false],
             "the held control is drawn; another index or bank is left to the picture"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_preview_is_noted_only_when_asked_and_the_largest_wins_as_a_fraction_of_the_window()
+    -> Result<()> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut seen = Vec::new();
+        for noting in [false, true] {
+            let mut drawn = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    note_preview(ui.ctx(), noting);
+                    // The side panel's small preview, then PLAY's large one.
+                    noted_preview(
+                        ui,
+                        egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 56.0)),
+                    );
+                    noted_preview(
+                        ui,
+                        egui::Rect::from_min_size(
+                            egui::pos2(200.0, 60.0),
+                            egui::vec2(400.0, 300.0),
+                        ),
+                    );
+                    // Drawn out of sight: not a place.
+                    noted_preview(
+                        ui,
+                        egui::Rect::from_min_size(egui::pos2(900.0, 700.0), egui::vec2(50.0, 50.0)),
+                    );
+                    drawn = drawn_preview(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            seen.push(drawn);
+        }
+        assert_eq!(seen[0], None, "nothing is noted unless a controller asked");
+        let rect = seen[1].ok_or_else(|| anyhow::anyhow!("a preview was drawn"))?;
+        assert_eq!(
+            place_in(screen, rect),
+            Some([0.25, 0.1, 0.5, 0.5]),
+            "the largest, as fractions of the window"
+        );
+        assert_eq!(place_in(screen, egui::Rect::NOTHING), None, "no place");
         Ok(())
     }
 }

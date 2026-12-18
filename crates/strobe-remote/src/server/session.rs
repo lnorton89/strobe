@@ -451,6 +451,9 @@ struct Session<'a> {
     /// as it comes rather than at the next tick.
     paint_open: bool,
     paint_out: Vec<crate::desktop::PaintFrame>,
+    /// The scene preview last sent (D878), and the buffer it is built in.
+    desk_preview_revision: Option<u64>,
+    desk_preview_out: Vec<u8>,
     /// This connection asked for the performance feed (D567), and the
     /// sample last sent on it.
     perf_open: bool,
@@ -533,6 +536,8 @@ impl<'a> Session<'a> {
             controls_asked: false,
             paint_open: false,
             paint_out: Vec::new(),
+            desk_preview_revision: None,
+            desk_preview_out: Vec::new(),
             perf_open: false,
             perf_revision: None,
             show_watch: None,
@@ -993,6 +998,7 @@ impl<'a> Session<'a> {
                 return Err(End::Close(close::POLICY, "desktop control disabled"));
             }
             self.push_paint()?;
+            self.push_desktop_preview()?;
             if let Some((revision, frame)) = self.shared.remote.desktop.frame()
                 && self.desktop_revision != Some(revision)
             {
@@ -1207,6 +1213,33 @@ impl<'a> Session<'a> {
         result
     }
 
+    /// Sends the newest scene preview (D878) after the paint frames
+    /// waiting, never before them. It is one slot the encoder overwrites,
+    /// so a slow connection costs it pictures, not the paint stream.
+    fn push_desktop_preview(&mut self) -> Result<(), End> {
+        if !self.paint_open {
+            return Ok(());
+        }
+        let mut out = std::mem::take(&mut self.desk_preview_out);
+        let taken = self.shared.remote.desktop.take_preview(
+            self.conn,
+            &mut self.desk_preview_revision,
+            &mut out,
+        );
+        let result = if taken {
+            ws::write_binary(&mut self.stream, &out).map_err(|error| {
+                if http::timed_out(&error) {
+                    log::warn!("remote: {} is not reading; dropped", self.peer);
+                }
+                End::Gone
+            })
+        } else {
+            Ok(())
+        };
+        self.desk_preview_out = out;
+        result
+    }
+
     /// Sends the host's controls if a newer publication is out (D513). A
     /// bank's definitions go once per connection, the first time its id is
     /// sent; after that only its values do.
@@ -1418,6 +1451,18 @@ impl<'a> Session<'a> {
                     ))
                 }
             }
+            (Phase::Authenticated(_), ClientMessage::DesktopPreview { on }) => {
+                if self.desktop_open && self.shared.remote.desktop.want_preview(self.conn, on) {
+                    // The next preview goes out whole, with its place.
+                    self.desk_preview_revision = None;
+                    Ok(())
+                } else {
+                    self.send(&ServerMessage::error(
+                        ErrorCode::Unavailable,
+                        "only the desktop holding control gets the preview",
+                    ))
+                }
+            }
             (Phase::Authenticated(_), ClientMessage::DesktopControl { edits }) => {
                 if self.desktop_open && self.shared.remote.desktop.submit_controls(self.conn, edits)
                 {
@@ -1448,6 +1493,7 @@ impl<'a> Session<'a> {
                 | ClientMessage::DesktopInput { .. }
                 | ClientMessage::DesktopControlsOpen {}
                 | ClientMessage::DesktopPaintOpen {}
+                | ClientMessage::DesktopPreview { .. }
                 | ClientMessage::DesktopControl { .. }
                 | ClientMessage::PerfOpen {}
                 | ClientMessage::PerfClose {},
@@ -1535,6 +1581,7 @@ impl<'a> Session<'a> {
                     | ClientMessage::DesktopInput { .. }
                     | ClientMessage::DesktopControlsOpen {}
                     | ClientMessage::DesktopPaintOpen {}
+                    | ClientMessage::DesktopPreview { .. }
                     | ClientMessage::DesktopControl { .. }
                     | ClientMessage::TrustStart { .. }
                     | ClientMessage::TrustProof { .. }
