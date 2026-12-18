@@ -56,7 +56,12 @@ vec3 aurora(vec3 ro, vec3 rd) {
                 break;
             }
             float d = curtainOffset(xz, float(k), t);
-            float ribbon = exp(-d * d / (width * width));
+            float x2 = d * d / (width * width);
+            // Past 16 the ribbon is under 1e-7: skip the noise it multiplies.
+            if (x2 > 16.0) {
+                continue;
+            }
+            float ribbon = exp(-x2);
             // Fine rays down the curtain, flickering slowly.
             float rays = 0.35 + 0.65 * _noise(vec2(xz.y * 0.06 + float(k) * 7.0, t * 3.0 + v * 1.5));
             light += ribbon * rays;
