@@ -330,6 +330,22 @@ a scene.
   It does what a heard one does, a playlist cue that waits for a new song
   included.
 
+## Command line
+
+`strobe.exe --help` lists every flag. These are the ones a show machine
+uses; each applies to this run only and none changes your saved settings.
+
+| Flag | What it does |
+|---|---|
+| `--render-scale <0.25 to 1.0>` | Render at a fraction of the output's size (default 1.0). Adaptive resolution may still move it; add `--no-adaptive` to keep it where you put it. |
+| `--no-midi` | Do not open MIDI input devices. |
+| `--blackout` | Start with the output blacked out. |
+| `--listen` | Accept shaders from the "Send to Strobe" browser userscript, on this computer only (127.0.0.1). |
+| `--listen-port <port>` | The port `--listen` uses. |
+| `--no-texture-download` | Do not download Shadertoy textures when importing; they read black and are listed in the scene's `images/pending-assets.json`. |
+| `--theme <id>` | Use this theme, for example `high-contrast`, instead of the saved one. |
+| `--density <comfortable or compact>` | Use this density instead of the saved one. |
+
 ## Playlists
 
 A playlist is a TOML file listing scenes in sections, with how long each
@@ -519,11 +535,17 @@ cross the network. Both computers need a build from 2026-12-17 or later for
 the drawing (D870). With an older host, the window arrives as a picture a
 few times a second, fitted into the viewer, as before.
 
-While another Strobe controls it, the host leaves its live preview out
-of the window ("Preview off while another Strobe controls this one"):
-watch the projector output instead. The picture is only sent when
-something in the window changed, which keeps the host's processor free
-for the show.
+The scene preview is live on the controlling computer (D878). A current
+host sends a small picture of its preview (at most 384 pixels across, about
+ten times a second when the scene moves) and the controller draws it in the
+preview's own place in the host's window; if nothing arrives for two
+seconds it is dimmed. **Hide preview** / **Show preview**, small, in the line
+at the right end of the bottom bar, switches it off and on; it starts on. A
+host from before D878 never sends the picture, so there the preview stays
+out of the window ("Preview off while another Strobe controls this one"),
+and no switch is offered. Either way, watch the projector output for the
+real picture. The window itself is only sent when something in it changed,
+which keeps the host's processor free for the show.
 
 **Return to local Strobe** always belongs to the controlling computer;
 Ctrl+Shift+F12 is its keyboard shortcut (Command+Shift+F12 on macOS).
@@ -542,12 +564,21 @@ desktop are refused from the remote and must be done at the host itself.
 Treat a full desktop approval like handing someone the host's keyboard: it
 includes editing and saving scenes, typing host file paths and quitting.
 
-To reconnect during the same controller app session, press **Reconnect**
-(or Connect again on the same host): the approval is remembered for that
-session. The credential is rotated on each connection and kept only in
-memory. After restarting the controller, the host approves it again. On the host, a desktop pairing is never saved: switching full desktop
-access off, **Stop remote** or restarting Strobe revokes every desktop
-pairing, so each new session is approved again. Phone pairings are kept.
+When a session ends, both computers say why (the host's log, and the card
+on the controller: the host closed it, the connection was reset, it timed
+out, a frame was refused; D879). A desktop that you approved and that was
+live when the connection dropped reconnects by itself, with no second
+approval: the last picture stays, dimmed, under **Reconnecting**, and it
+tries again after 1, 2, 4 and 8 seconds, then every 15, giving up after ten
+tries with no picture. Then press **Reconnect**. The pairing is kept only in
+memory during the controller's app session and its credential is rotated on
+each connection; after restarting the controller, the host approves it again.
+A refusal from the host (revoked, not paired, a different version) is final
+and offers **Ask again**; a host address that was never reached is not
+retried. On the host, a desktop pairing is never saved: switching full
+desktop access off, **Stop remote** or restarting Strobe revokes every
+desktop pairing, so each new session is approved again. Phone pairings are
+kept.
 
 The native client uses a private IP connection on the trusted LAN; it does
 not use the HTTPS proxy described below. The host's window follows at up to

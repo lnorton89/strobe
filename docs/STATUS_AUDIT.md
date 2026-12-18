@@ -1,6 +1,6 @@
 # Strobe status and gap audit
 
-_Last reconciled: 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
+_Last reconciled: 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 
 This is an implementation handoff, not a claim that every platform path
@@ -27,6 +27,26 @@ tracks every known unfinished implementation and validation task across the proj
 - [ ] The preview's cost: the T480's `perf:` line with a phone on the Show
   tab against the same minute with none (D765).
 
+- [x] Desktop sessions say how they ended, and an approved controller comes
+  back by itself (2026-12-17, D879). Evidence: `client::tests` (every
+  socket error to its kind and sentence, a cut socket on loopback),
+  `session::tests` (the end text for each `End`), `strobe_diag::filter`
+  (info with one crate at debug) and an app test in which a cut socket
+  returns with no approval and a revoked pairing asks again. Not verified:
+  the cause of the two drops on the T480 to LIGHTNING run (about 112 s and
+  142 s in); the next run will name it (L-11, L-20).
+- [x] The desktop paint stream gives up where it cannot go on and bounds
+  what the controller holds (2026-12-17, D874). Evidence: the stream's
+  tests in `strobe-app` (`desktop::paint`) and `strobe-remote`.
+- [x] Auto-controls type script uniforms from their definition and the
+  GLSL's use of the name (D872), and measure a scene's own noise from four
+  renders, refusing one whose renders disagree (D875). Evidence: the
+  engine's unit tests with invented fixtures; the owner's private corpus
+  of 90 scenes on the RX 580 (8 refused before D872; one non-deterministic
+  scene found for D875). The scenes stay private.
+- [x] The phone controller's feedback toast lays over the top bar (2026-12-17,
+  D873); the two UI sweeps (D876, D880) are checked by `--screenshot`
+  pictures on LIGHTNING, not by a test.
 - [x] Full desktop remote implementation (2026-10-13, D275) is wired into
   Settings > Remote and the ordinary host egui pass. Evidence:
   `desktop::tests::native_controller_pairs_decodes_edits_host_files_and_reconnects_in_memory`

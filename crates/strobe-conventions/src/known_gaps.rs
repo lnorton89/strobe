@@ -15,6 +15,9 @@
 //! open work, nothing tied the two together, and gaps ended up written in
 //! one place only, or went stale in one while the other moved on.
 //!
+//! Every crate README has the section (D932): the check above covers only the
+//! sections that exist, so a README without one passed vacuously.
+//!
 //! The rule: a bullet in that section that says something is missing,
 //! unverified or still to do names where it is tracked. That is a backlog
 //! item (`backlog R-01`), an open question (`Q10`), or the words "by
@@ -120,6 +123,11 @@ pub fn gap_bullets(readme: &str) -> Vec<String> {
     bullets
 }
 
+/// Whether `readme` has the "Status and known gaps" section at all.
+pub fn has_section(readme: &str) -> bool {
+    readme.lines().any(|line| line.trim_end() == HEADING)
+}
+
 /// Why `bullet` breaks the rule, if it does.
 pub fn untracked(bullet: &str) -> Option<String> {
     let lower = bullet.to_lowercase();
@@ -178,6 +186,35 @@ mod tests {
             problems.join("\n")
         );
         Ok(())
+    }
+
+    #[test]
+    fn every_crate_readme_has_the_section() -> Result<()> {
+        let missing: Vec<String> = readmes()?
+            .into_iter()
+            .filter(|(_, text)| !has_section(text))
+            .map(|(path, _)| path)
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "a crate README ends with \"{HEADING}\" (D932); without it the gap check passes \
+             vacuously:\n{}",
+            missing.join("\n")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_readme_without_the_heading_is_found() {
+        assert!(
+            has_section("# x\n\n## Status and known gaps\n\n- a\n"),
+            "present"
+        );
+        assert!(!has_section("# x\n\n## Notes\n\n- a\n"), "absent");
+        assert!(
+            !has_section("# x\n\n### Status and known gaps\n"),
+            "a deeper heading is not the section"
+        );
     }
 
     #[test]

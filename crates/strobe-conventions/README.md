@@ -37,8 +37,8 @@ failure message can be reproduced by calling them:
 | `architecture` | `Graph::load()` (cargo metadata), `Graph::reaches`, the `RULES` and `problems(graph)`. |
 | `gl_objects` | `Owners` (what the `gl` module owns and drops) and `stray_handles(relative_path, text)`. |
 | `driver_queries` | `violations(relative_path, text)`, the `QUERIES` glow methods and the `EXEMPT` leaves. |
-| `docs` | `pages()`, `problems(page, defined, exists)`, `defined_decisions` and `cited_decisions`. |
-| `known_gaps` | `GAP_PHRASES`, `gap_bullets(readme)`, `untracked(bullet)`, `backlog_ids(text)` and `backlog_items()` (D490). |
+| `docs` | `pages()`, `problems(page, defined, exists)`, `defined_decisions`, `cited_decisions` and `unlisted(files, index)` (every `docs/*.md` is in `docs/README.md`, D932). |
+| `known_gaps` | `GAP_PHRASES`, `gap_bullets(readme)`, `untracked(bullet)`, `backlog_ids(text)`, `backlog_items()` (D490) and `has_section(readme)` (D932). |
 | `discarded` | `violations(relative_path, text)`: a `let _ =` or trailing `.ok();` outside tests without a comment saying why (D267). |
 | `sources` | `workspace_root()` and `workspace_sources()`, the walk over each crate's `src/`, `tests/`, `examples/` and `build.rs`; `enclosing_function`. |
 
@@ -185,7 +185,8 @@ and each crate's `README.md`: a relative link or image must resolve from
 the linking file's directory, and a cited `D<number>` must have its file,
 `docs/decisions/D<number>.md`, whose one heading names that number (D531). Fenced code blocks and inline code spans are skipped
 for links; `D3D11` and `HDR` are not citations (D497). A decision cited in a
-Rust comment (`//`, `///`, `//!`) must exist too (D630).
+Rust comment (`//`, `///`, `//!`) must exist too (D630). Every `docs/*.md` must
+also be linked from `docs/README.md` (D932).
 
 **Fix:** correct the path, or the number. A number used somewhere other
 than `docs/decisions/` (an off-master draft, say) is written out as "decision
@@ -197,10 +198,12 @@ In each crate README's "Status and known gaps", a bullet that says something
 is missing, unverified or still to do (the words are `GAP_PHRASES`) must
 name a backlog item (`backlog R-01`), an open question (`Q10`) or "by
 design" with its decision, and every backlog ID cited must be an item in
-`docs/IMPLEMENTATION_BACKLOG.md` (D490).
+`docs/IMPLEMENTATION_BACKLOG.md` (D490). Every crate README must also have the
+section (D932): one without it passed this check vacuously.
 
 **Fix:** add the item's ID, or open one in the backlog first; a gap that is
-closed comes out of the README.
+closed comes out of the README. A new crate's README gets the heading too, even
+with "none" under it.
 
 ### Discarded results say why (`discarded`)
 

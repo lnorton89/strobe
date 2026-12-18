@@ -83,6 +83,15 @@ which backend proved a claim.
   stream test and the activity feed's merge specs (D866, D868). The HTTP
   client's TLS (Shadertoy import and the forge) runs on aws-lc-rs as ureq 3.6
   chose, with `ring` gone from the shipping build (D867, 2026-12-16).
+- **Auto-controls, the phone's feedback and two UI sweeps (2026-12-17,
+  D872-D876, D880).** The auto-control engine types a script's uniforms from
+  the script's own value and from how the scene's GLSL uses the name (D872),
+  and measures a scene's own noise from four renders, refusing one whose
+  renders disagree (D875). The phone page's result toast lays over the top
+  bar, not over the controls (D873). The UI sweeps centred inline symbols,
+  made screenshots pointer-free and kept words and icons apart in the rail
+  (D876), then outlined dropdowns like fields, gave a row's words the room
+  its control leaves and spanned the macro strip across the bar (D880).
 - **v0.6.0 released (2026-12-11).** A review of the 74 commits since v0.5.1
   by area found no release blockers; its findings were fixed before the tag:
   the LAN remote lets go of every held pad when it stops or rebinds, and a
@@ -370,8 +379,13 @@ which backend proved a claim.
   a 22-33 ms median. D878 (2026-12-17) gives the controller the live scene
   preview back, which D514 had removed: a 384 px JPEG at about 10 fps, sent
   beside the drawing only when it changed and only to a controller that asked
-  (on by default, with a switch). Next: the same readings between the T480
-  and LIGHTNING.
+  (on by default, with a switch). D879 (2026-12-17) makes both ends say
+  how a session ended (the host's log line and the controller's card) and
+  an approved controller reconnect by itself, 1 to 15 s apart, giving up
+  after ten tries with no picture; the cause of two drops on a T480 to
+  LIGHTNING run is still unnamed. D874 bounds what the paint stream holds
+  and ends a session it cannot go on with. Next: the same readings between
+  the T480 and LIGHTNING.
   Review hardening (2026-10-14): desktop grants end with the switch and are
   never saved, a remote cannot pair devices or open listeners, capture is a
   fenced asynchronous readback, and clipboard text flows only when asked.

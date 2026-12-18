@@ -25,6 +25,11 @@
 //!   phase), so a cited number in a gap is caught too.
 //! - Each decision file defines exactly the number in its name.
 //!
+//! - Every `docs/*.md` is listed in `docs/README.md`, the way into the docs
+//!   (D932), so a new document is found by the next person. Files in the
+//!   subfolders are reached through the index's links to the folder's lead
+//!   page.
+//!
 //! The files are every `.md` under `docs/`, the repository root's, and each
 //! crate's `README.md`. `CHANGELOG.md` is generated from commit subjects
 //! (D50) and is left alone. Fenced code blocks are skipped: their text is
@@ -62,6 +67,22 @@ fn markdown_under(dir: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The index of the docs, relative to the root.
+pub const INDEX: &str = "docs/README.md";
+
+/// The top-level `docs/*.md` files `index` does not link, by file name.
+/// `files` are the root-relative paths of the pages; only those directly
+/// under `docs/`, other than the index itself, count.
+pub fn unlisted(files: &[&str], index: &str) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|path| path.strip_prefix("docs/"))
+        .filter(|name| !name.contains('/') && *name != "README.md")
+        .filter(|name| !index.contains(&format!("]({name})")))
+        .map(|name| (*name).to_string())
+        .collect()
 }
 
 /// The pages the rule covers, sorted.
@@ -347,6 +368,40 @@ fn resolve(dir: &str, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_document_is_in_the_docs_index() -> Result<()> {
+        let pages = pages()?;
+        let index = pages
+            .iter()
+            .find(|page| page.relative == INDEX)
+            .map(|page| page.text.as_str())
+            .unwrap_or_default();
+        assert!(!index.is_empty(), "{INDEX} exists and is not empty");
+        let files: Vec<&str> = pages.iter().map(|page| page.relative.as_str()).collect();
+        let missing = unlisted(&files, index);
+        assert!(
+            missing.is_empty(),
+            "list these in {INDEX} with a line and an audience (D932): {missing:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_document_missing_from_the_index_is_found() {
+        let files = [
+            "docs/README.md",
+            "docs/A.md",
+            "docs/B.md",
+            "docs/sub/C.md",
+            "CLAUDE.md",
+        ];
+        assert_eq!(
+            unlisted(&files, "see [A](A.md)"),
+            ["B.md"],
+            "B is not linked; the index, subfolders and the root are not asked"
+        );
+    }
 
     #[test]
     fn every_decision_file_is_named_for_its_number() -> Result<()> {
