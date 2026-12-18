@@ -45,8 +45,12 @@ pub(crate) fn error_from_body(status: u16, text: &str, kind: &str, message: &str
 
 /// Parses a response body, or says what came back instead of JSON.
 pub(crate) fn parse_json(status: u16, text: &str) -> Result<Value> {
-    serde_json::from_str(text)
-        .map_err(|e| anyhow!("the API answered {status} with something that is not JSON: {e}"))
+    serde_json::from_str(text).map_err(|e| {
+        anyhow!(
+            "the API answered {status} with something that is not JSON ({e}): {}",
+            bounded(text.trim())
+        )
+    })
 }
 
 /// A provider's error body as one sentence: the strings at the two JSON
@@ -100,6 +104,23 @@ mod tests {
             "/error/message",
         );
         ensure!(short.to_string().ends_with("bad key"), "{short}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_body_that_is_not_json_keeps_its_status_and_text() -> Result<()> {
+        let error = error_from_body(
+            503,
+            "<html>upstream down</html>",
+            "/error/type",
+            "/error/message",
+        )
+        .to_string();
+        ensure!(error.contains("503"), "the status is lost: {error}");
+        ensure!(
+            error.contains("<html>upstream down</html>"),
+            "the body text is lost: {error}"
+        );
         Ok(())
     }
 }
