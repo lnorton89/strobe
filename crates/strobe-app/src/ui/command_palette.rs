@@ -137,6 +137,9 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         library_rev: model.library_rev,
         playing: model.playing,
         presets: model.remote.presets,
+        cues: model.playlist.show.map_or(&[], |show| show.rows()),
+        cues_rev: model.playlist.show.map_or(0, |show| show.rev()),
+        favs: &model.remote.remote.favs,
     };
     let ui_state = &mut *model.ui;
     let layouts = &ui_state.layouts;
@@ -214,7 +217,7 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
                     let field = ui.add(
                         egui_material3::MaterialInput::outlined(&mut state.query)
                             .id_salt("palette-query")
-                            .placeholder("Type a command, pane, scene or preset")
+                            .placeholder("Type a command, pane, scene, cue or preset")
                             .leading_icon("search")
                             .fill_width(true),
                     );
@@ -288,6 +291,10 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
             actions.push(Action::Preview(index));
         }
         Target::ApplyPreset(name) => actions.push(Action::RecallPreset(name)),
+        Target::Cue(index) => actions.push(Action::JumpToCue(index)),
+        Target::RecallFav(slot) => actions.push(Action::RecallFav(slot)),
+        Target::Controls(action) => actions.push(Action::ControlAction(action)),
+        Target::SavePreset => model.ui.side_tab = super::side::SideTab::Presets,
     }
 }
 

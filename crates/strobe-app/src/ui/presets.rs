@@ -195,24 +195,60 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                 ),
             });
             if response.clicked() {
+                panel.ui.fav_armed = None;
                 actions.push(if filled {
                     Action::RecallFav(slot)
                 } else {
                     Action::StoreFav(slot)
                 });
             }
+            let armed = panel.ui.fav_armed;
+            let ui_state = &mut *panel.ui;
             widgets::context_menu(&response, |ui| {
-                if widgets::menu_item(ui, None, "Store the playing scene here", true).clicked() {
-                    actions.push(Action::StoreFav(slot));
-                    ui.close();
+                let label = if armed == Some(slot) {
+                    "Press again to replace what is in this slot"
+                } else {
+                    "Store the playing scene here"
+                };
+                if widgets::menu_item(ui, None, label, true).clicked() {
+                    // A filled slot asks first: its scene is somebody's
+                    // look for the night (U-31).
+                    match store_step(filled, armed, slot) {
+                        StoreStep::Store => {
+                            ui_state.fav_armed = None;
+                            actions.push(Action::StoreFav(slot));
+                            ui.close();
+                        }
+                        StoreStep::Ask => ui_state.fav_armed = Some(slot),
+                    }
                 }
                 if filled && widgets::menu_item(ui, None, "Clear this slot", true).clicked() {
+                    ui_state.fav_armed = None;
                     actions.push(Action::ClearFav(slot));
                     ui.close();
                 }
             });
         }
     });
+}
+
+/// What pressing "store here" on a slot does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreStep {
+    /// Store now.
+    Store,
+    /// Say what it would replace, and wait for a second press.
+    Ask,
+}
+
+/// An empty slot stores at once; a filled one asks, and stores on the
+/// second press of the same slot (U-31, D927).
+fn store_step(filled: bool, armed: Option<usize>, slot: usize) -> StoreStep {
+    if !filled || armed == Some(slot) {
+        StoreStep::Store
+    } else {
+        StoreStep::Ask
+    }
 }
 
 /// The fav row's label column.
@@ -312,6 +348,14 @@ fn slot_tile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filled_fav_slot_asks_before_it_is_overwritten() {
+        assert_eq!(store_step(false, None, 2), StoreStep::Store, "empty");
+        assert_eq!(store_step(true, None, 2), StoreStep::Ask, "first press");
+        assert_eq!(store_step(true, Some(1), 2), StoreStep::Ask, "another slot");
+        assert_eq!(store_step(true, Some(2), 2), StoreStep::Store, "second");
+    }
 
     #[test]
     fn an_armed_delete_is_for_one_preset_of_one_scene() {

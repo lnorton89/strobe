@@ -1774,7 +1774,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1215,
+        1245,
     ),
     (
         "Settings",

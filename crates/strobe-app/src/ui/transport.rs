@@ -78,6 +78,12 @@ const NARROW: f32 = 900.0;
 /// The room kept for the NOW name before the clock and BPM are drawn.
 const CUE_ROOM: f32 = 72.0;
 
+/// The caption over the time.
+const CAPTION_SIZE: f32 = 10.0;
+
+/// The room the widest caption (`REMAINING`) needs at that size.
+const CAPTION_WIDTH: f32 = 64.0;
+
 /// The clock and BPM readings' font.
 fn reading_font() -> egui::FontId {
     egui::FontId::monospace(15.0)
@@ -116,6 +122,17 @@ fn cue_time(cue: &CueTransport<'_>) -> String {
         format!("{base} FADE {:.0}%", progress * 100.0)
     } else {
         base
+    }
+}
+
+/// What the time beside the buttons counts, said over it so the sign in
+/// front is not all that tells a countdown from a count up (U-29, D926).
+pub fn time_caption(cue: Option<&CueTransport<'_>>) -> &'static str {
+    match cue {
+        None => "SCENE TIME",
+        Some(cue) if cue.waiting.is_some() => "STARTS IN",
+        Some(cue) if cue.remaining.is_some() => "REMAINING",
+        Some(_) => "ELAPSED",
     }
 }
 
@@ -209,6 +226,17 @@ fn transport_row(
         {
             actions.push(Action::NextScene);
         }
+        // The cue commands the Playlist pane has, one press from the strip
+        // while a show is loaded (U-23, D925).
+        if t.cue.is_some() && !narrow {
+            ui.add_space(SPACE_XS);
+            if widgets::button(ui, theme, None, "+30 s")
+                .on_hover_text("Give the current cue 30 more seconds (E)")
+                .clicked()
+            {
+                actions.push(Action::ExtendCue);
+            }
+        }
         ui.add_space(SPACE_SM);
 
         // Right side first, so the cue text gets what is left.
@@ -248,7 +276,10 @@ fn transport_row(
                     .x
                     + SPACE_SM
             };
-            let time_width = width(ui, &time);
+            let caption = time_caption(t.cue.as_ref());
+            let caption_font = egui::FontId::new(CAPTION_SIZE, egui::FontFamily::Proportional);
+            let caption_width = CAPTION_WIDTH;
+            let time_width = width(ui, &time).max(caption_width);
             let show_bpm = ui.available_width() >= width(ui, &bpm) + time_width + CUE_ROOM;
             if show_bpm {
                 ui.label(
@@ -259,12 +290,23 @@ fn transport_row(
                 ui.add_space(SPACE_SM);
             }
             if ui.available_width() >= time_width + CUE_ROOM {
-                ui.label(
-                    egui::RichText::new(time)
-                        .font(reading_font())
-                        .color(theme::rgb(theme.text)),
-                )
-                .on_hover_text(tip);
+                // A fixed width, or the column would take all that is left
+                // and the NOW name would have none.
+                let size = Vec2::new(time_width, theme::TRANSPORT_BUTTON);
+                ui.allocate_ui_with_layout(size, Layout::top_down(Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(
+                        egui::RichText::new(caption)
+                            .font(caption_font)
+                            .color(theme::rgb(theme.text_muted)),
+                    );
+                    ui.label(
+                        egui::RichText::new(time)
+                            .font(reading_font())
+                            .color(theme::rgb(theme.text)),
+                    )
+                    .on_hover_text(tip);
+                });
                 ui.add_space(SPACE_SM);
             }
             // Too little room for a name to show: leave NOW out rather
@@ -421,6 +463,18 @@ mod tests {
             ..cue(None)
         };
         assert_eq!(cue_time(&waiting), "in 02:05");
+    }
+
+    #[test]
+    fn the_time_says_what_it_counts() {
+        assert_eq!(time_caption(None), "SCENE TIME", "no playlist");
+        assert_eq!(time_caption(Some(&cue(Some(83.0)))), "REMAINING", "timed");
+        assert_eq!(time_caption(Some(&cue(None))), "ELAPSED", "manual");
+        let waiting = CueTransport {
+            waiting: Some(5.0),
+            ..cue(None)
+        };
+        assert_eq!(time_caption(Some(&waiting)), "STARTS IN", "anchored wait");
     }
 
     #[test]
