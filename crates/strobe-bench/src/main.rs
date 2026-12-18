@@ -48,10 +48,16 @@
 //! context instead (latency, cost, busy GPU, resize, lost context; see
 //! [`readback`]), so they can run on Windows, which has no headless EGL.
 //!
+//! `--floor` times what a frame costs before any scene work (the driver round
+//! trip, the audio textures' upload, the picture's size and the per-frame
+//! `glFinish`) with a one-colour scene, and writes `floor.md` (see
+//! [`floor`]).
+//!
 //! On a machine with no GPU (CI, a cloud container) the context is Mesa's
 //! llvmpipe: absolute numbers are CPU rasterisation, but the *ranking* of
 //! scenes and the effect of a renderer change hold.
 
+mod floor;
 mod post;
 mod probe;
 mod readback;
@@ -163,6 +169,12 @@ struct Cli {
     /// of benchmarking the library; writes `post.md` (C-01).
     #[arg(long, group = "mode")]
     post: bool,
+    /// Time the frame's fixed parts with the cheapest possible scene (the
+    /// driver round trip, the audio upload, the picture's size, the
+    /// per-frame `glFinish`) instead of benchmarking the library; writes
+    /// `floor.md` (G-16).
+    #[arg(long, group = "mode")]
+    floor: bool,
     /// Probe the driver at a ladder of sizes (plus `--size`) instead of
     /// benchmarking: does it clear, draw into and read back a target, and
     /// what viewport does it keep. Writes `probe.md`. For a machine whose
@@ -352,6 +364,16 @@ fn run(
             Ok(())
         } else {
             Err(anyhow!("the post stage raised a GL error; see post.md"))
+        };
+    }
+    if cli.floor {
+        let (report, passed) = floor::run(gl, caps, context, size)?;
+        println!("{report}");
+        std::fs::write(cli.out.join("floor.md"), &report)?;
+        return if passed {
+            Ok(())
+        } else {
+            Err(anyhow!("the floor run raised a GL error; see floor.md"))
         };
     }
     if cli.share {
@@ -1052,6 +1074,14 @@ mod tests {
         assert!(
             Cli::try_parse_from(["strobe-bench", "--readback"]).is_ok(),
             "one mode is fine"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe-bench", "--floor"]).is_ok(),
+            "the floor is a mode"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe-bench", "--floor", "--post"]).is_err(),
+            "the floor and another mode"
         );
         Ok(())
     }

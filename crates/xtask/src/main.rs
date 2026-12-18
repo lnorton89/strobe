@@ -6,7 +6,8 @@
 //               checks, crash-dump symbolication, and the icon renderer.
 //
 // Dependencies: clap, anyhow; modules brand, changelog, ci, credits, bench,
-//               corpus, decisions, native, package, process, rc, symbolicate
+//               corpus, decisions, native, package, perfrun, process, rc,
+//               symbolicate
 // ============================================================================
 
 //! `cargo xtask`: the repository's tooling, written in the repository's
@@ -19,6 +20,7 @@
 //! cargo xtask changelog --release v0.2.0      # write the section before tagging
 //! cargo xtask bench -- --size 1280x720        # strobe-bench, in release
 //! cargo xtask corpus -- --library scenes     # compatibility report over a scene folder
+//! cargo xtask perfrun                         # a minute of a fixed playlist in the app, perf: lines judged
 //! cargo xtask symbolicate crash-….dmp         # a crash dump as a readable stack
 //! cargo xtask brand [--check]                 # icon PNGs and .ico from the SVG sources
 //! cargo xtask credits [--check]               # THIRD_PARTY.md from git and Cargo.lock
@@ -54,6 +56,7 @@ mod credits;
 mod decisions;
 mod native;
 mod package;
+mod perfrun;
 mod process;
 mod rc;
 mod symbolicate;
@@ -117,6 +120,11 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Play a fixed playlist in the real app for a minute or more with its
+    /// diagnostics in a scratch folder, read the `perf:` lines from its log
+    /// and exit non-zero when the share of missed refreshes passes a limit
+    /// (G-16, D933).
+    Perfrun(perfrun::Args),
     /// Turn a crash minidump into a readable stack with the build's own
     /// debug information. Needs `cargo install dump_syms minidump-stackwalk
     /// --locked`.
@@ -201,6 +209,7 @@ fn run() -> Result<()> {
         Command::Changelog { check, release } => changelog::run(check, release.as_deref()),
         Command::Bench { args } => bench::run(&args),
         Command::Corpus { profile, args } => corpus::run(&profile, &args),
+        Command::Perfrun(args) => perfrun::run(&args),
         Command::Symbolicate(args) => symbolicate::run(&args.anchored(&invoked_from)),
         Command::Brand { check } => brand::run(check),
         Command::Decisions { check } => decisions::run(check),
