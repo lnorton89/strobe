@@ -74,6 +74,7 @@ pub fn symbol(icon: Icon) -> (&'static str, char) {
         Icon::ArrowUp => ("arrow_upward", ms::ICON_ARROW_UPWARD),
         Icon::ArrowDown => ("arrow_downward", ms::ICON_ARROW_DOWNWARD),
         Icon::Plus => ("add", ms::ICON_ADD),
+        Icon::Keyboard => ("keyboard", ms::ICON_KEYBOARD),
     }
 }
 
@@ -91,6 +92,51 @@ pub fn symbol_family() -> FontFamily {
 /// Material Symbols to `defs`.
 pub fn add_fonts(defs: &mut egui::FontDefinitions) {
     egui_material3::fonts::add_material_fonts_outlined(defs);
+    centre_inline_symbols(defs);
+}
+
+/// How far, in ems, the symbols a library widget draws inline are moved
+/// down. See [`centre_inline_symbols`].
+const INLINE_SYMBOL_DROP: f32 = 0.12;
+
+/// How the inline symbols are scaled: the library sets a button's icon in
+/// the proportional font at the icon's size, where the symbol glyph's em
+/// box is larger than a text line's.
+const INLINE_SYMBOL_SCALE: f32 = 0.9;
+
+/// Centres the symbols that the library's widgets draw inline with text.
+///
+/// A button with a leading icon sets the icon as a glyph of the symbol font
+/// in the *proportional* family, which falls back to the symbols after
+/// Roboto, so its row box (and where the glyph sits in it) is Roboto's. The
+/// glyph then sits about 3 px above the label's centre in every pill button.
+/// The library cannot be changed from here, so the symbols' place in that
+/// fallback is: a copy of the same face with a tweak (a visual shift that
+/// leaves the layout alone) stands in for the original in every family but
+/// the symbols' own, which `icon::paint` centres by itself.
+fn centre_inline_symbols(defs: &mut egui::FontDefinitions) {
+    use egui_material3::fonts::{SymbolStyle, symbol_family_name};
+    const INLINE: &str = "strobe-symbols-inline";
+    let name = symbol_family_name(SymbolStyle::Outlined, false, 400);
+    let Some(face) = defs.font_data.get(&name) else {
+        return;
+    };
+    let tweaked = egui::FontData::clone(face).tweak(egui::FontTweak {
+        scale: INLINE_SYMBOL_SCALE,
+        y_offset_factor: INLINE_SYMBOL_DROP,
+        y_offset: 0.0,
+        ..egui::FontTweak::default()
+    });
+    defs.font_data.insert(INLINE.to_owned(), tweaked.into());
+    let own = FontFamily::Name(name.clone().into());
+    for (family, faces) in &mut defs.families {
+        if *family == own {
+            continue;
+        }
+        for face in faces.iter_mut().filter(|face| **face == name) {
+            INLINE.clone_into(face);
+        }
+    }
 }
 
 /// The text colour that reads on `fill`: the theme's text or its

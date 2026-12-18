@@ -411,7 +411,8 @@ impl Listing {
 ///
 /// Commands, panes and layouts whose title the query matches exactly come
 /// first, then scenes and presets, then commands it matches only loosely,
-/// then matches on a command's category (see the module docs).
+/// then matches on a command's category (see the module docs). Within the
+/// same match, what can run now comes before what cannot.
 pub fn rank(items: &[Item], query: &str) -> Vec<usize> {
     let query: Vec<char> = query
         .trim()
@@ -419,7 +420,7 @@ pub fn rank(items: &[Item], query: &str) -> Vec<usize> {
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
         .collect();
-    let mut scored: Vec<(Tier, u32, usize)> = items
+    let mut scored: Vec<(Tier, u32, bool, usize)> = items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
@@ -443,12 +444,13 @@ pub fn rank(items: &[Item], query: &str) -> Vec<usize> {
                     (None, None) => None,
                 }
             };
-            best.map(|(tier, cost)| (tier, cost, index))
+            best.map(|(tier, cost)| (tier, cost, item.unavailable.is_some(), index))
         })
         .collect();
-    // Stable: equal scores keep table order.
-    scored.sort_by_key(|(tier, cost, _)| (*tier, *cost));
-    scored.into_iter().map(|(_, _, index)| index).collect()
+    // Stable: equal scores keep table order, except that a command that
+    // cannot run now goes after the ones that can with the same match.
+    scored.sort_by_key(|(tier, cost, unavailable, _)| (*tier, *cost, *unavailable));
+    scored.into_iter().map(|(_, _, _, index)| index).collect()
 }
 
 /// Where a match ranks, best first.
@@ -684,6 +686,27 @@ mod tests {
             reason(CommandId::ToggleBlackout),
             None,
             "blackout always runs"
+        );
+    }
+
+    #[test]
+    fn what_can_run_now_comes_before_what_cannot_for_the_same_match() {
+        let items = items(&Bindings::default(), Availability::default(), &[]);
+        let ranked = rank(&items, "");
+        let flags: Vec<bool> = ranked
+            .iter()
+            .filter_map(|index| items.get(*index))
+            .filter(|item| !item.target.is_content())
+            .map(|item| item.unavailable.is_some())
+            .collect();
+        assert!(
+            flags.iter().any(|blocked| *blocked),
+            "the fixture has commands that cannot run"
+        );
+        let first_blocked = flags.iter().position(|blocked| *blocked).unwrap_or(0);
+        assert!(
+            flags.iter().skip(first_blocked).all(|blocked| *blocked),
+            "a runnable command comes after a blocked one: {flags:?}"
         );
     }
 

@@ -346,13 +346,7 @@ pub fn show(
                     theme,
                     Icon::Library,
                     "No scene playing",
-                    if page {
-                        "Pick one in Scenes, above: a click makes it live, and its controls \
-                         appear here."
-                    } else {
-                        "Click a scene in the library to make it live; its controls appear \
-                         here."
-                    },
+                    "Click a scene in the library to make it live; its controls appear here.",
                 ),
             }
             chosen_pins = (scene_pins.chosen.take(), meta_pins.chosen.take());

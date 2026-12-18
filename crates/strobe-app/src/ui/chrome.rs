@@ -908,18 +908,22 @@ pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement
         .show(ui, |ui| {
             let last = RAIL.len() - 1;
             // A short window (T480 Task 38: 1024x640 at 150%) has no room for
-            // every entry: labels go first, then the upper entries scroll, so
-            // none is ever drawn under the transport strip or under SET at
-            // the bottom.
+            // every entry. Each step gives up something every entry shares,
+            // so the rail never shows some entries with their words and the
+            // others without: first the words (all or none), then the gap
+            // between entries, and only then do the upper entries scroll,
+            // so none is ever drawn under the transport strip or under SET
+            // at the bottom.
             let room = ui.available_height();
-            let fits =
-                |labels: bool| RAIL.len() as f32 * (rail_item_height(labels) + SPACE_XS) <= room;
-            let labels = arrangement.rail_labels && fits(true);
-            let upper_room = (room - rail_item_height(labels) - SPACE_XS).max(0.0);
+            let fit = rail_fit(room, ui.spacing().item_spacing.y, arrangement.rail_labels);
+            let labels = fit.labels;
+            let gap = fit.gap;
+            let upper_room = (room - rail_item_height(labels) - gap).max(0.0);
             egui::ScrollArea::vertical()
                 .max_height(upper_room)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = fit.item_spacing;
                     for (index, (icon, label, pane, tooltip)) in RAIL.iter().enumerate() {
                         if index == last {
                             continue;
@@ -927,7 +931,9 @@ pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement
                         rail_entry(
                             ui, model, theme, *icon, label, *pane, tooltip, labels, &shown,
                         );
-                        ui.add_space(SPACE_XS);
+                        if fit.space > 0.0 {
+                            ui.add_space(SPACE_XS);
+                        }
                     }
                 });
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -938,6 +944,42 @@ pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement
                 }
             });
         });
+}
+
+/// How the rail's entries are laid out in a given height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RailFit {
+    /// Whether every entry shows its word.
+    labels: bool,
+    /// The space added after each entry.
+    space: f32,
+    /// The layout's own spacing between entries.
+    item_spacing: f32,
+    /// The whole step from one entry to the next.
+    gap: f32,
+}
+
+/// Picks the richest layout whose `RAIL.len()` entries fit in `room`:
+/// words and the usual gap, icons and the usual gap, then icons packed with
+/// no gap. If even that does not fit, the last is returned and the upper
+/// entries scroll. `labels_wanted` is false in a narrow window.
+fn rail_fit(room: f32, item_spacing: f32, labels_wanted: bool) -> RailFit {
+    let step = |labels: bool, space: f32, item_spacing: f32| RailFit {
+        labels,
+        space,
+        item_spacing,
+        gap: space + item_spacing,
+    };
+    let fits = |fit: RailFit| RAIL.len() as f32 * (rail_item_height(fit.labels) + fit.gap) <= room;
+    let usual = step(true, SPACE_XS, item_spacing);
+    if labels_wanted && fits(usual) {
+        return usual;
+    }
+    let icons = step(false, SPACE_XS, item_spacing);
+    if fits(icons) {
+        return icons;
+    }
+    step(false, 0.0, 0.0)
 }
 
 /// The height of one rail entry, as `widgets::nav_item` draws it.
@@ -979,6 +1021,32 @@ fn rail_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rail_fit_gives_up_words_then_gaps_and_never_mixes_them() {
+        let mut last_labels = true;
+        let mut room = 700.0;
+        while room >= 100.0 {
+            let fit = rail_fit(room, 4.0, true);
+            let height = RAIL.len() as f32 * (rail_item_height(fit.labels) + fit.gap);
+            // What does not fit even packed scrolls; everything else fits.
+            assert!(
+                height <= room || (!fit.labels && fit.gap == 0.0),
+                "room {room}: {fit:?} needs {height}"
+            );
+            // Shrinking the room only takes things away.
+            assert!(
+                !fit.labels || last_labels,
+                "room {room}: {fit:?} is richer than at a taller window"
+            );
+            last_labels = fit.labels;
+            room -= 5.0;
+        }
+        assert!(
+            !rail_fit(700.0, 4.0, false).labels,
+            "a narrow window never shows words"
+        );
+    }
 
     #[test]
     fn every_resize_grip_has_one_unambiguous_direction() {

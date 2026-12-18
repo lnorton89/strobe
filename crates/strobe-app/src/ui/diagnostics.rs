@@ -82,20 +82,27 @@ fn card_frame(
         .inner_margin(theme::margin(SPACE_SM))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(title.to_uppercase())
-                        .size(10.5)
-                        .strong()
-                        .color(theme::rgb(theme.text_muted)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    extra(ui);
-                    if let Some((tone, word)) = tone {
-                        widgets::status_chip(ui, tone.icon(), word, tone.colour(theme));
-                    }
-                });
-            });
+            // As tall as the extra-small buttons that may sit in it (32 dp),
+            // so the title centres on them rather than on its own line.
+            let size = egui::vec2(ui.available_width(), 32.0);
+            ui.allocate_ui_with_layout(
+                size,
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        egui::RichText::new(title.to_uppercase())
+                            .size(10.5)
+                            .strong()
+                            .color(theme::rgb(theme.text_muted)),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        extra(ui);
+                        if let Some((tone, word)) = tone {
+                            widgets::status_chip(ui, tone.icon(), word, tone.colour(theme));
+                        }
+                    });
+                },
+            );
             body(ui);
         });
     ui.add_space(SPACE_XS);
