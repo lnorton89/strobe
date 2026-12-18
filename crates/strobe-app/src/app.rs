@@ -873,6 +873,13 @@ struct Running {
     media_override: Option<std::path::PathBuf>,
     /// Set after the first post-stage failure so the log gets one line.
     post_failed: bool,
+    /// The run marker (R-11): names the scene being loaded, removed at a
+    /// clean exit.
+    run_marker: crate::runmarker::RunMarker,
+    /// Times the shown output's swaps (R-21).
+    swap_pacer: crate::pacing::SwapPacer,
+    /// Scenes blamed for a lost GL context (R-11).
+    culprits: crate::recovery::Culprits,
     /// A scene the UI asked for, to be loaded *after* the frame that shows
     /// "preparing" has been painted, because loading blocks.
     ///
@@ -889,6 +896,9 @@ struct Running {
     load_failure: Option<LoadFailure>,
     /// A notice banner and when it appeared.
     notice: Option<Notice>,
+    /// Warnings counted until acknowledged, and the history of notices
+    /// (U-24).
+    warnings: crate::warnings::Warnings,
     /// Which library entry the browser's preview holds.
     preview_index: Option<usize>,
     /// A preview the UI asked for, prepared after the frame is painted
@@ -1175,6 +1185,15 @@ impl Running {
         })
         .map_err(|e| format!("Could not start the Shadertoy importer: {e}"))?;
         let health = vec![Health::Unknown; library.entries.len()];
+        // A screenshot or a bench run is not the operator's session.
+        let (run_marker, previous) = if cli.screenshot.is_some() {
+            (
+                crate::runmarker::RunMarker::off(),
+                crate::runmarker::Previous::default(),
+            )
+        } else {
+            crate::runmarker::RunMarker::open(&data_dir)
+        };
         let mut running = Self {
             stack,
             library,
@@ -1187,11 +1206,15 @@ impl Running {
             posted: false,
             media_override: cli.media.clone(),
             post_failed: false,
+            run_marker,
+            swap_pacer: crate::pacing::SwapPacer::default(),
+            culprits: crate::recovery::Culprits::default(),
             pending_load: None,
             awake: crate::awake::KeepAwake::default(),
             loading: None,
             load_failure: None,
             notice: None,
+            warnings: crate::warnings::Warnings::default(),
             preview_index: None,
             pending_preview: None,
             preview_clock: now,
@@ -1398,6 +1421,7 @@ impl Running {
             playlist,
             cli.screenshot.is_some(),
             &last,
+            &previous,
             running
                 .library
                 .entries
@@ -1407,6 +1431,9 @@ impl Running {
         let name = chosen
             .and_then(|index| running.library.entries.get(index))
             .map(|entry| entry.name.clone());
+        if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
+            running.say_unclean_start(&previous, name.as_deref());
+        }
         match chosen.zip(name) {
             Some((index, name)) => {
                 if playlist == LaunchPlaylist::Failed {
@@ -1435,6 +1462,32 @@ impl Running {
         Ok(running)
     }
 
+    /// Says that the last run did not end cleanly, and what Strobe did
+    /// about it (R-11).
+    fn say_unclean_start(&mut self, previous: &crate::runmarker::Previous, opened: Option<&str>) {
+        let died = previous.scene.as_deref().map_or_else(String::new, |name| {
+            format!(" while {name} was loading or playing")
+        });
+        let text = if previous.gives_up() {
+            format!(
+                "Strobe stopped unexpectedly twice in a row{died}. It started with no scene: \
+                 pick one, and see the crash report in Diagnostics."
+            )
+        } else {
+            match opened {
+                Some(name) => format!(
+                    "Strobe stopped unexpectedly last time{died}, so that scene was skipped and \
+                     {name} opened instead."
+                ),
+                None => format!(
+                    "Strobe stopped unexpectedly last time{died}, so that scene was not reopened."
+                ),
+            }
+        };
+        log::warn!("{text}");
+        self.say(Tone::Warning, text);
+    }
+
     fn finished(&self) -> bool {
         self.quit || self.screenshot.as_ref().is_some_and(Screenshot::finished)
     }
@@ -1451,6 +1504,8 @@ impl Running {
         // Likewise the mappings and macros, and stop the MIDI and OSC workers.
         self.remote.finish();
         self.stack.release();
+        // Reaching here is a clean exit: the next start reopens the scene.
+        self.run_marker.clean_exit();
     }
 
     // ------------------------------------------------------- context loss
@@ -1493,6 +1548,24 @@ impl Running {
         match result {
             Ok(()) => {
                 self.recovery.handle(now, Event::Presented(surface));
+                // A swap that returns at once is not pacing a shown output
+                // (R-21): time it while vsync is assumed.
+                if surface == Surface::Output
+                    && self.output_visible
+                    && self.stack.perf.vsync()
+                    && let Some(paced) = self.swap_pacer.swapped(now, self.stack.perf.budget_ms())
+                {
+                    if paced {
+                        log::warn!(
+                            "the output's swap does not wait for the display (vsync is off in the \
+                             driver, or the compositor does not block): pacing the window to the \
+                             display's {:.1} ms instead",
+                            self.stack.perf.budget_ms()
+                        );
+                    } else {
+                        log::debug!("the output's swap waits for the display");
+                    }
+                }
             }
             Err(error) => {
                 let gl = self.stack.gfx.gl();
@@ -1608,20 +1681,32 @@ impl Running {
         // A playlist is reloaded from where it was; its single-scene
         // fallback below would only load a second copy.
         let reload = self.stack.show.as_ref().map(Show::reload_spec);
+        // A scene the driver blames for the loss, or that has lost the
+        // context twice, is not loaded into the new one (R-11): it would
+        // only take the new context down too.
+        let culprit_at = self.playing;
+        let culprit = reload.is_none()
+            && scene.as_deref().is_some_and(|name| {
+                self.culprits
+                    .lost_while_playing(name, first.cause.reset_status())
+            });
         let carried = Carried {
             layout: Layout::capture(
                 &self.stack,
                 self.output_visible,
                 self.ui_state.custom_title_bar,
             ),
-            playing: self.playing.filter(|_| reload.is_none()).map(|index| {
-                let session = self.stack.session.as_ref();
-                Resume {
-                    index,
-                    time: session.map_or(self.start_time, Session::time),
-                    controls: session.map(Session::control_targets).unwrap_or_default(),
-                }
-            }),
+            playing: self
+                .playing
+                .filter(|_| reload.is_none() && !culprit)
+                .map(|index| {
+                    let session = self.stack.session.as_ref();
+                    Resume {
+                        index,
+                        time: session.map_or(self.start_time, Session::time),
+                        controls: session.map(Session::control_targets).unwrap_or_default(),
+                    }
+                }),
             scale: self.render_scale,
             start: PerfStart {
                 max: self.stack.perf.max(),
@@ -1741,6 +1826,19 @@ impl Running {
             // and carry on from the cue that was playing.
             running.start_show(source, playlist, point);
         }
+        if culprit {
+            // Nothing plays until someone picks a scene: a blank output is
+            // better than the scene that just took the context down.
+            running.playing = None;
+            if let (Some(index), Some(name)) = (culprit_at, scene.as_deref()) {
+                running.set_health(
+                    index,
+                    Health::Failed(format!(
+                        "it made the GPU context fail, so {name} was not reloaded"
+                    )),
+                );
+            }
+        }
         let reloaded = match carried.playing {
             Some(resume) => {
                 running.load_from(resume.index, resume.time);
@@ -1760,7 +1858,7 @@ impl Running {
             reloaded,
         ));
         running.notice = Some(Notice {
-            tone: if reloaded || scene.is_none() {
+            tone: if (reloaded || scene.is_none()) && !culprit {
                 Tone::Info
             } else {
                 Tone::Warning
@@ -1771,6 +1869,8 @@ impl Running {
                 elapsed.as_millis(),
                 match (&scene, reloaded) {
                     (Some(name), true) => format!("; {name} is playing again"),
+                    (Some(name), false) if culprit =>
+                        format!("; {name} caused it and is not loaded again"),
                     (Some(name), false) => format!("; {name} could not be reloaded"),
                     (None, _) => String::new(),
                 }
@@ -1778,6 +1878,10 @@ impl Running {
             since: Instant::now(),
             offer: None,
         });
+        if let Some(notice) = running.notice.as_ref() {
+            let (tone, text) = (notice.tone, notice.text.clone());
+            running.warnings.record(tone, &text);
+        }
         log::info!(
             "Output recovered on {} in {} ms{}",
             failures::backend_label(running.stack.gfx.backend()),
@@ -1833,7 +1937,12 @@ impl Running {
             let unpaintable = size.width == 0 || size.height == 0;
             if self.output_visible && !(unpaintable && self.vr_paces()) {
                 self.stack.output.window().request_redraw();
-                self.next_output = now + OUTPUT_PERIOD;
+                self.next_output = now
+                    + if self.swap_pacer.paced() {
+                        hidden_period(self.stack.perf.budget_ms())
+                    } else {
+                        OUTPUT_PERIOD
+                    };
             } else {
                 // A hidden window may never be sent `RedrawRequested`, and
                 // there is no swap to pace on, so the scene frame runs from
@@ -2334,11 +2443,15 @@ impl Running {
         if key.state != ElementState::Pressed || key.repeat {
             return;
         }
-        if key.logical_key == Key::Named(NamedKey::Escape)
-            && self.output_visible
-            && self.stack.output.window().fullscreen().is_some()
-        {
-            self.stack.output.window().set_fullscreen(None);
+        if key.logical_key == Key::Named(NamedKey::Escape) {
+            // A stray Esc must not drop the projector to a window (R-20):
+            // only Shift+Esc leaves fullscreen here, and F11 as ever.
+            if output_escape_leaves_fullscreen(
+                self.output_modifiers.shift_key(),
+                self.output_visible && self.stack.output.window().fullscreen().is_some(),
+            ) {
+                self.stack.output.window().set_fullscreen(None);
+            }
             return;
         }
         let Some(chord) = chord_of(&key.logical_key, self.output_modifiers) else {
@@ -2484,6 +2597,9 @@ impl Running {
         let Some(entry) = self.library.entries.get(index).cloned() else {
             return;
         };
+        // Named before it compiles: a scene that kills the process or the
+        // driver is not reopened at the next start (R-11).
+        self.run_marker.loading(&entry.name);
         // A scene still with the driver from an earlier click would finish
         // later and replace this one: the last request wins.
         self.cancel_loading();
@@ -3516,9 +3632,11 @@ impl Running {
 
     /// Shows a banner.
     fn say(&mut self, tone: Tone, text: impl Into<String>) {
+        let text = text.into();
+        self.warnings.record(tone, &text);
         self.notice = Some(Notice {
             tone,
-            text: text.into(),
+            text,
             since: Instant::now(),
             offer: None,
         });
@@ -3649,6 +3767,8 @@ impl Running {
         let writer = self
             .resume_enabled
             .then(|| show::resume::ResumeWriter::start(show::resume::path(&self.data_dir)));
+        // No single scene is to blame for a death while a playlist plays.
+        self.run_marker.no_scene();
         let (name, cues) = (playlist.name.clone(), playlist.cue_count());
         let show = Show::new(source, playlist, &self.library, resume, writer);
         log::info!(
@@ -5126,7 +5246,33 @@ impl Running {
             return;
         }
         match self.library.entries.iter().position(|e| e.dir == dir) {
-            Some(index) => self.load(index),
+            Some(index) => {
+                if import_loads_scene(self.stack.show.is_some(), self.playing.is_some()) {
+                    self.load(index);
+                } else {
+                    // A show or a live scene is not given up for an import
+                    // that finished in the background (U-16): it is added to
+                    // the library, and one click on its card plays it.
+                    let name = self
+                        .library
+                        .entries
+                        .get(index)
+                        .map_or_else(String::new, |entry| entry.name.clone());
+                    log::info!("imported {name}; not loaded, a show or a scene is live");
+                    self.notice = Some(Notice {
+                        tone: Tone::Info,
+                        text: format!("Imported {name}. It is in the library."),
+                        since: Instant::now(),
+                        // Playing it would end a loaded show, so with one
+                        // the offer is only a preview.
+                        offer: Some(if self.stack.show.is_some() {
+                            ("Preview", Action::Preview(index))
+                        } else {
+                            ("Play", Action::Load(index))
+                        }),
+                    });
+                }
+            }
             None => log::warn!(
                 "imported scene {} is not in the rescanned library {}",
                 dir.display(),
@@ -5372,6 +5518,7 @@ impl Running {
                 }
                 Action::DismissFailure => self.load_failure = None,
                 Action::DismissNotice => self.notice = None,
+                Action::AckWarnings => self.warnings.acknowledge(),
                 Action::SetRenderScale(scale) => {
                     let from = self.render_scale;
                     self.scale_edit = session::clamp_scale(scale);
@@ -6949,6 +7096,7 @@ impl Running {
             meta,
             preview,
             preview_paused,
+            remote_controlled: self.lan.desktop_controlled(),
             scene_preview: scene_preview_image.and_then(|(index, image)| {
                 name_of(Some(index)).map(|name| ScenePreview { index, name, image })
             }),
@@ -6958,6 +7106,10 @@ impl Running {
                 summary: &f.summary,
                 kept,
             }),
+            warnings: crate::ui::model::WarningsPanel {
+                unseen: self.warnings.unseen(),
+                latest: self.warnings.latest(),
+            },
             notice: self.notice.as_ref().map(|n| NoticePanel {
                 tone: n.tone,
                 text: &n.text,
@@ -7455,19 +7607,47 @@ fn launch_scene<'a>(
     playlist: LaunchPlaylist,
     screenshot: bool,
     last: &str,
+    previous: &crate::runmarker::Previous,
     names: impl Iterator<Item = &'a str> + Clone,
 ) -> Option<usize> {
     if asked_scene || screenshot {
         return None;
     }
-    let last_at = (!last.is_empty())
+    // Two unclean exits in a row: start with nothing rather than a third
+    // try (R-11).
+    if previous.gives_up() {
+        return None;
+    }
+    // The scene the last run died on is not reopened; the library's first
+    // other scene stands in for it.
+    let last_at = (!last.is_empty() && !previous.died_on(last))
         .then(|| names.clone().position(|name| name == last))
         .flatten();
+    let first_other = || names.clone().position(|name| !previous.died_on(name));
     match playlist {
         LaunchPlaylist::Loaded => None,
-        LaunchPlaylist::None => last_at,
-        LaunchPlaylist::Failed => last_at.or_else(|| names.clone().next().map(|_| 0)),
+        LaunchPlaylist::None => last_at.or_else(|| {
+            if previous.streak > 0 && !last.is_empty() {
+                first_other()
+            } else {
+                None
+            }
+        }),
+        LaunchPlaylist::Failed => last_at.or_else(first_other),
     }
+}
+
+/// Whether a press of Esc in the output window leaves fullscreen (R-20):
+/// only with Shift, and only while it is fullscreen. A plain Esc does
+/// nothing, so a stray one cannot drop the projector to a window.
+fn output_escape_leaves_fullscreen(shift: bool, fullscreen: bool) -> bool {
+    shift && fullscreen
+}
+
+/// Whether a finished import is put on the output (U-16): only when nothing
+/// is live, so a browser tab's "Send to Strobe" cannot end a show.
+fn import_loads_scene(show_loaded: bool, scene_live: bool) -> bool {
+    !show_loaded && !scene_live
 }
 
 /// Whether a close request quits the app (D298). Closing the output only
@@ -8003,10 +8183,86 @@ mod tests {
         assert_eq!(asked, 2, "and only it");
     }
     #[test]
+    fn a_finished_import_only_loads_when_nothing_is_live() {
+        assert!(import_loads_scene(false, false), "an empty output takes it");
+        assert!(!import_loads_scene(true, true), "a show is not given up");
+        assert!(
+            !import_loads_scene(true, false),
+            "a loaded show is not given up"
+        );
+        assert!(
+            !import_loads_scene(false, true),
+            "a live scene is not replaced"
+        );
+    }
+
+    #[test]
+    fn a_stray_escape_in_the_output_does_not_drop_the_projector_to_a_window() {
+        assert!(
+            !output_escape_leaves_fullscreen(false, true),
+            "a plain Esc leaves the projector fullscreen"
+        );
+        assert!(
+            output_escape_leaves_fullscreen(true, true),
+            "Shift+Esc leaves it"
+        );
+        assert!(
+            !output_escape_leaves_fullscreen(true, false),
+            "nothing to leave when windowed"
+        );
+    }
+
+    #[test]
+    fn the_scene_the_last_run_died_on_is_not_reopened() {
+        use crate::runmarker::Previous;
+        let names = ["01-aurora", "05-domain-warp", "13-chromatic-rise"];
+        let died = |scene: &str, streak| Previous {
+            scene: Some(scene.to_string()),
+            streak,
+        };
+        let pick = |last, previous: &Previous| {
+            launch_scene(
+                false,
+                LaunchPlaylist::None,
+                false,
+                last,
+                previous,
+                names.iter().copied(),
+            )
+        };
+        assert_eq!(
+            pick("05-domain-warp", &Previous::default()),
+            Some(1),
+            "a clean last run reopens its scene"
+        );
+        let previous = died("05-domain-warp", 1);
+        let chosen = pick("05-domain-warp", &previous);
+        assert_ne!(chosen, Some(1), "the run died while playing it: not it");
+        assert_eq!(chosen, Some(0), "the library's first scene stands in");
+        assert_eq!(
+            pick("13-chromatic-rise", &previous),
+            Some(2),
+            "a death on another scene leaves the last scene alone"
+        );
+        assert_eq!(
+            pick("05-domain-warp", &died("05-domain-warp", 2)),
+            None,
+            "two unclean exits in a row start with no scene"
+        );
+    }
+
+    #[test]
     fn a_playlist_that_does_not_load_at_launch_leaves_a_scene_playing_not_black() -> Result<()> {
         let names = ["01-aurora", "05-domain-warp", "13-chromatic-rise"];
         let pick = |asked, playlist, screenshot, last| {
-            launch_scene(asked, playlist, screenshot, last, names.iter().copied())
+            launch_scene(
+                asked,
+                playlist,
+                screenshot,
+                last,
+                &crate::runmarker::Previous::default(),
+                names.iter().copied(),
+            )
         };
         // The venue: `--playlist` names a file that is gone (or locked, or
         // has a typo). Before D452 nothing was loaded: a black output.
@@ -8026,7 +8282,14 @@ mod tests {
             "nor one still in the library"
         );
         assert_eq!(
-            launch_scene(false, LaunchPlaylist::Failed, false, "", std::iter::empty()),
+            launch_scene(
+                false,
+                LaunchPlaylist::Failed,
+                false,
+                "",
+                &crate::runmarker::Previous::default(),
+                std::iter::empty()
+            ),
             None,
             "an empty library has nothing to play"
         );

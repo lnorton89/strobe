@@ -45,6 +45,7 @@
 //! changes thirty times a second cannot be read, and because formatting
 //! allocates. Each is a button that opens the pane that explains it.
 
+use super::guard;
 use super::icon as icons;
 use super::model::{Action, Model};
 use super::theme::{self, SPACE_SM, SPACE_XS, TITLE_BAR_HEIGHT};
@@ -125,6 +126,8 @@ pub struct Readouts {
     script_level: Level,
     /// Empty while the LAN remote is off.
     remote: String,
+    /// "N warnings" while some are unacknowledged (U-24).
+    warnings: String,
 }
 
 /// How a readout is coloured: the state it reports, besides its words.
@@ -194,6 +197,14 @@ impl Readouts {
         );
         self.audio = audio_text(model);
         self.output = output_text(model);
+        self.warnings.clear();
+        if model.warnings.unseen > 0 {
+            self.warnings = format!(
+                "{} warning{}",
+                model.warnings.unseen,
+                if model.warnings.unseen == 1 { "" } else { "s" }
+            );
+        }
         self.remote.clear();
         let lan = model.lan.view;
         if lan.running {
@@ -354,7 +365,10 @@ pub fn title_bar(
                 // the readouts. Laid out before the middle so the middle is
                 // whatever width is left.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if custom {
+                    // Another Strobe controls this window: it has no buttons
+                    // to end the show with, or to leave a controller on a
+                    // minimised, paused picture (R-20).
+                    if custom && !model.remote_controlled {
                         window_buttons(ui, model, theme, actions);
                     }
                     ui.add_space(SPACE_SM);
@@ -385,9 +399,9 @@ fn drag_surface(ui: &mut Ui) {
     }
 }
 
-fn window_buttons(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
+fn window_buttons(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     if widgets::window_button(ui, theme, Icon::Close, "Quit Strobe", true).clicked() {
-        actions.push(Action::Quit);
+        guard::quit(model, actions);
     }
     let (icon, tooltip) = if model.maximized {
         (Icon::WindowRestore, "Restore")
@@ -542,6 +556,23 @@ fn health(
     // The readouts that keep their text in a compact bar lose it too in a
     // narrow one.
     let always = !narrow;
+
+    // Warnings a show cannot afford to miss stay here until acknowledged,
+    // whatever the banner said since (U-24).
+    if model.warnings.unseen > 0
+        && readout(
+            ui,
+            theme,
+            Icon::Warning,
+            &readouts.warnings,
+            Level::Warn,
+            model.warnings.latest,
+            true,
+        )
+        .is_some_and(|r| r.clicked())
+    {
+        actions.push(Action::AckWarnings);
+    }
 
     // The LAN remote: always visible while it listens, with its kill
     // switch beside it (L-08, D254). Drawn first, so it sits nearest the

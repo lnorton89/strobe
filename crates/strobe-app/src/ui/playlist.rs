@@ -180,9 +180,9 @@ fn open_row(
                 width,
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let path = model.playlist.ui.path.trim();
+            let path = model.playlist.ui.path.trim().to_string();
             if (go || enter) && !path.is_empty() {
-                actions.push(Action::LoadPlaylist(path.to_string()));
+                super::guard::load_playlist(model, actions, path);
             }
         },
     );
@@ -865,7 +865,7 @@ fn summary(
                 .on_hover_text("Stop the playlist and go back to library order")
                 .clicked()
             {
-                actions.push(Action::UnloadPlaylist);
+                super::guard::unload_playlist(model, actions);
             }
             if widgets::button(ui, theme, Some(Icon::Copy), "Save")
                 .on_hover_text(

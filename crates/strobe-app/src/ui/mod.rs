@@ -71,6 +71,7 @@ pub mod diagnostics;
 pub mod editor;
 pub mod fonts;
 pub mod form;
+pub mod guard;
 pub mod help;
 pub mod host;
 pub mod icon;

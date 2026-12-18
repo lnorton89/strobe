@@ -136,6 +136,12 @@ impl UiHost {
         } = self.ctx.run_ui(raw_input, run_ui);
         let mut info = egui::ViewportInfo::default();
         for (_, ViewportOutput { commands, .. }) in viewport_output {
+            // A pass a remote's input caused moves, minimises or closes
+            // nothing at this machine (R-20): a controller's Minimise would
+            // leave it on a paused picture with no way back.
+            if !window_commands_allowed(self.remote_pass) {
+                continue;
+            }
             let mut requested = Vec::new();
             egui_winit::process_viewport_commands(
                 &self.ctx,
@@ -233,5 +239,29 @@ impl UiHost {
     pub fn abandon(self) {
         let Self { painter, .. } = self;
         std::mem::forget(painter);
+    }
+}
+
+/// Whether the viewport commands a UI pass asked for are carried out: not
+/// when the pass was run for a remote controller's input (R-20).
+#[must_use]
+pub fn window_commands_allowed(remote_pass: bool) -> bool {
+    !remote_pass
+}
+
+#[cfg(test)]
+mod window_command_tests {
+    use super::window_commands_allowed;
+
+    #[test]
+    fn a_remote_pass_yields_no_window_command() {
+        assert!(
+            !window_commands_allowed(true),
+            "a controller's pass must not move or minimise this window"
+        );
+        assert!(
+            window_commands_allowed(false),
+            "the operator's own pass still can"
+        );
     }
 }

@@ -243,6 +243,8 @@ pub enum Action {
     DismissFailure,
     /// Dismiss the notice banner.
     DismissNotice,
+    /// The warnings counted in the title bar were seen (U-24).
+    AckWarnings,
     /// Apply these OSC settings (and save them).
     SetOsc(OscSettings),
     /// Open MIDI input devices at all, or none.
@@ -715,6 +717,15 @@ pub struct Offer<'a> {
     pub action: &'a Action,
 }
 
+/// The warnings not yet acknowledged, for the title bar (U-24).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WarningsPanel<'a> {
+    /// How many.
+    pub unseen: u32,
+    /// The latest one's words, as the tooltip.
+    pub latest: &'a str,
+}
+
 /// Everything the panels need for one frame.
 pub struct Model<'a> {
     /// Presentation state: panes, the browser query. Persisted by the app.
@@ -748,6 +759,9 @@ pub struct Model<'a> {
     /// Another Strobe controls this one (D514): the preview is left out
     /// of the window it sees, and says so.
     pub preview_paused: bool,
+    /// Another Strobe controls this one (a desktop controller, D514): the
+    /// title bar draws no window buttons (R-20).
+    pub remote_controlled: bool,
     /// The browser's preview of a scene that is not live.
     pub scene_preview: Option<ScenePreview<'a>>,
     /// The scene being compiled right now, shown for the frame before the
@@ -757,6 +771,8 @@ pub struct Model<'a> {
     pub failure: Option<FailurePanel<'a>>,
     /// A notice to show.
     pub notice: Option<NoticePanel<'a>>,
+    /// Warnings that stay until acknowledged (U-24).
+    pub warnings: WarningsPanel<'a>,
     /// What the file hovering over the window would do if dropped (D218).
     pub drop_hint: Option<&'a str>,
     /// The transport strip.

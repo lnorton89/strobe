@@ -76,7 +76,7 @@ use super::chrome::{self, Readouts};
 use super::model::{Action, Model};
 use super::theme::{self, PAD, SPACE_SM, SPACE_XS};
 use super::{
-    browser, command_palette, diagnostics, editor, help, import, keys, map, modal, perform,
+    browser, command_palette, diagnostics, editor, guard, help, import, keys, map, modal, perform,
     playlist, settings, side, transport,
 };
 use crate::icon::Icon;
@@ -123,6 +123,9 @@ fn drop_unseen_captures(model: &mut Model<'_>) {
 pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions: &mut Vec<Action>) {
     let theme = theme::palette();
     let modal_question = import::replace_question(model);
+    let ask_question = model.ui.asking.as_ref().map(|ask| ask.question.clone());
+    let modal_question = modal_question.or_else(|| ask_question.clone());
+    let asking_now = ask_question.is_some() && import::replace_question(model).is_none();
     if modal_question.is_some() {
         // The question outranks the palette; it is the one modal.
         model.ui.command_palette.close();
@@ -219,11 +222,15 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
     if let Some(question) = modal_question
         && let Some(answer) = modal::draw(ui.ctx(), &theme, &question)
     {
-        actions.push(if answer {
-            Action::ConfirmReplace
+        if asking_now {
+            guard::answer(model, actions, answer);
         } else {
-            Action::CancelReplace
-        });
+            actions.push(if answer {
+                Action::ConfirmReplace
+            } else {
+                Action::CancelReplace
+            });
+        }
     }
 
     if model.ui.custom_title_bar && !model.maximized {
