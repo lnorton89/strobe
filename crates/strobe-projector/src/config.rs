@@ -35,8 +35,14 @@ pub const FILE_NAME: &str = "projectors.json";
 
 /// The shortest password the web page accepts (D516): something a person
 /// types on a phone, not a token, but not a single word either. Eight since
-/// D904, with the lockout and the keyed cookie.
+/// D904, with the lockout and the keyed cookie, and asked only when a
+/// password is set or changed.
 pub const MIN_PASSWORD: usize = 8;
+
+/// The shortest password already stored that still serves the page: the
+/// D516 minimum. A shorter stored one keeps working with a warning
+/// ([`Config::warnings`]), so an update never takes a running service down.
+pub const SERVING_MIN_PASSWORD: usize = 6;
 
 /// The default web page port.
 pub const DEFAULT_PORT: u16 = 8780;
@@ -267,6 +273,9 @@ impl Config {
         if let Some(problem) = config.problems().into_iter().next() {
             return Err(ConfigError(format!("{}: {problem}", path.display())));
         }
+        for warning in config.warnings() {
+            log::warn!("{}: {warning}", path.display());
+        }
         Ok(config)
     }
 
@@ -330,12 +339,6 @@ impl Config {
             }
             if projector.ip.trim().is_empty() {
                 problems.push(format!("projector '{key}' missing 'ip'"));
-            } else if projector.ip.trim().parse::<std::net::IpAddr>().is_err() {
-                problems.push(format!(
-                    "projector '{key}': 'ip' must be an address such as 192.168.50.11, not the \
-                     name '{}' (a name is looked up on every command)",
-                    projector.ip.trim()
-                ));
             }
             if projector.protocol != "pjlink" {
                 problems.push(format!(
@@ -364,11 +367,46 @@ impl Config {
         problems
     }
 
+    /// What is worth changing but does not stop the configuration loading
+    /// or the page serving: a host name for a projector's address (looked
+    /// up on every command, with a deadline), and a stored password shorter
+    /// than [`MIN_PASSWORD`].
+    pub fn warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for (key, projector) in &self.projectors {
+            let ip = projector.ip.trim();
+            if !ip.is_empty() && ip.parse::<std::net::IpAddr>().is_err() {
+                warnings.push(format!(
+                    "projector '{key}': 'ip' is the name '{ip}'; an address such as \
+                     192.168.50.11 is looked up faster and survives a DNS outage"
+                ));
+            }
+        }
+        if let Some(warning) = self.api_warning() {
+            warnings.push(warning);
+        }
+        warnings
+    }
+
+    /// The warning for a stored page password that serves but is short.
+    pub fn api_warning(&self) -> Option<String> {
+        let length = self.api.password.chars().count();
+        (SERVING_MIN_PASSWORD..MIN_PASSWORD)
+            .contains(&length)
+            .then(|| {
+                format!(
+                    "api.password is shorter than {MIN_PASSWORD} characters; it still works, \
+                 but a longer one is safer"
+                )
+            })
+    }
+
     /// Why the web page cannot be served with this configuration, if it
     /// cannot.
     pub fn api_problem(&self) -> Option<String> {
-        (self.api.password.chars().count() < MIN_PASSWORD)
-            .then(|| format!("api.password missing or shorter than {MIN_PASSWORD} characters"))
+        (self.api.password.chars().count() < SERVING_MIN_PASSWORD).then(|| {
+            format!("api.password missing or shorter than {SERVING_MIN_PASSWORD} characters")
+        })
     }
 
     /// The projector network.
@@ -548,17 +586,41 @@ mod tests {
     }
 
     #[test]
-    fn a_host_name_is_not_an_address() -> Result<()> {
+    fn a_host_name_loads_with_a_warning() -> Result<()> {
         let mut config: Config = serde_json::from_str(EXAMPLE)?;
+        assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+        config
+            .projectors
+            .insert("lobby".into(), Projector::new("Lobby", "projector.local"));
         assert!(config.problems().is_empty(), "{:?}", config.problems());
-        let mut named = Projector::new("Lobby", "projector.local");
-        named.pjlink_password.clear();
-        config.projectors.insert("lobby".into(), named);
-        let problems = config.problems().join("\n");
+        let warnings = config.warnings().join("\n");
         assert!(
-            problems.contains("not the name 'projector.local'"),
-            "{problems}"
+            warnings.contains("the name 'projector.local'"),
+            "{warnings}"
         );
+        let dir =
+            std::env::temp_dir().join(format!("strobe-projector-name-{}", std::process::id()));
+        let path = dir.join(FILE_NAME);
+        config.save(&path)?;
+        let loaded = Config::load(&path);
+        std::fs::remove_dir_all(&dir)?;
+        assert!(loaded.is_ok(), "an existing config still loads: {loaded:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_old_short_password_serves_with_a_warning() -> Result<()> {
+        let mut config = Config::default();
+        config.api.password = "abc123".into();
+        assert_eq!(config.api_problem(), None, "six characters still serve");
+        assert!(
+            config.api_warning().is_some_and(|w| w.contains("longer")),
+            "and warn"
+        );
+        config.api.password = "abcde".into();
+        assert!(config.api_problem().is_some(), "five do not");
+        config.api.password = "abcdefgh".into();
+        assert!(config.api_warning().is_none(), "eight is enough");
         Ok(())
     }
 

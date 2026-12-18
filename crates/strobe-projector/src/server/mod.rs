@@ -555,6 +555,30 @@ mod tests {
     }
 
     #[test]
+    fn an_old_six_character_password_still_signs_in() -> Result<()> {
+        let mut shared = shared();
+        shared
+            .config
+            .write()
+            .map_err(|_| anyhow!("lock"))?
+            .api
+            .password = "abc123".into();
+        shared.audit = Audit::none();
+        let peer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 90));
+        let reply = request_from(
+            peer,
+            "GET /api/units HTTP/1.1\r\nAuthorization: Bearer abc123",
+            &shared,
+        )?;
+        assert_eq!(reply.status, 200, "a stored 6-character password works");
+        assert!(
+            shared.config().api_warning().is_some(),
+            "and the config warns about it"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn ten_wrong_tries_lock_an_address_out_even_for_the_right_password() -> Result<()> {
         let peer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 77));
         let shared = shared();

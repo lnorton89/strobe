@@ -128,8 +128,13 @@ impl Form {
             .ok()
             .filter(|port| *port != 0)
             .ok_or_else(|| format!("port '{}' is not a port number", self.port.trim()))?;
-        // An empty password keeps the page shut; a short one is refused.
-        if !self.password.is_empty() && self.password.chars().count() < config::MIN_PASSWORD {
+        // An empty password keeps the page shut; a short one is refused when
+        // it is new or changed, but a stored one that serves is left alone
+        // (D904).
+        if !self.password.is_empty()
+            && self.password != base.api.password
+            && self.password.chars().count() < config::MIN_PASSWORD
+        {
             return Err(format!(
                 "the page's password needs at least {} characters",
                 config::MIN_PASSWORD
@@ -206,6 +211,9 @@ pub struct ProjectorView {
     pub polling: bool,
     /// Where the file is.
     pub path: String,
+    /// What is worth changing in the saved file but does not stop it
+    /// working: a short old password, a host name for an address.
+    pub warnings: Vec<String>,
 }
 
 /// A worker's result.
@@ -580,6 +588,7 @@ impl Projectors {
             dirty: !self.form.matches(&config),
             polling: self.polling,
             path: self.path.display().to_string(),
+            warnings: config.warnings(),
         }
     }
 }
@@ -671,6 +680,18 @@ mod tests {
         assert!(saved.api_problem().is_none(), "the page may serve");
         assert!(!form.matches(&config), "a changed password is unsaved");
         assert!(form.matches(&saved), "and saved, it is not");
+        // A stored 6-character password that is not changed still saves.
+        let mut old = config.clone();
+        old.api.password = "abc123".into();
+        let kept = Form::from_config(&old);
+        assert!(
+            kept.apply(&old).is_ok(),
+            "an unchanged old password is kept"
+        );
+        assert!(
+            old.warnings().iter().any(|w| w.contains("longer")),
+            "with a warning"
+        );
         Ok(())
     }
 }

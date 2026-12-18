@@ -13,7 +13,7 @@
 //! [`Service::start`] runs a thread that:
 //!
 //! 1. refuses to serve without a usable password (`api.password`, at least
-//!    [`crate::config::MIN_PASSWORD`] characters, D516), and says so;
+//!    [`crate::config::SERVING_MIN_PASSWORD`] characters, D516, D904), and says so;
 //! 2. asks [`bind::resolve`] for the address, and waits [`RETRY`] while
 //!    there is none or it is not [`bind::safe`];
 //! 3. binds it, or waits [`RETRY`] when that fails, which is what happens
@@ -288,6 +288,9 @@ fn supervise(
                 break;
             }
             continue;
+        }
+        if let Some(warning) = config.api_warning() {
+            log::warn!("projector page: {warning}");
         }
         let (ip, kind) = resolve(&config);
         if stop.load(Ordering::Acquire) {
