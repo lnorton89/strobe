@@ -635,8 +635,17 @@ fn macros_group(
             let mut pinned = found.pinned;
             let mut buttons_left = f32::INFINITY;
             let ((), rect) = group.row_rect(row, |ui| {
-                if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro").clicked() {
-                    remove = Some(id);
+                if map.confirm_remove == Some(id) {
+                    if widgets::button(ui, theme, Some(Icon::Close), "Delete for good").clicked() {
+                        remove = Some(id);
+                    }
+                    if widgets::button(ui, theme, None, "Keep").clicked() {
+                        map.confirm_remove = None;
+                    }
+                } else if widgets::icon_button(ui, theme, Icon::Close, "Delete this macro")
+                    .clicked()
+                {
+                    map.confirm_remove = Some(id);
                 }
                 // Right to left: later, then earlier, so they read up, down.
                 if move_button(
@@ -743,6 +752,7 @@ fn macros_group(
     }
     if let Some(id) = remove {
         remote.engine.macros.remove(id);
+        map.confirm_remove = None;
         if map.selected_macro == Some(id) {
             map.selected_macro = None;
         }
@@ -1940,6 +1950,35 @@ mod tests {
         assert!(
             map.selected_macro.is_some(),
             "a click on the disclosure opens the row"
+        );
+        // Delete is the Tab stop beside Move later: one press only arms it.
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        let delete = find(&shown, "Delete this macro")?;
+        for events in click(delete) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert_eq!(
+            names(&remote),
+            ["B", "A"],
+            "one press on Delete keeps the macro"
+        );
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        for events in click(find(&shown, "Keep")?) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert_eq!(map.confirm_remove, None, "Keep takes the delete back");
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        for events in click(find(&shown, "Delete this macro")?) {
+            frame(&mut remote, &mut map, events);
+        }
+        let shown = frame(&mut remote, &mut map, Vec::new());
+        for events in click(find(&shown, "Delete for good")?) {
+            frame(&mut remote, &mut map, events);
+        }
+        assert_eq!(
+            names(&remote),
+            ["A"],
+            "Delete for good removes the top macro, B"
         );
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

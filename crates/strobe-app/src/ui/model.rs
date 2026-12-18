@@ -638,6 +638,10 @@ pub struct MapUi {
     /// one copy of a macro a newer version wrote is not lost to a slip
     /// (D713).
     pub confirm_forget: Option<usize>,
+    /// The macro whose deletion waits for a second press. A row's buttons
+    /// are laid out right to left, so Delete is the Tab stop beside Move
+    /// later, and a stray Enter there must not lose the macro (U-04).
+    pub confirm_remove: Option<u32>,
     /// The search box.
     pub search: String,
     /// The OSC port field while it is being edited.
