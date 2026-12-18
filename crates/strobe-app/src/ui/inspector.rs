@@ -66,6 +66,7 @@
 //! each (master, colour, mirror, audio, limit colours) in the same columns.
 
 use super::control_layout::{self, CARD_PAD, Item, Layout, Section, Shape};
+use super::control_undo;
 use super::controls;
 use super::form;
 use super::icon as icons;
@@ -1106,8 +1107,9 @@ fn groups(
             );
             ui.add_space(SPACE_XS);
         }
+        sweep_row(ui, theme, bank, state, scene);
         sections(ui, "scene-groups", scale, scene_layout, |ui, section| {
-            scene_section(ui, theme, bank, state, pins, section, scale);
+            scene_section(ui, theme, bank, state, pins, (section, scene), scale);
         });
         // Bangs are left alone by default and random; say so once, near
         // the end, only if the scene has any.
@@ -1129,6 +1131,54 @@ fn groups(
     state.control_layouts = layouts;
 }
 
+/// The row above the groups (U-20, D931): how many controls are off their
+/// defaults, then Reset all, Randomise all and Undo for the last of those.
+fn sweep_row(
+    ui: &mut Ui,
+    theme: &Palette,
+    bank: &mut ControlBank,
+    state: &mut super::state::UiState,
+    scene: &str,
+) {
+    let changed = control_undo::modified(bank);
+    ui.horizontal_wrapped(|ui| {
+        let (words, colour) = if changed == 0 {
+            ("Unchanged".to_string(), theme.text_faint)
+        } else {
+            (format!("{changed} changed"), theme.accent)
+        };
+        ui.label(egui::RichText::new(words).small().color(theme::rgb(colour)));
+        if widgets::button(ui, theme, None, "Reset all")
+            .on_hover_text("Return every control to its default. Undo puts them back.")
+            .clicked()
+        {
+            state.control_undo.push(scene, bank);
+            for index in 0..bank.defs().len() {
+                bank.set_default(index);
+            }
+        }
+        if widgets::button(ui, theme, None, "Randomise all")
+            .on_hover_text("Move every control to a random value. Undo puts them back.")
+            .clicked()
+        {
+            state.control_undo.push(scene, bank);
+            for index in 0..bank.defs().len() {
+                bank.randomize(index, || state.random_unit());
+            }
+        }
+        let can = state.control_undo.can_undo(scene);
+        if ui
+            .add_enabled_ui(can, |ui| widgets::button(ui, theme, None, "Undo"))
+            .inner
+            .on_hover_text("Put the controls back as they were before the last sweep")
+            .clicked()
+        {
+            state.control_undo.undo(scene, bank);
+        }
+    });
+    ui.add_space(SPACE_XS);
+}
+
 /// The most height the "no controls" block takes (U-28).
 const EMPTY_BLOCK_HEIGHT: f32 = 220.0;
 
@@ -1143,7 +1193,7 @@ fn scene_section(
     bank: &mut ControlBank,
     state: &mut super::state::UiState,
     pins: &mut controls::Extras<'_>,
-    section: &Section,
+    (section, scene): (&Section, &str),
     scale: controls::Scale,
 ) {
     let narrowed;
@@ -1170,11 +1220,13 @@ fn scene_section(
             HeaderAction::None => {}
             HeaderAction::Toggle => state.set_collapsed(&section.collapse_key, !collapsed),
             HeaderAction::Default => {
+                state.control_undo.push(scene, bank);
                 for index in section.indices() {
                     bank.set_default(index);
                 }
             }
             HeaderAction::Random => {
+                state.control_undo.push(scene, bank);
                 for index in section.indices() {
                     bank.randomize(index, || state.random_unit());
                 }

@@ -65,6 +65,7 @@ pub mod cache;
 pub mod chrome;
 pub mod command_palette;
 pub mod control_layout;
+pub mod control_undo;
 pub mod controls;
 pub mod credits;
 pub mod diagnostics;

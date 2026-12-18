@@ -392,6 +392,23 @@ pub fn step(
     None
 }
 
+/// [`step`] through `order`, the library indices in the order the browser
+/// shows them (its sort, search and filter), instead of the whole library.
+/// A `current` the browser does not show counts as nothing playing, so Next
+/// lands on the first scene shown and Previous on the last (U-22).
+pub fn step_in(
+    order: &[usize],
+    current: Option<usize>,
+    delta: isize,
+    is_failed: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let at = current.and_then(|c| order.iter().position(|o| *o == c));
+    let landed = step(at, order.len(), delta, |p| {
+        order.get(p).is_none_or(|index| is_failed(*index))
+    })?;
+    order.get(landed).copied()
+}
+
 /// Whether `entry` passes the search `query_lower` (already lowercased and
 /// trimmed; empty matches everything) and the health `filter`.
 ///
@@ -779,6 +796,31 @@ mod tests {
                 .map(|name| Entry::new((*name).to_string(), PathBuf::from(name)))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn stepping_through_what_the_browser_shows_lands_on_the_next_favourite() {
+        // Favourites only, in a sorted order: library scenes 4, 1 and 3.
+        let order = [4, 1, 3];
+        let none_failed = |_| false;
+        assert_eq!(step_in(&order, Some(4), 1, none_failed), Some(1), "next");
+        assert_eq!(step_in(&order, Some(3), 1, none_failed), Some(4), "wraps");
+        assert_eq!(
+            step_in(&order, Some(1), -1, none_failed),
+            Some(4),
+            "previous"
+        );
+        assert_eq!(
+            step_in(&order, Some(2), 1, none_failed),
+            Some(4),
+            "playing one the list does not show: the first shown"
+        );
+        assert_eq!(
+            step_in(&order, Some(4), 1, |i| i == 1),
+            Some(3),
+            "a broken scene is skipped"
+        );
+        assert_eq!(step_in(&[], Some(0), 1, none_failed), None, "nothing shown");
     }
 
     #[test]

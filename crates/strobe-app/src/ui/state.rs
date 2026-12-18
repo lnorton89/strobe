@@ -45,6 +45,14 @@ pub struct BrowserState {
     pub focus_search: bool,
     /// The scene highlighted in the list (not necessarily playing).
     pub selected: Option<usize>,
+    /// Scenes picked together with Ctrl or Shift and a click, in the order
+    /// picked, for "Add to playlist" and "New playlist from these" (U-31).
+    /// Library indices; let go whenever the library is listed again.
+    pub picked: Vec<usize>,
+    /// A modified click this frame: the scene, and whether it asked for a
+    /// range (Shift) rather than one more (Ctrl). The grid cannot apply it
+    /// itself, since it draws a taken copy of the visible list.
+    pub pending_pick: Option<(usize, bool)>,
     /// A row (position in the visible list) to scroll into view on the next
     /// frame, set when the keyboard moves the selection.
     pub scroll_to: Option<usize>,
@@ -72,6 +80,52 @@ struct Cached {
 }
 
 impl BrowserState {
+    /// Applies the click recorded in `pending_pick` against `visible`, the
+    /// order the cards are drawn in. Ctrl toggles one scene; Shift picks
+    /// every scene from the selected one to the clicked one.
+    pub fn apply_pick(&mut self, visible: &[usize]) {
+        let Some((index, range)) = self.pending_pick.take() else {
+            return;
+        };
+        if self.picked.is_empty()
+            && let Some(first) = self.selected
+        {
+            self.picked.push(first);
+        }
+        if range {
+            let anchor = self.selected.unwrap_or(index);
+            let from = visible.iter().position(|v| *v == anchor);
+            let to = visible.iter().position(|v| *v == index);
+            if let (Some(a), Some(b)) = (from, to) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                self.picked.clear();
+                self.picked
+                    .extend(visible.get(lo..=hi).unwrap_or(&[]).iter().copied());
+            }
+        } else if let Some(at) = self.picked.iter().position(|p| *p == index) {
+            self.picked.remove(at);
+        } else {
+            self.picked.push(index);
+        }
+        if self.picked.len() < 2 {
+            self.picked.clear();
+        }
+    }
+
+    /// Whether the list is searched, filtered or ordered, so that stepping
+    /// through it is not stepping through the library (U-22).
+    pub fn is_narrowed(&self) -> bool {
+        !self.query.trim().is_empty()
+            || self.filter != HealthFilter::All
+            || self.sort != SortKey::Scan
+            || self.descending
+    }
+
+    /// Whether `index` is one of the scenes picked together.
+    pub fn is_picked(&self, index: usize) -> bool {
+        self.picked.contains(&index)
+    }
+
     /// The library indices that pass the query and filter, in library
     /// order. Recomputed only when the query, filter or library changed.
     pub fn visible(&mut self, library: &Library, health: &[Health], rev: u64) -> &[usize] {
@@ -432,6 +486,9 @@ pub struct UiState {
     pub control_layouts: super::control_layout::Layouts,
     /// The Controls view's filter field (U-21). Not saved.
     pub control_filter: String,
+    /// The last few states of the playing scene's controls, for Undo
+    /// (U-20). Not saved.
+    pub control_undo: super::control_undo::ControlUndo,
     theme_id: String,
     /// The operator's reduced-motion switch; `None` follows the system.
     reduced_motion: Option<bool>,
@@ -562,6 +619,7 @@ impl UiState {
             settings: super::settings::SettingsUi::default(),
             control_layouts: super::control_layout::Layouts::default(),
             control_filter: String::new(),
+            control_undo: super::control_undo::ControlUndo::default(),
             last_scene: prefs.last_scene.clone(),
             asking: None,
             recent_playlists: prefs.recent_playlists.clone(),
@@ -859,6 +917,34 @@ mod tests {
     use super::*;
     use crate::library::Entry;
     use std::path::PathBuf;
+
+    #[test]
+    fn ctrl_and_shift_clicks_pick_scenes_together() {
+        let visible = [5, 3, 8, 1];
+        let mut browser = BrowserState {
+            selected: Some(3),
+            ..BrowserState::default()
+        };
+        browser.pending_pick = Some((1, true));
+        browser.apply_pick(&visible);
+        assert_eq!(browser.picked, [3, 8, 1], "Shift takes the range as drawn");
+        browser.pending_pick = Some((8, false));
+        browser.apply_pick(&visible);
+        assert_eq!(browser.picked, [3, 1], "Ctrl drops one");
+        browser.pending_pick = Some((5, false));
+        browser.apply_pick(&visible);
+        assert_eq!(browser.picked, [3, 1, 5], "and adds one");
+        let mut single = BrowserState {
+            selected: Some(3),
+            ..BrowserState::default()
+        };
+        single.pending_pick = Some((8, false));
+        single.apply_pick(&visible);
+        assert_eq!(single.picked, [3, 8], "Ctrl from the selection makes two");
+        single.pending_pick = Some((8, false));
+        single.apply_pick(&visible);
+        assert!(single.picked.is_empty(), "one is no multi-selection");
+    }
 
     fn library(names: &[&str]) -> Library {
         Library {

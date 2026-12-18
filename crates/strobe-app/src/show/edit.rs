@@ -205,11 +205,72 @@ fn cue_at(section: &mut strobe_playlist::Section, index: usize) -> Result<&mut C
         .ok_or_else(|| "that cue is no longer in the playlist".to_string())
 }
 
+/// `playlist` with a cue for each of `names` (library scenes) added after
+/// `after`, or after its last cue when `after` is `None`; a playlist with no
+/// cue yet gets them in its last section, or a new one. Where the last one
+/// landed comes back. One [`CueEdit::InsertAfter`] per scene, so the result
+/// is what the same number of single adds would give (U-31).
+pub fn insert_scenes(
+    playlist: &Playlist,
+    after: Option<At>,
+    names: &[String],
+) -> Result<(Playlist, Option<At>), String> {
+    let last = playlist
+        .sections
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(section, s)| s.cues.len().checked_sub(1).map(|cue| At { section, cue }));
+    let mut next = playlist.clone();
+    let mut at = after.or(last);
+    let mut names = names.iter();
+    if at.is_none() {
+        // Nothing to go after: the first scene starts a section.
+        let Some(first) = names.next() else {
+            return Ok((next, None));
+        };
+        if next.sections.is_empty() {
+            next.sections.push(strobe_playlist::Section::new("Scenes"));
+        }
+        let section = next.sections.len() - 1;
+        if let Some(target) = next.sections.get_mut(section) {
+            target.cues.push(Cue::new(SceneRef::Library(first.clone())));
+        }
+        at = Some(At { section, cue: 0 });
+    }
+    let mut landed = at;
+    for name in names {
+        let from = landed.ok_or_else(|| "there is no cue to add after".to_string())?;
+        let edit = CueEdit::InsertAfter(SceneRef::Library(name.clone()));
+        let (edited, now) = apply(&next, from, &edit)?;
+        next = edited;
+        landed = now;
+    }
+    Ok((next, landed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
     use strobe_playlist::Section;
+
+    #[test]
+    fn several_scenes_go_in_after_a_cue_or_at_the_end() -> Result<()> {
+        let base = playlist();
+        let picked = ["x".to_string(), "y".to_string(), "z".to_string()];
+        let (after, landed) =
+            insert_scenes(&base, Some(at(0, 0)), &picked).map_err(|e| anyhow!(e))?;
+        assert_eq!(names(&after, 0), ["a", "x", "y", "z", "b", "c"], "after a");
+        assert_eq!(landed, Some(at(0, 3)), "on the last one added");
+        let (end, _) = insert_scenes(&base, None, &picked).map_err(|e| anyhow!(e))?;
+        assert_eq!(names(&end, 1), ["d", "x", "y", "z"], "at the end");
+        assert_eq!(end.cue_count(), base.cue_count() + 3, "N added");
+        let (fresh, _) =
+            insert_scenes(&Playlist::new("new"), None, &picked).map_err(|e| anyhow!(e))?;
+        assert_eq!(names(&fresh, 0), ["x", "y", "z"], "an empty playlist");
+        Ok(())
+    }
 
     #[test]
     fn a_cue_is_followed_through_each_edit() {

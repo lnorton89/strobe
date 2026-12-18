@@ -669,6 +669,24 @@ fn jump_to_goes_anywhere_valid() -> Result<()> {
 }
 
 #[test]
+fn play_next_queues_a_cue_without_cutting_to_it() -> Result<()> {
+    let mut clock = cuts(&[5.0, 5.0, 5.0]);
+    clock.tick(0.0, &BeatInfo::SILENT);
+    assert!(clock.play_next(2), "queue the last cue");
+    assert_eq!(current(&clock)?, 0, "nothing was cut");
+    assert_eq!(clock.peek_next(), Some(2), "it is what plays next");
+    assert!(!clock.play_next(0), "the cue playing cannot be queued");
+    assert!(!clock.play_next(9), "nor one that is not there");
+    assert!(clock.next_cue(), "Next takes it");
+    assert_eq!(current(&clock)?, 2, "the queued cue, not cue 1");
+    assert_eq!(clock.queued_cue(), None, "and the queue is spent");
+    assert!(clock.play_next(1), "queue again");
+    clock.mark_failed(1);
+    assert_eq!(clock.queued_cue(), None, "a cue that failed is not played");
+    Ok(())
+}
+
+#[test]
 fn jump_to_revives_an_ended_playlist() -> Result<()> {
     let mut clock = cuts(&[1.0]);
     let mut now = 0.0;

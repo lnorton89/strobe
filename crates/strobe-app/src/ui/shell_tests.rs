@@ -150,6 +150,8 @@ struct Scenario {
     /// The grid is sorted by author, descending, with the favourites toggle
     /// on, and the scenes carry authors (D282).
     ordered: bool,
+    /// Three scenes are picked together in the browser (U-31).
+    picked: bool,
     /// Synesthesia's own scenes are listed after the library's (D271):
     /// `01-scene-0` (a name the library has too), `glow` and `ink` from the
     /// install, and `deep-sea` from a folder in Synesthesia's settings. With
@@ -229,6 +231,7 @@ const BASE: Scenario = Scenario {
     browser_selected: false,
     scene_folders: None,
     ordered: false,
+    picked: false,
     synesthesia: false,
     on_synesthesia: false,
     side_tab: crate::ui::side::SideTab::Controls,
@@ -1350,6 +1353,10 @@ fn draw_events_with(
             ui_state.browser.toggle_favourite(name);
         }
     }
+    if scenario.picked {
+        ui_state.browser.picked = vec![0, 1, 2];
+        ui_state.browser.selected = Some(0);
+    }
     if scenario.synesthesia {
         ui_state.synesthesia.note = "4 scenes from C:\\Program Files (x86)\\Synesthesia and \
                                      your scene folder in its settings. Its own are read-only."
@@ -1542,6 +1549,7 @@ fn draw_events_with(
                 scene_time: 41.0,
                 blackout: scenario.blackout,
                 can_step: scenario.scenes > 1,
+                browsed: scenario.ordered,
             },
             console: &console,
             stats: &stats,
@@ -1754,7 +1762,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        970,
+        1020,
     ),
     (
         "Library",
@@ -1763,7 +1771,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1295,
+        1360,
     ),
     (
         "Playlist",
@@ -1774,7 +1782,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1245,
+        1300,
     ),
     (
         "Settings",
@@ -3153,6 +3161,95 @@ fn an_empty_states_way_on_is_on_screen() -> Result<()> {
             scenario.name
         );
     }
+    Ok(())
+}
+
+#[test]
+fn picked_scenes_become_a_playlist_or_join_the_loaded_one() -> Result<()> {
+    // U-31, D930: the bar offers the playlist actions only while two or
+    // more scenes are picked, and "Add" only with a playlist loaded.
+    let size = (1440.0, 900.0);
+    let names = vec![
+        "01-scene-0".to_string(),
+        "02-scene-1".to_string(),
+        "03-scene-2".to_string(),
+    ];
+    let loose = Scenario {
+        name: "picked, no playlist",
+        panes: &[Pane::Browser],
+        picked: true,
+        ..BASE
+    };
+    let shown = texts(&draw(loose, size, 3)?);
+    assert!(
+        !shown
+            .iter()
+            .any(|(_, text, _)| text == "Add 3 scenes to playlist"),
+        "no playlist, nothing to add to"
+    );
+    let at = text_at(loose, size, "New playlist from these")?;
+    let drawn = draw_events(loose, size, click_at(at))?;
+    assert!(
+        drawn
+            .all_actions
+            .contains(&Action::NewPlaylistFrom(names.clone())),
+        "a new playlist of the three: {:?}",
+        drawn.all_actions
+    );
+    let loaded = Scenario {
+        name: "picked, playlist loaded",
+        panes: &[Pane::Browser],
+        playlist: true,
+        picked: true,
+        ..BASE
+    };
+    let at = text_at(loaded, size, "Add 3 scenes to playlist")?;
+    let drawn = draw_events(loaded, size, click_at(at))?;
+    assert!(
+        drawn
+            .all_actions
+            .contains(&Action::AddScenesToPlaylist(names)),
+        "the three are added: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn the_controls_row_counts_changes_and_sweeps_them() -> Result<()> {
+    // U-20, D931: Randomise all moves controls off their defaults, the row
+    // says how many, and Undo (enabled by the sweep) puts them back.
+    let size = (1440.0, 900.0);
+    let scenario = Scenario {
+        name: "controls row",
+        panes: CONTROLS,
+        ..BASE
+    };
+    let has = |drawn: &Drawn, wanted: &dyn Fn(&str) -> bool| {
+        texts(drawn).iter().any(|(_, text, _)| wanted(text))
+    };
+    let quiet = draw(scenario, size, 3)?;
+    assert!(
+        has(&quiet, &|t| t == "Unchanged"),
+        "a fresh scene is unchanged"
+    );
+    let random = text_at(scenario, size, "Randomise all")?;
+    let mut frames = click_at(random);
+    frames.push(Vec::new());
+    let swept = draw_events(scenario, size, frames)?;
+    assert!(
+        has(&swept, &|t| t.ends_with(" changed")),
+        "the row counts what moved"
+    );
+    let reset = text_at(scenario, size, "Reset all")?;
+    let mut frames = click_at(random);
+    frames.extend(click_at(reset));
+    frames.push(Vec::new());
+    let back = draw_events(scenario, size, frames)?;
+    assert!(
+        has(&back, &|t| t == "Unchanged"),
+        "Reset all brings them home"
+    );
     Ok(())
 }
 

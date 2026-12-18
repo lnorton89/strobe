@@ -153,10 +153,12 @@ master at 7254faa.
 
 | State | Before | After | Ceiling |
 |---|---:|---:|---:|
-| Perform (play view and side panel) | 1335 | 862 (943 with D820) | 970 |
-| Library (grid and side panel) | 1709 | 1186 (1267 with D820) | 1295 |
-| Playlist (timeline and side panel) | 1605 | 1107 (1188 with D820) | 1215 |
+| Perform (play view and side panel) | 1335 | 862 (943 with D820; 999 with D931) | 1020 |
+| Library (grid and side panel) | 1709 | 1186 (1267 with D820; 1327 with D931) | 1360 |
+| Playlist (timeline and side panel) | 1605 | 1107 (1188 with D820; 1269 with D931) | 1300 |
 | Settings (Output page) | 1334 | 990 (990 with D820; 1051 with D880) | 1075 |
+
+D931 adds about 57 where the inspector is drawn (Perform, Library, Playlist): the Controls row above the groups (a label and three buttons: Reset all, Randomise all, Undo), all egui's.
 
 D880's 61 more on Settings come from one more row (the clean feed's name, with its field) and the outlined dropdowns (not measured apart); the spread across steady frames is unchanged (9).
 

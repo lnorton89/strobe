@@ -1468,6 +1468,7 @@ impl Show {
             | Command::Extend(_)
             | Command::RestartCue
             | Command::JumpTo(_)
+            | Command::PlayNext(_)
             | Command::SkipSection
             | Command::ToggleBlackout
             | Command::AudioEvent(_) => false,
