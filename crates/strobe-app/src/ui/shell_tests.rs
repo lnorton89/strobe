@@ -182,6 +182,10 @@ struct Scenario {
     /// The playing scene is a long one, as community scenes are: two dozen
     /// controls, most of them with no `UI_GROUP` (D820).
     long_scene: bool,
+    /// The loaded playlist has unsaved edits (R-20, U-17).
+    playlist_dirty: bool,
+    /// Another Strobe controls this one: no window buttons (R-20).
+    controlled: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -236,6 +240,8 @@ const BASE: Scenario = Scenario {
     preview_paused: false,
     import_results: false,
     long_scene: false,
+    playlist_dirty: false,
+    controlled: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -1293,7 +1299,10 @@ fn draw_events_with(
         Vec::new()
     };
     let monitors = vec!["1: Display (1920x1080)".to_string()];
-    let mut playlist_ui = PlaylistUi::default();
+    let mut playlist_ui = PlaylistUi {
+        dirty: scenario.playlist_dirty,
+        ..PlaylistUi::default()
+    };
     if scenario.cue_selected {
         playlist_ui.selected = Some(1);
         playlist_ui.dirty = true;
@@ -1474,6 +1483,8 @@ fn draw_events_with(
             meta: scenario.playing.then_some(&mut meta_bank),
             preview: (scenario.playing && !scenario.preview_paused).then_some(image),
             preview_paused: scenario.preview_paused,
+            remote_controlled: scenario.controlled,
+            warnings: crate::ui::model::WarningsPanel::default(),
             scene_preview: scenario.previewing.then_some(ScenePreview {
                 index: 2,
                 name: "03-scene-2",
@@ -3018,7 +3029,13 @@ fn the_top_right_pixel_is_close() -> Result<()> {
     }
     let size = (1280.0, 720.0);
     let corner = egui::pos2(size.0 - 0.5, 0.5);
-    let drawn = draw_events(BASE, size, click_at(corner))?;
+    // With nothing to lose (no output shown, no playlist): R-20 asks first
+    // otherwise.
+    let idle = Scenario {
+        output_visible: false,
+        ..BASE
+    };
+    let drawn = draw_events(idle, size, click_at(corner))?;
     assert!(
         drawn
             .all_actions
@@ -4552,6 +4569,103 @@ fn the_cue_keys_work_after_a_click_on_a_slider() -> Result<()> {
         drawn.all_actions.contains(&Action::NextScene),
         "Right after a click on a slider is NextScene, not a nudge: {:?}",
         drawn.all_actions
+    );
+
+/// Whether any line of text drawn in the last frame reads `line`.
+fn says(drawn: &Drawn, line: &str) -> bool {
+    texts(drawn).iter().any(|(_, text, _)| text == line)
+}
+
+#[test]
+fn a_card_click_with_a_playlist_loaded_asks_first_and_loads_nothing() -> Result<()> {
+    // U-16: one click on a card must not end a running show.
+    let size = (1440.0, 900.0);
+    let show = Scenario {
+        playlist: true,
+        ..BASE
+    };
+    let at = text_at(show, size, "03-scene-2")?;
+    let mut frames = click_at(at);
+    frames.push(Vec::new());
+    frames.push(Vec::new());
+    let drawn = draw_events(show, size, frames)?;
+    assert!(
+        loads(&drawn).is_empty(),
+        "no Load before the answer: {:?}",
+        drawn.all_actions
+    );
+    assert!(
+        says(&drawn, "Preview"),
+        "the question offers Preview in place of the load"
+    );
+    Ok(())
+}
+
+#[test]
+fn closing_with_a_dirty_playlist_or_a_visible_output_asks_before_quitting() -> Result<()> {
+    // R-20: the title bar's Close is not a quit while a show is up.
+    if !crate::prefs::default_custom_title_bar() {
+        return Ok(());
+    }
+    let size = (1280.0, 720.0);
+    let corner = egui::pos2(size.0 - 0.5, 0.5);
+    for scenario in [
+        Scenario {
+            playlist: true,
+            playlist_dirty: true,
+            ..BASE
+        },
+        BASE,
+    ] {
+        let mut frames = click_at(corner);
+        frames.push(Vec::new());
+        frames.push(Vec::new());
+        let drawn = draw_events(scenario, size, frames)?;
+        assert!(
+            !drawn
+                .all_actions
+                .iter()
+                .any(|action| matches!(action, Action::Quit)),
+            "{}: Close asked to quit with no question: {:?}",
+            scenario.name,
+            drawn.all_actions
+        );
+        assert!(
+            says(&drawn, "Keep running"),
+            "{}: the question is drawn",
+            scenario.name
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn another_strobe_controlling_this_one_leaves_the_title_bar_no_window_buttons() -> Result<()> {
+    if !crate::prefs::default_custom_title_bar() {
+        return Ok(());
+    }
+    let size = (1280.0, 720.0);
+    let corner = egui::pos2(size.0 - 0.5, 0.5);
+    let drawn = draw_events(
+        Scenario {
+            controlled: true,
+            ..BASE
+        },
+        size,
+        click_at(corner),
+    )?;
+    assert!(
+        drawn.all_actions.is_empty()
+            || !drawn
+                .all_actions
+                .iter()
+                .any(|action| matches!(action, Action::Quit)),
+        "a controller has no Close to press: {:?}",
+        drawn.all_actions
+    );
+    assert!(
+        !says(&drawn, "Keep running"),
+        "and so no question about quitting"
     );
     Ok(())
 }

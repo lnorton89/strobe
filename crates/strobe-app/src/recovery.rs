@@ -425,6 +425,50 @@ impl Recovery {
     }
 }
 
+/// The scenes a lost context is blamed on (R-11). Rebuilding the context
+/// and reloading the same scene into it is right for a one-off (another
+/// process reset the GPU), and a loop for a scene that causes the reset.
+#[derive(Debug, Clone, Default)]
+pub struct Culprits {
+    /// Scenes whose play ended in a lost context, with how many times.
+    lost: Vec<(String, u32)>,
+}
+
+impl Culprits {
+    /// Losses of one scene after which it is not loaded again.
+    pub const LOSSES_BEFORE_QUARANTINE: u32 = 2;
+
+    /// Notes that the context was lost while `scene` played. Returns
+    /// whether `scene` is now quarantined: the driver said its own work was
+    /// the cause ([`ResetStatus::Guilty`]), or it has lost the context
+    /// [`Self::LOSSES_BEFORE_QUARANTINE`] times.
+    pub fn lost_while_playing(&mut self, scene: &str, status: Option<ResetStatus>) -> bool {
+        let at = match self.lost.iter().position(|(name, _)| name == scene) {
+            Some(at) => at,
+            None => {
+                self.lost.push((scene.to_string(), 0));
+                self.lost.len() - 1
+            }
+        };
+        let Some((_, count)) = self.lost.get_mut(at) else {
+            return false;
+        };
+        *count += 1;
+        if status == Some(ResetStatus::Guilty) {
+            *count = (*count).max(Self::LOSSES_BEFORE_QUARANTINE);
+        }
+        *count >= Self::LOSSES_BEFORE_QUARANTINE
+    }
+
+    /// Whether `scene` has lost the context enough times to stay unloaded.
+    #[must_use]
+    pub fn quarantined(&self, scene: &str) -> bool {
+        self.lost
+            .iter()
+            .any(|(name, count)| name == scene && *count >= Self::LOSSES_BEFORE_QUARANTINE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,5 +928,34 @@ mod tests {
         .to_string();
         assert!(reset.contains("innocent context reset"), "text: {reset}");
         assert!(reset.contains("output window"), "text: {reset}");
+    }
+
+    #[test]
+    fn two_losses_for_one_scene_quarantine_it() {
+        let mut culprits = Culprits::default();
+        assert!(
+            !culprits.lost_while_playing("aurora", Some(ResetStatus::Innocent)),
+            "one innocent reset is the GPU's, not the scene's"
+        );
+        assert!(
+            !culprits.lost_while_playing("glow", Some(ResetStatus::Unknown)),
+            "another scene's loss does not count against aurora"
+        );
+        assert!(
+            culprits.lost_while_playing("aurora", None),
+            "the same scene losing the context twice is the cause"
+        );
+        assert!(culprits.quarantined("aurora"), "and it stays unloaded");
+        assert!(!culprits.quarantined("glow"), "glow is still fine");
+    }
+
+    #[test]
+    fn a_guilty_reset_quarantines_at_once() {
+        let mut culprits = Culprits::default();
+        assert!(
+            culprits.lost_while_playing("aurora", Some(ResetStatus::Guilty)),
+            "the driver blamed this context's own work"
+        );
+        assert!(culprits.quarantined("aurora"), "so it is not reloaded");
     }
 }

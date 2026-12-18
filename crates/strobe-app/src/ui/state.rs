@@ -377,6 +377,9 @@ pub struct UiState {
     pub recent_playlists: Vec<String>,
     /// The command palette. Not saved: it always starts closed.
     pub command_palette: super::command_palette::PaletteUi,
+    /// The question waiting for an answer before a click discards a show
+    /// (R-20, U-16, U-17). Not saved.
+    pub asking: Option<super::guard::Ask>,
     /// The Editor's presentation state (go-to line, highlight cache).
     pub editor: super::editor::EditorUi,
     /// The Inspector's tag field while it is open. Not saved.
@@ -557,6 +560,7 @@ impl UiState {
             settings: super::settings::SettingsUi::default(),
             control_layouts: super::control_layout::Layouts::default(),
             last_scene: prefs.last_scene.clone(),
+            asking: None,
             recent_playlists: prefs.recent_playlists.clone(),
             theme_id: prefs.theme.clone(),
             reduced_motion: prefs.reduced_motion,

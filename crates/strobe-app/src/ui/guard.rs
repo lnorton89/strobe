@@ -1,0 +1,185 @@
+// ============================================================================
+// Module:       strobe_app::ui::guard
+// Description:  The questions that stand between one stray click and a show:
+//               a hand load over a playlist, Quit, opening or unloading a
+//               playlist with edits.
+//
+// Dependencies: super::{model, modal}
+// ============================================================================
+
+//! Asking before a click discards a show (R-20, U-16, U-17).
+//!
+//! The panels do not push `Action::Load`, `Quit`, `LoadPlaylist` or
+//! `UnloadPlaylist` straight to the app when one of them would end a running
+//! show or lose edits. They call [`load`], [`quit`], [`load_playlist`] or
+//! [`unload_playlist`], which either pushes the action or leaves a pending
+//! question in the UI state for the shell's one modal. The answer comes back
+//! through [`answer`], which pushes the action that was held (or, for a
+//! scene load, a preview instead).
+//!
+//! A question costs one extra click, never more, and **blackout never asks**.
+//! MIDI, OSC, the LAN remote and cues do not pass through here at all: they
+//! go straight to the app.
+
+use super::modal::Confirmation;
+use super::model::{Action, Model};
+
+/// What waits for an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pending {
+    /// Load this library scene by hand over a loaded playlist.
+    Load(usize),
+    /// Quit the app.
+    Quit,
+    /// Open this playlist over the one loaded or edited.
+    LoadPlaylist(String),
+    /// Unload the playlist.
+    UnloadPlaylist,
+}
+
+/// A pending question and the words it is asked in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    /// What a yes does.
+    pub pending: Pending,
+    /// What the modal shows.
+    pub question: Confirmation,
+}
+
+/// Why Quit would cost something right now, in the order a person reads
+/// them. Empty when it costs nothing.
+#[must_use]
+pub fn quit_reasons(model: &Model<'_>) -> Vec<&'static str> {
+    let mut reasons = Vec::new();
+    if model.output_visible && model.fullscreen {
+        reasons.push("the output is fullscreen on the projector");
+    } else if model.output_visible {
+        reasons.push("the output window is showing");
+    }
+    if model.playlist.show.is_some() {
+        reasons.push("a playlist is running");
+    }
+    if model.playlist.ui.dirty {
+        reasons.push("the playlist has unsaved edits");
+    }
+    if model
+        .editor
+        .doc
+        .as_deref()
+        .is_some_and(crate::editor::Doc::is_dirty)
+    {
+        reasons.push("the Editor has unsaved files");
+    }
+    reasons
+}
+
+/// Quits, or asks first when something would be lost or dropped.
+pub fn quit(model: &mut Model<'_>, actions: &mut Vec<Action>) {
+    let reasons = quit_reasons(model);
+    if reasons.is_empty() {
+        actions.push(Action::Quit);
+        return;
+    }
+    model.ui.asking = Some(Ask {
+        pending: Pending::Quit,
+        question: Confirmation {
+            title: "Quit Strobe?".to_string(),
+            body: format!(
+                "Quitting now ends the show: {}. Ctrl+Q quits without asking.",
+                reasons.join(", ")
+            ),
+            confirm: "Quit".to_string(),
+            cancel: "Keep running".to_string(),
+            destructive: true,
+        },
+    });
+}
+
+/// Loads scene `index` by hand, or asks first while a playlist is loaded:
+/// the load would unload it (D150).
+pub fn load(model: &mut Model<'_>, actions: &mut Vec<Action>, index: usize) {
+    if model.playlist.show.is_none() {
+        actions.push(Action::Load(index));
+        return;
+    }
+    let name = model
+        .library
+        .entries
+        .get(index)
+        .map_or("this scene", |entry| entry.name.as_str());
+    model.ui.asking = Some(Ask {
+        pending: Pending::Load(index),
+        question: Confirmation {
+            title: format!("Load \"{name}\" and unload the playlist?"),
+            body: "A playlist is running. Loading a scene by hand ends it, and \
+                   getting back means opening it again and waiting for its \
+                   scenes to compile. Preview shows the scene without \
+                   touching the show."
+                .to_string(),
+            confirm: "Load, end the playlist".to_string(),
+            cancel: "Preview".to_string(),
+            destructive: true,
+        },
+    });
+}
+
+/// Opens the playlist at `path`, or asks first when the one loaded has
+/// unsaved edits or is running.
+pub fn load_playlist(model: &mut Model<'_>, actions: &mut Vec<Action>, path: String) {
+    if !discards(model) {
+        actions.push(Action::LoadPlaylist(path));
+        return;
+    }
+    model.ui.asking = Some(Ask {
+        pending: Pending::LoadPlaylist(path),
+        question: discard_question("Open another playlist?", "Open it", model),
+    });
+}
+
+/// Unloads the playlist, or asks first when it has unsaved edits or runs.
+pub fn unload_playlist(model: &mut Model<'_>, actions: &mut Vec<Action>) {
+    if !discards(model) {
+        actions.push(Action::UnloadPlaylist);
+        return;
+    }
+    model.ui.asking = Some(Ask {
+        pending: Pending::UnloadPlaylist,
+        question: discard_question("Unload the playlist?", "Unload", model),
+    });
+}
+
+/// Whether replacing or unloading the playlist loses edits or a running show.
+fn discards(model: &Model<'_>) -> bool {
+    model.playlist.ui.dirty || model.playlist.show.is_some()
+}
+
+fn discard_question(title: &str, confirm: &str, model: &Model<'_>) -> Confirmation {
+    let body = if model.playlist.ui.dirty {
+        "The playlist has unsaved edits, and they are lost. Save it first with \
+         Save, or discard them."
+    } else {
+        "The playlist is running, and it stops."
+    };
+    Confirmation {
+        title: title.to_string(),
+        body: body.to_string(),
+        confirm: confirm.to_string(),
+        cancel: "Cancel".to_string(),
+        destructive: true,
+    }
+}
+
+/// Takes the answer to the pending question and pushes what follows from it.
+pub fn answer(model: &mut Model<'_>, actions: &mut Vec<Action>, yes: bool) {
+    let Some(ask) = model.ui.asking.take() else {
+        return;
+    };
+    match (ask.pending, yes) {
+        (Pending::Load(index), true) => actions.push(Action::Load(index)),
+        (Pending::Load(index), false) => actions.push(Action::Preview(index)),
+        (Pending::Quit, true) => actions.push(Action::Quit),
+        (Pending::LoadPlaylist(path), true) => actions.push(Action::LoadPlaylist(path)),
+        (Pending::UnloadPlaylist, true) => actions.push(Action::UnloadPlaylist),
+        (Pending::Quit | Pending::LoadPlaylist(_) | Pending::UnloadPlaylist, false) => {}
+    }
+}

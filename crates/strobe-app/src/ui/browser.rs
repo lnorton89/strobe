@@ -186,7 +186,9 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         ui.add_space(SPACE_XS);
     }
     if let Some(preview) = model.scene_preview {
-        preview_card(ui, theme, preview, model.playing, actions);
+        if let Some(index) = preview_card(ui, theme, preview, model.playing, actions) {
+            super::guard::load(model, actions, index);
+        }
         ui.add_space(SPACE_SM);
     }
 
@@ -579,7 +581,7 @@ fn search_keys(
             .or_else(|| visible.first().copied());
         if let Some(index) = target {
             model.ui.browser.selected = Some(index);
-            actions.push(Action::Load(index));
+            super::guard::load(model, actions, index);
         }
         // The field lets go of the keyboard (U-12): B, Space and the arrows
         // are the show's again. The query stays.
@@ -1062,7 +1064,7 @@ fn card(
         // scene that is live or already preparing.
         let repeat = response.double_clicked() || response.triple_clicked();
         if !playing && !loading && !repeat {
-            actions.push(Action::Load(index));
+            super::guard::load(model, actions, index);
         }
     }
     if response.has_focus() {
@@ -1335,7 +1337,8 @@ fn preview_card(
     preview: super::model::ScenePreview<'_>,
     playing: Option<usize>,
     actions: &mut Vec<Action>,
-) {
+) -> Option<usize> {
+    let mut load_preview = None;
     egui::Frame::new()
         .fill(theme::rgb(theme.raised))
         .stroke(Stroke::new(1.0, theme::rgb(theme.info)))
@@ -1373,7 +1376,7 @@ fn preview_card(
                         if playing != Some(preview.index)
                             && widgets::primary_button(ui, theme, "Load this scene").clicked()
                         {
-                            actions.push(Action::Load(preview.index));
+                            load_preview = Some(preview.index);
                         }
                         if widgets::button(ui, theme, Some(Icon::Close), "Close preview").clicked()
                         {
@@ -1385,6 +1388,7 @@ fn preview_card(
         });
     // Keep the module's wider gap in use for the band under the card.
     ui.add_space(SPACE_MD - SPACE_SM);
+    load_preview
 }
 
 /// The part of a picture `image` pixels big that fills an area `area`
