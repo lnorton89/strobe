@@ -123,8 +123,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   D266). Unplugging and replugging a device on real hardware is still to do
   (backlog R-01).
 - Input channels and an audio delay are chosen per device (D960) and
-  tested on synthetic buffers; a real multichannel interface and a failed
-  stream's device list refresh are not (backlog R-01, P-18).
+  tested on synthetic buffers; a real multichannel interface is not (backlog R-01).
 - The spectrum is 1024 texels, Synesthesia's width (D269). The channel
   meanings are assumptions not yet checked against Synesthesia (Q10 in
   [`OPEN_QUESTIONS.md`](../../docs/OPEN_QUESTIONS.md), backlog C-07): raw

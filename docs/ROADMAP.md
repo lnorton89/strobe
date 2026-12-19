@@ -76,7 +76,7 @@ which backend proved a claim.
 - **The 2026-12-18 review's batches are merged (#251 to #282, D881-D974).**
   The full app and UI review
   ([reviews/REVIEW_2026-12-18.md](reviews/REVIEW_2026-12-18.md)) listed 97
-  backlog items; 78 are Done and 19 In progress, with what is left written in
+  backlog items; 79 are Done and 18 In progress, with what is left written in
   each entry ([IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md), checked
   against the code on 2026-12-18); none is untouched. Show
   safety: Close, hand loads and imports ask before they end a show, a scene
@@ -92,15 +92,15 @@ which backend proved a claim.
   MIDI, the renderer, the website, the Controls, Mappings, Playlist and palette
   panes and three heavy scenes each had a batch (D894, D904, D907-D974).
   Open: the real-device checks listed in
-  [STATUS_AUDIT.md](STATUS_AUDIT.md), the 19 items left partly done (most wait
+  [STATUS_AUDIT.md](STATUS_AUDIT.md), the 18 items left partly done (most wait
   on the T480, a projector, a real window or two machines), and the staged
   deck's U-33 and U-34.
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
   describes the live preview and the self-reconnect and has a command-line
   table; every crate README must have its gaps section; `docs/README.md`
   indexes every document; the weekly job fails when the ANGLE pin is more than
-  three majors behind (red now: pin 38, latest 45) and a `v*` tag ruleset is
-  written but not applied (the owner runs the `gh api` call in D934);
+  three majors behind (red now: pin 38, latest 45; #283 and #284 replace the
+  source) and the `v*` tag ruleset is applied;
   `strobe-bench --floor` and `cargo xtask perfrun` measure where a slow
   machine's time goes (R-19, G-16, D-08 to D-11).
 - **Playlist, MIDI and audio, the rest (2026-12-18, D941 to D943, D957 to
@@ -111,8 +111,8 @@ which backend proved a claim.
   end by 10 s; a cue's note is on the card, beside NEXT and on the phone; a
   MIDI clock can set the tempo; Settings > Audio picks the input channels and
   an audio delay per device and refreshes the device list (P-11 to P-15, P-18
-  to P-23). Left: MIDI feedback for the new sources (declined, D959), a
-  refresh when capture fails, and a real controller (P-04).
+  to P-23). Left: MIDI feedback for the new sources (declined, D959), and a
+  real controller (P-04).
 - **Interface size, fades, filters (2026-12-18, D947 to D950).** Settings >
   Appearance has an interface size of 80 to 150%; a hand load and the
   blackout can fade (off by default); the renderer line wraps and copies; the

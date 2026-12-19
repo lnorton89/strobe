@@ -323,7 +323,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   not over a running playlist, and its controls are the live scene's
   (backlog U-33, U-34); its GPU cost is unmeasured (backlog U-32). Master's
   Windows package step twice saw `strobe --diagnose` run past 60 s after
-  the diagnose probes became child processes (backlog R-14).
+  the diagnose probes became child processes; #285 fixes it (backlog R-14).
 - VR output (the `vr` feature, D760-D762, D860) is experimental and has not
   been seen in a headset (backlog M-08).
 - Linux has run under Xvfb, on Wayland (Weston) and under WSL2 with Mesa,
