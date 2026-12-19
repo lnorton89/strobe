@@ -169,6 +169,50 @@ fn master_scales_to_black_and_halves() -> Result<()> {
     Ok(())
 }
 
+/// The blackout fade (U-18) draws the scene with a master of `1 - level`:
+/// each mid-fade frame is darker than the one before and lighter than black,
+/// and the two ends are the scene and black exactly.
+#[test]
+fn a_mid_fade_frame_lies_between_the_scene_and_black() -> Result<()> {
+    for api in BOTH {
+        let scene = [200, 120, 60, 255];
+        let mut last = [255_u8; 3];
+        for (step, level) in [0.0_f32, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
+            let values = with(|v| v.master = 1.0 - level);
+            let Some(frame) = one_pixel(api, scene, &values)? else {
+                break;
+            };
+            if step == 0 {
+                assert!(
+                    near(frame, scene),
+                    "{api:?}: level 0 is the scene: {frame:?}"
+                );
+            }
+            if (level - 1.0).abs() < f32::EPSILON {
+                assert!(
+                    near(frame, [0, 0, 0, 255]),
+                    "{api:?}: level 1 is black: {frame:?}"
+                );
+            }
+            for (channel, (&now, &before)) in frame.iter().zip(&last).take(3).enumerate() {
+                assert!(
+                    now <= before && now <= scene[channel],
+                    "{api:?}: level {level}: channel {channel} is {now}, after {before} (scene {})",
+                    scene[channel]
+                );
+            }
+            if level > 0.0 && level < 1.0 {
+                assert!(
+                    frame.iter().take(3).any(|&c| c > 0),
+                    "{api:?}: level {level} is not yet black: {frame:?}"
+                );
+            }
+            last = [frame[0], frame[1], frame[2]];
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn hue_turns_in_hsv_and_saturation_scales_s() -> Result<()> {
     for api in BOTH {

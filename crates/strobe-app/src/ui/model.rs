@@ -198,6 +198,10 @@ pub enum Action {
     SavePlaylist,
     /// Black the output out or bring it back.
     SetBlackout(bool),
+    /// Black the output out or bring it back, fading over the Blackout fade
+    /// length (a couple of seconds when that is a cut): the mapped
+    /// `blackout_fade_on` and `blackout_fade_off` (U-18).
+    SetBlackoutFade(bool),
     /// Apply this render scale.
     SetRenderScale(f32),
     /// Show or hide the output window. The scene keeps rendering either way.

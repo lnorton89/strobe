@@ -74,6 +74,7 @@ pub mod desktop;
 pub mod diagnose;
 pub mod dialog;
 pub mod editor;
+pub mod fade;
 pub mod failures;
 pub mod fault;
 pub mod foreground;

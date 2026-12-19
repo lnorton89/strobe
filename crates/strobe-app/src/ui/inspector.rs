@@ -1098,13 +1098,16 @@ fn groups(
         // A scene with many controls can be narrowed by name (U-21).
         if bank.defs().len() >= FILTER_FROM {
             let width = ui.available_width();
-            form::field(
+            let field = form::field(
                 ui,
                 theme,
                 &mut state.control_filter,
                 "Filter controls",
                 width,
             );
+            if std::mem::take(&mut state.focus_control_filter) {
+                field.request_focus();
+            }
             ui.add_space(SPACE_XS);
         }
         sweep_row(ui, theme, bank, state, scene);
@@ -1167,7 +1170,8 @@ fn sweep_row(
     };
     let can = state.control_undo.can_undo(scene);
     let mut choice = None;
-    ui.horizontal(|ui| {
+    let narrowable = bank.defs().len() >= FILTER_FROM;
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             egui::RichText::new(state.control_changed.1.as_str())
                 .small()
@@ -1191,7 +1195,27 @@ fn sweep_row(
                 ui.close();
             }
         });
+        if narrowable
+            && widgets::tool_button(
+                ui,
+                theme,
+                Icon::Controls,
+                "Changed",
+                state.control_changed_only,
+                "Show only the controls that are off their default",
+            )
+            .clicked()
+        {
+            state.control_changed_only = !state.control_changed_only;
+        }
     });
+    if narrowable && state.control_changed_only && changed == 0 {
+        ui.label(
+            egui::RichText::new("No control is off its default.")
+                .small()
+                .color(theme::rgb(theme.text_faint)),
+        );
+    }
     match choice {
         Some(Sweep::Reset) => {
             state.control_undo.push(scene, bank);
@@ -1217,7 +1241,7 @@ fn sweep_row(
 const EMPTY_BLOCK_HEIGHT: f32 = 220.0;
 
 /// A scene with at least this many controls gets a filter field (U-21).
-const FILTER_FROM: usize = 8;
+pub const FILTER_FROM: usize = 8;
 
 /// One section of the scene's controls (D820): a card with its header and,
 /// unless collapsed, its rows. Collapse is remembered per scene.
@@ -1231,8 +1255,13 @@ fn scene_section(
     scale: controls::Scale,
 ) {
     let narrowed;
-    let section = if bank.defs().len() >= FILTER_FROM && !state.control_filter.trim().is_empty() {
-        match control_layout::filtered(section, bank.defs(), &state.control_filter) {
+    let narrowing = bank.defs().len() >= FILTER_FROM
+        && (!state.control_filter.trim().is_empty() || state.control_changed_only);
+    let section = if narrowing {
+        let off_default = |index: usize| control_undo::is_changed(bank, index);
+        let changed: Option<&dyn Fn(usize) -> bool> =
+            state.control_changed_only.then_some(&off_default);
+        match control_layout::filtered(section, bank.defs(), &state.control_filter, changed) {
             Some(found) => {
                 narrowed = found;
                 &narrowed

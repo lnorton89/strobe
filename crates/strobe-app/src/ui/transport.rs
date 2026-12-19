@@ -78,11 +78,8 @@ const NARROW: f32 = 900.0;
 /// The room kept for the NOW name before the clock and BPM are drawn.
 const CUE_ROOM: f32 = 72.0;
 
-/// The caption over the time.
-const CAPTION_SIZE: f32 = 10.0;
-
 /// The room the widest caption (`REMAINING`) needs at that size.
-const CAPTION_WIDTH: f32 = 64.0;
+const CAPTION_WIDTH: f32 = 68.0;
 
 /// The clock and BPM readings' font.
 fn reading_font() -> egui::FontId {
@@ -277,7 +274,7 @@ fn transport_row(
                     + SPACE_SM
             };
             let caption = time_caption(t.cue.as_ref());
-            let caption_font = egui::FontId::new(CAPTION_SIZE, egui::FontFamily::Proportional);
+            let caption_font = theme::caption_font();
             let caption_width = CAPTION_WIDTH;
             let time_width = width(ui, &time).max(caption_width);
             let show_bpm = ui.available_width() >= width(ui, &bpm) + time_width + CUE_ROOM;
@@ -327,7 +324,7 @@ fn cue_text(ui: &mut Ui, model: &Model<'_>, theme: &Palette, narrow: bool) {
         Sense::hover(),
     );
     let painter = ui.painter();
-    let label_font = egui::FontId::new(10.0, egui::FontFamily::Proportional);
+    let label_font = theme::caption_font();
     let name_font = egui::FontId::new(15.0, egui::FontFamily::Proportional);
 
     // NOW: a small label over the scene name, with its identity swatch.

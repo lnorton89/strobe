@@ -260,12 +260,28 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         }
         CommandId::BlackoutOn => actions.push(Action::SetBlackout(true)),
         CommandId::BlackoutOff => actions.push(Action::SetBlackout(false)),
+        CommandId::BlackoutFadeOn => actions.push(Action::SetBlackoutFade(true)),
+        CommandId::BlackoutFadeOff => actions.push(Action::SetBlackoutFade(false)),
         CommandId::ToggleFullscreen => actions.push(Action::ToggleFullscreen),
         CommandId::TapTempo => actions.push(Action::TapTempo),
         CommandId::NewSong => actions.push(Action::NewSong),
         CommandId::FocusBrowserSearch => {
-            model.ui.panes.open(Pane::Browser);
-            model.ui.browser.focus_search = true;
+            // From the Controls view of a scene with a filter, Ctrl+F is
+            // that filter (U-21); anywhere else it is the library's search.
+            let controls_here = model.ui.panes.shown_in(crate::workspace::Dock::Main)
+                == Some(Pane::Controls)
+                || (model.ui.panes.shown_in(crate::workspace::Dock::Main) != Some(Pane::Browser)
+                    && model.ui.side_tab == super::side::SideTab::Controls);
+            let filterable = model
+                .controls
+                .as_ref()
+                .is_some_and(|bank| bank.defs().len() >= super::inspector::FILTER_FROM);
+            if controls_here && filterable {
+                model.ui.focus_control_filter = true;
+            } else {
+                model.ui.panes.open(Pane::Browser);
+                model.ui.browser.focus_search = true;
+            }
         }
         CommandId::CloseTopmostPane => {
             // Whether a pane was open to close does not change anything else.

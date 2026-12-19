@@ -130,7 +130,7 @@ impl SettingsPage {
         match self {
             Self::Output => Icon::Output,
             Self::Audio => Icon::Audio,
-            Self::Appearance => Icon::Star,
+            Self::Appearance => Icon::Appearance,
             Self::Library => Icon::Library,
             Self::Remote => Icon::Mapping,
             Self::Projectors => Icon::Blackout,
@@ -200,6 +200,9 @@ const KEY_SLOT: f32 = 104.0;
 // constant, so a search result always names a row that exists.
 const OUTPUT_WINDOW: &str = "Output window";
 const MONITOR: &str = "Monitor";
+const MANUAL_CHANGE: &str = "Manual change";
+const CHANGE_LENGTH: &str = "Change length";
+const BLACKOUT_FADE: &str = "Blackout fade";
 const ADAPTIVE: &str = "Adaptive resolution";
 const SCALE: &str = "Render scale";
 /// The label of the switch that prerenders the library's scenes (D542).
@@ -216,6 +219,7 @@ const NDI_ABOUT: &str = "About NDI";
 const SHARE_SIZE: &str = "Shared size";
 const THEME: &str = "Theme";
 const DENSITY: &str = "Density";
+const INTERFACE_SIZE: &str = "Interface size";
 const REDUCE_MOTION: &str = "Reduce motion";
 const TITLE_BAR: &str = "Strobe title bar";
 const SAVE_LAYOUT: &str = "Save the current layout";
@@ -237,11 +241,21 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 44] = [
+const INDEX: [Entry; 47] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
         words: "show hide fullscreen projector",
+    },
+    Entry {
+        page: SettingsPage::Output,
+        title: MANUAL_CHANGE,
+        words: "fade crossfade cut transition load scene",
+    },
+    Entry {
+        page: SettingsPage::Output,
+        title: BLACKOUT_FADE,
+        words: "black dark fade seconds",
     },
     Entry {
         page: SettingsPage::Output,
@@ -341,7 +355,12 @@ const INDEX: [Entry; 44] = [
     Entry {
         page: SettingsPage::Appearance,
         title: DENSITY,
-        words: "compact comfortable size",
+        words: "compact comfortable",
+    },
+    Entry {
+        page: SettingsPage::Appearance,
+        title: INTERFACE_SIZE,
+        words: "zoom scale text size larger bigger smaller",
     },
     Entry {
         page: SettingsPage::Appearance,
@@ -757,6 +776,91 @@ fn page_scroll(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
         });
 }
 
+/// The Changes group (U-18, D948): how a scene chosen by hand replaces the
+/// playing one, and how long blackout takes. Both keep the old cut until
+/// changed.
+fn changes(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
+    use crate::fade::{self, ManualChange};
+    form::group(ui, theme, "Changes", |group| {
+        let mut chosen = None;
+        let current = model.ui.manual_change;
+        group.row(
+            Row::new(MANUAL_CHANGE).description(
+                "How a scene you pick by hand replaces the one playing. A playlist keeps its \
+                 own transitions.",
+            ),
+            |ui| {
+                let options: Vec<(ManualChange, &str)> = ManualChange::ALL
+                    .into_iter()
+                    .map(|choice| (choice, choice.label()))
+                    .collect();
+                let mut value = current;
+                let width = ui.available_width().min(SELECT_WIDTH);
+                if widgets::select(
+                    ui,
+                    "manual-change",
+                    MANUAL_CHANGE,
+                    &mut value,
+                    &options,
+                    width,
+                )
+                .changed()
+                {
+                    chosen = Some(value);
+                }
+            },
+        );
+        if let Some(choice) = chosen {
+            model.ui.manual_change = choice;
+        }
+        let cut = model.ui.manual_change == ManualChange::Cut;
+        let mut seconds = model.ui.manual_seconds;
+        group.row(
+            Row::new(CHANGE_LENGTH).enabled(!cut).description(if cut {
+                "Not used while a manual change is a cut."
+            } else {
+                "How long the old scene keeps rendering while the new one comes in."
+            }),
+            |ui| {
+                let slider = form::slider(
+                    ui,
+                    theme,
+                    CHANGE_LENGTH,
+                    &mut seconds,
+                    fade::MIN_SECONDS..=fade::MAX_SECONDS,
+                    1.0,
+                    (" s", 1),
+                );
+                if slider.changed() {
+                    model.ui.manual_seconds = fade::clean_seconds((seconds * 10.0).round() / 10.0);
+                }
+            },
+        );
+        let mut blackout = model.ui.blackout_seconds;
+        group.row(
+            Row::new(BLACKOUT_FADE).description(
+                "How long the output takes to go dark, and to come back. 0 is a cut, as \
+                 before. The preview and the shared feeds still show the scene.",
+            ),
+            |ui| {
+                let slider = form::slider(
+                    ui,
+                    theme,
+                    BLACKOUT_FADE,
+                    &mut blackout,
+                    0.0..=fade::MAX_BLACKOUT_SECONDS,
+                    0.0,
+                    (" s", 1),
+                );
+                if slider.changed() {
+                    model.ui.blackout_seconds =
+                        fade::clean_blackout_seconds((blackout * 10.0).round() / 10.0);
+                }
+            },
+        );
+    });
+}
+
 fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     form::group(ui, theme, "Display", |group| {
         let visible = model.output_visible;
@@ -798,6 +902,7 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
             |ui| monitor_picker(ui, model, actions),
         );
     });
+    changes(ui, model, theme);
     sharing(ui, theme, &mut model.ui.sharing, actions);
     form::group(ui, theme, "Rendering", |group| {
         let timed = model.perf.has_timer;
@@ -818,14 +923,22 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
             "The share of the output's size scenes render at. It applies when you let go."
         };
         group.row(Row::new(SCALE).description(description), |ui| {
+            // The bar works in percent, whole numbers, and the scale is kept
+            // as a share.
+            let mut percent = (*model.render_scale * 100.0).round();
             let slider = form::slider(
                 ui,
+                theme,
                 SCALE,
-                model.render_scale,
-                RENDER_SCALE,
-                Some(0.05),
-                |v| format!("{:.0}%", v * 100.0),
+                &mut percent,
+                (*RENDER_SCALE.start() * 100.0)..=(*RENDER_SCALE.end() * 100.0),
+                100.0,
+                ("%", 0),
             );
+            if slider.changed() {
+                *model.render_scale =
+                    (percent.round() / 100.0).clamp(*RENDER_SCALE.start(), *RENDER_SCALE.end());
+            }
             if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 actions.push(Action::SetRenderScale(*model.render_scale));
             }
@@ -1130,6 +1243,7 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         }
         let current = model.ui.density();
         let mut picked = None;
+        let mut size = None;
         group.row(
             Row::new(DENSITY).description(
                 "Compact fits more on a small screen with several panes open: smaller text and \
@@ -1151,14 +1265,39 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         if let Some(density) = picked {
             model.ui.set_density(density);
         }
+        group.row(
+            Row::new(INTERFACE_SIZE).description(
+                "How large the whole control window is drawn, 80 to 150%. Ctrl+= and Ctrl+- \
+                 step it; the output is never affected.",
+            ),
+            |ui| {
+                let mut percent = model.ui.interface_size() as f32;
+                let slider = form::slider(
+                    ui,
+                    theme,
+                    INTERFACE_SIZE,
+                    &mut percent,
+                    crate::prefs::MIN_INTERFACE_SIZE as f32
+                        ..=crate::prefs::MAX_INTERFACE_SIZE as f32,
+                    crate::prefs::DEFAULT_INTERFACE_SIZE as f32,
+                    ("%", 0),
+                );
+                if slider.changed() {
+                    size = Some(percent.round() as u32);
+                }
+            },
+        );
+        if let Some(percent) = size {
+            model.ui.set_interface_size(percent);
+        }
         let mut reduced = model.ui.reduced_motion();
         if group
             .toggle(
                 Row::new(REDUCE_MOTION).description(if model.ui.reduced_motion_follows_system() {
                     "No transitions and no overshoot. Follows the system's animation setting \
-                     until changed here. STROBE_REDUCED_MOTION=1 forces it on."
+                     until changed here."
                 } else {
-                    "No transitions and no overshoot. STROBE_REDUCED_MOTION=1 forces it on."
+                    "No transitions and no overshoot."
                 }),
                 &mut reduced,
             )

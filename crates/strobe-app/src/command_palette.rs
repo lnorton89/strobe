@@ -374,6 +374,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::ToggleBlackout
         | CommandId::BlackoutOn
         | CommandId::BlackoutOff
+        | CommandId::BlackoutFadeOn
+        | CommandId::BlackoutFadeOff
         | CommandId::ToggleFullscreen
         | CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane

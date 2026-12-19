@@ -66,6 +66,18 @@ const SMALL_SIZES: [(f32, f32); 4] = [
     (320.0, 533.0),
 ];
 
+/// The logical sizes of 1920x1080, 1366x768 and 1280x720 windows at an
+/// interface size of 125% and 150% (U-25): the zoom divides the window's
+/// points, so the layout sees these.
+const ZOOMED_SIZES: [(f32, f32); 6] = [
+    (1536.0, 864.0),
+    (1093.0, 614.0),
+    (1280.0, 720.0),
+    (911.0, 512.0),
+    (1024.0, 576.0),
+    (853.0, 480.0),
+];
+
 /// One state of the app to draw.
 #[derive(Clone, Copy, Debug)]
 struct Scenario {
@@ -1792,7 +1804,7 @@ const STEADY_STATES: [(&str, Scenario, u64); 4] = [
             mapped: true,
             ..BASE
         },
-        1075,
+        1220,
     ),
 ];
 
@@ -2430,7 +2442,7 @@ fn screenshots_when_asked() -> Result<()> {
         return Ok(());
     };
     let dir = PathBuf::from(dir);
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES);
+    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
     for size in sizes.clone() {
         for (name, how) in VIEWER_STATES {
             let mut drawn = draw_viewer(how, size, 8)?;
@@ -2830,7 +2842,7 @@ fn opaque_over(shape: &egui::epaint::ClippedShape, area: Rect) -> bool {
 /// strip and cut by the panel's clip (UI review, 640x480).
 #[test]
 fn no_text_in_the_macro_strip_is_cut_off_at_any_size() -> Result<()> {
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES);
+    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
     let mut failures = Vec::new();
     for size in sizes {
         for scenario in scenarios()
@@ -2903,7 +2915,7 @@ fn blackout_shows_in_the_title_bar_and_dims_the_preview() -> Result<()> {
 
 #[test]
 fn nothing_is_painted_over_blackout_at_any_size() -> Result<()> {
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES);
+    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
     for size in sizes {
         for scenario in scenarios() {
             let drawn = draw(scenario, size, 3)?;
@@ -2993,7 +3005,7 @@ fn the_about_page_credits_people_and_lists_every_crate_when_asked() -> Result<()
 
 #[test]
 fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES);
+    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
     let mut failures = Vec::new();
     for size in sizes {
         for scenario in scenarios() {
@@ -4367,7 +4379,7 @@ fn a_long_scene_is_sectioned_into_columns_that_fit_every_size() -> Result<()> {
         long_scene: true,
         ..BASE
     };
-    for size in SIZES.iter().copied().chain(SMALL_SIZES) {
+    for size in SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES) {
         for scenario in [view, panel] {
             let drawn = draw(scenario, size, 3)?;
             let cut = cut_at_the_side(&drawn);
@@ -4750,6 +4762,67 @@ fn blackout_and_chords_work_from_inside_a_text_field() -> Result<()> {
         "the blackout chord fires with the search focused: {:?}",
         drawn.all_actions
     );
+    Ok(())
+}
+
+#[test]
+fn ctrl_f_in_the_controls_view_types_into_the_filter_not_the_library_search() -> Result<()> {
+    let scenario = Scenario {
+        long_scene: true,
+        panes: &[Pane::Inspector, Pane::Controls],
+        ..BASE
+    };
+    let size = (1440.0, 900.0);
+    let drawn = draw_events(
+        scenario,
+        size,
+        vec![
+            Vec::new(),
+            Vec::new(),
+            vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+            Vec::new(),
+            vec![typed("sparkle")],
+            Vec::new(),
+            Vec::new(),
+        ],
+    )?;
+    assert_eq!(
+        drawn.main,
+        Some(Pane::Controls),
+        "Ctrl+F did not open the library"
+    );
+    let lines: Vec<String> = texts(&drawn)
+        .into_iter()
+        .map(|(_, line, _)| line.to_lowercase())
+        .collect();
+    assert!(
+        lines.iter().any(|line| line.contains("sparkle")),
+        "the control that matches stays: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.contains("grain")),
+        "the ones that do not are filtered out: {lines:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_card_the_next_slot_names_wears_a_next_badge() -> Result<()> {
+    // Six scenes, the first playing: the transport's NEXT is the second.
+    let drawn = draw(
+        Scenario {
+            panes: &[Pane::Browser],
+            ..BASE
+        },
+        (1440.0, 900.0),
+        4,
+    )?;
+    let chips = texts(&drawn)
+        .into_iter()
+        .filter(|(_, line, rect)| line == "NEXT" && rect.top() > 60.0)
+        .count();
+    assert!(chips >= 1, "a NEXT chip over a card: {:?}", texts(&drawn));
+    assert_eq!(chips, 1, "one card is the next one: {:?}", texts(&drawn));
     Ok(())
 }
 

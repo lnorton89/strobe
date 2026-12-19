@@ -115,6 +115,7 @@ use crate::cli::{AudioArg, Cli};
 use crate::commands::{self, Bindings, CommandId, Focus};
 use crate::console::Console;
 use crate::editor;
+use crate::fade;
 use crate::failures;
 use crate::fault::{self, Faults};
 use crate::generate;
@@ -152,7 +153,8 @@ use std::time::{Duration, Instant};
 use strobe_diag::context;
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::{
-    Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard, WindowedContext,
+    Blend, Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard,
+    WindowedContext,
 };
 use strobe_io::{Banks, Output};
 use strobe_playlist::{Command, Playlist, ResumePoint};
@@ -415,6 +417,9 @@ struct PerfStart {
 /// the windows, and last the context and display they share. A rebuild
 /// replaces the whole stack; [`Stack::release`] takes one down.
 struct Stack {
+    /// The scene a hand load is fading out (U-18): it keeps rendering until
+    /// the change is done. Owns GL objects, so it sits before the context.
+    hand_fade: Option<HandFade>,
     session: Option<Session>,
     /// The browser's preview: a second, small player for a scene that is
     /// not live. Owns GL objects, so it sits before the context.
@@ -444,6 +449,10 @@ struct Stack {
     /// The projector test card (M-11), made the first time it is asked for
     /// and kept; it is bound to this context.
     test_card: Option<TestCard>,
+    /// The stage that dims the output window for a blackout fade (U-18):
+    /// a second post stage, so the preview and the shared pictures, which
+    /// read `post`'s target, are not dimmed with it.
+    fade_post: Post,
     /// The share stage and the Spout sender (D573): bound to this context,
     /// so they sit before it and go with it.
     share: crate::output::GpuShare,
@@ -505,6 +514,8 @@ impl Stack {
             .map_err(|e| format!("Could not start the transition compositor.\n{e}"))?;
         let post = Post::new(gfx.gl(), gfx.caps(), [16, 16])
             .map_err(|e| format!("Could not start the output post stage.\n{e}"))?;
+        let fade_post = Post::new(gfx.gl(), gfx.caps(), [16, 16])
+            .map_err(|e| format!("Could not start the blackout fade stage.\n{e}"))?;
         let ui = UiHost::new(event_loop, gfx.gl(), palette)?;
         if let Some(fullscreen) = layout.fullscreen.clone() {
             output.window().set_fullscreen(Some(fullscreen));
@@ -539,6 +550,7 @@ impl Stack {
             if perf.adapting() { "on" } else { "off" },
         );
         Ok(Self {
+            hand_fade: None,
             session: None,
             preview: None,
             prerendering: None,
@@ -549,6 +561,7 @@ impl Stack {
             compositor,
             post,
             test_card: None,
+            fade_post,
             share: crate::output::GpuShare::default(),
             #[cfg(feature = "vr")]
             vr: crate::vr::VrGpu::default(),
@@ -578,6 +591,7 @@ impl Stack {
     /// context's objects, and a delete against a dead one can fault.
     fn release(self) {
         let Self {
+            hand_fade,
             session,
             preview,
             prerendering,
@@ -588,6 +602,7 @@ impl Stack {
             compositor,
             post,
             test_card,
+            fade_post,
             share,
             #[cfg(feature = "vr")]
             vr,
@@ -608,6 +623,7 @@ impl Stack {
         });
         if gfx.gl().is_lost() {
             drop(show);
+            drop(hand_fade);
             drop(session);
             drop(preview);
             drop(prerendering);
@@ -617,6 +633,7 @@ impl Stack {
             drop(compositor);
             drop(post);
             drop(test_card);
+            drop(fade_post);
             share.abandon();
             #[cfg(feature = "vr")]
             vr.abandon();
@@ -624,6 +641,7 @@ impl Stack {
             ui.abandon();
         } else {
             drop(show);
+            drop(hand_fade);
             drop(session);
             drop(preview);
             drop(prerendering);
@@ -633,6 +651,7 @@ impl Stack {
             drop(compositor);
             drop(post);
             drop(test_card);
+            drop(fade_post);
             drop(share);
             #[cfg(feature = "vr")]
             drop(vr);
@@ -651,6 +670,23 @@ impl Stack {
         drop(output);
         drop(gfx);
     }
+}
+
+/// The scene a hand load is replacing, kept rendering while the compositor
+/// mixes it with the new one (U-18, D948).
+struct HandFade {
+    /// The outgoing scene.
+    old: Session,
+    /// Its folder's stamp, for parking it afterwards.
+    stamp: Option<Stamp>,
+    /// How the two are mixed.
+    blend: Blend,
+    /// The length of the change, in seconds.
+    seconds: f32,
+    /// How long it has run.
+    elapsed: f32,
+    /// Whether the compositor has drawn a mixed frame yet.
+    drawn: bool,
 }
 
 /// A hand load whose shaders are with the driver (D555).
@@ -892,6 +928,12 @@ struct Running {
     /// The test card is on the output and the senders (M-11), and when it
     /// came on, which moves its bar.
     test_card_since: Option<Instant>,
+    /// How dark the output window is, 0 live to 1 dark: it follows
+    /// `blackout` over the Blackout fade length (U-18, D948).
+    blackout_ramp: fade::Ramp,
+    /// The length of the fade a mapped fade command asked for, until the
+    /// ramp arrives.
+    blackout_once: Option<f32>,
     /// Whether this frame went through the post stage, so the present, the
     /// preview and a screenshot read its target (D180).
     posted: bool,
@@ -1235,6 +1277,8 @@ impl Running {
             scan_error: scan_error.clone(),
             blackout: cli.blackout,
             test_card_since: None,
+            blackout_ramp: fade::Ramp::at(if cli.blackout { 1.0 } else { 0.0 }),
+            blackout_once: None,
             posted: false,
             media_override: cli.media.clone(),
             post_failed: false,
@@ -2797,6 +2841,107 @@ impl Running {
         }
     }
 
+    /// Blacks the output out or brings it back.
+    fn set_blackout(&mut self, on: bool) {
+        if self.blackout != on {
+            self.blackout = on;
+            log::info!("blackout {}", if on { "on" } else { "off" });
+        }
+        // The clock keeps its own blackout flag (it is a cue command too);
+        // keep the two the same.
+        if self
+            .stack
+            .show
+            .as_ref()
+            .is_some_and(|show| show.clock().is_blackout() != on)
+        {
+            self.playlist_command(Command::ToggleBlackout);
+        }
+    }
+
+    /// Ends a hand-load fade now: the outgoing scene is parked or let go.
+    /// The context must be current.
+    fn end_hand_fade(&mut self) {
+        if let Some(fade) = self.stack.hand_fade.take() {
+            self.park_live(fade.old, fade.stamp);
+        }
+    }
+
+    /// Presents the output dimmed to the blackout ramp's level, through the
+    /// fade stage so the picture the preview and the shared feeds read is
+    /// left alone (U-18). False when there is no picture to dim.
+    fn present_faded(&mut self, composited: bool, window: [i32; 2]) -> bool {
+        let stack = &mut self.stack;
+        let carded = self.test_card_since.is_some();
+        let source = if let Some(card) = stack.test_card.as_ref().filter(|_| carded) {
+            // The test card is dimmed with everything else (M-11, U-18).
+            card.output_texture()
+        } else if self.posted {
+            stack.post.output_texture()
+        } else if composited {
+            stack.compositor.output_texture()
+        } else if let Some(session) = stack.session.as_ref() {
+            session.player.output_texture()
+        } else {
+            return false;
+        };
+        let values = fade::dimmed(&MetaValues::default(), self.blackout_ramp.level());
+        match stack.fade_post.render(source, &values) {
+            Ok(()) => {
+                stack.fade_post.present(window);
+                true
+            }
+            Err(error) => {
+                log::warn!("blackout fade stage failed, cutting: {error}");
+                false
+            }
+        }
+    }
+
+    /// Whether the compositor's mix is the picture this frame: a playlist's
+    /// transition, or a hand load's fade.
+    fn composited(&self) -> bool {
+        self.stack.show.as_ref().is_some_and(Show::composited)
+            || self.stack.hand_fade.as_ref().is_some_and(|fade| fade.drawn)
+    }
+
+    /// Advances a hand load's fade by `dt` and draws its mixed frame into
+    /// the compositor: the outgoing scene keeps rendering until the change
+    /// is done (U-18). A playlist starting, a scene that went away or the
+    /// end of the length ends it.
+    fn step_hand_fade(&mut self, dt: f32, window: [u32; 2]) {
+        let Some(mut fade) = self.stack.hand_fade.take() else {
+            return;
+        };
+        fade.elapsed += dt.max(0.0);
+        let progress = fade::progress(fade.elapsed, fade.seconds);
+        let live = self.stack.show.is_none() && self.stack.session.is_some();
+        if progress >= 1.0 || !live {
+            self.park_live(fade.old, fade.stamp);
+            return;
+        }
+        let Some(session) = self.stack.session.as_ref() else {
+            return;
+        };
+        let render = session.player.render_size();
+        let mouse = self.mouse.uniforms(window, fade.old.player.render_size());
+        fade.old
+            .advance(dt, &mut self.audio, mouse, self.local_date.now());
+        if let Err(error) = self.stack.compositor.resize(render) {
+            log::warn!("hand load fade: the mix could not be resized, cutting: {error}");
+            self.park_live(fade.old, fade.stamp);
+            return;
+        }
+        self.stack.compositor.render(
+            fade.old.player.output_texture(),
+            session.player.output_texture(),
+            fade.blend,
+            progress,
+        );
+        fade.drawn = true;
+        self.stack.hand_fade = Some(fade);
+    }
+
     /// Drops a load still with the driver, with the context current so its
     /// programs are freed through it.
     fn cancel_loading(&mut self) {
@@ -2834,8 +2979,33 @@ impl Running {
             }
         }
         let old_stamp = std::mem::replace(&mut self.live_stamp, stamp);
-        if let Some(old) = self.stack.session.replace(session) {
-            self.park_live(old, old_stamp);
+        // A change already running gives way to this one (U-18).
+        self.end_hand_fade();
+        let blend = self
+            .ui_state
+            .manual_change
+            .blend()
+            .filter(|_| self.stack.show.is_none());
+        let outgoing = self.stack.session.replace(session);
+        match (outgoing, blend) {
+            (Some(old), Some(blend))
+                if self
+                    .stack
+                    .session
+                    .as_ref()
+                    .is_some_and(|new| new.dir != old.dir) =>
+            {
+                self.stack.hand_fade = Some(HandFade {
+                    old,
+                    stamp: old_stamp,
+                    blend,
+                    seconds: fade::clean_seconds(self.ui_state.manual_seconds),
+                    elapsed: 0.0,
+                    drawn: false,
+                });
+            }
+            (Some(old), _) => self.park_live(old, old_stamp),
+            (None, _) => {}
         }
         self.playing = Some(index);
         // A learn armed for the old scene's control must not bind silently
@@ -5774,21 +5944,14 @@ impl Running {
                 Action::GeneratePreview => self.generate_preview(),
                 Action::GenerateCommit => self.generate_commit(),
                 Action::SavePlaylist => self.save_playlist(),
-                Action::SetBlackout(on) => {
-                    if self.blackout != on {
-                        self.blackout = on;
-                        log::info!("blackout {}", if on { "on" } else { "off" });
-                    }
-                    // The clock keeps its own blackout flag (it is a cue
-                    // command too); keep the two the same.
-                    if self
-                        .stack
-                        .show
-                        .as_ref()
-                        .is_some_and(|show| show.clock().is_blackout() != on)
-                    {
-                        self.playlist_command(Command::ToggleBlackout);
-                    }
+                Action::SetBlackoutFade(on) => {
+                    let seconds = self.ui_state.blackout_seconds;
+                    self.blackout_once = Some(if seconds > 0.0 {
+                        seconds
+                    } else {
+                        fade::COMMAND_SECONDS
+                    });
+                    self.set_blackout(on);
                 }
                 Action::ToggleTestCard => {
                     self.test_card_since = match self.test_card_since {
@@ -5804,6 +5967,7 @@ impl Running {
                         }
                     );
                 }
+                Action::SetBlackout(on) => self.set_blackout(on),
                 Action::Quit => self.quit = true,
                 Action::SetCustomTitleBar(on) => {
                     self.ui_state.custom_title_bar = on;
@@ -6750,7 +6914,17 @@ impl Running {
             let mouse = self.mouse.uniforms([size.width, size.height], render);
             session.advance(dt, &mut self.audio, mouse, self.local_date.now());
         }
-        let composited = self.stack.show.as_ref().is_some_and(Show::composited);
+        if self.stack.hand_fade.is_some() {
+            self.step_hand_fade(dt, [size.width, size.height]);
+        }
+        let seconds = self.blackout_once.unwrap_or(self.ui_state.blackout_seconds);
+        self.blackout_ramp.step(self.blackout, heard_dt, seconds);
+        if (self.blackout && self.blackout_ramp.is_dark())
+            || (!self.blackout && !self.blackout_ramp.is_dimmed())
+        {
+            self.blackout_once = None;
+        }
+        let composited = self.composited();
         self.posted = self.apply_post(composited);
         self.draw_test_card();
         self.share_picture(composited);
@@ -6760,13 +6934,16 @@ impl Running {
         if self.stack.session.is_some() || composited || carded {
             if shown {
                 gl.plain_state();
-                if self.blackout {
+                if self.blackout_ramp.is_dark() {
                     // The scene keeps rendering (its clock runs, the
                     // preview shows it); only what the projector gets
                     // goes dark.
                     gl.bind_framebuffer(None);
                     gl.viewport(window[0], window[1]);
                     gl.clear([0.0, 0.0, 0.0, 1.0]);
+                } else if self.blackout_ramp.is_dimmed() && self.present_faded(composited, window) {
+                    // Fading toward black or back: the dimmed frame is up,
+                    // the test card included.
                 } else if let Some(card) = self.stack.test_card.as_ref().filter(|_| carded) {
                     card.present(window);
                 } else if self.posted {
@@ -7285,7 +7462,7 @@ impl Running {
         let preparing = self.pending_preview.take();
 
         self.advance_preview(now);
-        let composited = self.stack.show.as_ref().is_some_and(Show::composited);
+        let composited = self.composited();
         // Another Strobe controls this one (D514): the preview, the one part
         // of the window that changes every frame, would be most of every
         // picture sent and is not wanted there; the output shows the show.
@@ -8136,6 +8313,8 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::ToggleBlackout => Some(Action::SetBlackout(!blackout)),
         CommandId::BlackoutOn => Some(Action::SetBlackout(true)),
         CommandId::BlackoutOff => Some(Action::SetBlackout(false)),
+        CommandId::BlackoutFadeOn => Some(Action::SetBlackoutFade(true)),
+        CommandId::BlackoutFadeOff => Some(Action::SetBlackoutFade(false)),
         CommandId::ToggleFullscreen => Some(Action::ToggleFullscreen),
         CommandId::TapTempo => Some(Action::TapTempo),
         CommandId::NewSong => Some(Action::NewSong),

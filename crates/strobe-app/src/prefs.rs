@@ -133,6 +133,9 @@ pub struct Prefs {
     /// How tightly the window is packed (D220): `comfortable` or
     /// `compact`.
     pub density: String,
+    /// The interface size in percent (U-25): egui's zoom factor times 100,
+    /// from [`MIN_INTERFACE_SIZE`] to [`MAX_INTERFACE_SIZE`].
+    pub interface_size: u32,
     /// Panes by [`Pane::key`].
     pub panes: BTreeMap<String, PanePref>,
     /// Open panes, oldest first, by [`Pane::key`].
@@ -168,6 +171,9 @@ pub struct Prefs {
     pub import: ImportPref,
     /// Sharing the output through Spout and NDI (D573).
     pub sharing: SharingPref,
+    /// Fades by hand (U-18): how a hand-loaded scene replaces the playing
+    /// one, and how long blackout takes.
+    pub fades: FadePref,
     /// Controlling another Strobe (D294): the trust file's path and this
     /// laptop's controller id.
     pub remote: RemotePref,
@@ -263,6 +269,31 @@ impl Default for PrerenderPref {
     /// person chose that, and a file from before has no switch.
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+/// Fades by hand (U-18, D948): the defaults are the old cut and the old
+/// hard blackout.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FadePref {
+    /// How a hand load replaces the playing scene, by
+    /// [`crate::fade::ManualChange::key`].
+    pub manual: String,
+    /// The length of a crossfade or a fade through black, in seconds.
+    pub manual_seconds: f32,
+    /// How long blackout takes to go dark and to come back, in seconds;
+    /// 0 is a cut.
+    pub blackout_seconds: f32,
+}
+
+impl Default for FadePref {
+    fn default() -> Self {
+        Self {
+            manual: crate::fade::ManualChange::Cut.key().to_string(),
+            manual_seconds: 1.0,
+            blackout_seconds: 0.0,
+        }
     }
 }
 
@@ -393,6 +424,15 @@ impl Layout {
     }
 }
 
+/// The smallest interface size, in percent (U-25).
+pub const MIN_INTERFACE_SIZE: u32 = 80;
+
+/// The largest interface size, in percent (U-25).
+pub const MAX_INTERFACE_SIZE: u32 = 150;
+
+/// The interface size when none was chosen, in percent.
+pub const DEFAULT_INTERFACE_SIZE: u32 = 100;
+
 /// Whether the custom title bar is on by default here (D132): on Windows
 /// and Linux, where the system bar is either unthemeable (Windows) or
 /// missing altogether (GNOME's Wayland, D122); off on macOS, whose traffic
@@ -431,6 +471,7 @@ impl Prefs {
             custom_title_bar,
             reduced_motion,
             density: crate::ui::theme::Density::default().key().to_string(),
+            interface_size: DEFAULT_INTERFACE_SIZE,
             panes: layout.panes,
             order: layout.order,
             browser,
@@ -446,6 +487,7 @@ impl Prefs {
             prerender: PrerenderPref::default(),
             import: ImportPref::default(),
             sharing: SharingPref::default(),
+            fades: FadePref::default(),
             remote: RemotePref::default(),
             unknown: toml::Table::new(),
         }

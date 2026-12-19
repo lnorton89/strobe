@@ -489,6 +489,10 @@ pub struct UiState {
     pub control_layouts: super::control_layout::Layouts,
     /// The Controls view's filter field (U-21). Not saved.
     pub control_filter: String,
+    /// Show only the controls that are off their default (U-21). Not saved.
+    pub control_changed_only: bool,
+    /// Ctrl+F asked for the filter field to take the keyboard.
+    pub focus_control_filter: bool,
     /// The last few states of the playing scene's controls, for Undo
     /// (U-20). Not saved.
     pub control_undo: super::control_undo::ControlUndo,
@@ -503,6 +507,17 @@ pub struct UiState {
     catalog: Catalog,
     theme_changed: bool,
     density: super::theme::Density,
+    /// The interface size in percent (U-25), mirrored to egui's zoom factor
+    /// by [`UiState::sync_zoom`].
+    interface_size: u32,
+    /// How a hand load replaces the playing scene, and how long (U-18).
+    pub manual_change: crate::fade::ManualChange,
+    /// The length of that change, in seconds.
+    pub manual_seconds: f32,
+    /// How long blackout takes, in seconds; 0 is a cut.
+    pub blackout_seconds: f32,
+    /// The size was set here and egui's zoom is yet to follow.
+    zoom_pending: bool,
     saver: Option<Saver>,
     debounce: Debounce,
     last_fingerprint: u64,
@@ -626,6 +641,8 @@ impl UiState {
             settings: super::settings::SettingsUi::default(),
             control_layouts: super::control_layout::Layouts::default(),
             control_filter: String::new(),
+            control_changed_only: false,
+            focus_control_filter: false,
             control_undo: super::control_undo::ControlUndo::default(),
             control_changed: (None, String::new()),
             last_scene: prefs.last_scene.clone(),
@@ -637,6 +654,15 @@ impl UiState {
             catalog,
             theme_changed: true,
             density: super::theme::Density::from_key(&prefs.density).unwrap_or_default(),
+            interface_size: prefs.interface_size.clamp(
+                crate::prefs::MIN_INTERFACE_SIZE,
+                crate::prefs::MAX_INTERFACE_SIZE,
+            ),
+            zoom_pending: true,
+            manual_change: crate::fade::ManualChange::from_key(&prefs.fades.manual)
+                .unwrap_or_default(),
+            manual_seconds: crate::fade::clean_seconds(prefs.fades.manual_seconds),
+            blackout_seconds: crate::fade::clean_blackout_seconds(prefs.fades.blackout_seconds),
             saver: None,
             debounce: Debounce::default(),
             last_fingerprint: 0,
@@ -667,6 +693,12 @@ impl UiState {
         prefs.last_scene.clone_from(&self.last_scene);
         prefs.recent_playlists.clone_from(&self.recent_playlists);
         prefs.density = self.density.key().to_string();
+        prefs.interface_size = self.interface_size;
+        prefs.fades = crate::prefs::FadePref {
+            manual: self.manual_change.key().to_string(),
+            manual_seconds: self.manual_seconds,
+            blackout_seconds: self.blackout_seconds,
+        };
         prefs.layouts.clone_from(&self.layouts);
         prefs.scene_folders = crate::prefs::SceneFoldersPref {
             folders: self.scene_folders.folders.clone(),
@@ -745,6 +777,49 @@ impl UiState {
     /// How tightly the window is packed (D220).
     pub fn density(&self) -> super::theme::Density {
         self.density
+    }
+
+    /// The interface size in percent (U-25).
+    pub fn interface_size(&self) -> u32 {
+        self.interface_size
+    }
+
+    /// Sets the interface size in percent, kept inside the range the
+    /// setting offers; egui's zoom follows on the next pass.
+    pub fn set_interface_size(&mut self, percent: u32) {
+        let percent = percent.clamp(
+            crate::prefs::MIN_INTERFACE_SIZE,
+            crate::prefs::MAX_INTERFACE_SIZE,
+        );
+        if percent != self.interface_size {
+            self.interface_size = percent;
+            self.zoom_pending = true;
+        }
+    }
+
+    /// Keeps egui's zoom factor and the saved interface size as one: a size
+    /// set here is pushed to egui; a zoom egui changed itself (Ctrl+= and
+    /// Ctrl+- are egui's own) is read back, kept inside the range, and saved.
+    pub fn sync_zoom(&mut self, ctx: &egui::Context) {
+        let factor = ctx.zoom_factor();
+        let wanted = self.interface_size as f32 / 100.0;
+        if self.zoom_pending {
+            self.zoom_pending = false;
+            ctx.set_zoom_factor(wanted);
+            return;
+        }
+        if (factor - wanted).abs() < 0.005 {
+            return;
+        }
+        let percent = (factor * 100.0).round().clamp(
+            crate::prefs::MIN_INTERFACE_SIZE as f32,
+            crate::prefs::MAX_INTERFACE_SIZE as f32,
+        ) as u32;
+        self.interface_size = percent;
+        let clamped = percent as f32 / 100.0;
+        if (clamped - factor).abs() >= 0.005 {
+            ctx.set_zoom_factor(clamped);
+        }
     }
 
     /// Chooses a density; the style is derived again with the theme.
@@ -862,6 +937,10 @@ impl UiState {
         self.custom_title_bar.hash(&mut hasher);
         self.reduced_motion.hash(&mut hasher);
         self.density.key().hash(&mut hasher);
+        self.interface_size.hash(&mut hasher);
+        self.manual_change.key().hash(&mut hasher);
+        self.manual_seconds.to_bits().hash(&mut hasher);
+        self.blackout_seconds.to_bits().hash(&mut hasher);
         self.last_scene.hash(&mut hasher);
         self.recent_playlists.hash(&mut hasher);
         self.scene_folders.folders.hash(&mut hasher);
@@ -1219,6 +1298,54 @@ mod tests {
             (false, ""),
             "read back off, with no note"
         );
+    }
+
+    #[test]
+    fn the_interface_size_is_clamped_saved_and_follows_the_zoom_keys() {
+        let mut state = UiState::ephemeral();
+        assert_eq!(state.interface_size(), 100, "100% by default");
+        state.set_interface_size(400);
+        assert_eq!(state.interface_size(), 150, "kept inside the range");
+        state.set_interface_size(10);
+        assert_eq!(state.interface_size(), 80, "at both ends");
+        state.set_interface_size(125);
+        let again = UiState::from_prefs(&state.to_prefs());
+        assert_eq!(again.interface_size(), 125, "saved and read back");
+
+        let ctx = egui::Context::default();
+        let pass = |ctx: &egui::Context| {
+            crate::ui::testing::run(
+                ctx,
+                crate::ui::testing::input(egui::vec2(100.0, 100.0), Vec::new()),
+                |_| {},
+            );
+        };
+        state.sync_zoom(&ctx);
+        pass(&ctx);
+        assert!(
+            (ctx.zoom_factor() - 1.25).abs() < 0.001,
+            "a size set here reaches egui: {}",
+            ctx.zoom_factor()
+        );
+        // egui's own Ctrl+= steps the factor; the setting follows, in range.
+        ctx.set_zoom_factor(1.6);
+        pass(&ctx);
+        state.sync_zoom(&ctx);
+        pass(&ctx);
+        assert_eq!(
+            state.interface_size(),
+            150,
+            "a zoom past the end is clamped"
+        );
+        assert!(
+            (ctx.zoom_factor() - 1.5).abs() < 0.001,
+            "and egui is brought back inside it: {}",
+            ctx.zoom_factor()
+        );
+        ctx.set_zoom_factor(1.1);
+        pass(&ctx);
+        state.sync_zoom(&ctx);
+        assert_eq!(state.interface_size(), 110, "a key step is the setting");
     }
 
     #[test]
