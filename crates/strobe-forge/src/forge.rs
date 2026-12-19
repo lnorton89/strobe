@@ -98,6 +98,17 @@ fn write_candidate(dir: &Path, candidate: &Candidate) -> Result<()> {
     Ok(())
 }
 
+/// Marks an error from the checker (a lost GL context, a full disk): the
+/// run's own failure, which ends it with an error, unlike a provider's.
+#[derive(Debug)]
+struct CheckFailed;
+
+impl std::fmt::Display for CheckFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the check of the scene failed")
+    }
+}
+
 /// Whether the provider has billed as much as the run may spend.
 fn over_budget(author: &dyn Author, options: MakeOptions) -> bool {
     author.usage().total() >= options.max_tokens
@@ -134,7 +145,9 @@ fn attempt(
             }
         };
         write_candidate(dir, &candidate)?;
-        let verdict = checker.check(dir, &dir.join("check"))?;
+        let verdict = checker
+            .check(dir, &dir.join("check"))
+            .map_err(|error| error.context(CheckFailed))?;
         match &verdict.compile_error {
             Some(error) => {
                 log.push(format!(
@@ -273,6 +286,9 @@ fn run(
     // that compiled.
     let mut standing: Option<(u32, Candidate, Verdict)> = None;
     let mut turn = prompt::first(picture);
+    // A failure of the run's own (the checker), kept until the scene that
+    // stands has been written.
+    let mut fatal: Option<anyhow::Error> = None;
     for round in 0..=options.rounds {
         let dir = out.join("rounds").join(round.to_string());
         // A provider failure (timeout, overload, refusal, a cut-off answer)
@@ -280,6 +296,11 @@ fn run(
         // below, with the log saying why it stopped.
         let result = match attempt(author, checker, turn, &dir, options, log) {
             Ok(result) => result,
+            Err(error) if error.downcast_ref::<CheckFailed>().is_some() => {
+                log.push(format!("round {round}: failed: {error:#}"));
+                fatal = Some(error);
+                break;
+            }
             Err(error) => {
                 log.push(format!("round {round}: stopped: {error:#}"));
                 break;
@@ -334,7 +355,7 @@ fn run(
         };
         turn = prompt::critique(&verdict.report, sheet, note.as_deref());
     }
-    match &standing {
+    let written = match &standing {
         Some((round, candidate, verdict)) => {
             write_candidate(out, candidate)?;
             log.push(format!(
@@ -346,12 +367,16 @@ fn run(
                     "FAILS a hard gate"
                 }
             ));
-            Ok((verdict.passed, Some(*round)))
+            (verdict.passed, Some(*round))
         }
         None => {
             log.push("no scene compiled".to_owned());
-            Ok((false, None))
+            (false, None)
         }
+    };
+    match fatal {
+        Some(error) => Err(error),
+        None => Ok(written),
     }
 }
 
@@ -802,6 +827,49 @@ mod tests {
             author.turns.len() == usize::try_from(MAX_ROUNDS)? + 1,
             "clamped to {MAX_ROUNDS} critique rounds: {} turns",
             author.turns.len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_checker_that_errors_ends_the_run_with_an_error_and_keeps_the_scene() -> Result<()> {
+        // Round 0 checks fine; the critique round's check fails.
+        struct Lost(u32);
+        impl Checker for Lost {
+            fn check(&mut self, scene: &Path, out: &Path) -> Result<Verdict> {
+                self.0 += 1;
+                if self.0 > 1 {
+                    return Err(anyhow!("the GL context was lost"));
+                }
+                FakeChecker.check(scene, out)
+            }
+        }
+        let out = crate::fixture::tempdir("loop-checker-error")?;
+        let mut author = Fake::new(&[fixture::reply(fixture::GLSL), fixture::reply(fixture::GLSL)]);
+        let failed = make(
+            &mut author,
+            &mut Lost(0),
+            &skill(),
+            picture(),
+            &out,
+            options(2, 1),
+        );
+        ensure!(
+            failed
+                .as_ref()
+                .err()
+                .is_some_and(|e| format!("{e:#}").contains("the GL context was lost")),
+            "the error names the failure: {:?}",
+            failed.as_ref().err()
+        );
+        ensure!(
+            out.join("main.glsl").is_file(),
+            "the scene that stood is kept"
+        );
+        let log = std::fs::read_to_string(out.join("forge-log.md"))?;
+        ensure!(
+            log.contains("the GL context was lost") && log.contains("tokens billed"),
+            "the log says what failed: {log}"
         );
         Ok(())
     }
