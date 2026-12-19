@@ -245,7 +245,7 @@ host from before D567 has no feed: the viewer goes without the strip, and
    crash report carries them. If ANGLE starts on a backend other than the
    one asked for, the attempt fails and says so ("asked ANGLE for Vulkan,
    and it started on another backend"). `angle-vulkan` needs
-   `vulkan-1.dll` beside `strobe.exe`: Electron's ANGLE did not start on
+   `vulkan-1.dll` beside `strobe.exe`: an earlier ANGLE (Electron 38's) did not start on
    the loader an NVIDIA driver installs in System32 (TORNADO, 2026-10-26).
 3. Check the context line: robust or not, and what
    `reset_status` said after a failure.

@@ -82,7 +82,7 @@ const UPSTREAM: &[Upstream] = &[
     Upstream {
         title: "ANGLE",
         role: "Google's OpenGL ES on Direct3D 11 or Vulkan, for a machine whose OpenGL driver \
-               fails. Its DLLs ship beside strobe.exe, taken from an Electron release.",
+               fails. Its DLLs ship beside strobe.exe, built from Google's source.",
         crates: &[],
         licence: Some("BSD-3-Clause"),
     },

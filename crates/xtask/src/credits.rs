@@ -28,7 +28,7 @@
 //!   change the file and only a crate that arrives, leaves or changes
 //!   licence does.
 //! - **Shipped beside** is the native runtime the release zip carries next
-//!   to `strobe.exe`: ANGLE, with the Electron version read from
+//!   to `strobe.exe`: ANGLE, with the build read from
 //!   `scripts/native-deps.json` (D536), and Spout's library (D576).
 //!
 //! `THIRD_PARTY.md` is committed, readable on GitHub, and compiled into the
@@ -295,7 +295,7 @@ fn git(args: &[&str]) -> Result<String> {
 }
 
 /// The version a bundle of the native dependency manifest pins: the
-/// Electron release ANGLE is taken from (D536), or Spout's SDK release
+/// ANGLE build the DLLs come from (D536, D972), or Spout's SDK release
 /// (D576).
 fn pinned_version(bundle: &str) -> Result<String> {
     crate::native::manifest()?[bundle]["version"]
@@ -345,22 +345,22 @@ fn list(people: &[(String, &str)], packages: &[Package], angle: &str, spout: &st
     let _ = writeln!(
         out,
         "The release zip carries these next to the program. Their notices are in \
-         `LICENSES.chromium.html` and, for Spout, `LICENSE.spout.txt`, which ship with them.\n"
+         `LICENSE.angle.txt` and, for Spout, `LICENSE.spout.txt`, which ship with them.\n"
     );
     let _ = writeln!(out, "| Component | Licence | Source |\n|---|---|---|");
     let _ = writeln!(
         out,
-        "| ANGLE (libEGL.dll, libGLESv2.dll), from Electron {angle} | BSD-3-Clause | \
+        "| ANGLE (libEGL.dll, libGLESv2.dll), {angle}, built from source | BSD-3-Clause | \
          https://chromium.googlesource.com/angle/angle |"
     );
     let _ = writeln!(
         out,
-        "| d3dcompiler_47.dll, Microsoft's Direct3D shader compiler, from Electron {angle} | \
-         Microsoft redistributable | https://github.com/electron/electron |"
+        "| d3dcompiler_47.dll, Microsoft's Direct3D shader compiler, from the Windows SDK, packed with ANGLE {angle} | \
+         Microsoft redistributable | https://learn.microsoft.com/windows/win32/direct3dtools/fxc |"
     );
     let _ = writeln!(
         out,
-        "| vulkan-1.dll, the Khronos Vulkan loader, from Electron {angle} | Apache-2.0 | \
+        "| vulkan-1.dll, the Khronos Vulkan loader, built with ANGLE {angle} | Apache-2.0 | \
          https://github.com/KhronosGroup/Vulkan-Loader |"
     );
     let _ = writeln!(
@@ -500,7 +500,7 @@ fn notices_text(packages: &[Package]) -> Result<String> {
          licence and source, and the licence and notice files its package carries. Identical \
          texts are printed once, at the end, and referred to by number.\n\n\
          The ANGLE, Direct3D compiler and Vulkan loader DLLs beside strobe.exe come from \
-         Electron; their notices are in LICENSES.chromium.html. SpoutLibrary.dll comes from \
+         a build of Google's ANGLE source; ANGLE's licence is in LICENSE.angle.txt. SpoutLibrary.dll comes from \
          Spout; its licence is in LICENSE.spout.txt.\n\n\
          Strobe itself is MIT with the Commons Clause: see LICENSE.\n"
     );

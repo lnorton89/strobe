@@ -1258,7 +1258,7 @@ mod tests {
             }
             Ok(())
         };
-        let angle = r#""angle": {"licence_file": "LICENSES.chromium.html", "files": [{"name": "libEGL.dll", "sha256": "aa"}]}"#;
+        let angle = r#""angle": {"licence_file": "LICENSE.angle.txt", "files": [{"name": "libEGL.dll", "sha256": "aa"}]}"#;
         let spout = r#""spout": {"licence_file": "LICENSE.spout.txt", "files": [{"name": "SpoutLibrary.dll", "sha256": "bb"}]}"#;
         git(&["init", "-q"])?;
         std::fs::create_dir_all(root.join("scripts"))?;
@@ -1287,7 +1287,7 @@ mod tests {
         );
         assert_eq!(
             native::licence_files(&old.manifest)?,
-            ["LICENSES.chromium.html"],
+            ["LICENSE.angle.txt"],
             "and its licence files"
         );
         assert!(
@@ -1306,7 +1306,7 @@ mod tests {
         let manifest = native::manifest()?;
         assert_eq!(
             native::licence_files(&manifest)?,
-            ["LICENSES.chromium.html", "LICENSE.spout.txt"],
+            ["LICENSE.angle.txt", "LICENSE.spout.txt"],
             "each bundle's licence travels"
         );
         assert_eq!(

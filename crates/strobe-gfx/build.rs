@@ -31,7 +31,7 @@
 //!   leave every existing profile on the old ANGLE (D536). The manifest is
 //!   watched, so a bump reruns this script.
 //! - **The same checks as the release.** It runs the script with
-//!   `-Destination`, which verifies the Electron archive and every DLL
+//!   `-Destination`, which verifies the ANGLE archive and every DLL
 //!   against pinned SHA-256 hashes. The archive is cached in
 //!   `target\angle\<version>`, so a second profile copies without
 //!   downloading.
