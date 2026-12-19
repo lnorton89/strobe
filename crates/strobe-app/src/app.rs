@@ -447,8 +447,9 @@ struct Stack {
     /// The staged deck's own mixer, for a fader over a running playlist
     /// (U-33, D975): the show's compositor holds the show's picture, so the
     /// deck's mix of that picture and the staged scene is drawn into this
-    /// one. Made when the fader first leaves 0 over a show and kept (shrunk)
-    /// after, so its program compiles once and nothing is made per frame.
+    /// one. Made when a scene is staged over a show (not at the first fader move,
+    /// so that move compiles nothing) and kept, shrunk while the fader is at
+    /// 0; its program compiles once and nothing is made per frame.
     deck_mix: Option<Compositor>,
     /// This frame's output picture is in `deck_mix`, not `compositor`.
     deck_over: bool,
@@ -3188,6 +3189,20 @@ impl Running {
         }
     }
 
+    /// Builds the deck's own mixer, with its idle-size target, as soon as a
+    /// scene is staged over a playlist, so the program compiles then and the
+    /// first move of the fader compiles nothing (U-33, D975). Once.
+    fn prepare_deck_mix(&mut self) {
+        let stack = &mut self.stack;
+        if stack.deck_mix.is_some() || stack.preview.is_none() || stack.show.is_none() {
+            return;
+        }
+        match Compositor::new(stack.gfx.gl(), stack.gfx.caps(), DECK_IDLE_SIZE) {
+            Ok(made) => stack.deck_mix = Some(made),
+            Err(error) => log::warn!("the deck's mixer could not start: {error}"),
+        }
+    }
+
     /// Mixes the staged scene into the output by the deck's number (U-32,
     /// D974): at 0 it costs nothing here (the staged scene is a small
     /// picture advanced by the control window); above 0 it renders at the
@@ -3200,6 +3215,7 @@ impl Running {
     fn step_deck(&mut self, dt: f32) {
         self.deck_drawn = false;
         self.stack.deck_over = false;
+        self.prepare_deck_mix();
         if !self.deck_usable() {
             if self.deck.mixing() || self.deck_sized {
                 self.deck_release();

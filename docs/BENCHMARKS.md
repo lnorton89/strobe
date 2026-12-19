@@ -1448,6 +1448,25 @@ index) overrides scene controls for a run, so the lowest settings can be
 timed: `--filter 10- --set steps=0 --set light_taps=0` is scene 10 at its
 cheapest.
 
+### Measured: `strobe-bench --deck` (2026-12-19, U-33, D975)
+
+`strobe-bench --context window --gl <native|angle-d3d11> --size 1920x1080
+--deck <live> --stage <staged> --mix 0.5` times the live scene alone against
+the live scene, the staged scene and one compositor draw (300 frames after 60
+untimed, a `glFinish` per frame; it writes `deck.md`). Radeon RX 580,
+1920x1080, mean ms per frame (p95 in brackets):
+
+| Pair (live / staged) | Backend | Live alone | Live + staged + mix | The deck adds |
+|---|---|---:|---:|---:|
+| 09-sdf-cathedral / 05-domain-warp | native GL 3.3 | 3.395 (4.576) | 4.143 (5.347) | 0.748 (1.22x) |
+| 09-sdf-cathedral / 05-domain-warp | ANGLE d3d11 | 3.379 (4.658) | 4.702 (6.458) | 1.322 (1.39x) |
+| 02-plasma-pulse / 03-kaleido-tunnel | native GL 3.3 | 0.247 (0.260) | 0.436 (0.560) | 0.189 (1.76x) |
+| 02-plasma-pulse / 03-kaleido-tunnel | ANGLE d3d11 | 0.191 (0.244) | 0.371 (0.420) | 0.180 (1.94x) |
+
+So the deck costs the staged scene's own cost plus a small fixed mix (the
+cheap pair shows it: roughly 0.1 ms at 1080p), well inside a 16.7 ms frame on
+this card. The T480 and an HD 4000 are still to run (`--size 1280x720`).
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

@@ -1992,6 +1992,72 @@ fn the_deck_mixes_over_a_show_mid_transition_in_its_own_target_and_holds_at_stag
 }
 
 #[test]
+fn engaging_the_deck_over_a_show_compiles_nothing_once_its_mixer_is_built() -> Result<()> {
+    // U-33, D975: the deck's mixer is built when a scene is staged over a
+    // show (that is its one compile); moving the fader then resizes it and
+    // draws into it, which compile nothing.
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = TempLibrary::new("deck-engage")?;
+    let mut rig = Rig::new(&headless)?;
+    let mut show = Show::new(None, playlist(), &library.library, None, None);
+    rig.load(&mut show)?;
+    let before = rig.gl.shader_compiles();
+    let mut deck = Compositor::new(rig.gl, &rig.caps, [16, 16])?;
+    assert!(
+        rig.gl.shader_compiles() > before,
+        "building the mixer is where the program compiles"
+    );
+    let blue = library
+        .library
+        .entries
+        .iter()
+        .find(|entry| entry.name == "blue")
+        .ok_or_else(|| anyhow!("the blue scene is in the library"))?;
+    let mut staged = Session::load(
+        rig.gl,
+        &rig.caps,
+        &blue.dir,
+        &blue.name,
+        [16, 9],
+        0.0,
+        &mut rig.audio,
+    )
+    .map_err(|error| anyhow!("staging failed: {error}"))?;
+    let built = rig.gl.shader_compiles();
+    // The fader leaves 0: the staged scene takes the live size, the mixer
+    // is resized to it, and frames are mixed.
+    staged.player.resize(SIZE)?;
+    deck.resize(SIZE)?;
+    for _ in 0..30 {
+        rig.frame(&mut show);
+        staged.advance(
+            DT,
+            &mut rig.audio,
+            Mouse::default(),
+            [2026.0, 9.0, 10.0, 0.0],
+        );
+        if let Some(live) = rig.active.as_ref() {
+            deck.render(
+                live.player.output_texture(),
+                staged.player.output_texture(),
+                strobe_gfx::Blend::Crossfade,
+                0.5,
+            );
+        }
+    }
+    deck.resize([16, 16])?;
+    assert_eq!(
+        rig.gl.shader_compiles(),
+        built,
+        "engaging, mixing and releasing the deck compiled nothing"
+    );
+    show.finish();
+    Ok(())
+}
+
+#[test]
 fn a_value_set_on_the_staged_scene_is_still_set_when_it_becomes_the_live_one() -> Result<()> {
     // U-34, D976: Take installs the staged `Session` itself, already
     // compiled, so what was set on it while staged is what plays.
