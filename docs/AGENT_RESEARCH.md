@@ -411,17 +411,15 @@ Keep the existing benchmark. Add a separate real-window timing path for producti
 
 ## 8. ANGLE: the existing pin is intentional
 
-The repository pins Electron 38.2.0 as a source of `libEGL.dll`, `libGLESv2.dll`, and `d3dcompiler_47.dll`.
+The DLLs were taken from Electron 38.2.0 until D972. They are now built from Google's ANGLE source at a pinned commit (`scripts/angle-build.json`, `scripts/build-angle.ps1`, `.github/workflows/angle.yml`) and fetched, hash-checked, by `scripts/fetch-angle.ps1`. D972 records the alternatives.
 
-Do not casually upgrade the Electron source archive.
-
-Electron 44, released in August 2026, changed ANGLE packaging: ANGLE is statically linked and those DLLs are no longer shipped. Therefore a newer Electron archive is not a drop-in replacement for the existing acquisition script.
+Electron 44, released in August 2026, changed ANGLE packaging: ANGLE is statically linked and those DLLs are no longer shipped. Chrome (`libEGL.dll` and `libGLESv2.dll` are 466 KB stubs with no exports in Chrome 159) and CEF did the same, so no vendor archive is a drop-in replacement.
 
 Sources:
 - https://www.electronjs.org/blog/electron-44-0
 - https://www.electronjs.org/docs/latest/breaking-changes/
 
-The current hash-pinned 38.2.0 arrangement should remain until a different ANGLE distribution is selected and its licensing/binary provenance is deliberately reviewed.
+The pin moves in one commit: edit `scripts/angle-build.json`, run the ANGLE workflow with `publish`, copy the printed hashes into `scripts/native-deps.json`. The weekly `native-pin` job fails when the pinned Chromium milestone is more than six behind Chrome's stable (D973).
 
 ## 9. Shadertoy: separate acquisition from conversion
 

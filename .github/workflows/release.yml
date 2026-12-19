@@ -231,11 +231,11 @@ jobs:
       # ANGLE (libEGL.dll, libGLESv2.dll, d3dcompiler_47.dll) is the
       # fallback context for machines whose WGL driver is broken, and it
       # travels beside strobe.exe, with the Vulkan loader `--gl
-      # angle-vulkan` needs (vulkan-1.dll, D485). The script downloads a pinned Electron
-      # 38.2.0 and checks the archive and every extracted DLL against
-      # hard-coded SHA-256 hashes, failing the release on a mismatch. Do
-      # not bump that version casually: Electron 44+ no longer ships the
-      # DLLs (docs/AGENT_RESEARCH.md section 8, DECISIONS.md D12).
+      # angle-vulkan` needs (vulkan-1.dll, D485). The script downloads the pinned zip built
+      # from Google's ANGLE source (D972) and checks the archive and every
+      # extracted DLL against the SHA-256 hashes in scripts/native-deps.json,
+      # failing the release on a mismatch. The pin moves by the ANGLE
+      # workflow (docs/AGENT_RESEARCH.md section 8).
       - name: Fetch ANGLE
         shell: pwsh
         run: ./scripts/fetch-angle.ps1 -Profile release

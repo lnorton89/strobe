@@ -731,7 +731,7 @@ pub fn angle_status(dir: &Path) -> String {
     }
     if missing.is_empty() && wrong.is_empty() {
         return format!(
-            "{version} (Electron), all {} files match the pin",
+            "{version} (built from source), all {} files match the pin",
             files.len()
         );
     }

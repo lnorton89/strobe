@@ -20,13 +20,13 @@ The app.
 ### libEGL.dll, libGLESv2.dll, d3dcompiler_47.dll
 
 ANGLE: OpenGL ES on Direct3D 11, for machines whose OpenGL driver is broken.
-They come from an official Electron release, are checked against pinned hashes
-when the release is built, and are covered by `LICENSES.chromium.html` beside
-them. Keep them next to `strobe.exe`.
+They are built from Google's ANGLE source at a pinned commit, are checked
+against pinned hashes when the release is built, and are covered by
+`LICENSE.angle.txt` beside them. Keep them next to `strobe.exe`.
 
 ### vulkan-1.dll
 
-The Vulkan loader from the same Electron release, for `--gl angle-vulkan`.
+The Vulkan loader built with the same ANGLE, for `--gl angle-vulkan`.
 
 ### SpoutLibrary.dll
 
