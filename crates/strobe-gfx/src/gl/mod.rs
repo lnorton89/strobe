@@ -101,6 +101,10 @@ pub struct Gl {
     /// plain counter (no driver query), so a test can prove that cancelled
     /// work left nothing behind (D558).
     objects: Rc<Cell<i64>>,
+    /// How many framebuffers this context has created, ever; shared by every
+    /// clone. A plain counter (no driver query), so a test can prove that a
+    /// recovery allocates each render target once (G-12).
+    framebuffers: Rc<Cell<u64>>,
     /// The opt-in record of framebuffer traffic (`STROBE_GL_TRACE`); shared
     /// by every clone. See [`trace`].
     trace: Rc<trace::Trace>,
@@ -541,6 +545,7 @@ impl Gl {
             compiles: Rc::new(Cell::new(0)),
             queries: Rc::new(Cell::new(0)),
             objects: Rc::new(Cell::new(0)),
+            framebuffers: Rc::new(Cell::new(0)),
             trace: Rc::new(trace::Trace::from_env()),
             parallel,
             max_texture_side: i32::MAX,
@@ -634,6 +639,13 @@ impl Gl {
     /// holds. A test's way to see that dropped work left nothing behind.
     pub fn live_objects(&self) -> i64 {
         self.objects.get()
+    }
+
+    /// How many framebuffers this context has created since it opened (all
+    /// clones together), deleted ones included. A test reads the difference
+    /// across an operation to see how much it allocated (G-12).
+    pub fn framebuffers_created(&self) -> u64 {
+        self.framebuffers.get()
     }
 
     /// Counts one driver state query. Every leaf that makes one calls this
@@ -1781,6 +1793,7 @@ impl Gl {
         let made = unsafe { self.raw.create_framebuffer() };
         if made.is_ok() {
             self.objects.set(self.objects.get() + 1);
+            self.framebuffers.set(self.framebuffers.get() + 1);
         }
         made
     }
