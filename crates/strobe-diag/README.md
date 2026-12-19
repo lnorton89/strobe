@@ -45,7 +45,7 @@ and the `--diagnose` system report.
 | `notify` | `set_notifier(..)` and `CrashNotice`: how a person is told. |
 | `diag::system_report` | The text behind `strobe --diagnose`. |
 | `paths` | `base_dir()`, `logs_dir()`, `crashes_dir()`, `sockets_dir()`. |
-| `accessibility` | `reduced_motion()`: whether the system asks for less motion (Windows' "Show animations" setting; `None` elsewhere, D715). |
+| `accessibility` | `reduced_motion()`: whether the system asks for less motion (Windows' "Show animations" setting; `defaults` on macOS and `gsettings` on Linux, D986; D715). |
 | `power` | `AwakeRequest`: keeps the system and display awake while held (D556). |
 | `report`, `clock`, `system` | The crash report's text and files, process uptime and UTC stamps, and the machine facts (OS, CPU, RAM) the reports carry. |
 | `buildinfo` | Version, git hash (from `build.rs`), dirty flag, target and profile. |
