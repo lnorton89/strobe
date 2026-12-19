@@ -302,7 +302,7 @@
 - **Status:** In progress (#253, #280, D881, D969, 2026-12-18; review 2026-12-18): Unload, Open (a typed path), the Browse dialog and the Recent list ask over a running or edited playlist; the playlist being opened compiles behind the one playing (`Incoming`, `compile_incoming_step`) and takes over when ready. A unit test (`opening_a_playlist_asks_only_when_something_would_be_lost`) covers the asking.
 - **Priority and effort:** P2, M.
 - **Evidence:** `load_playlist` runs `drop_show()` and then clears `dirty`; Unload in `ui/playlist.rs` is one click beside Save. The Unsaved chip is the only warning (D213 protects only against an external file change), and the old show is dropped before the new one has compiled.
-- **Work:** Left: the second acceptance test (the old show's picture is presented until the new one is ready) is not written; no test names `Incoming`.
+- **Work:** Left: nothing in code. The second acceptance test is written: `show.rs`'s `a_staged_playlist_compiles_behind_the_old_show_whose_picture_stays_up_until_it_starts` drives a held incoming `Show` (`hold_start`, `compiled`, `start_now`) beside a playing old one on the headless rig, reads the picture every step and requires the old red until `start_now`, then only old or new, never black, with no compile at the swap, in both dialects. It runs first on CI's Linux job (it skips on LIGHTNING). What no test covers is `App::commit_incoming` itself (the `App` cannot be built headless): its `drop_show` and `start_now` calls are the code under the test's two steps.
 - **Acceptance:** tests that `LoadPlaylist` and Unload with `dirty` raise the confirmation, and that the old show's picture is presented until the new show is ready.
 
 ### U-18 A fade for hand loads and for blackout
@@ -1197,10 +1197,10 @@
 - **Acceptance:** unit tests: a streamed 1 MB body without a length gets 413; a failing tap calls `track.stop`; the shared page's title is the scene's; `actionlint` passes and a pre-release is skipped.
 
 ### W-10 The sandbox on weak GPUs, a smaller engine, and hostile-input tests
-- **Status:** In progress (#277, D953, 2026-12-18; review 2026-12-18): a hardware-context probe and warning; a resolution governor (halve the pixels after 2 s over 28 ms; `play-governor.test.ts`); `powerPreference`; `wasm-opt -Oz` through the pinned `binaryen` devDependency with a size budget in `build-engine.mjs` (so the `site` lane runs it); `play-hostile.spec.ts`.
+- **Status:** In progress (#277, D953, 2026-12-18; review 2026-12-18): a hardware-context probe and warning; a resolution governor (halve the pixels after 2 s over 28 ms; `play-governor.test.ts`); `powerPreference`; `wasm-opt -Oz` through the pinned `binaryen` devDependency with a size budget in `build-engine.mjs` (so the `site` lane runs it); `play-hostile.spec.ts`. The Playwright test with a slowed clock (`play-stopped.spec.ts`, "slow frames make the picture smaller") checks that the pixels halve once (each side by the square root of a half) and that frames that recover do not bring them back, 5 of 5 repeats locally. The governor only goes down by design (`governor.ts`: a flapping picture shows each change as a jump), so there is no restore to test.
 - **Priority and effort:** P3, M.
 - **Evidence:** `strobe-web/src/web.rs` asks for the context without `failIfMajorPerformanceCaveat` or a power preference and with `preserveDrawingBuffer`, so a software renderer is accepted silently; the page caps the device pixel ratio at 2 and nothing lowers the resolution when frames are slow, so a 4K canvas with feedback passes crawls on integrated graphics. `site/scripts/build-engine.mjs` runs cargo and `wasm-bindgen` only, with no `wasm-opt` and no size budget. No e2e test opens a fragment bomb, a script that never returns, a corrupt stored scene, a refused microphone or a browser without WebGL2, and the Worker's routes are tested with fakes only.
-- **Work:** Left: a Playwright test with a slowed clock that sees the canvas shrink (no e2e spec mentions the governor), a miniflare-backed round trip of the Worker's routes (not added, D953), and a real-hardware check of the governor.
+- **Work:** Left: a miniflare-backed round trip of the Worker's routes (not added, D953), and a real-hardware check of the governor.
 - **Acceptance:** a governor unit test and a Playwright test with a slowed clock that sees the canvas shrink; the lane fails over the wasm budget; the hostile specs fail when a guard is removed.
 
 ## Epic G — Graphics backend research
@@ -1288,10 +1288,10 @@
 - **Acceptance:** a unit test with a source that yields 100 malformed frames: one report; one more after it recovers and breaks again.
 
 ### G-12 Small per-frame and reload waste in the renderer
-- **Status:** In progress (#262, #276, D908, D963, 2026-12-18; review 2026-12-18): `ScenePlayer::reallocate` replaces `resize` followed by `restart`; the 1D audio textures update in place with `glTexSubImage1D`.
+- **Status:** In progress (#262, #276, D908, D963, 2026-12-18; review 2026-12-18): `ScenePlayer::reallocate` replaces `resize` followed by `restart`, and the app's `revive()` calls it; the 1D audio textures update in place with `glTexSubImage1D`. The framebuffer-creation test is written (`render.rs`'s `a_recovery_creates_each_target_once_not_twice`, on a new `Gl::framebuffers_created` counter): `reallocate` makes as many framebuffers as a fresh player at that size and fewer than `resize` plus `restart`, in both dialects; it first runs on CI's Linux job. The ANGLE-against-native frame figures on the RX 580 (LIGHTNING) are in BENCHMARKS.md's 2026-12-18 G-16 entry; `reallocate` is the recovery path, not the frame loop, so no frame time moves and no before-and-after figure is claimed.
 - **Priority and effort:** P3, S.
 - **Evidence:** the app's `revive()` calls `resize`, which allocates and clears every target, then `restart`, which allocates them all again (twice the allocation after a recovery, at the moment the GPU is least healthy). The 1D audio textures are respecified with `glTexImage2D` each frame where the 2D path uses `glTexSubImage2D`.
-- **Work:** Left: the bench figures before and after on ANGLE in BENCHMARKS.md, and the test that counts framebuffer creations across a revive.
+- **Work:** Left: nothing; the test is written and the ANGLE figures are recorded (see Status).
 - **Acceptance:** a test that counts framebuffer creations across a revive (the style of the state-query counter); bench figures before and after on ANGLE in BENCHMARKS.md.
 
 ### G-13 The four heaviest library scenes skip work they throw away

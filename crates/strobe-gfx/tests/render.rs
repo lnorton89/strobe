@@ -3176,3 +3176,66 @@ fn a_scene_with_sampler_aliases_asks_the_driver_nothing_while_it_plays() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn a_recovery_creates_each_target_once_not_twice() -> Result<()> {
+    // G-12: the app's `revive()` used to `resize` (which makes and clears the
+    // targets) and then `restart` (which makes them all again), at the moment
+    // the GPU is least healthy. `reallocate` makes each once: the same number
+    // of framebuffers as building the scene afresh at that size.
+    let json = r#"{ "PASSES": [ {"TARGET": "buf"}, {"TARGET": "acc", "DOUBLE_BUFFER": true} ] }"#;
+    let shader = r#"
+        vec4 renderMain() {
+            if (PASSINDEX == 0) { return vec4(TIME, 0.5, 0.75, 1.0); }
+            if (PASSINDEX == 1) { return texture(acc, _uv) * 0.5 + texture(buf, _uv) * 0.5; }
+            return vec4(texture(acc, _uv).rgb, 1.0);
+        }"#;
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let size = [96, 54];
+
+        // What one full allocation at `size` costs: a player built there.
+        let before = gl.framebuffers_created();
+        let mut fresh = ScenePlayer::new(gl, &caps, &scene, size, Options::default())?;
+        let once = gl.framebuffers_created() - before;
+        assert!(once > 0, "{api:?}: building a player creates framebuffers");
+
+        // The old recovery: resize, then restart.
+        let mut old_way = ScenePlayer::new(gl, &caps, &scene, [64, 36], Options::default())?;
+        let before = gl.framebuffers_created();
+        old_way.resize(size)?;
+        old_way.restart()?;
+        let twice = gl.framebuffers_created() - before;
+
+        // The new one.
+        let mut new_way = ScenePlayer::new(gl, &caps, &scene, [64, 36], Options::default())?;
+        let before = gl.framebuffers_created();
+        new_way.reallocate(size)?;
+        let reallocated = gl.framebuffers_created() - before;
+
+        assert_eq!(
+            reallocated, once,
+            "{api:?}: a recovery makes each target once, as a fresh player does"
+        );
+        assert!(
+            twice > reallocated,
+            "{api:?}: resize then restart made {twice} framebuffers, more than the {reallocated} of reallocate"
+        );
+        // It still draws, at the new size.
+        assert_eq!(new_way.render_size(), size, "{api:?}: resized");
+        for frame in 0..3_u64 {
+            render_frame(&mut new_way, &controls, frame);
+            render_frame(&mut fresh, &controls, frame);
+        }
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}

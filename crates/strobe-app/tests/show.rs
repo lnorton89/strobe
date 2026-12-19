@@ -1862,3 +1862,161 @@ fn a_staged_scene_mixed_over_a_playing_show_leaves_the_show_running() -> Result<
     show.finish();
     Ok(())
 }
+
+/// A one-cue playlist of `scene`, 30 s long so it outlasts the test.
+fn single_cue_playlist(name: &str, scene: &str) -> Playlist {
+    let mut playlist = Playlist::new(name);
+    let mut section = Section::new("all");
+    section
+        .cues
+        .push(cue_of(scene, 30.0, TransitionSpec::cut()));
+    playlist.sections.push(section);
+    playlist
+}
+
+/// Whether `[r, g, b]` is the solid colour `want` (each channel is 0 or 255
+/// in these scenes, so a tolerance of 8 only absorbs filtering).
+fn is_colour(px: [u8; 3], want: [u8; 3]) -> bool {
+    px.iter()
+        .zip(want)
+        .all(|(got, want)| got.abs_diff(want) <= 8)
+}
+
+#[test]
+fn a_staged_playlist_compiles_behind_the_old_show_whose_picture_stays_up_until_it_starts()
+-> Result<()> {
+    // U-17, D968: opening a playlist over a running one keeps the old
+    // show's picture presented while the new one compiles (held with
+    // `hold_start`), and nothing goes black or stalls at the swap. This is
+    // the Show half of `App::commit_incoming`, driven the way the app
+    // does: one compile step of the incoming show, then a frame of the old.
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let old_library = library_of(&format!("staged-old-{api:?}"), &[("red", "{}", RED_SHADER)])?;
+        let new_library = library_of(
+            &format!("staged-new-{api:?}"),
+            &[
+                ("green", "{}", GREEN_SHADER),
+                (
+                    "blue",
+                    "{}",
+                    "vec4 renderMain() { return vec4(0.0, 0.0, 1.0, 1.0); }",
+                ),
+            ],
+        )?;
+        let mut rig = Rig::new(&headless)?;
+        let mut old = Show::new(
+            None,
+            single_cue_playlist("old", "red"),
+            &old_library.library,
+            None,
+            None,
+        );
+        rig.load(&mut old)?;
+        for _ in 0..10 {
+            rig.frame(&mut old);
+        }
+        let red = [255, 0, 0];
+        let green = [0, 255, 0];
+        let picture = rig.centre_of_output(&old)?;
+        assert!(
+            is_colour(picture, red),
+            "{api:?}: the old show is red, got {picture:?}"
+        );
+
+        // The incoming show is staged: held, so it compiles but never starts.
+        let mut playlist = single_cue_playlist("new", "green");
+        let mut extra = Section::new("more");
+        extra.cues.push(cue_of("blue", 30.0, TransitionSpec::cut()));
+        playlist.sections.push(extra);
+        let mut incoming = Show::new(None, playlist, &new_library.library, None, None);
+        incoming.hold_start();
+        assert!(
+            !incoming.compiled(),
+            "{api:?}: nothing is compiled before the first step"
+        );
+
+        // Compile the incoming show a step at a time, the old show drawing
+        // a frame in between, the way the app's control-window loop does.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let mut steps = 0;
+        let mut frames_during = 0;
+        while !incoming.compiled() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{api:?}: the staged compile did not finish in 120 s"
+            );
+            match incoming.compile_step(&mut rig.env()) {
+                Step::Waiting => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Step::Finished(_) => steps += 1,
+                Step::Done => {}
+            }
+            rig.frame(&mut old);
+            frames_during += 1;
+            let picture = rig.centre_of_output(&old)?;
+            assert!(
+                is_colour(picture, red),
+                "{api:?}: the old show's picture is still presented while the new one \
+                 compiles (step {steps}), got {picture:?}"
+            );
+            assert_eq!(
+                incoming.phase(),
+                Phase::Compiling,
+                "{api:?}: the held show does not start itself"
+            );
+            assert!(
+                old.phase() == Phase::Ready && !old.ended(),
+                "{api:?}: the old show keeps playing"
+            );
+        }
+        assert!(
+            frames_during >= 1 && steps >= 2,
+            "{api:?}: both scenes compiled behind the old show ({steps} steps, {frames_during} frames)"
+        );
+        // Several more frames with the new show fully compiled and still
+        // held: still the old picture.
+        for _ in 0..5 {
+            let _ = incoming.compile_step(&mut rig.env());
+            rig.frame(&mut old);
+            let picture = rig.centre_of_output(&old)?;
+            assert!(
+                is_colour(picture, red),
+                "{api:?}: compiled but held, the old picture stays, got {picture:?}"
+            );
+        }
+        assert_eq!(incoming.phase(), Phase::Compiling, "{api:?}: still held");
+        let compiles = rig.gl.shader_compiles();
+
+        // The swap: the old show ends, the new one starts at once.
+        old.finish();
+        incoming.start_now(None, None, &mut rig.env());
+        assert_eq!(
+            incoming.phase(),
+            Phase::Ready,
+            "{api:?}: started by start_now"
+        );
+        // Read a few frames: the picture is never anything but the old red
+        // or the new green (no black frame between), and it ends green.
+        let mut seen_green = false;
+        for frame in 0..10 {
+            rig.frame(&mut incoming);
+            let picture = rig.centre_of_output(&incoming)?;
+            seen_green |= is_colour(picture, green);
+            assert!(
+                is_colour(picture, green) || is_colour(picture, red),
+                "{api:?}: frame {frame} of the swap is neither the old nor the new picture \
+                 (a black or stalled frame), got {picture:?}"
+            );
+        }
+        assert!(seen_green, "{api:?}: the new show's picture arrived");
+        assert_eq!(
+            rig.gl.shader_compiles(),
+            compiles,
+            "{api:?}: the swap compiled nothing, the work was done behind the old show"
+        );
+        incoming.finish();
+    }
+    Ok(())
+}

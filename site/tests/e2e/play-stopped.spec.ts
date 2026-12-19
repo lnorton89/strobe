@@ -132,3 +132,41 @@ test("slow frames make the picture smaller", async ({ page }) => {
   await expect.poll(widthNow, { timeout: 60_000 }).toBeLessThan(full * 0.8);
   await expect(page.getByText(/fewer pixels/)).toBeVisible();
 });
+
+test("the governor halves the pixels once, and frames that recover do not bring them back", async ({ page }) => {
+  // W-10: the governor only goes down (see governor.ts: a flapping picture
+  // would show every change as a jump), so "recovers" means the size holds.
+  // The clock runs 50 ms a frame until the page's own canvas first shrinks,
+  // and 16 ms a frame after that, decided inside the page so that no second
+  // step down can sneak in between the test's reads.
+  await page.addInitScript((selector) => {
+    let fake = 0;
+    let base = 0;
+    let ms = 50;
+    const real = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) =>
+      real(() => {
+        const width = document.querySelector<HTMLCanvasElement>(selector)?.width ?? 0;
+        if (width > 0 && width < base * 0.8) ms = 16;
+        base = Math.max(base, width);
+        fake += ms;
+        callback(fake);
+      });
+  }, CANVAS);
+  await seed(page, { "main.glsl": BARS });
+  await page.goto("/play/");
+  await expect(compiled(page)).toBeVisible({ timeout: 60_000 });
+  const widthNow = () => page.evaluate((selector) => document.querySelector<HTMLCanvasElement>(selector)?.width ?? 0, CANVAS);
+  const full = await widthNow();
+  expect(full, "it has a size").toBeGreaterThan(0);
+  // One step down is half the pixels: each side by the square root of a half.
+  await expect.poll(widthNow, { timeout: 60_000 }).toBeLessThan(full * 0.8);
+  const halved = await widthNow();
+  expect(halved / full, "half the pixels, not a quarter yet").toBeGreaterThan(0.6);
+  await expect(page.getByText(/fewer pixels/)).toBeVisible();
+
+  // Frames have recovered (the clock above is at 16 ms now) for longer than
+  // the governor's two seconds of slow ones.
+  await page.waitForTimeout(4000);
+  expect(await widthNow(), "the smaller picture stays, with no flapping back").toBe(halved);
+});
