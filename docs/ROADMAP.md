@@ -236,8 +236,9 @@ which backend proved a claim.
     scene.
 
   The headset paces the loop while its session runs, and no release
-  carries any of it. Tested headless and on the RTX 4080 without a
-  headset. **Not yet seen in a headset.**
+  carries any of it. Tested headless and on the RTX 4080, and run on
+  the owner's Vive Pro under SteamVR (owner report, 2026-12-19). **Its
+  frame-rate and per-mode measurements are not yet taken** (backlog M-08).
 - **I-02 import UX finished in code (2026-12-04, D712).** Several Shadertoy
   exports dropped together, or a folder of them, import as one batch: none
   played, one summary with each refusal's reason. An optional watched drop
