@@ -550,6 +550,16 @@ impl UiState {
         let kept = match problem {
             Some(problem) => {
                 log::warn!("UI preferences: {problem}");
+                // The log is not where an operator looks: say it plainly (D992).
+                strobe_diag::failure::report(
+                    strobe_diag::failure::Failure::new(
+                        strobe_diag::failure::Subsystem::Io,
+                        "preferences",
+                    )
+                    .path(&path)
+                    .message(format!("some saved settings were not used: {problem}"))
+                    .action("the original file is kept as a .bak beside it; fix it there"),
+                );
                 crate::prefs::keep_a_copy(&path)
             }
             None => true,
