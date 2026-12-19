@@ -125,16 +125,19 @@ pub struct ImportClock {
 }
 
 impl ImportClock {
-    /// Steps the clock to scene time `time` at `rate` (from [`clock_rate`])
-    /// and returns `iTime`.
-    pub fn step(&mut self, time: f32, rate: f32) -> f64 {
+    /// Steps the clock by the frame's `dt` at `rate` (from [`clock_rate`])
+    /// and returns `iTime`. `time` is the scene's time after the step: it
+    /// starts the clock on the first frame and restarts it when it goes back
+    /// (a cue); otherwise only `dt` advances it, so its f32 rounding does not
+    /// jitter the step (I-13).
+    pub fn step(&mut self, time: f32, dt: f32, rate: f32) -> f64 {
         let rate = if rate.is_finite() {
             f64::from(rate)
         } else {
             1.0
         };
         let next = match self.state {
-            Some((clock, last)) if time >= last => clock + f64::from(time - last) * rate,
+            Some((clock, last)) if time >= last => clock + f64::from(dt.max(0.0)) * rate,
             Some(_) | None => f64::from(time),
         };
         self.state = Some((next, time));
@@ -522,19 +525,19 @@ mod tests {
             let mut last = scene(0);
             for frame in 0..=hours {
                 let time = scene(frame);
-                host.step(time, 1.0);
+                host.step(time, DT, 1.0);
                 gpu += (time - last) * 1.0;
                 last = time;
             }
-            let start_host = host.step(last, 1.0);
+            let start_host = host.step(last, 0.0, 1.0);
             let start_gpu = gpu;
             for frame in hours + 1..=hours + 60 * 60 {
                 let next = scene(frame);
-                host.step(next, rate);
+                host.step(next, DT, rate);
                 gpu += (next - last) * rate;
                 last = next;
             }
-            let advanced = host.step(last, rate) - start_host;
+            let advanced = host.step(last, 0.0, rate) - start_host;
             let want = 60.0 * f64::from(rate);
             assert!(
                 (advanced - want).abs() < f64::from(DT),
@@ -552,11 +555,19 @@ mod tests {
     #[test]
     fn the_host_import_clock_restarts_with_the_scene() {
         let mut clock = ImportClock::default();
-        assert_eq!(clock.step(5.0, 2.0), 5.0, "it starts at the scene's time");
-        assert_eq!(clock.step(6.0, 2.0), 7.0, "then runs at the rate");
-        assert_eq!(clock.step(1.0, 2.0), 1.0, "a cue going back restarts it");
         assert_eq!(
-            clock.step(2.0, f32::NAN),
+            clock.step(5.0, 0.5, 2.0),
+            5.0,
+            "it starts at the scene's time"
+        );
+        assert_eq!(clock.step(6.0, 1.0, 2.0), 7.0, "then runs at the rate");
+        assert_eq!(
+            clock.step(1.0, 1.0, 2.0),
+            1.0,
+            "a cue going back restarts it"
+        );
+        assert_eq!(
+            clock.step(2.0, 1.0, f32::NAN),
             2.0,
             "a rate that is not a number is 1"
         );

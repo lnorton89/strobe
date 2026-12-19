@@ -115,6 +115,20 @@ impl TestCard {
         Ok(())
     }
 
+    /// Draws the card into the default framebuffer, letterboxed to `window`
+    /// pixels, as [`crate::Post::present`] does for a frame.
+    pub fn present(&self, window: [i32; 2]) {
+        let (w, h) = (self.target.width(), self.target.height());
+        let scale = (window[0] as f32 / w as f32).min(window[1] as f32 / h as f32);
+        let (dw, dh) = ((w as f32 * scale) as i32, (h as f32 * scale) as i32);
+        let (x, y) = ((window[0] - dw) / 2, (window[1] - dh) / 2);
+        self.gl.bind_framebuffer(None);
+        self.gl.viewport(window[0], window[1]);
+        self.gl.clear([0.0, 0.0, 0.0, 1.0]);
+        self.gl
+            .blit_to_default(&self.fbo, [w, h], [x, y, x + dw, y + dh]);
+    }
+
     /// The card as last drawn.
     pub fn output_texture(&self) -> &Texture {
         &self.target

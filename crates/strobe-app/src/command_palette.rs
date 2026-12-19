@@ -381,7 +381,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::NewSong
         | CommandId::OpenPalette
         | CommandId::GenerateControls
-        | CommandId::ToggleControlsView => None,
+        | CommandId::ToggleControlsView
+        | CommandId::ToggleTestCard => None,
     }
 }
 

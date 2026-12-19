@@ -58,7 +58,8 @@ pub use gl::context::{Api, Headless};
 pub use gl::window::{Backend, GlChoice, SwapWindow, WindowError, WindowedContext, with_icons};
 pub use media::MEDIA_TYPE_IMAGE;
 pub use player::{
-    AudioTextures, FrameInputs, Mouse, Options, PendingPlayer, PlayerError, ScenePlayer,
+    AudioTextures, FrameInputs, Mouse, Options, PICTURE_UPLOAD_BUDGET, PendingPlayer, PlayerError,
+    ScenePlayer,
 };
 pub use post::{Post, PostError};
 pub use testcard::{TestCard, TestCardError};

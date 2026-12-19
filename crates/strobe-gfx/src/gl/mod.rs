@@ -82,6 +82,10 @@ pub struct Gl {
     /// `glGetGraphicsResetStatus` (or its `ARB`/`KHR`/`EXT` form), when the
     /// driver has one. glow 0.17 does not wrap it.
     reset: Option<ResetAddress>,
+    /// `glTexSubImage1D`, which glow does not wrap, so the 1D audio textures
+    /// are updated in place (G-12). `None` on GLES and the browser, which
+    /// have no 1D textures, or when the loader has no such entry point.
+    sub_image_1d: Option<SubImage1dAddress>,
     /// Set once the context is known to be lost; shared by every clone, so
     /// every owning type sees it. `Rc` because `Gl` is `!Send` anyway.
     lost: Rc<Cell<bool>>,
@@ -127,6 +131,10 @@ pub struct Gl {
 /// The address of the driver's reset-status function.
 #[derive(Debug, Clone, Copy)]
 struct ResetAddress(*const c_void);
+
+/// The address of the driver's `glTexSubImage1D`.
+#[derive(Debug, Clone, Copy)]
+struct SubImage1dAddress(*const c_void);
 
 /// What `glGetGraphicsResetStatus` said about the context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +252,31 @@ fn call_reset_status(address: ResetAddress) -> u32 {
     let function =
         unsafe { std::mem::transmute::<*const c_void, extern "system" fn() -> u32>(address.0) };
     function()
+}
+
+/// Calls the driver's `glTexSubImage1D` for level 0 from offset 0.
+fn call_sub_image_1d(address: SubImage1dAddress, width: i32, fmt: u32, ty: u32, data: &[u8]) {
+    // SAFETY: `address` was returned by the display's proc loader for the
+    // entry point named `glTexSubImage1D`, which is the C function
+    // `void f(GLenum, GLint, GLint, GLsizei, GLenum, GLenum, const void*)`;
+    // the transmute only gives that address its type. The caller checked
+    // that `data` covers `width` texels of this format, and that the 1D
+    // texture is bound; the current-context invariant covers the call.
+    let function = unsafe {
+        std::mem::transmute::<
+            *const c_void,
+            extern "system" fn(u32, i32, i32, i32, u32, u32, *const c_void),
+        >(address.0)
+    };
+    function(
+        glow::TEXTURE_1D,
+        0,
+        0,
+        width,
+        fmt,
+        ty,
+        data.as_ptr().cast::<c_void>(),
+    );
 }
 
 impl std::fmt::Debug for Gl {
@@ -458,7 +491,13 @@ impl Gl {
             let address = loader(&name);
             (!address.is_null()).then_some(ResetAddress(address))
         });
-        Self::from_glow(raw, reset)
+        let sub_image_1d = (!version.is_embedded)
+            .then(|| {
+                let address = loader(c"glTexSubImage1D");
+                (!address.is_null()).then_some(SubImage1dAddress(address))
+            })
+            .flatten();
+        Self::from_glow(raw, reset, sub_image_1d)
     }
 
     /// Wraps a browser canvas's WebGL2 context (D524). WebGL is GLSL ES 3.00,
@@ -469,7 +508,7 @@ impl Gl {
     /// is the invariant every leaf below relies on.
     #[cfg(target_arch = "wasm32")]
     pub fn from_webgl2(context: web_sys::WebGl2RenderingContext) -> Self {
-        Self::from_glow(glow::Context::from_webgl2_context(context), None)
+        Self::from_glow(glow::Context::from_webgl2_context(context), None, None)
     }
 
     /// The fields every constructor shares, then the prime (D311).
@@ -481,7 +520,11 @@ impl Gl {
                       only how `glow()` shares it with a painter"
         )
     )]
-    fn from_glow(raw: glow::Context, reset: Option<ResetAddress>) -> Self {
+    fn from_glow(
+        raw: glow::Context,
+        reset: Option<ResetAddress>,
+        sub_image_1d: Option<SubImage1dAddress>,
+    ) -> Self {
         // WebGL names its extensions without the `GL_` prefix, and glow
         // enables the extension as it wraps the context (D558).
         let parallel = {
@@ -493,6 +536,7 @@ impl Gl {
         let mut gl = Self {
             raw: Arc::new(raw),
             reset,
+            sub_image_1d,
             lost: Rc::new(Cell::new(false)),
             compiles: Rc::new(Cell::new(0)),
             queries: Rc::new(Cell::new(0)),
@@ -1456,11 +1500,47 @@ impl Gl {
         let (_, fmt, ty) = texture.format.raw();
         self.unpack_tightly();
         if texture.target == glow::TEXTURE_1D {
-            // glow has no `glTexSubImage1D`, so the 1D path respecifies.
-            self.tex_image_1d(texture.width, texture.format.raw().0, fmt, ty, Some(data));
+            // glow has no `glTexSubImage1D`; the loader's own entry point
+            // updates in place (G-12), and a driver without one respecifies.
+            match self.sub_image_1d {
+                Some(address) => call_sub_image_1d(address, texture.width, fmt, ty, data),
+                None => {
+                    self.tex_image_1d(texture.width, texture.format.raw().0, fmt, ty, Some(data));
+                }
+            }
         } else {
-            self.tex_sub_image_2d(texture.width, texture.height, fmt, ty, data);
+            self.tex_sub_image_2d(0, texture.width, texture.height, fmt, ty, data);
         }
+        Ok(())
+    }
+
+    /// Replaces `rows` whole rows of a 2D texture from row `first`, with
+    /// `data` tightly packed: a picture goes up in bands, so one frame's
+    /// upload is bounded (G-10).
+    pub fn upload_rows(
+        &self,
+        texture: &Texture,
+        first: i32,
+        rows: i32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        if texture.target != glow::TEXTURE_2D {
+            return Err("only a 2D texture takes a band of rows".to_string());
+        }
+        let in_range = first >= 0 && rows > 0 && first.checked_add(rows) <= Some(texture.height);
+        let expected = byte_len(texture.width, rows, texture.format.bytes_per_texel());
+        if !in_range || expected != Some(data.len()) {
+            return Err(format!(
+                "a band of {rows} rows from {first} with {} bytes does not fit a {}x{} texture",
+                data.len(),
+                texture.width,
+                texture.height
+            ));
+        }
+        self.bind_texture(texture.target, Some(texture.raw));
+        let (_, fmt, ty) = texture.format.raw();
+        self.unpack_tightly();
+        self.tex_sub_image_2d(first, texture.width, rows, fmt, ty, data);
         Ok(())
     }
 
@@ -1554,15 +1634,16 @@ impl Gl {
         }
     }
 
-    fn tex_sub_image_2d(&self, width: i32, height: i32, fmt: u32, ty: u32, data: &[u8]) {
+    fn tex_sub_image_2d(&self, y: i32, width: i32, height: i32, fmt: u32, ty: u32, data: &[u8]) {
         // SAFETY: as tex_image_2d; the caller checked the slice covers the
-        // whole width * height region of this format.
+        // whole width * height region of this format, and that the region
+        // lies inside the texture from row `y`.
         unsafe {
             self.raw.tex_sub_image_2d(
                 glow::TEXTURE_2D,
                 0,
                 0,
-                0,
+                y,
                 width,
                 height,
                 fmt,

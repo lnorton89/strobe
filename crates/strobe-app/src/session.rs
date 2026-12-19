@@ -235,6 +235,14 @@ impl PendingSession {
         self.player.ready(gl)
     }
 
+    /// Sends the scene's pictures to the GPU, one frame's budget at a
+    /// time; `true` once they are all up and [`Self::finish`] has nothing
+    /// left to upload (G-10).
+    pub fn stage_pictures(&mut self, gl: &Gl) -> bool {
+        self.player
+            .stage_pictures(gl, strobe_gfx::PICTURE_UPLOAD_BUDGET)
+    }
+
     /// The scene's folder.
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -843,7 +851,7 @@ impl Session {
             Some(rate) => {
                 self.controls.tick_at(dt, rate);
                 // An import's iTime, summed here in f64 (D701, I-08).
-                let itime = self.import_clock.step(time, rate);
+                let itime = self.import_clock.step(time, dt, rate);
                 self.player.set_import_clock(Some(itime as f32));
             }
             None => self.controls.tick(dt),
