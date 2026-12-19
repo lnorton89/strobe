@@ -1770,6 +1770,9 @@ fn a_staged_scene_mixed_over_a_playing_show_leaves_the_show_running() -> Result<
     for _ in 0..30 {
         rig.frame(&mut show);
     }
+    // The compositor is built when the context opens, before any of this
+    // (Stack::open), so its one program is not the deck's compile.
+    let mut mix = Compositor::new(rig.gl, &rig.caps, SIZE)?;
     let cue = show.clock().current();
     let after_load = rig.gl.shader_compiles();
 
@@ -1794,7 +1797,6 @@ fn a_staged_scene_mixed_over_a_playing_show_leaves_the_show_running() -> Result<
     // The fader half way: the staged scene at the live size, mixed with
     // what the show has on the output, for a second of frames.
     staged.player.resize(SIZE)?;
-    let mut mix = Compositor::new(rig.gl, &rig.caps, SIZE)?;
     mix.resize(SIZE)?;
     for _ in 0..60 {
         rig.frame(&mut show);
