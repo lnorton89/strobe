@@ -869,6 +869,8 @@ struct Running {
     /// A fault-injected loss is in force: every `make_current` fails until
     /// the context is rebuilt.
     context_dead: bool,
+    /// The injected loss reports a guilty reset (`lose-context-guilty`).
+    injected_guilty: bool,
     /// A rebuild the policy decided on, for [`App::settle`] to carry out.
     rebuild: Option<Rebuild>,
 
@@ -1420,6 +1422,7 @@ impl Running {
             recovery,
             faults: Faults::from_env(),
             context_dead: false,
+            injected_guilty: false,
             rebuild: None,
             import,
             imports_dir,
@@ -1566,6 +1569,15 @@ impl Running {
                 ),
             }
         };
+        // Point at what it left behind: a crash report, a stall, or the
+        // "unexplained" one for an exit nothing saw (R-12, R-17).
+        let text = match strobe_diag::report::newest_report(&strobe_diag::paths::crashes_dir()) {
+            Some(report) => format!(
+                "{text} The newest report is {report}; the palette's \"Open crash reports \
+                 folder\" shows it."
+            ),
+            None => text,
+        };
         log::warn!("{text}");
         self.say(Tone::Warning, text);
     }
@@ -1610,7 +1622,11 @@ impl Running {
             // is not asked for: a GL call without a current context can
             // fault inside the driver.
             Err(error) => {
-                self.context_failed(surface, &error, None);
+                // An injected guilty loss stands in for the driver's own
+                // answer, which a real one gives only when asked.
+                let reset = (self.context_dead && self.injected_guilty)
+                    .then_some(strobe_gfx::gl::ResetStatus::Guilty);
+                self.context_failed(surface, &error, reset);
                 false
             }
         }
@@ -1750,6 +1766,7 @@ impl Running {
         );
         self.stack.gfx.gl().mark_lost();
         self.context_dead = true;
+        self.injected_guilty = self.faults.loss_is_guilty();
     }
 
     /// Replaces the lost context: drops everything bound to it, builds a
@@ -1867,6 +1884,7 @@ impl Running {
             gl_summary: stack.summary(),
             stack,
             context_dead: false,
+            injected_guilty: false,
             rebuild: None,
             pending_resize: None,
             resize_now: false,
@@ -2329,6 +2347,19 @@ impl Running {
                 )
             })
             .collect();
+        // The session log's `displays:` line, at start and on each change.
+        let displays: Vec<strobe_diag::displays::Display> = self
+            .monitors
+            .iter()
+            .map(|monitor| strobe_diag::displays::Display {
+                name: monitor.name(),
+                size: [monitor.size().width, monitor.size().height],
+                position: [monitor.position().x, monitor.position().y],
+                refresh_millihertz: monitor.refresh_rate_millihertz(),
+                scale: monitor.scale_factor(),
+            })
+            .collect();
+        strobe_diag::displays::log_changes(&displays);
         self.monitor_ids.clear();
         self.monitor_ids.extend(self.monitors.iter().map(|monitor| {
             crate::output_monitor::Identity {

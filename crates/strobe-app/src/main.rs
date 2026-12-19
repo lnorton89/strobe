@@ -112,6 +112,9 @@ fn main() -> ExitCode {
         strobe_diag::notify::set_unattended();
     }
     // 4.
+    if let Some(name) = &cli.diagnose_probe {
+        return diagnose::run_probe(name);
+    }
     if cli.diagnose {
         diagnose::run();
         return ExitCode::SUCCESS;

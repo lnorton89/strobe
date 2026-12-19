@@ -100,5 +100,6 @@ pub use hub::Hub;
 pub use macros::{Macro, MacroSet};
 pub use mapping::{ButtonMode, Encoder, Mapping};
 pub use message::MidiMessage;
+pub use midi::list_ports as list_midi_ports;
 pub use takeover::Takeover;
 pub use target::{ActionBank, ControlAction, Resolution, Scope, State, Target, Verb};

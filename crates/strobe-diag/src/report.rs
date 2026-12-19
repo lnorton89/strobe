@@ -30,11 +30,19 @@ use std::fmt::Write;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// How many crash pairs (`.txt` plus `.dmp`) are kept. A minidump is a few
 /// megabytes, and twenty crashes is more history than anyone reads.
 pub const KEEP_CRASHES: usize = 20;
+
+/// Crashes that follow each other within this long of the last are one
+/// crash loop (a launcher that restarts the app after each death, D450).
+const LOOP_GAP: Duration = Duration::from_secs(30 * 60);
+
+/// A run of this many crashes is a loop, and its first one is kept past the
+/// limit: it is the causal one, and the rest repeat it (D954).
+const LOOP_MIN: usize = 3;
 
 /// Everything a crash report says.
 #[derive(Debug, Clone, Default)]
@@ -236,7 +244,11 @@ pub fn prune_crashes(dir: &Path, keep: usize) -> usize {
             None => pairs.push((stem, time)),
         }
     }
+    let first_of_loop = loop_start(&pairs);
     for stem in rotate::beyond_newest(pairs, keep) {
+        if first_of_loop.as_deref() == Some(stem.as_str()) {
+            continue;
+        }
         for extension in ["dmp", "txt"] {
             let path = dir.join(format!("{stem}.{extension}"));
             if path.is_file() && fs::remove_file(&path).is_ok() {
@@ -245,6 +257,40 @@ pub fn prune_crashes(dir: &Path, keep: usize) -> usize {
         }
     }
     removed
+}
+
+/// The stem of the first crash of the newest crash loop: the oldest of the
+/// latest run of at least [`LOOP_MIN`] crashes, each within [`LOOP_GAP`] of
+/// the one before. A loop's later crashes are echoes of its first, and
+/// twenty of them would otherwise evict it (D954).
+fn loop_start(pairs: &[(String, SystemTime)]) -> Option<String> {
+    let mut sorted: Vec<&(String, SystemTime)> = pairs.iter().collect();
+    sorted.sort_by(|(a_stem, a), (b_stem, b)| a.cmp(b).then_with(|| a_stem.cmp(b_stem)));
+    let mut run = 1;
+    let mut first = sorted.last()?;
+    for pair in sorted.iter().rev().skip(1) {
+        let gap = first.1.duration_since(pair.1).unwrap_or_default();
+        if gap > LOOP_GAP {
+            break;
+        }
+        run += 1;
+        first = pair;
+    }
+    (run >= LOOP_MIN).then(|| first.0.clone())
+}
+
+/// The name of the newest report (`.txt`) in `dir`: a crash, a stall or an
+/// unexplained exit, by modification time. The start-up notice that the last
+/// run ended unexpectedly names it (R-17, D956).
+pub fn newest_report(dir: &Path) -> Option<String> {
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "txt"))
+        .filter(|path| crash_stem(path).is_some())
+        .max_by_key(|path| rotate::modified(path))
+        .and_then(|path| Some(path.file_name()?.to_str()?.to_string()))
 }
 
 /// Whether `path` is a report a writer died before renaming into place,
@@ -522,13 +568,13 @@ mod tests {
         let removed = prune_crashes(&dir, KEEP_CRASHES);
         let left = names(&dir)?;
         fs::remove_dir_all(&dir)?;
-        // 31 pairs, 20 kept: the 11 oldest go, two files each.
-        assert_eq!(removed, 22, "eleven pairs of two files: {left:?}");
+        // 31 pairs, 20 kept and the first of the loop: ten go, two files each.
+        assert_eq!(removed, 20, "ten pairs of two files: {left:?}");
         let crashes = left
             .iter()
             .filter(|name| name.starts_with("crash-2026"))
             .count();
-        assert_eq!(crashes, 39, "19 pairs and one lone report: {left:?}");
+        assert_eq!(crashes, 41, "20 pairs and one lone report: {left:?}");
         assert!(
             left.contains(&"notes.txt".to_string()),
             "unrelated: {left:?}"
@@ -543,6 +589,77 @@ mod tests {
             let expected = stem.ends_with("29");
             assert_eq!((txt, dmp), (expected, expected), "{stem} in {left:?}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_first_crash_of_a_loop_outlives_the_limit() -> Result<()> {
+        let dir = scratch("prune-crashes-loop");
+        fs::create_dir_all(&dir)?;
+        // An older, unrelated crash a day before; then a loop of twenty-five
+        // a minute apart, the first of them the cause.
+        touch(&dir, "crash-20261001-aaaaaa.txt", 100_000)?;
+        for index in 0..25_u64 {
+            touch(
+                &dir,
+                &format!("crash-20261002-{index:06}.txt"),
+                (25 - index) * 60,
+            )?;
+        }
+        prune_crashes(&dir, KEEP_CRASHES);
+        let left = names(&dir)?;
+        fs::remove_dir_all(&dir)?;
+        assert!(
+            left.contains(&"crash-20261002-000000.txt".to_string()),
+            "the loop's first crash was pruned: {left:?}"
+        );
+        assert!(
+            !left.contains(&"crash-20261002-000001.txt".to_string()),
+            "an echo of it outlived the limit: {left:?}"
+        );
+        assert!(
+            !left.contains(&"crash-20261001-aaaaaa.txt".to_string()),
+            "the unrelated old one is not protected: {left:?}"
+        );
+        assert_eq!(
+            left.len(),
+            KEEP_CRASHES + 1,
+            "twenty and the first: {left:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_newest_report_is_named_whatever_its_kind() -> Result<()> {
+        let dir = scratch("newest-report");
+        fs::create_dir_all(&dir)?;
+        assert_eq!(newest_report(&dir), None, "an empty folder");
+        touch(&dir, "crash-20261001-000001.txt", 500)?;
+        touch(&dir, "crash-20261001-000001.dmp", 1)?;
+        touch(&dir, "crash-20261001-000002-unexplained.txt", 50)?;
+        touch(&dir, "notes.txt", 1)?;
+        let newest = newest_report(&dir);
+        fs::remove_dir_all(&dir)?;
+        assert_eq!(
+            newest.as_deref(),
+            Some("crash-20261001-000002-unexplained.txt"),
+            "not the dump, not the stranger"
+        );
+        assert_eq!(newest_report(&scratch("never-made")), None, "no folder");
+        Ok(())
+    }
+
+    #[test]
+    fn two_crashes_are_not_a_loop() -> Result<()> {
+        let at = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        let pairs = vec![("a".to_string(), at(10)), ("b".to_string(), at(20))];
+        assert_eq!(loop_start(&pairs), None, "two is a coincidence");
+        let pairs = vec![
+            ("a".to_string(), at(10)),
+            ("b".to_string(), at(20)),
+            ("c".to_string(), at(30)),
+        ];
+        assert_eq!(loop_start(&pairs), Some("a".to_string()), "three is a loop");
         Ok(())
     }
 

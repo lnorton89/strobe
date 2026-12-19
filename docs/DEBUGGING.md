@@ -23,7 +23,7 @@ they never touch a real profile). Inside it:
 |---|---|
 | `logs/` | One session log per run, newest first, the last 10 kept (ordered by file modification time, so a clock reset does not delete the newest, D397). A file stops at 64 MiB with a line saying so (D380); the console and crash reports keep the newest lines. The first lines say the build, the filter, and any filter directive that did not parse. Times are seconds since process start. |
 | `crashes/crash-*.txt` | A readable report: the panic or crash summary, the session context (GL renderer, backend, scene, render size, frame count), recent structured failures, and the tail of the log. |
-| `crashes/crash-*.dmp` | A minidump of a *native* crash (a driver access violation, a stack overflow, an abort), written by a second process. A panic has a `.txt` only, and a panic followed by `panic = "abort"` shares one stem. The newest 20 `.txt`/`.dmp` pairs are kept; older ones are deleted at start-up, by file modification time, not by the name (D396). Copy a crash you want to keep out of the folder. |
+| `crashes/crash-*.dmp` | A minidump of a *native* crash (a driver access violation, a stack overflow, an abort), written by a second process. A panic has a `.txt` only, and a panic followed by `panic = "abort"` shares one stem. The newest 20 `.txt`/`.dmp` pairs are kept, and the first crash of a crash loop (three or more within thirty minutes of each other) is kept beyond that, as the one that says why (D954); older ones are deleted at start-up, by file modification time, not by the name (D396). Copy a crash you want to keep out of the folder. |
 | `crashes/crash-*-unexplained.txt` | An exit nobody explained (D898): the app's link to its monitor closed with no goodbye, no panic report and no dump. On Windows that is `abort()` (a fast-fail), an allocation failure, End Task or a power cut. It holds the session facts as of start-up, the end of the session log and the last `perf:` line. No message box. |
 | `crashes/stall-*.txt`, `stall-*.dmp` | A frozen frame loop (D898): the watchdog's report and, on Windows, a minidump of the live process, taken after ten seconds without a frame. The process is not stopped. Kept and pruned with the crashes. |
 | `logs/helper-<role>-*.log` | The log of a helper run (`--screenshot`, `--diagnose`, a list flag, a generate worker, `--watch-perf`, `--make-remote-trust`). Five are kept, apart from the show's ten; a helper never prunes a show log or a crash file and starts no system probe (D899). |
@@ -37,7 +37,11 @@ setup, saves it beside the logs (`diagnose.txt`, with the run before kept
 as `diagnose.previous.txt`), and exits. Attach it to
 bug reports. On Windows it also says whether the ANGLE DLLs beside
 `strobe.exe` match the pinned build (D536) and names the ANGLE that
-actually loads, from a hidden ANGLE window's `GL_VERSION` (D544).
+actually loads, from a hidden ANGLE window's `GL_VERSION` (D544). It lists the
+displays and the MIDI ports too. The probes that can hang in a driver or a
+service (headless GL, the display list, MIDI, the ANGLE window) each run in
+a child process, `strobe --diagnose-probe <name>`, ended at eight seconds
+with a `timed out` row (D955).
 
 ## Environment variables
 
@@ -116,6 +120,7 @@ reported.
 | `lose-context@60` | After 60 scene frames (shown or hidden output) the context dies: every `make_current`, on both windows, fails with an injected error until the context is rebuilt, and the `Gl` is marked lost, as if the driver had reset. |
 | `lose-context@60,120` | Two losses, at frames 60 and 120. |
 | `fail-rebuild:native` / `fail-rebuild:angle` | Rebuilding on that backend fails. |
+| `lose-context-guilty@60` | As `lose-context@60`, but the driver blames the playing scene (a guilty reset): it is quarantined and not reloaded into the new context (D954). |
 | `hang@120` | After 120 output frames the frame loop freezes for 15 s (once): the drill for the stall watchdog. Expect the `stalled` line at about 3 s, `stall-*.txt` and `stall-*.dmp` at about 10 s, and the `recovered` line at 15 s. |
 | `crash@300` | After 300 output frames the app overflows its stack on purpose: the crash drill for the **real app**, packaged or not. It writes `crash-*.dmp` and `.txt` like `crash_demo overflow`. |
 

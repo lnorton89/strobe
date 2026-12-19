@@ -20,6 +20,7 @@
 //! |---|---|
 //! | `lose-context@60` | After 60 output frames have been presented, the context dies: from then on every `make_current`, on either window, fails with an injected error and the `Gl` is marked lost, as if the driver had reset. A rebuild gives the app a new, working context. |
 //! | `lose-context@60,200` | Two losses, after 60 and after 200 output frames. A bare number after a `lose-context` item adds another frame. |
+//! | `lose-context-guilty@60` | As `lose-context@60`, but the driver says the scene's own work caused the reset (`GL_GUILTY_CONTEXT_RESET`), so the playing scene is quarantined at once and not reloaded into the new context (R-11). Run it twice under one `STROBE_DIAG_DIR` to see the second start not reopen the scene. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
 //! | `hang@120` | After 120 output frames the frame loop freezes for fifteen seconds (a sleep in the scene frame), so the stall watchdog's log line, its minidump and its recovery line can be checked without a broken driver (R-13). Fires once. |
@@ -49,6 +50,8 @@ pub struct Faults {
     /// Output-frame counts at which the context dies, ascending, not yet
     /// fired.
     lose_at: Vec<u64>,
+    /// The injected loss is one the driver blames on the playing scene.
+    guilty: bool,
     /// Backends whose rebuild fails.
     fail_rebuild: Vec<Backend>,
     /// The output-frame count at which the process aborts.
@@ -86,7 +89,11 @@ impl Faults {
         let mut faults = Self::default();
         let mut after_lose = false;
         for item in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(frame) = item.strip_prefix("lose-context@") {
+            if let Some(frame) = item.strip_prefix("lose-context-guilty@") {
+                faults.lose_at.push(frame_number(frame, item)?);
+                faults.guilty = true;
+                after_lose = true;
+            } else if let Some(frame) = item.strip_prefix("lose-context@") {
                 faults.lose_at.push(frame_number(frame, item)?);
                 after_lose = true;
             } else if let Some(backend) = item.strip_prefix("fail-rebuild:") {
@@ -108,7 +115,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], fail-rebuild:<native|angle>, hang@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, fail-rebuild:<native|angle>, hang@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -123,6 +130,11 @@ impl Faults {
             && self.fail_rebuild.is_empty()
             && self.crash_at.is_none()
             && self.hang_at.is_none()
+    }
+
+    /// Whether the injected loss is reported as the scene's own fault.
+    pub fn loss_is_guilty(&self) -> bool {
+        self.guilty
     }
 
     /// Whether the context should die now, with `frames` output frames
@@ -160,7 +172,8 @@ impl Faults {
         if !self.lose_at.is_empty() {
             let frames: Vec<String> = self.lose_at.iter().map(u64::to_string).collect();
             parts.push(format!(
-                "lose the context after output frame {}",
+                "lose the context{} after output frame {}",
+                if self.guilty { " (guilty reset)" } else { "" },
                 frames.join(", ")
             ));
         }
@@ -223,6 +236,21 @@ mod tests {
         let faults = Faults::parse("lose-context@60").map_err(anyhow::Error::msg)?;
         assert_eq!(faults.lose_at, [60], "one frame");
         assert!(faults.fail_rebuild.is_empty(), "nothing else");
+        Ok(())
+    }
+
+    #[test]
+    fn a_guilty_loss_parses_and_says_so() -> Result<()> {
+        let faults = Faults::parse("lose-context-guilty@90").map_err(anyhow::Error::msg)?;
+        assert_eq!(faults.lose_at, [90], "one frame");
+        assert!(faults.loss_is_guilty(), "the driver blames the scene");
+        let plain = Faults::parse("lose-context@90").map_err(anyhow::Error::msg)?;
+        assert!(!plain.loss_is_guilty(), "a plain loss blames no one");
+        assert!(
+            faults.describe().contains("guilty"),
+            "the log line says it: {}",
+            faults.describe()
+        );
         Ok(())
     }
 

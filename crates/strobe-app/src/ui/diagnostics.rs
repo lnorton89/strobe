@@ -432,6 +432,22 @@ fn copy_system_info(ui: &mut Ui, theme: &Palette, info: &str) {
     }
 }
 
+/// Runs a Support action, as the card's buttons do, for the command palette
+/// (R-17, D956). The bundle never carries a minidump from here: that choice
+/// stays a checkbox on the card.
+pub fn run_support(action: crate::command_palette::Support) {
+    use crate::command_palette::Support;
+    use strobe_diag::bundle::{Job, start};
+    start(match action {
+        Support::OpenLogs => Job::OpenLogs,
+        Support::OpenCrashes => Job::OpenCrashes,
+        Support::ExportBundle => Job::Export {
+            settings: crate::prefs::path(),
+            with_dump: false,
+        },
+    });
+}
+
 /// The logs and crash folders one click away, and the support bundle
 /// (R-17): a zip of the diagnostics, the last two session logs, the newest
 /// crash report and the settings, with user paths, addresses and secrets

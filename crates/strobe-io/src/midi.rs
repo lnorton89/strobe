@@ -523,6 +523,33 @@ mod device {
     }
 }
 
+/// The MIDI input and output port names the system lists now, for
+/// `--diagnose` (R-14): `(inputs, outputs)`, or why the MIDI service cannot
+/// be asked. One scan, no connection opened; it can block in a bad driver, so
+/// a caller that must exit puts it under a deadline.
+#[cfg(feature = "midi")]
+pub fn list_ports() -> Result<(Vec<String>, Vec<String>), String> {
+    let input = midir::MidiInput::new("strobe-diagnose-in").map_err(|e| e.to_string())?;
+    let inputs = input
+        .ports()
+        .iter()
+        .map(|port| input.port_name(port).unwrap_or_default())
+        .collect();
+    let output = midir::MidiOutput::new("strobe-diagnose-out").map_err(|e| e.to_string())?;
+    let outputs = output
+        .ports()
+        .iter()
+        .map(|port| output.port_name(port).unwrap_or_default())
+        .collect();
+    Ok((inputs, outputs))
+}
+
+/// Without the `midi` feature there is nothing to list.
+#[cfg(not(feature = "midi"))]
+pub fn list_ports() -> Result<(Vec<String>, Vec<String>), String> {
+    Err("this build has no MIDI support (the `midi` feature is off)".to_string())
+}
+
 /// Runs the MIDI worker until told to shut down.
 #[cfg(feature = "midi")]
 pub(crate) fn run(commands: &Receiver<MidiControl>, tx: &Tx, settings: MidiSettings) {
