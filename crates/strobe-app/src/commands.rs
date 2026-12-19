@@ -272,7 +272,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 20] = [
+    pub const ALL: [CommandId; 22] = [
         Self::PrevScene,
         Self::NextScene,
         Self::ToggleHold,
