@@ -306,12 +306,19 @@ fn a_shared_frame_mid_fade_lies_between_the_scene_and_black() -> Result<()> {
                 ..MetaValues::default()
             };
             post.render(&scene, &values).map_err(|e| anyhow!("{e}"))?;
-            let (bytes, _) = arrival(
-                gl,
-                &mut stage,
-                post.output_texture(),
-                pixels_only(None, false),
-            )?;
+            // The readback is pipelined: a picture arrives a frame or two
+            // after it was handed over, so hand this level over until the
+            // older ones have drained and read the last that arrives.
+            let mut bytes = Vec::new();
+            for _ in 0..4 {
+                bytes = arrival(
+                    gl,
+                    &mut stage,
+                    post.output_texture(),
+                    pixels_only(None, false),
+                )?
+                .0;
+            }
             lumas.push(bytes.get(1).copied().ok_or_else(|| anyhow!("no luma"))?);
         }
         assert!(
