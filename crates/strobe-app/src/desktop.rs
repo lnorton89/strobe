@@ -911,6 +911,9 @@ pub struct Controller {
     /// Whether the person wants the host's scene preview (D878): on until
     /// they turn it off, kept across connections. The worker reads it.
     preview_on: Arc<AtomicBool>,
+    /// Wakes the worker when the viewer queues input, an edit or a wish,
+    /// and when the host's reader thread has a message (L-22).
+    wake: Arc<strobe_remote::desktop::Wake>,
     /// The preview drawn over the host's (D878).
     shown_preview: ShownPreview,
     preview_supported: bool,
@@ -958,6 +961,7 @@ impl Default for Controller {
             canvas: paint::Canvas::default(),
             overlay: None,
             preview_on: Arc::new(AtomicBool::new(true)),
+            wake: Arc::default(),
             shown_preview: ShownPreview::default(),
             preview_supported: false,
         }
@@ -1091,6 +1095,7 @@ impl Controller {
             socket: Arc::clone(&self.socket),
             credential: Arc::clone(&self.credential),
             preview_wish: Arc::clone(&self.preview_on),
+            wake: Arc::clone(&self.wake),
             trust,
         };
         let (sender, inputs) = sync_channel(512);
@@ -1255,7 +1260,7 @@ impl Controller {
     fn send(&mut self, event: Input) {
         if let Some(sender) = &self.sender {
             match sender.try_send(event) {
-                Ok(()) => {}
+                Ok(()) => self.wake.notify(),
                 // A worker held up has a full queue. A pointer position is
                 // let go (D726): the next move or press carries a newer
                 // one, and the host's edges are all still in order.
@@ -1472,6 +1477,7 @@ impl Controller {
                             .clicked()
                         {
                             preview_wish.store(!preview_on, Ordering::Relaxed);
+                            self.wake.notify();
                         }
                     }
                     let label = ui.small(format!("Controlling {address}"));
@@ -1654,12 +1660,14 @@ impl Controller {
         self.mirror.ease(dt);
         self.easing = !covered.is_empty() && self.mirror.easing();
         for edit in edits {
-            if let Some(sender) = &self.edits
-                && sender.try_send(edit).is_err()
-            {
-                // The worker is gone or far behind: the host's own values
-                // come back on the next publication.
-                log::debug!("desktop controller: a control edit was not queued");
+            if let Some(sender) = &self.edits {
+                if sender.try_send(edit).is_err() {
+                    // The worker is gone or far behind: the host's own
+                    // values come back on the next publication.
+                    log::debug!("desktop controller: a control edit was not queued");
+                } else {
+                    self.wake.notify();
+                }
             }
         }
         if self.easing {
@@ -1751,6 +1759,15 @@ impl Controller {
         // theirs after it.
         if ready && response.hovered() {
             ui.ctx().set_cursor_icon(self.canvas.cursor());
+        }
+        // The host's text caret, where this window's input method puts its
+        // candidate list (L-22).
+        if ready
+            && self.focused
+            && let Some(caret) = self.canvas.ime()
+        {
+            let output = ime_output(rect, [width, height], caret);
+            ui.ctx().output_mut(|out| out.ime = Some(output));
         }
         if !ready {
             self.local_drag = false;
@@ -2131,6 +2148,8 @@ struct Link {
     credential: Arc<Mutex<Option<Credential>>>,
     /// Whether the person wants the host's scene preview (D878).
     preview_wish: Arc<AtomicBool>,
+    /// See `DesktopController::wake`.
+    wake: Arc<strobe_remote::desktop::Wake>,
     /// Prove this trust file instead of a code, and retry on a drop.
     trust: Option<trusted::Plan>,
 }
@@ -2308,6 +2327,8 @@ fn opens_clipboard(sent: &[Input]) -> bool {
         | Input::Scroll { .. }
         | Input::Key { .. }
         | Input::Text { .. }
+        | Input::Preedit { .. }
+        | Input::Commit { .. }
         | Input::Paste { .. }
         | Input::Reset {} => false,
     })
@@ -2366,6 +2387,7 @@ fn control(
         credential,
         trust,
         preview_wish,
+        wake,
     } = link;
     let address = *address;
     let approval_limit = *approval_limit;
@@ -2410,11 +2432,16 @@ fn control(
     let mut fence: Option<u64> = None;
     // The link meter (D871), started again once the host accepts us.
     let mut link = meter::Meter::new(Instant::now(), 0);
-    // When a changed picture last came or input last left, and the socket
-    // wait set now (L-22, D945): a quiet session waits longer.
-    let mut active = Instant::now();
-    let mut polling = DRAWN_POLL;
     while !stop.load(Ordering::Relaxed) {
+        // A drawn session sleeps until the host sends something or the
+        // viewer queues input (L-22), or the next tick for its timers, or
+        // the moment input may next go out.
+        let slept = Instant::now();
+        let wait = match next_send.checked_duration_since(slept) {
+            Some(due) => due.clamp(MIN_WAIT, DRAWN_TICK),
+            None => DRAWN_TICK,
+        };
+        connection.wait(wait);
         let now = Instant::now();
         if authenticated && now.duration_since(last_frame) > Duration::from_secs(3) && !paused {
             let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2444,10 +2471,7 @@ fn control(
                 last_frame = heard;
                 paused = false;
                 link.frame(heard);
-                if body.len() > strobe_remote::desktop::KEEPALIVE_BYTES {
-                    active = heard;
-                }
-                drawing.take(&mut connection, view, revision, &body)?;
+                drawing.take(&mut connection, view, revision, &body, wake)?;
                 *pictured = true;
                 // Not a message: the input below still goes this loop.
                 None
@@ -2838,7 +2862,6 @@ fn control(
                     last_input = Some(now);
                 }
                 link.input_sent(now);
-                active = now;
                 // A host that sends its controls also takes input faster
                 // from the desktop holding its lease (D513); an older one
                 // keeps every client to ten messages a second.
@@ -2873,13 +2896,6 @@ fn control(
             pings += 1;
             next_ping = now + Duration::from_secs(5);
         }
-        if drawing.seen {
-            let want = strobe_remote::desktop::poll_for(now.saturating_duration_since(active));
-            if want != polling {
-                connection.set_poll(want)?;
-                polling = want;
-            }
-        }
     }
     Ok(())
 }
@@ -2897,9 +2913,17 @@ const SEND_FAST: Duration = Duration::from_millis(50);
 /// the desktop holding its lease.
 const SEND_DRAWN: Duration = Duration::from_millis(16);
 
-/// How long the worker waits on the socket once drawing data flows: a
-/// short wait, so input queued here is not held behind an idle read.
+/// How long the worker waits on the socket when no reader thread could be
+/// made for a drawn session: a short wait, so input queued here is not
+/// held behind an idle read.
 const DRAWN_POLL: Duration = strobe_remote::desktop::POLL_ACTIVE;
+
+/// The longest a drawn session's worker sleeps before it looks at its
+/// timers: pings, the pause check, the controls and the preview wish.
+const DRAWN_TICK: Duration = Duration::from_millis(100);
+
+/// The shortest wait: input due to go out in a moment is not busy-waited.
+const MIN_WAIT: Duration = Duration::from_millis(1);
 
 /// How many decoded frames may wait for the viewer before the worker gives
 /// up on them and asks for a whole one: a viewer this far behind is not
@@ -2984,10 +3008,15 @@ impl Drawing {
         view: &Mutex<View>,
         revision: u64,
         body: &[u8],
+        wake: &Arc<strobe_remote::desktop::Wake>,
     ) -> io::Result<()> {
         if !self.seen {
             self.seen = true;
-            connection.set_poll(DRAWN_POLL)?;
+            // Reading moves to its own thread and the worker waits on the
+            // wake, which input and the host's frames both notify (L-22).
+            if connection.start_feed(Arc::clone(wake)).is_err() {
+                connection.set_poll(DRAWN_POLL)?;
+            }
             log::info!("desktop controller: the host sends its UI as drawing data");
         }
         let (frame, weight) = match paint::decode_sized(body) {
@@ -3329,7 +3358,15 @@ fn outgoing(event: &Event, rect: egui::Rect, focused: bool) -> Vec<Input> {
         Event::Paste(text) if focused => text_chunks(text, true),
         Event::Copy if focused => vec![Input::Copy {}],
         Event::Cut if focused => vec![Input::Cut {}],
-        Event::Ime(egui::ImeEvent::Commit(text)) if focused => text_chunks(text, false),
+        // An input method's work in progress and its result go to the
+        // host's field as they are, so it shows the composition and the
+        // controller's candidate window sits at the host's caret (L-22).
+        Event::Ime(egui::ImeEvent::Preedit { text, .. }) if focused => {
+            vec![Input::Preedit { text: clip(text) }]
+        }
+        Event::Ime(egui::ImeEvent::Commit(text)) if focused => {
+            vec![Input::Commit { text: clip(text) }]
+        }
         // The wheel follows the pointer, not the keyboard focus: the caller
         // passes it only while the pointer is over the host's window, and a
         // drag on a row drawn here (D515) leaves the focus on that row.
@@ -3353,6 +3390,40 @@ fn outgoing(event: &Event, rect: egui::Rect, focused: bool) -> Vec<Input> {
         Event::WindowFocused(false) | Event::PointerGone if focused => vec![Input::Reset {}],
         _ => Vec::new(),
     }
+}
+
+/// What the controller's window tells its input method: the host's caret
+/// (`caret`: left, top, right, bottom in the host's points, `screen` wide)
+/// placed where the picture drawn into `rect` shows it (L-22).
+fn ime_output(rect: egui::Rect, screen: [f32; 2], caret: [f32; 4]) -> egui::output::IMEOutput {
+    let scale = |extent: f32, host: f32| {
+        if host > 0.0 && host.is_finite() {
+            extent / host
+        } else {
+            1.0
+        }
+    };
+    let (sx, sy) = (
+        scale(rect.width(), screen[0]),
+        scale(rect.height(), screen[1]),
+    );
+    let place = |x: f32, y: f32| Pos2::new(rect.min.x + x * sx, rect.min.y + y * sy);
+    let cursor = egui::Rect::from_min_max(place(caret[0], caret[1]), place(caret[2], caret[3]));
+    egui::output::IMEOutput {
+        purpose: egui::IMEPurpose::Normal,
+        rect: cursor,
+        cursor_rect: cursor,
+        should_interrupt_composition: false,
+    }
+}
+
+/// `text` cut to what one composition message may carry, at a character.
+fn clip(text: &str) -> String {
+    let mut end = text.len().min(512);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.get(..end).unwrap_or_default().replace('\0', "")
 }
 
 fn text_chunks(text: &str, paste: bool) -> Vec<Input> {
@@ -3473,10 +3544,22 @@ impl HostInput {
                     }
                 }
                 Input::Text { text } => out.push(Event::Text(text.clone())),
+                Input::Preedit { text } => out.push(Event::Ime(egui::ImeEvent::Preedit {
+                    text: text.clone(),
+                    active_range_chars: None,
+                })),
+                Input::Commit { text } => {
+                    out.push(Event::Ime(egui::ImeEvent::Commit(text.clone())))
+                }
                 Input::Copy {} => out.push(Event::Copy),
                 Input::Cut {} => out.push(Event::Cut),
                 Input::Paste { text } => out.push(Event::Paste(text.clone())),
                 Input::Reset {} => {
+                    // A composition the host was showing is dismissed.
+                    out.push(Event::Ime(egui::ImeEvent::Preedit {
+                        text: String::new(),
+                        active_range_chars: None,
+                    }));
                     for (key, mods) in self.keys.drain(..) {
                         out.push(Event::Key {
                             key,
@@ -6875,6 +6958,51 @@ mod tests {
             Ok(())
         }
 
+        /// The controller's worker over loopback with the host sending only
+        /// its one-a-second keepalive: how often does the worker wake?
+        /// A measurement for docs/BENCHMARKS.md (L-22); set `STROBE_IDLE_SECS`.
+        #[test]
+        #[ignore = "a measurement: STROBE_IDLE_SECS seconds (120 by default)"]
+        fn an_idle_drawn_controller_sleeps_between_the_hosts_keepalives() -> Result<()> {
+            let seconds: u64 = std::env::var("STROBE_IDLE_SECS")
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(120);
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            let keepalive = |revision: u64| -> Result<Vec<u8>> {
+                let body = paint::encode(&paint::Frame::default()).map_err(anyhow::Error::msg)?;
+                let mut message = strobe_remote::desktop::PAINT_MAGIC.to_vec();
+                message.extend_from_slice(&revision.to_le_bytes());
+                message.extend_from_slice(&body);
+                Ok(message)
+            };
+            peer.send_binary(&keepalive(1)?)?;
+            within(PATIENCE, || controller.wake.waits() > 0)?;
+            // Let the worker settle into its drawn wait.
+            std::thread::sleep(Duration::from_secs(2));
+            let before = controller.wake.waits();
+            let until = Instant::now() + Duration::from_secs(seconds);
+            let mut revision = 1;
+            while Instant::now() < until {
+                revision += 1;
+                peer.send_binary(&keepalive(revision)?)?;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            let woke = controller.wake.waits() - before;
+            println!(
+                "idle measurement: the controller's worker woke {woke} times in {seconds} s, {:.2} a second",
+                woke as f64 / seconds as f64
+            );
+            controller.disconnect();
+            Ok(())
+        }
+
         #[test]
         fn a_preview_message_with_a_bad_magic_or_length_ends_the_session_as_any_unknown_binary_does()
         -> Result<()> {
@@ -7126,5 +7254,106 @@ mod tests {
         controller.disconnect();
         server.stop();
         Ok(())
+    }
+
+    #[test]
+    fn an_input_methods_composition_and_result_reach_the_hosts_text_field() -> Result<()> {
+        // L-22: a controller typing Japanese sends its composition as it
+        // forms and the finished text after; the host's field shows the
+        // first, marked, and ends with the second.
+        let ctx = egui::Context::default();
+        let mut host = HostInput::default();
+        let mut text = String::new();
+        let mut pass = |wire: Vec<Input>, text: &mut String| {
+            let mut events = Vec::new();
+            host.translate(&wire, Vec2::new(800.0, 600.0), &mut events);
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(800.0, 600.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.text_edit_singleline(text).request_focus();
+                },
+            );
+            output.drop_without_applying_deltas();
+        };
+        pass(Vec::new(), &mut text);
+        pass(Vec::new(), &mut text);
+        pass(
+            vec![Input::Preedit {
+                text: "にほん".to_string(),
+            }],
+            &mut text,
+        );
+        assert_eq!(text, "にほん", "the composition shows in the field");
+        pass(
+            vec![Input::Preedit {
+                text: "にほんご".to_string(),
+            }],
+            &mut text,
+        );
+        assert_eq!(text, "にほんご", "and is replaced as it grows");
+        pass(
+            vec![Input::Commit {
+                text: "日本語".to_string(),
+            }],
+            &mut text,
+        );
+        assert_eq!(text, "日本語", "the committed text replaces it");
+        Ok(())
+    }
+
+    #[test]
+    fn the_controllers_input_method_events_go_to_the_host_and_a_caret_maps_into_the_picture() {
+        let rect = egui::Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(400.0, 300.0));
+        let sent = outgoing(
+            &Event::Ime(egui::ImeEvent::Preedit {
+                text: "か".to_string(),
+                active_range_chars: None,
+            }),
+            rect,
+            true,
+        );
+        assert_eq!(
+            sent,
+            vec![Input::Preedit {
+                text: "か".to_string()
+            }],
+            "a composition goes as it is"
+        );
+        let sent = outgoing(
+            &Event::Ime(egui::ImeEvent::Commit("漢".to_string())),
+            rect,
+            true,
+        );
+        assert_eq!(
+            sent,
+            vec![Input::Commit {
+                text: "漢".to_string()
+            }],
+            "so does its result"
+        );
+        assert!(
+            outgoing(
+                &Event::Ime(egui::ImeEvent::Commit("漢".to_string())),
+                rect,
+                false
+            )
+            .is_empty(),
+            "nothing goes while the picture is not focused"
+        );
+        // The host's window is 800 x 600 points, drawn at half size.
+        let output = ime_output(rect, [800.0, 600.0], [80.0, 40.0, 82.0, 60.0]);
+        assert_eq!(
+            output.cursor_rect,
+            egui::Rect::from_min_max(Pos2::new(140.0, 70.0), Pos2::new(141.0, 80.0)),
+            "the caret is where the picture shows it"
+        );
     }
 }

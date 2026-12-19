@@ -427,6 +427,59 @@ impl Shared {
     }
 }
 
+/// Revokes clients of a running [`Server`] from any thread (L-18).
+#[derive(Clone, Debug)]
+pub struct Revoker {
+    shared: Arc<Shared>,
+}
+
+impl Revoker {
+    /// Revokes client `id` and closes its connection. Returns whether it
+    /// was paired.
+    pub fn revoke(&self, id: &str) -> bool {
+        let known = self.shared.clients.revoke(id);
+        for conn in lock(&self.shared.conns).iter_mut() {
+            if conn.client_id.as_deref() == Some(id) {
+                conn.revoked = true;
+            }
+        }
+        log::info!("remote: client {id} revoked");
+        known
+    }
+
+    /// Revokes every client paired for full desktop access and closes
+    /// their connections (D275): the host switched that access off.
+    /// Returns how many there were.
+    pub fn revoke_desktop(&self) -> usize {
+        let ids = self.shared.clients.revoke_desktop();
+        for conn in lock(&self.shared.conns).iter_mut() {
+            if conn
+                .client_id
+                .as_deref()
+                .is_some_and(|id| ids.iter().any(|revoked| revoked == id))
+            {
+                conn.revoked = true;
+            }
+        }
+        if !ids.is_empty() {
+            log::info!("remote: {} desktop clients revoked", ids.len());
+        }
+        ids.len()
+    }
+
+    /// Revokes every client and closes their connections.
+    pub fn revoke_all(&self) -> usize {
+        let count = self.shared.clients.revoke_all();
+        for conn in lock(&self.shared.conns).iter_mut() {
+            if conn.client_id.is_some() {
+                conn.revoked = true;
+            }
+        }
+        log::info!("remote: all {count} clients revoked");
+        count
+    }
+}
+
 /// A running listener. Dropping it stops it.
 #[derive(Debug)]
 pub struct Server {
@@ -609,49 +662,31 @@ impl Server {
         &self.shared.clients
     }
 
+    /// A handle that revokes clients as this server does, which can be
+    /// moved to another thread: revoking saves the client list, which on a
+    /// slow disk takes a while (L-18).
+    pub fn revoker(&self) -> Revoker {
+        Revoker {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// Revokes client `id` and closes its connection. Returns whether it
     /// was paired.
     pub fn revoke(&self, id: &str) -> bool {
-        let known = self.shared.clients.revoke(id);
-        for conn in lock(&self.shared.conns).iter_mut() {
-            if conn.client_id.as_deref() == Some(id) {
-                conn.revoked = true;
-            }
-        }
-        log::info!("remote: client {id} revoked");
-        known
+        self.revoker().revoke(id)
     }
 
     /// Revokes every client paired for full desktop access and closes
     /// their connections (D275): the host switched that access off.
     /// Returns how many there were.
     pub fn revoke_desktop(&self) -> usize {
-        let ids = self.shared.clients.revoke_desktop();
-        for conn in lock(&self.shared.conns).iter_mut() {
-            if conn
-                .client_id
-                .as_deref()
-                .is_some_and(|id| ids.iter().any(|revoked| revoked == id))
-            {
-                conn.revoked = true;
-            }
-        }
-        if !ids.is_empty() {
-            log::info!("remote: {} desktop clients revoked", ids.len());
-        }
-        ids.len()
+        self.revoker().revoke_desktop()
     }
 
     /// Revokes every client and closes their connections.
     pub fn revoke_all(&self) -> usize {
-        let count = self.shared.clients.revoke_all();
-        for conn in lock(&self.shared.conns).iter_mut() {
-            if conn.client_id.is_some() {
-                conn.revoked = true;
-            }
-        }
-        log::info!("remote: all {count} clients revoked");
-        count
+        self.revoker().revoke_all()
     }
 
     /// Stops listening and drops every client at once.

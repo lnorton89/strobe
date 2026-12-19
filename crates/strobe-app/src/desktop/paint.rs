@@ -82,7 +82,7 @@ const MAX_CANVAS_GALLEYS: usize = 4 * MAX_GALLEYS;
 /// one (a test pins `EPAINT_VERSION`). A controller refuses a body of
 /// another format with a message, rather than reading it as something
 /// else.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 /// The brush key of the host's live scene preview (D878). It is not a
 /// texture the host sends: the controller draws the picture it was sent
@@ -141,6 +141,11 @@ pub(crate) struct Frame {
     /// D945): a text field's I-beam, a splitter's resize arrows, a link's
     /// hand. Every frame says it, so a keepalive keeps it.
     pub cursor: egui::CursorIcon,
+    /// Where the host's text caret is, as the left, top, right and bottom
+    /// of its rectangle in the host's points, while a text field there
+    /// takes input (L-22): the controller puts its IME candidate window
+    /// there. Every frame says it, so a keepalive keeps it.
+    pub ime: Option<[f32; 4]>,
 }
 
 /// A frame's shapes: all of them, or what changed since the last frame
@@ -347,9 +352,16 @@ pub struct Streamer {
     preview: Option<u64>,
     /// The cursor the host's UI asked for in this pass (L-22).
     cursor: egui::CursorIcon,
+    /// The text caret's rectangle in this pass, if a field takes input.
+    ime: Option<[f32; 4]>,
 }
 
 impl Streamer {
+    /// Names the text caret the host's UI reported in this pass (L-22).
+    pub fn set_ime(&mut self, ime: Option<[f32; 4]>) {
+        self.ime = ime;
+    }
+
     /// Names the cursor the host's UI asked for in this pass, which goes
     /// to a controller in its next frame (L-22, D945).
     pub fn set_cursor(&mut self, cursor: egui::CursorIcon) {
@@ -430,6 +442,7 @@ impl Streamer {
             layout,
             preview: self.preview,
             cursor: self.cursor,
+            ime: self.ime,
         });
     }
 
@@ -550,6 +563,8 @@ struct Job {
     preview: Option<u64>,
     /// The cursor the host's UI asked for (L-22).
     cursor: egui::CursorIcon,
+    /// The text caret the host's UI reported (L-22).
+    ime: Option<[f32; 4]>,
 }
 
 impl Job {
@@ -582,6 +597,8 @@ impl Job {
         self.screen = later.screen;
         self.font_size = later.font_size;
         self.layout = later.layout;
+        self.cursor = later.cursor;
+        self.ime = later.ime;
     }
 }
 
@@ -768,6 +785,8 @@ struct Encoder {
     preview: Option<u64>,
     /// The cursor the last frame carried (L-22).
     cursor: egui::CursorIcon,
+    /// The text caret the last frame carried (L-22).
+    ime: Option<[f32; 4]>,
 }
 
 impl Encoder {
@@ -775,10 +794,12 @@ impl Encoder {
     /// too many for one; none when nothing changed.
     fn frames(&mut self, job: Job) -> Vec<(Frame, ControlLayout)> {
         self.preview = job.preview;
-        let cursor_moved = self.cursor != job.cursor;
+        let cursor_moved = self.cursor != job.cursor || self.ime != job.ime;
         self.cursor = job.cursor;
+        self.ime = job.ime;
         let mut head = Frame {
             cursor: job.cursor,
+            ime: job.ime,
             screen: job.screen,
             pixels_per_point: job.pixels_per_point,
             font_size: job.font_size,
@@ -931,6 +952,7 @@ impl Encoder {
                     frees: Vec::new(),
                     shapes: None,
                     cursor: head.cursor,
+                    ime: head.ime,
                 };
                 frames.push((carried, ControlLayout::default()));
                 budget = 0;
@@ -952,6 +974,7 @@ impl Encoder {
         self.last_sent = Some(Instant::now());
         let kept = Frame {
             cursor: self.cursor,
+            ime: self.ime,
             ..Frame::default()
         };
         vec![(kept, ControlLayout::default())]
@@ -1218,6 +1241,33 @@ fn mesh_piece(
 // The controller
 // ---------------------------------------------------------------------------
 
+/// The font atlas's options for a controller whose pixels per point are
+/// `controller`, drawing text the host rasterised at `host` (L-22). The
+/// controller scales the host's glyphs and cannot rasterise its own, so
+/// text is sharp only when the two agree. Where the controller is the
+/// coarser (a host at 1.5 drawn on a 1.0 laptop), the atlas is drawn with
+/// mipmaps, which keeps small text smooth and legible instead of
+/// shimmering; where it is the finer, bilinear magnification is already
+/// what is asked for. Chosen when the atlas is set whole, so a window
+/// dragged to a screen of another scale keeps the choice until the next
+/// whole atlas.
+fn font_options_for(sent: TextureOptions, controller: f32, host: f32) -> TextureOptions {
+    let valid = |ppp: f32| ppp.is_finite() && ppp > 0.0;
+    if valid(controller) && valid(host) && controller / host < MIPMAP_BELOW {
+        TextureOptions {
+            minification: egui::TextureFilter::Linear,
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+            ..sent
+        }
+    } else {
+        sent
+    }
+}
+
+/// The ratio of the controller's scale to the host's below which the font
+/// atlas is drawn with mipmaps ([`font_options_for`]).
+const MIPMAP_BELOW: f32 = 0.85;
+
 /// The controller's half: what the host sent so far, turned back into
 /// egui shapes, and drawn into a rectangle of its own window.
 #[derive(Default)]
@@ -1239,9 +1289,18 @@ pub struct Canvas {
     preview: Option<(TextureId, bool)>,
     /// The cursor the host's UI asked for, as of the last frame (L-22).
     cursor: egui::CursorIcon,
+    /// The host's text caret as of the last frame (L-22).
+    ime: Option<[f32; 4]>,
 }
 
 impl Canvas {
+    /// The host's text caret as the left, top, right and bottom of its
+    /// rectangle in the host's points, while a text field there takes
+    /// input (L-22).
+    pub fn ime(&self) -> Option<[f32; 4]> {
+        self.ime
+    }
+
     /// The cursor the host's UI asked for under its pointer: what the
     /// controller shows over the drawing (L-22).
     pub fn cursor(&self) -> egui::CursorIcon {
@@ -1284,6 +1343,7 @@ impl Canvas {
             self.placed = None;
         }
         self.cursor = frame.cursor;
+        self.ime = frame.ime;
         let before = (self.font_size, self.pixels_per_point, self.screen);
         let retextured = !frame.textures.is_empty() || !frame.frees.is_empty();
         for id in frame.forget {
@@ -1291,7 +1351,14 @@ impl Canvas {
         }
         // As egui does: what is set, then what is freed. A texture changed
         // and freed in one frame is changed first.
-        for (key, change) in frame.textures {
+        for (key, mut change) in frame.textures {
+            if key == FONT {
+                change.options = font_options_for(
+                    change.options,
+                    ctx.pixels_per_point(),
+                    frame.pixels_per_point,
+                );
+            }
             self.texture(ctx, key, change)?;
         }
         for key in frame.frees {
@@ -1729,6 +1796,7 @@ mod tests {
             layout: ControlLayout::default(),
             preview: None,
             cursor: egui::CursorIcon::default(),
+            ime: None,
         }
     }
 
@@ -1831,6 +1899,79 @@ mod tests {
             egui::CursorIcon::PointingHand,
             "a keepalive does not reset it to an arrow"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_coarser_controller_draws_the_font_atlas_with_mipmaps() {
+        let sent = TextureOptions::LINEAR;
+        assert_eq!(
+            font_options_for(sent, 1.0, 1.0),
+            sent,
+            "the same scale is left as the host sent it"
+        );
+        assert_eq!(
+            font_options_for(sent, 2.0, 1.0),
+            sent,
+            "a finer controller magnifies, which is already linear"
+        );
+        let shrunk = font_options_for(sent, 1.0, 1.5);
+        assert_eq!(
+            shrunk.mipmap_mode,
+            Some(egui::TextureFilter::Linear),
+            "a coarser one mipmaps"
+        );
+        assert_eq!(
+            font_options_for(sent, f32::NAN, 1.5),
+            sent,
+            "an unknown scale changes nothing"
+        );
+    }
+
+    #[test]
+    fn the_hosts_text_caret_survives_the_wire_and_a_change_alone_is_sent() -> Result<()> {
+        let host = egui::Context::default();
+        let mut encoder = Encoder::default();
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let mut revision = 0;
+        let mut carry =
+            |encoder: &mut Encoder, canvas: &mut Canvas, wanted: Option<[f32; 4]>, start: bool| {
+                let output = pass(&host, "Strobe");
+                let mut job = job(&host, &output, 1, start);
+                job.ime = wanted;
+                let frames = encoder.frames(job);
+                for (frame, _) in frames.iter() {
+                    let body = encode(frame).map_err(anyhow::Error::msg)?;
+                    let back = decode(&body).map_err(anyhow::Error::msg)?;
+                    revision += 1;
+                    canvas
+                        .apply(&controller, revision, back)
+                        .map_err(anyhow::Error::msg)?;
+                }
+                Ok::<usize, anyhow::Error>(frames.len())
+            };
+        let caret = Some([10.0, 20.0, 11.0, 34.0]);
+        carry(&mut encoder, &mut canvas, caret, true)?;
+        assert_eq!(canvas.ime(), caret, "the caret arrives with the frame");
+        assert_eq!(
+            carry(&mut encoder, &mut canvas, caret, false)?,
+            0,
+            "the same caret again is not sent"
+        );
+        let moved = Some([30.0, 20.0, 31.0, 34.0]);
+        assert_eq!(
+            carry(&mut encoder, &mut canvas, moved, false)?,
+            1,
+            "a caret that moved is a frame"
+        );
+        assert_eq!(canvas.ime(), moved, "and arrives");
+        assert_eq!(
+            carry(&mut encoder, &mut canvas, None, false)?,
+            1,
+            "a field that lost focus is a frame too"
+        );
+        assert_eq!(canvas.ime(), None, "and the controller forgets the caret");
         Ok(())
     }
 

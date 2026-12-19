@@ -220,6 +220,9 @@ pub struct Lan {
     /// (D856). The listener's sessions have ended by the time they are
     /// put here; a move does it on another thread, hence the lock.
     leftover: Arc<Mutex<Vec<u32>>>,
+    /// The thread tearing the last listener down (L-18): a start waits for
+    /// it, so the port is free by then.
+    tearing_down: Option<std::thread::JoinHandle<()>>,
     clients: Option<Clients>,
     data_dir: PathBuf,
     /// Write the client list to disk (not in screenshot mode).
@@ -268,12 +271,6 @@ struct Teardown {
     leftover: Arc<Mutex<Vec<u32>>>,
 }
 
-impl Teardown {
-    fn finish(self) {
-        drop(self);
-    }
-}
-
 impl Drop for Teardown {
     fn drop(&mut self) {
         if let Some(server) = self.server.take() {
@@ -289,6 +286,34 @@ impl Drop for Teardown {
     }
 }
 
+/// What a revoke goes through.
+enum Revoke {
+    Server(strobe_remote::server::Revoker),
+    Clients(Clients),
+}
+
+/// Runs `work` on a thread of its own, or on this one if none can be made:
+/// what it does may wait on a disk (L-18), and the frame also draws the
+/// output.
+fn off_frame(name: &str, work: impl FnOnce() + Send + 'static) {
+    let work = Arc::new(Mutex::new(Some(work)));
+    let spare = Arc::clone(&work);
+    let spawned = std::thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            let taken = work.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(work) = taken {
+                work();
+            }
+        });
+    if spawned.is_err() {
+        let taken = spare.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(work) = taken {
+            work();
+        }
+    }
+}
+
 impl Lan {
     /// The remote, off, with the command line's address and port.
     pub fn new(data_dir: PathBuf, bind: Option<IpAddr>, port: u16, persist: bool) -> Self {
@@ -297,6 +322,7 @@ impl Lan {
             server: None,
             app_end: None,
             leftover: Arc::default(),
+            tearing_down: None,
             clients: None,
             data_dir,
             persist,
@@ -500,6 +526,7 @@ impl Lan {
         if self.server.is_some() {
             return;
         }
+        self.await_teardown();
         let target = self.target();
         self.start_at(target, report);
     }
@@ -563,7 +590,10 @@ impl Lan {
     }
 
     /// Stops the listener: every phone is dropped at once and the port is
-    /// freed. Stopping a stopped one does nothing.
+    /// freed, on a thread of its own so the frame does not wait for the
+    /// accept thread and the discovery responder to end (L-18). Stopping a
+    /// stopped one does nothing. A start waits for the teardown, and
+    /// [`Self::stop_and_wait`] does too.
     pub fn stop(&mut self) {
         self.retry_at = None;
         self.desktop_at_start = false;
@@ -573,6 +603,7 @@ impl Lan {
         self.desktop_enabled = false;
         // A full desktop grant lasts as long as the switch it was approved
         // under (D275); the server is stopped below, so the list is enough.
+        // That list is in memory only; nothing here reaches the disk.
         if let Some(clients) = &self.clients {
             clients.revoke_desktop();
         }
@@ -581,14 +612,34 @@ impl Lan {
         self.app_end = None;
         self.url.clear();
         self.follows_lan = false;
-        Teardown {
+        let teardown = Teardown {
             server: self.server.take(),
             holds,
             leftover: Arc::clone(&self.leftover),
-        }
-        .finish();
+        };
+        // If no thread can be made, the closure is dropped with the
+        // teardown in it, and dropping stops the server here instead.
+        self.tearing_down = std::thread::Builder::new()
+            .name("strobe-remote-stop".to_string())
+            .spawn(move || drop(teardown))
+            .ok();
         if !self.failed {
             self.note = "Off".to_string();
+        }
+    }
+
+    /// [`Self::stop`], then waits until the listener has ended and its pads
+    /// are handed over: the app's exit, and tests.
+    pub fn stop_and_wait(&mut self) {
+        self.stop();
+        self.await_teardown();
+    }
+
+    /// Waits for the last teardown, if one is running.
+    fn await_teardown(&mut self) {
+        if let Some(handle) = self.tearing_down.take() {
+            // A panic in it already aborted the process in release builds.
+            let _ = handle.join();
         }
     }
 
@@ -619,15 +670,19 @@ impl Lan {
             app_end.desktop.enable(self.desktop_enabled);
         }
         if !self.desktop_enabled {
-            match &self.server {
-                Some(server) => {
-                    server.revoke_desktop();
-                }
-                None => {
-                    if let Some(clients) = &self.clients {
-                        clients.revoke_desktop();
-                    }
-                }
+            let revoke = match (&self.server, &self.clients) {
+                (Some(server), _) => Some(Revoke::Server(server.revoker())),
+                (None, Some(clients)) => Some(Revoke::Clients(clients.clone())),
+                (None, None) => None,
+            };
+            match revoke {
+                Some(Revoke::Server(revoker)) => off_frame("strobe-remote-revoke", move || {
+                    revoker.revoke_desktop();
+                }),
+                Some(Revoke::Clients(clients)) => off_frame("strobe-remote-revoke", move || {
+                    clients.revoke_desktop();
+                }),
+                None => {}
             }
         }
     }
@@ -754,29 +809,41 @@ impl Lan {
         }
     }
 
-    /// Revokes one client, closing its connection if it has one.
+    /// Revokes one client, closing its connection if it has one. The save
+    /// of the client list, which can wait on a slow disk, is on another
+    /// thread (L-18).
     pub fn revoke(&mut self, id: &str) {
-        match &self.server {
-            Some(server) => {
-                server.revoke(id);
-            }
-            None => {
-                self.clients().revoke(id);
+        let id = id.to_string();
+        match self.revoker() {
+            Revoke::Server(revoker) => off_frame("strobe-remote-revoke", move || {
+                revoker.revoke(&id);
+            }),
+            Revoke::Clients(clients) => off_frame("strobe-remote-revoke", move || {
+                clients.revoke(&id);
                 log::info!("remote: client {id} revoked");
-            }
+            }),
         }
     }
 
-    /// Revokes every client.
+    /// Revokes every client, off the frame like [`Self::revoke`].
     pub fn revoke_all(&mut self) {
-        match &self.server {
-            Some(server) => {
-                server.revoke_all();
-            }
-            None => {
-                let count = self.clients().revoke_all();
+        match self.revoker() {
+            Revoke::Server(revoker) => off_frame("strobe-remote-revoke", move || {
+                revoker.revoke_all();
+            }),
+            Revoke::Clients(clients) => off_frame("strobe-remote-revoke", move || {
+                let count = clients.revoke_all();
                 log::info!("remote: all {count} clients revoked");
-            }
+            }),
+        }
+    }
+
+    /// What revokes: the running listener (which also closes connections)
+    /// or, with none, the list alone.
+    fn revoker(&mut self) -> Revoke {
+        match &self.server {
+            Some(server) => Revoke::Server(server.revoker()),
+            None => Revoke::Clients(self.clients()),
         }
     }
 
@@ -893,7 +960,7 @@ mod tests {
         remote.hold_pad(3);
         remote.hold_pad(4);
         remote.let_go_pad(4);
-        lan.stop();
+        lan.stop_and_wait();
         assert!(!lan.running(), "stopped");
         let mut ids = lan.take_pad_releases();
         ids.sort_unstable();
@@ -1023,7 +1090,7 @@ mod tests {
             Some(overdue),
             "a view past the period asked again"
         );
-        lan.stop();
+        lan.stop_and_wait();
         assert!(lan.url.at.is_none(), "stopping forgets the address");
         Ok(())
     }
@@ -1036,8 +1103,8 @@ mod tests {
         assert!(!lan.publish_due(Instant::now()), "nothing to publish to");
         let view = lan.view();
         assert!(!view.running && view.url.is_none(), "{view:?}");
-        lan.stop();
-        lan.stop();
+        lan.stop_and_wait();
+        lan.stop_and_wait();
         assert_eq!(lan.view().note, "Off", "stopping twice is harmless");
     }
 
@@ -1181,7 +1248,7 @@ mod tests {
             AudioStatus::Active,
         );
         assert_eq!(lan.snapshot.remaining_ms, Some(2000), "whole seconds, up");
-        lan.stop();
+        lan.stop_and_wait();
         assert!(!lan.running(), "stopped");
         Ok(())
     }
@@ -1207,7 +1274,7 @@ mod tests {
             lan.desktop().is_some_and(|desktop| desktop.enabled()),
             "and the bridge agrees"
         );
-        lan.stop();
+        lan.stop_and_wait();
         assert!(!lan.desktop_enabled, "stopping switches it off");
         lan.start();
         if lan.running() {
@@ -1216,7 +1283,7 @@ mod tests {
                 "starting again by hand does not turn it back on"
             );
         }
-        lan.stop();
+        lan.stop_and_wait();
         let mut plain = Lan::new(std::env::temp_dir(), None, 0, false);
         assert!(!plain.view().venue, "no trust file, no venue");
         Ok(())
@@ -1280,7 +1347,7 @@ mod tests {
                 .is_some_and(strobe_remote::server::Server::trust_configured),
             "and so is the trust file"
         );
-        lan.stop();
+        lan.stop_and_wait();
 
         let mut typed = Lan::new(std::env::temp_dir(), None, 0, false);
         typed.address = "127.0.0.2".into();
@@ -1293,7 +1360,7 @@ mod tests {
                 Some(old),
                 "an address the operator typed is never changed"
             );
-            typed.stop();
+            typed.stop_and_wait();
         }
         Ok(())
     }
@@ -1379,15 +1446,108 @@ mod tests {
             return Ok(());
         }
         assert!(lan.retry_at.is_none(), "and stops once it works");
-        lan.stop();
+        lan.stop_and_wait();
         // A hand start or stop ends the retrying.
         let mut again = Lan::new(std::env::temp_dir(), None, 0, false);
         again.address = "not an address".into();
         again.start_at_launch(t0);
-        again.stop();
+        again.stop_and_wait();
         again.address = "127.0.0.1".into();
         again.maintain(t0 + LAUNCH_RETRY * 2);
         assert!(!again.running(), "a stopped remote is not restarted");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revoking_returns_while_the_client_list_waits_on_the_disk() -> Result<()> {
+        // L-18: a revoke saves the list, and on a slow disk that waits; the
+        // click that asked for it is on the frame thread. A FIFO where the
+        // save's temporary file goes stands in for a disk that does not
+        // answer, as in the test above.
+        let dir = std::env::temp_dir().join(format!("strobe-lan-revoke-{}", std::process::id()));
+        // Best effort: a leftover from an earlier run.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let mut lan = Lan::new(dir.clone(), None, 0, true);
+        let clients = lan.clients();
+        let (id, _) = clients.pair("iPhone at 192.168.1.23")?;
+        let fifo = dir.join("remote-clients.json.tmp");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|status| status.success());
+        if !made {
+            std::fs::remove_dir_all(&dir)?;
+            return Ok(());
+        }
+        let release = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = std::fs::read(&fifo);
+            })
+        };
+        let started = Instant::now();
+        lan.revoke(&id);
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_secs(1),
+            "revoking waited {waited:?} for the save"
+        );
+        release
+            .join()
+            .map_err(|_| anyhow::anyhow!("the release thread panicked"))?;
+        // Let the revoking threads finish before the directory goes.
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn revoking_with_no_listener_still_removes_the_client() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("strobe-lan-revoke-off-{}", std::process::id()));
+        // Best effort: a leftover from an earlier run.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let mut lan = Lan::new(dir.clone(), None, 0, true);
+        let clients = lan.clients();
+        let (id, _) = clients.pair("iPhone at 192.168.1.23")?;
+        lan.revoke(&id);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !clients.list().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(clients.list().is_empty(), "the client was revoked");
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_phones_taps_read_120_bpm_whatever_their_arrival() -> Result<()> {
+        // L-18: taps 500 ms apart on the phone's clock, arriving with the
+        // jitter of a busy Wi-Fi link, give the tempo the phone tapped.
+        use strobe_audio::analyzer::Analyzer;
+        use strobe_remote::tap::TapClock;
+        let start = Instant::now();
+        let mut clock = TapClock::default();
+        let mut analyzer = Analyzer::new(48_000);
+        let jitter_ms = [3.0, 60.0, 12.0, 95.0, 1.0, 40.0, 70.0, 5.0];
+        for (n, jitter) in jitter_ms.iter().enumerate() {
+            let phone_ms = 20_000.0 + 500.0 * n as f64;
+            let arrived = start + Duration::from_secs_f64((500.0 * n as f64 + jitter) / 1000.0);
+            let at = clock.place(phone_ms, arrived);
+            analyzer.tap(at.duration_since(start).as_secs_f64());
+        }
+        for _ in 0..240 {
+            analyzer.analyze(1.0 / 60.0);
+        }
+        let bpm = analyzer.frame().scalar("syn_BPM").unwrap_or_default();
+        assert!(
+            (bpm - 120.0).abs() < 0.5,
+            "taps 500 ms apart on the phone read 120 BPM, got {bpm}"
+        );
         Ok(())
     }
 }

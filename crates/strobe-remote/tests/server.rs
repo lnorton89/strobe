@@ -2359,6 +2359,70 @@ fn a_slow_reader_keeps_its_session_and_loses_only_preview_frames() -> Result<()>
 }
 
 #[test]
+fn a_reader_that_stops_reading_for_longer_than_the_write_timeout_keeps_its_session() -> Result<()> {
+    use strobe_remote::desktop::{PREVIEW_MAGIC, read_preview};
+    // L-20: a preview write that times out part-way used to end the
+    // session. Now the picture is finished before anything else is written
+    // and the stream stays in step: after a stall of several write
+    // timeouts, everything that arrives is a well-formed frame.
+    let rig = rig_with(
+        Limits {
+            write_timeout: Duration::from_secs(12),
+            ..limits()
+        },
+        Clients::in_memory(),
+    )?;
+    rig.desktop.enable(true);
+    let (_, _, mut ws) = pair_as(&rig, true)?;
+    ws.send(&json!({"type":"desktop_open"}))?;
+    eventually("the lease", || rig.desktop.active())?;
+    ws.send(&json!({"type":"desktop_paint_open"}))?;
+    ws.send(&json!({"type":"desktop_preview","on":true}))?;
+    // The client does not read for 2 s, sixteen times a preview's timeout,
+    // while pictures keep coming.
+    let stall = Instant::now() + Duration::from_secs(4);
+    let mut n = 0_u8;
+    while Instant::now() < stall {
+        let mut jpeg = vec![n % 200; 500 * 1024];
+        jpeg[0] = 0xFF;
+        jpeg[1] = 0xD8;
+        let _ = rig.desktop.publish_preview(&jpeg);
+        n = n.wrapping_add(1);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    ensure!(
+        rig.server.connections().len() == 1,
+        "the host kept a session whose reader stalled"
+    );
+    // Reading again: frames arrive whole, then a last marked picture.
+    let mut last = vec![255; 500 * 1024];
+    last[0] = 0xFF;
+    last[1] = 0xD8;
+    let mut published = false;
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        ensure!(Instant::now() < until, "the last picture never arrived");
+        if !published && rig.desktop.publish_preview(&last) {
+            published = true;
+        }
+        ws.pause = Duration::ZERO;
+        match ws.recv()? {
+            Frame::Binary(bytes) if bytes.starts_with(&PREVIEW_MAGIC) => {
+                let (_, jpeg) = read_preview(&bytes).context("a well-formed preview")?;
+                if jpeg.get(2).copied() == Some(255) {
+                    break;
+                }
+            }
+            Frame::Binary(_) | Frame::Text(_) | Frame::Pong => {}
+            Frame::Close(code) => bail!("the host closed a stalled reader: {code}"),
+            Frame::Eof => bail!("the host dropped a stalled reader"),
+        }
+    }
+    assert!(rig.desktop.active(), "and it still holds the lease");
+    Ok(())
+}
+
+#[test]
 fn connections_beyond_the_limit_are_turned_away() -> Result<()> {
     // Paired clients hold the slots: nobody is unpaired to make room from.
     let rig = rig_with(
@@ -3101,6 +3165,166 @@ fn version_one_traffic_is_byte_for_byte_what_it_was() -> Result<()> {
             r#"{"type":"error","code":"unauthorized","message":"pair this device first"}"#.into()
         ),
         "the D236 error shape"
+    );
+    Ok(())
+}
+
+#[test]
+fn taps_timed_on_the_phone_reach_the_app_with_the_phones_gaps() -> Result<()> {
+    // The phone's clock reads 5 s, 5.5 s, 6 s; the taps arrive with whatever
+    // delay the link gives. The app is told when each happened on its own
+    // clock, 500 ms apart (L-18).
+    capture_logs();
+    let (remote, app_end) = bridge::bridge(8);
+    let clients = Clients::in_memory();
+    let (_, token) = clients.pair("test")?;
+    let server = Server::start(
+        ServerConfig {
+            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            limits: limits(),
+            proxied: None,
+            trust: None,
+            advertise: None,
+        },
+        remote,
+        clients,
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    let host = server.addr().to_string();
+    let mut ws = open_as(server.addr(), &host, Some(&format!("http://{host}")))?;
+    ws.hello()?;
+    ws.send(&json!({"type": "authenticate", "token": token.expose()}))?;
+    ws.until("state")?;
+    for (n, (phone_ms, delay_ms)) in [(5000.0, 30u64), (5500.0, 0), (6000.0, 90)]
+        .into_iter()
+        .enumerate()
+    {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        ws.send(&json!({
+            "type": "command", "request_id": format!("t{n}"), "command": "tap_tempo",
+            "at_ms": phone_ms
+        }))?;
+        // Real arrivals are spaced by the phone's gaps whatever the delays.
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    let mut placed = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while placed.len() < 3 && Instant::now() < deadline {
+        if let Some(incoming) = app_end.next() {
+            placed.extend(incoming.at);
+            incoming.answer(Answer::Accepted);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let [a, b, c] = placed.as_slice() else {
+        anyhow::bail!("three placed taps, got {}", placed.len());
+    };
+    for (gap, what) in [
+        (b.duration_since(*a), "first"),
+        (c.duration_since(*b), "second"),
+    ] {
+        ensure!(
+            (gap.as_secs_f64() - 0.5).abs() < 0.001,
+            "the {what} gap is the phone's 500 ms, got {gap:?}"
+        );
+    }
+    // A negative time is not a time.
+    ws.send(&json!({
+        "type": "command", "request_id": "bad", "command": "tap_tempo", "at_ms": -1.0
+    }))?;
+    let refusal = ws.until("error")?;
+    ensure!(refusal["code"] == "invalid_request", "{refusal}");
+    server.stop();
+    Ok(())
+}
+
+#[test]
+#[ignore = "a measurement: STROBE_IDLE_SECS seconds (600 by default); see docs/BENCHMARKS.md"]
+fn an_idle_drawn_session_costs_almost_nothing() -> Result<()> {
+    // L-22: a session the host draws to, with nothing changing, sees one
+    // keepalive a second from the host and none from the controller. Its
+    // thread should sleep between them. Run with --ignored --nocapture
+    // and sample the process from outside (Get-Process, typeperf).
+    let seconds: u64 = std::env::var("STROBE_IDLE_SECS")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(600);
+    let rig = rig_with(
+        Limits {
+            // Idle timeouts are not what is measured.
+            idle_timeout: Duration::from_secs(3600),
+            ..Limits::default()
+        },
+        Clients::in_memory(),
+    )?;
+    if std::env::var("STROBE_IDLE_CONTROL").is_ok() {
+        // The same process with no session: what the rig's fake app costs.
+        println!(
+            "idle measurement: control, pid {} for {seconds} s",
+            std::process::id()
+        );
+        std::thread::sleep(Duration::from_secs(seconds));
+        return Ok(());
+    }
+    rig.desktop.enable(true);
+    let (_, _, mut ws) = pair_as(&rig, true)?;
+    ws.send(&json!({"type":"desktop_open"}))?;
+    eventually("the lease", || rig.desktop.active())?;
+    ws.send(&json!({"type":"desktop_paint_open"}))?;
+    eventually("a paint stream wanted", || {
+        rig.desktop.paint_generation().is_some()
+    })?;
+    println!(
+        "idle measurement: pid {} for {seconds} s",
+        std::process::id()
+    );
+    let desktop = rig.desktop.clone();
+    let until = Instant::now() + Duration::from_secs(seconds);
+    let woke_before = rig.desktop.wake_count().unwrap_or_default();
+    let host = std::thread::spawn(move || {
+        // The host's keepalive: one small frame a second.
+        let mut sent = 0_u32;
+        while Instant::now() < until {
+            if let Some(generation) = desktop.paint_generation() {
+                let body = [0_u8; 40];
+                if desktop.publish_paint(generation, &body, Default::default()) {
+                    sent += 1;
+                }
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        sent
+    });
+    let mut received = 0_u32;
+    ws.stream
+        .set_read_timeout(Some(Duration::from_millis(1500)))?;
+    while Instant::now() < until + Duration::from_secs(1) {
+        let got = match ws.recv() {
+            Ok(got) => got,
+            // The host stopped publishing at `until`; the last wait runs out.
+            Err(_) if Instant::now() >= until => break,
+            Err(error) => return Err(error),
+        };
+        match got {
+            Frame::Binary(_) => received += 1,
+            Frame::Text(_) | Frame::Pong => {}
+            Frame::Close(code) => bail!("the host closed an idle session: {code}"),
+            Frame::Eof => bail!("the host dropped an idle session"),
+        }
+    }
+    let sent = host
+        .join()
+        .map_err(|_| anyhow!("the host thread panicked"))?;
+    println!("idle measurement: {sent} frames published, {received} received");
+    let woke = rig.desktop.wake_count().unwrap_or_default() - woke_before;
+    println!(
+        "idle measurement: the session thread woke {woke} times in {seconds} s, {:.2} a second",
+        woke as f64 / seconds as f64
+    );
+    ensure!(
+        received + 3 >= sent,
+        "every frame arrived: {received} of {sent}"
     );
     Ok(())
 }

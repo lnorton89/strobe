@@ -64,10 +64,13 @@ use crate::clients::{Device, TrustedRefusal};
 use crate::pairing::{Decision, Origin, Refusal};
 use crate::show::{Act, HostEntry};
 use crate::trust::{Challenge, Verdict};
-use crate::{ClientMessage, ErrorCode, PROTOCOL_VERSION, ServerMessage, decode_client, negotiate};
+use crate::{
+    ClientMessage, ErrorCode, PROTOCOL_VERSION, RemoteCommand, ServerMessage, decode_client,
+    negotiate,
+};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 /// The most scene pictures one connection waits for (D767): about four
@@ -78,8 +81,65 @@ const MAX_PENDING_THUMBS: usize = 96;
 const HOSTS_EVERY: Duration = Duration::from_secs(1);
 
 /// How long a connection taking paint frames (D870) waits on its socket
-/// before it looks for frames to send: at most this much is added to each.
-const PAINT_POLL: Duration = crate::desktop::POLL_ACTIVE;
+/// before it looks for frames to send when no reader thread could be made
+/// for it: at most this much is added to each.
+const FALLBACK_POLL: Duration = crate::desktop::POLL_ACTIVE;
+
+/// The most messages a drawn session's reader thread holds before it waits
+/// for the session to take them.
+const INBOX_MAX: usize = 64;
+
+/// A drawn session's messages, read on a thread of its own so the session
+/// thread can wait for a frame to send or a message to answer at once and
+/// not poll its socket (L-22).
+#[derive(Debug, Default)]
+struct Inbox {
+    items: std::sync::Mutex<std::collections::VecDeque<Result<Message, ws::WsError>>>,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl Inbox {
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::VecDeque<Result<Message, ws::WsError>>> {
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Reads `stream` until the inbox is stopped or the connection ends,
+/// putting each message in the inbox and waking the session.
+fn read_into(
+    mut reader: Reader,
+    mut stream: TcpStream,
+    inbox: &Inbox,
+    wake: &crate::desktop::Wake,
+) {
+    while !inbox.stopped() {
+        if inbox.lock().len() >= INBOX_MAX {
+            // The session is behind: let it catch up before reading more.
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        match reader.read(&mut stream) {
+            Ok(Some(message)) => {
+                inbox.lock().push_back(Ok(message));
+                wake.notify();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                inbox.lock().push_back(Err(error));
+                wake.notify();
+                return;
+            }
+        }
+    }
+}
 
 /// Failed pairing or authentication attempts one connection may make.
 const MAX_FAILURES: u32 = 5;
@@ -436,6 +496,8 @@ struct Session<'a> {
     failures: u32,
     /// Pads this connection holds down (D852), released when it ends.
     held_macros: Vec<u32>,
+    /// Places this phone's timed taps on the host's clock (L-18).
+    tap_clock: crate::tap::TapClock,
     heard: Instant,
     since_auth_wait: Instant,
     sent_revision: Option<u64>,
@@ -449,19 +511,26 @@ struct Session<'a> {
     /// where each picture has their rows (D515).
     controls_asked: bool,
     /// This connection asked for the UI as drawing data (D870): it is
-    /// sent paint frames, and polls its socket often enough to send each
-    /// as it comes rather than at the next tick.
+    /// sent paint frames, and wakes as each is published rather than at the
+    /// next tick.
     paint_open: bool,
-    /// When a changed picture was last sent or a message last came, for
-    /// the idle poll (L-22).
-    active_at: Instant,
-    /// The socket wait now set for a drawn session.
-    polling: Duration,
+    /// Woken when something is published for this connection, or its
+    /// reader thread has a message (L-22).
+    wake: Arc<crate::desktop::Wake>,
+    /// A drawn session's messages and the thread that reads them; before
+    /// the drawing is asked for, the session reads its socket itself.
+    inbox: Option<Arc<Inbox>>,
+    reader_thread: Option<std::thread::JoinHandle<()>>,
     paint_out: Vec<crate::desktop::PaintFrame>,
     /// The scene preview last sent (D878), and the buffer it is built in.
     desk_preview_revision: Option<u64>,
     desk_preview_out: Vec<u8>,
     desk_preview_pace: PreviewPace,
+    /// The preview frame being written and how much of it is out (L-20):
+    /// one that timed out part-way is finished before anything else is
+    /// written, since the stream holds half of it.
+    desk_preview_frame: Vec<u8>,
+    desk_preview_sent: usize,
     /// This connection asked for the performance feed (D567), and the
     /// sample last sent on it.
     perf_open: bool,
@@ -535,6 +604,7 @@ impl<'a> Session<'a> {
             },
             failures: 0,
             held_macros: Vec::new(),
+            tap_clock: crate::tap::TapClock::default(),
             heard: now,
             since_auth_wait: now,
             sent_revision: None,
@@ -544,12 +614,15 @@ impl<'a> Session<'a> {
             banks_sent: Vec::new(),
             controls_asked: false,
             paint_open: false,
-            active_at: Instant::now(),
-            polling: PAINT_POLL,
+            wake: Arc::default(),
+            inbox: None,
+            reader_thread: None,
             paint_out: Vec::new(),
             desk_preview_revision: None,
             desk_preview_out: Vec::new(),
             desk_preview_pace: PreviewPace::default(),
+            desk_preview_frame: Vec::new(),
+            desk_preview_sent: 0,
             perf_open: false,
             perf_revision: None,
             show_watch: None,
@@ -610,13 +683,23 @@ impl<'a> Session<'a> {
         if let Phase::Approval(id) = self.phase {
             self.shared.pairing().forget(id);
         }
+        // A frame half written (L-20) leaves no room for a close frame.
         if let End::Close(code, reason) = end
+            && self.desk_preview_sent == 0
             && ws::write_close(&mut self.stream, code, reason).is_ok()
         {
             linger(&mut self.stream);
         }
         // Closing: a socket already closed by its peer needs no shutdown.
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        // The shutdown ends the reader thread's read at once.
+        if let Some(inbox) = &self.inbox {
+            inbox.stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(handle) = self.reader_thread.take() {
+            // A panic in it already aborted the process in release builds.
+            let _ = handle.join();
+        }
     }
 
     /// One read (or tick), then the timers and the state push.
@@ -633,10 +716,24 @@ impl<'a> Session<'a> {
         if self.shared.revoked(self.conn) {
             return Err(End::Close(close::POLICY, "revoked on the desktop"));
         }
-        match self.reader.read(&mut self.stream) {
+        let read = match &self.inbox {
+            Some(inbox) => {
+                // A drawn session waits here, for a message from the reader
+                // thread or a frame published for it, or a tick for the
+                // timers and the rest of what it pushes.
+                if inbox.lock().is_empty() {
+                    self.wake.wait(self.shared.limits.tick);
+                }
+                inbox
+                    .lock()
+                    .pop_front()
+                    .map_or(Ok(None), |item| item.map(Some))
+            }
+            None => self.reader.read(&mut self.stream),
+        };
+        match read {
             Ok(Some(message)) => {
                 self.heard = Instant::now();
-                self.active_at = self.heard;
                 self.shared.heard(self.conn);
                 if self.spend()? {
                     self.message(message)?;
@@ -656,21 +753,60 @@ impl<'a> Session<'a> {
         }
         self.timers()?;
         self.push_state()?;
-        self.tune_poll();
         Ok(())
     }
 
-    /// A drawn session's socket wait: short while pictures or messages
-    /// move, longer once they have not for half a second (L-22, D945). The
-    /// wait is only how long a frame the app published sits before this
-    /// thread sends it; a message from the controller ends it at once.
-    fn tune_poll(&mut self) {
-        if !self.paint_open {
-            return;
+    /// Moves a drawn session's reading to a thread of its own, once, and
+    /// has the host wake this thread when it publishes for it (L-22). If
+    /// the socket cannot be shared with a thread, the session polls it as
+    /// before.
+    fn start_reader(&mut self) -> Result<(), End> {
+        if self.inbox.is_some() {
+            return Ok(());
         }
-        let want = crate::desktop::poll_for(self.active_at.elapsed());
-        if want != self.polling && self.stream.set_read_timeout(Some(want)).is_ok() {
-            self.polling = want;
+        let tick = self.shared.limits.tick;
+        let set_poll = |stream: &TcpStream, wait: Duration| {
+            if let Err(error) = stream.set_read_timeout(Some(wait)) {
+                log::debug!("remote: poll interval not set: {error}");
+            }
+        };
+        let stream = match self.stream.try_clone() {
+            Ok(stream) => stream,
+            Err(error) => {
+                log::debug!("remote: {}: no second handle ({error}); polling", self.peer);
+                set_poll(&self.stream, FALLBACK_POLL);
+                return Ok(());
+            }
+        };
+        // The read timeout is the socket's, so the reader's wait is set
+        // here: it only has to notice that it should stop.
+        set_poll(&stream, tick);
+        let inbox = Arc::new(Inbox::default());
+        let reader = std::mem::replace(&mut self.reader, Reader::new(0, Vec::new()));
+        let (queue, wake) = (Arc::clone(&inbox), Arc::clone(&self.wake));
+        match std::thread::Builder::new()
+            .name("strobe-remote-read".to_string())
+            .spawn(move || read_into(reader, stream, &queue, &wake))
+        {
+            Ok(handle) => {
+                self.reader_thread = Some(handle);
+                self.inbox = Some(inbox);
+                if !self
+                    .shared
+                    .remote
+                    .desktop
+                    .set_wake(self.conn, Arc::clone(&self.wake))
+                {
+                    log::debug!("remote: {} is not the owner to wake", self.peer);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                // The reader went with the closure; the connection cannot
+                // go on without it.
+                self.gone = Some(format!("no thread for reading: {error}"));
+                Err(End::Gone)
+            }
         }
     }
 
@@ -1236,6 +1372,7 @@ impl<'a> Session<'a> {
         if !self.paint_open {
             return Ok(());
         }
+        self.finish_preview()?;
         let mut frames = std::mem::take(&mut self.paint_out);
         self.shared
             .remote
@@ -1254,9 +1391,6 @@ impl<'a> Session<'a> {
                 result = Err(self.write_failed("a paint frame", &error));
                 break;
             }
-            if frame.bytes.len() > crate::desktop::KEEPALIVE_BYTES {
-                self.active_at = Instant::now();
-            }
             self.desktop_revision = Some(frame.revision);
         }
         frames.clear();
@@ -1271,29 +1405,92 @@ impl<'a> Session<'a> {
         if !self.paint_open || !self.desk_preview_pace.due(Instant::now()) {
             return Ok(());
         }
-        let mut out = std::mem::take(&mut self.desk_preview_out);
-        let taken = self.shared.remote.desktop.take_preview(
-            self.conn,
-            &mut self.desk_preview_revision,
-            &mut out,
-        );
-        let result = if taken {
-            let started = Instant::now();
-            let written = ws::write_binary(&mut self.stream, &out).map_err(|error| {
-                if http::timed_out(&error) {
-                    log::warn!("remote: {} is not reading; dropped", self.peer);
-                }
-                End::Gone
-            });
-            if written.is_ok() {
-                self.desk_preview_pace.wrote(started, started.elapsed());
+        let started = Instant::now();
+        if self.desk_preview_sent == 0 {
+            // Nothing half-written: take the newest picture.
+            let mut out = std::mem::take(&mut self.desk_preview_out);
+            let taken = self.shared.remote.desktop.take_preview(
+                self.conn,
+                &mut self.desk_preview_revision,
+                &mut out,
+            );
+            if taken {
+                ws::binary_frame_into(&mut self.desk_preview_frame, &out);
             }
-            written
-        } else {
-            Ok(())
-        };
-        self.desk_preview_out = out;
-        result
+            self.desk_preview_out = out;
+            if !taken {
+                return Ok(());
+            }
+        }
+        // A short wait, not the session's write timeout: a link that cannot
+        // take a picture in this long is told so by the pacer, and keeps
+        // its session (L-20).
+        // Best effort: without it the picture waits the session's own
+        // timeout, as before.
+        let _ = self
+            .stream
+            .set_write_timeout(Some(PreviewPace::WRITE_TIMEOUT));
+        let written = ws::write_resumable(
+            &mut self.stream,
+            &self.desk_preview_frame,
+            &mut self.desk_preview_sent,
+        );
+        // Best effort, as above.
+        let _ = self
+            .stream
+            .set_write_timeout(Some(self.shared.limits.write_timeout));
+        match written {
+            Ok(true) => {
+                self.desk_preview_sent = 0;
+                self.desk_preview_pace.wrote(started, started.elapsed());
+                Ok(())
+            }
+            Ok(false) if self.desk_preview_sent == 0 => {
+                // Not a byte went out: the picture is dropped at a frame
+                // boundary and the next one is tried after a back-off.
+                log::debug!(
+                    "remote: {} is slow; a preview picture was dropped",
+                    self.peer
+                );
+                self.desk_preview_pace
+                    .wrote(started, PreviewPace::WRITE_TIMEOUT);
+                Ok(())
+            }
+            Ok(false) => {
+                // Part of it is out and cannot be taken back: the rest goes
+                // before anything else (`finish_preview`), and the pacer
+                // slows the pictures meanwhile.
+                self.desk_preview_pace
+                    .wrote(started, PreviewPace::WRITE_TIMEOUT);
+                Ok(())
+            }
+            Err(error) => Err(self.write_failed("a preview", &error)),
+        }
+    }
+
+    /// Finishes a preview picture that timed out part-way (L-20), with the
+    /// session's own write timeout, before another message is written: the
+    /// stream is in the middle of a frame until it is out. A link that
+    /// still does not take it ends the session, as before.
+    fn finish_preview(&mut self) -> Result<(), End> {
+        if self.desk_preview_sent == 0 {
+            return Ok(());
+        }
+        match ws::write_resumable(
+            &mut self.stream,
+            &self.desk_preview_frame,
+            &mut self.desk_preview_sent,
+        ) {
+            Ok(true) => {
+                self.desk_preview_sent = 0;
+                Ok(())
+            }
+            Ok(false) => Err(self.write_failed(
+                "the rest of a preview",
+                &io::Error::from(io::ErrorKind::TimedOut),
+            )),
+            Err(error) => Err(self.write_failed("the rest of a preview", &error)),
+        }
     }
 
     /// Sends the host's controls if a newer publication is out (D513). A
@@ -1324,6 +1521,7 @@ impl<'a> Session<'a> {
 
     /// Writes one message; a write that fails or times out drops the client.
     fn send(&mut self, message: &ServerMessage) -> Result<(), End> {
+        self.finish_preview()?;
         let text = match serde_json::to_string(message) {
             Ok(text) => text,
             Err(error) => {
@@ -1407,10 +1605,13 @@ impl<'a> Session<'a> {
     fn message(&mut self, message: Message) -> Result<(), End> {
         match message {
             Message::Text(text) => self.text(&text),
-            Message::Ping(payload) => match ws::write_pong(&mut self.stream, &payload) {
-                Ok(()) => Ok(()),
-                Err(error) => Err(self.write_failed("a pong", &error)),
-            },
+            Message::Ping(payload) => {
+                self.finish_preview()?;
+                match ws::write_pong(&mut self.stream, &payload) {
+                    Ok(()) => Ok(()),
+                    Err(error) => Err(self.write_failed("a pong", &error)),
+                }
+            }
             Message::Pong => Ok(()),
             // A host's reader refuses a client's binary frame before this
             // (D870); should one get here, it is the same refusal.
@@ -1494,13 +1695,7 @@ impl<'a> Session<'a> {
                         log::info!("remote: {} takes the UI as drawing data (D870)", self.peer);
                     }
                     self.paint_open = true;
-                    // A frame waits at most this long for the socket poll
-                    // that sends it; the tick's 100 ms was most of the lag.
-                    self.active_at = Instant::now();
-                    self.polling = PAINT_POLL;
-                    if let Err(error) = self.stream.set_read_timeout(Some(PAINT_POLL)) {
-                        log::debug!("remote: {}: poll interval not set: {error}", self.peer);
-                    }
+                    self.start_reader()?;
                     self.push_state()
                 } else {
                     self.send(&ServerMessage::error(
@@ -1726,9 +1921,17 @@ impl<'a> Session<'a> {
                 ClientMessage::Command {
                     request_id,
                     command,
+                    at_ms,
                 },
             ) => {
-                let submitted = self.shared.remote.submit(&request_id, command);
+                // A tap of tempo is placed by the phone's own clock (L-18).
+                let at = match (command, at_ms) {
+                    (RemoteCommand::TapTempo, Some(phone_ms)) => {
+                        Some(self.tap_clock.place(phone_ms, Instant::now()))
+                    }
+                    (_, _) => None,
+                };
+                let submitted = self.shared.remote.submit_at(&request_id, command, at);
                 self.answer(request_id, submitted)
             }
             (Phase::Authenticated(_), ClientMessage::Act { request_id, act }) => {
@@ -1958,6 +2161,9 @@ impl PreviewPace {
     const STEP: Duration = Duration::from_millis(100);
     /// Most doublings: 100 ms << 5 is 3.2 s between pictures.
     const MAX_STEPS: u32 = 5;
+    /// How long one picture may take to start going out before it is
+    /// dropped (L-20).
+    const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 
     /// Whether a preview may be sent at `now`.
     fn due(&self, now: Instant) -> bool {

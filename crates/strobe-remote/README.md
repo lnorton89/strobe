@@ -174,16 +174,12 @@ IDs given here; a gap with no ID is by design, with its decision named.
   race a token rotation (backlog L-14, L-15).
 - The phone's lists move under the finger when the show changes, and a
   pairing request is seen only on the Remote page (backlog L-16, L-17).
-- Revoking and stopping run on the frame, a frame can write the state more
-  than once, discovery replies are not fair between askers, and taps are not
-  timed (backlog L-18).
 - The desktop remote is built (D870) and measured on two machines, but the
   cause of two dropped sessions is not named, a second drag after a drag on
   a drawn control row can be swallowed, and the preview's cost on the T480
   and its bandwidth between two machines are unmeasured (backlog L-11,
   L-19, L-20).
-- The controller does not bound everything a host sends it, and the host's
-  cursor, mixed-DPI screens and the number of wake-ups are not handled
-  (backlog L-21, L-22).
+- A CJK input method is untried on a second machine, and text is sharp only
+  between screens of the same scale (backlog L-22, D967).
 - Plain HTTP is for trusted networks only, by design (D252): the page is an
   installable app only through the operator's own HTTPS proxy (D258).
