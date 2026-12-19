@@ -276,6 +276,11 @@ pub enum Act {
         /// which gets only the bounds check.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// The show revision the phone saw the list at (L-16). The host
+        /// refuses the act when the cue list changed after it. Absent from
+        /// an older page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
     },
     /// Load library scene `index`.
     Scene {
@@ -295,6 +300,9 @@ pub enum Act {
     Fav {
         /// An index into [`ShowLists::favs`].
         slot: u32,
+        /// The show revision the phone saw the slots at; see the cue act.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
     },
     /// Press (`down`) or release a pinned macro.
     Macro {
@@ -317,14 +325,14 @@ impl Act {
     /// its own state.
     pub fn valid(&self) -> bool {
         match self {
-            Self::Cue { index, name } => {
+            Self::Cue { index, name, .. } => {
                 (*index as usize) < MAX_CUES && name.as_ref().is_none_or(|n| n.len() <= MAX_LABEL)
             }
             Self::Scene { index, name } => {
                 (*index as usize) < MAX_SCENES && name.as_ref().is_none_or(|n| n.len() <= MAX_LABEL)
             }
             Self::Preset { name } => !name.is_empty() && name.len() <= MAX_LABEL,
-            Self::Fav { slot } => (*slot as usize) < MAX_FAVS,
+            Self::Fav { slot, .. } => (*slot as usize) < MAX_FAVS,
             Self::Macro { .. } => true,
             Self::Meta { value, .. } => value.is_finite() && (0.0..=1.0).contains(value),
         }
@@ -386,6 +394,7 @@ mod tests {
             Act::Cue {
                 index: MAX_CUES as u32,
                 name: None,
+                rev: None,
             },
             Act::Scene {
                 index: 0,
@@ -393,6 +402,7 @@ mod tests {
             },
             Act::Fav {
                 slot: MAX_FAVS as u32,
+                rev: None,
             },
             Act::Preset {
                 name: String::new(),
@@ -415,7 +425,8 @@ mod tests {
             serde_json::from_str::<Act>(r#"{"kind":"cue","index":1,"name":"A"}"#)?,
             Act::Cue {
                 index: 1,
-                name: Some("A".into())
+                name: Some("A".into()),
+                rev: None
             },
             "a newer page names it"
         );

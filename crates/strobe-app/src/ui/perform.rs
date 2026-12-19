@@ -142,6 +142,15 @@ pub fn banners(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
         });
         ui.add_space(SPACE_XS);
     }
+    // A phone or desktop asking to pair is seen in every view (L-17, D944).
+    let on_remote_page = model.ui.panes.shown_in(crate::workspace::Dock::Main)
+        == Some(Pane::Settings)
+        && model.ui.settings.page == super::settings::SettingsPage::Remote;
+    if super::lan::request_notices(ui, theme, &model.lan, on_remote_page, actions) {
+        model
+            .ui
+            .open_settings(super::settings::SettingsPage::Remote);
+    }
     if let Some(hint) = model.drop_hint {
         widgets::banner(ui, theme, Tone::Info, hint, |_| {});
         ui.add_space(SPACE_XS);

@@ -326,6 +326,40 @@ mod tests {
     }
 
     #[test]
+    fn a_lists_message_redraws_only_the_section_that_changed() {
+        // L-16: the page keeps the armed row and the scroll position when a
+        // message differs only in presets, and a cue or favourite act names
+        // the revision the page saw.
+        let render = HTML
+            .split("function renderLists(message)")
+            .nth(1)
+            .and_then(|rest| rest.split("function keepArmed").next())
+            .unwrap_or_default();
+        assert!(
+            !render.contains("armed.cues = -1") && !render.contains("armed.scenes = -1"),
+            "a redraw does not disarm the row the thumb is on"
+        );
+        for needle in [
+            "var presetsChanged",
+            "if (padsChanged) { drawPads(); } else if (presetsChanged) { drawPresets(); }",
+            "if (cuesChanged) { drawCues(first);",
+            "if (scenesChanged) { drawScenes(first);",
+            "keepArmed(\"scenes\"",
+        ] {
+            assert!(render.contains(needle), "renderLists lacks {needle}");
+        }
+        assert!(
+            HTML.contains("scroll && !query"),
+            "the grid scrolls to the playing scene only when asked to"
+        );
+        assert!(
+            HTML.contains("order.rev = showRevision;")
+                && HTML.contains("slot: Number(fav.getAttribute(\"data-fav\")), rev: showRevision"),
+            "cue and favourite acts carry the revision the page saw"
+        );
+    }
+
+    #[test]
     fn faders_share_one_sender_of_eight_messages_a_second() {
         // L-13: two thumbs must not double the rate.
         assert!(HTML.contains("var FADER_MS = 125;"), "eight a second");

@@ -124,14 +124,9 @@ pub fn show(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>, actions: &mu
 /// The requests waiting for Approve or Deny, as banners at the top of the
 /// page, where they cannot be missed.
 fn requests(ui: &mut Ui, theme: &Palette, panel: &LanPanel<'_>, actions: &mut Vec<Action>) {
+    let now = now_secs();
     for request in &panel.view.requests {
-        let desktop = request
-            .label
-            .strip_prefix(strobe_remote::desktop::LABEL_PREFIX);
-        let message = match desktop {
-            Some(who) => format!("{who} wants to control this Strobe, files included."),
-            None => format!("{} wants to control the show.", request.label),
-        };
+        let message = request_words(request, &panel.view.clients, now);
         ui.add_space(theme::SPACE_MD);
         widgets::banner_whole(ui, theme, Tone::Warning, &message, |ui| {
             if widgets::button(ui, theme, None, "Deny").clicked() {
@@ -147,6 +142,121 @@ fn requests(ui: &mut Ui, theme: &Palette, panel: &LanPanel<'_>, actions: &mut Ve
                 });
             }
         });
+    }
+}
+
+/// Now, in seconds since 1970.
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The requests waiting, as notices in whatever view the operator is in
+/// (L-17, D944): Open goes to Settings > Remote, which has the same
+/// request with Approve, and Deny answers it here. Nothing is drawn while
+/// that page is the main view, because it shows them itself.
+pub fn request_notices(
+    ui: &mut Ui,
+    theme: &Palette,
+    panel: &LanPanel<'_>,
+    on_remote_page: bool,
+    actions: &mut Vec<Action>,
+) -> bool {
+    if on_remote_page {
+        return false;
+    }
+    let now = now_secs();
+    let mut open = false;
+    for request in &panel.view.requests {
+        let message = request_words(request, &panel.view.clients, now);
+        widgets::banner_whole(ui, theme, Tone::Warning, &message, |ui| {
+            if widgets::button(ui, theme, None, "Deny").clicked() {
+                actions.push(Action::DecideRemotePairing {
+                    id: request.id,
+                    approve: false,
+                });
+            }
+            if widgets::primary_button(ui, theme, "Open").clicked() {
+                open = true;
+            }
+        });
+        ui.add_space(theme::SPACE_XS);
+    }
+    open
+}
+
+/// What a request says to the operator: who asks, from where, and whether
+/// that name is already paired (L-17). The label is `Ana, iPhone at
+/// 192.168.1.23` for a phone and the desktop prefix then `Name at address`
+/// for a desktop.
+fn request_words(
+    request: &strobe_remote::pairing::Request,
+    clients: &[(ClientInfo, bool)],
+    now: u64,
+) -> String {
+    let (desktop, rest) = match request
+        .label
+        .strip_prefix(strobe_remote::desktop::LABEL_PREFIX)
+    {
+        Some(rest) => (true, rest),
+        None => (false, request.label.as_str()),
+    };
+    let (head, address) = match rest.rsplit_once(" at ") {
+        Some((head, address)) => (head, address.parse::<std::net::IpAddr>().ok()),
+        None => (rest, None),
+    };
+    // A phone's head is `name, platform`; one that paired by code has no
+    // name, only its platform.
+    let name = if desktop {
+        Some(head)
+    } else {
+        head.split_once(", ").map(|(name, _)| name)
+    };
+    let ask = if desktop {
+        format!("{rest} wants to control this Strobe, files included.")
+    } else {
+        format!("{} wants to control the show.", request.label)
+    };
+    let Some(name) = name else {
+        return format!("{ask} New device.");
+    };
+    let wanted = if desktop {
+        Access::Desktop
+    } else {
+        Access::Phone
+    };
+    let same: Vec<&ClientInfo> = clients
+        .iter()
+        .map(|(client, _)| client)
+        .filter(|client| {
+            client.access == wanted
+                && client
+                    .name
+                    .as_deref()
+                    .is_some_and(|known| known.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    if let Some(known) = same
+        .iter()
+        .find(|client| address.is_some() && client.address == address)
+    {
+        return format!(
+            "{ask} Already paired, last seen {}.",
+            ago(known.last_seen, now)
+        );
+    }
+    match same.first() {
+        Some(known) => {
+            let from = known
+                .address
+                .map_or_else(|| "an unknown address".to_string(), |a| a.to_string());
+            format!(
+                "{ask} Warning: a device named {name} is already paired from {from}. If this is \
+                 not that device, deny it."
+            )
+        }
+        None => format!("{ask} New device."),
     }
 }
 
@@ -192,9 +302,7 @@ fn paired(ui: &mut Ui, theme: &Palette, panel: &LanPanel<'_>, actions: &mut Vec<
             });
             return;
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
+        let now = now_secs();
         for (client, connected) in &view.clients {
             let words = DeviceWords::of(client, *connected, now);
             let (icon, word, colour) = if *connected {
@@ -536,5 +644,49 @@ mod tests {
             assert_eq!(ago(NOW - elapsed, NOW), words, "{elapsed} s");
         }
         assert_eq!(ago(NOW + 100, NOW), "just now", "a clock set back");
+    }
+
+    fn request(label: &str) -> strobe_remote::pairing::Request {
+        strobe_remote::pairing::Request {
+            id: 1,
+            label: label.to_string(),
+            since: std::time::Instant::now(),
+            decision: strobe_remote::pairing::Decision::Waiting,
+        }
+    }
+
+    fn paired(name: &str, ip: [u8; 4]) -> (ClientInfo, bool) {
+        (
+            ClientInfo {
+                id: "c00000001".to_string(),
+                label: format!("{name}, iPhone"),
+                name: Some(name.to_string()),
+                platform: Some("iPhone".to_string()),
+                address: Some(std::net::IpAddr::from(ip)),
+                access: Access::Phone,
+                paired_at: 0,
+                last_seen: 1_000 - 600,
+            },
+            false,
+        )
+    }
+
+    #[test]
+    fn a_request_says_whether_its_name_is_paired_and_from_where() {
+        let asking = request("Ana, iPhone at 192.168.1.23");
+        let new = request_words(&asking, &[], 1_000);
+        assert!(new.ends_with("New device."), "no one paired: {new}");
+        let same = request_words(&asking, &[paired("ana", [192, 168, 1, 23])], 1_000);
+        assert!(
+            same.contains("Already paired, last seen 10 minutes ago"),
+            "same name and address: {same}"
+        );
+        let other = request_words(&asking, &[paired("Ana", [192, 168, 1, 99])], 1_000);
+        assert!(
+            other.contains("Warning") && other.contains("192.168.1.99"),
+            "same name from another address warns: {other}"
+        );
+        let code = request_words(&request("iPhone at 192.168.1.23"), &[], 1_000);
+        assert!(code.ends_with("New device."), "a code has no name: {code}");
     }
 }

@@ -44,6 +44,8 @@ pub struct UiHost {
     desktop_bridge: Option<strobe_remote::desktop::Desktop>,
     /// The last pass carried remote desktop input (D275).
     remote_pass: bool,
+    /// The cursor the last pass asked for, for a controller (L-22).
+    cursor: egui::CursorIcon,
     /// A desktop controller takes the UI as drawing data (D870): textures
     /// are kept to a size any controller can load.
     remote_painting: bool,
@@ -81,6 +83,7 @@ impl UiHost {
             desktop_events: Vec::new(),
             desktop_bridge: None,
             remote_pass: false,
+            cursor: egui::CursorIcon::default(),
             remote_painting: false,
         })
     }
@@ -162,10 +165,17 @@ impl UiHost {
                 }
             }
         }
+        self.cursor = platform_output.cursor_icon;
         self.input.handle_platform_output(window, platform_output);
         self.shapes = shapes;
         self.pixels_per_point = pixels_per_point;
         self.textures_delta.append(textures_delta);
+    }
+
+    /// The mouse cursor the last pass asked for, which the desktop paint
+    /// stream carries to a controller (L-22).
+    pub fn cursor_icon(&self) -> egui::CursorIcon {
+        self.cursor
     }
 
     /// Queue translated remote UI input for the next ordinary egui pass.

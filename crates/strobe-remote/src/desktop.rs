@@ -20,6 +20,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 /// Maximum edge events queued, including text. Overflow releases control
 /// instead of silently dropping a key or button release.
@@ -291,6 +292,34 @@ pub fn read_paint(bytes: &[u8]) -> Option<(u64, &[u8])> {
 /// drawing order, so what the host draws over its preview is over it on the
 /// controller too.
 pub const PREVIEW_MAGIC: [u8; 4] = *b"SPV1";
+
+/// How long a drawn session waits on its socket while pictures or input
+/// are moving: the most a published frame waits to be sent (D870).
+pub const POLL_ACTIVE: Duration = Duration::from_millis(4);
+
+/// How long it waits once nothing has moved for [`POLL_QUIET_AFTER`]: a
+/// frame published into a quiet session waits this long at most, and an
+/// idle session wakes sixty times a second, not two hundred and fifty
+/// (L-22, D945). Inbound data never waits: a read returns when it comes.
+pub const POLL_IDLE: Duration = Duration::from_millis(16);
+
+/// How long without a picture that changed or input before the poll is
+/// [`POLL_IDLE`].
+pub const POLL_QUIET_AFTER: Duration = Duration::from_millis(500);
+
+/// The largest body of a paint message that carries nothing: the host's
+/// keepalive, sent once a second to say the picture is current. It does
+/// not count as activity, or the idle poll would never be reached.
+pub const KEEPALIVE_BYTES: usize = 96;
+
+/// The socket wait for a drawn session that has been quiet for `quiet`.
+pub fn poll_for(quiet: Duration) -> Duration {
+    if quiet >= POLL_QUIET_AFTER {
+        POLL_IDLE
+    } else {
+        POLL_ACTIVE
+    }
+}
 
 /// The largest JPEG one preview message may carry. A 384-pixel picture at
 /// quality 70 is a few tens of KiB; this is generous, and far below
@@ -827,6 +856,22 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quiet_drawn_session_polls_slowly_and_a_busy_one_fast() {
+        assert_eq!(poll_for(Duration::ZERO), POLL_ACTIVE, "just now");
+        assert_eq!(
+            poll_for(POLL_QUIET_AFTER - Duration::from_millis(1)),
+            POLL_ACTIVE,
+            "not yet quiet"
+        );
+        assert_eq!(poll_for(POLL_QUIET_AFTER), POLL_IDLE, "quiet");
+        let wakeups = |poll: Duration| Duration::from_secs(1).as_millis() / poll.as_millis();
+        assert!(
+            wakeups(POLL_IDLE) * 3 < wakeups(POLL_ACTIVE),
+            "an idle session wakes a third as often or less"
+        );
+    }
+
     use super::*;
 
     fn set(bank: u64, index: u32, value: f32) -> ControlEdit {

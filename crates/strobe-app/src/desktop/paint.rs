@@ -82,7 +82,7 @@ const MAX_CANVAS_GALLEYS: usize = 4 * MAX_GALLEYS;
 /// one (a test pins `EPAINT_VERSION`). A controller refuses a body of
 /// another format with a message, rather than reading it as something
 /// else.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// The brush key of the host's live scene preview (D878). It is not a
 /// texture the host sends: the controller draws the picture it was sent
@@ -137,6 +137,10 @@ pub(crate) struct Frame {
     pub frees: Vec<u64>,
     /// What the frame draws, or `None` to keep drawing the last.
     pub shapes: Option<Shapes>,
+    /// The mouse cursor the host's UI asked for under its pointer (L-22,
+    /// D945): a text field's I-beam, a splitter's resize arrows, a link's
+    /// hand. Every frame says it, so a keepalive keeps it.
+    pub cursor: egui::CursorIcon,
 }
 
 /// A frame's shapes: all of them, or what changed since the last frame
@@ -341,9 +345,17 @@ pub struct Streamer {
     /// The user texture the host draws its live preview with, while a
     /// controller wants it (D878).
     preview: Option<u64>,
+    /// The cursor the host's UI asked for in this pass (L-22).
+    cursor: egui::CursorIcon,
 }
 
 impl Streamer {
+    /// Names the cursor the host's UI asked for in this pass, which goes
+    /// to a controller in its next frame (L-22, D945).
+    pub fn set_cursor(&mut self, cursor: egui::CursorIcon) {
+        self.cursor = cursor;
+    }
+
     /// Names the texture the host draws its preview with this pass, or none
     /// (D878): shapes that use it go to the controller as the preview's
     /// slot, in their place in the drawing order.
@@ -417,6 +429,7 @@ impl Streamer {
             font_size: ctx.fonts(|fonts| fonts.font_image_resolution()),
             layout,
             preview: self.preview,
+            cursor: self.cursor,
         });
     }
 
@@ -535,6 +548,8 @@ struct Job {
     /// The host's user texture that is its live preview (D878), if a
     /// controller asked for it.
     preview: Option<u64>,
+    /// The cursor the host's UI asked for (L-22).
+    cursor: egui::CursorIcon,
 }
 
 impl Job {
@@ -751,6 +766,8 @@ struct Encoder {
     last_sent: Option<Instant>,
     /// This frame's preview texture (D878).
     preview: Option<u64>,
+    /// The cursor the last frame carried (L-22).
+    cursor: egui::CursorIcon,
 }
 
 impl Encoder {
@@ -758,7 +775,10 @@ impl Encoder {
     /// too many for one; none when nothing changed.
     fn frames(&mut self, job: Job) -> Vec<(Frame, ControlLayout)> {
         self.preview = job.preview;
+        let cursor_moved = self.cursor != job.cursor;
+        self.cursor = job.cursor;
         let mut head = Frame {
+            cursor: job.cursor,
             screen: job.screen,
             pixels_per_point: job.pixels_per_point,
             font_size: job.font_size,
@@ -878,6 +898,7 @@ impl Encoder {
             && head.forget.is_empty()
             && head.frees.is_empty()
             && textures.is_empty()
+            && !cursor_moved
         {
             if self
                 .last_sent
@@ -909,6 +930,7 @@ impl Encoder {
                     textures: std::mem::take(&mut head.textures),
                     frees: Vec::new(),
                     shapes: None,
+                    cursor: head.cursor,
                 };
                 frames.push((carried, ControlLayout::default()));
                 budget = 0;
@@ -928,7 +950,11 @@ impl Encoder {
             return Vec::new();
         }
         self.last_sent = Some(Instant::now());
-        vec![(Frame::default(), ControlLayout::default())]
+        let kept = Frame {
+            cursor: self.cursor,
+            ..Frame::default()
+        };
+        vec![(kept, ControlLayout::default())]
     }
 
     /// Turns one egui shape into pieces.
@@ -1211,9 +1237,17 @@ pub struct Canvas {
     /// The texture the host's preview slot is drawn with, and whether it
     /// is dimmed (D878); none draws the slot as a dark rectangle.
     preview: Option<(TextureId, bool)>,
+    /// The cursor the host's UI asked for, as of the last frame (L-22).
+    cursor: egui::CursorIcon,
 }
 
 impl Canvas {
+    /// The cursor the host's UI asked for under its pointer: what the
+    /// controller shows over the drawing (L-22).
+    pub fn cursor(&self) -> egui::CursorIcon {
+        self.cursor
+    }
+
     /// Whether a frame has arrived to draw.
     pub fn ready(&self) -> bool {
         self.revision.is_some() && self.screen.iter().all(|edge| *edge > 0.0)
@@ -1249,6 +1283,7 @@ impl Canvas {
             self.revision = None;
             self.placed = None;
         }
+        self.cursor = frame.cursor;
         let before = (self.font_size, self.pixels_per_point, self.screen);
         let retextured = !frame.textures.is_empty() || !frame.frees.is_empty();
         for id in frame.forget {
@@ -1693,6 +1728,7 @@ mod tests {
             font_size: ctx.fonts(|fonts| fonts.font_image_resolution()),
             layout: ControlLayout::default(),
             preview: None,
+            cursor: egui::CursorIcon::default(),
         }
     }
 
@@ -1737,6 +1773,63 @@ mod tests {
         assert!(
             text >= 3,
             "the heading, the label and the button's text: {text}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_hosts_cursor_survives_the_wire_and_a_change_alone_is_sent() -> Result<()> {
+        let host = egui::Context::default();
+        let mut encoder = Encoder::default();
+        let controller = controller();
+        let mut canvas = Canvas::default();
+        let mut revision = 0;
+        let mut carry =
+            |encoder: &mut Encoder, canvas: &mut Canvas, wanted: egui::CursorIcon, start: bool| {
+                let output = pass(&host, "Strobe");
+                let mut job = job(&host, &output, 1, start);
+                job.cursor = wanted;
+                let frames = encoder.frames(job);
+                for (frame, _) in frames.iter() {
+                    let body = encode(frame).map_err(anyhow::Error::msg)?;
+                    let back = decode(&body).map_err(anyhow::Error::msg)?;
+                    revision += 1;
+                    canvas
+                        .apply(&controller, revision, back)
+                        .map_err(anyhow::Error::msg)?;
+                }
+                Ok::<usize, anyhow::Error>(frames.len())
+            };
+        carry(&mut encoder, &mut canvas, egui::CursorIcon::Text, true)?;
+        assert_eq!(
+            canvas.cursor(),
+            egui::CursorIcon::Text,
+            "the I-beam arrives with the first frame"
+        );
+        assert_eq!(
+            carry(&mut encoder, &mut canvas, egui::CursorIcon::Text, false)?,
+            0,
+            "the same UI and cursor again is not sent"
+        );
+        assert_eq!(
+            carry(
+                &mut encoder,
+                &mut canvas,
+                egui::CursorIcon::PointingHand,
+                false
+            )?,
+            1,
+            "a new cursor over the same picture is a frame"
+        );
+        assert_eq!(canvas.cursor(), egui::CursorIcon::PointingHand, "the hand");
+        let kept = encoder.keepalive();
+        let (frame, _) = kept
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("no keepalive"))?;
+        assert_eq!(
+            frame.cursor,
+            egui::CursorIcon::PointingHand,
+            "a keepalive does not reset it to an arrow"
         );
         Ok(())
     }

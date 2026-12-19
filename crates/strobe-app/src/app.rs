@@ -5985,6 +5985,7 @@ impl Running {
             presets: session.map(|s| s.preset_names.as_slice()),
             favs: &self.remote.favs,
             macros: &self.remote.engine.macros,
+            sections: self.lan.show_sections(),
         };
         match act_check(act, context) {
             ActPlan::Run(action) => {
@@ -7369,6 +7370,7 @@ impl Running {
         // that asked for it as a slot in the drawing order, so what the host
         // draws over the preview is over it there too (D878).
         streamer.set_preview(preview_slot);
+        streamer.set_cursor(self.stack.ui.cursor_icon());
         let paint_rows = if painting {
             rows.clone()
         } else {

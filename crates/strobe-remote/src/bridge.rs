@@ -116,6 +116,16 @@ pub enum Answer {
     Rejected(String),
 }
 
+/// The show revisions at which a list a phone can act on last changed
+/// (L-16). A presets-only change moves neither, so it never refuses a tap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShowSections {
+    /// The playlist and its cues.
+    pub cues: u64,
+    /// The favourite slots.
+    pub favs: u64,
+}
+
 /// What a queued request asks for: a version 1 command, or an action with
 /// an argument (D763).
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +212,10 @@ struct Shared {
     /// The show's lists and live numbers (D763), each with the revision
     /// that moves only when it changes.
     show: (u64, Arc<ShowLists>),
+    /// The show revision at which the cue list and the favourite slots
+    /// last changed (L-16): an act that names a cue or a slot is stale when
+    /// the revision its phone saw is older.
+    show_sections: ShowSections,
     live: (u64, LiveState),
     /// The newest preview frame (D765): revision, size and base64 JPEG.
     preview: Option<(u64, [u32; 2], Arc<String>)>,
@@ -322,6 +336,7 @@ pub fn bridge(capacity: usize) -> (Remote, AppEnd) {
         snapshot: Snapshot::default(),
         perf: None,
         show: (0, Arc::new(ShowLists::default())),
+        show_sections: ShowSections::default(),
         live: (0, LiveState::default()),
         preview: None,
         thumbs: Thumbs::default(),
@@ -459,6 +474,15 @@ impl Remote {
         (shared.show.0, Arc::clone(&shared.show.1))
     }
 
+    /// The revisions at which the cue list and the favourite slots last
+    /// changed (L-16).
+    pub fn show_sections(&self) -> ShowSections {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .show_sections
+    }
+
     /// The live numbers and their revision (0 until the app publishes).
     pub fn live(&self) -> (u64, LiveState) {
         let shared = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -571,6 +595,16 @@ impl AppEnd {
         self.watchers.preview.load(Ordering::SeqCst) > 0
     }
 
+    /// The revisions at which the cue list and the favourite slots last
+    /// changed (L-16), for refusing an act from a page that has not seen
+    /// the change.
+    pub fn show_sections(&self) -> ShowSections {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .show_sections
+    }
+
     /// Publishes the show's lists, bounded; the revision moves only if they
     /// changed. Returns whether they did.
     pub fn publish_show(&self, lists: ShowLists) -> bool {
@@ -580,6 +614,12 @@ impl AppEnd {
             return false;
         }
         let revision = shared.show.0 + 1;
+        if shared.show.1.cues != lists.cues || shared.show.1.playlist != lists.playlist {
+            shared.show_sections.cues = revision;
+        }
+        if shared.show.1.favs != lists.favs {
+            shared.show_sections.favs = revision;
+        }
         if shared.show.1.scenes != lists.scenes {
             // Indices now name other scenes: every picture is stale.
             let generation = shared.thumbs.generation + 1;
@@ -716,6 +756,40 @@ mod tests {
             None,
             "a picture for the old list lands nowhere"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_presets_change_moves_neither_the_cue_nor_the_favourite_revision() -> Result<()> {
+        use crate::show::Cue;
+        let (remote, app) = bridge(4);
+        let cue = |scene: &str| Cue {
+            section: None,
+            scene: scene.to_string(),
+            length_ms: None,
+        };
+        let base = ShowLists {
+            cues: vec![cue("a"), cue("a")],
+            favs: vec![Some("a".to_string())],
+            ..ShowLists::default()
+        };
+        assert!(app.publish_show(base.clone()), "first");
+        let first = remote.show_sections();
+        let with_presets = ShowLists {
+            presets: vec!["warm".to_string()],
+            ..base.clone()
+        };
+        assert!(app.publish_show(with_presets.clone()), "presets changed");
+        assert_eq!(remote.show().0, 2, "the revision moved");
+        assert_eq!(remote.show_sections(), first, "the cues and favs did not");
+        let fewer = ShowLists {
+            cues: vec![cue("a")],
+            ..with_presets
+        };
+        assert!(app.publish_show(fewer), "a cue was removed");
+        let after = remote.show_sections();
+        assert_eq!(after.cues, 3, "the cue list moved at revision 3");
+        assert_eq!(after.favs, first.favs, "the favs did not");
         Ok(())
     }
 
