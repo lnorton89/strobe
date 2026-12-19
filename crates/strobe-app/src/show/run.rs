@@ -53,7 +53,7 @@
 use super::beat::BeatReader;
 use super::cache::{Progress, SceneCache};
 use super::resolve::{self, Resolved};
-use super::resume::{ResumeWriter, SaveTimer};
+use super::resume::{EndGrace, ResumeWriter, SaveTimer};
 use super::start::{self, Start};
 use super::view::{self, CueRow};
 use super::watch::{self, Watch};
@@ -325,6 +325,10 @@ pub struct Show {
     compiles_baseline: u64,
     runtime_compiles: u64,
     ended_noted: bool,
+    /// Counts down to deleting the resume file after the playlist ended:
+    /// it is kept a while so a stray Next on the last cue can be taken
+    /// back, and a restart in that time still resumes there (P-14).
+    end_grace: EndGrace,
     notice: Option<Notice>,
 }
 
@@ -396,6 +400,7 @@ impl Show {
             compiles_baseline: 0,
             runtime_compiles: 0,
             ended_noted: false,
+            end_grace: EndGrace::default(),
             notice: None,
         };
         show.rebuild_tables(library, None);
@@ -568,6 +573,19 @@ impl Show {
     /// The name of cue `index`'s scene.
     pub fn cue_scene(&self, index: usize) -> Option<&str> {
         self.rows.get(index).map(|row| row.scene.as_str())
+    }
+
+    /// The note on cue `index`, if the playlist gave it one (P-15).
+    pub fn cue_note(&self, index: usize) -> Option<&str> {
+        let row = self.rows.get(index)?;
+        self.playlist
+            .sections
+            .get(row.section)?
+            .cues
+            .get(row.cue)?
+            .note
+            .as_deref()
+            .filter(|note| !note.trim().is_empty())
     }
 
     // ---- loading -----------------------------------------------------------
@@ -979,6 +997,7 @@ impl Show {
         self.resume_in = point;
         self.lenient = true;
         self.ended_noted = false;
+        self.end_grace.cancel();
         self.save.reset();
         // Anything the old cache still holds belongs to scenes the new
         // playlist dropped; it is freed with `old`.
@@ -1180,6 +1199,7 @@ impl Show {
                 // A jump can bring an ended show back; its next end is
                 // noted (and its resume point cleared) again.
                 self.ended_noted = false;
+                self.end_grace.cancel();
                 self.begin_cue(index, env);
                 self.warn_if_deaf(index, env);
             }
@@ -1221,9 +1241,9 @@ impl Show {
                 if !self.ended_noted {
                     self.ended_noted = true;
                     log::info!("playlist: ended");
-                    if let Some(writer) = &self.writer {
-                        writer.clear();
-                    }
+                    // The file stays a few seconds, so Previous after a
+                    // stray Next can take it back (P-14).
+                    self.end_grace.arm();
                     let progress = self.cache.progress();
                     report.notice = Some(
                         unplayable_notice(&self.playlist.name, progress.total, progress.failed)
@@ -1545,6 +1565,11 @@ impl Show {
                 self.runtime_compiles
             );
         }
+        if self.end_grace.tick(f64::from(dt))
+            && let Some(writer) = &self.writer
+        {
+            writer.clear();
+        }
         if let Some(point) = self.save.tick(f64::from(dt), self.clock.resume_point())
             && let Some(writer) = &self.writer
         {
@@ -1656,6 +1681,13 @@ impl Show {
             self.playlist.clone(),
             self.clock.resume_point().or(self.resume_in),
         )
+    }
+
+    /// Hands the resume thread the active scene's control targets (P-12).
+    pub fn save_controls(&self, text: String) {
+        if let Some(writer) = &self.writer {
+            writer.save_controls(text);
+        }
     }
 
     /// Writes the last position and stops the resume thread. Call with the

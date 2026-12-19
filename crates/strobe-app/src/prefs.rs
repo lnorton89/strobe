@@ -178,6 +178,9 @@ pub struct Prefs {
     /// Fades by hand (U-18): how a hand-loaded scene replaces the playing
     /// one, and how long blackout takes.
     pub fades: FadePref,
+    /// The audio input's channels and delay per device, and where the tempo
+    /// comes from (P-20, P-22).
+    pub audio: AudioPref,
     /// Controlling another Strobe (D294): the trust file's path and this
     /// laptop's controller id.
     pub remote: RemotePref,
@@ -257,6 +260,26 @@ pub struct ImportPref {
     /// Leave a feedback buffer at half floats, for a slow machine, where
     /// Shadertoy's own are 32-bit. Off: full precision.
     pub half_precision: bool,
+}
+
+/// What the audio page remembers (P-20, P-22).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioPref {
+    /// [`crate::audio::TempoSource::key`]; empty is the audio.
+    pub tempo_source: String,
+    /// Per device, by [`crate::audio::choice_key`].
+    pub devices: BTreeMap<String, DevicePref>,
+}
+
+/// One audio device's saved channel choice and delay.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicePref {
+    /// `strobe_audio::capture::ChannelPick::key`; empty is all channels.
+    pub channels: String,
+    /// The audio delay in milliseconds.
+    pub delay_ms: u32,
 }
 
 /// Whether the library's scenes are prerendered at launch and when the
@@ -493,6 +516,7 @@ impl Prefs {
             import: ImportPref::default(),
             sharing: SharingPref::default(),
             fades: FadePref::default(),
+            audio: AudioPref::default(),
             remote: RemotePref::default(),
             unknown: toml::Table::new(),
         }

@@ -682,6 +682,11 @@ fn cue_card(
             let placeholder = hint(Field::Media, "the scene's own");
             form::field(ui, theme, &mut draft.media, placeholder, 160.0);
         });
+        // The cue's note, as the playlist file wrote it (P-15). It belongs
+        // to this cue only, so a multi-selection shows none.
+        if single && let Some(note) = show.cue_note(row.index) {
+            card.row(Row::new("Note").description(note), |_ui| {});
+        }
         let after = match &picked {
             Some(name) => format!("Adds {name}, the scene selected in the library."),
             None => "Select a scene in the library to add it after this cue.".to_string(),

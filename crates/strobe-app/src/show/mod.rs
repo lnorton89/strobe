@@ -19,6 +19,7 @@
 //! | [`resolve`] | scene references to folders; control overrides to bank writes |
 //! | [`start`] | wall clock, then resume point, then the first cue |
 //! | [`resume`] | the resume file, written off the frame loop |
+//! | [`controls`] | the active scene's control targets in the resume file (P-12) |
 //! | [`autosave`] | unsaved playlist edits, kept beside the file (D943) |
 //! | [`run`] | [`Show`]: the precompile, the frame, warm-up and transitions |
 //! | [`view`] | timeline rows for the LIST pane |
@@ -30,6 +31,7 @@
 pub mod autosave;
 pub mod beat;
 pub mod cache;
+pub mod controls;
 pub mod edit;
 pub mod generate;
 pub mod paste;

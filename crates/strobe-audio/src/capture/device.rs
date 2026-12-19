@@ -97,6 +97,31 @@ pub enum ChannelPick {
 }
 
 impl ChannelPick {
+    /// The choice as saved in the settings: `all`, `3` (one channel, from
+    /// 1) or `1-2` (a pair, from 1).
+    pub fn key(self) -> String {
+        match self {
+            Self::All => "all".to_string(),
+            Self::One(n) => (u16::from(n) + 1).to_string(),
+            Self::Pair(n) => format!("{}-{}", u16::from(n) + 1, u16::from(n) + 2),
+        }
+    }
+
+    /// The inverse of [`Self::key`]; anything unreadable is `None`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        let key = key.trim();
+        if key == "all" {
+            return Some(Self::All);
+        }
+        if let Some((first, second)) = key.split_once('-') {
+            let first: u8 = first.trim().parse().ok()?;
+            let second: u8 = second.trim().parse().ok()?;
+            return (first >= 1 && second == first.checked_add(1)?).then(|| Self::Pair(first - 1));
+        }
+        let channel: u8 = key.parse().ok()?;
+        channel.checked_sub(1).map(Self::One)
+    }
+
     /// The choice as a number for an atomic.
     pub(crate) fn to_bits(self) -> u32 {
         match self {
@@ -528,6 +553,23 @@ mod tests {
         );
         for pick in [ChannelPick::All, ChannelPick::One(7), ChannelPick::Pair(3)] {
             assert_eq!(ChannelPick::from_bits(pick.to_bits()), pick, "{pick:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_channel_choice_is_saved_as_text_and_read_back() -> Result<()> {
+        for pick in [
+            ChannelPick::All,
+            ChannelPick::One(0),
+            ChannelPick::One(7),
+            ChannelPick::Pair(0),
+            ChannelPick::Pair(6),
+        ] {
+            assert_eq!(ChannelPick::from_key(&pick.key()), Some(pick), "{pick:?}");
+        }
+        for nonsense in ["", "0", "2-5", "x", "1-", "300"] {
+            assert_eq!(ChannelPick::from_key(nonsense), None, "{nonsense:?}");
         }
         Ok(())
     }

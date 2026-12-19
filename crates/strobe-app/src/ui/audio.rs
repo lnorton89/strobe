@@ -23,9 +23,10 @@ use super::form::{self, Row};
 use super::model::{Action, AudioPanel};
 use super::widgets;
 use crate::audio::GAIN;
+use crate::audio::{MAX_DELAY, TempoSource};
 use crate::icon::Icon;
 use crate::palette::Palette;
-use strobe_audio::capture::{DeviceChoice, DeviceInfo, DeviceKind};
+use strobe_audio::capture::{ChannelPick, DeviceChoice, DeviceInfo, DeviceKind};
 
 /// The widest the device picker gets, in points.
 const PICKER_WIDTH: f32 = 240.0;
@@ -38,6 +39,16 @@ pub const REACTIVITY: &str = "Reactivity";
 pub const SPEED: &str = "Audio speed";
 /// The tempo row's title.
 pub const TEMPO: &str = "Tempo";
+/// The channel row's title.
+pub const CHANNELS: &str = "Channels";
+/// The audio delay row's title.
+pub const SYNC: &str = "Audio sync";
+/// The tempo source row's title.
+pub const TEMPO_SOURCE: &str = "Tempo source";
+
+/// How many channels the picker offers: eight covers the interfaces a
+/// laptop show meets.
+const CHANNEL_CHOICES: u8 = 8;
 
 /// Draws the page's groups.
 pub fn show(
@@ -46,6 +57,11 @@ pub fn show(
     audio: &mut AudioPanel<'_>,
     actions: &mut Vec<Action>,
 ) {
+    // The list is read when the page opens, so a device plugged in since
+    // the start is there to pick (P-18).
+    if audio.can_capture && page_opened(ui) {
+        actions.push(Action::RefreshAudioDevices);
+    }
     form::group(ui, theme, "Input", |group| {
         let (icon, word, colour) = if audio.live {
             (Icon::Check, "Listening", theme.success)
@@ -92,6 +108,52 @@ pub fn show(
             });
         });
     });
+    form::group(ui, theme, "Channels and timing", |group| {
+        group.row(
+            Row::new(CHANNELS).description(
+                "Which inputs of the device are heard. A pair on an eight-channel interface \
+                 is not diluted by the six that are silent. Remembered for this device.",
+            ),
+            |ui| {
+                ui.add_enabled_ui(audio.can_capture, |ui| {
+                    let choices = channel_choices();
+                    let options: Vec<(ChannelPick, &str)> = choices
+                        .iter()
+                        .map(|(pick, label)| (*pick, label.as_str()))
+                        .collect();
+                    let mut chosen = audio.channels;
+                    let width = ui.available_width().min(PICKER_WIDTH);
+                    if widgets::select(ui, "audio-channels", CHANNELS, &mut chosen, &options, width)
+                        .changed()
+                    {
+                        actions.push(Action::SetAudioChannels(chosen));
+                    }
+                });
+            },
+        );
+        group.row(
+            Row::new(SYNC).description(
+                "Delays what scenes hear, for a PA that is late or a capture chain that adds \
+                 latency, so the picture lands with the sound. Remembered for this device.",
+            ),
+            |ui| {
+                let mut millis = *audio.delay * 1000.0;
+                let slider = form::slider(
+                    ui,
+                    theme,
+                    SYNC,
+                    &mut millis,
+                    0.0..=MAX_DELAY * 1000.0,
+                    0.0,
+                    (" ms", 0),
+                );
+                if slider.changed() {
+                    *audio.delay = millis / 1000.0;
+                    actions.push(Action::SetAudioDelay(millis / 1000.0));
+                }
+            },
+        );
+    });
     form::group(ui, theme, "Response", |group| {
         group.row(
             Row::new(REACTIVITY)
@@ -112,6 +174,37 @@ pub fn show(
                 }
             },
         );
+        let clock = match (audio.tempo_source, audio.midi_bpm) {
+            (TempoSource::MidiClock, Some(bpm)) => {
+                format!("Following a MIDI clock at {bpm:.1} BPM.")
+            }
+            (TempoSource::MidiClock, None) => {
+                "No MIDI clock is arriving; the tempo is heard in the audio meanwhile.".to_string()
+            }
+            (TempoSource::Audio, Some(bpm)) => {
+                format!("A MIDI clock at {bpm:.1} BPM is arriving; choose it to follow it.")
+            }
+            (TempoSource::Audio, None) => {
+                "Audio or tap: heard in the music, or tapped. A mixer or sequencer that sends MIDI clock can set the beat instead.".to_string()
+            }
+        };
+        group.row(Row::new(TEMPO_SOURCE).description(&clock), |ui| {
+            let options = TempoSource::ALL.map(|source| (source, source.label()));
+            let mut chosen = audio.tempo_source;
+            let width = ui.available_width().min(PICKER_WIDTH);
+            if widgets::select(
+                ui,
+                "tempo-source",
+                TEMPO_SOURCE,
+                &mut chosen,
+                &options,
+                width,
+            )
+            .changed()
+            {
+                actions.push(Action::SetTempoSource(chosen));
+            }
+        });
         let tempo = format!("{:.1} BPM", audio.bpm);
         group.row(
             Row::new(TEMPO)
@@ -131,6 +224,28 @@ pub fn show(
             },
         );
     });
+}
+
+/// Whether the page was not drawn on the frame before: it has just opened.
+fn page_opened(ui: &egui::Ui) -> bool {
+    let id = egui::Id::unique("audio-page-last-drawn");
+    let now = ui.ctx().cumulative_frame_nr();
+    let before = ui.ctx().data_mut(|data| data.get_temp::<u64>(id));
+    ui.ctx().data_mut(|data| data.insert_temp(id, now));
+    before.is_none_or(|last| last + 1 < now)
+}
+
+/// The channel picker's entries: every channel mixed, each channel, each
+/// pair.
+fn channel_choices() -> Vec<(ChannelPick, String)> {
+    let mut entries = vec![(ChannelPick::All, "All channels, mixed".to_string())];
+    for n in 0..CHANNEL_CHOICES {
+        entries.push((ChannelPick::One(n), format!("Input {}", n + 1)));
+    }
+    for n in (0..CHANNEL_CHOICES).step_by(2) {
+        entries.push((ChannelPick::Pair(n), format!("Inputs {}-{}", n + 1, n + 2)));
+    }
+    entries
 }
 
 /// The entries of the picker: the defaults, then every device found.

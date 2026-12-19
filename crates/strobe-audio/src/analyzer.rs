@@ -522,6 +522,18 @@ impl Analyzer {
         self.tempo.nudge(delta);
     }
 
+    /// Holds the tempo at `bpm`, as an outside clock (MIDI clock) gives it,
+    /// until [`Analyzer::clear_manual_tempo`].
+    pub fn set_bpm(&mut self, bpm: f32) {
+        self.tempo.set_manual(bpm);
+    }
+
+    /// Puts the beat grid at `beat_in_bar` (0 to 4) of the nearest bar: an
+    /// outside clock's Start or Song Position (P-20).
+    pub fn sync_beat_in_bar(&mut self, beat_in_bar: f64) {
+        self.grid.set_phase(beat_in_bar);
+    }
+
     /// Hands the tempo back to the automatic estimator.
     pub fn clear_manual_tempo(&mut self) {
         self.tempo.clear_manual();

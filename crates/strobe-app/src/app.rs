@@ -1045,6 +1045,13 @@ struct Running {
     /// When the playlist's unsaved edits are next copied to its autosave
     /// file (D943).
     autosave: show::autosave::Timer,
+    /// The control targets saved with the resume point, put back once when
+    /// the resumed cue's scene is the one they were saved for (P-12).
+    pending_targets: Option<(String, session::Targets)>,
+    /// Seconds to the next copy of the control targets to the resume thread,
+    /// and the text last sent.
+    targets_due: f32,
+    targets_sent: String,
     /// The playlist cue that was current last frame, to notice a change.
     last_cue: Option<usize>,
     /// The output frame count when the show became ready, so a screenshot
@@ -1301,6 +1308,11 @@ impl Running {
         })
         .map_err(|e| format!("Could not start the Shadertoy importer: {e}"))?;
         import.set_half_precision(ui_state.import_half_precision);
+        // The channels and delay saved for the input, and the tempo source.
+        let mut audio = AudioInput::new(cli.audio == AudioArg::Auto)
+            .with_ambient(cli.audio == AudioArg::Ambient)
+            .with_controller(cli.control.is_some());
+        audio.apply_pref(&ui_state.audio);
         let health = vec![Health::Unknown; library.entries.len()];
         // A screenshot or a bench run is not the operator's session.
         let (run_marker, previous) = if cli.screenshot.is_some() {
@@ -1395,6 +1407,9 @@ impl Running {
             pending_restore: None,
             resume_enabled: !cli.no_resume && cli.screenshot.is_none(),
             autosave: show::autosave::Timer::default(),
+            pending_targets: None,
+            targets_due: 5.0,
+            targets_sent: String::new(),
             last_cue: None,
             ready_frames: None,
             last_control_frame: Instant::now(),
@@ -1423,9 +1438,7 @@ impl Running {
             prerender_off_this_run: cli.no_prerender,
             thumbnails: thumbnails::Queue::default(),
             gl_summary,
-            audio: AudioInput::new(cli.audio == AudioArg::Auto)
-                .with_ambient(cli.audio == AudioArg::Ambient)
-                .with_controller(cli.control.is_some()),
+            audio,
             mouse: MouseTracker::default(),
             pointer: crate::pointer::Pointer::default(),
             local_date: LocalDate::from_system(),
@@ -1980,6 +1993,9 @@ impl Running {
             pending_load: None,
             // Its programs died with the lost context.
             loading: None,
+            pending_targets: None,
+            targets_due: 5.0,
+            targets_sent: String::new(),
             last_cue: None,
             ready_frames: None,
             live_stamp: None,
@@ -4036,7 +4052,14 @@ impl Running {
         {
             self.run_marker.cue(live + 1, scene);
         }
-        if let Some(session) = self.stack.session.as_ref() {
+        if let Some(session) = self.stack.session.as_mut() {
+            // The first cue after a resume gets the controls the operator
+            // had left (P-12), if it is the scene they were saved for.
+            if let Some((scene, targets)) = self.pending_targets.take()
+                && scene == session.name
+            {
+                session.restore_control_targets(&targets);
+            }
             self.playing = self
                 .library
                 .entries
@@ -4046,6 +4069,37 @@ impl Running {
             context::set(context::SCENE, &session.name);
         }
         self.scene_loaded_for_perf(now);
+    }
+
+    /// The saved channels and delay of the chosen audio device, made if it
+    /// has none yet (P-22).
+    fn device_pref(&mut self) -> &mut crate::prefs::DevicePref {
+        let key = crate::audio::choice_key(self.audio.choice());
+        self.ui_state.audio.devices.entry(key).or_default()
+    }
+
+    /// Every five seconds, hands the resume thread the active scene's
+    /// control targets if they changed (P-12). The text is built only then.
+    fn save_targets(&mut self, dt: f32) {
+        self.targets_due -= dt;
+        if self.targets_due > 0.0 {
+            return;
+        }
+        self.targets_due = 5.0;
+        let (Some(show), Some(session)) = (self.stack.show.as_ref(), self.stack.session.as_ref())
+        else {
+            return;
+        };
+        if show.ended() || self.pending_targets.is_some() {
+            return;
+        }
+        let Some(text) = show::controls::encode(&session.name, &session.control_targets()) else {
+            return;
+        };
+        if text != self.targets_sent {
+            self.targets_sent.clone_from(&text);
+            show.save_controls(text);
+        }
     }
 
     /// Tells the performance controller a scene went live. A scene that
@@ -4097,6 +4151,9 @@ impl Running {
                 }
                 self.drop_show();
                 let resume = self.resume_point();
+                self.pending_targets = resume.as_ref().and_then(|_| {
+                    show::controls::load(&show::resume::controls_path(&self.data_dir))
+                });
                 self.adopt_playlist_file(path);
                 self.start_show(Some(path.to_path_buf()), playlist, resume);
             }
@@ -4191,6 +4248,9 @@ impl Running {
     fn commit_incoming(&mut self, show: Show, path: &Path) {
         self.drop_show();
         let resume = self.resume_point();
+        self.pending_targets = resume
+            .as_ref()
+            .and_then(|_| show::controls::load(&show::resume::controls_path(&self.data_dir)));
         let writer = self
             .resume_enabled
             .then(|| show::resume::ResumeWriter::start(show::resume::path(&self.data_dir)));
@@ -6295,7 +6355,24 @@ impl Running {
                     self.move_to_monitor(index);
                 }
                 Action::ClearConsole => self.console.clear(),
-                Action::SelectAudioInput(choice) => self.audio.select_device(choice),
+                Action::SelectAudioInput(choice) => {
+                    self.audio.select_device(choice);
+                    // The new device has its own channels and delay.
+                    self.audio.apply_pref(&self.ui_state.audio);
+                }
+                Action::SetAudioChannels(pick) => {
+                    self.audio.set_channels(pick);
+                    self.device_pref().channels = pick.key();
+                }
+                Action::SetAudioDelay(seconds) => {
+                    self.audio.set_delay(seconds);
+                    let millis = (self.audio.delay() * 1000.0).round() as u32;
+                    self.device_pref().delay_ms = millis;
+                }
+                Action::SetTempoSource(source) => {
+                    self.audio.set_tempo_source(source);
+                    self.ui_state.audio.tempo_source = source.key().to_string();
+                }
                 Action::RefreshAudioDevices => self.audio.refresh_devices(),
                 Action::SetReactivity(gain) => self.audio.set_reactivity(gain),
                 Action::SetAudioSpeed(gain) => self.audio.set_speed(gain),
@@ -6562,12 +6639,13 @@ impl Running {
             .playing
             .and_then(|i| entries.get(i))
             .map(|e| e.name.as_str());
-        let (current, next, remaining, held) = match self.stack.show.as_ref() {
+        let (current, next, note, remaining, held) = match self.stack.show.as_ref() {
             Some(show) => {
                 let transport = show_transport(show, playing_name, 0.0, self.blackout);
                 (
                     transport.now,
                     transport.next,
+                    transport.next_note,
                     transport.cue.and_then(|cue| cue.remaining),
                     transport.cue.is_some_and(|cue| cue.held),
                 )
@@ -6576,9 +6654,11 @@ impl Running {
                 playing_name,
                 step.and_then(|i| entries.get(i)).map(|e| e.name.as_str()),
                 None,
+                None,
                 false,
             ),
         };
+        self.lan.set_next_note(note);
         self.lan.publish(
             current,
             next,
@@ -7229,6 +7309,8 @@ impl Running {
         // One run clock for the synthetic track, whatever the scenes'
         // own clocks do (D701).
         self.audio.advance(heard_dt);
+        self.audio.follow_midi_clock(self.remote.midi_clock_bpm());
+        self.audio.sync_beat(self.remote.midi_clock_sync());
         if self.song.step(heard_dt, &mut self.audio) {
             if self.stack.show.is_some() {
                 self.run_show(Show::song_changed);
@@ -7244,6 +7326,7 @@ impl Running {
             self.poll_playlist_file(dt);
             self.autosave_playlist(dt);
             self.sync_playing(started);
+            self.save_targets(dt);
         } else if let Some(session) = self.stack.session.as_mut() {
             let render = session.player.render_size();
             let mouse = self.mouse.uniforms([size.width, size.height], render);
@@ -7957,6 +8040,7 @@ impl Running {
             None => TransportPanel {
                 now: playing_name,
                 next: name_of(next).filter(|_| next != self.playing),
+                next_note: None,
                 cue: None,
                 scene_time,
                 blackout: self.blackout,
@@ -8348,6 +8432,10 @@ fn show_transport<'a>(
     TransportPanel {
         now,
         next,
+        next_note: clock
+            .peek_next()
+            .filter(|_| ready)
+            .and_then(|index| show.cue_note(index)),
         cue,
         scene_time,
         blackout,

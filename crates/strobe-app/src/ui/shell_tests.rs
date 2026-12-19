@@ -1099,6 +1099,7 @@ fn sample_show(library: &Library, shader_cue: bool) -> Result<crate::show::Show>
         cue.settings.duration = Some(DurationSpec::Seconds(180.0));
         // One preset, so a selection with the first cue is mixed (D714).
         cue.preset = (name == "01-scene-0").then(|| "warm".to_string());
+        cue.note = Some("Dim the house".to_string());
         if shader_cue && name == "02-scene-1" {
             cue.settings.transition = Some(strobe_playlist::TransitionSpec {
                 kind: strobe_playlist::TransitionKind::Shader("wipe.glsl".into()),
@@ -1298,6 +1299,7 @@ fn draw_events_with(
     let mut scale = 1.0_f32;
     let mut reactivity = 1.0_f32;
     let mut speed = 1.0_f32;
+    let mut delay = 0.0_f32;
     let mut import_text = String::new();
     let choice = DeviceChoice::DefaultInput;
     let script = scenario.script.map(|kind| {
@@ -1566,6 +1568,7 @@ fn draw_events_with(
             transport: TransportPanel {
                 now: scenario.playing.then_some("01-scene-0"),
                 next: (scenario.scenes > 1).then_some("02-scene-1"),
+                next_note: (scenario.scenes > 1 && scenario.playlist).then_some("Dim the house"),
                 cue: scenario.playlist.then_some(CueTransport {
                     index: 1,
                     total: 3,
@@ -1604,6 +1607,10 @@ fn draw_events_with(
                 speed: &mut speed,
                 bpm: 128.0,
                 input_rms: 0.05,
+                channels: strobe_audio::capture::ChannelPick::All,
+                delay: &mut delay,
+                tempo_source: crate::audio::TempoSource::Audio,
+                midi_bpm: None,
             },
             script: script.as_ref(),
             perf: PerfPanel {
@@ -4093,6 +4100,57 @@ fn the_cue_card_shows_inherited_overridden_and_mixed_fields() -> Result<()> {
     assert!(
         has("Unsaved"),
         "and the unsaved edits are marked: {lines:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn opening_the_audio_page_refreshes_the_device_list_once() -> Result<()> {
+    use crate::ui::settings::SettingsPage;
+    let scenario = Scenario {
+        settings_page: Some(SettingsPage::Audio),
+        audio_capture: true,
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1440.0, 1000.0), 6)?;
+    let refreshes = drawn
+        .all_actions
+        .iter()
+        .filter(|action| matches!(action, Action::RefreshAudioDevices))
+        .count();
+    assert_eq!(
+        refreshes, 1,
+        "the page asks for the list when it opens, and not again while it stays open"
+    );
+    let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
+    for wanted in ["Channels", "Audio sync", "Tempo source"] {
+        assert!(
+            lines.iter().any(|line| line == wanted),
+            "{wanted:?} is drawn: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cues_note_is_drawn_on_its_card_and_beside_next() -> Result<()> {
+    let scenario = Scenario {
+        playlist: true,
+        cue_selected: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    let drawn = draw(scenario, (1440.0, 1600.0), 3)?;
+    let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
+    let notes = lines.iter().filter(|line| *line == "Dim the house").count();
+    assert!(
+        notes >= 2,
+        "the note is drawn on the card and beside NEXT: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line == "Note"),
+        "the card has a Note row: {lines:?}"
     );
     Ok(())
 }

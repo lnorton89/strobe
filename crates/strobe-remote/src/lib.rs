@@ -355,6 +355,11 @@ pub enum ServerMessage {
         current: Option<String>,
         /// Next scene or cue label, if known.
         next: Option<String>,
+        /// The next cue's note, when the playlist gave it one (P-15). Absent
+        /// from the message when there is none, so protocol version 1's
+        /// bytes are unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_note: Option<String>,
         /// Remaining cue duration in milliseconds; absent without a timed cue.
         remaining_ms: Option<u64>,
         /// Whether the active playlist is held.
@@ -710,6 +715,7 @@ mod tests {
             revision: 7,
             current: Some("Aurora".to_owned()),
             next: Some("Orbit".to_owned()),
+            next_note: Some("Dim the house".to_owned()),
             remaining_ms: Some(30_000),
             held: false,
             blackout: true,

@@ -754,6 +754,11 @@ impl Lan {
         app_end.publish(snapshot);
     }
 
+    /// Sets the next cue's note for the next [`Self::publish`] (P-15).
+    pub fn set_next_note(&mut self, note: Option<&str>) {
+        set_name(&mut self.snapshot.next_note, note);
+    }
+
     /// Whether a connected phone has the show surface open (D763).
     pub fn show_wanted(&self) -> bool {
         self.app_end.as_ref().is_some_and(AppEnd::show_wanted)

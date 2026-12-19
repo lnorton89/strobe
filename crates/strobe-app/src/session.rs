@@ -167,9 +167,9 @@ pub enum LoadError {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Targets {
     /// The scene's own controls.
-    scene: Vec<(usize, Values)>,
+    pub(crate) scene: Vec<(usize, Values)>,
     /// The meta controls.
-    meta: Vec<(usize, Values)>,
+    pub(crate) meta: Vec<(usize, Values)>,
 }
 
 /// Every control's target in `bank`, by index; bangs hold no value.
