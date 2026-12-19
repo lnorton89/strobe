@@ -9,10 +9,11 @@
 //! MIDI messages.
 //!
 //! [`parse`] turns the bytes one callback delivers into a [`MidiMessage`].
-//! It knows the five message kinds a show cares about (note on, note off,
-//! control change, pitch bend, program change) and returns `None` for
+//! It knows the seven message kinds a show cares about (note on, note off,
+//! control change, pitch bend, program change, and the two pressure
+//! messages) and returns `None` for
 //! everything else: system real-time (the 24-per-beat clock would flood the
-//! queue), sysex, aftertouch, and the channel-mode controllers 120 to 127
+//! queue), sysex, and the channel-mode controllers 120 to 127
 //! (all notes off and friends, which some controllers send on connect and
 //! which are not a fader). Anything malformed, such as a data byte with its
 //! high bit set or a short message, is also `None`; a device sending noise
@@ -71,6 +72,34 @@ pub enum MidiMessage {
         /// Program number, `0..=127`.
         program: u8,
     },
+    /// Pressure on the whole channel (status `0xD0`), a pad bank's
+    /// aftertouch.
+    ChannelPressure {
+        /// Channel, `0..=15`.
+        channel: u8,
+        /// Pressure, `0..=127`.
+        value: u8,
+    },
+    /// Pressure on one key or pad (status `0xA0`, polyphonic aftertouch).
+    KeyPressure {
+        /// Channel, `0..=15`.
+        channel: u8,
+        /// Note number.
+        note: u8,
+        /// Pressure, `0..=127`.
+        value: u8,
+    },
+    /// What an endless encoder did since the app last looked: the signed
+    /// sum of its clicks. Never parsed from the wire; the hub makes it from
+    /// the control changes of a controller mapped as an encoder (D942).
+    ControlDelta {
+        /// Channel, `0..=15`.
+        channel: u8,
+        /// Controller number, `0..=119`.
+        controller: u8,
+        /// Clicks, positive clockwise.
+        steps: i16,
+    },
 }
 
 impl MidiMessage {
@@ -81,7 +110,10 @@ impl MidiMessage {
             | Self::NoteOff { channel, .. }
             | Self::ControlChange { channel, .. }
             | Self::PitchBend { channel, .. }
-            | Self::ProgramChange { channel, .. } => channel,
+            | Self::ProgramChange { channel, .. }
+            | Self::ChannelPressure { channel, .. }
+            | Self::KeyPressure { channel, .. }
+            | Self::ControlDelta { channel, .. } => channel,
         }
     }
 
@@ -98,6 +130,13 @@ impl MidiMessage {
             } => format!("CC {controller} = {value}  ch {ch}"),
             Self::PitchBend { value, .. } => format!("Pitch bend {value}  ch {ch}"),
             Self::ProgramChange { program, .. } => format!("Program {program}  ch {ch}"),
+            Self::ChannelPressure { value, .. } => format!("Pressure {value}  ch {ch}"),
+            Self::KeyPressure { note, value, .. } => {
+                format!("Note {note} pressure {value}  ch {ch}")
+            }
+            Self::ControlDelta {
+                controller, steps, ..
+            } => format!("CC {controller} {steps:+}  ch {ch}"),
         }
     }
 }
@@ -137,9 +176,18 @@ pub fn parse(bytes: &[u8]) -> Option<MidiMessage> {
                 value,
             })
         }
+        0xA0 => Some(MidiMessage::KeyPressure {
+            channel,
+            note: data_byte(0)?,
+            value: data_byte(1)?,
+        }),
         0xC0 => Some(MidiMessage::ProgramChange {
             channel,
             program: data_byte(0)?,
+        }),
+        0xD0 => Some(MidiMessage::ChannelPressure {
+            channel,
+            value: data_byte(0)?,
         }),
         0xE0 => {
             let lsb = u16::from(data_byte(0)?);
@@ -311,7 +359,7 @@ mod tests {
 
     #[test]
     fn malformed_and_unused_messages_are_dropped_not_guessed() {
-        let bad: [&[u8]; 12] = [
+        let bad: [&[u8]; 13] = [
             &[],
             &[0x90],
             &[0x90, 60],
@@ -321,8 +369,9 @@ mod tests {
             &[0xB0, 21, 0x80],
             &[0xB0, 123, 0],
             &[0xB0, 120, 0],
-            &[0xA0, 60, 10],
-            &[0xD0, 10],
+            &[0xA0, 60],
+            &[0xD0],
+            &[0xD0, 0x80],
             &[0xE0, 0x80, 0],
         ];
         for bytes in bad {
@@ -331,6 +380,27 @@ mod tests {
         assert!(
             parse(&[0xB0, 119, 1]).is_some(),
             "119 is the last real controller"
+        );
+    }
+
+    #[test]
+    fn pressure_messages_parse_with_their_note_and_value() {
+        assert_eq!(
+            parse(&[0xD3, 90]),
+            Some(MidiMessage::ChannelPressure {
+                channel: 3,
+                value: 90
+            }),
+            "channel pressure has one data byte"
+        );
+        assert_eq!(
+            parse(&[0xA1, 60, 12]),
+            Some(MidiMessage::KeyPressure {
+                channel: 1,
+                note: 60,
+                value: 12
+            }),
+            "key pressure names its note"
         );
     }
 

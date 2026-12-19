@@ -58,7 +58,7 @@ use egui::Ui;
 use egui_material3::MaterialNumberField;
 use strobe_io::engine::Armed;
 use strobe_io::target::{Resolution, State};
-use strobe_io::{ButtonMode, Curve, Mapping, OscSettings, Source, Takeover, Target};
+use strobe_io::{ButtonMode, Curve, Encoder, Mapping, OscSettings, Source, Takeover, Target};
 use strobe_scene::control::{ControlBank, ControlKind};
 
 /// Activity lines drawn (the log keeps more).
@@ -1466,6 +1466,49 @@ fn mapping_options(
             fraction(ui, "mapping-threshold", &mut mapping.threshold, 0.05, 0.95);
         },
     );
+    if matches!(mapping.source, Source::MidiCc { .. }) {
+        group.row(
+            Row::new("Knob type").description(
+                "Absolute for a fader or a knob with stops. An endless encoder sends clicks \
+                 left and right instead, in one of three encodings.",
+            ),
+            |ui| {
+                let options: Vec<(Encoder, &str)> =
+                    Encoder::ALL.into_iter().map(|e| (e, e.label())).collect();
+                widgets::select(
+                    ui,
+                    "mapping-encoder",
+                    "Knob type",
+                    &mut mapping.encoder,
+                    &options,
+                    SELECT,
+                );
+            },
+        );
+        if mapping.encoder.is_relative() {
+            group.row(
+                Row::new("Click size")
+                    .description("How much of the control's reach one click moves it."),
+                |ui| {
+                    fraction(ui, "mapping-step", &mut mapping.step, 0.01, 0.25);
+                },
+            );
+        } else {
+            group.toggle(
+                Row::new("14-bit").description(
+                    "Pairs this controller with the one 32 above it for a finer fader.",
+                ),
+                &mut mapping.wide,
+            );
+        }
+    }
+    if matches!(mapping.source, Source::MidiNote { .. }) {
+        group.toggle(
+            Row::new("Velocity")
+                .description("Follow how hard the key was struck instead of pressing a button."),
+            &mut mapping.velocity,
+        );
+    }
 }
 
 // ------------------------------------------------------------ add form

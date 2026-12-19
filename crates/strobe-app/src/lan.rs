@@ -107,6 +107,8 @@ pub fn refusal(command: RemoteCommand, now: Situation) -> Option<&'static str> {
             }
         }
         RemoteCommand::ToggleHold
+        | RemoteCommand::HoldOn
+        | RemoteCommand::HoldOff
         | RemoteCommand::RestartCue
         | RemoteCommand::ExtendCue
         | RemoteCommand::SkipSection => {
@@ -1044,6 +1046,8 @@ mod tests {
         };
         for command in [
             RemoteCommand::ToggleHold,
+            RemoteCommand::HoldOn,
+            RemoteCommand::HoldOff,
             RemoteCommand::RestartCue,
             RemoteCommand::ExtendCue,
             RemoteCommand::SkipSection,

@@ -244,6 +244,13 @@ pub struct Show {
     active_scene: Option<SceneRef>,
     blend: Option<Blend>,
     composited: bool,
+    /// The compositor's target holds the mix of the last frame of a
+    /// transition (D943).
+    mixed: bool,
+    /// The transition now running leaves the mix a cut-short one had
+    /// reached, kept in the compositor, instead of the outgoing scene's
+    /// own picture (D943).
+    from_kept: bool,
     reader: BeatReader,
     /// Breakdowns and drops heard in the audio, for cues that advance on
     /// them (D226).
@@ -321,6 +328,8 @@ impl Show {
             active_scene: None,
             blend: None,
             composited: false,
+            mixed: false,
+            from_kept: false,
             reader: BeatReader::new(),
             structure: EventDetector::default(),
             show_time: SceneClock::at(0.0),
@@ -853,6 +862,8 @@ impl Show {
         if let Some(out) = self.outgoing.take() {
             self.park(out.scene, out.session);
         }
+        self.mixed = false;
+        self.from_kept = false;
         if let Some(warm) = self.warming.take() {
             self.park(warm.scene, warm.session);
         }
@@ -926,6 +937,8 @@ impl Show {
         {
             self.park(out.scene, out.session);
             self.blend = None;
+            self.mixed = false;
+            self.from_kept = false;
         }
         // A scene warmed for a cue the clock no longer goes to next (a jump,
         // a step back or a skip in the last seconds of a cue, or +30 s) would
@@ -1288,8 +1301,20 @@ impl Show {
             }
             return;
         }
-        // A transition that was still running is over.
+        // A transition that was still running is over. Its last mix is kept
+        // and the new transition leaves that, so a Next at 40% of a fade
+        // goes on from the picture on screen instead of popping to the
+        // half-faded scene at full strength (D943).
         if let Some(out) = self.outgoing.take() {
+            if self.mixed {
+                match env.compositor.keep_mix() {
+                    Ok(()) => self.from_kept = true,
+                    Err(error) => {
+                        log::warn!("playlist: could not keep the mix of a cut-short fade: {error}");
+                        self.from_kept = false;
+                    }
+                }
+            }
             self.park(out.scene, out.session);
         }
         // A warmed session was prepared for the cue it was warmed for; a
@@ -1395,13 +1420,19 @@ impl Show {
         ) else {
             return;
         };
+        let from = self
+            .from_kept
+            .then(|| env.compositor.kept_mix())
+            .flatten()
+            .unwrap_or_else(|| out.session.player.output_texture());
         env.compositor.render(
-            out.session.player.output_texture(),
+            from,
             active.player.output_texture(),
             blend,
             progress.progress as f32,
         );
         self.composited = true;
+        self.mixed = true;
     }
 
     /// Per-frame bookkeeping that is not rendering: the compile counter and

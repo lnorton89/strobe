@@ -25,6 +25,12 @@
 //!   new entry rather than folded into the last one, so a CC button's press
 //!   and release (127 then 0) both arrive even if both land within one frame
 //!   (D421).
+//! - **An endless encoder** is the exception to "newest wins" (D942): its
+//!   clicks are changes, so folding one into the last would lose them. A
+//!   controller the app has said is an encoder ([`Hub::set_relative`]) has
+//!   its control changes decoded here and **summed** into one
+//!   [`MidiMessage::ControlDelta`] per source and frame, so ten clicks in
+//!   one frame arrive as ten. Channel and key pressure fold like a fader.
 //! - **Everything else** (notes, program changes, OSC, status reports) keeps
 //!   its order in a channel of [`QUEUE`] events. Faders no longer share it,
 //!   so a flood of them can never fill it and drop a note off.
@@ -43,11 +49,12 @@
 
 use crate::config::{MidiSettings, OscSettings};
 use crate::event::{Event, InputEvent, Status};
+use crate::mapping::Encoder;
 use crate::message::MidiMessage;
 use crate::{listener, midi};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 
 /// How many ordered events the queue holds before it starts dropping.
@@ -64,6 +71,42 @@ enum Continuous {
     Control(u8, u8),
     /// The pitch wheel on a channel.
     Bend(u8),
+    /// Channel pressure on a channel.
+    Pressure(u8),
+    /// Pressure on one note of a channel.
+    KeyPressure(u8, u8),
+}
+
+/// A controller the app maps as an endless encoder (D942).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelativeCc {
+    /// The device, or any device.
+    pub device: Option<String>,
+    /// Channel, `1..=16`, as a mapping's source has it.
+    pub channel: u8,
+    /// Controller number.
+    pub controller: u8,
+    /// How it says left and right.
+    pub encoder: Encoder,
+}
+
+impl RelativeCc {
+    /// The clicks `message` on `device` is, if this entry says it is an
+    /// encoder's.
+    fn clicks(&self, device: &str, message: &MidiMessage) -> Option<(u8, u8, i16)> {
+        let MidiMessage::ControlChange {
+            channel,
+            controller,
+            value,
+        } = *message
+        else {
+            return None;
+        };
+        let same = self.channel == channel + 1
+            && self.controller == controller
+            && self.device.as_deref().is_none_or(|d| d == device);
+        same.then(|| (channel, controller, self.encoder.decode(value)))
+    }
 }
 
 impl Continuous {
@@ -78,9 +121,14 @@ impl Continuous {
                 value,
             } => Some((Self::Control(channel, controller), value >= 64)),
             MidiMessage::PitchBend { channel, .. } => Some((Self::Bend(channel), false)),
+            MidiMessage::ChannelPressure { channel, .. } => Some((Self::Pressure(channel), false)),
+            MidiMessage::KeyPressure { channel, note, .. } => {
+                Some((Self::KeyPressure(channel, note), false))
+            }
             MidiMessage::NoteOn { .. }
             | MidiMessage::NoteOff { .. }
-            | MidiMessage::ProgramChange { .. } => None,
+            | MidiMessage::ProgramChange { .. }
+            | MidiMessage::ControlDelta { .. } => None,
         }
     }
 }
@@ -127,6 +175,7 @@ impl Latest {
             .rev()
             .find(|p| p.source == source && *p.device == **device)
             && newest.high == high
+            && !matches!(newest.message, MidiMessage::ControlDelta { .. })
         {
             newest.message = message;
             return true;
@@ -144,11 +193,43 @@ impl Latest {
     }
 }
 
+impl Latest {
+    /// Adds `steps` clicks of an encoder to the waiting total for `source`
+    /// on `device`, or starts one. `false` when the table is full.
+    fn offer_steps(&mut self, device: &Arc<str>, channel: u8, controller: u8, steps: i16) -> bool {
+        let source = Continuous::Control(channel, controller);
+        if let Some(waiting) = self.pending.iter_mut().rev().find(|p| {
+            p.source == source
+                && *p.device == **device
+                && matches!(p.message, MidiMessage::ControlDelta { .. })
+        }) && let MidiMessage::ControlDelta { steps: total, .. } = &mut waiting.message
+        {
+            *total = total.saturating_add(steps);
+            return true;
+        }
+        if self.pending.len() >= LATEST {
+            return false;
+        }
+        self.pending.push(Pending {
+            device: Arc::clone(device),
+            source,
+            high: false,
+            message: MidiMessage::ControlDelta {
+                channel,
+                controller,
+                steps,
+            },
+        });
+        true
+    }
+}
+
 /// The workers' end of the queues.
 #[derive(Clone)]
 pub(crate) struct Tx {
     queue: SyncSender<Event>,
     latest: Arc<Mutex<Latest>>,
+    relative: Arc<RwLock<Vec<RelativeCc>>>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -157,6 +238,27 @@ impl Tx {
     /// goes to the table of latest values, whose lock [`Hub::drain`] holds
     /// only to move at most [`LATEST`] small entries; nothing else waits.
     pub(crate) fn send(&self, event: Event) {
+        if let Event::Input(InputEvent::Midi { device, message }) = &event
+            && let Some((channel, controller, steps)) = self
+                .relative
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .find_map(|entry| entry.clicks(device, message))
+        {
+            // An encoder's click is a change to add up, not a position to
+            // replace; a value that means "no movement" is nothing.
+            if steps != 0
+                && !self
+                    .latest
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .offer_steps(device, channel, controller, steps)
+            {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
         if let Event::Input(InputEvent::Midi { device, message }) = &event
             && let Some((source, high)) = Continuous::of(message)
         {
@@ -189,6 +291,7 @@ impl Tx {
         let tx = Self {
             queue,
             latest: Arc::new(Mutex::new(Latest::new())),
+            relative: Arc::new(RwLock::new(Vec::new())),
             dropped: Arc::new(AtomicU64::new(0)),
         };
         (tx, events)
@@ -224,6 +327,7 @@ pub(crate) enum MidiControl {
 pub struct Hub {
     events: Receiver<Event>,
     latest: Arc<Mutex<Latest>>,
+    relative: Arc<RwLock<Vec<RelativeCc>>>,
     osc: Sender<OscControl>,
     midi: Sender<MidiControl>,
     dropped: Arc<AtomicU64>,
@@ -239,9 +343,11 @@ impl Hub {
         let (queue, events) = sync_channel(QUEUE);
         let latest = Arc::new(Mutex::new(Latest::new()));
         let dropped = Arc::new(AtomicU64::new(0));
+        let relative = Arc::new(RwLock::new(Vec::new()));
         let tx = Tx {
             queue,
             latest: Arc::clone(&latest),
+            relative: Arc::clone(&relative),
             dropped: Arc::clone(&dropped),
         };
         let (osc_ctl, osc_rx) = channel();
@@ -272,6 +378,7 @@ impl Hub {
         let hub = Self {
             events,
             latest,
+            relative,
             osc: osc_ctl,
             midi: midi_ctl,
             dropped,
@@ -288,6 +395,29 @@ impl Hub {
         // A closed channel means the OSC worker has stopped (shutdown); there
         // is nothing to apply.
         let _ = self.osc.send(OscControl::Bind(addr));
+    }
+
+    /// Says which controllers are endless encoders, so their clicks are
+    /// summed instead of replaced (D942). The app calls it when its
+    /// mappings change; a call that changes nothing costs one comparison.
+    pub fn set_relative(&self, entries: &[RelativeCc]) {
+        let mut current = self
+            .relative
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if current.as_slice() != entries {
+            *current = entries.to_vec();
+        }
+    }
+
+    /// [`Self::set_relative`] from the engine's mappings, doing nothing (and
+    /// allocating nothing) when the hub already has them.
+    pub fn sync_relative(&self, engine: &crate::engine::Engine) {
+        let in_sync =
+            engine.relative_in_sync(&self.relative.read().unwrap_or_else(PoisonError::into_inner));
+        if !in_sync {
+            self.set_relative(&engine.relative_sources());
+        }
     }
 
     /// Applies new MIDI settings.
@@ -492,9 +622,11 @@ mod tests {
         let (queue, events) = sync_channel(capacity);
         let latest = Arc::new(Mutex::new(Latest::new()));
         let dropped = Arc::new(AtomicU64::new(0));
+        let relative = Arc::new(RwLock::new(Vec::new()));
         let tx = Tx {
             queue,
             latest: Arc::clone(&latest),
+            relative: Arc::clone(&relative),
             dropped: Arc::clone(&dropped),
         };
         // The workers' ends are dropped: the hub's shutdown messages then
@@ -504,6 +636,7 @@ mod tests {
         let hub = Hub {
             events,
             latest,
+            relative,
             osc,
             midi,
             dropped,
@@ -540,6 +673,80 @@ mod tests {
                 Event::Input(InputEvent::Osc(_)) | Event::Status(_) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn ten_encoder_clicks_in_one_frame_arrive_as_ten() -> Result<()> {
+        let (tx, mut hub) = rig(16);
+        hub.set_relative(&[RelativeCc {
+            device: None,
+            channel: 1,
+            controller: 16,
+            encoder: Encoder::TwosComplement,
+        }]);
+        let device: Arc<str> = Arc::from("knobs");
+        for _ in 0..10 {
+            midi(&tx, &device, cc(0, 16, 1));
+        }
+        midi(&tx, &device, cc(0, 16, 127));
+        midi(&tx, &device, cc(0, 17, 5));
+        let mut out = Vec::new();
+        hub.drain(100, &mut out);
+        assert_eq!(
+            messages(&out),
+            vec![
+                (
+                    "knobs".to_string(),
+                    MidiMessage::ControlDelta {
+                        channel: 0,
+                        controller: 16,
+                        steps: 9
+                    }
+                ),
+                ("knobs".to_string(), cc(0, 17, 5)),
+            ],
+            "ten right and one left sum to nine; a fader beside it still folds"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pressure_folds_like_a_fader_and_keeps_the_note_of_a_key() -> Result<()> {
+        let (tx, mut hub) = rig(16);
+        let device: Arc<str> = Arc::from("pads");
+        for value in [10, 20, 30] {
+            midi(
+                &tx,
+                &device,
+                MidiMessage::ChannelPressure { channel: 0, value },
+            );
+            midi(
+                &tx,
+                &device,
+                MidiMessage::KeyPressure {
+                    channel: 0,
+                    note: 36,
+                    value,
+                },
+            );
+            midi(
+                &tx,
+                &device,
+                MidiMessage::KeyPressure {
+                    channel: 0,
+                    note: 37,
+                    value: value + 1,
+                },
+            );
+        }
+        let mut out = Vec::new();
+        hub.drain(100, &mut out);
+        assert_eq!(
+            messages(&out).len(),
+            3,
+            "one waiting value for each of three sources: {out:?}"
+        );
+        Ok(())
     }
 
     #[test]

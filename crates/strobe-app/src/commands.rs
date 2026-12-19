@@ -226,6 +226,10 @@ pub enum CommandId {
     PrevScene,
     /// Hold or resume the cue (needs a playlist loaded).
     ToggleHold,
+    /// Hold the cue; already held stays held (D941).
+    HoldOn,
+    /// Release the hold; not held stays not held.
+    HoldOff,
     /// Give the current cue 30 more seconds (needs a playlist).
     ExtendCue,
     /// Start the current cue again (needs a playlist).
@@ -260,10 +264,12 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 17] = [
+    pub const ALL: [CommandId; 19] = [
         Self::PrevScene,
         Self::NextScene,
         Self::ToggleHold,
+        Self::HoldOn,
+        Self::HoldOff,
         Self::ExtendCue,
         Self::RestartCue,
         Self::SkipSection,
@@ -288,6 +294,8 @@ impl CommandId {
             Self::NextScene => "next_scene",
             Self::PrevScene => "prev_scene",
             Self::ToggleHold => "toggle_hold",
+            Self::HoldOn => "hold_on",
+            Self::HoldOff => "hold_off",
             Self::ExtendCue => "extend_cue",
             Self::RestartCue => "restart_cue",
             Self::SkipSection => "skip_section",
@@ -327,6 +335,8 @@ impl CommandId {
             Self::NextScene
             | Self::PrevScene
             | Self::ToggleHold
+            | Self::HoldOn
+            | Self::HoldOff
             | Self::ExtendCue
             | Self::RestartCue
             | Self::SkipSection
@@ -345,6 +355,8 @@ impl CommandId {
             Self::NextScene => "Next scene",
             Self::PrevScene => "Previous scene",
             Self::ToggleHold => "Hold / resume",
+            Self::HoldOn => "Hold on",
+            Self::HoldOff => "Hold off",
             Self::ExtendCue => "Extend cue by 30 s",
             Self::RestartCue => "Restart cue",
             Self::SkipSection => "Skip section",
@@ -368,6 +380,8 @@ impl CommandId {
             Self::NextScene
             | Self::PrevScene
             | Self::ToggleHold
+            | Self::HoldOn
+            | Self::HoldOff
             | Self::ExtendCue
             | Self::RestartCue
             | Self::SkipSection
@@ -406,7 +420,12 @@ impl CommandId {
             Self::TapTempo => Chord::plain(Key::T),
             Self::OpenPalette => Chord::command(Key::Letter('K')),
             Self::ToggleControlsView => Chord::command(Key::Letter('L')),
-            Self::BlackoutOn | Self::BlackoutOff | Self::NewSong | Self::GenerateControls => {
+            Self::HoldOn
+            | Self::HoldOff
+            | Self::BlackoutOn
+            | Self::BlackoutOff
+            | Self::NewSong
+            | Self::GenerateControls => {
                 return None;
             }
         })
@@ -424,6 +443,8 @@ impl CommandId {
             Self::NextScene
             | Self::PrevScene
             | Self::ToggleHold
+            | Self::HoldOn
+            | Self::HoldOff
             | Self::ExtendCue
             | Self::RestartCue
             | Self::SkipSection
@@ -445,7 +466,9 @@ impl CommandId {
     pub fn yields_to_focused_widget(self) -> bool {
         match self {
             Self::NextScene | Self::PrevScene | Self::ToggleHold | Self::SkipSection => true,
-            Self::ExtendCue
+            Self::HoldOn
+            | Self::HoldOff
+            | Self::ExtendCue
             | Self::RestartCue
             | Self::ToggleBlackout
             | Self::BlackoutOn
@@ -762,6 +785,8 @@ mod tests {
         assert_eq!(
             unbound,
             [
+                "hold_on",
+                "hold_off",
                 "blackout_on",
                 "blackout_off",
                 "new_song",

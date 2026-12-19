@@ -125,6 +125,9 @@ pub struct Compositor {
     custom: Vec<Mixer>,
     target: Texture,
     fbo: Framebuffer,
+    /// A copy of the mix, kept when a transition is interrupted (D943).
+    /// Allocated at the first interruption and reused after it.
+    kept: Option<(Texture, Framebuffer)>,
 }
 
 impl Compositor {
@@ -146,6 +149,7 @@ impl Compositor {
             custom: Vec::new(),
             target,
             fbo,
+            kept: None,
         })
     }
 
@@ -187,11 +191,48 @@ impl Compositor {
     /// Allocates nothing and queries nothing: locations were resolved when
     /// the program was linked.
     pub fn render(&self, from: &Texture, to: &Texture, blend: Blend, progress: f32) {
+        self.mix_into(&self.fbo, from, to, blend, progress);
+    }
+
+    /// Copies the frame last mixed into a spare target, which
+    /// [`Self::kept_mix`] then returns. A transition that is cut short by
+    /// the next cue uses it as the picture it leaves, so the screen does not
+    /// jump to the half-faded scene at full strength (D943). The spare is
+    /// allocated the first time and again if the size has changed; the copy
+    /// is one draw.
+    pub fn keep_mix(&mut self) -> Result<(), CompositorError> {
+        let size = self.size();
+        let fits = self
+            .kept
+            .as_ref()
+            .is_some_and(|(texture, _)| [texture.width(), texture.height()] == size);
+        if !fits {
+            self.kept = Some(new_target(&self.gl, size)?);
+        }
+        if let Some((_, fbo)) = &self.kept {
+            self.mix_into(fbo, &self.target, &self.target, Blend::Crossfade, 0.0);
+        }
+        Ok(())
+    }
+
+    /// The frame [`Self::keep_mix`] copied, if one has been.
+    pub fn kept_mix(&self) -> Option<&Texture> {
+        self.kept.as_ref().map(|(texture, _)| texture)
+    }
+
+    fn mix_into(
+        &self,
+        target: &Framebuffer,
+        from: &Texture,
+        to: &Texture,
+        blend: Blend,
+        progress: f32,
+    ) {
         let gl = &self.gl;
         let [width, height] = self.size();
         gl.plain_state();
         gl.bind_vertex_array(&self.vao);
-        gl.bind_framebuffer(Some(&self.fbo));
+        gl.bind_framebuffer(Some(target));
         gl.viewport(width, height);
         let custom = match blend {
             Blend::Custom(handle) => self.custom.get(handle),

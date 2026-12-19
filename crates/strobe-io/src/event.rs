@@ -22,7 +22,11 @@
 //! | Message | Source | Signal |
 //! |---|---|---|
 //! | control change | `MidiCc` | `Analog(value / 127)` |
-//! | note on / off | `MidiNote` | `Button(true / false)` |
+//! | note on | `MidiNote` | `Struck(velocity / 127)` (a button, with its velocity) |
+//! | note off | `MidiNote` | `Button(false)` |
+//! | channel pressure | `MidiPressure` | `Analog(value / 127)` (D942) |
+//! | key pressure | `MidiKeyPressure` | `Analog(value / 127)` (D942) |
+//! | an encoder's clicks | `MidiCc` | `Delta(clicks)` (D942) |
 //! | pitch bend | `MidiPitchBend` | `Analog(value / 16383)` |
 //! | program change | `MidiProgram` | `Button(true)` |
 //! | OSC float, double | `Osc` | `Analog(x)` clamped to 0..1 |
@@ -158,6 +162,12 @@ pub enum Signal {
     Analog(f32),
     /// A button going down (`true`) or up.
     Button(bool),
+    /// A pad or key going down, with how hard, `0..=1` (D942). A mapping
+    /// that is not in velocity mode treats it as `Button(true)`.
+    Struck(f32),
+    /// What an endless encoder did: the signed number of clicks since the
+    /// last message, summed in the hub (D942).
+    Delta(f32),
 }
 
 /// Where a message came from, or which messages a mapping answers to.
@@ -191,6 +201,24 @@ pub enum Source {
         device: Option<String>,
         /// Channel, `1..=16`.
         channel: u8,
+    },
+    /// Pressure on a whole channel (channel aftertouch).
+    MidiPressure {
+        /// The device, or any device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// Channel, `1..=16`.
+        channel: u8,
+    },
+    /// Pressure on one key or pad (polyphonic aftertouch).
+    MidiKeyPressure {
+        /// The device, or any device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// Channel, `1..=16`.
+        channel: u8,
+        /// Note number.
+        note: u8,
     },
     /// One program number (a patch-change button).
     MidiProgram {
@@ -231,13 +259,48 @@ impl Source {
                         },
                         Signal::Analog(f32::from(value) / 127.0),
                     ),
-                    MidiMessage::NoteOn { channel, note, .. } => (
+                    MidiMessage::NoteOn {
+                        channel,
+                        note,
+                        velocity,
+                    } => (
                         Self::MidiNote {
                             device,
                             channel: channel + 1,
                             note,
                         },
-                        Signal::Button(true),
+                        Signal::Struck(f32::from(velocity) / 127.0),
+                    ),
+                    MidiMessage::ChannelPressure { channel, value } => (
+                        Self::MidiPressure {
+                            device,
+                            channel: channel + 1,
+                        },
+                        Signal::Analog(f32::from(value) / 127.0),
+                    ),
+                    MidiMessage::KeyPressure {
+                        channel,
+                        note,
+                        value,
+                    } => (
+                        Self::MidiKeyPressure {
+                            device,
+                            channel: channel + 1,
+                            note,
+                        },
+                        Signal::Analog(f32::from(value) / 127.0),
+                    ),
+                    MidiMessage::ControlDelta {
+                        channel,
+                        controller,
+                        steps,
+                    } => (
+                        Self::MidiCc {
+                            device,
+                            channel: channel + 1,
+                            controller,
+                        },
+                        Signal::Delta(f32::from(steps)),
                     ),
                     MidiMessage::NoteOff { channel, note } => (
                         Self::MidiNote {
@@ -331,6 +394,28 @@ impl Source {
                 },
             ) => ca == cb && devices(da, db),
             (
+                Self::MidiPressure {
+                    device: da,
+                    channel: ca,
+                },
+                Self::MidiPressure {
+                    device: db,
+                    channel: cb,
+                },
+            ) => ca == cb && devices(da, db),
+            (
+                Self::MidiKeyPressure {
+                    device: da,
+                    channel: ca,
+                    note: na,
+                },
+                Self::MidiKeyPressure {
+                    device: db,
+                    channel: cb,
+                    note: nb,
+                },
+            ) => ca == cb && na == nb && devices(da, db),
+            (
                 Self::MidiProgram {
                     device: da,
                     channel: ca,
@@ -347,6 +432,8 @@ impl Source {
                 Self::MidiCc { .. }
                 | Self::MidiNote { .. }
                 | Self::MidiPitchBend { .. }
+                | Self::MidiPressure { .. }
+                | Self::MidiKeyPressure { .. }
                 | Self::MidiProgram { .. }
                 | Self::Osc { .. },
                 _,
@@ -361,6 +448,8 @@ impl Source {
             Self::MidiCc { device, .. }
             | Self::MidiNote { device, .. }
             | Self::MidiPitchBend { device, .. }
+            | Self::MidiPressure { device, .. }
+            | Self::MidiKeyPressure { device, .. }
             | Self::MidiProgram { device, .. } => device.as_deref(),
             Self::Osc { .. } => None,
         }
@@ -373,6 +462,8 @@ impl Source {
             Self::MidiCc { device, .. }
             | Self::MidiNote { device, .. }
             | Self::MidiPitchBend { device, .. }
+            | Self::MidiPressure { device, .. }
+            | Self::MidiKeyPressure { device, .. }
             | Self::MidiProgram { device, .. } => *device = None,
             Self::Osc { .. } => {}
         }
@@ -386,6 +477,8 @@ impl Source {
             Self::MidiCc { device, .. }
             | Self::MidiNote { device, .. }
             | Self::MidiPitchBend { device, .. }
+            | Self::MidiPressure { device, .. }
+            | Self::MidiKeyPressure { device, .. }
             | Self::MidiProgram { device, .. } => *device = Some(key.to_string()),
             Self::Osc { .. } => {}
         }
@@ -407,6 +500,10 @@ impl Source {
             } => format!("CC {controller} ch {channel}"),
             Self::MidiNote { channel, note, .. } => format!("Note {note} ch {channel}"),
             Self::MidiPitchBend { channel, .. } => format!("Pitch bend ch {channel}"),
+            Self::MidiPressure { channel, .. } => format!("Pressure ch {channel}"),
+            Self::MidiKeyPressure { channel, note, .. } => {
+                format!("Pressure note {note} ch {channel}")
+            }
             Self::MidiProgram {
                 channel, program, ..
             } => format!("Program {program} ch {channel}"),
@@ -422,6 +519,8 @@ impl Source {
             Self::MidiCc { controller, .. } => format!("CC {controller}"),
             Self::MidiNote { note, .. } => format!("Note {note}"),
             Self::MidiPitchBend { .. } => "Bend".to_string(),
+            Self::MidiPressure { .. } => "Press".to_string(),
+            Self::MidiKeyPressure { note, .. } => format!("Press {note}"),
             Self::MidiProgram { program, .. } => format!("PC {program}"),
             Self::Osc { address } => address.clone(),
         }
@@ -483,7 +582,11 @@ mod tests {
             channel: 9,
             note: 36,
         }));
-        assert_eq!(on.map(|(_, s)| s), Some(Signal::Button(true)), "note on");
+        assert_eq!(
+            on.map(|(_, s)| s),
+            Some(Signal::Struck(100.0 / 127.0)),
+            "note on keeps its velocity"
+        );
         assert_eq!(off.map(|(_, s)| s), Some(Signal::Button(false)), "note off");
         let program = Source::of(&midi(MidiMessage::ProgramChange {
             channel: 0,

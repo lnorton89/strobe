@@ -23,6 +23,12 @@
 //!   follows the button, on while it is held.
 //! - **`takeover`**: [`Takeover::Pickup`] for a fader, so it does not make
 //!   the control jump (see [`crate::takeover`]).
+//! - **`encoder`**, **`step`**, **`wide`** and **`velocity`** (D942):
+//!   a CC from an endless encoder is a relative change, not a position
+//!   ([`Encoder`]); each click moves the control `step` of its reach. A
+//!   `wide` CC mapping is a 14-bit pair, the controller and the one 32
+//!   above it. A `velocity` note mapping follows how hard the key was
+//!   struck instead of pressing.
 //! - **`threshold`**: where an analog source counts as "pressed" when it
 //!   drives a button-like target (a command, a bang, a toggle). It releases
 //!   [`HYSTERESIS`] below, so a shaky fader at the line does not machine-gun.
@@ -61,9 +67,83 @@ impl ButtonMode {
     }
 }
 
+/// How a CC source says "one click left or right" (D942).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Encoder {
+    /// Not an encoder: the value is a position.
+    #[default]
+    Absolute,
+    /// `1..=63` clockwise, `127` down to `65` anticlockwise (`127` is -1).
+    TwosComplement,
+    /// Bit 6 is the direction, the low six bits the count (`1` is +1, `65`
+    /// is -1).
+    SignBit,
+    /// 64 is still; above it clockwise, below it anticlockwise (`65` is
+    /// +1, `63` is -1).
+    BinaryOffset,
+}
+
+impl Encoder {
+    /// Every mode, for a picker.
+    pub const ALL: [Self; 4] = [
+        Self::Absolute,
+        Self::TwosComplement,
+        Self::SignBit,
+        Self::BinaryOffset,
+    ];
+
+    /// The mode's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Absolute => "Absolute",
+            Self::TwosComplement => "Relative (two's complement)",
+            Self::SignBit => "Relative (sign bit)",
+            Self::BinaryOffset => "Relative (binary offset)",
+        }
+    }
+
+    /// The clicks a CC value stands for; `0` for [`Self::Absolute`] and for
+    /// the value that means "no movement".
+    pub fn decode(self, value: u8) -> i16 {
+        let value = i16::from(value & 0x7F);
+        match self {
+            Self::Absolute => 0,
+            Self::TwosComplement => {
+                if value < 64 {
+                    value
+                } else {
+                    value - 128
+                }
+            }
+            Self::SignBit => {
+                let count = value & 0x3F;
+                if value & 0x40 == 0 { count } else { -count }
+            }
+            Self::BinaryOffset => value - 64,
+        }
+    }
+
+    /// Whether this is not [`Self::Absolute`].
+    pub fn is_relative(self) -> bool {
+        self != Self::Absolute
+    }
+}
+
+/// How much of a control's reach one encoder click moves it.
+pub const DEFAULT_STEP: f32 = 0.01;
+
+/// The controller a 14-bit value's least significant byte comes on, given
+/// its most significant one (`0..=31`).
+pub const LSB_OFFSET: u8 = 32;
+
 /// What a mapping remembers between messages.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Runtime {
+    /// A 14-bit pair's most significant byte, as last seen.
+    pub msb: u8,
+    /// A 14-bit pair's least significant byte, as last seen.
+    pub lsb: u8,
     /// The source is currently down.
     pub down: bool,
     /// A toggled button's latched state, for a mapping to a slider.
@@ -95,6 +175,9 @@ impl Runtime {
         let was = self.down;
         let (now, again) = match signal {
             Signal::Button(down) => (down, down && was),
+            // A struck key is a press, and a click to the right is one.
+            Signal::Struck(_) => (true, was),
+            Signal::Delta(clicks) => (clicks > 0.0, clicks > 0.0),
             Signal::Analog(x) => {
                 let now = if was {
                     x >= threshold - HYSTERESIS
@@ -141,6 +224,19 @@ pub struct Mapping {
     /// Where an analog source counts as pressed.
     #[serde(default = "half")]
     pub threshold: f32,
+    /// A CC from an endless encoder: how it says left and right (D942).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub encoder: Encoder,
+    /// How much of the control's reach one encoder click moves it.
+    #[serde(default = "default_step", skip_serializing_if = "is_default_step")]
+    pub step: f32,
+    /// A CC pair read as one 14-bit value: the source is the most
+    /// significant controller (`0..=31`), the one 32 above it the least.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub wide: bool,
+    /// A note read as how hard it was struck, not as a button (D942).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub velocity: bool,
     /// Switched on.
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -155,6 +251,18 @@ fn full_range() -> [f32; 2] {
 
 fn half() -> f32 {
     0.5
+}
+
+fn default_step() -> f32 {
+    DEFAULT_STEP
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+fn is_default_step(step: &f32) -> bool {
+    *step == DEFAULT_STEP
 }
 
 fn yes() -> bool {
@@ -172,6 +280,10 @@ impl PartialEq for Mapping {
             && self.button == other.button
             && self.takeover == other.takeover
             && self.threshold == other.threshold
+            && self.encoder == other.encoder
+            && self.step == other.step
+            && self.wide == other.wide
+            && self.velocity == other.velocity
             && self.enabled == other.enabled
     }
 }
@@ -189,6 +301,10 @@ impl Mapping {
             button: ButtonMode::Toggle,
             takeover: Takeover::Pickup,
             threshold: half(),
+            encoder: Encoder::Absolute,
+            step: DEFAULT_STEP,
+            wide: false,
+            velocity: false,
             enabled: true,
             runtime: Runtime::default(),
         }
@@ -204,6 +320,7 @@ impl Mapping {
             button: self.button,
             takeover: self.takeover,
             threshold: self.threshold,
+            step: self.step,
             stateless: false,
         }
     }
@@ -213,6 +330,63 @@ impl Mapping {
     /// further (a macro's), as `[low, high]` fractions.
     pub fn shape(&self, travel: f32, outer: Option<[f32; 2]>) -> f32 {
         self.cfg().shape(travel, outer)
+    }
+
+    /// The signal this mapping makes of what `source` said, or `None` when
+    /// the message is not one it answers to (D942).
+    ///
+    /// A mapping answers to its own source. A 14-bit one also answers to
+    /// the controller 32 above it, and joins the two bytes it has seen. An
+    /// encoder mapping turns a position into clicks. A velocity mapping
+    /// turns a struck note into a position and ignores its release.
+    pub fn incoming(&mut self, source: &Source, signal: Signal) -> Option<Signal> {
+        if self.wide {
+            return self.incoming_wide(source, signal);
+        }
+        if !self.source.matches(source) {
+            return None;
+        }
+        Some(match signal {
+            Signal::Analog(x) if self.encoder.is_relative() => {
+                match self.encoder.decode(seven_bit(x)) {
+                    0 => return None,
+                    clicks => Signal::Delta(f32::from(clicks)),
+                }
+            }
+            Signal::Struck(v) if self.velocity => Signal::Analog(v),
+            Signal::Button(false) if self.velocity => return None,
+            Signal::Struck(_) => Signal::Button(true),
+            Signal::Analog(_) | Signal::Button(_) | Signal::Delta(_) => signal,
+        })
+    }
+
+    fn incoming_wide(&mut self, source: &Source, signal: Signal) -> Option<Signal> {
+        let Signal::Analog(x) = signal else {
+            return None;
+        };
+        let Source::MidiCc {
+            device,
+            channel,
+            controller,
+        } = &self.source
+        else {
+            return None;
+        };
+        let raw = seven_bit(x);
+        let least = Source::MidiCc {
+            device: device.clone(),
+            channel: *channel,
+            controller: controller.saturating_add(LSB_OFFSET),
+        };
+        if self.source.matches(source) {
+            self.runtime.msb = raw;
+        } else if least.matches(source) {
+            self.runtime.lsb = raw;
+        } else {
+            return None;
+        }
+        let value = (u16::from(self.runtime.msb) << 7) | u16::from(self.runtime.lsb);
+        Some(Signal::Analog(f32::from(value) / 16383.0))
     }
 
     /// A one-line summary for a row: `CC 21 ch 1 -> speed`.
@@ -236,6 +410,8 @@ pub struct Cfg {
     pub takeover: Takeover,
     /// See [`Mapping::threshold`].
     pub threshold: f32,
+    /// See [`Mapping::step`].
+    pub step: f32,
     /// No memory between messages: a toggle follows the level of every
     /// message instead of waiting for an edge. The built-in OSC addresses
     /// work this way, since they have no mapping to remember anything.
@@ -291,6 +467,17 @@ impl Cfg {
         let travel = self.curve.inverse(y);
         Some(if self.invert { 1.0 - travel } else { travel })
     }
+}
+
+/// A `0..=1` position as the `0..=127` CC value it came from.
+fn seven_bit(x: f32) -> u8 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=127 first"
+    )]
+    let value = (clamp01(x) * 127.0).round() as u8;
+    value
 }
 
 fn clamp01(x: f32) -> f32 {

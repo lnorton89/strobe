@@ -252,6 +252,12 @@ pub enum RemoteCommand {
     PrevScene,
     /// Toggle hold/resume on an active playlist.
     ToggleHold,
+    /// Hold the cue; already held stays held. A phone sends this or
+    /// `HoldOff` by the state it shows, so two phones, or a tap delivered
+    /// late, cannot undo each other (D941).
+    HoldOn,
+    /// Release the hold; not held stays not held.
+    HoldOff,
     /// Restart the current playlist cue.
     RestartCue,
     /// Add the standard 30 seconds to the current cue.
@@ -272,10 +278,12 @@ pub enum RemoteCommand {
 
 impl RemoteCommand {
     /// Every command a remote may send.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::NextScene,
         Self::PrevScene,
         Self::ToggleHold,
+        Self::HoldOn,
+        Self::HoldOff,
         Self::RestartCue,
         Self::ExtendCue,
         Self::SkipSection,
@@ -293,6 +301,8 @@ impl RemoteCommand {
             Self::NextScene => "next_scene",
             Self::PrevScene => "prev_scene",
             Self::ToggleHold => "toggle_hold",
+            Self::HoldOn => "hold_on",
+            Self::HoldOff => "hold_off",
             Self::RestartCue => "restart_cue",
             Self::ExtendCue => "extend_cue",
             Self::SkipSection => "skip_section",

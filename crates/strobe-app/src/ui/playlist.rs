@@ -85,6 +85,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
     }
     command_row(ui, model, show, theme, actions);
     external_change(ui, model, theme, actions);
+    recovery(ui, model, theme, actions);
     if model.playlist.ui.generate_open {
         generate_card(ui, model, theme, actions);
     }
@@ -219,6 +220,27 @@ fn external_change(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions:
             .clicked()
         {
             actions.push(Action::ReloadPlaylistFromDisk);
+        }
+    });
+    ui.add_space(SPACE_XS);
+}
+
+/// A run ended with unsaved edits, and their autosave is newer than the
+/// file (D943).
+fn recovery(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
+    let Some(path) = model.playlist.ui.recovery.clone() else {
+        return;
+    };
+    let message = format!(
+        "{path} has unsaved edits from the last run, kept by the autosave. Recover them, or \
+         discard them and keep the file as it is."
+    );
+    widgets::banner(ui, theme, Tone::Warning, &message, |ui| {
+        if widgets::button(ui, theme, None, "Recover unsaved edits").clicked() {
+            actions.push(Action::RecoverPlaylistEdits);
+        }
+        if widgets::button(ui, theme, None, "Discard").clicked() {
+            actions.push(Action::DiscardPlaylistRecovery);
         }
     });
     ui.add_space(SPACE_XS);

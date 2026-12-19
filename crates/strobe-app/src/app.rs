@@ -960,6 +960,9 @@ struct Running {
     /// Whether the resume point is read and saved (`--no-resume`, and never
     /// in screenshot mode).
     resume_enabled: bool,
+    /// When the playlist's unsaved edits are next copied to its autosave
+    /// file (D943).
+    autosave: show::autosave::Timer,
     /// The playlist cue that was current last frame, to notice a change.
     last_cue: Option<usize>,
     /// The output frame count when the show became ready, so a screenshot
@@ -1273,6 +1276,7 @@ impl Running {
             map_ui: MapUi::default(),
             pending_preset: None,
             resume_enabled: !cli.no_resume && cli.screenshot.is_none(),
+            autosave: show::autosave::Timer::default(),
             last_cue: None,
             ready_frames: None,
             last_control_frame: Instant::now(),
@@ -3749,6 +3753,11 @@ impl Running {
                 self.playlist_ui.status = None;
                 self.playlist_ui.dirty = false;
                 self.playlist_ui.external_change = None;
+                // Edits a crash left unsaved are offered back, not applied
+                // (D943).
+                self.autosave.reset();
+                self.playlist_ui.recovery =
+                    strobe_playlist::file::recoverable(path).map(|_| path.display().to_string());
                 self.start_show(Some(path.to_path_buf()), playlist, resume);
             }
             Err(error) => {
@@ -3866,6 +3875,7 @@ impl Running {
                     self.playlist_ui.status = Some((false, format!("Reloaded {}", path.display())));
                     self.playlist_ui.dirty = false;
                     self.playlist_ui.external_change = None;
+                    show::autosave::clear(&path);
                 }
             }
             Err(error) => {
@@ -3905,6 +3915,49 @@ impl Running {
             return;
         }
         self.reload_playlist_file(path);
+    }
+
+    /// Copies the playlist's unsaved edits to its autosave file thirty
+    /// seconds after an edit (P-13, D943). The write is on a thread of its
+    /// own; a playlist with no file yet is not copied.
+    fn autosave_playlist(&mut self, dt: f32) {
+        let Some(show) = self.stack.show.as_ref() else {
+            return;
+        };
+        if !self
+            .autosave
+            .tick(f64::from(dt), self.playlist_ui.dirty, show.rev())
+        {
+            return;
+        }
+        if let Some(source) = show.source() {
+            // The thread ends by itself; nothing waits for it.
+            let _ = show::autosave::write(show.playlist().clone(), source.to_path_buf());
+        }
+    }
+
+    /// Takes back the edits the autosave kept, as unsaved edits again.
+    fn recover_playlist_edits(&mut self) {
+        let Some(path) = self.playlist_ui.recovery.take() else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let Some(recovered) = strobe_playlist::file::recoverable(&path) else {
+            self.say(Tone::Warning, "The autosave could not be read any more.");
+            return;
+        };
+        let Some(show) = self.stack.show.as_mut() else {
+            return;
+        };
+        show.replace_playlist(recovered, &self.library);
+        self.playlist_ui.forget_cues();
+        self.pending_cue_import.playlist_changed();
+        self.playlist_ui.dirty = true;
+        self.playlist_ui.status = Some((
+            false,
+            "Recovered the unsaved edits. Save to keep them.".to_string(),
+        ));
+        log::info!("playlist: recovered unsaved edits from {}", path.display());
     }
 
     /// Makes one change to a cue of the loaded playlist (D213). The new
@@ -4096,6 +4149,9 @@ impl Running {
                 show.accept_file();
                 self.playlist_ui.dirty = false;
                 self.playlist_ui.external_change = None;
+                // The edits are in the file now; the net under them goes.
+                self.playlist_ui.recovery = None;
+                show::autosave::clear(&target);
                 self.playlist_ui.status = Some((false, format!("Saved {}", target.display())));
                 log::info!("playlist saved to {}", target.display());
             }
@@ -5459,6 +5515,12 @@ impl Running {
                 Action::AddScenesToPlaylist(names) => self.add_scenes_to_playlist(&names),
                 Action::NewPlaylistFrom(names) => self.new_playlist_from(&names),
                 Action::EditCues { ats, edit } => self.edit_cues(&ats, &edit),
+                Action::RecoverPlaylistEdits => self.recover_playlist_edits(),
+                Action::DiscardPlaylistRecovery => {
+                    if let Some(path) = self.playlist_ui.recovery.take() {
+                        show::autosave::clear(Path::new(&path));
+                    }
+                }
                 Action::ReloadPlaylistFromDisk => {
                     if let Some(path) = self.playlist_ui.external_change.take() {
                         // `dirty` is cleared by a reload that worked: a file
@@ -5549,6 +5611,16 @@ impl Running {
                             since: Instant::now(),
                             offer: None,
                         });
+                    }
+                }
+                Action::SetHold(on) => {
+                    if let Some(show) = self.stack.show.as_ref() {
+                        // Idempotent: a second hold_on leaves it held (D941).
+                        if show.clock().is_held() != on {
+                            self.playlist_command(if on { Command::Hold } else { Command::Unhold });
+                        }
+                    } else if on {
+                        log::info!("hold requested: there is no playlist, so nothing was held");
                     }
                 }
                 Action::ExtendCue => {
@@ -6534,6 +6606,7 @@ impl Running {
                 self.apply_show_report(report);
             }
             self.poll_playlist_file(dt);
+            self.autosave_playlist(dt);
             self.sync_playing(started);
         } else if let Some(session) = self.stack.session.as_mut() {
             let render = session.player.render_size();
@@ -7860,6 +7933,8 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::NextScene => Some(Action::NextScene),
         CommandId::PrevScene => Some(Action::PrevScene),
         CommandId::ToggleHold => Some(Action::ToggleHold),
+        CommandId::HoldOn => Some(Action::SetHold(true)),
+        CommandId::HoldOff => Some(Action::SetHold(false)),
         CommandId::ExtendCue => Some(Action::ExtendCue),
         CommandId::RestartCue => Some(Action::RestartCue),
         CommandId::SkipSection => Some(Action::SkipSection),

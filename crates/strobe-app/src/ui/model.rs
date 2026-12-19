@@ -121,6 +121,10 @@ pub enum Action {
     },
     /// Replace the edited playlist with its file, which changed on disk.
     ReloadPlaylistFromDisk,
+    /// Take back the edits a crash left in the playlist's autosave (D943).
+    RecoverPlaylistEdits,
+    /// Throw the autosave away.
+    DiscardPlaylistRecovery,
     /// Give a command this shortcut, or none (D208). `steal` takes it from
     /// a command that holds it, which is then left with none.
     SetHotkey {
@@ -160,6 +164,8 @@ pub enum Action {
     /// cue's clock; without one there is nothing to hold and the app says
     /// so.
     ToggleHold,
+    /// Hold the cue (or release it) whatever it is now (D941).
+    SetHold(bool),
     /// Load the playlist file at this path (the LIST pane's field).
     LoadPlaylist(String),
     /// Open the system's file or folder dialog for this purpose (D470).
@@ -537,6 +543,9 @@ pub struct PlaylistUi {
     /// The playlist's file changed on disk while the playlist had unsaved
     /// edits: the path, so the pane can offer to reload it.
     pub external_change: Option<String>,
+    /// The playlist's file has newer unsaved edits beside it from a run
+    /// that ended without a Save: the path, so the pane can offer them.
+    pub recovery: Option<String>,
 }
 
 impl PlaylistUi {
