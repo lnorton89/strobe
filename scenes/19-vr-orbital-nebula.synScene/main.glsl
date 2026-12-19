@@ -14,6 +14,7 @@
 
 const float MOTE_CELL = 1.6;
 const int MOTE_CELLS = 28;
+const int MOTE_CELLS_MIN = 8;
 
 // The planet: out ahead and to the left, planet_distance metres away.
 vec3 planetCentre() {
@@ -36,8 +37,11 @@ vec3 starDir() {
     return normalize(vec3(0.7, 0.35, 0.3));
 }
 
-// The nebula and the stars, at infinity: a function of direction only.
-vec3 space(vec3 rd) {
+// The nebula, at infinity: a function of direction only, and smooth, so it
+// is drawn into a half-resolution buffer (pass 0) and the final pass reads it
+// back bilinearly (G-13). The stars and the star's flare are sharp, so they
+// stay at full resolution in space().
+vec3 nebulaOnly(vec3 rd) {
     float breathe = 1.0 + 0.35 * syn_BassLevel * reactivity;
     vec3 q = rd * 2.2;
     vec3 warp = vec3(_fbm(q + vec3(0.0, 0.0, TIME * 0.01), 4.0),
@@ -51,7 +55,21 @@ vec3 space(vec3 rd) {
     vec3 neb = col * cloud * 0.28 + mix(nebula_b, vec3(1.0, 0.85, 0.6), 0.4) * wisps * 0.35;
     // Dark dust lanes across the bright parts.
     neb *= 1.0 - 0.75 * smoothstep(0.55, 0.75, _fbm(q * 5.0 + warp * 3.0, 3.0));
-    vec3 c = vec3(0.004, 0.004, 0.012) + neb * nebula * breathe;
+    return neb * nebula * breathe;
+}
+
+// The ray for this pixel, the same in the nebula pass and the final pass.
+vec3 viewDir() {
+    vec3 rd = strobe_VrDir();
+    if (!strobe_VrActive()) {
+        rd = yaw(sin(TIME * 0.05 * screen_pan) * 0.9 + 0.25) * rd;
+    }
+    return rd;
+}
+
+// The nebula (from its buffer) and the stars, at infinity.
+vec3 space(vec3 rd) {
+    vec3 c = vec3(0.004, 0.004, 0.012) + texture(nebulaBuf, _uv).rgb;
 
     // Stars from a grid of directions on the cube, so none bunch at a pole.
     vec3 s = rd * 120.0;
@@ -156,7 +174,13 @@ vec3 motesAlong(vec3 ro, vec3 rd, float limit) {
     vec3 glow = vec3(0.0);
     float sparkle = 1.0 + 1.5 * syn_HighLevel * reactivity;
     float swell = 1.0 + 0.6 * syn_BassHits * reactivity;
+    // mote_quality 1 steps all MOTE_CELLS cells; lower stops sooner, so the
+    // farthest motes go first and the near ones, which carry the depth, stay.
+    int cells = MOTE_CELLS_MIN + int(floor(float(MOTE_CELLS - MOTE_CELLS_MIN) * mote_quality + 0.5));
     for (int i = 0; i < MOTE_CELLS; i++) {
+        if (i >= cells) {
+            break;
+        }
         vec3 rnd = _hash33(cell + 17.0);
         if (rnd.x < motes * 0.7) {
             vec3 centre = cell + 0.3 + 0.4 * _hash33(cell + 91.0);
@@ -191,9 +215,9 @@ vec3 motesAlong(vec3 ro, vec3 rd, float limit) {
 
 vec4 renderMain() {
     vec3 ro = strobe_VrOrigin();
-    vec3 rd = strobe_VrDir();
-    if (!strobe_VrActive()) {
-        rd = yaw(sin(TIME * 0.05 * screen_pan) * 0.9 + 0.25) * rd;
+    vec3 rd = viewDir();
+    if (PASSINDEX == 0) {
+        return vec4(nebulaOnly(rd), 1.0);
     }
     vec3 col = space(rd);
     float limit = 1e5;

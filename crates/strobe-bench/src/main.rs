@@ -53,12 +53,16 @@
 //! `glFinish`) with a one-colour scene, and writes `floor.md` (see
 //! [`floor`]).
 //!
+//! `--picture-load` plays a scene while one that names a 4096-square picture
+//! loads behind it and reports the frame gap (see [`picture`]).
+//!
 //! On a machine with no GPU (CI, a cloud container) the context is Mesa's
 //! llvmpipe: absolute numbers are CPU rasterisation, but the *ranking* of
 //! scenes and the effect of a renderer change hold.
 
 mod cache;
 mod floor;
+mod picture;
 mod post;
 mod probe;
 mod readback;
@@ -176,6 +180,11 @@ struct Cli {
     /// `floor.md` (G-16).
     #[arg(long, group = "mode")]
     floor: bool,
+    /// Time the playing scene's frames while a scene with a 4096-square
+    /// picture loads behind it, in bands and whole, instead of benchmarking;
+    /// writes `picture-load.md` (G-10).
+    #[arg(long, group = "mode")]
+    picture_load: bool,
     /// Load the library twice with the on-disk program cache, cold then
     /// warm, and report each total instead of benchmarking; the cache folder
     /// is `program-cache` under `--out`. Writes `cache.md` (G-14).
@@ -388,6 +397,18 @@ fn run(
             Ok(())
         } else {
             Err(anyhow!("the cache run left a GL error; see cache.md"))
+        };
+    }
+    if cli.picture_load {
+        let (report, passed) = picture::run(gl, caps, context, size, &cli.out)?;
+        println!("{report}");
+        std::fs::write(cli.out.join("picture-load.md"), &report)?;
+        return if passed {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "the picture load raised a GL error; see picture-load.md"
+            ))
         };
     }
     if cli.floor {
@@ -1106,6 +1127,10 @@ mod tests {
         assert!(
             Cli::try_parse_from(["strobe-bench", "--floor", "--post"]).is_err(),
             "the floor and another mode"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe-bench", "--picture-load"]).is_ok(),
+            "the picture load is a mode"
         );
         Ok(())
     }

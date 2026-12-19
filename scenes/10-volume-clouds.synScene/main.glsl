@@ -31,9 +31,13 @@ vec4 renderMain(void) {
         if (d > 0.01) {
             // Light: march a few steps toward the sun.
             float shade = 0.0;
+            // light_taps of the five samples (the default is all five); the
+            // sum is scaled back to five so the cloud's brightness holds.
             for (int j = 1; j <= 5; j++) {
+                if (float(j) > light_taps) { break; }
                 shade += density(p + sunDir * float(j) * 0.35);
             }
+            shade *= 5.0 / light_taps;
             float light = exp(-shade * 0.9);
             vec3 c = mix(vec3(0.25, 0.22, 0.32), vec3(1.0, 0.75, 0.55) * 1.4, light);
             c += vec3(1.0, 0.6, 0.35) * pow(sunAmt, 6.0) * light;
