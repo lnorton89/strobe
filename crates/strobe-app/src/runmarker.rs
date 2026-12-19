@@ -240,11 +240,36 @@ mod tests {
     use super::*;
     use anyhow::Result;
 
-    fn scratch(name: &str) -> Result<PathBuf> {
-        let dir =
-            std::env::temp_dir().join(format!("strobe-runmarker-{name}-{}", std::process::id()));
+    /// A folder no other test, run or process shares, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A leftover in the temp folder is harmless.
+            let _removed = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn scratch(name: &str) -> Result<Scratch> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "strobe-runmarker-{name}-{}-{stamp}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+        Ok(Scratch(dir))
     }
 
     #[test]

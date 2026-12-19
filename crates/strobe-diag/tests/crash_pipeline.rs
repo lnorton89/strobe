@@ -317,6 +317,59 @@ fn a_crashed_app_exits_while_the_monitor_notice_is_still_up() -> Result<()> {
     Ok(())
 }
 
+/// Whether process `pid` is still running.
+fn is_running(pid: u32) -> bool {
+    if cfg!(windows) {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .split_whitespace()
+                    .any(|word| word == pid.to_string())
+            })
+            .unwrap_or(false)
+    } else {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+}
+
+/// An unattended run's monitor leaves once it has written the report: no
+/// process is left behind to pile up after each crash and lock the program
+/// file against an update. (A watched run's monitor stays while its notice
+/// box is up, on purpose.)
+#[test]
+fn the_monitor_exits_after_a_crash_once_its_report_is_written() -> Result<()> {
+    for mode in ["abort", "overflow"] {
+        let dir = scratch(&format!("monitor-exits-{mode}"));
+        let crashes = run_demo_with(mode, &dir, &[("STROBE_DEMO_UNATTENDED", "1")])?;
+        let report = wait_for(&crashes, "txt");
+        let pid: Option<u32> = fs::read_to_string(dir.join("monitor.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        let started = Instant::now();
+        let mut gone = false;
+        while let Some(pid) = pid {
+            if !is_running(pid) {
+                gone = true;
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(8) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        fs::remove_dir_all(&dir).ok();
+        report?;
+        assert!(pid.is_some(), "{mode}: the demo did not name its monitor");
+        assert!(
+            gone,
+            "{mode}: the monitor was still running 8 s after the crash"
+        );
+    }
+    Ok(())
+}
+
 /// A file name that is not valid Unicode on the command line must not end
 /// the run before the logger and the panic hook exist.
 #[cfg(target_os = "linux")]

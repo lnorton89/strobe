@@ -797,6 +797,15 @@ struct CrashPath {
 }
 
 impl MonitorHandle {
+    /// The monitor process's id, so a test (or a person) can tell whether it
+    /// has gone once its app has.
+    pub fn monitor_id(&self) -> u32 {
+        self.child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .id()
+    }
+
     /// Whether the link to the monitor is up, so a crash now would be
     /// captured. Becomes true within milliseconds of [`start_monitor`] on a
     /// healthy machine.

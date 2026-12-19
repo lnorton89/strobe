@@ -85,6 +85,15 @@ fn main() {
     let connected = capture
         .as_ref()
         .is_some_and(|handle| handle.wait_connected(Duration::from_secs(5)));
+    if let Some(handle) = capture.as_ref() {
+        // For the pipeline test, which checks the monitor is gone once the
+        // app is; the demo carries on without it.
+        std::fs::write(
+            strobe_diag::paths::base_dir().join("monitor.pid"),
+            handle.monitor_id().to_string(),
+        )
+        .ok();
+    }
     eprintln!(
         "log file: {:?}; native capture connected: {connected}",
         session.log_file
