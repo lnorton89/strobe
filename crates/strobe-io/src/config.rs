@@ -185,13 +185,51 @@ impl ShowControl {
             return loaded;
         };
         let mappings = map.remove("mappings");
-        let mut config: ShowControl = match serde_json::from_value(serde_json::Value::Object(map)) {
-            Ok(config) => config,
-            Err(error) => {
-                loaded.problems.push(format!("settings: {error}"));
-                ShowControl::default()
+        // Each top-level field is read alone, so a bad one costs that field
+        // and nothing else (D992).
+        fn field<T: serde::de::DeserializeOwned + Default>(
+            map: &mut serde_json::Map<String, serde_json::Value>,
+            name: &str,
+            problems: &mut Vec<String>,
+        ) -> T {
+            match map.remove(name) {
+                None => T::default(),
+                Some(value) => serde_json::from_value(value).unwrap_or_else(|error| {
+                    problems.push(format!("{name}: {error}"));
+                    T::default()
+                }),
             }
+        }
+        let mut config = ShowControl {
+            version: field::<Option<u32>>(&mut map, "version", &mut loaded.problems)
+                .unwrap_or(VERSION),
+            osc: field(&mut map, "osc", &mut loaded.problems),
+            midi: field(&mut map, "midi", &mut loaded.problems),
+            mappings: Vec::new(),
+            macros: field(&mut map, "macros", &mut loaded.problems),
+            favs: field(&mut map, "favs", &mut loaded.problems),
+            hotkeys: BTreeMap::new(),
         };
+        match map.remove("hotkeys") {
+            Some(serde_json::Value::Object(entries)) => {
+                for (id, chord) in entries {
+                    match chord {
+                        serde_json::Value::String(chord) => {
+                            config.hotkeys.insert(id, chord);
+                        }
+                        serde_json::Value::Null
+                        | serde_json::Value::Bool(_)
+                        | serde_json::Value::Number(_)
+                        | serde_json::Value::Array(_)
+                        | serde_json::Value::Object(_) => {
+                            loaded.problems.push(format!("hotkey {id}: not text"))
+                        }
+                    }
+                }
+            }
+            Some(_) => loaded.problems.push("hotkeys: not an object".to_string()),
+            None => {}
+        }
         match mappings {
             Some(serde_json::Value::Array(items)) => {
                 for (index, item) in items.into_iter().enumerate() {
@@ -355,13 +393,13 @@ mod tests {
     }
 
     #[test]
-    fn a_wrongly_typed_setting_loses_the_settings_but_not_the_mappings() {
+    fn a_wrongly_typed_setting_loses_that_setting_but_not_the_rest() {
         let text = r#"{ "osc": { "port": "nine thousand" },
             "mappings": [ { "source": { "kind": "osc", "address": "/a" }, "target": { "kind": "cue", "number": 2 } } ] }"#;
         let loaded = ShowControl::from_text(text);
         assert_eq!(loaded.config.mappings.len(), 1, "mapping kept");
         assert!(
-            loaded.problems.iter().any(|p| p.starts_with("settings:")),
+            loaded.problems.iter().any(|p| p.starts_with("osc:")),
             "{:?}",
             loaded.problems
         );
@@ -416,5 +454,21 @@ mod tests {
         let again = ShowControl::from_text(&loaded.config.to_text()?);
         assert_eq!(again.config, loaded.config, "a save and a load keep it");
         Ok(())
+    }
+
+    #[test]
+    fn a_bad_field_costs_that_field_only() {
+        let text = r#"{ "osc": { "port": "x" }, "midi": { "enabled": true },
+            "hotkeys": { "a": "Ctrl+A", "b": 5 }, "favs": 7 }"#;
+        let loaded = ShowControl::from_text(text);
+        assert!(loaded.config.midi.enabled, "midi kept");
+        assert_eq!(loaded.config.hotkeys.len(), 1, "the good hotkey kept");
+        for name in ["osc:", "hotkey b:", "favs:"] {
+            assert!(
+                loaded.problems.iter().any(|p| p.starts_with(name)),
+                "{name} reported: {:?}",
+                loaded.problems
+            );
+        }
     }
 }

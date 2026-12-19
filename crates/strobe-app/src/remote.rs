@@ -501,6 +501,20 @@ impl Remote {
             if !overrides.read_only {
                 kept = crate::prefs::keep_a_copy(&path);
             }
+            // The log is not where an operator looks (D992).
+            strobe_diag::failure::report(
+                strobe_diag::failure::Failure::new(
+                    strobe_diag::failure::Subsystem::Io,
+                    "show-control",
+                )
+                .path(&path)
+                .message(format!(
+                    "parts of {} were not used: {}",
+                    path.display(),
+                    loaded.problems.join("; ")
+                ))
+                .action("the original is kept as a .bak beside it; fix it there"),
+            );
         }
         let config = loaded.config;
         let mut osc = config.osc.clone();
@@ -1244,6 +1258,32 @@ mod tests {
             text,
             "the original is kept"
         );
+        remote.finish();
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_is_kept_untouched_with_a_backup_and_a_notice() -> Result<()> {
+        let dir = dir("notjson")?;
+        let text = "{ this is not json";
+        std::fs::write(dir.join(FILE), text)?;
+        let remote = Remote::new(&dir, &quiet(), Instant::now());
+        assert!(!remote.problems.is_empty(), "reported");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("{FILE}.bak")))?,
+            text,
+            "the backup holds the original"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE))?,
+            text,
+            "the file is byte-identical after load"
+        );
+        let told = strobe_diag::failure::recent(50)
+            .iter()
+            .any(|f| f.phase() == "show-control");
+        assert!(told, "the operator notice was raised");
         remote.finish();
         std::fs::remove_dir_all(&dir)?;
         Ok(())
