@@ -55,6 +55,9 @@ pub enum Action {
     GenerateControls,
     /// Stop the generate worker.
     CancelGenerate,
+    /// Put the projector test card on the output and the senders, or take
+    /// it away (M-11).
+    ToggleTestCard,
     /// Load the scene the worker wrote.
     OpenGenerated,
     /// Save the reviewed controls into the scene they were made for, with

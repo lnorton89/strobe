@@ -274,6 +274,7 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::OpenPalette => model.ui.command_palette.toggle(),
         CommandId::GenerateControls => actions.push(Action::GenerateControls),
         CommandId::ToggleControlsView => toggle_controls_view(model),
+        CommandId::ToggleTestCard => actions.push(Action::ToggleTestCard),
     }
 }
 

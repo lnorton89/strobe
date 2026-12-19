@@ -151,7 +151,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use strobe_diag::context;
 use strobe_diag::failure::{self, Failure, Subsystem};
-use strobe_gfx::{Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, WindowedContext};
+use strobe_gfx::{
+    Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard, WindowedContext,
+};
 use strobe_io::{Banks, Output};
 use strobe_playlist::{Command, Playlist, ResumePoint};
 use strobe_remote::RemoteCommand;
@@ -439,6 +441,9 @@ struct Stack {
     /// The output post stage (the meta controls), compiled once when the
     /// context opens and idle unless a value is off neutral (D180).
     post: Post,
+    /// The projector test card (M-11), made the first time it is asked for
+    /// and kept; it is bound to this context.
+    test_card: Option<TestCard>,
     /// The share stage and the Spout sender (D573): bound to this context,
     /// so they sit before it and go with it.
     share: crate::output::GpuShare,
@@ -543,6 +548,7 @@ impl Stack {
             show: None,
             compositor,
             post,
+            test_card: None,
             share: crate::output::GpuShare::default(),
             #[cfg(feature = "vr")]
             vr: crate::vr::VrGpu::default(),
@@ -581,6 +587,7 @@ impl Stack {
             show,
             compositor,
             post,
+            test_card,
             share,
             #[cfg(feature = "vr")]
             vr,
@@ -609,6 +616,7 @@ impl Stack {
             drop(thumbnail_loading);
             drop(compositor);
             drop(post);
+            drop(test_card);
             share.abandon();
             #[cfg(feature = "vr")]
             vr.abandon();
@@ -624,6 +632,7 @@ impl Stack {
             drop(thumbnail_loading);
             drop(compositor);
             drop(post);
+            drop(test_card);
             drop(share);
             #[cfg(feature = "vr")]
             drop(vr);
@@ -880,6 +889,9 @@ struct Running {
     scan_error: Option<String>,
     /// The output is blacked out (the shown output stays dark).
     blackout: bool,
+    /// The test card is on the output and the senders (M-11), and when it
+    /// came on, which moves its bar.
+    test_card_since: Option<Instant>,
     /// Whether this frame went through the post stage, so the present, the
     /// preview and a screenshot read its target (D180).
     posted: bool,
@@ -1222,6 +1234,7 @@ impl Running {
             library_rev: 1,
             scan_error: scan_error.clone(),
             blackout: cli.blackout,
+            test_card_since: None,
             posted: false,
             media_override: cli.media.clone(),
             post_failed: false,
@@ -2747,6 +2760,14 @@ impl Running {
         {
             return;
         }
+        // The pictures go up a frame's budget at a time (G-10).
+        if self
+            .loading
+            .as_mut()
+            .is_some_and(|loading| !loading.pending.stage_pictures(gl))
+        {
+            return;
+        }
         let Some(Loading {
             index,
             stamp,
@@ -3053,6 +3074,14 @@ impl Running {
             .prerendering
             .as_ref()
             .is_some_and(|work| work.pending.ready(gl))
+        {
+            return;
+        }
+        if self
+            .stack
+            .prerendering
+            .as_mut()
+            .is_some_and(|work| !work.pending.stage_pictures(gl))
         {
             return;
         }
@@ -5761,6 +5790,20 @@ impl Running {
                         self.playlist_command(Command::ToggleBlackout);
                     }
                 }
+                Action::ToggleTestCard => {
+                    self.test_card_since = match self.test_card_since {
+                        Some(_) => None,
+                        None => Some(Instant::now()),
+                    };
+                    log::info!(
+                        "test card {}",
+                        if self.test_card_since.is_some() {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                    );
+                }
                 Action::Quit => self.quit = true,
                 Action::SetCustomTitleBar(on) => {
                     self.ui_state.custom_title_bar = on;
@@ -6709,10 +6752,12 @@ impl Running {
         }
         let composited = self.stack.show.as_ref().is_some_and(Show::composited);
         self.posted = self.apply_post(composited);
+        self.draw_test_card();
         self.share_picture(composited);
         self.preview_picture(composited);
         self.desktop_preview_picture(composited);
-        if self.stack.session.is_some() || composited {
+        let carded = self.test_card_since.is_some() && self.stack.test_card.is_some();
+        if self.stack.session.is_some() || composited || carded {
             if shown {
                 gl.plain_state();
                 if self.blackout {
@@ -6722,6 +6767,8 @@ impl Running {
                     gl.bind_framebuffer(None);
                     gl.viewport(window[0], window[1]);
                     gl.clear([0.0, 0.0, 0.0, 1.0]);
+                } else if let Some(card) = self.stack.test_card.as_ref().filter(|_| carded) {
+                    card.present(window);
                 } else if self.posted {
                     self.stack.post.present(window);
                 } else if composited {
@@ -6793,6 +6840,35 @@ impl Running {
             if self.swap_policy.finish_now(self.control_covered) {
                 self.stack.gfx.gl().finish();
             }
+        }
+    }
+
+    /// Draws the projector test card (M-11) at the output's size while it is
+    /// on, making its program the first time. A card that will not build is
+    /// reported once and switched off, and the show carries on.
+    fn draw_test_card(&mut self) {
+        let Some(since) = self.test_card_since else {
+            return;
+        };
+        let size = self
+            .stack
+            .session
+            .as_ref()
+            .map_or([1280, 720], |session| session.player.render_size());
+        let seconds = since.elapsed().as_secs_f32();
+        let stack = &mut self.stack;
+        let result = match stack.test_card.as_mut() {
+            Some(card) => card.render(size, seconds),
+            None => TestCard::new(stack.gfx.gl(), stack.gfx.caps(), size).and_then(|mut card| {
+                let drawn = card.render(size, seconds);
+                stack.test_card = Some(card);
+                drawn
+            }),
+        };
+        if let Err(error) = result {
+            log::warn!("the test card could not be drawn: {error}");
+            self.test_card_since = None;
+            self.say(Tone::Warning, format!("The test card failed: {error}"));
         }
     }
 
@@ -6904,7 +6980,13 @@ impl Running {
         } else {
             stack.post.output_texture()
         };
-        let show = if self.posted && !idle {
+        let carded = self.test_card_since.is_some();
+        let card = stack.test_card.as_ref().filter(|_| carded);
+        let show = if let Some(card) = card {
+            // The card goes over the final picture, to the window and the
+            // senders; the clean feed keeps the scene (M-11).
+            card.output_texture()
+        } else if self.posted && !idle {
             stack.post.output_texture()
         } else {
             clean
@@ -6912,7 +6994,7 @@ impl Running {
         let pictures = crate::output::Pictures {
             show,
             clean,
-            black: self.blackout || idle,
+            black: self.blackout || (idle && card.is_none()),
             clean_black: idle,
         };
         let changed = self.share.frame(
@@ -8057,6 +8139,7 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::ToggleFullscreen => Some(Action::ToggleFullscreen),
         CommandId::TapTempo => Some(Action::TapTempo),
         CommandId::NewSong => Some(Action::NewSong),
+        CommandId::ToggleTestCard => Some(Action::ToggleTestCard),
         CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane
         | CommandId::OpenPalette
@@ -9028,6 +9111,24 @@ mod tests {
                 .and_then(|chord| commands::dispatch_with(chord, Focus::default(), &bindings)),
             Some(CommandId::BlackoutOn),
             "an operator's Shift+B reaches its command from the output window too"
+        );
+    }
+
+    #[test]
+    fn the_test_card_command_has_a_key_an_id_and_an_action() {
+        // M-11: Ctrl+T, `toggle_test_card` for a pad or the remote, and the
+        // action that flips the card.
+        let command = CommandId::ToggleTestCard;
+        assert_eq!(
+            CommandId::from_id("toggle_test_card"),
+            Some(command),
+            "its id finds it"
+        );
+        assert!(command.chord().is_some(), "it has a default key");
+        assert_eq!(
+            command_action(command, false),
+            Some(Action::ToggleTestCard),
+            "it flips the card"
         );
     }
 

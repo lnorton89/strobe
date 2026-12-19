@@ -381,7 +381,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::NewSong
         | CommandId::OpenPalette
         | CommandId::GenerateControls
-        | CommandId::ToggleControlsView => None,
+        | CommandId::ToggleControlsView
+        | CommandId::ToggleTestCard => None,
     }
 }
 
@@ -825,8 +826,8 @@ mod tests {
         let window = titles(&items, "window");
         assert_eq!(
             window,
-            vec!["Fullscreen output".to_owned()],
-            "only Fullscreen is in the Window category, and no title says window"
+            vec!["Fullscreen output".to_owned(), "Test card".to_owned()],
+            "Fullscreen and the test card are the Window category, and no title says window"
         );
         let show = titles(&items, "show");
         assert!(

@@ -260,11 +260,14 @@ pub enum CommandId {
     /// Flip the library view between its Scenes and Controls pages (D291);
     /// from any other main view, show the library on Controls.
     ToggleControlsView,
+    /// Show the test card on the output and the senders, not the clean
+    /// feed, or take it away (M-11).
+    ToggleTestCard,
 }
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 19] = [
+    pub const ALL: [CommandId; 20] = [
         Self::PrevScene,
         Self::NextScene,
         Self::ToggleHold,
@@ -284,6 +287,7 @@ impl CommandId {
         Self::NewSong,
         Self::OpenPalette,
         Self::GenerateControls,
+        Self::ToggleTestCard,
     ];
 
     /// The command's stable id, the name mappings, OSC addresses
@@ -310,6 +314,7 @@ impl CommandId {
             Self::OpenPalette => "open_palette",
             Self::GenerateControls => "generate_controls",
             Self::ToggleControlsView => "toggle_controls_view",
+            Self::ToggleTestCard => "toggle_test_card",
         }
     }
 
@@ -345,7 +350,8 @@ impl CommandId {
             | Self::BlackoutOff
             | Self::ToggleFullscreen
             | Self::TapTempo
-            | Self::NewSong => true,
+            | Self::NewSong
+            | Self::ToggleTestCard => true,
         }
     }
 
@@ -371,6 +377,7 @@ impl CommandId {
             Self::OpenPalette => "Command palette",
             Self::GenerateControls => "Generate controls",
             Self::ToggleControlsView => "Switch Library / Controls",
+            Self::ToggleTestCard => "Test card",
         }
     }
 
@@ -390,6 +397,7 @@ impl CommandId {
             | Self::BlackoutOff
             | Self::TapTempo
             | Self::NewSong => Category::Playback,
+            Self::ToggleTestCard => Category::Window,
             Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::OpenPalette
@@ -420,6 +428,7 @@ impl CommandId {
             Self::TapTempo => Chord::plain(Key::T),
             Self::OpenPalette => Chord::command(Key::Letter('K')),
             Self::ToggleControlsView => Chord::command(Key::Letter('L')),
+            Self::ToggleTestCard => Chord::command(Key::T),
             Self::HoldOn
             | Self::HoldOff
             | Self::BlackoutOn
@@ -457,7 +466,8 @@ impl CommandId {
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
-            | Self::ToggleControlsView => None,
+            | Self::ToggleControlsView
+            | Self::ToggleTestCard => None,
         }
     }
 
@@ -480,7 +490,8 @@ impl CommandId {
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
-            | Self::ToggleControlsView => false,
+            | Self::ToggleControlsView
+            | Self::ToggleTestCard => false,
         }
     }
 }

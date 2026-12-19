@@ -441,13 +441,16 @@ impl ScenePlayer {
             started,
             pass_program,
             pictures: spawn_pictures(scene),
+            staged: None,
         })
     }
 
     /// The rest of a build once its programs are linked (or waited for):
     /// locations, textures, media and targets.
-    fn assemble(pending: PendingPlayer, gl: &Gl, caps: &Caps) -> Result<Self, PlayerError> {
+    fn assemble(mut pending: PendingPlayer, gl: &Gl, caps: &Caps) -> Result<Self, PlayerError> {
         let res = |e: String| PlayerError::Resource(e);
+        // Whatever a host's per-frame staging has not uploaded goes up now.
+        pending.stage_pictures(gl, usize::MAX);
         let PendingPlayer {
             scene,
             def,
@@ -459,8 +462,10 @@ impl ScenePlayer {
             vertex,
             started,
             pass_program,
-            pictures,
+            pictures: _,
+            staged,
         } = pending;
+        let staged = staged.unwrap_or_default();
         let extras = extras.as_slice();
         let finished = started
             .into_iter()
@@ -515,50 +520,37 @@ impl ScenePlayer {
         // report. Real scenes name files that are not there (TORNADO T6: a
         // renamed PNG), and Synesthesia plays them.
         let mut problems = Vec::new();
-        let pictures = match pictures {
-            Some(handle) => handle.join().unwrap_or_else(|_| Pictures {
-                images: def
-                    .images
-                    .iter()
-                    .map(|_| Err("the picture decoder stopped".to_string()))
-                    .collect(),
-                cubemaps: def
-                    .cubemaps
-                    .iter()
-                    .map(|_| Err("the picture decoder stopped".to_string()))
-                    .collect(),
-            }),
-            None => decode_pictures(&scene.dir, &def),
-        };
-        let images = def
+        let images = staged
             .images
-            .iter()
-            .zip(pictures.images)
-            .map(|(image, decoded)| {
-                match decoded
-                    .map_err(PlayerError::Resource)
-                    .and_then(|pixels| upload_rgba(gl, &pixels, image))
-                {
-                    Ok(texture) => Ok(texture),
-                    Err(error) => {
-                        problems.push(AssetProblem {
-                            asset: image.name.clone(),
-                            path: image.path.clone(),
-                            message: error.to_string(),
-                            action: None,
-                        });
-                        gl.texture_2d(
-                            1,
-                            1,
-                            Format::Rgba8,
-                            Sampling::LINEAR_CLAMP,
-                            Some(&[0, 0, 0, 255]),
-                        )
-                        .map_err(res)
-                    }
+            .into_iter()
+            .zip(&def.images)
+            .map(|(staged, image)| match staged {
+                StagedImage::Done(texture) => Ok(texture),
+                StagedImage::Failed(message) => {
+                    problems.push(AssetProblem {
+                        asset: image.name.clone(),
+                        path: image.path.clone(),
+                        message,
+                        action: None,
+                    });
+                    gl.texture_2d(
+                        1,
+                        1,
+                        Format::Rgba8,
+                        Sampling::LINEAR_CLAMP,
+                        Some(&[0, 0, 0, 255]),
+                    )
+                    .map_err(res)
                 }
+                StagedImage::Uploading { .. } => Err(PlayerError::Resource(
+                    "a picture was left half uploaded".to_string(),
+                )),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let pictures = Pictures {
+            images: Vec::new(),
+            cubemaps: staged.cubemaps,
+        };
 
         let black_face = [0_u8, 0, 0, 255];
         let black_cube = gl.texture_cube(1, [&black_face; 6], false).map_err(res)?;
@@ -1144,36 +1136,77 @@ impl ScenePlayer {
     /// and literal-size passes included, as a freshly built player would
     /// start. For a caller that renders the same scene several times from
     /// scratch (`strobe-autocontrol`'s probes), since a resize no longer
-    /// clears a pass whose size it does not change (D287). On failure the
-    /// player is unchanged.
+    /// clears a pass whose size it does not change (D287). The old
+    /// targets are freed before the new are made (C-16); on failure the
+    /// player is as it was, restarted from black.
     pub fn restart(&mut self) -> Result<(), PlayerError> {
-        let size = self.render_size;
+        self.rebuild_targets(self.render_size)
+    }
+
+    /// Replaces every pass target and the readback with fresh ones at
+    /// `size`, **letting the old ones go first** (C-16): a 4K float feedback
+    /// scene held twice its targets while the new ones were allocated, the
+    /// peak that tips a small card over. If the new size cannot be had, the
+    /// old size is built again (restarted from black, as the call would
+    /// have left it), so the player stays usable; the error says the new
+    /// size failed. Only when even that fails are the targets left empty.
+    fn rebuild_targets(&mut self, size: [i32; 2]) -> Result<(), PlayerError> {
+        let old_size = self.render_size;
+        let had_readback = self.readback.is_some();
+        let programs: Vec<_> = self.passes.iter().map(|p| Rc::clone(&p.program)).collect();
+        // The big targets go now; the two final targets are small beside
+        // them and are swapped on success.
+        self.passes = Vec::new();
+        self.readback = None;
+        match self.build_targets(&programs, size, had_readback) {
+            Ok((finals, passes, readback)) => {
+                self.finals = finals;
+                self.passes = passes;
+                self.readback = readback;
+                Ok(())
+            }
+            Err(error) => {
+                if let Ok((finals, passes, readback)) =
+                    self.build_targets(&programs, old_size, had_readback)
+                {
+                    self.finals = finals;
+                    self.passes = passes;
+                    self.readback = readback;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The finals, the pass targets and the readback for `size`, all
+    /// restarted from black.
+    fn build_targets(
+        &self,
+        programs: &[Rc<Compiled>],
+        size: [i32; 2],
+        readback: bool,
+    ) -> Result<BuiltTargets, PlayerError> {
         let finals = self.new_finals(size)?;
-        let programs = self.passes.iter().map(|p| Rc::clone(&p.program)).collect();
-        let passes = self.allocate_passes(programs, size, &[], &[])?;
-        let readback = self.new_readback(size)?;
-        self.finals = finals;
-        self.passes = passes;
-        self.readback = readback;
-        Ok(())
+        let passes = self.allocate_passes(programs.to_vec(), size, &[], &[])?;
+        let readback = if readback {
+            Some(FinalPassReader::new(&self.gl, size).map_err(PlayerError::Resource)?)
+        } else {
+            None
+        };
+        Ok((finals, passes, readback))
     }
 
     /// [`Self::resize`] then [`Self::restart`] in one allocation: every pass
     /// restarts from black at `render_size`, with each target made once
-    /// (G-12). The recovery path used to size every target, clear it, and
-    /// then allocate them all again. On failure the player is unchanged.
+    /// (G-12) and the old ones freed first (C-16). The recovery path used to size every target, clear it, and
+    /// then allocate them all again. On failure the player is as it was, restarted
+    /// from black (see `rebuild_targets`).
     pub fn reallocate(&mut self, render_size: [i32; 2]) -> Result<(), PlayerError> {
         let requested = [render_size[0].max(1), render_size[1].max(1)];
         let size = final_size(self.pinned, requested);
-        let finals = self.new_finals(size)?;
-        let programs = self.passes.iter().map(|p| Rc::clone(&p.program)).collect();
-        let passes = self.allocate_passes(programs, size, &[], &[])?;
-        let readback = self.new_readback(size)?;
+        self.rebuild_targets(size)?;
         self.requested = requested;
         self.render_size = size;
-        self.finals = finals;
-        self.passes = passes;
-        self.readback = readback;
         Ok(())
     }
 
@@ -1902,6 +1935,14 @@ struct Fragment<'a> {
     file: &'a str,
 }
 
+/// The finals, the pass targets and the readback a rebuild makes.
+type BuiltTargets = ([Target; 2], Vec<PassState>, Option<FinalPassReader>);
+
+/// How many bytes of pictures a host sends to the GPU in one frame while a
+/// scene loads (G-10): 8 MiB, so a 4096-square picture goes up in eight
+/// frames instead of one stall.
+pub const PICTURE_UPLOAD_BUDGET: usize = 8 << 20;
+
 /// A scene whose programs the driver is still compiling (D555), from
 /// [`ScenePlayer::begin`]. Holds everything the build needs to finish;
 /// dropped, it frees what it made.
@@ -1922,6 +1963,9 @@ pub struct PendingPlayer {
     /// own (G-10); `None` where threads are not to be had, and the decode
     /// then happens in `finish`.
     pictures: Option<std::thread::JoinHandle<Pictures>>,
+    /// The pictures once decoded, going up to the GPU in bands under
+    /// [`PendingPlayer::stage_pictures`]'s budget.
+    staged: Option<Staged>,
 }
 
 /// The scene's `IMAGES` and cube maps, decoded to plain pixels: plain data,
@@ -1930,6 +1974,26 @@ pub struct PendingPlayer {
 struct Pictures {
     images: Vec<Result<image::RgbaImage, String>>,
     cubemaps: Vec<Result<assets::CubeFaces, String>>,
+}
+
+/// The pictures between decode and a finished player (G-10).
+#[derive(Default)]
+struct Staged {
+    images: Vec<StagedImage>,
+    cubemaps: Vec<Result<assets::CubeFaces, String>>,
+}
+
+/// One `IMAGES` entry on its way up to the GPU.
+enum StagedImage {
+    /// Pixels, the texture made for them, and the rows already sent.
+    Uploading {
+        pixels: image::RgbaImage,
+        texture: Option<Texture>,
+        rows_done: u32,
+    },
+    Done(Texture),
+    /// Why the picture is black.
+    Failed(String),
 }
 
 /// Reads and decodes every picture `def` names, flipped as each asks. No GL.
@@ -1990,6 +2054,115 @@ impl PendingPlayer {
                 .started
                 .iter()
                 .all(|started| gl.link_finished(&started.program))
+    }
+
+    /// Sends the scene's decoded pictures to the GPU, at most about
+    /// `budget` bytes of pixels in this call, in bands of whole rows (G-10):
+    /// a host calls it once a frame after [`Self::ready`] and finishes when
+    /// it returns `true`, so a 4096-square picture does not stall a frame.
+    /// The mipmaps of a picture that wants them are made when its last band
+    /// is in. [`Self::finish`] uploads anything left, so a host that never
+    /// calls this behaves as before. Cube maps go up whole in `finish`.
+    pub fn stage_pictures(&mut self, gl: &Gl, budget: usize) -> bool {
+        if self.staged.is_none() {
+            let decoded = match self.pictures.take() {
+                Some(handle) => handle.join().unwrap_or_else(|_| Pictures {
+                    images: self
+                        .def
+                        .images
+                        .iter()
+                        .map(|_| Err("the picture decoder stopped".to_string()))
+                        .collect(),
+                    cubemaps: self
+                        .def
+                        .cubemaps
+                        .iter()
+                        .map(|_| Err("the picture decoder stopped".to_string()))
+                        .collect(),
+                }),
+                None => decode_pictures(&self.scene.dir, &self.def),
+            };
+            self.staged = Some(Staged {
+                images: decoded
+                    .images
+                    .into_iter()
+                    .map(|decoded| match decoded {
+                        Ok(pixels) => StagedImage::Uploading {
+                            pixels,
+                            texture: None,
+                            rows_done: 0,
+                        },
+                        Err(message) => StagedImage::Failed(message),
+                    })
+                    .collect(),
+                cubemaps: decoded.cubemaps,
+            });
+        }
+        let Some(staged) = self.staged.as_mut() else {
+            return true;
+        };
+        let mut left = budget;
+        for (slot, def) in staged.images.iter_mut().zip(&self.def.images) {
+            let StagedImage::Uploading {
+                pixels,
+                texture,
+                rows_done,
+            } = slot
+            else {
+                continue;
+            };
+            if left == 0 {
+                return false;
+            }
+            let (width, height) = pixels.dimensions();
+            let sampling = sampling_for(def.wrap, def.filter);
+            let target = match texture {
+                Some(texture) => texture,
+                None => {
+                    match gl.texture_2d(width as i32, height as i32, Format::Rgba8, sampling, None)
+                    {
+                        Ok(made) => texture.insert(made),
+                        Err(message) => {
+                            *slot = StagedImage::Failed(message);
+                            continue;
+                        }
+                    }
+                }
+            };
+            let row_bytes = (width as usize * 4).max(1);
+            let raw = pixels.as_raw();
+            while *rows_done < height && left > 0 {
+                let rows = ((left / row_bytes).max(1) as u32).min(height - *rows_done);
+                let from = *rows_done as usize * row_bytes;
+                let to = from + rows as usize * row_bytes;
+                let sent = raw
+                    .get(from..to)
+                    .ok_or_else(|| "a picture's rows ran past its pixels".to_string())
+                    .and_then(|band| gl.upload_rows(target, *rows_done as i32, rows as i32, band));
+                if let Err(message) = sent {
+                    *rows_done = height + 1;
+                    left = 0;
+                    log::warn!("a scene picture would not upload: {message}");
+                    break;
+                }
+                *rows_done += rows;
+                left = left.saturating_sub(rows as usize * row_bytes);
+            }
+            if *rows_done > height {
+                *slot = StagedImage::Failed("the picture would not upload".to_string());
+            } else if *rows_done == height {
+                if def.filter == Filter::Mipmap {
+                    gl.generate_mipmaps(target);
+                }
+                if let Some(done) = texture.take() {
+                    *slot = StagedImage::Done(done);
+                }
+            }
+        }
+        !staged
+            .images
+            .iter()
+            .any(|slot| matches!(slot, StagedImage::Uploading { .. }))
     }
 
     /// The scene's title.

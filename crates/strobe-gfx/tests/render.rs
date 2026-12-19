@@ -1611,6 +1611,107 @@ fn finishing_a_scene_decodes_no_picture_on_the_render_thread() -> Result<()> {
 }
 
 #[test]
+fn a_picture_goes_up_in_bands_and_looks_as_if_it_went_up_whole() -> Result<()> {
+    // G-10: `stage_pictures` sends at most a budget of rows a call; the
+    // result is the picture that one upload makes.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("banded-images");
+    std::fs::create_dir_all(&dir)?;
+    let mut picture = image::RgbaImage::new(64, 64);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        *pixel = image::Rgba([(x * 4) as u8, (y * 4) as u8, 90, 255]);
+    }
+    picture.save(dir.join("ramp.png"))?;
+    let json = r#"{ "IMAGES": [ {"NAME": "pic", "PATH": "ramp.png", "FILTER": "mipmap"} ] }"#;
+    let shader = "vec4 renderMain() { return vec4(texture(pic, _uv).rgb, 1.0); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut scene = folder(json, shader)?;
+        scene.dir = dir.clone();
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let audio = vec![0.0; SCALARS.len()];
+        let mut frames = Vec::new();
+        for budget in [usize::MAX, 64 * 4 * 5] {
+            let mut pending =
+                ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+            let started = std::time::Instant::now();
+            while !pending.ready(gl) {
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(60),
+                    "{api:?}: the build never became ready"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let mut calls = 0;
+            while !pending.stage_pictures(gl, budget) {
+                calls += 1;
+                assert!(calls < 100, "{api:?}: staging never finished");
+            }
+            if budget == usize::MAX {
+                assert_eq!(calls, 0, "{api:?}: an unbounded budget takes one call");
+            } else {
+                assert!(
+                    calls >= 10,
+                    "{api:?}: 64 rows at 5 a call take several calls"
+                );
+            }
+            let mut player = pending.finish(gl, &caps)?;
+            assert!(
+                player.take_asset_problems().is_empty(),
+                "{api:?}: the picture loaded"
+            );
+            player.render(&FrameInputs {
+                time: 0.0,
+                frame: 0,
+                mouse: Mouse::default(),
+                audio: &audio,
+                controls: &controls,
+                transitions: &[],
+            });
+            frames.push(player.read_output());
+        }
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+        assert!(
+            frames.first() == frames.last(),
+            "{api:?}: the banded upload makes the same picture"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn restarting_frees_the_old_targets_and_keeps_none_of_them() -> Result<()> {
+    // C-16: the old targets go before the new are made; nothing is left
+    // behind either way, and the player still draws.
+    let json = r#"{ "PASSES": [ {"TARGET": "a", "FLOAT": true}, {"TARGET": "b"} ] }"#;
+    let shader = "vec4 renderMain() { return texture(a, _uv) + texture(b, _uv); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let held = gl.live_objects();
+        player.restart()?;
+        assert_eq!(gl.live_objects(), held, "{api:?}: a restart leaks nothing");
+        player.reallocate([48, 27])?;
+        assert_eq!(
+            gl.live_objects(),
+            held,
+            "{api:?}: a reallocate leaks nothing"
+        );
+        assert_eq!(player.render_size(), [48, 27], "{api:?}: the new size");
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_float_pass_on_a_driver_without_float_rendering_is_a_warning() -> Result<()> {
     // G-09: the pass falls to 8-bit, and the scene's problems say so.
     let json = r#"{ "PASSES": [ {"TARGET": "sim", "FLOAT": true} ] }"#;
