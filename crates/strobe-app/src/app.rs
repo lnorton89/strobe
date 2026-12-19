@@ -934,6 +934,9 @@ struct Running {
     /// The length of the fade a mapped fade command asked for, until the
     /// ramp arrives.
     blackout_once: Option<f32>,
+    /// This frame's dimmed picture is in the fade stage (a blackout fade is
+    /// between live and dark).
+    fade_drawn: bool,
     /// Whether this frame went through the post stage, so the present, the
     /// preview and a screenshot read its target (D180).
     posted: bool,
@@ -1279,6 +1282,7 @@ impl Running {
             test_card_since: None,
             blackout_ramp: fade::Ramp::at(if cli.blackout { 1.0 } else { 0.0 }),
             blackout_once: None,
+            fade_drawn: false,
             posted: false,
             media_override: cli.media.clone(),
             post_failed: false,
@@ -2867,10 +2871,11 @@ impl Running {
         }
     }
 
-    /// Presents the output dimmed to the blackout ramp's level, through the
-    /// fade stage so the picture the preview and the shared feeds read is
-    /// left alone (U-18). False when there is no picture to dim.
-    fn present_faded(&mut self, composited: bool, window: [i32; 2]) -> bool {
+    /// Draws the output dimmed to the blackout ramp's level into the fade
+    /// stage's own target, which the window and the shared feeds present
+    /// while the ramp is between live and dark; the preview's picture is left
+    /// alone (U-18). False when there is no picture to dim.
+    fn render_fade(&mut self, composited: bool) -> bool {
         let stack = &mut self.stack;
         let carded = self.test_card_since.is_some();
         let source = if let Some(card) = stack.test_card.as_ref().filter(|_| carded) {
@@ -2887,10 +2892,7 @@ impl Running {
         };
         let values = fade::dimmed(&MetaValues::default(), self.blackout_ramp.level());
         match stack.fade_post.render(source, &values) {
-            Ok(()) => {
-                stack.fade_post.present(window);
-                true
-            }
+            Ok(()) => true,
             Err(error) => {
                 log::warn!("blackout fade stage failed, cutting: {error}");
                 false
@@ -6927,6 +6929,9 @@ impl Running {
         let composited = self.composited();
         self.posted = self.apply_post(composited);
         self.draw_test_card();
+        self.fade_drawn = self.blackout_ramp.is_dimmed()
+            && !self.blackout_ramp.is_dark()
+            && self.render_fade(composited);
         self.share_picture(composited);
         self.preview_picture(composited);
         self.desktop_preview_picture(composited);
@@ -6941,9 +6946,9 @@ impl Running {
                     gl.bind_framebuffer(None);
                     gl.viewport(window[0], window[1]);
                     gl.clear([0.0, 0.0, 0.0, 1.0]);
-                } else if self.blackout_ramp.is_dimmed() && self.present_faded(composited, window) {
-                    // Fading toward black or back: the dimmed frame is up,
-                    // the test card included.
+                } else if self.fade_drawn {
+                    // Fading toward black or back: the dimmed frame.
+                    self.stack.fade_post.present(window);
                 } else if let Some(card) = self.stack.test_card.as_ref().filter(|_| carded) {
                     card.present(window);
                 } else if self.posted {
@@ -7159,7 +7164,11 @@ impl Running {
         };
         let carded = self.test_card_since.is_some();
         let card = stack.test_card.as_ref().filter(|_| carded);
-        let show = if let Some(card) = card {
+        // While the blackout fades, Spout and NDI get the same dimmed
+        // picture as the window, the test card included (U-18).
+        let show = if self.fade_drawn && !idle {
+            stack.fade_post.output_texture()
+        } else if let Some(card) = card {
             // The card goes over the final picture, to the window and the
             // senders; the clean feed keeps the scene (M-11).
             card.output_texture()
@@ -7171,7 +7180,7 @@ impl Running {
         let pictures = crate::output::Pictures {
             show,
             clean,
-            black: self.blackout || (idle && card.is_none()),
+            black: self.blackout_ramp.is_dark() || (idle && card.is_none()),
             clean_black: idle,
         };
         let changed = self.share.frame(

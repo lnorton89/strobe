@@ -282,3 +282,47 @@ fn a_picture_is_taken_once_and_steady_state_asks_the_driver_nothing() -> Result<
     }
     Ok(())
 }
+
+/// The blackout fade (U-18) hands the senders the picture dimmed by the post
+/// stage; the sent luma falls from the scene's toward black's as the master
+/// falls, and the ends are the scene and black.
+#[test]
+fn a_shared_frame_mid_fade_lies_between_the_scene_and_black() -> Result<()> {
+    use strobe_gfx::Post;
+    use strobe_scene::meta::MetaValues;
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let mut post = Post::new(gl, &caps, [2, 2]).map_err(|e| anyhow!("{e}"))?;
+        let scene = source(gl, 2, 2, &[RED, RED])?;
+        let mut lumas = Vec::new();
+        for master in [1.0_f32, 0.5, 0.25, 0.0] {
+            let values = MetaValues {
+                master,
+                ..MetaValues::default()
+            };
+            post.render(&scene, &values).map_err(|e| anyhow!("{e}"))?;
+            let (bytes, _) = arrival(
+                gl,
+                &mut stage,
+                post.output_texture(),
+                pixels_only(None, false),
+            )?;
+            lumas.push(bytes.get(1).copied().ok_or_else(|| anyhow!("no luma"))?);
+        }
+        assert!(
+            near(lumas[0], RED_UYVY[1]),
+            "{api:?}: level 0 is the scene: {lumas:?}"
+        );
+        assert!(near(lumas[3], 16), "{api:?}: level 1 is black: {lumas:?}");
+        assert!(
+            lumas.windows(2).all(|w| w[0] > w[1]),
+            "{api:?}: each frame is darker than the last: {lumas:?}"
+        );
+    }
+    Ok(())
+}
