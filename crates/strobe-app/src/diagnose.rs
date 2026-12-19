@@ -256,12 +256,54 @@ pub fn probe_rows(name: &str) -> Option<Rows> {
 /// Runs a probe child (`--diagnose-probe`) and prints its rows in the form
 /// [`parse_rows`] reads. The exit code says whether the name was known.
 pub fn run_probe(name: &str) -> std::process::ExitCode {
+    // A crash in a driver ends this process quietly; a report window would
+    // wait for a click nobody makes, with the parent waiting for it.
+    strobe_diag::process::quiet_faults();
+    misbehave_if_asked(name);
     let Some(rows) = probe_rows(name) else {
         eprintln!("unknown probe `{name}`");
         return std::process::ExitCode::FAILURE;
     };
     println!("{}", format_rows(&rows));
     std::process::ExitCode::SUCCESS
+}
+
+/// Hangs, crashes or leaves a process behind when [`FAULT_ENV`] asks, so the
+/// parent's handling of a bad probe can be tested for real.
+fn misbehave_if_asked(name: &str) {
+    let Ok(fault) = std::env::var(FAULT_ENV) else {
+        return;
+    };
+    std::fs::write(
+        paths::base_dir().join(format!("probe-{name}.pid")),
+        std::process::id().to_string(),
+    )
+    .ok();
+    match fault.as_str() {
+        "hang" => loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        },
+        "crash" => crate::fault::crash(),
+        "orphan" => {
+            // Inherits this process's output and outlives it.
+            let mut holder = if cfg!(windows) {
+                let mut command = std::process::Command::new("ping");
+                command.args(["-n", "8", "127.0.0.1"]);
+                command
+            } else {
+                let mut command = std::process::Command::new("sleep");
+                command.arg("8");
+                command
+            };
+            holder
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            holder.spawn().ok();
+            println!("probe.fault=orphan");
+            std::process::exit(0);
+        }
+        _ => {}
+    }
 }
 
 /// Rows as `key=value` lines; a newline in a value would split its row, so
@@ -284,8 +326,43 @@ fn parse_rows(output: &str) -> Rows {
         .collect()
 }
 
-/// Runs this program as `--diagnose-probe <name>` under `deadline`.
+/// How much of the run the probe children may use between them. Each has its
+/// own deadline, but six hangs in a row must still leave the package lane's
+/// sixty seconds (D955): once this is spent the rest are skipped, with a row.
+const CHILDREN_BUDGET: std::time::Duration = std::time::Duration::from_secs(36);
+
+/// When the first probe child started, for [`CHILDREN_BUDGET`].
+static CHILDREN_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The variable that moves the child deadline, in milliseconds. For the
+/// tests, which hang a probe on purpose and cannot wait six seconds.
+const DEADLINE_ENV: &str = "STROBE_DIAGNOSE_PROBE_DEADLINE_MS";
+
+/// The variable that makes a probe child misbehave, for the tests only:
+/// `hang`, `crash` or `orphan` (it starts a process that outlives it and
+/// holds its output open, as a crash reporter would). Every probe obeys it,
+/// and writes its process id to `probe-<name>.pid` in `STROBE_DIAG_DIR`.
+const FAULT_ENV: &str = "STROBE_DIAGNOSE_PROBE_FAULT";
+
+/// Runs this program as `--diagnose-probe <name>` under `deadline`, or as
+/// much of it as the children's budget has left.
 fn child_probe(name: &str, deadline: std::time::Duration) -> Rows {
+    let deadline = std::env::var(DEADLINE_ENV)
+        .ok()
+        .and_then(|text| text.parse::<u64>().ok())
+        .map_or(deadline, std::time::Duration::from_millis);
+    let spent = CHILDREN_STARTED
+        .get_or_init(std::time::Instant::now)
+        .elapsed();
+    let Some(left) = CHILDREN_BUDGET
+        .checked_sub(spent)
+        .filter(|left| *left >= std::time::Duration::from_secs(1))
+    else {
+        return vec![(
+            format!("probe.{name}"),
+            "skipped: the earlier probes used up the time".to_string(),
+        )];
+    };
     let Ok(exe) = std::env::current_exe() else {
         return vec![(
             format!("probe.{name}"),
@@ -294,14 +371,42 @@ fn child_probe(name: &str, deadline: std::time::Duration) -> Rows {
     };
     let mut command = std::process::Command::new(exe);
     command.arg("--diagnose-probe").arg(name);
-    run_child(command, name, deadline)
+    run_child(command, name, deadline.min(left))
+}
+
+/// How long, once the probe has ended, its output is still waited for: a
+/// process it started can hold the pipe open (a crash reporter does), and
+/// the report must not wait for that.
+const OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Ends `child` and the processes it started, and waits for it a little. On
+/// Windows `taskkill /T` takes the tree; a driver-stuck process can be slow
+/// to die, so the wait is bounded and the report goes on without it.
+fn end_tree(child: &mut std::process::Child) {
+    if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok();
+    }
+    child.kill().ok();
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(2) {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// Runs `command`, waits up to `deadline` and returns the rows it printed.
-/// A child still running then is killed, and the answer is one
+/// A child still running then is ended with its tree, and the answer is one
 /// `probe.<name>: timed out` row; a child that fails to start, or exits
 /// without a row, says so in a row too. The report is never left without a
-/// line for the probe.
+/// line for the probe, and nothing here waits without a bound.
 fn run_child(
     mut command: std::process::Command,
     name: &str,
@@ -309,6 +414,7 @@ fn run_child(
 ) -> Rows {
     use std::io::Read as _;
     use std::process::Stdio;
+    use std::sync::{Arc, Mutex, PoisonError};
     let row = |text: String| vec![(format!("probe.{name}"), text)];
     command
         .stdin(Stdio::null())
@@ -318,17 +424,29 @@ fn run_child(
         Ok(child) => child,
         Err(error) => return row(format!("could not start the probe ({error})")),
     };
-    // Read on a thread: a child that fills the pipe would block, and a
-    // blocked read must not outlive the kill below.
     let Some(mut stdout) = child.stdout.take() else {
-        child.kill().ok();
-        child.wait().ok();
+        end_tree(&mut child);
         return row("the probe had no output pipe".to_string());
     };
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).ok();
-        String::from_utf8_lossy(&bytes).into_owned()
+    // Read on a thread that is never joined: it ends when every holder of
+    // the pipe has closed it, which a process the probe started may delay
+    // for ever. What it has read is shared as it comes.
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let (ended, ended_at) = std::sync::mpsc::channel::<()>();
+    let shared = Arc::clone(&bytes);
+    std::thread::spawn(move || {
+        let mut chunk = [0_u8; 4096];
+        while let Ok(read) = stdout.read(&mut chunk) {
+            if read == 0 {
+                break;
+            }
+            shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(chunk.get(..read).unwrap_or_default());
+        }
+        // The receiver is gone when the grace ran out; nobody waits.
+        ended.send(()).ok();
     });
     let started = std::time::Instant::now();
     let status = loop {
@@ -336,20 +454,23 @@ fn run_child(
             Ok(Some(status)) => break Some(status),
             Ok(None) if started.elapsed() >= deadline => break None,
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(error) => return row(format!("could not wait for the probe ({error})")),
+            Err(error) => {
+                end_tree(&mut child);
+                return row(format!("could not wait for the probe ({error})"));
+            }
         }
     };
     let Some(status) = status else {
-        child.kill().ok();
-        child.wait().ok();
-        // The pipe closes with the child, so the reader ends.
-        reader.join().ok();
+        end_tree(&mut child);
         return row(format!(
             "timed out after {} s (the probe was ended)",
-            deadline.as_secs()
+            deadline.as_secs().max(1)
         ));
     };
-    let rows = parse_rows(&reader.join().unwrap_or_default());
+    ended_at.recv_timeout(OUTPUT_GRACE).ok();
+    let text =
+        String::from_utf8_lossy(&bytes.lock().unwrap_or_else(PoisonError::into_inner)).into_owned();
+    let rows = parse_rows(&text);
     if rows.is_empty() {
         return row(format!("the probe ended ({status}) without a row"));
     }

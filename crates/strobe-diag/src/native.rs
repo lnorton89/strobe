@@ -2,7 +2,7 @@
 // Module:       strobe_diag::native
 // Description:  The only unsafe code in strobe-diag: leaf wrappers for the
 //               crash handler's callback object, Windows' power request and
-//               its animation setting.
+//               its animation setting, and the error mode of a helper.
 //
 // Dependencies: crash-handler; windows-sys (Windows)
 // ============================================================================
@@ -128,4 +128,23 @@ pub(crate) fn process_handle_count() -> Option<u32> {
     // a 0 return, which is checked; `count` is read only after a success.
     let ok = unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) };
     (ok != 0).then_some(count)
+}
+
+/// `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
+/// SEM_NOOPENFILEERRORBOX)`: this process's faults end it quietly, with no
+/// Windows Error Reporting window and no "insert a disk" box. A helper that
+/// crashes in a driver must not leave a report window (and the process
+/// behind it) waiting for a click nobody will make.
+#[cfg(windows)]
+pub(crate) fn quiet_error_mode() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+    };
+    // SAFETY: the function takes a flags value and no pointers, so it has no
+    // memory-safety precondition. It changes only this process's error mode
+    // (which the caller wants: no fault boxes), and the previous mode it
+    // returns is not needed.
+    let _previous = unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX)
+    };
 }
