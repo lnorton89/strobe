@@ -1285,7 +1285,7 @@ here.
   test.
 - [ ] The ANGLE pin (R-19, D934): the tag ruleset is applied (repository
   ruleset 29959192); the weekly pin check stays red until #283 and #284
-  (D972, D973) replace the Electron source.
+  replace the Electron source.
 - [ ] The T480's floor (G-16, D933): `strobe-bench --floor`, the five missing
   scenes, and `cargo xtask perfrun` at the desk.
 
