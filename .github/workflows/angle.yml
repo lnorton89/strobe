@@ -1,0 +1,61 @@
+name: ANGLE
+
+# Builds the ANGLE DLLs Strobe ships from Google's source (D972): the commit
+# in scripts/angle-build.json, compiled by scripts/build-angle.ps1. Run it
+# by hand when the pin moves. It uploads the zip as a workflow artifact and
+# prints its SHA-256; with `publish` it also attaches the zip to a release
+# named angle-<milestone>-<commit>, which is where scripts/native-deps.json's
+# "source" points. A person then copies the printed hashes into the manifest
+# in one commit, the way any other native pin moves (D536). Nothing here runs
+# on a push, and nothing it builds reaches a user without that commit.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Attach the zip to the release angle-<milestone>-<commit> (created if absent)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build ANGLE (Windows, x64)
+    runs-on: windows-2025
+    timeout-minutes: 240
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        id: build
+        shell: pwsh
+        run: |
+          scripts/build-angle.ps1 -WorkDir C:\ab -OutDir $env:RUNNER_TEMP\angle | Tee-Object -Variable log
+          $log | Out-String | Write-Host
+          $recipe = Get-Content scripts/angle-build.json -Raw | ConvertFrom-Json
+          $tag = "angle-$($recipe.milestone)-$($recipe.commit.Substring(0, 8))"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "## $tag" >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+          ($log | Where-Object { $_ -match "sha256|\.dll:" }) >> $env:GITHUB_STEP_SUMMARY
+          '```' >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.tag }}
+          path: ${{ runner.temp }}\angle\*.zip
+          if-no-files-found: error
+      - name: Publish
+        if: ${{ inputs.publish }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --title "ANGLE $TAG" \
+              --notes "ANGLE built from source by scripts/build-angle.ps1 (D972). Not a Strobe release: the zip is what scripts/fetch-angle.ps1 downloads."
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP"/angle/*.zip --clobber
