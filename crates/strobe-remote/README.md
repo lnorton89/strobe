@@ -167,19 +167,22 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - The soak is not done: several phones, stop and start, Wi-Fi loss, command
   floods, idle cost and the Windows firewall prompt on a real machine
   (backlog L-08).
-- The phone page can send into a dead link and call it sent, and a burst of
-  taps arrives late; two faders at once can disconnect the phone (backlog
-  L-12, L-13).
-- One device can hold every connection slot, and two pages of one phone can
-  race a token rotation (backlog L-14, L-15).
-- The phone's lists move under the finger when the show changes, and a
-  pairing request is seen only on the Remote page (backlog L-16, L-17).
+- The phone page refuses taps into a stalled link and says "no answer"
+  (L-12), a paired client over its rate is told Busy and keeps its
+  connection (L-13), and one address cannot hold every slot (L-14); none of
+  that has been walked on a real phone out of Wi-Fi range (backlog L-12).
+- The phone's lists redraw by section and keep the armed row (D946), a cue
+  or favourite act names the lists revision it saw, and a pairing request is
+  a banner in every view (D944). Presets and favourites still travel in the
+  lists message, by design (D967).
 - The desktop remote is built (D870) and measured on two machines, but the
   cause of two dropped sessions is not named, a second drag after a drag on
   a drawn control row can be swallowed, and the preview's cost on the T480
   and its bandwidth between two machines are unmeasured (backlog L-11,
-  L-19, L-20).
-- A CJK input method is untried on a second machine, and text is sharp only
-  between screens of the same scale (backlog L-22, D967).
+  L-19, L-20). A slow reader keeps its session and loses only preview
+  frames (D966), tested on loopback only.
+- The drawn session sleeps until woken (ten wake-ups a second idle, D967).
+  A CJK input method is untried on a second machine, and the screenshot pair
+  at two scales is not taken (backlog L-22).
 - Plain HTTP is for trusted networks only, by design (D252): the page is an
   installable app only through the operator's own HTTPS proxy (D258).

@@ -225,6 +225,11 @@ IDs given here; a gap with no ID is by design, with its decision named.
   data (Q14) comes from the asynchronous readback (D162), verified on
   llvmpipe in both dialects and on the T480's window context on native and
   ANGLE (C-04, Task 33, D245).
+- Compiled programs are kept on disk (D938, 5% of a cold load on the RX 580
+  on native and ANGLE); the T480's figure is not recorded (backlog G-16).
+  Pictures upload in bands (D961) and the 1D audio textures update in place
+  (D963); the frame gap while a 4096-square picture loads and the ANGLE
+  figures for `reallocate` are not measured (backlog G-10, G-12).
 - VR output (`gl::xr`, the `xr` feature, D760, D761), immersive mode included, is experimental and has not been seen in a headset (backlog M-08).
 - macOS is not built yet: glutin compiles its EGL backend out on Apple
   targets and there is no CGL headless provider (D55; backlog G-07).

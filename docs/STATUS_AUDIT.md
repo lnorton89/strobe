@@ -1221,7 +1221,7 @@ survives export.
 ## P1: the 2026-12-18 review's first batches
 
 The review ([reviews/REVIEW_2026-12-18.md](reviews/REVIEW_2026-12-18.md))
-found 97 items and #251 to #267 closed or advanced 66 of them
+found 97 items and #251 to #282 closed 78 and advanced the other 19
 ([IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md) says which, with what
 is left). Each came with unit, shell or headless tests in CI. The boxes below
 are for evidence beyond that: what ran on a real machine, and what a real
@@ -1256,6 +1256,38 @@ here.
   with the `system:`, `hitch:` and memory fields.
 - [ ] Cue keys after a click (U-13): a real mouse on a real window; the
   headless test passes with and without the fix.
+- [ ] Diagnose probes (R-14, D955): master's Windows `package` step reported
+  `strobe --diagnose` still running after 60 s on the runs for #277 and #280
+  (50443089488, 50444101500) once the probes became child processes. Run
+  `strobe --diagnose` on a Windows runner or LIGHTNING and read which
+  `probe.<name>` row is missing; a green `package` step is the evidence.
+- [ ] The test card (M-11, D964): Ctrl+T on a real projector, and in an OBS
+  capture of the NDI or Spout feed with the clean feed untouched.
+- [ ] Hand-load and blackout fades (U-18, D948): a hand load and a blackout
+  driven in a real window with the length set above 0.
+- [ ] The second live slot (U-32, D974): its compositor and show tests ran in
+  CI's Linux lane only; the cost of the mix on the T480 and an HD 4000, which
+  BENCHMARKS.md names.
+- [ ] Program cache and thumbnails (G-14, G-15, D938, D939): the T480's warm
+  total with `strobe-bench --cache`, and a `perf:` log through a thumbnail
+  pass with no gap over two budgets.
+- [ ] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
+  T480 against the "Half-float buffers" switch.
+- [ ] Picture upload and reallocate (G-10, G-12, D961, D963): the frame gap
+  while a 4096-square picture loads behind a playing scene, and the ANGLE
+  figures for `reallocate`.
+- [ ] MIDI (P-19, P-20, P-04): an encoder, a 14-bit pair, velocity and a MIDI
+  clock from a real controller.
+- [ ] The desktop remote's preview and IME (L-20, L-22, D966, D967): a stalled
+  link between two machines, a CJK input method on the second one, and a
+  screenshot pair at 1.0 and 1.5 scale.
+- [ ] The sandbox governor (W-10, D953): a weak GPU, and a slowed-clock browser
+  test.
+- [ ] The tag ruleset and the ANGLE pin (R-19, D934): the owner applies
+  `.github/rulesets/release-tags.json`, and the pin is bumped so the weekly
+  job passes.
+- [ ] The T480's floor (G-16, D933): `strobe-bench --floor`, the five missing
+  scenes, and `cargo xtask perfrun` at the desk.
 
 ## Regression traps
 

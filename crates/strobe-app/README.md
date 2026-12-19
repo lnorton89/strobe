@@ -313,6 +313,17 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D180); its cost on an HD 4000 is unmeasured (backlog P-03). Meta values
   carry over a scene change (D207). `textureFinalPass` is a two-frame-late
   asynchronous readback (D162).
+- Built after the 2026-12-18 review (D881-D974) and checked by tests and
+  screenshots here, not yet on the machines they are for: the native GL row
+  and the `system:`, `hitch:` and memory fields of a T480 log (backlog
+  R-14, R-16), the test card on a real projector (backlog M-11), the cue keys
+  after a click in a real window (backlog U-13), the thumbnail pass on the
+  T480 (backlog G-15), and the open-while-playing changeover's own test
+  (backlog U-17). The second live slot (D974) mixes into the output but
+  not over a running playlist, and its controls are the live scene's
+  (backlog U-33, U-34); its GPU cost is unmeasured (backlog U-32). Master's
+  Windows package step twice saw `strobe --diagnose` run past 60 s after
+  the diagnose probes became child processes (backlog R-14).
 - VR output (the `vr` feature, D760-D762, D860) is experimental and has not
   been seen in a headset (backlog M-08).
 - Linux has run under Xvfb, on Wayland (Weston) and under WSL2 with Mesa,

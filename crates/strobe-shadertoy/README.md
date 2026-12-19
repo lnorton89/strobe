@@ -204,6 +204,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   pass is kept (`KEEP_ON_RESIZE`), while the `st_frame` pass beside it
   restarts with the buffers it feeds, so `iFrame` is back at 0 when they
   were wiped (D495).
+- An import's feedback buffers ask for 32-bit floats (D935); what that costs
+  on the T480 is not recorded (backlog I-10).
 - **Verified so far:** all eleven fixtures render on llvmpipe in both
   dialects, and the first nine on the T480 (Task 11) and TORNADO (T1),
   native and ANGLE.
