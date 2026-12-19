@@ -125,6 +125,29 @@ pub fn choice_key(choice: &DeviceChoice) -> String {
     }
 }
 
+/// Notices that capture stopped working, once per failure (P-18): the
+/// device went away or its stream broke, so the list of devices is read
+/// again for the operator to pick another.
+#[derive(Debug, Default)]
+pub struct FailWatch {
+    failing: bool,
+}
+
+impl FailWatch {
+    /// Takes the capture's state this frame; true on the frame it turns
+    /// from working to not working. `None` (no capture yet) changes
+    /// nothing.
+    pub fn note(&mut self, state: Option<CaptureState>) -> bool {
+        let Some(state) = state else {
+            return false;
+        };
+        let failing = state != CaptureState::Running;
+        let started = failing && !self.failing;
+        self.failing = failing;
+        started
+    }
+}
+
 /// The result of opening capture on its own thread.
 type Started = Result<Capture, CaptureError>;
 
@@ -163,6 +186,8 @@ pub struct AudioInput {
     meta_gain: [f32; 2],
     /// The effective gains last sent to the capture, so it is told on change.
     pushed_gain: [f32; 2],
+    /// Notices capture failing, to read the device list again (P-18).
+    fail_watch: FailWatch,
     /// The channels of the device that are read (P-22).
     channels: ChannelPick,
     /// Where the tempo comes from (P-20).
@@ -359,6 +384,7 @@ impl AudioInput {
             speed: 1.0,
             meta_gain: [1.0, 1.0],
             pushed_gain: [1.0, 1.0],
+            fail_watch: FailWatch::default(),
             channels: ChannelPick::All,
             tempo_source: TempoSource::Audio,
             midi_bpm: None,
@@ -546,7 +572,8 @@ impl AudioInput {
     fn build_frame(&mut self) {
         let time = self.run_time as f32;
         self.poll_threads();
-        let desired = match self.capture.as_ref().map(Capture::state) {
+        let state = self.capture.as_ref().map(Capture::state);
+        let desired = match state {
             Some(CaptureState::Running) => Some(Source::Live),
             Some(CaptureState::SilentFallback) => Some(Source::Synthetic),
             Some(CaptureState::Recovering) | None => None,
@@ -557,6 +584,7 @@ impl AudioInput {
                 self.announce(desired);
             }
         }
+        self.refresh_on_failure(state);
         match (self.source, self.capture.as_ref()) {
             (Source::Live, Some(capture)) => {
                 capture.snapshot_into(&mut self.frame);
@@ -685,6 +713,17 @@ impl AudioInput {
     pub fn set_tempo_source(&mut self, source: TempoSource) {
         self.tempo_source = source;
         self.follow_midi_clock(self.midi_bpm);
+    }
+
+    /// Puts the beat grid at `beat_in_bar` of the nearest bar when the tempo
+    /// follows a MIDI clock: its Start or Song Position (P-20). Otherwise
+    /// the clock is not ours to follow and nothing moves.
+    pub fn sync_beat(&mut self, beat_in_bar: Option<f32>) {
+        if let (Some(beat), Some(capture), TempoSource::MidiClock) =
+            (beat_in_bar, &self.capture, self.tempo_source)
+        {
+            capture.sync_beat_in_bar(beat);
+        }
     }
 
     /// Where the tempo comes from.
@@ -911,6 +950,22 @@ impl AudioInput {
             (Some(_) | None, Source::Live | Source::Synthetic) => {
                 log::info!("tap tempo needs a live audio input (synthetic is fixed at 120 BPM)");
             }
+        }
+    }
+
+    /// Reads the device list again if capture just stopped working, so the
+    /// operator can pick another device without leaving the page (P-18).
+    /// A capture that has never run does not count: its first state is the
+    /// fallback while it opens.
+    fn refresh_on_failure(&mut self, state: Option<CaptureState>) {
+        let state = if self.was_live || state == Some(CaptureState::Running) {
+            state
+        } else {
+            None
+        };
+        if self.fail_watch.note(state) {
+            log::info!("capture failed: reading the device list again");
+            self.refresh_devices();
         }
     }
 
@@ -1273,6 +1328,45 @@ mod tests {
         );
         late.set_delay(0.0);
         assert_eq!(late.delay(), 0.0, "and the delay can be removed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_capture_that_fails_reads_the_device_list_again_once() -> Result<()> {
+        // A fake device: it runs, breaks, falls back, comes back, breaks.
+        let mut watch = FailWatch::default();
+        let told: Vec<bool> = [
+            Some(CaptureState::Recovering),
+            Some(CaptureState::Running),
+            Some(CaptureState::Recovering),
+            Some(CaptureState::SilentFallback),
+            Some(CaptureState::Running),
+            Some(CaptureState::SilentFallback),
+        ]
+        .into_iter()
+        .map(|state| watch.note(state))
+        .collect();
+        assert_eq!(
+            told,
+            [true, false, true, false, false, true],
+            "told on each turn from working to broken, not while it stays broken"
+        );
+        assert!(!watch.note(None), "no capture says nothing");
+
+        // The input acts on it: a device that worked and then failed.
+        let mut input = AudioInput::new(false);
+        input.was_live = true;
+        input.refresh_on_failure(Some(CaptureState::Running));
+        assert!(input.listing.is_none(), "a working device lists nothing");
+        input.refresh_on_failure(Some(CaptureState::Recovering));
+        assert!(input.listing.is_some(), "the failure starts a new listing");
+        // One that never worked is the fallback while it opens: no listing.
+        let mut opening = AudioInput::new(false);
+        opening.refresh_on_failure(Some(CaptureState::SilentFallback));
+        assert!(
+            opening.listing.is_none(),
+            "an opening device is not a failure"
+        );
         Ok(())
     }
 

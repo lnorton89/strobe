@@ -328,6 +328,10 @@ mod device {
                             clock.byte(&key, status, Instant::now());
                             return;
                         }
+                        if let [crate::clock::SONG_POSITION, lsb, msb] = *bytes {
+                            clock.song_position(&key, lsb, msb);
+                            return;
+                        }
                         if let Some(message) = parse(bytes) {
                             held.track(message);
                             tx.send(Event::Input(InputEvent::Midi {

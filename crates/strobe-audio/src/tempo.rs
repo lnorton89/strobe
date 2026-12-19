@@ -475,6 +475,19 @@ impl BeatGrid {
         self.stray = 0;
     }
 
+    /// Puts the grid at `beat_in_bar` (0 to 4) of the bar nearest to where
+    /// it is, so an outside clock's Start or Song Position lands on its
+    /// downbeat without the beat count jumping more than two beats (P-20).
+    pub(crate) fn set_phase(&mut self, beat_in_bar: f64) {
+        if !beat_in_bar.is_finite() {
+            return;
+        }
+        let phase = beat_in_bar.rem_euclid(4.0);
+        self.beats = ((self.beats - phase) / 4.0).round() * 4.0 + phase;
+        self.locked = true;
+        self.stray = 0;
+    }
+
     /// Forgets alignment, so the next beat snaps the grid outright.
     pub(crate) fn unlock(&mut self) {
         self.locked = false;
@@ -522,6 +535,25 @@ mod tests {
         taps.tap(0.0);
         let bpm = taps.tap(0.1).unwrap_or(0.0);
         assert_eq!(bpm, BPM_MAX, "600 BPM taps are clamped");
+    }
+
+    #[test]
+    fn an_outside_start_puts_the_grid_on_a_downbeat_and_keeps_the_nearest_bar() {
+        let mut grid = BeatGrid::default();
+        grid.advance(6.3 * 0.5, 120.0);
+        let before = grid.beats();
+        grid.set_phase(0.0);
+        assert!(
+            (grid.beats() - 8.0).abs() < 1e-9,
+            "from {before} to the nearest bar, at 8"
+        );
+        grid.set_phase(2.5);
+        assert!(
+            (grid.beats() - 6.5).abs() < 1e-9,
+            "song position 2.5 beats in, in the nearest bar"
+        );
+        grid.set_phase(f64::NAN);
+        assert!((grid.beats() - 6.5).abs() < 1e-9, "nonsense is ignored");
     }
 
     #[test]

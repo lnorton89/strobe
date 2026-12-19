@@ -58,6 +58,9 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// A tap time value meaning "no tap pending".
 const NO_TAP: u64 = u64::MAX;
 
+/// No grid sync pending.
+const NO_SYNC: u32 = u32::MAX;
+
 /// Why capture could not start.
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
@@ -153,6 +156,8 @@ pub(crate) struct Controls {
     clear_manual: AtomicBool,
     /// A tempo from an outside clock in hundredths of a BPM, 0 for none.
     external_centi: AtomicU32,
+    /// A beat in the bar (thousandths) to put the grid at, or `NO_SYNC`.
+    sync_milli: AtomicU32,
     /// The instant tap times are measured from.
     epoch: Instant,
 }
@@ -168,6 +173,7 @@ impl Controls {
             nudge_centi: AtomicI32::new(0),
             clear_manual: AtomicBool::new(false),
             external_centi: AtomicU32::new(0),
+            sync_milli: AtomicU32::new(NO_SYNC),
             epoch: Instant::now(),
         }
     }
@@ -182,6 +188,10 @@ impl Controls {
         let external = self.external_centi.load(Ordering::Relaxed);
         if external != 0 {
             analyzer.set_bpm(external as f32 / 100.0);
+        }
+        let sync = self.sync_milli.swap(NO_SYNC, Ordering::AcqRel);
+        if sync != NO_SYNC {
+            analyzer.sync_beat_in_bar(f64::from(sync) / 1000.0);
         }
         let tap = self.tap_micros.swap(NO_TAP, Ordering::AcqRel);
         if tap != NO_TAP {
@@ -367,6 +377,18 @@ impl Capture {
         }
     }
 
+    /// Puts the beat grid at `beat_in_bar` (0 to 4) of the nearest bar, for
+    /// an outside clock's Start or Song Position (P-20).
+    pub fn sync_beat_in_bar(&self, beat_in_bar: f32) {
+        if beat_in_bar.is_finite() {
+            let milli = (beat_in_bar.rem_euclid(4.0) * 1000.0).round() as u32;
+            self.shared
+                .controls
+                .sync_milli
+                .store(milli, Ordering::Release);
+        }
+    }
+
     /// Hands the tempo back to the automatic estimator.
     pub fn clear_manual_tempo(&self) {
         self.shared
@@ -496,6 +518,7 @@ mod tests {
         capture.clear_manual_tempo();
         capture.set_external_bpm(Some(128.0));
         capture.set_external_bpm(None);
+        capture.sync_beat_in_bar(0.0);
         capture.select_device(DeviceChoice::ById("still-no-such-device".to_owned()));
         let until = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < until

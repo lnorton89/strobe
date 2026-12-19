@@ -575,6 +575,14 @@ impl Remote {
             .and_then(|hub| hub.midi_clock().bpm(std::time::Instant::now()))
     }
 
+    /// The beat in the bar a MIDI Start or Song Position named since the
+    /// last call (P-20).
+    pub fn midi_clock_sync(&self) -> Option<f32> {
+        self.hub
+            .as_ref()
+            .and_then(|hub| hub.midi_clock().take_sync())
+    }
+
     /// The file this reads, and writes unless it is read-only.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
