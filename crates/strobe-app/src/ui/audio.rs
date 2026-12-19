@@ -185,7 +185,7 @@ pub fn show(
                 format!("A MIDI clock at {bpm:.1} BPM is arriving; choose it to follow it.")
             }
             (TempoSource::Audio, None) => {
-                "A mixer or sequencer that sends MIDI clock can set the beat.".to_string()
+                "Audio or tap: heard in the music, or tapped. A mixer or sequencer that sends MIDI clock can set the beat instead.".to_string()
             }
         };
         group.row(Row::new(TEMPO_SOURCE).description(&clock), |ui| {

@@ -110,7 +110,7 @@ impl TempoSource {
     /// What Settings calls it.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Audio => "Heard in the audio, or tapped",
+            Self::Audio => "Audio or tap",
             Self::MidiClock => "MIDI clock",
         }
     }
