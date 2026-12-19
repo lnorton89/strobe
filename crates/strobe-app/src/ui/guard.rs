@@ -31,6 +31,11 @@ pub enum Pending {
     Load(usize),
     /// Recall this fav slot, whose scene would replace the playlist.
     RecallFav(usize),
+    /// Start a new playlist of these scenes over the running one.
+    NewPlaylist(Vec<String>),
+    /// Start a new playlist of the favourites or the search over the
+    /// running one.
+    NewPlaylistView(super::model::PlaylistSource),
     /// Quit the app.
     Quit,
     /// Open this playlist over the one loaded or edited.
@@ -183,6 +188,35 @@ pub fn open_question(dirty: bool, running: bool, path: &str) -> Option<Ask> {
     })
 }
 
+/// Starts a playlist of `names`, or asks first while a show runs: it
+/// would be dropped.
+pub fn new_playlist(model: &mut Model<'_>, actions: &mut Vec<Action>, names: Vec<String>) {
+    if model.playlist.show.is_none() {
+        actions.push(Action::NewPlaylistFrom(names));
+        return;
+    }
+    model.ui.asking = Some(Ask {
+        pending: Pending::NewPlaylist(names),
+        question: discard_question("Start a new playlist?", "Start it", false),
+    });
+}
+
+/// [`new_playlist`] for the favourites or the search.
+pub fn new_playlist_view(
+    model: &mut Model<'_>,
+    actions: &mut Vec<Action>,
+    source: super::model::PlaylistSource,
+) {
+    if model.playlist.show.is_none() {
+        actions.push(Action::NewPlaylistFromView(source));
+        return;
+    }
+    model.ui.asking = Some(Ask {
+        pending: Pending::NewPlaylistView(source),
+        question: discard_question("Start a new playlist?", "Start it", false),
+    });
+}
+
 /// Unloads the playlist, or asks first when it has unsaved edits or runs.
 pub fn unload_playlist(model: &mut Model<'_>, actions: &mut Vec<Action>) {
     if !discards(model) {
@@ -243,10 +277,21 @@ pub fn answer(model: &mut Model<'_>, actions: &mut Vec<Action>, yes: bool) {
                 actions.push(Action::Preview(index));
             }
         }
+        (Pending::NewPlaylist(names), true) => actions.push(Action::NewPlaylistFrom(names)),
+        (Pending::NewPlaylistView(source), true) => {
+            actions.push(Action::NewPlaylistFromView(source));
+        }
         (Pending::Quit, true) => actions.push(Action::Quit),
         (Pending::LoadPlaylist(path), true) => actions.push(Action::LoadPlaylist(path)),
         (Pending::UnloadPlaylist, true) => actions.push(Action::UnloadPlaylist),
-        (Pending::Quit | Pending::LoadPlaylist(_) | Pending::UnloadPlaylist, false) => {}
+        (
+            Pending::Quit
+            | Pending::LoadPlaylist(_)
+            | Pending::UnloadPlaylist
+            | Pending::NewPlaylist(_)
+            | Pending::NewPlaylistView(_),
+            false,
+        ) => {}
     }
 }
 

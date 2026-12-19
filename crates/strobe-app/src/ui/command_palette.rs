@@ -300,7 +300,7 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         }
         Target::RecallFav(slot) => super::guard::recall_fav(model, actions, slot),
         Target::Controls(action) => actions.push(Action::ControlAction(action)),
-        Target::NewPlaylist(source) => actions.push(Action::NewPlaylistFromView(source)),
+        Target::NewPlaylist(source) => super::guard::new_playlist_view(model, actions, source),
         Target::SavePreset => model.ui.side_tab = super::side::SideTab::Presets,
         Target::Support(action) => {
             // The Support card says where the file went.

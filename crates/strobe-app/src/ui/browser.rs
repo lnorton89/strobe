@@ -700,7 +700,7 @@ fn view_bar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
             .on_hover_text("One cue for each scene shown, in the order shown")
             .clicked()
         {
-            actions.push(Action::NewPlaylistFromView(source));
+            super::guard::new_playlist_view(model, actions, source);
         }
     });
 }
@@ -727,7 +727,8 @@ fn picked_bar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
             actions.push(Action::AddScenesToPlaylist(picked_names(model)));
         }
         if widgets::button(ui, theme, None, "New playlist from these").clicked() {
-            actions.push(Action::NewPlaylistFrom(picked_names(model)));
+            let names = picked_names(model);
+            super::guard::new_playlist(model, actions, names);
         }
         if widgets::button(ui, theme, None, "Clear").clicked() {
             model.ui.browser.picked.clear();

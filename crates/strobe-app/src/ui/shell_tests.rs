@@ -205,6 +205,8 @@ struct Scenario {
     /// The setting for the old hand-load rule is on: a load over a
     /// playlist goes through at once (U-16, D969).
     loads_at_once: bool,
+    /// The controls are off the active preset's look (U-20).
+    modified_preset: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -264,6 +266,7 @@ const BASE: Scenario = Scenario {
     controlled: false,
     output_fullscreen: false,
     loads_at_once: false,
+    modified_preset: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -1371,6 +1374,14 @@ fn draw_events_with(
     }
     if scenario.loads_at_once {
         ui_state.hand_load_asks = false;
+    }
+    if scenario.modified_preset {
+        let mut saved = controls()?;
+        saved.set(0, None, &[1.9]);
+        ui_state.preset_baseline = Some((
+            "Slow burn".to_string(),
+            crate::ui::control_undo::Snapshot::take("01-aurora", &saved),
+        ));
     }
     if scenario.picked {
         ui_state.browser.picked = vec![0, 1, 2];
@@ -5085,5 +5096,62 @@ fn the_library_offers_a_playlist_from_the_favourites_and_from_a_search() -> Resu
         "the button starts a playlist of the favourites: {:?}",
         drawn.all_actions
     );
+    Ok(())
+}
+
+#[test]
+fn a_new_playlist_over_a_running_show_asks_first() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let show = Scenario {
+        ordered: true,
+        playlist: true,
+        ..BASE
+    };
+    let at = text_at(show, size, "New playlist from favourites")?;
+    let mut frames = click_at(at);
+    frames.push(Vec::new());
+    frames.push(Vec::new());
+    let drawn = draw_events(show, size, frames)?;
+    assert!(
+        !drawn
+            .all_actions
+            .iter()
+            .any(|a| matches!(a, Action::NewPlaylistFromView(_))),
+        "nothing before the answer: {:?}",
+        drawn.all_actions
+    );
+    assert!(says(&drawn, "Start it"), "the question is asked");
+    Ok(())
+}
+
+#[test]
+fn a_preset_off_its_look_shows_revert_and_it_recalls_the_preset() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let off = Scenario {
+        side_tab: crate::ui::side::SideTab::Presets,
+        modified_preset: true,
+        ..BASE
+    };
+    let at = text_at(off, size, "Revert")?;
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(at));
+    frames.push(Vec::new());
+    let drawn = draw_events(off, size, frames)?;
+    assert!(
+        drawn
+            .all_actions
+            .contains(&Action::RecallPreset("Slow burn".to_string())),
+        "Revert recalls the active preset: {:?}",
+        drawn.all_actions
+    );
+    let steady = draw(
+        Scenario {
+            modified_preset: false,
+            ..off
+        },
+        size,
+        3,
+    )?;
+    assert!(!says(&steady, "Revert"), "no Revert while it matches");
     Ok(())
 }
