@@ -51,7 +51,7 @@ The most important invariant is still the one in `docs/ARCHITECTURE.md`: portabl
 - `strobe-bench`: deterministic headless benchmark and visual output.
 - ten original benchmark scenes.
 - adaptive-scale arithmetic exists, but it is not yet connected to GPU timer queries or the windowed player.
-- ANGLE acquisition is now pinned to Electron 38.2.0 and hash-checked.
+- ANGLE acquisition is built from Google's source at a pinned commit and hash-checked (D972).
 
 The missing product spine is still the runtime: windowed contexts, UI, script execution, real audio, input routing, playlists, Shadertoy import, transitions and persistence.
 
