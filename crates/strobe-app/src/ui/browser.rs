@@ -52,7 +52,7 @@
 //! thread, D212; or the frame the operator kept, D222), its title, its
 //! author (`CREDIT`, else the imported shader's author), a "..." menu (the
 //! same as a right-click), and its health: a state chip over the picture
-//! (`PLAYING`, `PREPARING`, `PREVIEW`, `FAILED`), a check before the author
+//! (`PLAYING`, `PREPARING`, `PREVIEW`, `FAILED`, and `NEXT` on the card the transport's NEXT slot names), a check before the author
 //! once it has loaded, `Failed: ...` in place of the author when it did not,
 //! and the star over the picture's corner. Never colour alone. A scene with
 //! no picture shows its identity colour and initial, so the grid stays a
@@ -985,7 +985,9 @@ fn card(
         Vec2::new(picture.width() - SPACE_XS * 2.0 - STAR, 22.0),
     );
     let failed = matches!(health, Health::Failed(_));
-    if playing || loading || previewed || failed {
+    // The card the transport's NEXT slot names (U-29): what Next will load.
+    let next = !playing && model.transport.next == Some(entry.name.as_str());
+    if playing || loading || previewed || failed || next {
         // A child that is not merged back: a badge must not move the grid's
         // cursor.
         let mut badges = ui.new_child(UiBuilder::new().max_rect(badge_area));
@@ -1015,7 +1017,7 @@ fn card(
                         theme.info,
                         Some(theme.app),
                     );
-                } else {
+                } else if failed {
                     widgets::status_chip_over(
                         ui,
                         Icon::Error,
@@ -1023,6 +1025,8 @@ fn card(
                         theme.danger,
                         Some(theme.app),
                     );
+                } else {
+                    widgets::status_chip_over(ui, Icon::Next, "NEXT", theme.info, Some(theme.app));
                 }
             });
         });

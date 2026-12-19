@@ -236,6 +236,19 @@ pub struct Bar<'a> {
     pub mark: Option<&'a str>,
     /// The row's height.
     pub height: f32,
+    /// The digits after the point, where the range's own would show too
+    /// many or too few (a percent). `None` takes [`decimals`].
+    pub places: Option<usize>,
+    /// Paint no name in the bar: the row it sits in says it (a setting).
+    /// The name is still the bar's accessible one.
+    pub bare: bool,
+}
+
+impl Bar<'_> {
+    /// The digits the number shows.
+    fn digits(&self) -> usize {
+        self.places.unwrap_or_else(|| decimals(self.min, self.max))
+    }
 }
 
 /// Where a bar's fill starts, as a fraction of its width: zero's place when
@@ -285,7 +298,7 @@ pub fn bar(
     let mut out = RailOut::default();
     let span = max - min;
     let usable = span.is_finite() && span.abs() > f32::EPSILON;
-    let places = decimals(min, max);
+    let places = spec.digits();
 
     if usable && typing.is_none() {
         let before = *value;
@@ -446,6 +459,16 @@ fn paint_bar(
             painter.vline(x, rect.bottom() - 5.0..=rect.bottom(), notch);
         }
     }
+    if spec.bare {
+        // On a settings card the track is the card's own colour: an outline
+        // shows where the bar ends.
+        painter.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, theme::rgb(theme.border)),
+            egui::StrokeKind::Inside,
+        );
+    }
     if response.has_focus() {
         painter.rect_stroke(
             rect,
@@ -460,7 +483,7 @@ fn paint_bar(
     let mut right = rect.right() - SPACE_SM;
     if show_number {
         let modified = usable && (value - default).abs() > span.abs() * 0.001;
-        let places = decimals(min, max);
+        let places = spec.digits();
         let (face, color) = if modified {
             (super::fonts::strong(font.size), theme.text)
         } else {
@@ -505,6 +528,9 @@ fn paint_bar(
             (right, center),
             right - rect.left() - NAME_ROOM,
         );
+    }
+    if spec.bare {
+        return;
     }
     let label = widgets::truncated(
         ui,
@@ -797,7 +823,7 @@ fn row_tip(response: Response, def: &ControlDef, marks: &[Mark]) -> Response {
 /// then the mappings, so the bar itself carries no more words than its name
 /// and number.
 fn bar_tip(response: Response, def: &ControlDef, spec: &Bar<'_>, marks: &[Mark]) -> Response {
-    let places = decimals(spec.min, spec.max);
+    let places = spec.digits();
     response.on_hover_ui(|ui| {
         if let Some(text) = &def.description {
             ui.label(text);
@@ -896,6 +922,8 @@ fn slider_row(
         tag: pinned.then_some("MACRO"),
         mark: mark.as_deref(),
         height: scale.bar_height(theme::density()),
+        places: None,
+        bare: false,
     };
     let modified = (value - default).abs() > (max - min).abs() * 0.001;
     // The bar's identity carries the bank's definitions too, so a number
@@ -1719,6 +1747,8 @@ mod tests {
                 tag: None,
                 mark: None,
                 height: 24.0,
+                places: None,
+                bare: false,
             };
             let (response, result) = bar(ui, &theme, salt, &spec, value);
             rect = response.rect;

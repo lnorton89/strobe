@@ -205,9 +205,11 @@ master at 7254faa.
 | Perform (play view and side panel) | 1335 | 862 (943 with D820; 964 with D931) | 990 |
 | Library (grid and side panel) | 1709 | 1186 (1267 with D820; 1292 with D931) | 1320 |
 | Playlist (timeline and side panel) | 1605 | 1107 (1188 with D820; 1234 with D931) | 1260 |
-| Settings (Output page) | 1334 | 990 (990 with D820; 1051 with D880) | 1075 |
+| Settings (Output page) | 1334 | 990 (990 with D820; 1051 with D880; 1180 with D947 to D950) | 1220 |
 
 D931 adds about 21 where the inspector is drawn (Perform, Library, Playlist): the Controls row, a count label from a cached string and one Sweep button whose menu (Reset all, Randomise all, Undo) is built only while open. What is left is egui's own: the row's child `Ui`, the label's layout job and the button's galley. Strobe's code allocates nothing in a steady frame (the count is an iterator, the words are rebuilt only when the count moves). A first version with three buttons added 57.
+
+D947 to D950 add about 130 to the Output page: the Changes group (a dropdown and two value bars) and the Sharing and Rendering sliders drawn as value bars, which format their numbers each frame as the Controls pane's bars do. The spread across steady frames is unchanged.
 
 D880's 61 more on Settings come from one more row (the clean feed's name, with its field) and the outlined dropdowns (not measured apart); the spread across steady frames is unchanged (9).
 

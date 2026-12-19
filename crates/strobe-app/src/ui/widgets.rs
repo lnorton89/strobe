@@ -1235,6 +1235,41 @@ pub fn kv_row(ui: &mut Ui, theme: &Palette, key: &str, value: &str, value_colour
     response.on_hover_text(value);
 }
 
+/// [`kv_row`] whose value wraps onto more lines instead of being cut at the
+/// edge (U-30): a renderer string with its driver version is the line a bug
+/// report needs whole. The key stays on the first line.
+pub fn kv_row_wrapped(ui: &mut Ui, theme: &Palette, key: &str, value: &str, value_colour: Rgb) {
+    /// The label column's width, so every value starts on one column.
+    const KEY_WIDTH: f32 = 96.0;
+    let font = TextStyle::Small.resolve(ui.style());
+    let width = (ui.available_width() - KEY_WIDTH).max(40.0);
+    let mut job = egui::text::LayoutJob::single_section(
+        value.to_string(),
+        egui::TextFormat::simple(font.clone(), theme::rgb(value_colour)),
+    );
+    job.wrap.max_width = width;
+    let value_galley = ui.painter().layout_job(job);
+    let height = value_galley
+        .size()
+        .y
+        .max(ui.text_style_height(&TextStyle::Small));
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), height + SPACE_XS),
+        Sense::hover(),
+    );
+    ui.painter().galley(
+        rect.min,
+        truncated(ui, key, font, theme.text_muted, KEY_WIDTH),
+        theme::rgb(theme.text_muted),
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + KEY_WIDTH, rect.top()),
+        value_galley,
+        theme::rgb(value_colour),
+    );
+    response.on_hover_text(value);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

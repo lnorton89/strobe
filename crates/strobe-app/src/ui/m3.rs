@@ -74,6 +74,7 @@ pub fn symbol(icon: Icon) -> (&'static str, char) {
         Icon::ArrowUp => ("arrow_upward", ms::ICON_ARROW_UPWARD),
         Icon::ArrowDown => ("arrow_downward", ms::ICON_ARROW_DOWNWARD),
         Icon::Plus => ("add", ms::ICON_ADD),
+        Icon::Appearance => ("palette", ms::ICON_PALETTE),
         Icon::Keyboard => ("keyboard", ms::ICON_KEYBOARD),
     }
 }

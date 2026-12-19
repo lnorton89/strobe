@@ -112,21 +112,25 @@ impl ControlUndo {
     }
 }
 
+/// Whether control `index` of `bank` is off its default (a bang never is).
+pub fn is_changed(bank: &ControlBank, index: usize) -> bool {
+    let Some(def) = bank.defs().get(index) else {
+        return false;
+    };
+    if matches!(def.kind, ControlKind::Bang(_)) {
+        return false;
+    }
+    let dims = def.dims();
+    match (bank.target(index), def.default.get(..dims)) {
+        (Some(target), Some(default)) => target.get(..dims) != Some(default),
+        (None, _) | (_, None) => false,
+    }
+}
+
 /// How many controls of `bank` are not at their default (a bang never is).
 pub fn modified(bank: &ControlBank) -> usize {
-    bank.defs()
-        .iter()
-        .enumerate()
-        .filter(|(index, def)| {
-            if matches!(def.kind, ControlKind::Bang(_)) {
-                return false;
-            }
-            let dims = def.dims();
-            match (bank.target(*index), def.default.get(..dims)) {
-                (Some(target), Some(default)) => target.get(..dims) != Some(default),
-                (None, _) | (_, None) => false,
-            }
-        })
+    (0..bank.defs().len())
+        .filter(|index| is_changed(bank, *index))
         .count()
 }
 

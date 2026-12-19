@@ -122,6 +122,7 @@ fn drop_unseen_captures(model: &mut Model<'_>) {
 /// Draws the whole control window.
 pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions: &mut Vec<Action>) {
     let theme = theme::palette();
+    model.ui.sync_zoom(ui.ctx());
     let modal_question = import::replace_question(model);
     let ask_question = model.ui.asking.as_ref().map(|ask| ask.question.clone());
     let modal_question = modal_question.or_else(|| ask_question.clone());

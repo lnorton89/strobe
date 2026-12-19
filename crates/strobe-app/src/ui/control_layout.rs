@@ -400,9 +400,19 @@ fn collapse_key(scene: &str, title: &str, named: bool) -> String {
 /// read as spaces, case ignored), and `None` when nothing does. An empty
 /// query keeps everything. Allocates, so it runs only while a filter is
 /// typed.
-pub fn filtered(section: &Section, defs: &[ControlDef], query: &str) -> Option<Section> {
+///
+/// With `changed`, only the controls it says are off their default stay,
+/// whatever the query says of their section's title ("changed from
+/// default", U-21).
+pub fn filtered(
+    section: &Section,
+    defs: &[ControlDef],
+    query: &str,
+    changed: Option<&dyn Fn(usize) -> bool>,
+) -> Option<Section> {
     let query = query.trim().to_lowercase();
-    if query.is_empty() || section.title.to_lowercase().contains(&query) {
+    let whole = query.is_empty() || section.title.to_lowercase().contains(&query);
+    if whole && changed.is_none() {
         return Some(section.clone());
     }
     let items: Vec<Item> = section
@@ -410,10 +420,12 @@ pub fn filtered(section: &Section, defs: &[ControlDef], query: &str) -> Option<S
         .iter()
         .copied()
         .filter(|item| {
-            defs.get(item.index).is_some_and(|def| {
-                def.name.to_lowercase().replace('_', " ").contains(&query)
-                    || def.name.to_lowercase().contains(&query)
-            })
+            changed.is_none_or(|changed| changed(item.index))
+                && (whole
+                    || defs.get(item.index).is_some_and(|def| {
+                        def.name.to_lowercase().replace('_', " ").contains(&query)
+                            || def.name.to_lowercase().contains(&query)
+                    }))
         })
         .collect();
     if items.is_empty() {
@@ -517,7 +529,7 @@ mod tests {
         let all = layout.sections();
         let kept: Vec<Section> = all
             .iter()
-            .filter_map(|section| filtered(section, &defs, "zo"))
+            .filter_map(|section| filtered(section, &defs, "zo", None))
             .collect();
         assert_eq!(kept.len(), 1, "only the section holding zoom stays");
         let names: Vec<&str> = kept
@@ -528,15 +540,57 @@ mod tests {
         assert_eq!(names, vec!["zoom"], "and inside it only zoom");
         let everything = all
             .iter()
-            .filter_map(|section| filtered(section, &defs, "  "))
+            .filter_map(|section| filtered(section, &defs, "  ", None))
             .count();
         assert_eq!(everything, all.len(), "a blank query keeps every section");
         let by_title = all
             .iter()
-            .filter_map(|section| filtered(section, &defs, "sliders"))
+            .filter_map(|section| filtered(section, &defs, "sliders", None))
             .map(|section| section.items.len())
             .sum::<usize>();
         assert!(by_title >= 2, "a title match keeps the whole section");
+        Ok(())
+    }
+
+    #[test]
+    fn changed_only_keeps_the_controls_off_their_default_and_their_sections() -> Result<()> {
+        let defs = defs(UNGROUPED)?;
+        let mut layout = Layout::default();
+        layout.refresh("s", &defs);
+        let zoom = defs
+            .iter()
+            .position(|def| def.name == "zoom")
+            .ok_or_else(|| anyhow::anyhow!("no zoom control"))?;
+        let only_zoom = |index: usize| index == zoom;
+        let kept: Vec<Section> = layout
+            .sections()
+            .iter()
+            .filter_map(|section| filtered(section, &defs, "", Some(&only_zoom)))
+            .collect();
+        let names: Vec<&str> = kept
+            .iter()
+            .flat_map(Section::indices)
+            .filter_map(|i| defs.get(i).map(|d| d.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["zoom"],
+            "only the changed control, in its section"
+        );
+        let none = |_: usize| false;
+        assert!(
+            layout
+                .sections()
+                .iter()
+                .all(|section| filtered(section, &defs, "", Some(&none)).is_none()),
+            "nothing changed leaves no section"
+        );
+        let both = layout
+            .sections()
+            .iter()
+            .filter_map(|section| filtered(section, &defs, "invert", Some(&only_zoom)))
+            .count();
+        assert_eq!(both, 0, "a query and the toggle must both hold");
         Ok(())
     }
 

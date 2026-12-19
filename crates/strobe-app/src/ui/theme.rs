@@ -169,6 +169,14 @@ impl Density {
         }
     }
 
+    /// The small caption over a readout (NOW, SCENE TIME).
+    const fn caption(self) -> f32 {
+        match self {
+            Self::Comfortable => 10.5,
+            Self::Compact => 10.0,
+        }
+    }
+
     /// The line under a setting that says what it does.
     const fn description(self) -> f32 {
         match self {
@@ -224,6 +232,14 @@ pub fn heading_font() -> egui::FontId {
 #[must_use]
 pub fn description_font() -> egui::FontId {
     egui::FontId::proportional(density().description())
+}
+
+/// A readout's small caption, at the density in force (U-25: the transport's
+/// literal 10 pt now comes from the theme's scale, so the interface size and
+/// the density both reach it).
+#[must_use]
+pub fn caption_font() -> egui::FontId {
+    egui::FontId::proportional(density().caption())
 }
 
 /// The height of a pane's header.

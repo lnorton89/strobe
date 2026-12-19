@@ -242,6 +242,11 @@ pub enum CommandId {
     BlackoutOn,
     /// Bring the output back; already showing stays showing.
     BlackoutOff,
+    /// Fade the output to black over the Blackout fade length (2 s when
+    /// that is a cut); already black stays black (U-18).
+    BlackoutFadeOn,
+    /// Fade the output back, the same way.
+    BlackoutFadeOff,
     /// Fullscreen the output on its monitor.
     ToggleFullscreen,
     /// Open the scene browser and focus its search field.
@@ -267,7 +272,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 20] = [
+    pub const ALL: [CommandId; 22] = [
         Self::PrevScene,
         Self::NextScene,
         Self::ToggleHold,
@@ -279,6 +284,8 @@ impl CommandId {
         Self::ToggleBlackout,
         Self::BlackoutOn,
         Self::BlackoutOff,
+        Self::BlackoutFadeOn,
+        Self::BlackoutFadeOff,
         Self::ToggleFullscreen,
         Self::FocusBrowserSearch,
         Self::ToggleControlsView,
@@ -306,6 +313,8 @@ impl CommandId {
             Self::ToggleBlackout => "toggle_blackout",
             Self::BlackoutOn => "blackout_on",
             Self::BlackoutOff => "blackout_off",
+            Self::BlackoutFadeOn => "blackout_fade_on",
+            Self::BlackoutFadeOff => "blackout_fade_off",
             Self::ToggleFullscreen => "toggle_fullscreen",
             Self::FocusBrowserSearch => "focus_browser_search",
             Self::CloseTopmostPane => "close_topmost_pane",
@@ -348,6 +357,8 @@ impl CommandId {
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
+            | Self::BlackoutFadeOn
+            | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
             | Self::TapTempo
             | Self::NewSong
@@ -369,6 +380,8 @@ impl CommandId {
             Self::ToggleBlackout => "Blackout",
             Self::BlackoutOn => "Blackout on",
             Self::BlackoutOff => "Blackout off",
+            Self::BlackoutFadeOn => "Blackout fade on",
+            Self::BlackoutFadeOff => "Blackout fade off",
             Self::ToggleFullscreen => "Fullscreen output",
             Self::FocusBrowserSearch => "Search scenes",
             Self::CloseTopmostPane => "Close pane",
@@ -395,6 +408,8 @@ impl CommandId {
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
+            | Self::BlackoutFadeOn
+            | Self::BlackoutFadeOff
             | Self::TapTempo
             | Self::NewSong => Category::Playback,
             Self::ToggleTestCard => Category::Window,
@@ -433,6 +448,8 @@ impl CommandId {
             | Self::HoldOff
             | Self::BlackoutOn
             | Self::BlackoutOff
+            | Self::BlackoutFadeOn
+            | Self::BlackoutFadeOff
             | Self::NewSong
             | Self::GenerateControls => {
                 return None;
@@ -459,6 +476,8 @@ impl CommandId {
             | Self::SkipSection
             | Self::BlackoutOn
             | Self::BlackoutOff
+            | Self::BlackoutFadeOn
+            | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
@@ -483,6 +502,8 @@ impl CommandId {
             | Self::ToggleBlackout
             | Self::BlackoutOn
             | Self::BlackoutOff
+            | Self::BlackoutFadeOn
+            | Self::BlackoutFadeOff
             | Self::ToggleFullscreen
             | Self::FocusBrowserSearch
             | Self::CloseTopmostPane
@@ -800,6 +821,8 @@ mod tests {
                 "hold_off",
                 "blackout_on",
                 "blackout_off",
+                "blackout_fade_on",
+                "blackout_fade_off",
                 "new_song",
                 "generate_controls"
             ],

@@ -39,6 +39,7 @@
 //! row with that title scrolls itself into view on its next draw and lights
 //! up, fading over [`FLASH`] seconds.
 
+use super::controls;
 use super::motion;
 use super::theme::{self, RADIUS_LG, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS};
 use super::widgets;
@@ -229,10 +230,14 @@ impl<'a> Row<'a> {
         self
     }
 
-    /// A status chip after the title: an icon, a word, its colour.
+    /// A status chip after the title: an icon, a word, its colour. A chip
+    /// that only says what the switch or button beside it already says
+    /// ([`is_plain_state`]: "On", "Off", "Shown", "Hidden") is left out
+    /// (U-27); a state the control does not show ("Starting", "Waiting",
+    /// "Listening on ...") still draws.
     #[must_use]
-    pub const fn status(mut self, icon: Icon, text: &'a str, colour: Rgb) -> Self {
-        self.status = Some((icon, text, colour));
+    pub fn status(mut self, icon: Icon, text: &'a str, colour: Rgb) -> Self {
+        self.status = (!is_plain_state(text)).then_some((icon, text, colour));
         self
     }
 
@@ -262,6 +267,11 @@ impl<'a> Row<'a> {
             description(ui, text, colour);
         }
     }
+}
+
+/// Whether a chip's word only restates a switch or a Show/Hide button.
+pub fn is_plain_state(word: &str) -> bool {
+    ["On", "Off", "Shown", "Hidden"].contains(&word)
 }
 
 /// A heading over a card of rows.
@@ -611,33 +621,46 @@ pub fn escaped(ui: &Ui, field: &Response) -> bool {
     field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape))
 }
 
-/// A slider filling the control column, its value on its right formatted
-/// by `format`, called `name` (the row's title) for AccessKit.
+/// A settings slider (U-27): the Controls pane's value bar, so a number
+/// that is set in Settings reads and drags as one set on a scene. It fills
+/// the control column up to [`SLIDER_WIDTH`]; the number sits in the bar
+/// and a click that is not a drag types one. `default` is where a double
+/// click goes; `unit` follows the number (`"%"`) and `places` is how many
+/// digits it shows. `name` is the row's title,
+/// for AccessKit and the bar's id.
 pub fn slider(
     ui: &mut Ui,
+    theme: &Palette,
     name: &str,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
-    step: Option<f64>,
-    format: impl Fn(f64) -> String,
+    default: f32,
+    (unit, places): (&'static str, usize),
 ) -> Response {
-    /// Room for the value beside the track, the library's 16 dp gap
-    /// included.
-    const VALUE: f32 = 80.0;
-    // The library's slider draws the value, follows the theme's density and
-    // rings itself when focused (D830).
-    let width = (ui.available_width() - VALUE).max(SPACE_LG * 3.0);
-    let mut slider = egui_material3::MaterialSlider::new(value, range)
-        .width(width)
-        .value_width(VALUE)
-        .value_format(move |value| format(f64::from(value)))
-        .accessible_label(name)
-        .enabled(ui.is_enabled());
-    if let Some(step) = step {
-        slider = slider.step(step as f32);
-    }
-    widgets::in_view(ui.add(slider))
+    let spec = controls::Bar {
+        label: name,
+        min: *range.start(),
+        max: *range.end(),
+        default,
+        output: None,
+        unit,
+        tag: None,
+        mark: None,
+        height: controls::Scale::Panel.bar_height(theme::density()),
+        places: Some(places),
+        bare: true,
+    };
+    let width = ui.available_width().min(SLIDER_WIDTH);
+    let (response, _) = ui
+        .allocate_ui(egui::vec2(width, spec.height), |ui| {
+            controls::bar(ui, theme, ("settings slider", name), &spec, value)
+        })
+        .inner;
+    response
 }
+
+/// The widest a settings slider grows, as wide as the dropdowns beside it.
+pub const SLIDER_WIDTH: f32 = 220.0;
 
 #[cfg(test)]
 mod tests {
@@ -684,6 +707,95 @@ mod tests {
                 });
             },
         )
+    }
+
+    #[test]
+    fn a_status_that_only_repeats_its_switch_paints_no_pill() -> Result<()> {
+        let theme = crate::palette::fallback().clone();
+        for word in ["On", "Off", "Shown", "Hidden"] {
+            let row = Row::new("Remote").status(Icon::Check, word, theme.success);
+            assert!(row.status.is_none(), "{word:?} says what the switch says");
+        }
+        for word in ["Starting", "Waiting", "Listening on 0.0.0.0:9000"] {
+            let row = Row::new("OSC").status(Icon::Info, word, theme.text_muted);
+            assert!(row.status.is_some(), "{word:?} says something new");
+        }
+        // And on the page: a plain on/off row's words hold no chip text.
+        let ctx = egui::Context::default();
+        let pass = crate::ui::testing::run(
+            &ctx,
+            crate::ui::testing::input(Vec2::new(700.0, 400.0), Vec::new()),
+            |ui| {
+                group(ui, &theme, "Heading", |group| {
+                    group.toggle(
+                        Row::new("Switch title").status(Icon::Check, "On", theme.success),
+                        &mut true,
+                    );
+                });
+            },
+        );
+        let drawn = texts(&pass);
+        assert!(
+            drawn.iter().all(|(text, _)| text != "On"),
+            "no pill saying On: {drawn:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_settings_sliders_fill_reaches_its_marker() -> Result<()> {
+        let theme = crate::palette::fallback().clone();
+        let ctx = egui::Context::default();
+        let mut value = 25.0_f32;
+        let mut bar = Rect::NOTHING;
+        let pass = crate::ui::testing::run(
+            &ctx,
+            crate::ui::testing::input(Vec2::new(500.0, 200.0), Vec::new()),
+            |ui| {
+                bar = slider(ui, &theme, "Size", &mut value, 0.0..=100.0, 100.0, ("%", 0)).rect;
+            },
+        );
+        let rects: Vec<&egui::epaint::RectShape> = pass
+            .shapes
+            .iter()
+            .filter_map(|clipped| {
+                if let egui::Shape::Rect(rect) = &clipped.shape {
+                    Some(rect)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let fills: Vec<Rect> = rects
+            .iter()
+            .filter(|rect| rect.fill == theme::rgb(theme.accent_soft))
+            .map(|rect| rect.rect)
+            .collect();
+        let markers: Vec<Rect> = rects
+            .iter()
+            .filter(|rect| rect.fill == theme::rgb(theme.accent) && rect.rect.width() < 4.0)
+            .map(|rect| rect.rect)
+            .collect();
+        let fill = fills
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("no fill in {fills:?}"))?;
+        let marker = markers
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("no marker in {markers:?}"))?;
+        assert!(
+            (fill.right() - marker.center().x).abs() < 0.6,
+            "the fill ends at the marker: {fill:?} {marker:?}"
+        );
+        let want = bar.left() + bar.width() * 0.25;
+        assert!(
+            (fill.right() - want).abs() < 0.6,
+            "a quarter of the way along the bar: {fill:?} {bar:?}"
+        );
+        assert!(
+            bar.width() <= SLIDER_WIDTH + 0.5,
+            "the bar is as wide as a dropdown, no wider: {bar:?}"
+        );
+        Ok(())
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         .show(ui, |ui| {
             cards(ui, model, theme);
             needs_work(ui, model, theme, actions);
-            support(ui, theme);
+            support(ui, model, theme);
             console(ui, model, theme, actions);
         });
 }
@@ -125,7 +125,7 @@ fn card(
         |_| {},
         |ui| {
             for (key, value) in facts {
-                widgets::kv_row(ui, theme, key, value, theme.text);
+                widgets::kv_row_wrapped(ui, theme, key, value, theme.text);
             }
         },
     );
@@ -406,12 +406,38 @@ fn needs_work(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut Vec
     );
 }
 
+/// The facts a bug report needs, as plain text for the clipboard (U-30):
+/// the renderer string whole, the version, the render size and the audio
+/// source.
+fn system_info(model: &Model<'_>) -> String {
+    describe_system(model.gl_summary, model.perf.scale, model.audio.source)
+}
+
+/// [`system_info`]'s text from its facts.
+fn describe_system(renderer: &str, scale: f32, audio: &str) -> String {
+    format!(
+        "Strobe {}\nRenderer: {renderer}\nRender scale: {:.0}%\nAudio: {audio}\n",
+        env!("CARGO_PKG_VERSION"),
+        scale * 100.0,
+    )
+}
+
+/// The "Copy system info" button: a click puts `info` on the clipboard.
+fn copy_system_info(ui: &mut Ui, theme: &Palette, info: &str) {
+    if widgets::button(ui, theme, None, "Copy system info")
+        .on_hover_text("Copy the renderer, audio and output facts for a bug report")
+        .clicked()
+    {
+        ui.ctx().copy_text(info.to_string());
+    }
+}
+
 /// The logs and crash folders one click away, and the support bundle
 /// (R-17): a zip of the diagnostics, the last two session logs, the newest
 /// crash report and the settings, with user paths, addresses and secrets
 /// taken out. A minidump goes in only behind its own checkbox. The disk
 /// work runs on `strobe-diag`'s own thread, never in the paint path.
-fn support(ui: &mut Ui, theme: &Palette) {
+fn support(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
     let id = egui::Id::unique("diagnostics support dump");
     let mut with_dump: bool = ui.data_mut(|data| data.get_temp(id).unwrap_or_default());
     card_frame(
@@ -423,6 +449,7 @@ fn support(ui: &mut Ui, theme: &Palette) {
         |ui| {
             ui.add_space(SPACE_XS);
             ui.horizontal_wrapped(|ui| {
+                copy_system_info(ui, theme, &system_info(model));
                 if widgets::button(ui, theme, None, "Open logs folder").clicked() {
                     strobe_diag::bundle::start(strobe_diag::bundle::Job::OpenLogs);
                 }
@@ -551,6 +578,64 @@ mod tests {
         // reads lower, around -60.
         let dead = input_level(true, 0.001);
         assert!(dead.contains("hears nothing"), "{dead}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_system_info_holds_the_whole_renderer_string() -> Result<()> {
+        let renderer = "native | Intel(R) HD Graphics 4000 | 4.0.0 - Build 10.18.10.4358";
+        let text = describe_system(renderer, 0.85, "synthetic");
+        assert!(text.contains(renderer), "the full renderer string: {text}");
+        assert!(text.contains("85%"), "the scale: {text}");
+        Ok(())
+    }
+
+    #[test]
+    fn copy_system_info_puts_the_text_on_the_clipboard() -> Result<()> {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        let info = "Renderer: the whole line";
+        let size = egui::vec2(600.0, 200.0);
+        let mut copied = Vec::new();
+        let mut at = egui::pos2(20.0, 20.0);
+        for frame in 0..4 {
+            let events = match frame {
+                2 => vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                3 => vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => Vec::new(),
+            };
+            let mut button_at = None;
+            let mut output = ctx.run_ui(crate::ui::testing::input(size, events), |ui| {
+                ui.horizontal(|ui| {
+                    let before = ui.cursor().min;
+                    copy_system_info(ui, &theme, info);
+                    button_at = Some(before + egui::vec2(10.0, 10.0));
+                });
+            });
+            output.textures_delta.clear();
+            if let Some(found) = button_at {
+                at = found;
+            }
+            for command in output.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copied.push(text);
+                }
+            }
+        }
+        assert_eq!(copied, vec![info.to_string()], "one copy of the full text");
         Ok(())
     }
 }

@@ -683,6 +683,8 @@ fn control_body(
                     .bar_height(theme::density())
                     .min(ui.available_height())
                     .max(BAR_LEAST),
+                places: None,
+                bare: false,
             };
             // As a row's: the bank's definitions are in the identity, so a
             // number being typed does not outlive a scene change (D858).
