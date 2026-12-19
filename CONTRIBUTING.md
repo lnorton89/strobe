@@ -163,6 +163,17 @@ local driver is the one being checked.
 Delete a branch once it is merged. Never force-push `master`, and never
 move a release tag (see Releasing).
 
+## Pull request descriptions
+
+A pull request's body follows
+[`.github/pull_request_template.md`](.github/pull_request_template.md)
+(D985): what and why with the backlog items and decisions, what changed,
+how it was tested (the `cargo xtask ci` lanes, whether headless-GL tests ran,
+screenshots for UI, the machine for any hardware run), per-frame numbers
+where a frame path changed, the docs updated, and the risks. Anything found
+and not fixed becomes a backlog item, named there. With `gh`, write the body
+to a file from the template and run `gh pr create --body-file <file>`.
+
 ## Commit messages
 
 Use conventional prefixes: `feat:`, `fix:`, `perf:`, `refactor:`,
