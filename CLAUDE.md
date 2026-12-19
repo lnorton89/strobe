@@ -117,6 +117,9 @@ staging. Stage files by name. Never `git add -A`, `git add .`, or
 `git commit -a`. Commit subjects use `feat:` / `fix:` / `refactor:` /
 `docs:` / `test:` / `build:` / `perf:` / `ci:`.
 
+PR bodies follow `.github/pull_request_template.md` (D985): open with
+`gh pr create --body-file`, every section filled or marked n/a with a reason.
+
 Line endings are `.gitattributes`' job: LF everywhere, Windows
 included.
 
