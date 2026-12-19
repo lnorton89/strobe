@@ -1258,6 +1258,107 @@ are the figure to take on the T480 and an HD 4000 (screenshot mode steps a
 fixed clock, so it is not the place to time it). The mix itself is covered
 by `strobe-gfx/tests/compositor.rs`.
 
+## 2026-12-19: scene 19 in a half-resolution pass, scene 07's steps, and the picture load, RX 580 (LIGHTNING), G-13, G-16, G-10
+
+Native OpenGL 3.3, 1920x1080, `strobe-bench --context window --gl native`,
+`--frames 300` (200 for the first rows), mean ms a frame; the old scenes read
+from `origin/master` through `--library`, old and new interleaved, three
+rounds, which agree to 0.1 ms. The GPU was shared with other sessions.
+
+| Scene and setting | ms a frame |
+|---|---:|
+| 19-vr-orbital-nebula, before (full-resolution nebula) | 4.42 |
+| 19-vr-orbital-nebula, after, `mote_quality` 1 (the default) | 2.72 (-38%) |
+| 19-vr-orbital-nebula, after, `mote_quality` 0 | 2.79 |
+| 07-reaction-diffusion, `sim_steps` 4 (the default, unchanged) | 0.43 to 0.48 |
+| 07-reaction-diffusion, `sim_steps` 1 | 0.32 to 0.35 |
+
+- **19**: the nebula (the domain-warped fbm, pass 0, `nebulaBuf`, half the
+  output's width and height, `FLOAT`) is drawn once there and read back
+  bilinearly; the stars, the star's flare, the planet, the rings and the
+  motes stay at full resolution. The nebula is smooth and only a function
+  of direction, so the look holds: against the old frame at the bench's
+  fixed time the largest difference is 25/255 on 0.02% of pixels and the
+  mean 0.02/255 (viewed side by side, the same picture). `mote_quality`
+  (0 to 1, default 1) sets how many grid cells a ray steps, 28 at 1 down to 8
+  at 0, the farthest motes going first. On this GPU the motes loop costs
+  nothing measurable (the 0 setting is no faster than the default), so the
+  gain is the nebula's alone; the control is for the T480, where the loop
+  is thought to weigh more. That is not measured: the T480 figures are owed.
+- **07**: `sim_steps` (1 to 4, default 4) runs that many Gray-Scott steps a
+  frame; a later pass copies the one before it (one fetch). The default frame
+  is byte-identical to the old one (the bench's frame at 300 frames, 0
+  difference). Growth slows with fewer steps, so it is a quality control,
+  not a free one. The RX 580 runs 07 in under half a millisecond at any
+  setting, so what it saves on the T480's 8.85 ms (1080p, 960x540 float
+  passes the render scale cannot reduce) is owed there.
+- **The T480 figures for 19 and 07 are not here** and are owed on that
+  hardware (G-13, G-16).
+
+- **10-volume-clouds** (`light_taps`, a new quality dropdown beside `steps`,
+  default `full`): the sun-ward light march takes 2, 3 or all 5 of its
+  samples, the sum scaled back to five so the brightness holds. At `full` the
+  frame matches the old one to 1/255 (mean 1e-6). 1080p, native, quietest of
+  four interleaved rounds (the GPU was shared and single rounds ranged 14 to
+  31 ms): old 14.5 ms, new at defaults 15.2 ms (the same within the noise),
+  `steps` low with `light_taps` fast 7.9 ms (-46%). The low setting is
+  noisier in the cloud edges and softer in shading (largest difference 125/255,
+  mean 4/255, viewed: the same sky and clouds, grainier).
+- **07 and the T480**: the T480 sweep of 2026-12-19 (below) has 07 at 2.34 ms
+  (720p) and 2.57 ms (1080p), so it is not heavy there; the 8.85 ms the
+  backlog's G-16 quotes is the older 2026-10-27 sweep (commit 26b7d44),
+  and this sweep disagrees with it without an explanation here (a different
+  build or load on the laptop, not established). `sim_steps` stays as a cheap lever but the scene G-16 means may be another;
+  see the T480 table for the ones that are heavy.
+
+### T480 (UHD 620) sweep, 2026-12-19, build dbfaa4b1, native GL (supplied by the owner's T480 session)
+
+Mean ms a frame at 720p and 1080p. Not measured by this change, which ran
+only on the RX 580 above: it shows the order of the work still to do.
+
+| Scene | 720p | 1080p |
+|---|---:|---:|
+| 10-volume-clouds | 70.18 (14.2 fps) | 155.85 (6.4 fps) |
+| 19-vr-orbital-nebula (before this change) | 27.02 | 59.94 |
+| 09-sdf-cathedral | 18.75 | 40.83 |
+| 12-silicon-atlas | 18.37 | 40.82 |
+| 22-vr-aurora-fjord | 15.64 | 34.30 |
+| 21-vr-laser-hall | 13.37 | 29.28 |
+| 07-reaction-diffusion | 2.34 | 2.57 |
+
+On ANGLE D3D11 at 720p, 10 is 61.99 ms and 19 is 27.20. At 1080p, 10, 19, 09,
+12 and 22 are under 30 fps. Scene 19's figures here are from before the
+half-resolution nebula; its new T480 figure is owed. Scenes 09 and 12 have no
+cheap lower setting added here.
+
+### The frame gap while a 4096-square picture loads (G-10)
+
+`strobe-bench --picture-load --context window --gl native --size 1920x1080`
+(and `--gl angle`) plays a cheap scene at 60 Hz, begins a scene naming a
+4096x4096 mipmapped JPEG (noise, so the decode is real) behind it, and times
+each frame (the playing scene's draw, the load's step, a `glFinish`) until the
+load finishes, once with `stage_pictures` as the app does it (8 MiB of rows a
+frame) and once with everything uploaded in `finish`.
+
+| Backend and upload | Steady median | Median while loading | Longest frame | Frames over 16.7 ms | Frames loading |
+|---|---:|---:|---:|---:|---:|
+| Native, in bands | 0.49 | 1.48 | 40.5 | 2 | 15 |
+| Native, all in `finish` | 0.52 | 0.56 | 253.6 | 1 | 9 |
+| ANGLE D3D11, in bands | 0.41 | 2.43 | 31.5 | 1 | 16 |
+| ANGLE D3D11, all in `finish` | 0.43 | 0.46 | 31.6 | 1 | 8 |
+
+- Decoding on the worker costs the playing scene nothing here: the frames
+  before the upload are at the steady median, and the picture is ready in
+  8 to 16 frames. What a frame pays is the upload: native, all at once, is one
+  frame of about 250 ms; in bands the worst is about 40 ms (a frame or two
+  over 16.7 ms, from the 64 MiB texture's first allocation or its mipmaps
+  when the last band is in, not measured apart) and every other frame is
+  1 to 3 ms. ANGLE takes the whole upload in 32 ms either way, so bands do
+  not help it here.
+- Repeats on native agreed: longest 37.5 to 40.5 ms in bands and 233 to 254 ms
+  whole. This CPU decodes a 4096-square JPEG far faster than the T480 (100 to
+  300 ms there), so the decode share is owed on the T480 (G-10).
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

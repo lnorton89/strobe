@@ -1,0 +1,251 @@
+// ============================================================================
+// Module:       strobe_bench::picture
+// Description:  `--picture-load`: the frame gap while a scene with a
+//               4096-square picture loads behind a playing one, staged in
+//               bands and finished whole.
+//
+// Dependencies: anyhow, image; strobe-gfx (player, Gl), strobe-scene
+//               (controls, scene definition)
+// ============================================================================
+
+//! The picture load's effect on the playing scene (backlog G-10).
+//!
+//! A scene that names a 4096-square picture is begun behind a scene that is
+//! playing. Its pictures are decoded on a worker, then sent to the GPU either
+//! in bands, [`PICTURE_UPLOAD_BUDGET`] bytes a frame, as the app does
+//! (`PendingPlayer::stage_pictures`), or all at once in `finish`, as the first
+//! cut did. Each frame here is the playing scene's draw, the load's step and a
+//! `glFinish`, paced to 60 Hz; the report gives the playing scene's own frame
+//! time and the longest and the number of long frames while the load goes on.
+
+use anyhow::{Result, anyhow};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use strobe_gfx::gl::Gl;
+use strobe_gfx::{Caps, FrameInputs, Mouse, Options, PICTURE_UPLOAD_BUDGET, ScenePlayer};
+use strobe_scene::SceneFolder;
+use strobe_scene::control::ControlBank;
+use strobe_scene::scene::SceneDef;
+
+/// The picture's side, in pixels.
+const SIDE: u32 = 4096;
+
+/// The frame the playing scene is drawn at before the load starts, and the
+/// frames drawn with the load going (a cap: a load that has not finished by
+/// then fails the run).
+const STEADY_FRAMES: u32 = 120;
+const LOAD_FRAMES: u32 = 1200;
+
+/// A frame this many times the steady median is a long one.
+const LONG_FACTOR: f64 = 2.0;
+
+/// The 60 Hz frame the loop is paced to.
+const FRAME: Duration = Duration::from_micros(16_667);
+
+const PLAYING: &str = "vec4 renderMain() { return vec4(0.5 + 0.5 * sin(TIME), 0.25, 0.5, 1.0); }";
+const LOADING: &str = "vec4 renderMain() { return vec4(texture(pic, _uv).rgb, 1.0); }";
+
+/// One run's figures, in ms.
+struct Run {
+    steady_median: f64,
+    load_median: f64,
+    longest: f64,
+    long_frames: u32,
+    missed: u32,
+    frames: u32,
+}
+
+/// A scene folder from its JSON and shader, in `dir`.
+fn scene(dir: &Path, json: &str, shader: &str) -> Result<SceneFolder> {
+    Ok(SceneFolder {
+        dir: dir.to_path_buf(),
+        def: SceneDef::parse(json, "picture-load")?,
+        shader: shader.to_string(),
+        pass_shaders: Vec::new(),
+        script: None,
+    })
+}
+
+/// A 4096-square JPEG with detail in it, so the decode is the real cost
+/// (a flat picture compresses to nothing and decodes fast).
+fn write_picture(path: &Path) -> Result<()> {
+    let mut picture = image::RgbImage::new(SIDE, SIDE);
+    let mut state = 0x9e37_79b9_u32;
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = (state >> 24) as u8 / 4;
+        let ramp = ((x ^ y) & 0xff) as u8 / 2;
+        *pixel = image::Rgb([
+            ramp.saturating_add(noise),
+            ((x / 16) & 0xff) as u8,
+            ((y / 16) & 0xff) as u8,
+        ]);
+    }
+    picture.save(path)?;
+    Ok(())
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values.get(values.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Plays a scene, begins the picture scene behind it and steps the load
+/// each frame, `banded` or whole, until it is finished.
+fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Result<Run> {
+    let controls = ControlBank::new(Vec::new())?;
+    let playing_scene = scene(dir, "{}", PLAYING)?;
+    let mut playing = ScenePlayer::new(gl, caps, &playing_scene, size, Options::default())
+        .map_err(|e| anyhow!("the playing scene: {e}"))?;
+    let loading_scene = scene(
+        dir,
+        r#"{ "IMAGES": [ {"NAME": "pic", "PATH": "big.jpg", "FILTER": "mipmap"} ] }"#,
+        LOADING,
+    )?;
+    let audio = vec![0.0; strobe_scene::audio::SCALARS.len()];
+    let mut frame = 0_u64;
+    let mut draw = |player: &mut ScenePlayer| {
+        player.render(&FrameInputs {
+            time: frame as f32 / 60.0,
+            frame,
+            mouse: Mouse::default(),
+            audio: &audio,
+            controls: &controls,
+            transitions: &[],
+        });
+        frame += 1;
+    };
+    let mut steady = Vec::new();
+    for _ in 0..STEADY_FRAMES {
+        let start = Instant::now();
+        draw(&mut playing);
+        gl.finish();
+        steady.push(start.elapsed().as_secs_f64() * 1000.0);
+        pace(start);
+    }
+    let steady_median = median(&mut steady);
+
+    let mut pending = Some(
+        ScenePlayer::begin(gl, caps, &loading_scene, size, Options::default(), &[])
+            .map_err(|e| anyhow!("begin: {e}"))?,
+    );
+    let mut times = Vec::new();
+    let mut finished = false;
+    for _ in 0..LOAD_FRAMES {
+        let start = Instant::now();
+        draw(&mut playing);
+        if let Some(work) = pending.as_mut()
+            && work.ready(gl)
+        {
+            let done = if banded {
+                work.stage_pictures(gl, PICTURE_UPLOAD_BUDGET)
+            } else {
+                true
+            };
+            if done && let Some(work) = pending.take() {
+                let mut player = work.finish(gl, caps).map_err(|e| anyhow!("finish: {e}"))?;
+                if !player.take_asset_problems().is_empty() {
+                    return Err(anyhow!("the picture did not load"));
+                }
+                finished = true;
+            }
+        }
+        gl.finish();
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        pace(start);
+        if finished {
+            break;
+        }
+    }
+    if !finished {
+        return Err(anyhow!(
+            "the picture was not finished in {LOAD_FRAMES} frames"
+        ));
+    }
+    let longest = times.iter().copied().fold(0.0, f64::max);
+    let limit = steady_median * LONG_FACTOR;
+    let long_frames = u32::try_from(times.iter().filter(|t| **t > limit).count())?;
+    let budget = FRAME.as_secs_f64() * 1000.0;
+    let missed = u32::try_from(times.iter().filter(|t| **t > budget).count())?;
+    let frames = u32::try_from(times.len())?;
+    Ok(Run {
+        steady_median,
+        load_median: median(&mut times),
+        longest,
+        long_frames,
+        missed,
+        frames,
+    })
+}
+
+/// Sleeps out the rest of a 60 Hz frame.
+fn pace(start: Instant) {
+    if let Some(rest) = FRAME.checked_sub(start.elapsed()) {
+        std::thread::sleep(rest);
+    }
+}
+
+/// Runs both loads and returns the report, and whether no GL error was raised.
+pub(crate) fn run(
+    gl: &Gl,
+    caps: &Caps,
+    context: &str,
+    size: [i32; 2],
+    out: &Path,
+) -> Result<(String, bool)> {
+    gl.clear_errors();
+    let dir: PathBuf = out.join("picture-load");
+    std::fs::create_dir_all(&dir)?;
+    let started = Instant::now();
+    write_picture(&dir.join("big.jpg"))?;
+    let written = started.elapsed();
+    let banded = measure(gl, caps, &dir, size, true)?;
+    let whole = measure(gl, caps, &dir, size, false)?;
+
+    let [width, height] = size;
+    let mut report = String::new();
+    writeln!(
+        report,
+        "# Picture load behind a playing scene, {width}x{height}\n"
+    )?;
+    writeln!(
+        report,
+        "{} | {} | {:?} | {context}\n",
+        caps.info.renderer, caps.info.version, caps.dialect
+    )?;
+    writeln!(
+        report,
+        "A cheap scene plays at 60 Hz ({STEADY_FRAMES} frames), then a scene naming a {SIDE}x{SIDE} \
+         JPEG (mipmapped; written in {:.1} s) is begun behind it. Ms a frame, each frame the \
+         playing scene's draw, the load's step and a `glFinish`. A long frame is over \
+         {LONG_FACTOR}x the steady median.\n",
+        written.as_secs_f64()
+    )?;
+    writeln!(
+        report,
+        "| Upload | Steady median | Median while loading | Longest frame | Long frames | Over 16.7 ms | Frames loading |"
+    )?;
+    writeln!(report, "|---|---:|---:|---:|---:|---:|---:|")?;
+    for (label, run) in [
+        ("In bands (`stage_pictures`, the app)", &banded),
+        ("All in `finish`", &whole),
+    ] {
+        writeln!(
+            report,
+            "| {label} | {:.2} | {:.2} | {:.2} | {} | {} | {} |",
+            run.steady_median,
+            run.load_median,
+            run.longest,
+            run.long_frames,
+            run.missed,
+            run.frames
+        )?;
+    }
+    let error = gl.error();
+    if let Some(code) = error {
+        gl.clear_errors();
+        writeln!(report, "\nGL error 0x{code:x} after the run.")?;
+    }
+    Ok((report, error.is_none()))
+}

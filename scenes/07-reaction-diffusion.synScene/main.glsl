@@ -31,11 +31,18 @@ vec4 grayScott(sampler2D src) {
     return vec4(clamp(u, 0.0, 1.0), clamp(v, 0.0, 1.0), 0.0, 1.0);
 }
 
+// A pass past sim_steps passes the pass before it through: one fetch, not
+// the nine-tap stencil, so a slow GPU can trade growth speed for time (G-16).
+vec4 step_or_copy(sampler2D src, int index) {
+    if (float(index) < sim_steps - 0.5) { return grayScott(src); }
+    return texture(src, _uv);
+}
+
 vec4 renderMain(void) {
-    if (PASSINDEX == 0) { return grayScott(simD); }
-    if (PASSINDEX == 1) { return grayScott(simA); }
-    if (PASSINDEX == 2) { return grayScott(simB); }
-    if (PASSINDEX == 3) { return grayScott(simC); }
+    if (PASSINDEX == 0) { return step_or_copy(simD, 0); }
+    if (PASSINDEX == 1) { return step_or_copy(simA, 1); }
+    if (PASSINDEX == 2) { return step_or_copy(simB, 2); }
+    if (PASSINDEX == 3) { return step_or_copy(simC, 3); }
 
     vec2 s = texture(simD, _uv).rg;
     float v = smoothstep(0.1, 0.35, s.g);
