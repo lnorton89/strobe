@@ -1579,7 +1579,7 @@ impl Running {
         self.cancel_loading();
         // Drop the phones and stop accepting browser requests before the
         // windows go.
-        self.lan.stop();
+        self.lan.stop_and_wait();
         drop(self.listener);
         // Write the layout if a change is still waiting, off the UI thread.
         self.ui_state.finish();
@@ -6268,7 +6268,7 @@ impl Running {
                 break;
             };
             let answer = match &incoming.order {
-                Order::Command(command) => self.lan_command(*command, situation),
+                Order::Command(command) => self.lan_command(*command, situation, incoming.at),
                 Order::Act(act) => self.lan_act(act),
             };
             incoming.answer(answer);
@@ -6325,14 +6325,25 @@ impl Running {
     }
 
     /// Runs a phone's version 1 command if [`lan::refusal`] allows it now.
-    fn lan_command(&mut self, command: RemoteCommand, situation: Situation) -> Answer {
+    fn lan_command(
+        &mut self,
+        command: RemoteCommand,
+        situation: Situation,
+        at: Option<std::time::Instant>,
+    ) -> Answer {
         let action = CommandId::from_id(command.id())
             .filter(|c| c.mappable())
             .and_then(|c| command_action(c, self.blackout));
         match (lan::refusal(command, situation), action) {
             (None, Some(action)) => {
-                let mut actions = vec![action];
-                self.apply(&mut actions);
+                // A tap the phone timed is placed where it happened (L-18).
+                match (command, at) {
+                    (RemoteCommand::TapTempo, Some(at)) => self.audio.tap_at(at),
+                    (_, _) => {
+                        let mut actions = vec![action];
+                        self.apply(&mut actions);
+                    }
+                }
                 log::info!("remote: ran {}", command.id());
                 Answer::Accepted
             }
@@ -7805,6 +7816,7 @@ impl Running {
         // draws over the preview is over it there too (D878).
         streamer.set_preview(preview_slot);
         streamer.set_cursor(self.stack.ui.cursor_icon());
+        streamer.set_ime(self.stack.ui.ime_caret());
         let paint_rows = if painting {
             rows.clone()
         } else {

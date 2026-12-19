@@ -19,7 +19,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Maximum edge events queued, including text. Overflow releases control
@@ -100,6 +101,19 @@ pub enum Input {
         /// Committed Unicode text.
         text: String,
     },
+    /// Text being composed by an input method (L-22): the host shows it in
+    /// the focused field, marked as unfinished, until a [`Input::Commit`]
+    /// replaces it. Empty text clears it.
+    Preedit {
+        /// The composition so far.
+        text: String,
+    },
+    /// The text an input method finished composing (L-22), replacing any
+    /// [`Input::Preedit`] in the focused field.
+    Commit {
+        /// The finished text.
+        text: String,
+    },
     /// Clipboard paste into the focused host widget.
     Paste {
         /// Unicode clipboard text.
@@ -136,6 +150,9 @@ pub fn valid_inputs(events: &[Input]) -> bool {
             }
             Input::Text { text } | Input::Paste { text } => {
                 text.len() <= 2048 && !text.contains('\0')
+            }
+            Input::Preedit { text } | Input::Commit { text } => {
+                text.len() <= 512 && !text.contains('\0')
             }
             Input::Reset {} | Input::Copy {} | Input::Cut {} => true,
         })
@@ -350,8 +367,48 @@ pub fn read_preview(bytes: &[u8]) -> Option<(u64, &[u8])> {
         .then_some((u64::from_le_bytes(*revision), jpeg))
 }
 
+/// What wakes a drawn session's thread (L-22): the host publishing a
+/// frame for it, or its reader thread handing it a message. The thread
+/// waits on this rather than polling its socket, so an idle session sleeps
+/// until something happens and a frame published is sent at once.
+#[derive(Debug, Default)]
+pub struct Wake {
+    woken: Mutex<bool>,
+    wake: Condvar,
+    /// How many waits have returned, for measuring an idle session.
+    waits: AtomicU64,
+}
+
+impl Wake {
+    /// Wakes the waiting thread, or makes its next wait return at once.
+    pub fn notify(&self) {
+        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.wake.notify_one();
+    }
+
+    /// Waits until [`Wake::notify`] or `timeout`, whichever is first.
+    /// Returns whether it was woken.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut woken, _) = self
+            .wake
+            .wait_timeout_while(woken, timeout, |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        self.waits.fetch_add(1, Ordering::Relaxed);
+        std::mem::take(&mut *woken)
+    }
+
+    /// How many times the thread has woken, by a notify or a timeout.
+    pub fn waits(&self) -> u64 {
+        self.waits.load(Ordering::Relaxed)
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
+    /// The owner's session thread, woken when something is published for
+    /// it (L-22).
+    wake: Option<Arc<Wake>>,
     enabled: bool,
     owner: Option<u64>,
     inputs: VecDeque<Input>,
@@ -395,6 +452,13 @@ struct State {
 }
 
 impl State {
+    /// Wakes the owner's session thread, if it asked to be.
+    fn wake_owner(&self) {
+        if let Some(wake) = &self.wake {
+            wake.notify();
+        }
+    }
+
     /// Drops the waiting paint frames and has the encoder start again.
     fn restart_paint(&mut self) {
         self.paint.clear();
@@ -407,6 +471,7 @@ impl State {
     /// the frame and controls published for it, and its wish for them.
     fn clear_owner(&mut self) {
         self.owner = None;
+        self.wake = None;
         self.inputs.clear();
         self.frame = None;
         self.layout = None;
@@ -459,6 +524,24 @@ impl Desktop {
         if state.owner == Some(connection) {
             state.clear_owner();
         }
+    }
+
+    /// Has `wake` notified whenever something is published for the owner,
+    /// `connection`, until it lets go (L-22). Refused for anyone else.
+    pub fn set_wake(&self, connection: u64, wake: Arc<Wake>) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.owner != Some(connection) {
+            return false;
+        }
+        state.wake = Some(wake);
+        true
+    }
+
+    /// How many times the owner's session thread has woken (a notify or a
+    /// timeout), for measuring what an idle session costs.
+    pub fn wake_count(&self) -> Option<u64> {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.wake.as_ref().map(|wake| wake.waits())
     }
 
     /// Whether this connection still owns desktop access.
@@ -607,6 +690,7 @@ impl Desktop {
         if state.owner.is_none() {
             return;
         }
+        state.wake_owner();
         state.clipboard_revision = state.clipboard_revision.saturating_add(1);
         state.clipboard = Some((
             state.clipboard_revision,
@@ -652,6 +736,7 @@ impl Desktop {
         }
         state.controls_revision = state.controls_revision.saturating_add(1);
         state.controls = Some(Arc::new(banks));
+        state.wake_owner();
     }
 
     /// The latest published banks and their revision.
@@ -761,6 +846,7 @@ impl Desktop {
             state.restart_paint();
             return false;
         }
+        state.wake_owner();
         true
     }
 
@@ -813,6 +899,7 @@ impl Desktop {
         state.preview.clear();
         state.preview.extend_from_slice(jpeg);
         state.preview_revision = state.preview_revision.wrapping_add(1);
+        state.wake_owner();
         true
     }
 
@@ -823,6 +910,7 @@ impl Desktop {
         let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.preview.is_empty() {
             state.preview_revision = state.preview_revision.wrapping_add(1);
+            state.wake_owner();
         }
     }
 
@@ -856,6 +944,31 @@ impl Desktop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn composition_text_is_bounded_like_other_text() {
+        let text = |n: usize| "あ".repeat(n);
+        assert!(
+            valid_inputs(&[Input::Preedit { text: text(100) }]),
+            "a composition of 300 bytes"
+        );
+        assert!(
+            valid_inputs(&[Input::Preedit {
+                text: String::new()
+            }]),
+            "an empty one clears it"
+        );
+        assert!(
+            !valid_inputs(&[Input::Commit { text: text(200) }]),
+            "600 bytes is more than a composition"
+        );
+        assert!(
+            !valid_inputs(&[Input::Commit {
+                text: "a\0b".to_string()
+            }]),
+            "no NUL"
+        );
+    }
+
     #[test]
     fn a_quiet_drawn_session_polls_slowly_and_a_busy_one_fast() {
         assert_eq!(poll_for(Duration::ZERO), POLL_ACTIVE, "just now");

@@ -316,6 +316,20 @@ impl Capture {
             .store(micros, Ordering::Release);
     }
 
+    /// Registers a tap-tempo tap that happened at `at`, for a tap timed
+    /// elsewhere (a phone's, placed on this clock): an instant before the
+    /// capture began counts as its start.
+    pub fn tap_at(&self, at: std::time::Instant) {
+        let micros = at
+            .saturating_duration_since(self.shared.controls.epoch)
+            .as_micros();
+        let micros = u64::try_from(micros).unwrap_or(NO_TAP - 1);
+        self.shared
+            .controls
+            .tap_micros
+            .store(micros, Ordering::Release);
+    }
+
     /// Moves the tempo by `delta` BPM and holds it.
     pub fn nudge_bpm(&self, delta: f32) {
         if delta.is_finite() {

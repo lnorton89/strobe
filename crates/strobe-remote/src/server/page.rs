@@ -283,6 +283,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_of_tempo_carries_the_phones_own_time() {
+        assert!(
+            HTML.contains("body.at_ms = event.timeStamp"),
+            "the page sends the touch's time on the phone's clock (L-18)"
+        );
+    }
+
+    #[test]
     fn the_page_meets_the_accessibility_and_layout_brief() {
         for (needle, what) in [
             ("viewport-fit=cover", "safe areas"),

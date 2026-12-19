@@ -1752,6 +1752,15 @@ impl Controller {
         if ready && response.hovered() {
             ui.ctx().set_cursor_icon(self.canvas.cursor());
         }
+        // The host's text caret, where this window's input method puts its
+        // candidate list (L-22).
+        if ready
+            && self.focused
+            && let Some(caret) = self.canvas.ime()
+        {
+            let output = ime_output(rect, [width, height], caret);
+            ui.ctx().output_mut(|out| out.ime = Some(output));
+        }
         if !ready {
             self.local_drag = false;
             ui.painter()
@@ -2308,6 +2317,8 @@ fn opens_clipboard(sent: &[Input]) -> bool {
         | Input::Scroll { .. }
         | Input::Key { .. }
         | Input::Text { .. }
+        | Input::Preedit { .. }
+        | Input::Commit { .. }
         | Input::Paste { .. }
         | Input::Reset {} => false,
     })
@@ -3329,7 +3340,15 @@ fn outgoing(event: &Event, rect: egui::Rect, focused: bool) -> Vec<Input> {
         Event::Paste(text) if focused => text_chunks(text, true),
         Event::Copy if focused => vec![Input::Copy {}],
         Event::Cut if focused => vec![Input::Cut {}],
-        Event::Ime(egui::ImeEvent::Commit(text)) if focused => text_chunks(text, false),
+        // An input method's work in progress and its result go to the
+        // host's field as they are, so it shows the composition and the
+        // controller's candidate window sits at the host's caret (L-22).
+        Event::Ime(egui::ImeEvent::Preedit { text, .. }) if focused => {
+            vec![Input::Preedit { text: clip(text) }]
+        }
+        Event::Ime(egui::ImeEvent::Commit(text)) if focused => {
+            vec![Input::Commit { text: clip(text) }]
+        }
         // The wheel follows the pointer, not the keyboard focus: the caller
         // passes it only while the pointer is over the host's window, and a
         // drag on a row drawn here (D515) leaves the focus on that row.
@@ -3353,6 +3372,40 @@ fn outgoing(event: &Event, rect: egui::Rect, focused: bool) -> Vec<Input> {
         Event::WindowFocused(false) | Event::PointerGone if focused => vec![Input::Reset {}],
         _ => Vec::new(),
     }
+}
+
+/// What the controller's window tells its input method: the host's caret
+/// (`caret`: left, top, right, bottom in the host's points, `screen` wide)
+/// placed where the picture drawn into `rect` shows it (L-22).
+fn ime_output(rect: egui::Rect, screen: [f32; 2], caret: [f32; 4]) -> egui::output::IMEOutput {
+    let scale = |extent: f32, host: f32| {
+        if host > 0.0 && host.is_finite() {
+            extent / host
+        } else {
+            1.0
+        }
+    };
+    let (sx, sy) = (
+        scale(rect.width(), screen[0]),
+        scale(rect.height(), screen[1]),
+    );
+    let place = |x: f32, y: f32| Pos2::new(rect.min.x + x * sx, rect.min.y + y * sy);
+    let cursor = egui::Rect::from_min_max(place(caret[0], caret[1]), place(caret[2], caret[3]));
+    egui::output::IMEOutput {
+        purpose: egui::IMEPurpose::Normal,
+        rect: cursor,
+        cursor_rect: cursor,
+        should_interrupt_composition: false,
+    }
+}
+
+/// `text` cut to what one composition message may carry, at a character.
+fn clip(text: &str) -> String {
+    let mut end = text.len().min(512);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.get(..end).unwrap_or_default().replace('\0', "")
 }
 
 fn text_chunks(text: &str, paste: bool) -> Vec<Input> {
@@ -3473,10 +3526,22 @@ impl HostInput {
                     }
                 }
                 Input::Text { text } => out.push(Event::Text(text.clone())),
+                Input::Preedit { text } => out.push(Event::Ime(egui::ImeEvent::Preedit {
+                    text: text.clone(),
+                    active_range_chars: None,
+                })),
+                Input::Commit { text } => {
+                    out.push(Event::Ime(egui::ImeEvent::Commit(text.clone())))
+                }
                 Input::Copy {} => out.push(Event::Copy),
                 Input::Cut {} => out.push(Event::Cut),
                 Input::Paste { text } => out.push(Event::Paste(text.clone())),
                 Input::Reset {} => {
+                    // A composition the host was showing is dismissed.
+                    out.push(Event::Ime(egui::ImeEvent::Preedit {
+                        text: String::new(),
+                        active_range_chars: None,
+                    }));
                     for (key, mods) in self.keys.drain(..) {
                         out.push(Event::Key {
                             key,
@@ -7126,5 +7191,106 @@ mod tests {
         controller.disconnect();
         server.stop();
         Ok(())
+    }
+
+    #[test]
+    fn an_input_methods_composition_and_result_reach_the_hosts_text_field() -> Result<()> {
+        // L-22: a controller typing Japanese sends its composition as it
+        // forms and the finished text after; the host's field shows the
+        // first, marked, and ends with the second.
+        let ctx = egui::Context::default();
+        let mut host = HostInput::default();
+        let mut text = String::new();
+        let mut pass = |wire: Vec<Input>, text: &mut String| {
+            let mut events = Vec::new();
+            host.translate(&wire, Vec2::new(800.0, 600.0), &mut events);
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(800.0, 600.0),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.text_edit_singleline(text).request_focus();
+                },
+            );
+            output.drop_without_applying_deltas();
+        };
+        pass(Vec::new(), &mut text);
+        pass(Vec::new(), &mut text);
+        pass(
+            vec![Input::Preedit {
+                text: "にほん".to_string(),
+            }],
+            &mut text,
+        );
+        assert_eq!(text, "にほん", "the composition shows in the field");
+        pass(
+            vec![Input::Preedit {
+                text: "にほんご".to_string(),
+            }],
+            &mut text,
+        );
+        assert_eq!(text, "にほんご", "and is replaced as it grows");
+        pass(
+            vec![Input::Commit {
+                text: "日本語".to_string(),
+            }],
+            &mut text,
+        );
+        assert_eq!(text, "日本語", "the committed text replaces it");
+        Ok(())
+    }
+
+    #[test]
+    fn the_controllers_input_method_events_go_to_the_host_and_a_caret_maps_into_the_picture() {
+        let rect = egui::Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(400.0, 300.0));
+        let sent = outgoing(
+            &Event::Ime(egui::ImeEvent::Preedit {
+                text: "か".to_string(),
+                active_range_chars: None,
+            }),
+            rect,
+            true,
+        );
+        assert_eq!(
+            sent,
+            vec![Input::Preedit {
+                text: "か".to_string()
+            }],
+            "a composition goes as it is"
+        );
+        let sent = outgoing(
+            &Event::Ime(egui::ImeEvent::Commit("漢".to_string())),
+            rect,
+            true,
+        );
+        assert_eq!(
+            sent,
+            vec![Input::Commit {
+                text: "漢".to_string()
+            }],
+            "so does its result"
+        );
+        assert!(
+            outgoing(
+                &Event::Ime(egui::ImeEvent::Commit("漢".to_string())),
+                rect,
+                false
+            )
+            .is_empty(),
+            "nothing goes while the picture is not focused"
+        );
+        // The host's window is 800 x 600 points, drawn at half size.
+        let output = ime_output(rect, [800.0, 600.0], [80.0, 40.0, 82.0, 60.0]);
+        assert_eq!(
+            output.cursor_rect,
+            egui::Rect::from_min_max(Pos2::new(140.0, 70.0), Pos2::new(141.0, 80.0)),
+            "the caret is where the picture shows it"
+        );
     }
 }

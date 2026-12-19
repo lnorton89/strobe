@@ -48,6 +48,7 @@ pub mod perf;
 pub mod secret;
 pub mod server;
 pub mod show;
+pub mod tap;
 pub mod trust;
 
 use serde::{Deserialize, Serialize};
@@ -136,6 +137,13 @@ pub enum ClientMessage {
         request_id: String,
         /// The operation to execute.
         command: RemoteCommand,
+        /// When the client made the gesture, in milliseconds on its own
+        /// monotonic clock (a phone's `performance.now()`), for a command
+        /// whose meaning is in its timing, today a tap of tempo (L-18).
+        /// The host takes differences between these, never the value
+        /// itself, so Wi-Fi jitter does not bend the tempo.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<f64>,
     },
     /// Keep a connection alive without requesting any state change.
     ///
@@ -531,7 +539,9 @@ pub fn decode_client(text: &str) -> Result<ClientMessage, ErrorCode> {
             !code.is_empty() && code.len() <= MAX_SECRET_LEN
         }
         ClientMessage::Authenticate { token } => !token.is_empty() && token.len() <= MAX_SECRET_LEN,
-        ClientMessage::Command { request_id, .. } => valid_request_id(request_id),
+        ClientMessage::Command {
+            request_id, at_ms, ..
+        } => valid_request_id(request_id) && at_ms.is_none_or(|at| at.is_finite() && at >= 0.0),
         ClientMessage::DesktopOpen {} => true,
         ClientMessage::DesktopInput { events } => desktop::valid_inputs(events),
         ClientMessage::TrustStart { controller_id } => trust::valid_controller_id(controller_id),
@@ -606,6 +616,7 @@ mod tests {
         let message = ClientMessage::Command {
             request_id: "phone-42".to_owned(),
             command: RemoteCommand::ToggleBlackout,
+            at_ms: None,
         };
         let json = serde_json::to_string(&message)?;
         assert_eq!(

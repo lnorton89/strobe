@@ -1813,7 +1813,12 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     if (command && !command.disabled) {
       var name = command.getAttribute("data-command");
       if (command.hasAttribute("data-confirm") && !confirmed(command, command.getAttribute("data-confirm"))) { return; }
-      if (request({ type: "command", command: name })) { buzz(); }
+      var body = { type: "command", command: name };
+      // A tap of tempo carries the phone's own time of the touch, so the
+      // host takes the gap between taps from here and not from when Wi-Fi
+      // delivered them (L-18). event.timeStamp is on performance.now()'s clock.
+      if (name === "tap_tempo" && isFinite(event.timeStamp) && event.timeStamp >= 0) { body.at_ms = event.timeStamp; }
+      if (request(body)) { buzz(); }
       return;
     }
     var pick = t.closest("button[data-pick]");

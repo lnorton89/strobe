@@ -712,6 +712,16 @@ impl AudioInput {
         }
     }
 
+    /// [`Self::tap`] for a tap that happened at `at` (a phone's, L-18).
+    pub fn tap_at(&mut self, at: std::time::Instant) {
+        match (&self.capture, self.source) {
+            (Some(capture), Source::Live) => capture.tap_at(at),
+            (Some(_) | None, Source::Live | Source::Synthetic) => {
+                log::info!("tap tempo needs a live audio input (synthetic is fixed at 120 BPM)");
+            }
+        }
+    }
+
     /// Whether a live capture is the active source.
     pub fn is_live(&self) -> bool {
         self.source == Source::Live

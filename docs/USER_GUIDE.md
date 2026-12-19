@@ -515,8 +515,13 @@ Text is sharpest when both computers use the same display scale (for
 example both at 100 %). The controller draws the host's window from the
 host's own text rendering, so with different scales (a 4K host at 150 % and a
 1080p controller at 100 %) the picture is the right size but its text is
-softer. The host's mouse cursor (an I-beam over a text field, resize arrows
-over a splitter) is shown over the picture.
+softer. When the controller's screen is the coarser of the two, Strobe draws
+the host's text with smoothing so small text stays readable, but only
+matching scales make it sharp. The host's mouse cursor (an I-beam over a
+text field, resize arrows over a splitter) is shown over the picture. Typing
+with an input method (Japanese, Chinese, Korean) works: the unfinished text
+shows in the host's field and your system's candidate list opens at the
+host's caret.
 
 The host's entire Strobe control window replaces the controller's local UI.
 Click in the image to focus it, then use its controls, keyboard shortcuts,

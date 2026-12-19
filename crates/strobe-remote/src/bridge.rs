@@ -153,6 +153,10 @@ pub struct Incoming {
     pub request_id: String,
     /// What it asks for.
     pub order: Order,
+    /// When the gesture happened on the host's clock, placed from the
+    /// phone's own timing ([`crate::tap::TapClock`]), for a command whose
+    /// meaning is in its timing; `None` means when it is run.
+    pub at: Option<std::time::Instant>,
     reply: SyncSender<Answer>,
     /// [`WAITING`], [`TAKEN`] or [`WITHDRAWN`], shared with its [`Pending`].
     claim: Arc<AtomicU8>,
@@ -366,7 +370,18 @@ impl Remote {
     /// ([`ErrorCode::InvalidRequest`]), a full queue ([`ErrorCode::Busy`])
     /// and a gone app ([`ErrorCode::Unavailable`]) at once.
     pub fn submit(&self, request_id: &str, command: RemoteCommand) -> Result<Pending, ErrorCode> {
-        self.submit_order(request_id, Order::Command(command))
+        self.submit_order(request_id, Order::Command(command), None)
+    }
+
+    /// [`Remote::submit`] for a gesture the phone timed: `at` is when it
+    /// happened on the host's clock.
+    pub fn submit_at(
+        &self,
+        request_id: &str,
+        command: RemoteCommand,
+        at: Option<std::time::Instant>,
+    ) -> Result<Pending, ErrorCode> {
+        self.submit_order(request_id, Order::Command(command), at)
     }
 
     /// Queues an action with an argument (D763), as [`Remote::submit`]
@@ -376,7 +391,7 @@ impl Remote {
         if !act.valid() {
             return Err(ErrorCode::InvalidRequest);
         }
-        self.submit_order(request_id, Order::Act(act))
+        self.submit_order(request_id, Order::Act(act), None)
     }
 
     /// Counts one more connection holding pad `id` (its down was accepted).
@@ -411,7 +426,12 @@ impl Remote {
         true
     }
 
-    fn submit_order(&self, request_id: &str, order: Order) -> Result<Pending, ErrorCode> {
+    fn submit_order(
+        &self,
+        request_id: &str,
+        order: Order,
+        at: Option<std::time::Instant>,
+    ) -> Result<Pending, ErrorCode> {
         if !valid_request_id(request_id) {
             return Err(ErrorCode::InvalidRequest);
         }
@@ -420,6 +440,7 @@ impl Remote {
         let incoming = Incoming {
             request_id: request_id.to_string(),
             order,
+            at,
             reply,
             claim: Arc::clone(&claim),
         };

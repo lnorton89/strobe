@@ -1213,6 +1213,33 @@ covered by `strobe-gfx/tests/progcache.rs` (which needs headless EGL) and were
 checked by hand in the app on this machine: a corrupted cache file fell back
 to source and the screenshot was byte-identical.
 
+## 2026-12-18: an idle drawn session, ten minutes over loopback (L-22, D967)
+
+Windows 10, LIGHTNING, `release-fast`, the host's server and a client in one
+test process over loopback. `strobe-remote/tests/server.rs`'s ignored
+`an_idle_drawn_session_costs_almost_nothing` opens a desktop session that
+asked for the UI as drawing data, then does nothing for 600 s but receive the
+host's keepalive, a 40-byte paint frame once a second. It counts how many
+times the session thread's wait returns. A second run of the same process with
+no session (`STROBE_IDLE_CONTROL=1`) is the control for the rig's own fake app.
+
+| | Wake-ups of the session thread | Frames |
+|---|---:|---:|
+| Before D945 (polled its socket at 4 ms) | about 250 a second | |
+| D945 (a quiet session polled at 16 ms) | about 62 a second | |
+| D967 (waits on the host's publish and its reader thread) | 5995 in 600 s: **10.0 a second** | 600 sent, 600 received |
+
+The 10 a second are the session's 100 ms tick (its timers, and the state it
+pushes that the host does not wake it for); the keepalive's own wake is the
+other one a second. The "before" rows are from the code's polling intervals,
+not measured. CPU: process CPU over the ten minutes was 0.39 s with the session
+and 0.52 s for the control (about 0.07% of one core, below what separates one
+run from another), from the first of two ten-minute runs, whose test ended in
+an error only after its measured time (the client's last wait, fixed); the
+second run's wake count is the one above, and its CPU was not read. Not
+measured: the controller's own worker, which still polls its socket at 4 ms
+and 16 ms when quiet, and a real host's frame loop.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

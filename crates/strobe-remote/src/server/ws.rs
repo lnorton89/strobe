@@ -405,6 +405,57 @@ fn write_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Resul
     stream.flush()
 }
 
+/// Builds one unmasked, unfragmented binary frame into `out` (cleared
+/// first), for a write that may have to be finished later
+/// ([`write_resumable`]).
+pub(super) fn binary_frame_into(out: &mut Vec<u8>, payload: &[u8]) {
+    out.clear();
+    out.push(0x80 | 0x2);
+    match payload.len() {
+        len @ 0..=125 => out.push(len as u8),
+        len @ 126..=0xffff => {
+            out.push(126);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        }
+        len => {
+            out.push(127);
+            out.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+    }
+    out.extend_from_slice(payload);
+}
+
+/// Writes `frame` from `*sent` on, until it is all out or the stream's
+/// write timeout fires. `Ok(true)` is a whole frame written; `Ok(false)`
+/// is a timeout, with `*sent` saying how much went out, so the caller can
+/// drop the frame if none did (a frame boundary: nothing half-written
+/// exists) or finish it later and write nothing else first (L-20). Any
+/// other error is the connection's.
+pub(super) fn write_resumable(
+    stream: &mut impl Write,
+    frame: &[u8],
+    sent: &mut usize,
+) -> io::Result<bool> {
+    while let Some(rest) = frame.get(*sent..).filter(|rest| !rest.is_empty()) {
+        match stream.write(rest) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => *sent += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    stream.flush()?;
+    Ok(true)
+}
+
 /// Writes a text message.
 pub(super) fn write_text(stream: &mut impl Write, text: &str) -> io::Result<()> {
     write_frame(stream, 0x1, text.as_bytes())
@@ -433,6 +484,65 @@ pub(super) fn write_close(stream: &mut impl Write, code: u16, reason: &str) -> i
 
 #[cfg(test)]
 mod tests {
+    /// A writer that takes `room` bytes and then times out, as a socket
+    /// does when its peer stops reading.
+    struct Stalling {
+        taken: Vec<u8>,
+        room: usize,
+    }
+
+    impl Write for Stalling {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let n = bytes.len().min(self.room).min(7);
+            if let Some(part) = bytes.get(..n) {
+                self.taken.extend_from_slice(part);
+            }
+            self.room -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stalled_write_reports_how_much_went_and_resumes_in_step() {
+        let mut frame = Vec::new();
+        binary_frame_into(&mut frame, &[9; 300]);
+        let mut sent = 0;
+        let mut writer = Stalling {
+            taken: Vec::new(),
+            room: 0,
+        };
+        assert_eq!(
+            write_resumable(&mut writer, &frame, &mut sent).ok(),
+            Some(false),
+            "a timeout with nothing sent"
+        );
+        assert_eq!(sent, 0, "nothing half-written: the frame may be dropped");
+        writer.room = 100;
+        assert_eq!(
+            write_resumable(&mut writer, &frame, &mut sent).ok(),
+            Some(false),
+            "a timeout part-way"
+        );
+        assert_eq!(sent, 100, "it says how much is out");
+        writer.room = usize::MAX;
+        assert_eq!(
+            write_resumable(&mut writer, &frame, &mut sent).ok(),
+            Some(true),
+            "finished later"
+        );
+        assert_eq!(
+            writer.taken, frame,
+            "the stream holds the frame once, whole"
+        );
+    }
+
     /// Counts the writes it is given.
     struct Counting(Vec<usize>);
 
