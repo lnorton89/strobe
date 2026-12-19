@@ -56,6 +56,15 @@ pub enum Action {
     Preview(usize),
     /// Throw away the browser's preview.
     ClosePreview,
+    /// Move the NEXT deck's fader: how much of the staged scene the output
+    /// shows, 0 to 1 (U-32, D974).
+    DeckMix(f32),
+    /// Take the staged scene: mix it in over the manual change length and
+    /// make it the live scene (U-32).
+    DeckTake,
+    /// Stage the library's next scene after the staged one, or after the
+    /// playing one (U-32).
+    StageNext,
     /// Reload the current scene from disk.
     Reload,
     /// Start the playing scene's script over, as a load would (D911).
@@ -496,6 +505,33 @@ pub struct ScenePreview<'a> {
     pub image: Preview,
 }
 
+/// The NEXT deck: how the staged scene stands against the output (U-32).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeckPanel {
+    /// How much of the staged scene the output shows, 0 to 1.
+    pub mix: f32,
+    /// A Take is running the fader.
+    pub taking: bool,
+    /// The fader can mix: a scene is live and nothing else is changing it.
+    pub can_mix: bool,
+    /// A playlist is loaded, so Take is a hand load that ends it.
+    pub playlist: bool,
+    /// Why the fader cannot mix, when it cannot.
+    pub reason: &'static str,
+}
+
+impl Default for DeckPanel {
+    fn default() -> Self {
+        Self {
+            mix: 0.0,
+            taking: false,
+            can_mix: false,
+            playlist: false,
+            reason: "",
+        }
+    }
+}
+
 /// The playlist cue the transport is on, when a playlist is loaded.
 #[derive(Debug, Clone, Copy)]
 pub struct CueTransport<'a> {
@@ -830,6 +866,8 @@ pub struct Model<'a> {
     pub remote_controlled: bool,
     /// The browser's preview of a scene that is not live.
     pub scene_preview: Option<ScenePreview<'a>>,
+    /// The NEXT deck under the live preview (U-32).
+    pub deck: DeckPanel,
     /// The scene being compiled right now, shown for the frame before the
     /// UI thread blocks on it.
     pub loading: Option<&'a str>,

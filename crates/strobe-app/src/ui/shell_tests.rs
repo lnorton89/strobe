@@ -96,6 +96,8 @@ struct Scenario {
     /// view and never push a panel over BLACKOUT.
     long_notice: bool,
     previewing: bool,
+    /// How far the staged scene is mixed into the output.
+    deck_mix: f32,
     replace: bool,
     /// A playlist is loaded (its scenes `02-scene-1` and `ghost` cannot play).
     playlist: bool,
@@ -223,6 +225,7 @@ const BASE: Scenario = Scenario {
     notice: false,
     long_notice: false,
     previewing: false,
+    deck_mix: 0.0,
     replace: false,
     playlist: false,
     mapped: false,
@@ -617,6 +620,19 @@ fn scenarios() -> Vec<Scenario> {
             name: "browser with a preview",
             previewing: true,
             panes: &[Pane::Browser, Pane::Inspector],
+            ..BASE
+        },
+        Scenario {
+            name: "perform with a staged scene",
+            previewing: true,
+            panes: &[],
+            ..BASE
+        },
+        Scenario {
+            name: "perform with a staged scene half in",
+            previewing: true,
+            deck_mix: 0.5,
+            panes: &[],
             ..BASE
         },
         Scenario {
@@ -1530,6 +1546,11 @@ fn draw_events_with(
                 name: "03-scene-2",
                 image,
             }),
+            deck: crate::ui::DeckPanel {
+                can_mix: scenario.playing,
+                mix: scenario.deck_mix,
+                ..crate::ui::DeckPanel::default()
+            },
             loading: scenario.loading.then_some("02-scene-1"),
             failure: scenario.failed.then_some(FailurePanel {
                 scene: "02-scene-1",

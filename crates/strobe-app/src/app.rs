@@ -983,6 +983,18 @@ struct Running {
     pending_preview: Option<usize>,
     /// When the preview was last advanced, for its own `dt`.
     preview_clock: Instant,
+    /// How much of the staged scene (the preview) the output shows (U-32).
+    deck: crate::deck::Deck,
+    /// Whether the staged scene is at the live render size, which it is
+    /// while any of it is on the output and not otherwise (D974).
+    deck_sized: bool,
+    /// Whether the compositor holds this frame's mix of live and staged.
+    deck_drawn: bool,
+    /// The staged scene is replacing the live one with its picture already
+    /// on the output, so the install does not fade again.
+    deck_commit: bool,
+    /// `--stage-mix`, applied once a scene is live.
+    stage_mix: Option<f32>,
     /// The operator asked to quit (the title bar's close button).
     quit: bool,
     /// `--request-load`: a scene to ask for just before the control capture.
@@ -1339,6 +1351,11 @@ impl Running {
             preview_index: None,
             pending_preview: None,
             preview_clock: now,
+            deck: crate::deck::Deck::default(),
+            deck_sized: false,
+            deck_drawn: false,
+            deck_commit: false,
+            stage_mix: cli.stage_mix,
             quit: false,
             shot_load: cli.request_load.clone(),
             playlist_ui: PlaylistUi::default(),
@@ -1977,6 +1994,10 @@ impl Running {
             // context; the scene that was playing is reloaded below.
             preview_index: None,
             pending_preview: None,
+            deck: crate::deck::Deck::default(),
+            deck_sized: false,
+            deck_drawn: false,
+            deck_commit: false,
             pending_load: None,
             // Its programs died with the lost context.
             loading: None,
@@ -3014,6 +3035,7 @@ impl Running {
     fn composited(&self) -> bool {
         self.stack.show.as_ref().is_some_and(Show::composited)
             || self.stack.hand_fade.as_ref().is_some_and(|fade| fade.drawn)
+            || self.deck_drawn
     }
 
     /// Advances a hand load's fade by `dt` and draws its mixed frame into
@@ -3051,6 +3073,159 @@ impl Running {
         );
         fade.drawn = true;
         self.stack.hand_fade = Some(fade);
+    }
+
+    /// What the NEXT deck's strip shows (U-32).
+    fn deck_panel(&self) -> crate::ui::DeckPanel {
+        let reason = if self.stack.session.is_none() {
+            "Nothing is live yet. Take loads it."
+        } else if self.stack.show.is_some() {
+            "A playlist is running. Take loads it and stops the playlist."
+        } else if self.stack.hand_fade.is_some() || self.loading.is_some() {
+            "A change is under way."
+        } else {
+            ""
+        };
+        crate::ui::DeckPanel {
+            mix: self.deck.mix(),
+            taking: self.deck.taking(),
+            can_mix: self.deck_usable(),
+            playlist: self.stack.show.is_some(),
+            reason,
+        }
+    }
+
+    /// Whether the staged scene can be mixed into the output now: there is
+    /// one, a scene is live, and no playlist or hand load is changing it
+    /// (D974).
+    fn deck_usable(&self) -> bool {
+        self.stack.preview.is_some()
+            && self.stack.session.is_some()
+            && self.stack.show.is_none()
+            && self.stack.hand_fade.is_none()
+            && self.loading.is_none()
+    }
+
+    /// Puts the staged scene back to the small size and the mix at 0, with
+    /// the context current.
+    fn deck_release(&mut self) {
+        self.deck.reset();
+        self.deck_drawn = false;
+        if !std::mem::take(&mut self.deck_sized) {
+            return;
+        }
+        let size = self.preview_size();
+        if let Some(staged) = self.stack.preview.as_mut()
+            && let Err(error) = staged.player.resize(size)
+        {
+            log::warn!("the staged scene could not shrink back, dropping it: {error}");
+            self.close_preview();
+        }
+    }
+
+    /// Mixes the staged scene into the output by the deck's number (U-32,
+    /// D974): at 0 it costs nothing here (the staged scene is a small
+    /// picture advanced by the control window); above 0 it renders at the
+    /// live size every output frame and the compositor mixes the two, and
+    /// at 1 it becomes the live scene.
+    fn step_deck(&mut self, dt: f32) {
+        self.deck_drawn = false;
+        if !self.deck_usable() {
+            if self.deck.mixing() || self.deck_sized {
+                self.deck_release();
+            }
+            return;
+        }
+        if let Some(mix) = self.stage_mix.take() {
+            self.deck.set(mix);
+        }
+        let done = self.deck.step(dt);
+        if !self.deck.mixing() {
+            if self.deck_sized {
+                self.deck_release();
+            }
+            return;
+        }
+        let Some(render) = self
+            .stack
+            .session
+            .as_ref()
+            .map(|session| session.player.render_size())
+        else {
+            return;
+        };
+        if !self.deck_sized {
+            let Some(staged) = self.stack.preview.as_mut() else {
+                return;
+            };
+            if let Err(error) = staged.player.resize(render) {
+                log::warn!("the staged scene could not take the live size: {error}");
+                self.deck.reset();
+                return;
+            }
+            self.deck_sized = true;
+        }
+        let date = self.local_date.now();
+        let Some(staged) = self.stack.preview.as_mut() else {
+            return;
+        };
+        staged.advance(dt, &mut self.audio, strobe_gfx::Mouse::default(), date);
+        if done {
+            self.commit_deck();
+            return;
+        }
+        let Some(live) = self.stack.session.as_ref() else {
+            return;
+        };
+        if let Err(error) = self.stack.compositor.resize(render) {
+            log::warn!("the deck's mix could not be resized, leaving it: {error}");
+            self.deck_release();
+            return;
+        }
+        let blend = crate::deck::blend(self.ui_state.manual_change);
+        self.stack.compositor.render(
+            live.player.output_texture(),
+            staged.player.output_texture(),
+            blend,
+            self.deck.mix(),
+        );
+        self.deck_drawn = true;
+    }
+
+    /// The staged scene becomes the live one, with no further fade: its
+    /// picture is already all of the output.
+    fn commit_deck(&mut self) {
+        let Some(index) = self.preview_index.take() else {
+            return;
+        };
+        let Some(session) = self.stack.preview.take() else {
+            return;
+        };
+        self.deck.reset();
+        self.deck_sized = false;
+        let Some(entry) = self.library.entries.get(index).cloned() else {
+            return;
+        };
+        let stamp = prerender::stamp(&entry.dir);
+        self.deck_commit = true;
+        self.install(index, &entry, stamp, Instant::now(), false, session);
+        self.deck_commit = false;
+    }
+
+    /// Takes the staged scene: with no playlist it is mixed in over the
+    /// manual change length (a cut when that is a cut); with one it is a
+    /// hand load, which stops the playlist as it always did (D150).
+    fn take_staged(&mut self) {
+        let Some(index) = self.preview_index else {
+            return;
+        };
+        if self.stack.show.is_some() || !self.deck_usable() {
+            self.request_load(index);
+            return;
+        }
+        let seconds =
+            crate::deck::take_seconds(self.ui_state.manual_change, self.ui_state.manual_seconds);
+        self.deck.take(seconds);
     }
 
     /// Drops a load still with the driver, with the context current so its
@@ -3102,11 +3277,17 @@ impl Running {
             });
         // A change already running gives way to this one (U-18).
         self.end_hand_fade();
+        // A staged scene being taken is already on the output (U-32); any
+        // other load ends a mix that was under way.
+        let committed = std::mem::take(&mut self.deck_commit);
+        if !committed && self.deck.mixing() {
+            self.deck_release();
+        }
         let blend = self
             .ui_state
             .manual_change
             .blend()
-            .filter(|_| self.stack.show.is_none());
+            .filter(|_| self.stack.show.is_none() && !committed);
         let outgoing = self.stack.session.replace(session);
         match (outgoing, blend) {
             (Some(old), Some(blend))
@@ -3586,10 +3767,7 @@ impl Running {
         if !self.make_current(Surface::Control) {
             return;
         }
-        let output = self.stack.output.window().inner_size();
-        let aspect = output.height.max(1) as f32 / output.width.max(1) as f32;
-        let height = ((PREVIEW_WIDTH as f32 * aspect).round() as i32).max(16);
-        let size = [PREVIEW_WIDTH, height];
+        let size = self.preview_size();
         match Session::load(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
@@ -3600,6 +3778,10 @@ impl Running {
             &mut self.audio,
         ) {
             Ok(session) => {
+                // A new staged scene starts from the live one alone (U-32).
+                self.deck.reset();
+                self.deck_sized = false;
+                self.deck_drawn = false;
                 self.stack.preview = Some(session);
                 self.preview_index = Some(index);
                 self.preview_clock = Instant::now();
@@ -3618,10 +3800,22 @@ impl Running {
         }
     }
 
+    /// The size the staged scene renders at while it is only shown in the
+    /// UI: the output's shape, `PREVIEW_WIDTH` wide.
+    fn preview_size(&self) -> [i32; 2] {
+        let output = self.stack.output.window().inner_size();
+        let aspect = output.height.max(1) as f32 / output.width.max(1) as f32;
+        let height = ((PREVIEW_WIDTH as f32 * aspect).round() as i32).max(16);
+        [PREVIEW_WIDTH, height]
+    }
+
     /// Throws the preview away.
     fn close_preview(&mut self) {
         self.stack.preview = None;
         self.preview_index = None;
+        self.deck.reset();
+        self.deck_sized = false;
+        self.deck_drawn = false;
     }
 
     /// Lists the library folder again, then the other scene folders
@@ -6154,6 +6348,35 @@ impl Running {
                 Action::DismissGenerated => self.generate_outcome = None,
                 Action::Preview(index) => self.pending_preview = Some(index),
                 Action::ClosePreview => self.close_preview(),
+                Action::DeckMix(value) => {
+                    if self.deck_usable() {
+                        self.deck.set(value);
+                    }
+                }
+                Action::DeckTake => {
+                    if self.preview_index.is_some() {
+                        self.take_staged();
+                    } else {
+                        self.say(
+                            Tone::Info,
+                            "Nothing is staged. Preview a scene in the library first.",
+                        );
+                    }
+                }
+                Action::StageNext => {
+                    let from = self.preview_index.or(self.playing);
+                    let health = &self.health;
+                    let failed =
+                        |index: usize| matches!(health.get(index), Some(Health::Failed(_)));
+                    let order = self.ui_state.browser.visible(
+                        &self.library,
+                        &self.health,
+                        self.library_rev,
+                    );
+                    if let Some(index) = crate::library::step_in(order, from, 1, failed) {
+                        self.pending_preview = Some(index);
+                    }
+                }
                 Action::RescanLibrary => self.rescan_library(),
                 Action::NextScene => self.step_scene(1),
                 Action::PrevScene => self.step_scene(-1),
@@ -7252,6 +7475,7 @@ impl Running {
         if self.stack.hand_fade.is_some() {
             self.step_hand_fade(dt, [size.width, size.height]);
         }
+        self.step_deck(dt);
         let seconds = self.blackout_once.unwrap_or(self.ui_state.blackout_seconds);
         self.blackout_ramp.step(self.blackout, heard_dt, seconds);
         if (self.blackout && self.blackout_ramp.is_dark())
@@ -7849,6 +8073,7 @@ impl Running {
             .as_ref()
             .filter(|_| preview_wanted)
             .map(|preview| preview.texture);
+        let deck_panel = self.deck_panel();
         let scene_preview_image = match (self.stack.preview.as_ref(), self.preview_index) {
             (Some(session), Some(index)) => {
                 let texture = session.player.output_texture();
@@ -7995,6 +8220,7 @@ impl Running {
             scene_preview: scene_preview_image.and_then(|(index, image)| {
                 name_of(Some(index)).map(|name| ScenePreview { index, name, image })
             }),
+            deck: deck_panel,
             loading: loading_name,
             failure: self.load_failure.as_ref().map(|f| FailurePanel {
                 scene: &f.scene,
@@ -8232,6 +8458,11 @@ impl Running {
     /// has one. It renders into its own small targets and is painted by the
     /// control window only; it never touches the live scene or the output.
     fn advance_preview(&mut self, now: Instant) {
+        // While it is on the output the frame loop advances it (U-32).
+        if self.deck_sized {
+            self.preview_clock = now;
+            return;
+        }
         let Some(session) = self.stack.preview.as_mut() else {
             return;
         };
@@ -8663,6 +8894,9 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::NewSong => Some(Action::NewSong),
         CommandId::ToggleTestCard => Some(Action::ToggleTestCard),
         CommandId::UndoControls => Some(Action::UndoControls),
+        CommandId::TakeStaged => Some(Action::DeckTake),
+        CommandId::EjectStaged => Some(Action::ClosePreview),
+        CommandId::StageNext => Some(Action::StageNext),
         CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane
         | CommandId::OpenPalette

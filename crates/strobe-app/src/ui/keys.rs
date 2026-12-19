@@ -292,6 +292,9 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::GenerateControls => actions.push(Action::GenerateControls),
         CommandId::ToggleControlsView => toggle_controls_view(model),
         CommandId::ToggleTestCard => actions.push(Action::ToggleTestCard),
+        CommandId::TakeStaged => actions.push(Action::DeckTake),
+        CommandId::EjectStaged => actions.push(Action::ClosePreview),
+        CommandId::StageNext => actions.push(Action::StageNext),
     }
 }
 

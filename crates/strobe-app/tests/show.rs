@@ -1754,3 +1754,93 @@ fn a_show_resumed_from_a_blacked_out_point_reports_blackout_on_its_first_frame()
     show.finish();
     Ok(())
 }
+
+#[test]
+fn a_staged_scene_mixed_over_a_playing_show_leaves_the_show_running() -> Result<()> {
+    // The second live slot (U-32, D974): staging a scene and moving the
+    // fader renders a second session and mixes it, and the playlist keeps
+    // its clock, its cue and its compiled scenes under it.
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = TempLibrary::new("staged")?;
+    let mut rig = Rig::new(&headless)?;
+    let mut show = Show::new(None, playlist(), &library.library, None, None);
+    rig.load(&mut show)?;
+    for _ in 0..30 {
+        rig.frame(&mut show);
+    }
+    let cue = show.clock().current();
+    let after_load = rig.gl.shader_compiles();
+
+    let blue = library
+        .library
+        .entries
+        .iter()
+        .find(|entry| entry.name == "blue")
+        .ok_or_else(|| anyhow!("the blue scene is in the library"))?;
+    let mut staged = Session::load(
+        rig.gl,
+        &rig.caps,
+        &blue.dir,
+        &blue.name,
+        [16, 9],
+        0.0,
+        &mut rig.audio,
+    )
+    .map_err(|error| anyhow!("staging failed: {error}"))?;
+    let staged_compiles = rig.gl.shader_compiles();
+
+    // The fader half way: the staged scene at the live size, mixed with
+    // what the show has on the output, for a second of frames.
+    staged.player.resize(SIZE)?;
+    let mut mix = Compositor::new(rig.gl, &rig.caps, SIZE)?;
+    mix.resize(SIZE)?;
+    for _ in 0..60 {
+        rig.frame(&mut show);
+        staged.advance(
+            DT,
+            &mut rig.audio,
+            Mouse::default(),
+            [2026.0, 9.0, 10.0, 0.0],
+        );
+        let live = rig
+            .active
+            .as_ref()
+            .ok_or_else(|| anyhow!("the show has a scene on the output"))?;
+        mix.render(
+            live.player.output_texture(),
+            staged.player.output_texture(),
+            strobe_gfx::Blend::Crossfade,
+            0.5,
+        );
+    }
+    let pixels = mix.read_output();
+    let offset = ((SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) * 4) as usize;
+    let centre = pixels
+        .get(offset..offset + 3)
+        .ok_or_else(|| anyhow!("readback too short"))?;
+    assert!(
+        centre[2] > 100 && centre[0] > 100 && centre[1] < 10,
+        "the mix holds the show's red and the staged blue, got {centre:?}"
+    );
+    assert_eq!(
+        show.phase(),
+        Phase::Ready,
+        "the show is still loaded and ready"
+    );
+    assert!(!show.ended(), "the playlist did not end");
+    assert!(
+        show.clock().current().is_some_and(|now| Some(now) >= cue),
+        "the clock kept going: {cue:?} to {:?}",
+        show.clock().current()
+    );
+    assert_eq!(
+        rig.gl.shader_compiles(),
+        staged_compiles,
+        "mixing compiled nothing (staging itself compiled {})",
+        staged_compiles - after_load
+    );
+    show.finish();
+    Ok(())
+}

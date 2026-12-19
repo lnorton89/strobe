@@ -76,8 +76,8 @@ use super::chrome::{self, Readouts};
 use super::model::{Action, Model};
 use super::theme::{self, PAD, SPACE_SM, SPACE_XS};
 use super::{
-    browser, command_palette, diagnostics, editor, guard, help, import, keys, map, modal, perform,
-    playlist, settings, side, transport,
+    browser, command_palette, deck, diagnostics, editor, guard, help, import, keys, map, modal,
+    perform, playlist, settings, side, transport,
 };
 use crate::icon::Icon;
 use crate::palette::Palette;
@@ -201,6 +201,7 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
                     let side_shown = arrangement.side.is_some();
                     perform::toolbar(ui, model, &theme, actions, side_shown);
                     ui.add_space(SPACE_XS);
+                    deck::show(ui, model, &theme, actions);
                     perform::preview(ui, model, &theme, actions, side_shown);
                 }
                 Some(pane) => main_view(ui, pane, model, &theme, actions),
