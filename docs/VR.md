@@ -8,9 +8,11 @@ scene playing around you. The design is in [D760](decisions/D760.md)
 and what is left is backlog M-08 in
 [`IMPLEMENTATION_BACKLOG.md`](IMPLEMENTATION_BACKLOG.md).
 
-> **Status:** built and tested without a headset (the geometry, the
-> shaders, the per-eye uniforms, and a run that finds no runtime). The
-> first run on a real Vive Pro is the next step. If something on this page
+> **Status:** experimental. Built and tested headless (the geometry, the
+> shaders, the per-eye uniforms, and a run that finds no runtime), and run
+> on the owner's Vive Pro under SteamVR (owner report, 2026-12-19). The
+> measurements (90 Hz without reprojection, each mode and scene) are not
+> yet taken. If something on this page
 > does not match what you see, the log (see [Troubleshooting](#troubleshooting))
 > says what Strobe tried.
 

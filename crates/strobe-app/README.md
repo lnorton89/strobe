@@ -324,8 +324,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (backlog U-33, U-34); its GPU cost is unmeasured (backlog U-32). Master's
   Windows package step twice saw `strobe --diagnose` run past 60 s after
   the diagnose probes became child processes; #285 fixes it (backlog R-14).
-- VR output (the `vr` feature, D760-D762, D860) is experimental and has not
-  been seen in a headset (backlog M-08).
+- VR output (the `vr` feature, D760-D762, D860) is experimental. It has been run
+  on the owner's Vive Pro under SteamVR (owner report, 2026-12-19); the
+  acceptance figures (frame rate without reprojection, each mode's
+  measurements) are not yet measured (backlog M-08).
 - Linux has run under Xvfb, on Wayland (Weston) and under WSL2 with Mesa,
   including Mesa's D3D12 driver on an RX 580, but not yet on a real Linux
   GPU (backlog R-08); macOS is not built yet (no CGL provider, D55; backlog

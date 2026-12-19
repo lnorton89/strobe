@@ -408,7 +408,8 @@ Diagnostics are not recovery. The bounded state machine is built (D66):
 
 Linux is documented and builds (D295); what a person on a real Linux machine
 would meet is not yet seen. Evidence so far is the cloud container, with no
-GPU, on Mesa's llvmpipe.
+GPU, on Mesa's llvmpipe, and Debian under WSL2 on the RX 580 (Mesa's D3D12
+driver, AMD.md Task A14, below).
 
 - [x] A clean Ubuntu 24.04 builds the app and the bench with
   `build-essential pkg-config libasound2-dev` and nothing else, and the
