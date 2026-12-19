@@ -542,3 +542,76 @@ microphone to an NDI Webcam Audio input, then back 15 s later.
 - Not tested: a device that disappears and returns. That needs elevation to
   disable the device, or a USB input to unplug; the T480 has only its
   built-in microphone (backlog R-01 stays open for it).
+
+## Auto-controls on real scenes, and the cube-map and keyboard fixtures (2026-12-19, LIGHTNING, I-03 and I-06)
+
+Machine: LIGHTNING (Windows 10, Radeon RX 580, driver 26.5.2.260413), master
+5077842, `release-fast` binaries, native GL 3.3 core and ANGLE on D3D11
+(`ANGLE (AMD, Radeon RX 580 Series ... Direct3D11 vs_5_0 ps_5_0)`). Headless
+runs, no window clicked. This stands in for the "on TORNADO" re-runs the
+backlog names: a real desktop GPU is what matters.
+
+### I-03: T26 again, on this machine's libraries
+
+```text
+strobe-autocontrol <scene> --dry-run --force-merge --context window --gl native --out C:/nonexistent
+```
+
+once per scene (nothing is written; `--force-merge` because many scenes have
+authored controls), over the tracked `scenes/` (22), the owner's
+`user-scenes/` (23, read in place) and Synesthesia 1.25.4's installed
+`release\` and `default\` (88, read in place, nothing copied or changed).
+Per-scene results were kept outside the repo; the table is the roll-up.
+
+| Library | Scenes | Exit 0 | With controls kept | Controls kept | Slowest scene |
+|---|---:|---:|---:|---:|---:|
+| `scenes/` | 22 | 22 | 21 | 105 | 12 s |
+| `user-scenes/` | 23 | 23 | 23 | 130 | 16 s |
+| Synesthesia install | 88 | 88 | 69 | 260 | 31 s (`neon_city`) |
+| **All** | **133** | **133** | **113** | **495** | |
+
+- No scene refused, errored or hung: 0 of 133 read "the original scene does
+  not compile" (8 of 90 did before D872), and the longest scene took 31 s for
+  its whole measure.
+- Names: 144 of 495 end in `_<n>`, but each is a descriptive stem
+  (`sky_color_2`, `ribbons_freq_3`) numbered only to tell apart two literals
+  that got the same name, against 116 of 266 bare stem-and-number names in
+  T26 (D259's `Would reopen` condition does not hold).
+- 20 scenes keep nothing:
+  - `scenes/06-feedback-trails`: 3 candidates, all dead;
+  - 11 scripted Synesthesia scenes (`PLUS`, `circles5`, `dark_twister`,
+    `entombed_silicon_dreams`, `hills_eels`, `kaleidowhoa_man`,
+    `mandelbrot_decoration`, `molten`, `primitiv_logik`, `thresholder`,
+    `waterly`): every candidate is dead or there were none. The scoring
+    declares a script's uniforms at zero and does not run the script (D259),
+    so a picture the script drives probably does not move with a literal
+    (not confirmed by a render of the baseline). 36 other scripted scenes
+    did keep controls. Follow-up, not fixed: score such scenes with the
+    script's first frame, or report "not measured" instead of "dead";
+  - 8 unscripted ones: `canvas`, `equirectangular`, `myoplasm`, `pxl_sort_1`,
+    `raw_video`, `square_shoals`, `sun_set`, `test_card`: 0 to 12 candidates,
+    all dead (structural, media or input scenes, which the acceptance allows
+    to report none);
+  - `kaleidowhoa_man` says "not a pure function of time: renders of the
+    original differ by 0.02986, so no control was generated", the engine's
+    own gate working as designed.
+
+### I-06: cube-map and keyboard fixtures, native and ANGLE-D3D11
+
+The fixtures were imported with `strobe-import <fixture>.json --offline
+--assets <dir>` into a scratch library. The cube fixture's six faces were
+made for the run: 256x256 each in its own colour (+X red, -X green, +Y blue,
+-Y yellow, +Z magenta, -Z cyan), a white band on the top edge and "<face>
+UP" written on it, named `c0ffee...png` and `_1` to `_5` as the importer
+looks for them. Rendered with
+
+```text
+strobe-bench --library <scratch> --context window --gl native|angle-d3d11 --size 640x360 --frames 5 --warmup 10 --start 1
+```
+
+and the PNGs looked at. **Verdict: pass on both.**
+
+| Fixture | Result |
+|---|---|
+| Cube map | `6 texture(s) found, 0 still missing`. The frame shows the magenta +Z wall on the left with its "UP" upright and unmirrored and the red +X wall on the right, the white top bands meeting the blue +Y ceiling above, as GL's cube rule puts them (the same picture as on the T480). Nothing black. Native and ANGLE frames look identical (the bytes differ by filtering only) |
+| Keyboard | `Image channel 1: keyboard input reads black (Strobe has no key feed, so every key reads as up (D553))` on import; the scene draws its all-keys-up gradient, and the native and ANGLE frames are byte-identical |
