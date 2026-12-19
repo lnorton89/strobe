@@ -1683,6 +1683,68 @@ fn a_picture_goes_up_in_bands_and_looks_as_if_it_went_up_whole() -> Result<()> {
 }
 
 #[test]
+fn a_staged_picture_carries_its_whole_mip_chain() -> Result<()> {
+    // G-10: the levels are cut on the decoding thread and sent in bands, with
+    // no `glGenerateMipmap`; the smallest levels hold the picture's average.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("staged-mips");
+    std::fs::create_dir_all(&dir)?;
+    let mut picture = image::RgbaImage::new(64, 32);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        *pixel = image::Rgba([(x * 4) as u8, (y * 8) as u8, 90, 255]);
+    }
+    picture.save(dir.join("ramp.png"))?;
+    let json = r#"{ "IMAGES": [ {"NAME": "pic", "PATH": "ramp.png", "FILTER": "mipmap"} ] }"#;
+    // Level 5 of a 64x32 picture is 2x1; level 6 is 1x1.
+    let shader = "vec4 renderMain() { return vec4(texelFetch(pic, ivec2(0, 0), 6).rgb, 1.0); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut scene = folder(json, shader)?;
+        scene.dir = dir.clone();
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let audio = vec![0.0; SCALARS.len()];
+        let mut pending = ScenePlayer::begin(gl, &caps, &scene, [8, 8], Options::default(), &[])?;
+        let started = std::time::Instant::now();
+        while !pending.ready(gl) {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{api:?}: the build never became ready"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        while !pending.stage_pictures(gl, 64 * 4 * 3) {}
+        let mut player = pending.finish(gl, &caps)?;
+        assert!(
+            player.take_asset_problems().is_empty(),
+            "{api:?}: the picture loaded"
+        );
+        player.render(&FrameInputs {
+            time: 0.0,
+            frame: 0,
+            mouse: Mouse::default(),
+            audio: &audio,
+            controls: &controls,
+            transitions: &[],
+        });
+        let frame = player.read_output();
+        let texel = |channel: usize| i32::from(frame.get(channel).copied().unwrap_or(0));
+        // The mean of x * 4 for x in 0..64 is 126 and of y * 8 for y in 0..32 is 124.
+        assert!(
+            (texel(0) - 126).abs() <= 2 && (texel(1) - 124).abs() <= 2 && texel(2) == 90,
+            "{api:?}: the 1x1 level is the picture's average, got {} {} {}",
+            texel(0),
+            texel(1),
+            texel(2)
+        );
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+    }
+    Ok(())
+}
+
+#[test]
 fn restarting_frees_the_old_targets_and_keeps_none_of_them() -> Result<()> {
     // C-16: the old targets go before the new are made; nothing is left
     // behind either way, and the player still draws.
