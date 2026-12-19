@@ -73,34 +73,71 @@ which backend proved a claim.
   429, 5xx or 529 three times, prints and logs the tokens billed, stops at
   `--max-tokens`, clamps `--rounds` to 8 and refuses a non-empty `--out`
   without `--overwrite`.
-- **The 2026-12-18 review's first batches are merged (#251 to #267,
-  D881-D927).** The full app and UI review
+- **The 2026-12-18 review's batches are merged (#251 to #282, D881-D974).**
+  The full app and UI review
   ([reviews/REVIEW_2026-12-18.md](reviews/REVIEW_2026-12-18.md)) listed 97
-  backlog items; 42 are Done and 24 In progress, with what is left written in
-  each entry ([IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md)). Show
+  backlog items; 79 are Done and 18 In progress, with what is left written in
+  each entry ([IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md), checked
+  against the code on 2026-12-18); none is untouched. Show
   safety: Close, hand loads and imports ask before they end a show, a scene
   that killed the process or the GPU is not reopened, warnings are counted
   until seen, blackout shows in the title bar, and a shown output is paced when
   vsync does not block (D881, D902). The playlist clock keeps a cue's +30 s,
   blackout and hold across an edit or a restart (D887-D890). Outputs: a failed
-  Spout or NDI sender reopens, the pointer hides, and a test card exists but has
-  no key yet (D891, D892). Diagnostics: a frame-loop watchdog, a report for an
-  unexplained exit, helper logs apart and a support bundle (D898-D900). The
-  phone and desktop remotes, the projector page, scene paths, scripts, import
-  Replace, audio and MIDI, the renderer, the Controls, Mappings, Playlist and
-  palette panes and three heavy scenes each had a batch (D894, D904, D907-D927).
+  Spout or NDI sender reopens, the pointer hides, and a test card is on Ctrl+T
+  (D891, D892, D964). Diagnostics: a frame-loop watchdog, a report for an
+  unexplained exit, helper logs apart, a support bundle and probes that run as
+  children with a deadline (D898-D900, D954-D956). The phone and desktop
+  remotes, the projector page, scene paths, scripts, import Replace, audio and
+  MIDI, the renderer, the website, the Controls, Mappings, Playlist and palette
+  panes and three heavy scenes each had a batch (D894, D904, D907-D974).
   Open: the real-device checks listed in
-  [STATUS_AUDIT.md](STATUS_AUDIT.md), the 31 items no batch has reached
-  (among them the fades U-18, undo U-20, the interface size U-25, the encoders P-19, the program cache G-14 and the website's
-  W-05 to W-10) and the 24 left partly done.
+  [STATUS_AUDIT.md](STATUS_AUDIT.md), the 18 items left partly done (most wait
+  on the T480, a projector, a real window or two machines), and the staged
+  deck's U-33 and U-34.
+- **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
+  describes the live preview and the self-reconnect and has a command-line
+  table; every crate README must have its gaps section; `docs/README.md`
+  indexes every document; the weekly job fails when the ANGLE pin is more than
+  three majors behind (red now: pin 38, latest 45; #283 and #284 replace the
+  source) and the `v*` tag ruleset is applied;
+  `strobe-bench --floor` and `cargo xtask perfrun` measure where a slow
+  machine's time goes (R-19, G-16, D-08 to D-11).
+- **Playlist, MIDI and audio, the rest (2026-12-18, D941 to D943, D957 to
+  D960).** `hold_on` and `hold_off`; encoders, 14-bit faders, velocity and
+  pressure as mapping sources; Next during a crossfade keeps the mix instead
+  of popping; an unsaved playlist is autosaved 30 s after an edit and Save
+  keeps a `.bak`; a resume keeps the active scene's controls and outlives the
+  end by 10 s; a cue's note is on the card, beside NEXT and on the phone; a
+  MIDI clock can set the tempo; Settings > Audio picks the input channels and
+  an audio delay per device and refreshes the device list (P-11 to P-15, P-18
+  to P-23). Left: MIDI feedback for the new sources (declined, D959), and a
+  real controller (P-04).
+- **Interface size, fades, filters (2026-12-18, D947 to D950).** Settings >
+  Appearance has an interface size of 80 to 150%; a hand load and the
+  blackout can fade (off by default); the renderer line wraps and copies; the
+  Controls filter has a Changed toggle and Ctrl+F; settings sliders are value
+  bars; the library card shows NEXT (U-18, U-21, U-25, U-27, U-29, U-30).
+  Left: a hand-load fade watched in a real window.
+- **Renderer, the rest (2026-12-18, D961 to D964).** Pictures upload in bands
+  under a frame budget, the 1D audio textures update in place, a restart frees
+  its old targets before it allocates, the import clock steps by `dt`, and the
+  test card has a key (G-10, G-12, C-16, I-13, M-11). Left: the frame-gap and
+  ANGLE figures, and the card on a real projector.
+- **App-level leftovers (2026-12-18, D928 to D931).** Esc and a scene change
+  end an armed learn, Next and Previous follow the browser, "Play next" queues
+  a cue without cutting, several scenes go into a playlist, and a ring of five
+  control states gives Undo, Reset all and Randomise all (U-19, U-20, U-22,
+  U-23, U-31).
 - **Website batch 17 (2026-12-18, D951 to D953).** A shared link no longer
   replaces the visitor's autosaved scene (W-06); a link and a stored scene are
   bounded like an upload (W-05); the sandbox says when the engine stopped, holds
   a scene that keeps losing the GPU or never finished compiling, and halves its
   pixels when frames stay slow (W-07, W-10); a scene's script has no network and
   the pages carry a content policy (W-08); the Worker, audio, title and deploy
-  loose ends (W-09). Still open: Binaryen in CI, a miniflare round trip of the
-  Worker, and a real-hardware check of the governor.
+  loose ends (W-09). `wasm-opt` runs in CI through the pinned `binaryen` package. Still open: a
+  slowed-clock browser test of the governor, a miniflare round trip of the
+  Worker, and a real-hardware check of the governor (W-10).
 - **Second live slot (2026-12-18, D974).** U-32: a scene staged in the preview is the
   staged deck under Perform's live picture, with a fader that mixes it into the
   output through the compositor, Take, Eject, and the `stage_next`,

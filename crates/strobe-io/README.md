@@ -152,6 +152,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
 
 - Built and tested without hardware; **no MIDI controller has been used
   yet** (backlog P-04).
+- Encoders, 14-bit faders, velocity and pressure (D942) and a MIDI clock as
+  a tempo source (D959) are tested from recorded bytes only (backlog P-04).
+  MIDI feedback for encoder, velocity and pressure mappings is not built, by
+  design (D959).
 - OSC feedback (D209) and MIDI feedback (D257) are built; neither has
   driven a real controller or a TouchOSC layout yet (backlog P-05).
 - The OSC address layout is Strobe's own, and Synesthesia's addresses are

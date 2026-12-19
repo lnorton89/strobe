@@ -122,6 +122,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   from 100 ms to 2 s rather than on a device-change notification (D61,
   D266). Unplugging and replugging a device on real hardware is still to do
   (backlog R-01).
+- Input channels and an audio delay are chosen per device (D960) and
+  tested on synthetic buffers; a real multichannel interface is not (backlog R-01).
 - The spectrum is 1024 texels, Synesthesia's width (D269). The channel
   meanings are assumptions not yet checked against Synesthesia (Q10 in
   [`OPEN_QUESTIONS.md`](../../docs/OPEN_QUESTIONS.md), backlog C-07): raw
