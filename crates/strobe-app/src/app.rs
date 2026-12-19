@@ -6716,6 +6716,7 @@ impl Running {
             now,
             session.map(|s| &s.controls),
             session.map(|s| &s.meta),
+            self.deck.mix(),
         );
     }
 

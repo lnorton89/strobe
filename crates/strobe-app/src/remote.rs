@@ -461,6 +461,7 @@ impl Remote {
         now: Instant,
         scene: Option<&strobe_scene::control::ControlBank>,
         meta: Option<&strobe_scene::control::ControlBank>,
+        deck: f32,
     ) {
         let out = &mut self.midi_feedback;
         let Some(sender) = out.sender.as_ref() else {
@@ -474,8 +475,8 @@ impl Remote {
             now,
             &self.engine.mappings,
             &self.engine.macros,
-            scene,
-            meta,
+            (scene, meta),
+            Some(deck),
             &mut out.out,
         );
         if !out.out.is_empty() {
@@ -1061,7 +1062,7 @@ mod tests {
                 at,
                 &remote.engine.mappings,
                 &remote.engine.macros,
-                Some(&scene),
+                (Some(&scene), None),
                 None,
                 &mut out.out,
             );
