@@ -138,11 +138,16 @@ pub fn show(
             ),
             |ui| {
                 let mut millis = *audio.delay * 1000.0;
-                if form::slider(ui, SYNC, &mut millis, 0.0..=MAX_DELAY * 1000.0, None, |v| {
-                    format!("{v:.0} ms")
-                })
-                .changed()
-                {
+                let slider = form::slider(
+                    ui,
+                    theme,
+                    SYNC,
+                    &mut millis,
+                    0.0..=MAX_DELAY * 1000.0,
+                    0.0,
+                    (" ms", 0),
+                );
+                if slider.changed() {
                     *audio.delay = millis / 1000.0;
                     actions.push(Action::SetAudioDelay(millis / 1000.0));
                 }
