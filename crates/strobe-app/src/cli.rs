@@ -258,7 +258,7 @@ pub struct Cli {
     #[arg(long, value_name = "SCENE")]
     pub preview: Option<String>,
     /// Put this much (0 to 1) of the staged scene on the output once a scene
-    /// is live: the NEXT deck's fader, for screenshots and timing (U-32).
+    /// is live: the staged deck's fader, for screenshots and timing (U-32).
     #[arg(long, value_name = "MIX")]
     pub stage_mix: Option<f32>,
     /// Start with the output blacked out.

@@ -7,7 +7,7 @@
 // Dependencies: strobe-gfx (Blend); crate::fade
 // ============================================================================
 
-//! The NEXT deck's mix (U-32, D974).
+//! The staged deck's mix (U-32, D974).
 //!
 //! A scene staged in the browser's preview is the *next* look. The deck is
 //! the one number that says how much of it the output shows: 0 is the live
@@ -105,9 +105,85 @@ pub fn take_seconds(change: ManualChange, seconds: f32) -> f32 {
     }
 }
 
+/// What stands in the way of the fader, gathered by the app.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Situation {
+    /// A scene is staged.
+    pub staged: bool,
+    /// A scene is live.
+    pub live: bool,
+    /// A playlist is loaded.
+    pub playlist: bool,
+    /// A hand load's fade or a compile is in progress.
+    pub changing: bool,
+}
+
+/// Whether the fader can mix now, and if not why: the one rule the strip,
+/// a mapped controller and the OSC address all answer to (D974).
+pub fn availability(now: Situation) -> Result<(), &'static str> {
+    if !now.staged {
+        Err("Nothing is staged.")
+    } else if !now.live {
+        Err("Nothing is live yet. Take loads it.")
+    } else if now.playlist {
+        Err("A playlist is running. Take loads it and stops the playlist.")
+    } else if now.changing {
+        Err("A change is under way.")
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fader_is_off_while_a_playlist_is_loaded_and_otherwise_needs_two_scenes() {
+        let ready = Situation {
+            staged: true,
+            live: true,
+            playlist: false,
+            changing: false,
+        };
+        assert_eq!(
+            availability(ready),
+            Ok(()),
+            "a staged scene over a live one"
+        );
+        for (now, what) in [
+            (
+                Situation {
+                    playlist: true,
+                    ..ready
+                },
+                "a playlist",
+            ),
+            (
+                Situation {
+                    staged: false,
+                    ..ready
+                },
+                "nothing staged",
+            ),
+            (
+                Situation {
+                    live: false,
+                    ..ready
+                },
+                "nothing live",
+            ),
+            (
+                Situation {
+                    changing: true,
+                    ..ready
+                },
+                "a change",
+            ),
+        ] {
+            assert!(availability(now).is_err(), "{what} turns the fader off");
+        }
+    }
 
     #[test]
     fn the_fader_clamps_and_a_nonsense_value_is_the_live_scene() {

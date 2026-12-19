@@ -56,7 +56,7 @@ pub enum Action {
     Preview(usize),
     /// Throw away the browser's preview.
     ClosePreview,
-    /// Move the NEXT deck's fader: how much of the staged scene the output
+    /// Move the staged deck's fader: how much of the staged scene the output
     /// shows, 0 to 1 (U-32, D974).
     DeckMix(f32),
     /// Take the staged scene: mix it in over the manual change length and
@@ -505,7 +505,7 @@ pub struct ScenePreview<'a> {
     pub image: Preview,
 }
 
-/// The NEXT deck: how the staged scene stands against the output (U-32).
+/// The staged deck: how the staged scene stands against the output (U-32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckPanel {
     /// How much of the staged scene the output shows, 0 to 1.
@@ -702,6 +702,8 @@ pub enum AddKind {
     Preset,
     /// An existing Performance Macro.
     Macro,
+    /// The staged deck's fader (U-32).
+    Deck,
 }
 
 /// The MAP pane's "add" form.
@@ -866,7 +868,7 @@ pub struct Model<'a> {
     pub remote_controlled: bool,
     /// The browser's preview of a scene that is not live.
     pub scene_preview: Option<ScenePreview<'a>>,
-    /// The NEXT deck under the live preview (U-32).
+    /// The staged deck under the live preview (U-32).
     pub deck: DeckPanel,
     /// The scene being compiled right now, shown for the frame before the
     /// UI thread blocks on it.

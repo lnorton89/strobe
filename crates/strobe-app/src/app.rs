@@ -3075,17 +3075,11 @@ impl Running {
         self.stack.hand_fade = Some(fade);
     }
 
-    /// What the NEXT deck's strip shows (U-32).
+    /// What the staged deck's strip shows (U-32).
     fn deck_panel(&self) -> crate::ui::DeckPanel {
-        let reason = if self.stack.session.is_none() {
-            "Nothing is live yet. Take loads it."
-        } else if self.stack.show.is_some() {
-            "A playlist is running. Take loads it and stops the playlist."
-        } else if self.stack.hand_fade.is_some() || self.loading.is_some() {
-            "A change is under way."
-        } else {
-            ""
-        };
+        let reason = crate::deck::availability(self.deck_situation())
+            .err()
+            .unwrap_or("");
         crate::ui::DeckPanel {
             mix: self.deck.mix(),
             taking: self.deck.taking(),
@@ -3095,15 +3089,19 @@ impl Running {
         }
     }
 
-    /// Whether the staged scene can be mixed into the output now: there is
-    /// one, a scene is live, and no playlist or hand load is changing it
-    /// (D974).
+    /// What stands between the staged scene and the output (D974).
+    fn deck_situation(&self) -> crate::deck::Situation {
+        crate::deck::Situation {
+            staged: self.stack.preview.is_some(),
+            live: self.stack.session.is_some(),
+            playlist: self.stack.show.is_some(),
+            changing: self.stack.hand_fade.is_some() || self.loading.is_some(),
+        }
+    }
+
+    /// Whether the fader can mix now (D974).
     fn deck_usable(&self) -> bool {
-        self.stack.preview.is_some()
-            && self.stack.session.is_some()
-            && self.stack.show.is_none()
-            && self.stack.hand_fade.is_none()
-            && self.loading.is_none()
+        crate::deck::availability(self.deck_situation()).is_ok()
     }
 
     /// Puts the staged scene back to the small size and the mix at 0, with
@@ -8492,6 +8490,9 @@ fn output_actions(outputs: &mut Vec<Output>) -> Vec<Action> {
             }
             Output::Preset(name) => actions.push(Action::RecallPreset(name)),
             Output::Action(action) => actions.push(Action::ControlAction(action)),
+            Output::DeckMix(position) => {
+                actions.push(Action::DeckMix(f32::from(position) / f32::from(u16::MAX)));
+            }
         }
     }
     actions
@@ -9324,6 +9325,19 @@ mod cue_import_tests {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_mapped_deck_position_becomes_the_decks_fader_action() -> Result<()> {
+        let mut outputs = vec![Output::DeckMix(0), Output::DeckMix(u16::MAX)];
+        let actions = output_actions(&mut outputs);
+        assert_eq!(
+            actions,
+            vec![Action::DeckMix(0.0), Action::DeckMix(1.0)],
+            "the ends of the controller's travel are the ends of the fader"
+        );
+        assert!(outputs.is_empty(), "they were taken");
+        Ok(())
+    }
 
     #[test]
     fn a_scene_change_ends_learn_and_lets_the_undo_states_go() -> Result<()> {

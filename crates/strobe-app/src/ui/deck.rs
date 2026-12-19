@@ -1,6 +1,6 @@
 // ============================================================================
 // Module:       strobe_app::ui::deck
-// Description:  The NEXT deck in Perform (U-32): the staged scene's picture
+// Description:  The staged deck in Perform (U-32): the staged scene's picture
 //               under the live one, with a fader that mixes it into the
 //               output, a Take, and an Eject.
 //
@@ -33,7 +33,7 @@ const MIN_LIVE: f32 = 120.0;
 const LIVE_END: &str = "LIVE";
 
 /// What the fader's other end says it is.
-const NEXT_END: &str = "NEXT";
+const STAGED_END: &str = "STAGED";
 
 /// The strip, when a scene is staged. A bottom panel of the surface, so the
 /// live preview takes what it leaves.
@@ -74,7 +74,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 ui.add_space(SPACE_XS);
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        widgets::chip(ui, "NEXT", theme.info, theme.text_on_accent);
+                        widgets::chip(ui, "STAGED", theme.info, theme.text_on_accent);
                         ui.label(egui::RichText::new(staged.name).strong());
                     });
                     ui.label(
@@ -144,7 +144,7 @@ fn fader_row(
         }
         if labelled {
             ui.label(
-                egui::RichText::new(NEXT_END)
+                egui::RichText::new(STAGED_END)
                     .size(10.5)
                     .strong()
                     .color(theme::rgb(theme.text_muted)),

@@ -102,11 +102,12 @@ which backend proved a claim.
   loose ends (W-09). Still open: Binaryen in CI, a miniflare round trip of the
   Worker, and a real-hardware check of the governor.
 - **Second live slot (2026-12-18, D974).** U-32: a scene staged in the preview is the
-  NEXT deck under Perform's live picture, with a fader that mixes it into the
+  staged deck under Perform's live picture, with a fader that mixes it into the
   output through the compositor, Take, Eject, and the `stage_next`,
-  `take_staged` and `eject_staged` commands for MIDI, OSC and the palette.
-  Left: a fader over a running playlist, a mappable fader, the staged scene's
-  own controls, and its timing on the T480.
+  `take_staged` and `eject_staged` commands for MIDI, OSC and the palette; the
+  fader is a MIDI-learnable mapping target and `/strobe/deck/mix`. Left: the
+  fader over a running playlist (U-33), the staged scene's own controls (U-34)
+  and its timing on the T480.
 - **Renderer batch 12 (2026-12-18, D938 to D940).** Compiled programs are kept
   on disk as driver binaries and fall back to source on any trouble (G-14: 5%
   of the cold load on the RX 580); the thumbnail pass runs in time-bounded

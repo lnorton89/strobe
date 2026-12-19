@@ -186,6 +186,7 @@ fn message_for(
         | Target::Cue { .. }
         | Target::FavSlot { .. }
         | Target::Preset { .. }
+        | Target::Deck
         | Target::Macro { .. }
         | Target::Action(_) => return None,
     }
