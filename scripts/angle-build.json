@@ -1,0 +1,29 @@
+{
+  "about": "What scripts/build-angle.ps1 builds, and from which commit (D972). The manifest scripts/native-deps.json pins the zip it produces; change both together, in this order: edit this file, run the ANGLE workflow (.github/workflows/angle.yml) with publish, copy the printed hashes into the manifest.",
+  "milestone": 159,
+  "branch": "chromium/8154",
+  "commit": "a7c669049dfa4981aa817c3132148d7e765645e2",
+  "depot_tools": "356d4f072885ef001b4c84bf7703940a55e561c6",
+  "gn_args": [
+    "is_debug=false",
+    "target_cpu=\"x64\"",
+    "is_component_build=false",
+    "angle_enable_swiftshader=false",
+    "angle_enable_wgpu=false",
+    "use_siso=false",
+    "symbol_level=0"
+  ],
+  "targets": [
+    "libEGL",
+    "libGLESv2",
+    "copy_compiler_dll",
+    "third_party/vulkan-loader/src:libvulkan"
+  ],
+  "licence_file": "LICENSE.angle.txt",
+  "files": [
+    { "name": "libEGL.dll", "built": "libEGL.dll" },
+    { "name": "libGLESv2.dll", "built": "libGLESv2.dll" },
+    { "name": "d3dcompiler_47.dll", "built": "d3dcompiler_47.dll" },
+    { "name": "vulkan-1.dll", "built": "vulkan-1.dll" }
+  ]
+}
