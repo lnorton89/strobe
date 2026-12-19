@@ -563,9 +563,7 @@ impl Prefs {
     /// anything else that does not fit (a scalar, an array) goes whole.
     /// Start-up only, on a file of a few kilobytes.
     pub fn parse(text: &str) -> Result<(Self, Vec<String>), String> {
-        let mut table: toml::Table =
-            toml::from_str(text).map_err(|e| format!("parsing preferences: {e}"))?;
-        let mut dropped = Vec::new();
+        let (mut table, mut dropped) = parse_leniently(text)?;
         drop_misfits(&mut table, &mut Vec::new(), &mut dropped);
         let mut prefs: Self = table
             .clone()
@@ -658,6 +656,57 @@ impl Prefs {
                 Some(format!("reading {}: {error}", path.display())),
             ),
         }
+    }
+}
+
+/// Parses `text` as TOML, and when a line makes it invalid (a duplicate key,
+/// a stray word) takes that line out and tries again, so one bad line costs
+/// one value and not the file (D992). A bad table header takes its whole
+/// section, since its keys would otherwise land in the table before it.
+/// Returns the table and a description of each line left out. Fails only
+/// when the error has no usable position or too many lines are bad.
+fn parse_leniently(text: &str) -> Result<(toml::Table, Vec<String>), String> {
+    /// Lines given up before the file is called garbage.
+    const MOST_LINES: usize = 64;
+    let mut lines: Vec<&str> = text.lines().collect();
+    let mut left_out = Vec::new();
+    loop {
+        let current = lines.join("\n");
+        let error = match toml::from_str::<toml::Table>(&current) {
+            Ok(table) => return Ok((table, left_out)),
+            Err(error) => error,
+        };
+        let fail = || format!("parsing preferences: {error}");
+        let at = error.span().map(|span| span.start).ok_or_else(fail)?;
+        if left_out.len() >= MOST_LINES {
+            return Err(fail());
+        }
+        let mut start = 0;
+        let mut index = None;
+        for (n, line) in lines.iter().enumerate() {
+            let end = start + line.len() + 1;
+            if at < end {
+                index = Some(n);
+                break;
+            }
+            start = end;
+        }
+        let index = index.unwrap_or(lines.len().saturating_sub(1));
+        let Some(bad) = lines.get(index).copied() else {
+            return Err(fail());
+        };
+        let is_header = bad.trim_start().starts_with('[');
+        let mut last = index;
+        if is_header {
+            while lines
+                .get(last + 1)
+                .is_some_and(|next| !next.trim_start().starts_with('['))
+            {
+                last += 1;
+            }
+        }
+        left_out.push(format!("line {}: `{}`", index + 1, bad.trim()));
+        lines.drain(index..=last);
     }
 }
 
@@ -1312,6 +1361,34 @@ width = 0.0
         std::fs::remove_dir_all(&dir)?;
         assert_eq!(prefs, Prefs::default(), "defaults");
         assert!(problem.is_some(), "the reason is reported");
+        Ok(())
+    }
+
+    #[test]
+    fn a_duplicate_key_costs_that_line_and_keeps_everything_else() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-prefs-dup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(FILE);
+        let text = "theme = \"light\"\n[fades]\nblackout_seconds = 2.0\nblackout_seconds = 3.0\n";
+        std::fs::write(&file, text)?;
+        let (prefs, problem) = Prefs::load(&file);
+        let kept = std::fs::read_to_string(&file)?;
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(prefs.theme, "light", "the theme survives");
+        assert_eq!(prefs.fades.blackout_seconds, 2.0, "the first value stays");
+        let problem = problem.unwrap_or_default();
+        assert!(problem.contains("line 4"), "names the line: {problem}");
+        assert_eq!(kept, text, "the file itself is untouched");
+        Ok(())
+    }
+
+    #[test]
+    fn a_garbage_line_keeps_the_rest_of_the_file() -> Result<()> {
+        let text = "theme = \"light\"\nthis is not toml\n[fades]\nblackout_seconds = 2.0\n";
+        let (prefs, dropped) = Prefs::parse(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(prefs.theme, "light", "the theme survives");
+        assert_eq!(prefs.fades.blackout_seconds, 2.0, "the fade survives");
+        assert_eq!(dropped.len(), 1, "one line lost: {dropped:?}");
         Ok(())
     }
 
