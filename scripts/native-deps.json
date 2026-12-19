@@ -6,33 +6,33 @@
     "branch": "chromium/8154",
     "commit": "a7c669049dfa4981aa817c3132148d7e765645e2",
     "source": "https://github.com/lnorton89/strobe/releases/download/angle-159-a7c66904/strobe-angle-159-a7c66904-win-x64.zip",
-    "archive_sha256": "93db4cdbd5298464b1764668620264301199ac449c0760d0ebf4627efe02e5e2",
+    "archive_sha256": "4af0983151712bbb8d9db1edcd652225d2895a153623a3d0738cd6e20ef4c3ba",
     "licence_file": "LICENSE.angle.txt",
     "files": [
       {
         "name": "libEGL.dll",
-        "sha256": "8b53f3447b01b2a5e091540b441c7ad474d70198cf46a3685b959e4a9559910d",
+        "sha256": "87aa1dc514cd826cf3a6a7f276ffc108350b1d58bd852cf74b002d51c883a6da",
         "component": "ANGLE libEGL",
         "supplier": "Google (ANGLE), built by scripts/build-angle.ps1",
         "licence": "BSD-3-Clause"
       },
       {
         "name": "libGLESv2.dll",
-        "sha256": "39c6178edac8969b1405f6dd09702aa7f15cde2d9aaf861750a33b5f77c12449",
+        "sha256": "6ce9969789b291bb7512719e3d02abd8fcc99ba6711457478986395891d6bd83",
         "component": "ANGLE libGLESv2",
         "supplier": "Google (ANGLE), built by scripts/build-angle.ps1",
         "licence": "BSD-3-Clause"
       },
       {
         "name": "d3dcompiler_47.dll",
-        "sha256": "a05f99734f7c4822fefc12b367af21fd0976ed6608752fb1e1e80b6ece7ecbbb",
+        "sha256": "1da540a0ddbc54de4142570c8ec4a4566ef610fce72c181efb55a9332c480790",
         "component": "Direct3D shader compiler",
         "supplier": "Microsoft, from the Windows SDK's Redist folder",
         "licence": "LicenseRef-Microsoft-D3DCompiler-Redistributable"
       },
       {
         "name": "vulkan-1.dll",
-        "sha256": "6310187e446e3a18571fc4a1bb5e0dfe9e2d8b92705398ab924749b63a7e6d22",
+        "sha256": "52259b52ddae84e0310d0229d0cf491e4a743fc282063e3347deab46d059475d",
         "component": "Khronos Vulkan loader",
         "supplier": "Khronos Group, built by scripts/build-angle.ps1",
         "licence": "Apache-2.0"
