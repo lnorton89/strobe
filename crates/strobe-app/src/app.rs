@@ -140,6 +140,7 @@ use crate::stats::{
     PerfWindow, SampleFacts, SwapPolicy,
 };
 use crate::thumbnails;
+use crate::ui::control_undo;
 use crate::ui::widgets::Tone;
 use crate::ui::{
     Action, CueTransport, EditorPanel, FailurePanel, GeneratePanel, ImportPanel, LanPanel,
@@ -1030,6 +1031,14 @@ struct Running {
     /// slot recalled a scene and a preset together). A folder, not an
     /// index, so a rescan cannot point it at another scene.
     pending_preset: Option<(std::path::PathBuf, String)>,
+    /// The scene a hand load replaced and its controls, for Ctrl+Z when no
+    /// control step is left (U-20, D968).
+    undo_load: Option<UndoLoad>,
+    /// A playlist compiling behind the one that is playing (U-17).
+    incoming: Option<Incoming>,
+    /// Controls to put back on the scene in this folder when it has
+    /// loaded: the undo of a hand load.
+    pending_restore: Option<(std::path::PathBuf, control_undo::Snapshot)>,
     /// Whether the resume point is read and saved (`--no-resume`, and never
     /// in screenshot mode).
     resume_enabled: bool,
@@ -1129,6 +1138,34 @@ fn pending_entry(
 struct LoadFailure {
     scene: String,
     summary: String,
+}
+
+/// A playlist opened over one that is playing: it compiles in the
+/// background and takes over when it is ready (U-17, D968).
+struct Incoming {
+    /// The compiling show, held until its scenes are all ready.
+    show: Show,
+    /// Its file.
+    path: PathBuf,
+}
+
+/// What belongs to the scene that just left: a learn armed for its control
+/// must not bind silently to the new scene (U-19), and its undo states and
+/// preset baseline would write into the wrong controls (U-20). Apart from
+/// [`Running::install`] so a test can reach it without a window.
+fn forget_the_old_scene(engine: &mut strobe_io::Engine, ui: &mut UiState) {
+    engine.cancel_learn();
+    ui.control_undo.clear();
+    ui.preset_baseline = None;
+}
+
+/// The scene a hand load replaced, with its controls as they were.
+#[derive(Debug, Clone)]
+struct UndoLoad {
+    /// Its folder, to find it again.
+    dir: std::path::PathBuf,
+    /// Its controls.
+    snapshot: control_undo::Snapshot,
 }
 
 /// A banner that is not a failure.
@@ -1353,6 +1390,9 @@ impl Running {
             bindings: Bindings::default(),
             map_ui: MapUi::default(),
             pending_preset: None,
+            undo_load: None,
+            incoming: None,
+            pending_restore: None,
             resume_enabled: !cli.no_resume && cli.screenshot.is_none(),
             autosave: show::autosave::Timer::default(),
             last_cue: None,
@@ -2246,7 +2286,8 @@ impl Running {
             .stack
             .show
             .as_ref()
-            .is_some_and(|show| show.phase() == Phase::Compiling);
+            .is_some_and(|show| show.phase() == Phase::Compiling)
+            || self.incoming.is_some();
         // The surface the scene frame keeps current: no extra switch, so no
         // wait for the output's swap (D216).
         let surface = if self.output_visible {
@@ -3049,6 +3090,16 @@ impl Running {
             }
         }
         let old_stamp = std::mem::replace(&mut self.live_stamp, stamp);
+        // What this load replaces, for Ctrl+Z (U-20, D968).
+        self.undo_load = self
+            .stack
+            .session
+            .as_ref()
+            .filter(|old| old.dir != session.dir)
+            .map(|old| UndoLoad {
+                dir: old.dir.clone(),
+                snapshot: control_undo::Snapshot::take(&old.name, &old.controls),
+            });
         // A change already running gives way to this one (U-18).
         self.end_hand_fade();
         let blend = self
@@ -3078,11 +3129,7 @@ impl Running {
             (None, _) => {}
         }
         self.playing = Some(index);
-        // A learn armed for the old scene's control must not bind silently
-        // to the new scene (U-19).
-        self.remote.engine.cancel_learn();
-        // Undo states belong to the scene they were taken on (U-20).
-        self.ui_state.control_undo.clear();
+        forget_the_old_scene(&mut self.remote.engine, &mut self.ui_state);
         self.ui_state.last_scene.clone_from(&entry.name);
         self.pending_resize = None;
         self.load_failure = None;
@@ -3110,6 +3157,12 @@ impl Running {
         {
             self.recall_preset(&name);
         }
+        if let Some((target, snapshot)) = self.pending_restore.take()
+            && target == entry.dir
+            && let Some(session) = self.stack.session.as_mut()
+        {
+            snapshot.restore(&mut session.controls);
+        }
     }
 
     /// Reports that library scene `index` did not load. The scene that was
@@ -3121,6 +3174,7 @@ impl Running {
         error: &session::LoadError,
     ) {
         self.pending_preset = None;
+        self.pending_restore = None;
         failure::report(failures::scene_load(
             &entry.name,
             &entry.dir,
@@ -4035,22 +4089,15 @@ impl Running {
     fn load_playlist(&mut self, path: &Path) {
         match strobe_playlist::file::load(path) {
             Ok(playlist) => {
+                if self.stack.show.is_some() {
+                    // The show that is playing keeps playing until the new
+                    // one has compiled every scene (U-17, D968).
+                    self.stage_playlist(path, playlist);
+                    return;
+                }
                 self.drop_show();
-                let resume = if self.resume_enabled {
-                    show::resume::load(&show::resume::path(&self.data_dir))
-                } else {
-                    None
-                };
-                self.playlist_ui.path = path.display().to_string();
-                self.ui_state.remember_playlist(&self.playlist_ui.path);
-                self.playlist_ui.status = None;
-                self.playlist_ui.dirty = false;
-                self.playlist_ui.external_change = None;
-                // Edits a crash left unsaved are offered back, not applied
-                // (D943).
-                self.autosave.reset();
-                self.playlist_ui.recovery =
-                    strobe_playlist::file::recoverable(path).map(|_| path.display().to_string());
+                let resume = self.resume_point();
+                self.adopt_playlist_file(path);
                 self.start_show(Some(path.to_path_buf()), playlist, resume);
             }
             Err(error) => {
@@ -4069,6 +4116,96 @@ impl Running {
                 self.say(Tone::Error, format!("Playlist not loaded: {error}"));
             }
         }
+    }
+
+    /// The resume point of the last show, when resuming is on.
+    fn resume_point(&self) -> Option<ResumePoint> {
+        if self.resume_enabled {
+            show::resume::load(&show::resume::path(&self.data_dir))
+        } else {
+            None
+        }
+    }
+
+    /// Points the playlist pane at the file now playing.
+    fn adopt_playlist_file(&mut self, path: &Path) {
+        self.playlist_ui.path = path.display().to_string();
+        self.ui_state.remember_playlist(&self.playlist_ui.path);
+        self.playlist_ui.status = None;
+        self.playlist_ui.dirty = false;
+        self.playlist_ui.external_change = None;
+        // Edits a crash left unsaved are offered back, not applied (D943).
+        self.autosave.reset();
+        self.playlist_ui.recovery =
+            strobe_playlist::file::recoverable(path).map(|_| path.display().to_string());
+    }
+
+    /// Starts compiling `playlist` behind the show that is playing. A
+    /// second request replaces the first. [`Self::compile_incoming_step`]
+    /// does the work and [`Self::commit_incoming`] swaps it in.
+    fn stage_playlist(&mut self, path: &Path, playlist: Playlist) {
+        let name = playlist.name.clone();
+        let mut show = Show::new(
+            Some(path.to_path_buf()),
+            playlist,
+            &self.library,
+            None,
+            None,
+        );
+        show.hold_start();
+        let steps = show.progress().total;
+        log::info!("playlist \"{name}\" staged behind the one playing: {steps} step(s) to compile");
+        self.incoming = Some(Incoming {
+            show,
+            path: path.to_path_buf(),
+        });
+        self.say(
+            Tone::Info,
+            format!(
+                "Opening \"{name}\": compiling {steps} step(s). The playlist now playing carries on until it is ready."
+            ),
+        );
+    }
+
+    /// One compile step of the staged playlist, swapped in as the show for
+    /// the duration so the ordinary step does the work.
+    fn compile_incoming_step(&mut self) {
+        let Some(incoming) = self.incoming.take() else {
+            return;
+        };
+        let Incoming { show, path } = incoming;
+        let old = self.stack.show.replace(show);
+        self.compile_current_show_step();
+        let Some(show) = std::mem::replace(&mut self.stack.show, old) else {
+            return;
+        };
+        if show.compiled() {
+            self.commit_incoming(show, &path);
+        } else {
+            self.incoming = Some(Incoming { show, path });
+        }
+    }
+
+    /// The staged playlist is ready: the old show ends (saving where it
+    /// was) and the new one starts.
+    fn commit_incoming(&mut self, show: Show, path: &Path) {
+        self.drop_show();
+        let resume = self.resume_point();
+        let writer = self
+            .resume_enabled
+            .then(|| show::resume::ResumeWriter::start(show::resume::path(&self.data_dir)));
+        self.adopt_playlist_file(path);
+        self.run_marker.no_scene();
+        let name = show.name().to_string();
+        self.stack.show = Some(show);
+        self.last_cue = None;
+        self.ready_frames = None;
+        self.playlist_ui.forget_cues();
+        self.pending_cue_import.playlist_changed();
+        self.cancel_loading();
+        self.run_show(|show, env| show.start_now(resume, writer, env));
+        log::info!("playlist \"{name}\" took over");
+        self.say(Tone::Info, format!("Playlist \"{name}\" is playing."));
     }
 
     /// Starts compiling and playing `playlist`.
@@ -4102,6 +4239,8 @@ impl Running {
     /// Closes the playlist, saving where it was. The live scene keeps
     /// playing.
     fn drop_show(&mut self) {
+        // A playlist staged behind it was meant to replace it; it goes too.
+        self.incoming = None;
         if let Some(mut show) = self.stack.show.take() {
             show.finish();
         }
@@ -4129,6 +4268,14 @@ impl Running {
     /// no frame is blocked for more than one scene (D151), and where the
     /// driver compiles in the background, for none (D859).
     fn compile_show_step(&mut self) {
+        if self.incoming.is_some() {
+            self.compile_incoming_step();
+        }
+        self.compile_current_show_step();
+    }
+
+    /// [`Self::compile_show_step`] for the show in `stack.show`.
+    fn compile_current_show_step(&mut self) {
         let compiling = self
             .stack
             .show
@@ -4348,6 +4495,45 @@ impl Running {
                 names.len()
             ),
         );
+    }
+
+    /// A new playlist of the favourites, or of what the browser shows
+    /// (U-23, U-31, D968).
+    fn new_playlist_from_view(&mut self, source: crate::ui::PlaylistSource) {
+        let names: Vec<String> = match source {
+            crate::ui::PlaylistSource::Favourites => self
+                .library
+                .entries
+                .iter()
+                .filter(|entry| self.ui_state.browser.is_favourite(&entry.name))
+                .map(|entry| entry.name.clone())
+                .collect(),
+            crate::ui::PlaylistSource::Search => {
+                let shown = self
+                    .ui_state
+                    .browser
+                    .visible(&self.library, &self.health, self.library_rev)
+                    .to_vec();
+                shown
+                    .into_iter()
+                    .filter_map(|index| self.library.entries.get(index))
+                    .map(|entry| entry.name.clone())
+                    .collect()
+            }
+        };
+        if names.is_empty() {
+            self.say(
+                Tone::Info,
+                match source {
+                    crate::ui::PlaylistSource::Favourites => {
+                        "No favourites yet: star a scene in the library first."
+                    }
+                    crate::ui::PlaylistSource::Search => "The search shows no scenes.",
+                },
+            );
+            return;
+        }
+        self.new_playlist_from(&names);
     }
 
     /// Makes one setting edit to several cues (D230). The selection stays.
@@ -5886,6 +6072,7 @@ impl Running {
                 Action::EditCue { at, edit } => self.edit_cue(at, &edit),
                 Action::AddScenesToPlaylist(names) => self.add_scenes_to_playlist(&names),
                 Action::NewPlaylistFrom(names) => self.new_playlist_from(&names),
+                Action::NewPlaylistFromView(source) => self.new_playlist_from_view(source),
                 Action::EditCues { ats, edit } => self.edit_cues(&ats, &edit),
                 Action::RecoverPlaylistEdits => self.recover_playlist_edits(),
                 Action::DiscardPlaylistRecovery => {
@@ -6114,6 +6301,7 @@ impl Running {
                 Action::SetAudioSpeed(gain) => self.audio.set_speed(gain),
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
+                Action::UndoControls => self.undo_controls(),
                 Action::Import(text) => {
                     self.submit_import(Input::Text(text), false);
                 }
@@ -6567,8 +6755,10 @@ impl Running {
             return;
         };
         let captured = session.capture_preset(name);
+        let baseline = control_undo::Snapshot::take(&session.name, &session.controls);
         match strobe_scene::preset::save(&session.dir, &captured) {
             Ok(path) => {
+                self.ui_state.preset_baseline = Some((name.to_string(), baseline));
                 log::info!("preset \"{name}\" of {scene} saved to {}", path.display());
                 self.say(Tone::Info, format!("Preset \"{name}\" saved for {scene}."));
             }
@@ -6615,6 +6805,38 @@ impl Running {
         }
     }
 
+    /// Ctrl+Z and the notice's Undo (U-20, D968): the playing scene's
+    /// controls go back one step. With none left, and no playlist to
+    /// disturb, the scene a hand load replaced comes back with its
+    /// controls.
+    fn undo_controls(&mut self) {
+        if let Some(session) = self.stack.session.as_mut()
+            && self
+                .ui_state
+                .control_undo
+                .undo(&session.name, &mut session.controls)
+        {
+            log::info!("controls of {} put back one step", session.name);
+            self.say(Tone::Info, "Controls put back.");
+            return;
+        }
+        if self.stack.show.is_none()
+            && let Some(back) = self.undo_load.take()
+            && let Some(index) = self.library_index_of(&back.dir)
+        {
+            let name = self
+                .library
+                .entries
+                .get(index)
+                .map_or_else(String::new, |entry| entry.name.clone());
+            self.pending_restore = Some((back.dir, back.snapshot));
+            self.request_load(index);
+            self.say(Tone::Info, format!("Going back to {name}."));
+            return;
+        }
+        self.say(Tone::Info, "Nothing to undo.");
+    }
+
     /// Recalls preset `name` of the playing scene.
     fn recall_preset(&mut self, name: &str) {
         let Some(session) = self.stack.session.as_mut() else {
@@ -6630,6 +6852,13 @@ impl Running {
         match session.apply_preset(name) {
             Ok(problems) => {
                 log::info!("preset \"{name}\" recalled on {}", session.name);
+                // The look it left, for the modified dot and Revert (U-20).
+                if let Some(active) = session.active_preset.clone() {
+                    self.ui_state.preset_baseline = Some((
+                        active,
+                        control_undo::Snapshot::take(&session.name, &session.controls),
+                    ));
+                }
                 for problem in problems {
                     log::warn!("preset \"{name}\": {problem}");
                 }
@@ -6757,10 +6986,15 @@ impl Running {
                 Some(name) => self.recall_preset(&name),
                 None => {
                     if let Some(session) = self.stack.session.as_mut() {
+                        self.ui_state
+                            .control_undo
+                            .push(&session.name, &session.controls);
                         session.reset_to_start();
+                        self.ui_state.preset_baseline = None;
                     }
                 }
             }
+            self.offer_undo(format!("Recalled fav slot {}.", slot + 1));
             return;
         }
         let Some(index) = self
@@ -6784,6 +7018,15 @@ impl Running {
             Some((dir, name))
         });
         self.request_load(index);
+        self.offer_undo(format!("Loading {} from fav slot {}.", fav.scene, slot + 1));
+    }
+
+    /// Says `text` with an Undo button that does Ctrl+Z's work (U-20).
+    fn offer_undo(&mut self, text: String) {
+        self.say(Tone::Info, text);
+        if let Some(notice) = self.notice.as_mut() {
+            notice.offer = Some(("Undo", Action::UndoControls));
+        }
     }
 
     // ------------------------------------------------------------- drawing
@@ -8419,6 +8662,7 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::TapTempo => Some(Action::TapTempo),
         CommandId::NewSong => Some(Action::NewSong),
         CommandId::ToggleTestCard => Some(Action::ToggleTestCard),
+        CommandId::UndoControls => Some(Action::UndoControls),
         CommandId::FocusBrowserSearch
         | CommandId::CloseTopmostPane
         | CommandId::OpenPalette
@@ -8645,7 +8889,16 @@ impl Running {
         match purpose {
             crate::picker::Purpose::Playlist => {
                 self.playlist_ui.path.clone_from(&text);
-                self.actions.push(Action::LoadPlaylist(text));
+                // The dialog is a way in like the Open button: it asks
+                // before a running or edited playlist is replaced (U-17).
+                match crate::ui::guard::open_question(
+                    self.playlist_ui.dirty,
+                    self.stack.show.is_some(),
+                    &text,
+                ) {
+                    Some(ask) => self.ui_state.asking = Some(ask),
+                    None => self.actions.push(Action::LoadPlaylist(text)),
+                }
             }
             crate::picker::Purpose::Shadertoy => {
                 self.import_state.text.clone_from(&text);
@@ -8837,6 +9090,29 @@ mod cue_import_tests {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_scene_change_ends_learn_and_lets_the_undo_states_go() -> Result<()> {
+        let mut engine = strobe_io::Engine::default();
+        let mut ui = UiState::from_prefs(&crate::prefs::Prefs::default());
+        engine.arm_new(strobe_io::Target::control("speed"));
+        assert!(engine.armed().is_some(), "set up: learn is armed");
+        ui.preset_baseline = Some((
+            "Peak".to_string(),
+            control_undo::Snapshot::take(
+                "red",
+                &strobe_scene::control::ControlBank::new(Vec::new())?,
+            ),
+        ));
+        forget_the_old_scene(&mut engine, &mut ui);
+        assert!(
+            engine.armed().is_none(),
+            "the next controller touch must not bind to the new scene"
+        );
+        assert!(ui.preset_baseline.is_none(), "the preset's look is gone");
+        assert!(ui.control_undo.is_empty(), "so are the undo states");
+        Ok(())
+    }
 
     #[test]
     fn the_imported_scene_check_asks_the_file_system_once_per_pair_of_folders() {

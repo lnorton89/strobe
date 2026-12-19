@@ -298,8 +298,9 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
             model.ui.panes.open(Pane::Map);
             model.remote.ui.selected_macro = Some(id);
         }
-        Target::RecallFav(slot) => actions.push(Action::RecallFav(slot)),
+        Target::RecallFav(slot) => super::guard::recall_fav(model, actions, slot),
         Target::Controls(action) => actions.push(Action::ControlAction(action)),
+        Target::NewPlaylist(source) => actions.push(Action::NewPlaylistFromView(source)),
         Target::SavePreset => model.ui.side_tab = super::side::SideTab::Presets,
         Target::Support(action) => {
             // The Support card says where the file went.

@@ -33,11 +33,59 @@ pub const DEPTH: usize = 5;
 
 /// One saved state of a bank: a target per control, `None` for a bang.
 #[derive(Debug, Clone, PartialEq)]
-struct Snapshot {
+pub struct Snapshot {
     /// The scene it was taken on.
     scene: String,
     /// Each control's target, in the bank's order.
     targets: Vec<Option<Values>>,
+}
+
+impl Snapshot {
+    /// The state of `bank` now, on scene `scene`.
+    pub fn take(scene: &str, bank: &ControlBank) -> Self {
+        Self {
+            scene: scene.to_string(),
+            targets: (0..bank.defs().len())
+                .map(|index| {
+                    let def = bank.defs().get(index)?;
+                    if matches!(def.kind, ControlKind::Bang(_)) {
+                        return None;
+                    }
+                    bank.target(index).copied()
+                })
+                .collect(),
+        }
+    }
+
+    /// The scene it belongs to.
+    pub fn scene(&self) -> &str {
+        &self.scene
+    }
+
+    /// Writes it back into `bank`, target by target.
+    pub fn restore(&self, bank: &mut ControlBank) {
+        for (index, saved) in self.targets.iter().enumerate() {
+            let Some(saved) = saved else { continue };
+            let dims = bank.defs().get(index).map_or(0, |def| def.dims());
+            if let Some(values) = saved.get(..dims) {
+                bank.set(index, None, values);
+            }
+        }
+    }
+
+    /// Whether any control of `bank` is not at the value saved here (a
+    /// bang never differs). Allocates nothing: the "modified" dot on the
+    /// active preset asks it every frame (U-20, D968).
+    pub fn differs_from(&self, bank: &ControlBank) -> bool {
+        self.targets.iter().enumerate().any(|(index, saved)| {
+            let Some(saved) = saved else { return false };
+            let dims = bank.defs().get(index).map_or(0, |def| def.dims());
+            match (bank.target(index), saved.get(..dims)) {
+                (Some(now), Some(then)) => now.get(..dims) != Some(then),
+                (None, _) | (_, None) => false,
+            }
+        })
+    }
 }
 
 /// The last few states of the playing scene's controls.
@@ -51,18 +99,7 @@ impl ControlUndo {
     /// of [`DEPTH`] states falls off. A state equal to the newest is not
     /// kept twice: pressing Random on a bank that did not move is no step.
     pub fn push(&mut self, scene: &str, bank: &ControlBank) {
-        let snapshot = Snapshot {
-            scene: scene.to_string(),
-            targets: (0..bank.defs().len())
-                .map(|index| {
-                    let def = bank.defs().get(index)?;
-                    if matches!(def.kind, ControlKind::Bang(_)) {
-                        return None;
-                    }
-                    bank.target(index).copied()
-                })
-                .collect(),
-        };
+        let snapshot = Snapshot::take(scene, bank);
         if self.ring.back() == Some(&snapshot) {
             return;
         }
@@ -96,13 +133,7 @@ impl ControlUndo {
         let Some(snapshot) = self.ring.pop_back() else {
             return false;
         };
-        for (index, saved) in snapshot.targets.iter().enumerate() {
-            let Some(saved) = saved else { continue };
-            let dims = bank.defs().get(index).map_or(0, |def| def.dims());
-            if let Some(values) = saved.get(..dims) {
-                bank.set(index, None, values);
-            }
-        }
+        snapshot.restore(bank);
         true
     }
 
@@ -191,6 +222,22 @@ mod tests {
         assert_eq!(undo.len(), DEPTH, "keeping its states");
         undo.clear();
         assert!(undo.is_empty(), "a scene change lets them go");
+        Ok(())
+    }
+
+    #[test]
+    fn a_snapshot_knows_when_the_bank_moved_off_it() -> Result<()> {
+        let mut bank = bank()?;
+        bank.set(0, None, &[1.25]);
+        let saved = Snapshot::take("scene", &bank);
+        assert!(!saved.differs_from(&bank), "just taken");
+        bank.set(2, None, &[1.0]);
+        assert!(!saved.differs_from(&bank), "a bang is not a value");
+        bank.set(0, None, &[1.5]);
+        assert!(saved.differs_from(&bank), "the slider moved");
+        saved.restore(&mut bank);
+        assert!(!saved.differs_from(&bank), "restored");
+        assert_eq!(saved.scene(), "scene", "it remembers its scene");
         Ok(())
     }
 

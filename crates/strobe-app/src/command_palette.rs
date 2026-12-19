@@ -100,6 +100,9 @@ pub enum Target {
     Macro(u32),
     /// One of the Diagnostics pane's Support actions (R-17, D956).
     Support(Support),
+    /// Start a playlist from the favourites or from what the browser's
+    /// search shows (U-23, U-31, D968).
+    NewPlaylist(crate::ui::PlaylistSource),
 }
 
 /// What the Support card of the Diagnostics pane does, from the palette too
@@ -145,6 +148,7 @@ impl Target {
             | Self::Layout(_)
             | Self::ControlDesktop
             | Self::Controls(_)
+            | Self::NewPlaylist(_)
             | Self::SavePreset
             | Self::Support(_) => false,
         }
@@ -273,6 +277,26 @@ pub fn items(bindings: &Bindings, availability: Availability, layouts: &[String]
         shortcut: None,
         unavailable: no_scene,
     });
+    for (source, title) in [
+        (
+            crate::ui::PlaylistSource::Favourites,
+            "New playlist from favourites",
+        ),
+        (
+            crate::ui::PlaylistSource::Search,
+            "New playlist from the current search",
+        ),
+    ] {
+        items.push(Item {
+            target: Target::NewPlaylist(source),
+            title: title.to_owned(),
+            name_at: 0,
+            category: "Playlist",
+            aside: String::new(),
+            shortcut: None,
+            unavailable: None,
+        });
+    }
     items.extend(Support::ALL.into_iter().map(|action| Item {
         target: Target::Support(action),
         title: action.title().to_owned(),
@@ -421,6 +445,7 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::NewSong
         | CommandId::OpenPalette
         | CommandId::GenerateControls
+        | CommandId::UndoControls
         | CommandId::ToggleControlsView
         | CommandId::ToggleTestCard => None,
     }

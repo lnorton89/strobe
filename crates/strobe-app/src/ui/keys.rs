@@ -265,6 +265,7 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::ToggleFullscreen => actions.push(Action::ToggleFullscreen),
         CommandId::TapTempo => actions.push(Action::TapTempo),
         CommandId::NewSong => actions.push(Action::NewSong),
+        CommandId::UndoControls => actions.push(Action::UndoControls),
         CommandId::FocusBrowserSearch => {
             // From the Controls view of a scene with a filter, Ctrl+F is
             // that filter (U-21); anywhere else it is the library's search.
@@ -310,6 +311,91 @@ pub fn toggle_controls_view(model: &mut Model<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Result;
+
+    /// One frame of a slider and a text field, with `events` arriving first;
+    /// `grab` focuses the slider or the field at the end of the frame. Runs
+    /// `surrender_pointer_focus` where the real frame runs it. Returns
+    /// whether the slider and the field have focus afterwards.
+    fn frame(ctx: &Context, events: Vec<egui::Event>, grab: Option<bool>) -> (bool, bool) {
+        let raw = egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut seen = (false, false);
+        let mut value = 0.5_f32;
+        let mut text = String::new();
+        let mut output = ctx.run_ui(raw, |ui| {
+            surrender_pointer_focus(&ui.ctx().clone());
+            {
+                let slider = ui.add(egui::Slider::new(&mut value, 0.0..=1.0));
+                let field = ui.text_edit_singleline(&mut text);
+                match grab {
+                    Some(true) => slider.request_focus(),
+                    Some(false) => field.request_focus(),
+                    None => {}
+                }
+                seen = (slider.has_focus(), field.has_focus());
+            }
+        });
+        output.textures_delta.clear();
+        seen
+    }
+
+    fn release() -> egui::Event {
+        egui::Event::PointerButton {
+            pos: egui::pos2(10.0, 10.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_released_click_gives_the_slider_focus_back_to_the_show() -> Result<()> {
+        // U-13: egui leaves a clicked widget focused, and a focused widget
+        // keeps Space and the arrows. The release must let go of it.
+        let ctx = Context::default();
+        frame(&ctx, Vec::new(), None);
+        let (slider, _) = frame(&ctx, Vec::new(), Some(true));
+        assert!(slider, "set up: the slider has focus, as after a click");
+        let (slider, _) = frame(&ctx, Vec::new(), None);
+        assert!(slider, "and keeps it while nothing is released");
+        let (slider, _) = frame(&ctx, vec![release()], None);
+        assert!(
+            !slider,
+            "the release hands focus back, so Right is a cue key"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_text_field_and_a_tab_walk_keep_their_focus_through_a_release() -> Result<()> {
+        let ctx = Context::default();
+        frame(&ctx, Vec::new(), None);
+        let (_, field) = frame(&ctx, Vec::new(), Some(false));
+        assert!(field, "set up: the field has focus");
+        let (_, field) = frame(&ctx, vec![release()], None);
+        assert!(field, "a text field keeps focus until Esc or Enter");
+
+        let ctx = Context::default();
+        frame(&ctx, Vec::new(), None);
+        frame(&ctx, Vec::new(), Some(true));
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (slider, _) = frame(&ctx, vec![tab, release()], None);
+        assert!(slider, "a frame that pressed Tab keeps the widget focused");
+        Ok(())
+    }
 
     #[test]
     fn every_command_key_is_mapped_from_an_egui_key() {
@@ -328,6 +414,7 @@ mod tests {
             egui::Key::T,
             egui::Key::K,
             egui::Key::L,
+            egui::Key::Z,
         ];
         for command in CommandId::ALL {
             let Some(wanted) = command.chord().map(|chord| chord.key) else {

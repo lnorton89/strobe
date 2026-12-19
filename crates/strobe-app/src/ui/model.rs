@@ -37,6 +37,15 @@ use strobe_io::OscSettings;
 use strobe_playlist::Generated;
 use strobe_scene::control::ControlBank;
 
+/// Where a new playlist's scenes come from (D968).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaylistSource {
+    /// The favourite scenes, in library order.
+    Favourites,
+    /// The scenes the browser shows now, in the order it shows them.
+    Search,
+}
+
 /// Something the UI asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -225,6 +234,10 @@ pub enum Action {
     TapTempo,
     /// A new song started, says the operator (D489).
     NewSong,
+    /// Put the playing scene's controls back to the state before the last
+    /// sweep, preset or fav recall; with none left and no playlist, back to
+    /// the scene before the last hand load (U-20, D968).
+    UndoControls,
     /// Turn adaptive resolution on or off.
     SetAdaptive(bool),
     /// Share the output as this says, through Spout and NDI, and save it
@@ -297,6 +310,9 @@ pub enum Action {
     AddScenesToPlaylist(Vec<String>),
     /// Load a new playlist of these library scenes, one cue each (U-31).
     NewPlaylistFrom(Vec<String>),
+    /// Load a new playlist of what the library shows: the favourites, or
+    /// the scenes the current search and filter leave (U-23, U-31, D968).
+    NewPlaylistFromView(PlaylistSource),
     /// Empty fav slot `n`.
     ClearFav(usize),
     /// Put fav slot `slot` back as it was: the undo of a store (U-31).

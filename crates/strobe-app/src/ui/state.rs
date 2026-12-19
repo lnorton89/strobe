@@ -420,6 +420,8 @@ pub struct UiState {
     pub collapsed_groups: Vec<String>,
     /// Draw Strobe's own title bar.
     pub custom_title_bar: bool,
+    /// A hand load over a playlist asks first (U-16, D968).
+    pub hand_load_asks: bool,
     /// The diagnostics console shows only warnings and errors. Not saved:
     /// an operator who left it on would miss the info lines next time.
     pub console_problems_only: bool,
@@ -499,6 +501,10 @@ pub struct UiState {
     /// The count of changed controls and the words for it, rebuilt when the
     /// count moves (U-20). Not saved.
     pub control_changed: (Option<usize>, String),
+    /// The controls as the active preset left them, for its "modified" dot
+    /// and Revert (U-20, D968): the preset's name and the state. Set when a
+    /// preset is recalled or saved, dropped with the scene. Not saved.
+    pub preset_baseline: Option<(String, super::control_undo::Snapshot)>,
     theme_id: String,
     /// The operator's reduced-motion switch; `None` follows the system.
     reduced_motion: Option<bool>,
@@ -602,6 +608,7 @@ impl UiState {
             },
             collapsed_groups: prefs.collapsed_groups.clone(),
             custom_title_bar: prefs.custom_title_bar,
+            hand_load_asks: prefs.hand_load_asks,
             console_problems_only: false,
             command_palette: super::command_palette::PaletteUi::default(),
             editor: super::editor::EditorUi::default(),
@@ -645,6 +652,7 @@ impl UiState {
             focus_control_filter: false,
             control_undo: super::control_undo::ControlUndo::default(),
             control_changed: (None, String::new()),
+            preset_baseline: None,
             last_scene: prefs.last_scene.clone(),
             asking: None,
             recent_playlists: prefs.recent_playlists.clone(),
@@ -699,6 +707,7 @@ impl UiState {
             manual_seconds: self.manual_seconds,
             blackout_seconds: self.blackout_seconds,
         };
+        prefs.hand_load_asks = self.hand_load_asks;
         prefs.layouts.clone_from(&self.layouts);
         prefs.scene_folders = crate::prefs::SceneFoldersPref {
             folders: self.scene_folders.folders.clone(),
@@ -935,6 +944,7 @@ impl UiState {
         self.collapsed_groups.hash(&mut hasher);
         self.theme_id.hash(&mut hasher);
         self.custom_title_bar.hash(&mut hasher);
+        self.hand_load_asks.hash(&mut hasher);
         self.reduced_motion.hash(&mut hasher);
         self.density.key().hash(&mut hasher);
         self.interface_size.hash(&mut hasher);

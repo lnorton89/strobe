@@ -268,11 +268,14 @@ pub enum CommandId {
     /// Show the test card on the output and the senders, not the clean
     /// feed, or take it away (M-11).
     ToggleTestCard,
+    /// Put the playing scene's controls back to the state before the last
+    /// sweep, preset or fav recall (U-20, D968).
+    UndoControls,
 }
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 22] = [
+    pub const ALL: [CommandId; 23] = [
         Self::PrevScene,
         Self::NextScene,
         Self::ToggleHold,
@@ -295,6 +298,7 @@ impl CommandId {
         Self::OpenPalette,
         Self::GenerateControls,
         Self::ToggleTestCard,
+        Self::UndoControls,
     ];
 
     /// The command's stable id, the name mappings, OSC addresses
@@ -324,6 +328,7 @@ impl CommandId {
             Self::GenerateControls => "generate_controls",
             Self::ToggleControlsView => "toggle_controls_view",
             Self::ToggleTestCard => "toggle_test_card",
+            Self::UndoControls => "undo_controls",
         }
     }
 
@@ -345,6 +350,7 @@ impl CommandId {
             | Self::CloseTopmostPane
             | Self::OpenPalette
             | Self::GenerateControls
+            | Self::UndoControls
             | Self::ToggleControlsView => false,
             Self::NextScene
             | Self::PrevScene
@@ -391,6 +397,7 @@ impl CommandId {
             Self::GenerateControls => "Generate controls",
             Self::ToggleControlsView => "Switch Library / Controls",
             Self::ToggleTestCard => "Test card",
+            Self::UndoControls => "Undo control change",
         }
     }
 
@@ -418,7 +425,7 @@ impl CommandId {
             | Self::OpenPalette
             | Self::ToggleControlsView => Category::Navigation,
             Self::ToggleFullscreen => Category::Window,
-            Self::GenerateControls => Category::Scene,
+            Self::GenerateControls | Self::UndoControls => Category::Scene,
         }
     }
 
@@ -444,6 +451,7 @@ impl CommandId {
             Self::OpenPalette => Chord::command(Key::Letter('K')),
             Self::ToggleControlsView => Chord::command(Key::Letter('L')),
             Self::ToggleTestCard => Chord::command(Key::T),
+            Self::UndoControls => Chord::command(Key::Letter('Z')),
             Self::HoldOn
             | Self::HoldOff
             | Self::BlackoutOn
@@ -485,6 +493,7 @@ impl CommandId {
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
+            | Self::UndoControls
             | Self::ToggleControlsView
             | Self::ToggleTestCard => None,
         }
@@ -511,6 +520,7 @@ impl CommandId {
             | Self::NewSong
             | Self::OpenPalette
             | Self::GenerateControls
+            | Self::UndoControls
             | Self::ToggleControlsView
             | Self::ToggleTestCard => false,
         }
@@ -887,7 +897,8 @@ mod tests {
                 "toggle_controls_view",
                 "close_topmost_pane",
                 "open_palette",
-                "generate_controls"
+                "generate_controls",
+                "undo_controls"
             ],
             "which"
         );

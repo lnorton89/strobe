@@ -222,6 +222,9 @@ const DENSITY: &str = "Density";
 const INTERFACE_SIZE: &str = "Interface size";
 const REDUCE_MOTION: &str = "Reduce motion";
 const TITLE_BAR: &str = "Strobe title bar";
+/// The Library page's switch for the question before a hand load over a
+/// playlist (U-16).
+const HAND_LOAD: &str = "Ask before a hand load ends a playlist";
 const SAVE_LAYOUT: &str = "Save the current layout";
 /// The label of the switch that lists Synesthesia's scenes (D271).
 pub const SHOW_SYNESTHESIA: &str = "Show Synesthesia's scenes";
@@ -241,7 +244,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 47] = [
+const INDEX: [Entry; 48] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -381,6 +384,11 @@ const INDEX: [Entry; 47] = [
         page: SettingsPage::Library,
         title: SHOW_SYNESTHESIA,
         words: "scenes install",
+    },
+    Entry {
+        page: SettingsPage::Library,
+        title: HAND_LOAD,
+        words: "load click card fav slot playlist unload question confirm",
     },
     Entry {
         page: SettingsPage::Library,
@@ -744,6 +752,7 @@ fn page_scroll(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                         layouts(ui, theme, model.ui);
                     }
                     SettingsPage::Library => {
+                        hand_load(ui, theme, model.ui);
                         synesthesia(ui, theme, &model.ui.synesthesia, actions);
                         scene_folders(
                             ui,
@@ -1318,6 +1327,21 @@ fn appearance(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
         {
             actions.push(Action::SetCustomTitleBar(custom));
         }
+    });
+}
+
+/// Loading a scene by hand while a playlist is loaded (U-16, D968): one
+/// switch, applied and saved at once.
+fn hand_load(ui: &mut Ui, theme: &Palette, state: &mut super::state::UiState) {
+    form::group(ui, theme, "Loading scenes", |group| {
+        group.toggle(
+            Row::new(HAND_LOAD).description(
+                "A click on a scene card, a fav slot or the palette's Load asks once while a \
+                 playlist is loaded, with Preview as the way out. Off, it loads at once and the \
+                 playlist unloads. MIDI, OSC, the phone remote and cues never ask.",
+            ),
+            &mut state.hand_load_asks,
+        );
     });
 }
 

@@ -43,6 +43,17 @@ which backend proved a claim.
 
 ### In flight
 
+- **The rest of the UI items (D968 to D971).** Ctrl+Z undoes the controls
+  (the ring of five, a preset or fav recall, and with none left the scene a
+  hand load replaced); the active preset shows a dot and a Revert button
+  while the controls are off its look; Replace keeps the old file as
+  `.json.bak` (U-20). A setting brings back the old hand load, a fav slot of
+  another scene asks, the Browse dialog and the Recent list ask before they
+  replace a playlist, and the playlist being opened compiles behind the one
+  playing and takes over when ready (U-16, U-17). New playlist from the
+  favourites or from the search (U-23, U-31). A resume, a refused resume, a
+  skipped cue and a playlist nothing in which can play are said, and stay
+  until seen (U-24). The U-13 test now fails without its fix.
 - **Remote, the rest (backlog L-18, L-20, L-22; D965-D967).** Revoke and
   stop run off the frame, and a phone's tap tempo is timed on the phone's
   clock. A preview write that times out drops the picture and keeps the
