@@ -71,6 +71,17 @@ test("a script that never returns is stopped and the page stays usable", async (
   await expect(page.getByText(/^[1-9]\d* fps$/)).toBeVisible({ timeout: 30_000 });
 });
 
+test("a script's load error stays on the status line while frames run", async ({ page }) => {
+  await seed(page, { "main.glsl": BARS, "script.js": 'throw new Error("boom at load"); function update() {}' });
+  await page.goto("/play/");
+  const error = page.getByText(/boom at load/);
+  await expect(error).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/^[1-9]\d* fps$/)).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(1500);
+  await expect(error, "frames did not wipe it").toBeVisible();
+  await expect(page.getByText(/^Compiled · /)).toHaveCount(0);
+});
+
 test("a stored scene that is not JSON opens the blank scene", async ({ page }) => {
   await seedRaw(page, "{ this is not json");
   await page.goto("/play/");

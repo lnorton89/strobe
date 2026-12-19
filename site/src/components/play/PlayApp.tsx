@@ -251,6 +251,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   /** Which compile is newest: a slow one finding it has been overtaken stops. */
   const compiles = useRef(makeLatest());
   const awaiting = useRef<number | null>(null);
+  /** What the script's load said was wrong; each frame's own answer would otherwise wipe it (W-07). */
+  const loadError = useRef<string | null>(null);
   const controlsDirty = useRef(false);
   /** The script reads the picture, so each frame message carries it. */
   const readsFinal = useRef(false);
@@ -351,6 +353,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       stopScript();
       const mine = compiles.current.begin();
       setScriptError(null);
+      loadError.current = null;
       readsFinal.current = false;
       let extras: [string, number][] = [];
       let script: Worker | null = null;
@@ -385,7 +388,10 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         } else {
           log(loaded.console);
           extras = loaded.uniforms;
-          if (loaded.error) setScriptError(loaded.error);
+          if (loaded.error) {
+            loadError.current = loaded.error;
+            setScriptError(loaded.error);
+          }
         }
       }
       // The script takes a while to load; the context can go meanwhile, or a
@@ -429,7 +435,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             // would otherwise re-render the page every frame.
             if (data.writes.length > 0) controlsDirty.current = true;
             log(data.console);
-            setScriptError(data.error ?? null);
+            setScriptError(data.error ?? loadError.current);
           };
           worker.current = script;
         }
