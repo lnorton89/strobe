@@ -244,7 +244,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 48] = [
+const INDEX: [Entry; 51] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
