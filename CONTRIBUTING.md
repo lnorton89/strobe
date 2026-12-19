@@ -243,7 +243,7 @@ to one commit and works from that SHA throughout, checks the tag
 against `Cargo.toml`, runs all of `ci.yml` on that commit (D521), creates a **draft** release whose notes are the
 changelog section, builds `strobe.exe` on Windows, and packages
 `strobe-<tag>-x86_64-pc-windows-msvc.zip` (the exe, the three ANGLE DLLs and the Vulkan loader for `--gl angle-vulkan`,
-and `LICENSES.chromium.html`, Spout's `SpoutLibrary.dll` and `LICENSE.spout.txt` (D576), `scenes/`, README, LICENSE, `THIRD_PARTY.md`, and
+and `LICENSE.angle.txt`, Spout's `SpoutLibrary.dll` and `LICENSE.spout.txt` (D576), `scenes/`, README, LICENSE, `THIRD_PARTY.md`, and
 `THIRD-PARTY-NOTICES.txt` with every crate's licence text, written by
 `cargo xtask credits --notices`). Alongside it
 go a separate `-symbols.zip` holding `strobe.pdb` (keep it: it is what
@@ -269,8 +269,9 @@ stops before building if the release is already published, but a tag
 moved while its draft is still unpublished rebuilds the draft from the new
 commit. If a release is wrong, cut the next patch version.
 
-ANGLE is pinned to Electron 38.2.0 in `scripts/native-deps.json` (D536):
-version, source, and the archive's and each DLL's SHA-256. Everything
+ANGLE is built from Google's source (the commit in `scripts/angle-build.json`)
+and pinned in `scripts/native-deps.json` (D536, D972): version, source (a
+release asset of this repository), and the archive's and each DLL's SHA-256. Everything
 that touches the DLLs reads that one file:
 - `scripts/fetch-angle.ps1`, which the release workflow runs;
 - `strobe-gfx`'s build script, which runs the fetch script on a Windows dev
@@ -280,11 +281,15 @@ that touches the DLLs reads that one file:
 - `strobe --diagnose`, which says whether the DLLs beside the program match
   the pin.
 
-A bump is one commit to the manifest, and every profile's DLLs refresh on
-its next build. The Scheduled workflow checks the pinned archive weekly
-and names newer releases in the same line. Do not bump it as a drive-by:
-newer Electron no longer ships the DLLs (see `docs/AGENT_RESEARCH.md`,
-section 8).
+To move ANGLE: edit `scripts/angle-build.json` (the commit, its branch and
+Chromium milestone), run the ANGLE workflow (`.github/workflows/angle.yml`)
+with `publish` ticked, and copy the version, source and hashes it prints into
+the manifest in one commit. Every profile's DLLs then refresh on its next
+build. The Scheduled workflow checks the pinned archive weekly, names a newer
+commit on the pinned ANGLE branch, and fails when the pin is more than six
+Chromium milestones behind Chrome's stable (D973). Electron, Chrome and CEF no
+longer ship the DLLs, so there is no vendor archive to bump to (see
+`docs/AGENT_RESEARCH.md`, section 8).
 
 ## Dependency updates
 

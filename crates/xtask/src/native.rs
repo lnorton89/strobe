@@ -11,7 +11,7 @@
 //! The SBOM describes the whole archive, not just the Rust in it (D536).
 //!
 //! `cargo cyclonedx` lists every crate in `strobe.exe`, but the release zip
-//! also carries four DLLs from an Electron release and Spout's library
+//! also carries four DLLs built from ANGLE's source (D972) and Spout's library
 //! (D576), which no Cargo metadata knows about. This adds one CycloneDX component per DLL: its name, the
 //! pinned version, supplier, licence, the SHA-256 of the file actually in
 //! the build folder, and where it was downloaded from. A file whose hash is
@@ -227,7 +227,7 @@ mod tests {
     fn manifest_for(hash: &str) -> Value {
         json!({ "angle": {
             "version": "1.2.3",
-            "source": "https://example.invalid/electron.zip",
+            "source": "https://example.invalid/angle.zip",
             "archive_sha256": "00",
             "files": [{
                 "name": "libEGL.dll", "sha256": hash, "component": "ANGLE libEGL",

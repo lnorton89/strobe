@@ -270,8 +270,8 @@ jobs:
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-nextest@0.9.151
-      # The `package` lane downloads the pinned Electron archive for ANGLE
-      # (D536); it is the same bytes until the manifest changes.
+      # The `package` lane downloads the pinned ANGLE archive, built from
+      # Google's source (D536, D972); it is the same bytes until the manifest changes.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/angle

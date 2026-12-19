@@ -19,6 +19,7 @@ on:
       - scripts/native-deps.json
       - scripts/fetch-angle.ps1
       - scripts/check-angle-pin.sh
+      - scripts/angle-build.json
       - .github/workflows/scheduled.yml
 
 permissions:
@@ -55,14 +56,14 @@ jobs:
     name: native pin (ANGLE's archive)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Dependabot watches crates and actions, not a DLL from an Electron
-    # release. This downloads the pinned archive and checks it against the
-    # pin, so an upstream change under the same URL fails here first, and
-    # it names any newer release in the same major line, as a notice: a bump
-    # is a deliberate commit, never automatic (Electron 44+ no longer ships
-    # the DLLs, docs/AGENT_RESEARCH.md section 8). A pin more than three
-    # majors behind Electron's latest fails the weekly run (D934), because
-    # imported shaders go through that ANGLE.
+    # Dependabot watches crates and actions, not a DLL zip built from
+    # Google's ANGLE source (D972). This downloads the pinned archive and
+    # checks it against the pin, so a release asset that changed under its
+    # URL fails here first; it names a newer commit on the pinned ANGLE
+    # branch as a notice (a bump is a deliberate commit, never automatic);
+    # and a pin more than six Chromium milestones behind Chrome's stable
+    # fails the weekly run (D973), because imported shaders go through that
+    # ANGLE.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The pinned archive is still the pinned bytes
@@ -71,45 +72,40 @@ jobs:
           set -euo pipefail
           url=$(jq -r .angle.source scripts/native-deps.json)
           want=$(jq -r .angle.archive_sha256 scripts/native-deps.json)
-          curl --fail --location --silent --show-error --output electron.zip "$url"
-          got=$(sha256sum electron.zip | cut -d' ' -f1)
+          curl --fail --location --silent --show-error --output angle.zip "$url"
+          got=$(sha256sum angle.zip | cut -d' ' -f1)
           if [ "$got" != "$want" ]; then
             echo "::error::$url is $got, not the pinned $want"
             exit 1
           fi
           echo "$url matches the pin."
-      - name: Newer releases in the pinned line
+      - name: Newer commits on the pinned ANGLE branch
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(jq -r .angle.version scripts/native-deps.json)
-          major=${version%%.*}
-          newer=$(gh api "repos/electron/electron/releases?per_page=100" --jq '.[].tag_name' \
-            | grep -E "^v${major}\.[0-9]+\.[0-9]+$" | sed 's/^v//' \
-            | sort -V | awk -v pin="$version" '$0 != pin' | tail -n 1 || true)
-          if [ -n "$newer" ] && [ "$(printf '%s\n%s\n' "$version" "$newer" | sort -V | tail -n 1)" = "$newer" ]; then
-            echo "::notice::Electron $newer is out; ANGLE is pinned to $version (scripts/native-deps.json)."
-            echo "Electron $newer is newer than the pinned $version." >> "$GITHUB_STEP_SUMMARY"
+          branch=$(jq -r .angle.branch scripts/native-deps.json)
+          pinned=$(jq -r .angle.commit scripts/native-deps.json)
+          head=$(curl --fail --silent --show-error "https://chromium.googlesource.com/angle/angle/+/refs/heads/${branch}?format=JSON" \
+            | tail -n +2 | jq -r .commit)
+          if [ -n "$head" ] && [ "$head" != "$pinned" ]; then
+            echo "::notice::ANGLE $branch is at $head; the pin is $pinned (scripts/angle-build.json)."
+            echo "ANGLE $branch moved: $pinned -> $head." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "The pinned $version is the newest v${major} release." >> "$GITHUB_STEP_SUMMARY"
+            echo "The pin is the head of $branch." >> "$GITHUB_STEP_SUMMARY"
           fi
-
-      - name: The pinned major is still supported
+      - name: The pinned milestone is still current enough
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version=$(jq -r .angle.version scripts/native-deps.json)
-          latest=$(gh api repos/electron/electron/releases/latest --jq .tag_name)
+          milestone=$(jq -r .angle.milestone scripts/native-deps.json)
+          latest=$(curl --fail --silent --show-error https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json \
+            | jq -r .channels.Stable.version)
           # A pull request that touches this file only shows the state; the
-          # weekly run is what fails (D934).
+          # weekly run is what fails (D973).
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            scripts/check-angle-pin.sh "$version" "$latest" || echo "::warning::the weekly run fails on this (D934)"
+            scripts/check-angle-pin.sh "$milestone" "$latest" || echo "::warning::the weekly run fails on this (D973)"
           else
-            scripts/check-angle-pin.sh "$version" "$latest"
+            scripts/check-angle-pin.sh "$milestone" "$latest"
           fi
 
   nix:
