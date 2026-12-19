@@ -10,7 +10,7 @@
 //!
 //! Editing a playlist marks it dirty and nothing reaches the disk until
 //! Save (D213). This is the net under that: while the playlist is dirty,
-//! [`Timer`] says "now" thirty seconds after the edit, and [`write`] puts
+//! [`Timer`] says "now" thirty seconds after the edit, and [`write()`] puts
 //! the edited playlist in `<file>.autosave.toml` on a thread of its own,
 //! because the frame loop does not block on file I/O. A Save, or taking the
 //! file's version, clears it ([`clear`]). When the playlist is loaded again
