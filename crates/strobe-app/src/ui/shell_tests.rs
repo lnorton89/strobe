@@ -202,6 +202,11 @@ struct Scenario {
     controlled: bool,
     /// The output is fullscreen on a display.
     output_fullscreen: bool,
+    /// The setting for the old hand-load rule is on: a load over a
+    /// playlist goes through at once (U-16, D969).
+    loads_at_once: bool,
+    /// The controls are off the active preset's look (U-20).
+    modified_preset: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -260,6 +265,8 @@ const BASE: Scenario = Scenario {
     playlist_dirty: false,
     controlled: false,
     output_fullscreen: false,
+    loads_at_once: false,
+    modified_preset: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -1364,6 +1371,17 @@ fn draw_events_with(
         for name in ["02-scene-1", "03-scene-2", "04-scene-3"] {
             ui_state.browser.toggle_favourite(name);
         }
+    }
+    if scenario.loads_at_once {
+        ui_state.hand_load_asks = false;
+    }
+    if scenario.modified_preset {
+        let mut saved = controls()?;
+        saved.set(0, None, &[1.9]);
+        ui_state.preset_baseline = Some((
+            "Slow burn".to_string(),
+            crate::ui::control_undo::Snapshot::take("01-aurora", &saved),
+        ));
     }
     if scenario.picked {
         ui_state.browser.picked = vec![0, 1, 2];
@@ -4976,5 +4994,164 @@ fn another_strobe_controlling_this_one_leaves_the_title_bar_no_window_buttons() 
         !says(&drawn, "Keep running"),
         "and so no question about quitting"
     );
+    Ok(())
+}
+
+#[test]
+fn with_the_old_rule_set_a_card_click_over_a_playlist_loads_at_once() -> Result<()> {
+    // U-16: the setting that brings back the load with no question.
+    let size = (1440.0, 900.0);
+    let show = Scenario {
+        playlist: true,
+        loads_at_once: true,
+        ..BASE
+    };
+    let at = text_at(show, size, "03-scene-2")?;
+    let mut frames = click_at(at);
+    frames.push(Vec::new());
+    frames.push(Vec::new());
+    let drawn = draw_events(show, size, frames)?;
+    assert!(
+        !loads(&drawn).is_empty(),
+        "the load goes through: {:?}",
+        drawn.all_actions
+    );
+    assert!(!says(&drawn, "Preview"), "and nothing was asked");
+    Ok(())
+}
+
+#[test]
+fn a_fav_slot_of_another_scene_asks_before_it_ends_a_playlist() -> Result<()> {
+    // U-16: the fav slot is a hand load like a card.
+    let size = (1440.0, 900.0);
+    // Nothing plays by hand (the show does), so slot 1's "01-aurora" is
+    // another scene.
+    let show = Scenario {
+        playlist: true,
+        playing: false,
+        mapped: true,
+        side_tab: crate::ui::side::SideTab::Presets,
+        ..BASE
+    };
+    let drawn = draw(show, size, 3)?;
+    let Some(label) = texts(&drawn)
+        .into_iter()
+        .find(|(_, line, _)| line == "FAV")
+        .map(|(_, _, rect)| rect)
+    else {
+        return Err(anyhow::anyhow!("no fav row"));
+    };
+    // Slot 1 is the first tile after the label.
+    let at = egui::pos2(label.right() + 22.0, label.center().y);
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(at));
+    frames.push(Vec::new());
+    frames.push(Vec::new());
+    let drawn = draw_events(show, size, frames)?;
+    assert!(
+        !drawn
+            .all_actions
+            .iter()
+            .any(|action| matches!(action, Action::RecallFav(_))),
+        "no recall before the answer: {:?}",
+        drawn.all_actions
+    );
+    assert!(says(&drawn, "Preview"), "the question offers Preview");
+    Ok(())
+}
+
+#[test]
+fn ctrl_z_asks_the_app_to_undo_the_controls() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let frames = vec![
+        Vec::new(),
+        Vec::new(),
+        vec![press(egui::Key::Z, egui::Modifiers::COMMAND)],
+        Vec::new(),
+    ];
+    let drawn = draw_events(BASE, size, frames)?;
+    assert!(
+        drawn.all_actions.contains(&Action::UndoControls),
+        "Ctrl+Z is the undo: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn the_library_offers_a_playlist_from_the_favourites_and_from_a_search() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let favourites = Scenario {
+        ordered: true,
+        ..BASE
+    };
+    let at = text_at(favourites, size, "New playlist from favourites")?;
+    let mut frames = click_at(at);
+    frames.push(Vec::new());
+    let drawn = draw_events(favourites, size, frames)?;
+    assert!(
+        drawn.all_actions.contains(&Action::NewPlaylistFromView(
+            crate::ui::PlaylistSource::Favourites
+        )),
+        "the button starts a playlist of the favourites: {:?}",
+        drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn a_new_playlist_over_a_running_show_asks_first() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let show = Scenario {
+        ordered: true,
+        playlist: true,
+        ..BASE
+    };
+    let at = text_at(show, size, "New playlist from favourites")?;
+    let mut frames = click_at(at);
+    frames.push(Vec::new());
+    frames.push(Vec::new());
+    let drawn = draw_events(show, size, frames)?;
+    assert!(
+        !drawn
+            .all_actions
+            .iter()
+            .any(|a| matches!(a, Action::NewPlaylistFromView(_))),
+        "nothing before the answer: {:?}",
+        drawn.all_actions
+    );
+    assert!(says(&drawn, "Start it"), "the question is asked");
+    Ok(())
+}
+
+#[test]
+fn a_preset_off_its_look_shows_revert_and_it_recalls_the_preset() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let off = Scenario {
+        side_tab: crate::ui::side::SideTab::Presets,
+        modified_preset: true,
+        ..BASE
+    };
+    let at = text_at(off, size, "Revert")?;
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(at));
+    frames.push(Vec::new());
+    let drawn = draw_events(off, size, frames)?;
+    assert!(
+        drawn
+            .all_actions
+            .contains(&Action::RecallPreset("Slow burn".to_string())),
+        "Revert recalls the active preset: {:?}",
+        drawn.all_actions
+    );
+    let steady = draw(
+        Scenario {
+            modified_preset: false,
+            ..off
+        },
+        size,
+        3,
+    )?;
+    assert!(!says(&steady, "Revert"), "no Revert while it matches");
     Ok(())
 }

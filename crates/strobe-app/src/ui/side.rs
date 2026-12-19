@@ -525,6 +525,13 @@ fn presets_tab(
     let names = model.remote.presets;
     let active = model.remote.active_preset.map(str::to_string);
     presets::disarm_unless(model, active.as_deref());
+    // The controls have moved off the active preset's look (U-20, D968).
+    let modified = match (&model.ui.preset_baseline, model.controls.as_deref()) {
+        (Some((preset, saved)), Some(bank)) if Some(preset.as_str()) == active.as_deref() => {
+            saved.differs_from(bank)
+        }
+        _ => false,
+    };
     egui::ScrollArea::vertical()
         .id_salt("side-presets")
         .auto_shrink([false, false])
@@ -544,7 +551,14 @@ fn presets_tab(
                 }
                 for name in names {
                     let is_active = active.as_deref() == Some(name.as_str());
-                    if preset_entry(ui, model, theme, actions, name, is_active) {
+                    if preset_entry(
+                        ui,
+                        model,
+                        theme,
+                        actions,
+                        name,
+                        (is_active, modified && is_active),
+                    ) {
                         armed = true;
                     }
                 }
@@ -593,6 +607,9 @@ fn card(ui: &mut Ui, theme: &Palette, title: &str, count: usize, body: impl FnOn
     ui.add_space(SPACE_SM);
 }
 
+/// The room the Revert button takes in an active, modified preset row.
+const REVERT_WIDTH: f32 = 64.0;
+
 /// One preset's row: a click recalls it; the active one is marked and has
 /// its delete cross. Returns whether that cross is armed.
 fn preset_entry(
@@ -601,7 +618,7 @@ fn preset_entry(
     theme: &Palette,
     actions: &mut Vec<Action>,
     name: &str,
-    is_active: bool,
+    (is_active, modified): (bool, bool),
 ) -> bool {
     let width = ui.available_width();
     let (rect, response) =
@@ -621,17 +638,30 @@ fn preset_entry(
         );
     }
     let colour = if is_active { theme.accent } else { theme.text };
-    let cross = if is_active { 32.0 } else { 0.0 };
+    let cross = match (is_active, modified) {
+        (false, _) => 0.0,
+        (true, false) => 32.0,
+        (true, true) => 32.0 + REVERT_WIDTH,
+    };
+    // A dot before the name says the controls are off the saved look.
+    let dot = if modified { 12.0 } else { 0.0 };
+    if modified {
+        ui.painter().circle_filled(
+            egui::pos2(rect.left() + SPACE_SM + SPACE_XS + 3.0, rect.center().y),
+            3.0,
+            theme::rgb(theme.warning),
+        );
+    }
     let galley = widgets::truncated(
         ui,
         name,
         egui::TextStyle::Body.resolve(ui.style()),
         colour,
-        width - SPACE_SM * 3.0 - cross,
+        width - SPACE_SM * 3.0 - cross - dot,
     );
     ui.painter().galley(
         egui::pos2(
-            rect.left() + SPACE_SM + SPACE_XS,
+            rect.left() + SPACE_SM + SPACE_XS + dot,
             rect.center().y - galley.size().y / 2.0,
         ),
         galley,
@@ -658,6 +688,16 @@ fn preset_entry(
                 .layout(Layout::right_to_left(Align::Center)),
             |ui| {
                 armed = presets::delete_button(ui, model, theme, actions, name);
+                if modified
+                    && widgets::button(ui, theme, None, "Revert")
+                        .on_hover_text(
+                            "Revert to preset: put the controls back to this preset's values. \
+                             Ctrl+Z undoes it.",
+                        )
+                        .clicked()
+                {
+                    actions.push(Action::RecallPreset(name.to_string()));
+                }
             },
         );
     }

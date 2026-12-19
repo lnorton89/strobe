@@ -186,6 +186,53 @@ pub struct FrameReport {
     pub notice: Option<Notice>,
 }
 
+/// "Resumed at cue N" (U-24, D968): the show picked up where it was.
+fn resumed_notice(name: &str, cue: Option<usize>, offset: f64) -> Notice {
+    let place = cue.map_or_else(String::new, |index| format!(" at cue {}", index + 1));
+    Notice {
+        warning: false,
+        text: format!(
+            "Resumed \"{name}\"{place}, {} into it.",
+            view::clock(offset.max(0.0))
+        ),
+    }
+}
+
+/// A saved position that was not taken: the playlist is not the one that
+/// wrote it, so the show starts at the top (U-24, D968).
+fn refused_notice(name: &str, reason: &str) -> Notice {
+    Notice {
+        warning: true,
+        text: format!(
+            "\"{name}\" has changed since it last ran, so it starts at the top ({reason})."
+        ),
+    }
+}
+
+/// A cue the clock passed over (U-24, D968).
+fn skipped_notice(index: usize, scene: Option<&str>, why: &str) -> Notice {
+    Notice {
+        warning: true,
+        text: format!(
+            "Cue {} ({}) was skipped: {why}.",
+            index + 1,
+            scene.unwrap_or("?")
+        ),
+    }
+}
+
+/// Every scene of the playlist failed to compile, so nothing can play
+/// (U-24, D968); `None` when anything can.
+fn unplayable_notice(name: &str, total: usize, failed: usize) -> Option<Notice> {
+    (total > 0 && failed >= total).then(|| Notice {
+        warning: true,
+        text: format!(
+            "Nothing in \"{name}\" can play: all {total} scene(s) failed to compile. \
+             Check the library for the reasons."
+        ),
+    })
+}
+
 /// The session being warmed.
 struct Warm {
     scene: SceneRef,
@@ -270,6 +317,9 @@ pub struct Show {
     /// starts ended too rather than from its first cue (D670).
     stay_ended: bool,
     writer: Option<ResumeWriter>,
+    /// Compile everything but do not start: the show is staged behind the
+    /// one still playing and begins at [`Show::start_now`] (U-17).
+    hold_start: bool,
     save: SaveTimer,
     watch: Option<Watch>,
     compiles_baseline: u64,
@@ -340,6 +390,7 @@ impl Show {
             lenient: false,
             stay_ended: false,
             writer,
+            hold_start: false,
             save: SaveTimer::new(),
             watch,
             compiles_baseline: 0,
@@ -540,10 +591,42 @@ impl Show {
         if let Some(position) = self.customs.iter().position(|c| !c.done) {
             return Step::Finished(self.compile_custom(position, env));
         }
-        if self.phase == Phase::Compiling {
+        if self.phase == Phase::Compiling && !self.hold_start {
             self.finish_compile(env);
         }
         Step::Done
+    }
+
+    /// Makes this show compile everything and then wait, not start: it is
+    /// staged behind another that keeps playing until it is ready (U-17,
+    /// D968). [`Self::compiled`] says when, [`Self::start_now`] begins it.
+    pub fn hold_start(&mut self) {
+        self.hold_start = true;
+    }
+
+    /// Whether every scene and transition has been compiled, for a show
+    /// held with [`Self::hold_start`].
+    pub fn compiled(&self) -> bool {
+        self.phase == Phase::Compiling
+            && self.cache.next_pending().is_none()
+            && self.in_flight.is_empty()
+            && self.customs.iter().all(|custom| custom.done)
+    }
+
+    /// Starts a held show: it takes the resume point the old one left and
+    /// the writer that saves new ones, and begins where the point says.
+    pub fn start_now(
+        &mut self,
+        resume: Option<ResumePoint>,
+        writer: Option<ResumeWriter>,
+        env: &mut Env<'_>,
+    ) {
+        self.hold_start = false;
+        self.resume_in = resume;
+        self.writer = writer;
+        if self.phase == Phase::Compiling {
+            self.finish_compile(env);
+        }
     }
 
     /// One call's worth of the background precompile: lets go of scenes the
@@ -773,6 +856,7 @@ impl Show {
             log::warn!("playlist: could not size the compositor: {error}");
         }
         let progress = self.cache.progress();
+        self.notice = unplayable_notice(&self.playlist.name, progress.total, progress.failed);
         log::info!(
             "playlist \"{}\": {} scene(s) compiled, {} failed; shader compiles from here on are counted ({} so far)",
             self.playlist.name,
@@ -802,12 +886,20 @@ impl Show {
         }
         match outcome {
             Start::Fresh => log::info!("playlist: starting at the first cue"),
-            Start::Resumed { offset } => log::info!(
-                "playlist: resumed the saved position ({:.1} s into the cue)",
-                offset
-            ),
+            Start::Resumed { offset } => {
+                log::info!(
+                    "playlist: resumed the saved position ({:.1} s into the cue)",
+                    offset
+                );
+                self.notice = Some(resumed_notice(
+                    &self.playlist.name,
+                    self.clock.current(),
+                    offset,
+                ));
+            }
             Start::ResumeRefused(reason) => {
                 log::info!("playlist: not resuming: {reason}; starting at the first cue");
+                self.notice = Some(refused_notice(&self.playlist.name, &reason.to_string()));
             }
             Start::OnSchedule { offset } => log::info!(
                 "playlist: anchored: the schedule says {offset:.1} s into the cue that should be playing, and the clock is there (or on the next playable cue)"
@@ -1119,6 +1211,7 @@ impl Show {
                     index + 1,
                     self.cue_scene(index).unwrap_or("?")
                 );
+                report.notice = Some(skipped_notice(index, self.cue_scene(index), why));
             }
             ClockEvent::HoldChanged(held) => {
                 log::info!("playlist: {}", if held { "held" } else { "released" });
@@ -1131,13 +1224,17 @@ impl Show {
                     if let Some(writer) = &self.writer {
                         writer.clear();
                     }
-                    report.notice = Some(Notice {
-                        warning: false,
-                        text: format!(
-                            "\"{}\" has ended. The last scene stays up.",
-                            self.playlist.name
-                        ),
-                    });
+                    let progress = self.cache.progress();
+                    report.notice = Some(
+                        unplayable_notice(&self.playlist.name, progress.total, progress.failed)
+                            .unwrap_or_else(|| Notice {
+                                warning: false,
+                                text: format!(
+                                    "\"{}\" has ended. The last scene stays up.",
+                                    self.playlist.name
+                                ),
+                            }),
+                    );
                 }
             }
         }
@@ -1630,6 +1727,58 @@ mod tests {
             show.command(Command::ToggleBlackout),
             "other commands are untouched"
         );
+    }
+
+    #[test]
+    fn the_playlists_own_notices_say_what_happened() {
+        let resumed = resumed_notice("tonight", Some(3), 65.0);
+        assert!(!resumed.warning, "a resume is good news");
+        assert!(
+            resumed.text.contains("cue 4") && resumed.text.contains("tonight"),
+            "names the show and the cue: {}",
+            resumed.text
+        );
+        let refused = refused_notice("tonight", "a different playlist");
+        assert!(refused.warning, "a refused resume is a warning");
+        assert!(
+            refused.text.contains("starts at the top"),
+            "says where it starts: {}",
+            refused.text
+        );
+        let skipped = skipped_notice(1, Some("red"), "its scene failed to compile");
+        assert!(
+            skipped.warning && skipped.text.contains("Cue 2") && skipped.text.contains("red"),
+            "names the cue and the scene: {}",
+            skipped.text
+        );
+        assert!(
+            unplayable_notice("tonight", 3, 2).is_none(),
+            "one good scene is a show"
+        );
+        assert!(
+            unplayable_notice("tonight", 0, 0).is_none(),
+            "an empty playlist is not a failure"
+        );
+        let none = unplayable_notice("tonight", 3, 3);
+        assert!(
+            none.is_some_and(|n| n.warning && n.text.contains("Nothing in")),
+            "every scene failed"
+        );
+    }
+
+    #[test]
+    fn a_show_held_for_a_changeover_compiles_and_waits() {
+        // U-17: the staged show never starts by itself, so the one playing
+        // stays on the output until the swap.
+        let mut show = waiting_show();
+        show.hold_start();
+        assert_eq!(show.phase(), Phase::Compiling, "still compiling");
+        assert_eq!(
+            show.compiled(),
+            show.progress().done >= show.progress().total,
+            "compiled means every step is done, and does not start it"
+        );
+        assert_eq!(show.phase(), Phase::Compiling, "asking does not start it");
     }
 
     #[test]

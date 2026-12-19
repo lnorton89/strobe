@@ -29,6 +29,13 @@ use super::model::{Action, Model};
 pub enum Pending {
     /// Load this library scene by hand over a loaded playlist.
     Load(usize),
+    /// Recall this fav slot, whose scene would replace the playlist.
+    RecallFav(usize),
+    /// Start a new playlist of these scenes over the running one.
+    NewPlaylist(Vec<String>),
+    /// Start a new playlist of the favourites or the search over the
+    /// running one.
+    NewPlaylistView(super::model::PlaylistSource),
     /// Quit the app.
     Quit,
     /// Open this playlist over the one loaded or edited.
@@ -98,7 +105,7 @@ pub fn quit(model: &mut Model<'_>, actions: &mut Vec<Action>) {
 /// Loads scene `index` by hand, or asks first while a playlist is loaded:
 /// the load would unload it (D150).
 pub fn load(model: &mut Model<'_>, actions: &mut Vec<Action>, index: usize) {
-    if model.playlist.show.is_none() {
+    if model.playlist.show.is_none() || !model.ui.hand_load_asks {
         actions.push(Action::Load(index));
         return;
     }
@@ -123,16 +130,90 @@ pub fn load(model: &mut Model<'_>, actions: &mut Vec<Action>, index: usize) {
     });
 }
 
+/// Recalls fav slot `slot` by hand, or asks first while a playlist is
+/// loaded and the slot's scene is not the one playing: the load would
+/// unload the show (U-16). A slot of the playing scene only recalls its
+/// preset, which asks nothing.
+pub fn recall_fav(model: &mut Model<'_>, actions: &mut Vec<Action>, slot: usize) {
+    let scene = model
+        .remote
+        .remote
+        .favs
+        .get(slot)
+        .map(|fav| fav.scene.clone());
+    let elsewhere = scene
+        .as_deref()
+        .is_some_and(|name| Some(name) != model.remote.scene_name);
+    if model.playlist.show.is_none() || !model.ui.hand_load_asks || !elsewhere {
+        actions.push(Action::RecallFav(slot));
+        return;
+    }
+    let name = scene.unwrap_or_default();
+    model.ui.asking = Some(Ask {
+        pending: Pending::RecallFav(slot),
+        question: Confirmation {
+            title: format!("Load \"{name}\" and unload the playlist?"),
+            body: "A playlist is running. A fav slot's scene loads by hand and ends it. \
+                   Preview shows the scene without touching the show."
+                .to_string(),
+            confirm: "Load, end the playlist".to_string(),
+            cancel: "Preview".to_string(),
+            destructive: true,
+        },
+    });
+}
+
 /// Opens the playlist at `path`, or asks first when the one loaded has
 /// unsaved edits or is running.
 pub fn load_playlist(model: &mut Model<'_>, actions: &mut Vec<Action>, path: String) {
-    if !discards(model) {
-        actions.push(Action::LoadPlaylist(path));
+    match open_question(
+        model.playlist.ui.dirty,
+        model.playlist.show.is_some(),
+        &path,
+    ) {
+        Some(ask) => model.ui.asking = Some(ask),
+        None => actions.push(Action::LoadPlaylist(path)),
+    }
+}
+
+/// The question to ask before opening `path` over a playlist that is
+/// `running` or has unsaved edits (`dirty`), or `None` when nothing would
+/// be lost. The Browse dialog's answer reaches the app without a model, so
+/// the app asks through this too (U-17).
+#[must_use]
+pub fn open_question(dirty: bool, running: bool, path: &str) -> Option<Ask> {
+    (dirty || running).then(|| Ask {
+        pending: Pending::LoadPlaylist(path.to_string()),
+        question: discard_question("Open another playlist?", "Open it", dirty),
+    })
+}
+
+/// Starts a playlist of `names`, or asks first while a show runs: it
+/// would be dropped.
+pub fn new_playlist(model: &mut Model<'_>, actions: &mut Vec<Action>, names: Vec<String>) {
+    if model.playlist.show.is_none() {
+        actions.push(Action::NewPlaylistFrom(names));
         return;
     }
     model.ui.asking = Some(Ask {
-        pending: Pending::LoadPlaylist(path),
-        question: discard_question("Open another playlist?", "Open it", model),
+        pending: Pending::NewPlaylist(names),
+        question: discard_question("Start a new playlist?", "Start it", false),
+    });
+}
+
+/// [`new_playlist`] for the favourites or the search.
+pub fn new_playlist_view(
+    model: &mut Model<'_>,
+    actions: &mut Vec<Action>,
+    source: super::model::PlaylistSource,
+) {
+    if model.playlist.show.is_none() {
+        actions.push(Action::NewPlaylistFromView(source));
+        return;
+    }
+    model.ui.asking = Some(Ask {
+        pending: Pending::NewPlaylistView(source),
+        question: discard_question("Start a new playlist?", "Start it", false),
     });
 }
 
@@ -144,7 +225,7 @@ pub fn unload_playlist(model: &mut Model<'_>, actions: &mut Vec<Action>) {
     }
     model.ui.asking = Some(Ask {
         pending: Pending::UnloadPlaylist,
-        question: discard_question("Unload the playlist?", "Unload", model),
+        question: discard_question("Unload the playlist?", "Unload", model.playlist.ui.dirty),
     });
 }
 
@@ -153,8 +234,8 @@ fn discards(model: &Model<'_>) -> bool {
     model.playlist.ui.dirty || model.playlist.show.is_some()
 }
 
-fn discard_question(title: &str, confirm: &str, model: &Model<'_>) -> Confirmation {
-    let body = if model.playlist.ui.dirty {
+fn discard_question(title: &str, confirm: &str, dirty: bool) -> Confirmation {
+    let body = if dirty {
         "The playlist has unsaved edits, and they are lost. Save it first with \
          Save, or discard them."
     } else {
@@ -177,9 +258,65 @@ pub fn answer(model: &mut Model<'_>, actions: &mut Vec<Action>, yes: bool) {
     match (ask.pending, yes) {
         (Pending::Load(index), true) => actions.push(Action::Load(index)),
         (Pending::Load(index), false) => actions.push(Action::Preview(index)),
+        (Pending::RecallFav(slot), true) => actions.push(Action::RecallFav(slot)),
+        (Pending::RecallFav(slot), false) => {
+            let scene = model
+                .remote
+                .remote
+                .favs
+                .get(slot)
+                .map(|fav| fav.scene.clone());
+            let index = scene.and_then(|name| {
+                model
+                    .library
+                    .entries
+                    .iter()
+                    .position(|entry| entry.name == name)
+            });
+            if let Some(index) = index {
+                actions.push(Action::Preview(index));
+            }
+        }
+        (Pending::NewPlaylist(names), true) => actions.push(Action::NewPlaylistFrom(names)),
+        (Pending::NewPlaylistView(source), true) => {
+            actions.push(Action::NewPlaylistFromView(source));
+        }
         (Pending::Quit, true) => actions.push(Action::Quit),
         (Pending::LoadPlaylist(path), true) => actions.push(Action::LoadPlaylist(path)),
         (Pending::UnloadPlaylist, true) => actions.push(Action::UnloadPlaylist),
-        (Pending::Quit | Pending::LoadPlaylist(_) | Pending::UnloadPlaylist, false) => {}
+        (
+            Pending::Quit
+            | Pending::LoadPlaylist(_)
+            | Pending::UnloadPlaylist
+            | Pending::NewPlaylist(_)
+            | Pending::NewPlaylistView(_),
+            false,
+        ) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opening_a_playlist_asks_only_when_something_would_be_lost() {
+        assert!(
+            open_question(false, false, "a.toml").is_none(),
+            "nothing loaded, nothing to lose"
+        );
+        let running = open_question(false, true, "a.toml");
+        assert!(
+            running.is_some_and(|ask| {
+                ask.pending == Pending::LoadPlaylist("a.toml".to_string())
+                    && ask.question.body.contains("running")
+            }),
+            "a running show asks, and a yes opens the file"
+        );
+        let edited = open_question(true, false, "a.toml");
+        assert!(
+            edited.is_some_and(|ask| ask.question.body.contains("unsaved edits")),
+            "edits ask, and say they are lost"
+        );
     }
 }

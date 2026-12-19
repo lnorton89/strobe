@@ -157,6 +157,7 @@ pub fn save_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &m
 /// one line at every panel width.
 pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     let panel = &mut model.remote;
+    let mut recall = None;
     ui.horizontal(|ui| {
         // Tight: eight slots and their label must fit the narrowest drawer
         // on one line, so the slots never land under the tab bar.
@@ -196,11 +197,13 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
             });
             if response.clicked() {
                 panel.ui.fav_armed = None;
-                actions.push(if filled {
-                    Action::RecallFav(slot)
+                if filled {
+                    // Through the guard: a slot of another scene would end
+                    // a running playlist (U-16).
+                    recall = Some(slot);
                 } else {
-                    Action::StoreFav(slot)
-                });
+                    actions.push(Action::StoreFav(slot));
+                }
             }
             let armed = panel.ui.fav_armed;
             let ui_state = &mut *panel.ui;
@@ -230,6 +233,9 @@ pub fn fav_row(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
             });
         }
     });
+    if let Some(slot) = recall {
+        super::guard::recall_fav(model, actions, slot);
+    }
 }
 
 /// What pressing "store here" on a slot does.

@@ -136,6 +136,10 @@ pub struct Prefs {
     /// The interface size in percent (U-25): egui's zoom factor times 100,
     /// from [`MIN_INTERFACE_SIZE`] to [`MAX_INTERFACE_SIZE`].
     pub interface_size: u32,
+    /// A scene loaded by hand (a card, a fav slot, the palette) while a
+    /// playlist is loaded asks first (U-16, D968). Off is the old
+    /// behaviour: it loads at once and unloads the playlist.
+    pub hand_load_asks: bool,
     /// Panes by [`Pane::key`].
     pub panes: BTreeMap<String, PanePref>,
     /// Open panes, oldest first, by [`Pane::key`].
@@ -472,6 +476,7 @@ impl Prefs {
             reduced_motion,
             density: crate::ui::theme::Density::default().key().to_string(),
             interface_size: DEFAULT_INTERFACE_SIZE,
+            hand_load_asks: true,
             panes: layout.panes,
             order: layout.order,
             browser,

@@ -523,7 +523,7 @@ pub fn load_all(scene_dir: &Path) -> (Vec<(String, Preset)>, Vec<String>) {
 }
 
 /// Writes `preset` as `presets/<name>.json`, replacing a preset of that
-/// name. The file appears whole or not at all (written aside, then renamed).
+/// name (the old file is kept as `<name>.json.bak`, U-20). The file appears whole or not at all (written aside, then renamed).
 pub fn save(scene_dir: &Path, preset: &Preset) -> Result<PathBuf, PresetError> {
     if !valid_name(&preset.name) {
         return Err(PresetError::BadName(preset.name.clone()));
@@ -546,6 +546,19 @@ pub fn save(scene_dir: &Path, preset: &Preset) -> Result<PathBuf, PresetError> {
         path: path.clone(),
         source,
     })?;
+    // A preset being replaced keeps its last contents beside it, as
+    // `<name>.json.bak` (U-20, D968). The listing reads only `.json` files,
+    // so the copy is invisible until someone wants it. Best effort: a copy
+    // that cannot be made does not stop the save.
+    if path.is_file() {
+        let backup = dir.join(format!("{stem}.json.bak"));
+        if let Err(error) = std::fs::copy(&path, &backup) {
+            log::warn!(
+                "preset {}: the old file was not kept as a backup: {error}",
+                path.display()
+            );
+        }
+    }
     write_synced(&path, &temp, &text)?;
     Ok(path)
 }
@@ -1119,6 +1132,34 @@ mod tests {
             Some("Slow Burn"),
             "another scene's slot does not"
         );
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_a_preset_keeps_the_old_file_as_a_backup() -> Result<()> {
+        let dir = temp_scene("backup")?;
+        let mut scene = scene_bank()?;
+        let meta = crate::meta::bank()?;
+        let first = Preset::capture("Peak", &scene, &meta, Channels::default());
+        let path = save(&dir, &first)?;
+        let backup = dir_of(&dir).join("Peak.json.bak");
+        assert!(!backup.exists(), "a new preset has nothing to back up");
+        let original = std::fs::read_to_string(&path)?;
+        scene.set(0, None, &[0.9]);
+        let second = Preset::capture("Peak", &scene, &meta, Channels::default());
+        save(&dir, &second)?;
+        assert_eq!(
+            std::fs::read_to_string(&backup)?,
+            original,
+            "the backup holds what the replaced file held"
+        );
+        assert_ne!(
+            std::fs::read_to_string(&path)?,
+            original,
+            "and the preset itself is the new one"
+        );
+        assert_eq!(list(&dir), vec!["Peak"], "the backup is not a preset");
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

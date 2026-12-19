@@ -815,6 +815,7 @@ fn recent(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
     if model.ui.recent_playlists.is_empty() {
         return;
     }
+    let mut open = None;
     form::group(ui, theme, "Recent", |group| {
         for path in &model.ui.recent_playlists {
             let file = std::path::Path::new(path);
@@ -831,11 +832,15 @@ fn recent(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
                     .on_hover_text(path.as_str())
                     .clicked()
                 {
-                    actions.push(Action::LoadPlaylist(path.clone()));
+                    open = Some(path.clone());
                 }
             });
         }
     });
+    // Through the guard, as the Open button's own path is (U-17).
+    if let Some(path) = open {
+        super::guard::load_playlist(model, actions, path);
+    }
 }
 
 /// Name, size, loop and anchor, the file, and the file commands.

@@ -73,7 +73,7 @@
 //! cards.
 
 use super::icon as icons;
-use super::model::{Action, Model};
+use super::model::{Action, Model, PlaylistSource};
 use super::tags;
 use super::theme::{self, SPACE_MD, SPACE_SM, SPACE_XS};
 use super::widgets;
@@ -175,6 +175,7 @@ pub fn columns(width: f32, card: CardSize) -> usize {
 pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     header(ui, model, theme, actions);
     selected_tags(ui, model, theme, actions);
+    view_bar(ui, model, theme, actions);
     picked_bar(ui, model, theme, actions);
     ui.add_space(SPACE_XS);
 
@@ -679,6 +680,31 @@ fn picked_names(model: &Model<'_>) -> Vec<String> {
         .collect()
 }
 
+/// "New playlist from these results", beside the count while a search or a
+/// filter narrows the library, and "from favourites" while the star is on
+/// (U-23, U-31, D968).
+fn view_bar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
+    let favourites = model.ui.browser.filter == HealthFilter::Favourites;
+    let searching = !model.ui.browser.query.trim().is_empty();
+    if !favourites && !searching {
+        return;
+    }
+    ui.add_space(SPACE_XS);
+    ui.horizontal_wrapped(|ui| {
+        let (label, source) = if favourites {
+            ("New playlist from favourites", PlaylistSource::Favourites)
+        } else {
+            ("New playlist from this search", PlaylistSource::Search)
+        };
+        if widgets::button(ui, theme, None, label)
+            .on_hover_text("One cue for each scene shown, in the order shown")
+            .clicked()
+        {
+            super::guard::new_playlist_view(model, actions, source);
+        }
+    });
+}
+
 /// The row that appears while two or more scenes are picked with Ctrl or
 /// Shift and a click: put them in a playlist (U-31, D930).
 fn picked_bar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
@@ -701,7 +727,8 @@ fn picked_bar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut
             actions.push(Action::AddScenesToPlaylist(picked_names(model)));
         }
         if widgets::button(ui, theme, None, "New playlist from these").clicked() {
-            actions.push(Action::NewPlaylistFrom(picked_names(model)));
+            let names = picked_names(model);
+            super::guard::new_playlist(model, actions, names);
         }
         if widgets::button(ui, theme, None, "Clear").clicked() {
             model.ui.browser.picked.clear();
