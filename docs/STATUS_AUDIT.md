@@ -858,7 +858,12 @@ they apply, and explicit supported, degraded or unsupported claims.
   - attribution and licence metadata in `SOURCE`.
   
   Eleven original fixtures render on both dialects (the cube-map and
-  keyboard ones on llvmpipe only).
+  keyboard ones on llvmpipe, the T480's Intel GPU, and LIGHTNING's Radeon
+  RX 580 native and on ANGLE-D3D11, 2026-12-19, looked at: the six labelled
+  faces upright and unmirrored, +Y overhead, nothing black; hardware/AMD.md).
+  **Auto-controls on real scenes (I-03), same machine and day:** all 133 scenes
+  of `scenes/`, `user-scenes/` and Synesthesia's install ran with no refusal
+  and no hang (495 controls kept in 113 scenes; hardware/AMD.md).
 - [x] Shadertoy acquisition (stage 2, D110-D117), against fakes. *Evidence:*
   `cargo test -p strobe-shadertoy` (REST, downloader, cache, pipeline and
   listener, with a loopback mock Shadertoy and no live site); under Xvfb
