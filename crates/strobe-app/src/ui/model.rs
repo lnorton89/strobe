@@ -87,6 +87,10 @@ pub enum Action {
     /// List Synesthesia's scenes in the library where it is installed, or
     /// not (D271). Applied at once and saved.
     SetShowSynesthesia(bool),
+    /// The "Import precision" setting (I-10): half-float feedback buffers
+    /// in the imports made from now on, or Shadertoy's 32-bit. Applied at
+    /// once and saved.
+    SetImportHalfPrecision(bool),
     /// Make the same setting edit to several cues (D230).
     EditCues {
         /// The cues, as authored.

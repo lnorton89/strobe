@@ -55,6 +55,7 @@ struct Pass {
     #[serde(skip_serializing_if = "Option::is_none")]
     height: Option<u32>,
     float: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     double_buffer: bool,
     wrap: &'static str,
     filter: &'static str,
@@ -97,6 +98,14 @@ struct Cubemap {
     vflip: bool,
 }
 
+/// A control's `DEFAULT`: a number, or the two of a pad.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Default {
+    One(f32),
+    Pair([f32; 2]),
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 struct Control {
@@ -105,7 +114,7 @@ struct Control {
     ty: &'static str,
     min: f32,
     max: f32,
-    default: f32,
+    default: Default,
     ui_group: &'static str,
     description: &'static str,
 }
@@ -153,18 +162,19 @@ fn filter_name(filter: Filter) -> &'static str {
     }
 }
 
-/// The five controls every import gets.
-fn controls() -> Vec<Control> {
+/// The five controls every import gets, and the two mouse controls of one
+/// that reads `iMouse` (I-14).
+fn controls(mouse: bool) -> Vec<Control> {
     let control = |name, min, max, default, description| Control {
         name,
         ty: "slider",
         min,
         max,
-        default,
+        default: Default::One(default),
         ui_group: names::CONTROL_GROUP,
         description,
     };
-    vec![
+    let mut all = vec![
         control(
             names::SPEED,
             0.0,
@@ -200,11 +210,43 @@ fn controls() -> Vec<Control> {
             0.0,
             "Hue rotation of the picture, degrees.",
         ),
-    ]
+    ];
+    if mouse {
+        // Shadertoy's iMouse follows a held button: the pad is where it is
+        // pressed, Click holds it down, so OSC and MIDI can drive it too.
+        all.push(Control {
+            name: names::MOUSE_PAD,
+            ty: "xy",
+            min: 0.0,
+            max: 1.0,
+            default: Default::Pair([0.5, 0.5]),
+            ui_group: names::CONTROL_GROUP,
+            description: "Where iMouse is pressed, across the picture. Counts while Mouse click is on.",
+        });
+        all.push(Control {
+            name: names::MOUSE_CLICK,
+            ty: "toggle",
+            min: 0.0,
+            max: 1.0,
+            default: Default::One(0.0),
+            ui_group: names::CONTROL_GROUP,
+            description: "Hold the mouse button down at the Mouse pad, as iMouse sees it.",
+        });
+    }
+    all
 }
 
 /// The `scene.json` text for a plan.
-pub(super) fn scene(plan: &Plan, shader: &Shader, title: &str, layouts: &[Layout]) -> String {
+///
+/// `half_precision` leaves the buffers at the player's default, half floats,
+/// where an import would otherwise ask for Shadertoy's 32-bit ones (I-10).
+pub(super) fn scene(
+    plan: &Plan,
+    shader: &Shader,
+    title: &str,
+    layouts: &[Layout],
+    half_precision: bool,
+) -> String {
     let mut passes = Vec::new();
     let mut pass_sources = Vec::new();
     if plan.clock {
@@ -232,15 +274,16 @@ pub(super) fn scene(plan: &Plan, shader: &Shader, title: &str, layouts: &[Layout
         if let (Role::Buffer(_), Some(target)) = (planned.role, &planned.target) {
             let sampling = plan.sampling.get(buffer).copied();
             buffer += 1;
+            let feedback = plan.is_fed_back(position);
             passes.push(Pass {
                 target: target.clone(),
                 width: None,
                 height: None,
                 float: true,
-                double_buffer: true,
+                double_buffer: feedback,
                 wrap: sampling.map_or("clamp", |s| wrap_name(s.wrap)),
                 filter: sampling.map_or("linear", |s| filter_name(s.filter)),
-                full_precision: None,
+                full_precision: (feedback && !half_precision).then_some(true),
                 keep_on_resize: None,
                 aliases: plan
                     .aliases
@@ -317,7 +360,7 @@ pub(super) fn scene(plan: &Plan, shader: &Shader, title: &str, layouts: &[Layout
         pass_sources,
         images,
         cubemaps,
-        controls: controls(),
+        controls: controls(plan.mouse_used()),
         source: Source {
             kind: "shadertoy",
             id: info.id.as_deref(),

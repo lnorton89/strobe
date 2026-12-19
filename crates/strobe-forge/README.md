@@ -91,8 +91,17 @@ counted the same way.
 
 ```text
 cargo run --profile release-fast -p strobe-forge -- make <photo> --out <scene-dir>
-    [--model claude-opus-5-5] [--rounds 2] [--skill .claude/skills/scene-from-image]
+    [--model claude-opus-5-5] [--rounds 2] [--max-tokens 1500000] [--overwrite]
+    [--skill .claude/skills/scene-from-image]
 ```
+
+`--rounds` is at most 8. A non-empty `--out` is refused before anything is
+sent unless `--overwrite` (which also clears the old `rounds/`). A request
+that gets a 429, 500, 502, 503 or 529 or cannot connect is tried again three
+times, after the provider's `retry-after` or 2, 4 and 8 seconds. The tokens
+the provider billed are printed and written to `forge-log.md`, and
+`--max-tokens` (input and output together) stops further repairs and rounds
+once reached; the scene that stands is still written (D937).
 
 1. The system prompt is the skill: `SKILL.md`, then every file in
    `reference/` in name order (the Markdown guides and the template's GLSL

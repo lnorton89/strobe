@@ -30,7 +30,7 @@
 //! it, and an `error` event or a stream that ends without `message_stop` is
 //! an error. `max_tokens` leaves room for the thinking and a whole shader.
 
-use crate::author::{Author, Part};
+use crate::author::{Author, Part, Usage};
 use crate::http;
 use crate::stream::{self, Event, Flow, Progress};
 use anyhow::{Result, anyhow};
@@ -54,6 +54,7 @@ pub(crate) struct Anthropic {
     model: String,
     system: String,
     messages: Vec<Value>,
+    usage: Usage,
 }
 
 impl Anthropic {
@@ -71,6 +72,7 @@ impl Anthropic {
             model: model.to_owned(),
             system: String::new(),
             messages: Vec::new(),
+            usage: Usage::default(),
         })
     }
 }
@@ -184,6 +186,7 @@ struct Assembly {
     category: Option<String>,
     stopped: bool,
     chars: usize,
+    usage: Usage,
 }
 
 impl Assembly {
@@ -247,6 +250,8 @@ impl Assembly {
                 }
             }
             "message_delta" => {
+                // Cumulative: the last one says what the answer came to.
+                self.count(&value, "/usage");
                 if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
                     self.stop_reason = Some(reason.to_owned());
                 }
@@ -270,13 +275,37 @@ impl Assembly {
                     "/error/message",
                 ));
             }
-            // `message_start` carries only the empty message and usage, a
-            // `ping` is a keep-alive, `content_block_stop` closes a block
+            "message_start" => self.count(&value, "/message/usage"),
+            // A `ping` is a keep-alive, `content_block_stop` closes a block
             // already complete, and a future event kind is skipped, as the
             // API's versioning promises it may be.
             _ => {}
         }
         Ok(Flow::Continue)
+    }
+
+    /// Notes the token counts at `at`, which a later event may restate.
+    fn count(&mut self, value: &Value, at: &str) {
+        let read = |key: &str| {
+            value
+                .pointer(&format!("{at}/{key}"))
+                .and_then(Value::as_u64)
+        };
+        // Cached input is billed too, at its own rate, so it is counted.
+        let input: u64 = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .iter()
+        .filter_map(|key| read(key))
+        .sum();
+        if input > 0 {
+            self.usage.input = input;
+        }
+        if let Some(output) = read("output_tokens") {
+            self.usage.output = output;
+        }
     }
 
     /// The stream is over: the message, or why it is not usable.
@@ -312,17 +341,24 @@ pub(crate) fn read_stream(
     progress: &mut Progress,
 ) -> Result<(Value, String)> {
     let mut assembly = Assembly::default();
-    stream::run(rx, "Anthropic", limits, |event| {
+    let ran = stream::run(rx, "Anthropic", limits, |event| {
         let flow = assembly.event(event)?;
         progress.update(assembly.chars);
         Ok(flow)
-    })?;
+    });
+    // Billed whether or not the answer was usable.
+    progress.usage = assembly.usage;
+    ran?;
     assembly.finish()
 }
 
 impl Author for Anthropic {
     fn describe(&self) -> String {
         format!("Anthropic {}", self.model)
+    }
+
+    fn usage(&self) -> Usage {
+        self.usage
     }
 
     fn start(&mut self, system: &str) {
@@ -341,8 +377,10 @@ impl Author for Anthropic {
         if takes_fallbacks(&self.model) {
             headers.push(("anthropic-beta", FALLBACK_BETA));
         }
+        let mut progress = Progress::new("Anthropic");
         let outcome = stream::open("Anthropic", URL, &headers, &body, http_error)
-            .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut Progress::new("Anthropic")));
+            .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut progress));
+        self.usage = self.usage.plus(progress.usage);
         match outcome {
             Ok((blocks, text)) => {
                 self.messages
@@ -631,6 +669,33 @@ mod tests {
             let (_, text) = read(&body, body.len())?;
             ensure!(text == "ok", "{reason} is a success: {text}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn usage_is_read_from_the_start_and_the_last_delta() -> Result<()> {
+        let body = sse(
+            "message_start",
+            r#"{"type":"message_start","message":{"usage":{"input_tokens":1200,"cache_read_input_tokens":300,"output_tokens":1}}}"#,
+        ) + &start(0, r#"{"type":"text","text":""}"#)
+            + &delta(0, r#"{"type":"text_delta","text":"hi"}"#)
+            + &sse(
+                "message_delta",
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":77}}"#,
+            )
+            + &sse("message_stop", r#"{"type":"message_stop"}"#);
+        let (_tx, rx) = stream::canned(&body, 64, true);
+        let mut progress = Progress::new("Test");
+        read_stream(&rx, stream::LIMITS, &mut progress)?;
+        ensure!(
+            progress.usage
+                == Usage {
+                    input: 1_500,
+                    output: 77
+                },
+            "cached input counts, the last output total stands: {:?}",
+            progress.usage
+        );
         Ok(())
     }
 }

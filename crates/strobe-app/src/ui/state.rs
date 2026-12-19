@@ -473,6 +473,9 @@ pub struct UiState {
     pub synesthesia: SynesthesiaState,
     /// Prerendering the library's scenes (D542): the switch is saved.
     pub prerender: PrerenderState,
+    /// Import precision (I-10): feedback buffers of a Shadertoy import at
+    /// half floats, for a slow machine. Saved.
+    pub import_half_precision: bool,
     /// Sharing the output through Spout and NDI (D570).
     pub sharing: SharingUi,
     /// What the "Control another Strobe" form remembers (D294). Saved.
@@ -612,6 +615,7 @@ impl UiState {
                 show: prefs.synesthesia.show,
                 note: String::new(),
             },
+            import_half_precision: prefs.import.half_precision,
             prerender: PrerenderState {
                 enabled: prefs.prerender.enabled,
                 note: String::new(),
@@ -673,6 +677,9 @@ impl UiState {
         };
         prefs.synesthesia = crate::prefs::SynesthesiaPref {
             show: self.synesthesia.show,
+        };
+        prefs.import = crate::prefs::ImportPref {
+            half_precision: self.import_half_precision,
         };
         prefs.prerender = crate::prefs::PrerenderPref {
             enabled: self.prerender.enabled,
@@ -862,6 +869,7 @@ impl UiState {
         self.drop_folder.enabled.hash(&mut hasher);
         self.synesthesia.show.hash(&mut hasher);
         self.prerender.enabled.hash(&mut hasher);
+        self.import_half_precision.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
         self.remote.trust_file.hash(&mut hasher);
         self.remote.use_trust.hash(&mut hasher);

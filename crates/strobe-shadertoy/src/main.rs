@@ -70,6 +70,10 @@ struct Cli {
     /// Fail when a texture is missing instead of binding black.
     #[arg(long)]
     strict: bool,
+    /// Leave feedback buffers at half-float precision (faster on a slow
+    /// machine), where Shadertoy's own are 32-bit.
+    #[arg(long)]
+    half_precision: bool,
     /// Replace the scene if it was imported before.
     #[arg(long)]
     force: bool,
@@ -119,6 +123,7 @@ fn run() -> Result<()> {
         name: cli.name.clone(),
         local_assets,
         strict_assets: cli.strict,
+        half_precision_buffers: cli.half_precision,
         downloader: (!cli.offline).then_some(Downloader {
             fetch: &fetch,
             endpoints: &endpoints,

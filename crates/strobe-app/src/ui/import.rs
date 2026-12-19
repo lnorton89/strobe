@@ -43,6 +43,9 @@ use crate::picker::Purpose;
 use crate::workspace::Pane;
 use egui::Ui;
 
+/// The import precision row's title (I-10).
+const PRECISION: &str = "Half-float buffers";
+
 /// The source row's title.
 const SOURCE: &str = "Shader";
 
@@ -112,6 +115,16 @@ fn shadertoy(
             }
         });
         status(group, theme, panel.status, panel.busy);
+        let mut half = model.ui.import_half_precision;
+        let precision = Row::new(PRECISION).description(
+            "Shadertoy's buffers hold 32-bit floats; Strobe gives a feedback buffer the same, \
+             so an accumulator keeps moving and a counter stays exact. Turn this on for a \
+             slow machine to keep them at half floats, which is faster and can stall long \
+             accumulations. It applies to the imports you make from now on.",
+        );
+        if group.toggle(precision, &mut half).changed() {
+            actions.push(Action::SetImportHalfPrecision(half));
+        }
         if panel.imported_playing {
             generate = generate_row(group, theme, panel.generating);
         }

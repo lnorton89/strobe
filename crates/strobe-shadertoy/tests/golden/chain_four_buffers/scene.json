@@ -27,21 +27,18 @@
     {
       "TARGET": "st_buf_a",
       "FLOAT": true,
-      "DOUBLE_BUFFER": true,
       "WRAP": "clamp",
       "FILTER": "linear"
     },
     {
       "TARGET": "st_buf_b",
       "FLOAT": true,
-      "DOUBLE_BUFFER": true,
       "WRAP": "clamp",
       "FILTER": "linear"
     },
     {
       "TARGET": "st_buf_c",
       "FLOAT": true,
-      "DOUBLE_BUFFER": true,
       "WRAP": "clamp",
       "FILTER": "linear"
     },
@@ -50,7 +47,8 @@
       "FLOAT": true,
       "DOUBLE_BUFFER": true,
       "WRAP": "clamp",
-      "FILTER": "linear"
+      "FILTER": "linear",
+      "FULL_PRECISION": true
     }
   ],
   "PASS_SOURCES": [

@@ -86,6 +86,9 @@ pub struct ImportOptions<'a> {
     pub strict_assets: bool,
     /// Fetch missing textures, or leave them black.
     pub downloader: Option<Downloader<'a>>,
+    /// Leave feedback buffers at half-float precision, for a slow machine
+    /// (the "Import precision" setting, I-10). Off: Shadertoy's 32-bit.
+    pub half_precision_buffers: bool,
 }
 
 impl<'a> ImportOptions<'a> {
@@ -98,6 +101,7 @@ impl<'a> ImportOptions<'a> {
             local_assets: BTreeMap::new(),
             strict_assets: false,
             downloader: None,
+            half_precision_buffers: false,
         }
     }
 }
@@ -317,6 +321,7 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
         assets,
         strict_assets: strict,
         original_json: Some(text.to_string()),
+        half_precision_buffers: options.half_precision_buffers,
     };
     // An earlier import of this shader keeps its folder, whatever the
     // author has retitled it since (D921).

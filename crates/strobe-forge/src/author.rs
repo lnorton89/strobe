@@ -41,8 +41,37 @@ pub(crate) enum Part {
     },
 }
 
+/// Tokens a run has been billed for (I-16).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Usage {
+    /// Tokens sent, the picture, the skill and the history replayed included.
+    pub(crate) input: u64,
+    /// Tokens answered, thinking included where the provider counts it.
+    pub(crate) output: u64,
+}
+
+impl Usage {
+    /// Both kinds together, what the token stop counts.
+    pub(crate) const fn total(self) -> u64 {
+        self.input.saturating_add(self.output)
+    }
+
+    /// `self` plus `other`. The providers add each answer's count; without
+    /// them only the tests do.
+    #[cfg(any(feature = "llm", test))]
+    pub(crate) const fn plus(self, other: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(other.input),
+            output: self.output.saturating_add(other.output),
+        }
+    }
+}
+
 /// A model to write scenes with.
 pub(crate) trait Author {
+    /// What the conversation has used so far, from the provider's own
+    /// counts; zero where it gave none.
+    fn usage(&self) -> Usage;
     /// Provider and model, for the log (never a key).
     fn describe(&self) -> String;
     /// Starts a conversation with `system` as its system prompt, dropping

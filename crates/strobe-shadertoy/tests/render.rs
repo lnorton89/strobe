@@ -268,6 +268,70 @@ fn a_buffer_reading_itself_accumulates_exactly() -> Result<()> {
     Ok(())
 }
 
+/// A buffer that adds `step` to what it held each frame, shown by the Image
+/// pass at half scale (so a value up to 2 fits in 8 bits).
+fn accumulator(step: &str) -> String {
+    let buffer = format!(
+        "void mainImage(out vec4 c, in vec2 p) {{\n\
+         vec4 prev = iFrame == 0 ? vec4(0.0) : texelFetch(iChannel0, ivec2(p), 0);\n\
+         c = prev + vec4({step}); }}\n"
+    );
+    let from = |channel: u32| {
+        serde_json::json!({ "channel": channel, "ctype": "buffer", "id": 257,
+            "src": "/media/previz/buffer00.png",
+            "sampler": { "filter": "nearest", "wrap": "clamp", "vflip": "false",
+                         "srgb": "false", "internal": "byte" } })
+    };
+    serde_json::json!({
+        "ver": "0.1",
+        "info": { "id": "Tst901", "name": "accumulator", "username": "strobe-tests" },
+        "renderpass": [
+            { "type": "buffer", "name": "Buffer A", "code": buffer, "inputs": [from(0)],
+              "outputs": [{ "id": 257, "channel": 0 }] },
+            { "type": "image", "name": "Image", "inputs": [from(0)], "outputs": [],
+              "code": "void mainImage(out vec4 c, in vec2 p) {\n\
+                       c = vec4(texelFetch(iChannel0, ivec2(p), 0).r * 0.5, 0.0, 0.0, 1.0); }\n" }
+        ]
+    })
+    .to_string()
+}
+
+#[test]
+fn an_import_with_the_apps_default_options_keeps_adding_a_4096th_after_5000_frames() -> Result<()> {
+    // The app builds players with the default (half-float) precision. A
+    // buffer adding 1/4096 a frame stops moving once the sum passes 0.5 in
+    // half floats; an import asks for the 32-bit floats Shadertoy gives.
+    // After 5000 frames the sum is 1.2207, shown at half scale as 0.61.
+    let (_, scene) = import_text(&accumulator("1.0 / 4096.0"), "accumulator")?;
+    let (_, slow) = import_with(
+        &accumulator("1.0 / 4096.0"),
+        "accumulator-half",
+        &strobe_shadertoy::Options {
+            half_precision_buffers: true,
+            ..strobe_shadertoy::Options::default()
+        },
+    )?;
+    for api in BOTH {
+        let Some(frame) = render(api, &scene, 5000, Options::default(), |_, _| Ok(()))? else {
+            continue;
+        };
+        let got = frame.center()[0];
+        assert!(
+            got.abs_diff(156) <= 2,
+            "{api:?}: 5000 frames of 1/4096 is 1.2207, half of it 156/255; got {got}"
+        );
+        let Some(frame) = render(api, &slow, 5000, Options::default(), |_, _| Ok(()))? else {
+            continue;
+        };
+        assert!(
+            frame.center()[0] < 140,
+            "{api:?}: with Import precision on, half floats stall the sum; got {}",
+            frame.center()[0]
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_resize_that_wipes_the_buffers_restarts_iframe_so_they_initialise_again() -> Result<()> {
     // buffer_feedback's Buffer A writes 0.25 on `iFrame == 0` and adds 1/255

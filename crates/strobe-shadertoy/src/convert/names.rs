@@ -32,6 +32,11 @@ pub(super) const ZOOM: &str = "st_zoom";
 /// Control: hue rotation of the Image pass, degrees.
 pub(super) const HUE: &str = "st_hue";
 
+/// Control: where a mouse press lands, 0 to 1 across the picture (I-14).
+pub(super) const MOUSE_PAD: &str = "st_mouse_pad";
+/// Control: the mouse button held down at the pad's position (I-14).
+pub(super) const MOUSE_CLICK: &str = "st_mouse_click";
+
 /// The group the five controls sit in.
 pub(super) const CONTROL_GROUP: &str = "Strobe";
 
@@ -133,6 +138,8 @@ pub(super) fn reserved() -> Vec<String> {
         BASS_FLASH,
         ZOOM,
         HUE,
+        MOUSE_PAD,
+        MOUSE_CLICK,
         CLOCK_TARGET,
         FRAME_TARGET,
         BLACK_IMAGE,

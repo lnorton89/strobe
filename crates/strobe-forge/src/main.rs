@@ -123,9 +123,21 @@ enum Command {
         /// The model (the provider's default when absent).
         #[arg(long)]
         model: Option<String>,
-        /// Critique rounds after the first scene.
-        #[arg(long, default_value_t = 2)]
+        /// Critique rounds after the first scene (at most 8).
+        #[arg(
+            long,
+            default_value_t = 2,
+            value_parser = clap::value_parser!(u32).range(0..=i64::from(forge::MAX_ROUNDS))
+        )]
         rounds: u32,
+        /// Stop asking when the provider has billed this many tokens in all
+        /// (input and output); the scene that stands is still written.
+        #[arg(long, default_value_t = forge::DEFAULT_MAX_TOKENS)]
+        max_tokens: u64,
+        /// Write into --out although it already holds something. Without
+        /// it a non-empty --out is refused before anything is sent.
+        #[arg(long)]
+        overwrite: bool,
         /// The skill folder whose files are the prompt.
         #[arg(long, default_value = ".claude/skills/scene-from-image")]
         skill: PathBuf,
@@ -256,10 +268,14 @@ fn main() -> Result<()> {
             provider,
             model,
             rounds,
+            max_tokens,
+            overwrite,
             skill,
             args,
         } => {
-            // Refuse before opening anything when there is no key.
+            // Refuse before opening anything when it would write over a
+            // scene, or when there is no key.
+            forge::check_out(&out, overwrite)?;
             let mut author = author::from_env(provider, model.as_deref())?;
             let skill = prompt::load_skill(&skill)?;
             let picture = prompt::image_part(&std::fs::read(&image)?)?;
@@ -280,13 +296,22 @@ fn main() -> Result<()> {
                         &skill,
                         picture,
                         &out,
-                        forge::MakeOptions { rounds, repairs: 3 },
+                        forge::MakeOptions {
+                            rounds,
+                            repairs: 3,
+                            max_tokens,
+                            overwrite,
+                        },
                     )
                 },
             )??;
             for line in &outcome.log {
                 println!("{line}");
             }
+            println!(
+                "billed: {} input and {} output tokens",
+                outcome.usage.input, outcome.usage.output
+            );
             if let Some(round) = outcome.round {
                 println!("round {round}'s scene stands in {}", out.display());
             }

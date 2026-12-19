@@ -209,8 +209,57 @@ pub(crate) fn run(
     }
 }
 
-/// Posts `body` to `url` and starts reading the event stream. A non-200
-/// status is read whole and given to `http_error`; the key stays in
+/// How a request that fails for a reason that may pass is tried again
+/// (I-16).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Retry {
+    /// Tries after the first.
+    pub(crate) retries: u32,
+    /// The wait before the first retry; each one waits twice as long.
+    pub(crate) base: Duration,
+    /// The longest wait, a provider's `retry-after` included.
+    pub(crate) most: Duration,
+}
+
+/// Three retries, after 2, 4 and 8 seconds unless the provider says when.
+pub(crate) const RETRY: Retry = Retry {
+    retries: 3,
+    base: Duration::from_secs(2),
+    most: Duration::from_secs(60),
+};
+
+/// A status that is the provider's moment, not the request's fault: rate
+/// limited, a server error, a gateway, unavailable, or Anthropic's overload.
+const fn retryable(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 529)
+}
+
+/// Whether a send that never got an answer is worth trying again: the
+/// connection or the wait failed, not the request itself.
+fn worth_retrying(error: &ureq::Error) -> bool {
+    matches!(
+        error,
+        ureq::Error::Io(_)
+            | ureq::Error::ConnectionFailed
+            | ureq::Error::HostNotFound
+            | ureq::Error::Timeout(_)
+    )
+}
+
+/// How long to wait before retry number `retry` (from 0): what the provider
+/// asked for in `retry-after` seconds, else doubling from the base, never
+/// more than the cap.
+fn wait_for(policy: Retry, retry: u32, asked: Option<u64>) -> Duration {
+    let wait = match asked {
+        Some(seconds) => Duration::from_secs(seconds),
+        None => policy.base.saturating_mul(1u32 << retry.min(16)),
+    };
+    wait.min(policy.most)
+}
+
+/// Posts `body` to `url` and starts reading the event stream, retrying
+/// as [`RETRY`] says. A non-200 status that is not retried (or the last
+/// try) is read whole and given to `http_error`; the key stays in
 /// `headers`, never in an error.
 pub(crate) fn open(
     who: &str,
@@ -219,24 +268,65 @@ pub(crate) fn open(
     body: &Value,
     http_error: fn(u16, &str) -> anyhow::Error,
 ) -> Result<Receiver<Msg>> {
+    open_with(RETRY, who, url, headers, body, http_error)
+}
+
+/// [`open`] with its retry policy given, so a test need not wait seconds.
+pub(crate) fn open_with(
+    policy: Retry,
+    who: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+    http_error: fn(u16, &str) -> anyhow::Error,
+) -> Result<Receiver<Msg>> {
     let agent = crate::http::agent(LIMITS);
-    let mut request = agent
-        .post(url)
-        .header("content-type", "application/json")
-        .header("accept", "text/event-stream");
-    for (name, value) in headers {
-        request = request.header(*name, *value);
-    }
-    let mut response = request
-        .send(body.to_string())
-        .map_err(|e| anyhow!("could not reach the {who} API: {e}"))?;
-    let status = response.status().as_u16();
-    if status != 200 {
-        let text = response.body_mut().read_to_string().map_err(|e| {
-            anyhow!("the {who} API answered {status}, and reading its error body failed: {e}")
-        })?;
-        return Err(http_error(status, &text));
-    }
+    let mut retry = 0;
+    let response = loop {
+        let mut request = agent
+            .post(url)
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let (why, asked) = match request.send(body.to_string()) {
+            Ok(mut response) => {
+                let status = response.status().as_u16();
+                if status == 200 {
+                    break response;
+                }
+                let asked = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse::<u64>().ok());
+                let text = response.body_mut().read_to_string().map_err(|e| {
+                    anyhow!(
+                        "the {who} API answered {status}, and reading its error body failed: {e}"
+                    )
+                })?;
+                if !retryable(status) || retry >= policy.retries {
+                    return Err(http_error(status, &text));
+                }
+                (format!("answered {status}"), asked)
+            }
+            Err(error) => {
+                if !worth_retrying(&error) || retry >= policy.retries {
+                    return Err(anyhow!("could not reach the {who} API: {error}"));
+                }
+                (format!("could not be reached ({error})"), None)
+            }
+        };
+        let wait = wait_for(policy, retry, asked);
+        retry += 1;
+        eprintln!(
+            "  {who}: {why}; trying again in {} s (retry {retry} of {})",
+            wait.as_secs_f32(),
+            policy.retries
+        );
+        std::thread::sleep(wait);
+    };
     let mut reader = response.into_body().into_reader();
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -262,6 +352,9 @@ pub(crate) fn open(
 /// Prints how much has arrived, at most every few seconds, so a long answer
 /// shows life on the terminal (stderr, beside the loop's other notes).
 pub(crate) struct Progress {
+    /// What the answer was billed, set by the provider's reader when the
+    /// stream ends (I-16).
+    pub(crate) usage: crate::author::Usage,
     who: String,
     started: Instant,
     last: Option<Instant>,
@@ -271,6 +364,7 @@ impl Progress {
     /// A meter for `who`'s answer, started now.
     pub(crate) fn new(who: &str) -> Self {
         Self {
+            usage: crate::author::Usage::default(),
             who: who.to_owned(),
             started: Instant::now(),
             last: None,
@@ -564,12 +658,12 @@ mod tests {
 
     #[test]
     fn open_maps_a_non_200_answer_through_the_providers_error() -> Result<()> {
-        let url = serve("429 Too Many Requests", vec!["slow down"], Duration::ZERO)?;
+        let url = serve("400 Bad Request", vec!["no such model"], Duration::ZERO)?;
         let got = open("Test", &url, &[], &serde_json::json!({}), no_mapping);
         ensure!(
             got.as_ref()
                 .err()
-                .is_some_and(|e| e.to_string().contains("mapped 429: slow down")),
+                .is_some_and(|e| e.to_string().contains("mapped 400: no such model")),
             "{:?}",
             got.as_ref().err()
         );
@@ -605,6 +699,112 @@ mod tests {
         ensure!(
             got.len() == 1 && got[0].data == "one",
             "empty-data events are skipped: {got:?}"
+        );
+        Ok(())
+    }
+
+    /// A loopback server that answers its connections in order, each with
+    /// its status and body, and asks to be asked again at once.
+    fn serve_in_order(answers: Vec<(&'static str, &'static str)>) -> Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/v1/stream", listener.local_addr()?);
+        std::thread::spawn(move || {
+            for (status, body) in answers {
+                let Ok((mut socket, _)) = listener.accept() else {
+                    return;
+                };
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 4096];
+                while request_len(&seen).is_none_or(|len| seen.len() < len) {
+                    match socket.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => seen.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\nretry-after: 0\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                drop(socket.write_all(answer.as_bytes()));
+                drop(socket.shutdown(Shutdown::Write));
+                while matches!(socket.read(&mut buf), Ok(n) if n > 0) {}
+            }
+        });
+        Ok(url)
+    }
+
+    /// No waiting between tries.
+    const QUICK: Retry = Retry {
+        retries: 3,
+        base: Duration::ZERO,
+        most: Duration::ZERO,
+    };
+
+    #[test]
+    fn an_overloaded_529_is_tried_again_and_the_second_answer_is_used() -> Result<()> {
+        let url = serve_in_order(vec![
+            (
+                "529 Overloaded",
+                "{\"error\":{\"type\":\"overloaded_error\"}}",
+            ),
+            ("200 OK", "data: one\n\n"),
+        ])?;
+        let rx = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping)?;
+        let mut got = Vec::new();
+        run(&rx, "Test", LIMITS, |event| {
+            got.push(event.data.clone());
+            Ok(Flow::Continue)
+        })?;
+        ensure!(got == ["one"], "the second answer streamed: {got:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn retries_stop_after_three_and_name_the_last_answer() -> Result<()> {
+        let busy = ("503 Service Unavailable", "busy");
+        let url = serve_in_order(vec![busy, busy, busy, busy])?;
+        let got = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("mapped 503: busy")),
+            "four tries, then the provider's own error: {:?}",
+            got.as_ref().err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_request_is_not_tried_again() -> Result<()> {
+        // One answer only: a second try would find nobody listening and
+        // say so, not "mapped 401".
+        let url = serve_in_order(vec![("401 Unauthorized", "bad key")])?;
+        let got = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping);
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("mapped 401: bad key")),
+            "{:?}",
+            got.as_ref().err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_wait_doubles_unless_the_provider_says_and_is_capped() -> Result<()> {
+        ensure!(
+            wait_for(RETRY, 0, None) == Duration::from_secs(2)
+                && wait_for(RETRY, 2, None) == Duration::from_secs(8),
+            "2, 4, 8 seconds"
+        );
+        ensure!(
+            wait_for(RETRY, 0, Some(5)) == Duration::from_secs(5),
+            "retry-after wins"
+        );
+        ensure!(
+            wait_for(RETRY, 0, Some(3_600)) == RETRY.most,
+            "an hour is capped"
         );
         Ok(())
     }

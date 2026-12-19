@@ -26,7 +26,7 @@
 //! **Not run against the real API** (backlog I-07): the shapes follow
 //! OpenAI's documentation and are unit-tested with canned streams only.
 
-use crate::author::{Author, Part};
+use crate::author::{Author, Part, Usage};
 use crate::http;
 use crate::stream::{self, Event, Flow, Progress};
 use anyhow::{Result, anyhow};
@@ -45,6 +45,7 @@ pub(crate) struct OpenAi {
     key: String,
     model: String,
     messages: Vec<Value>,
+    usage: Usage,
 }
 
 impl OpenAi {
@@ -61,6 +62,7 @@ impl OpenAi {
             key: key.trim().to_owned(),
             model: model.to_owned(),
             messages: Vec::new(),
+            usage: Usage::default(),
         })
     }
 }
@@ -85,6 +87,7 @@ pub(crate) fn body(model: &str, messages: &[Value]) -> Value {
         "max_completion_tokens": MAX_TOKENS,
         "messages": messages,
         "stream": true,
+        "stream_options": { "include_usage": true },
     })
 }
 
@@ -138,6 +141,7 @@ struct Assembly {
     finish: Option<String>,
     done: bool,
     chars: usize,
+    usage: Usage,
 }
 
 impl Assembly {
@@ -156,7 +160,14 @@ impl Assembly {
                 "/error/message",
             ));
         }
-        // The last chunk may carry only usage, with no choices.
+        // The last chunk carries only usage, with no choices.
+        if let Some(usage) = value.get("usage").filter(|usage| !usage.is_null()) {
+            let read = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+            self.usage = Usage {
+                input: read("prompt_tokens"),
+                output: read("completion_tokens"),
+            };
+        }
         let Some(choice) = value.pointer("/choices/0") else {
             return Ok(Flow::Continue);
         };
@@ -195,17 +206,23 @@ pub(crate) fn read_stream(
     progress: &mut Progress,
 ) -> Result<String> {
     let mut assembly = Assembly::default();
-    stream::run(rx, "OpenAI", limits, |event| {
+    let ran = stream::run(rx, "OpenAI", limits, |event| {
         let flow = assembly.event(event)?;
         progress.update(assembly.chars);
         Ok(flow)
-    })?;
+    });
+    progress.usage = assembly.usage;
+    ran?;
     assembly.finish()
 }
 
 impl Author for OpenAi {
     fn describe(&self) -> String {
         format!("OpenAI {}", self.model)
+    }
+
+    fn usage(&self) -> Usage {
+        self.usage
     }
 
     fn start(&mut self, system: &str) {
@@ -217,6 +234,7 @@ impl Author for OpenAi {
             .push(json!({ "role": "user", "content": content(&turn) }));
         let body = body(&self.model, &self.messages);
         let bearer = format!("Bearer {}", self.key);
+        let mut progress = Progress::new("OpenAI");
         let outcome = stream::open(
             "OpenAI",
             URL,
@@ -224,7 +242,8 @@ impl Author for OpenAi {
             &body,
             http_error,
         )
-        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut Progress::new("OpenAI")));
+        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut progress));
+        self.usage = self.usage.plus(progress.usage);
         match outcome {
             Ok(text) => {
                 self.messages
@@ -433,6 +452,28 @@ mod tests {
             anyhow::bail!("an unknown finish_reason was accepted as success");
         };
         ensure!(error.to_string().contains("function_call"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn usage_is_read_from_the_last_chunk() -> Result<()> {
+        let body = chunk(
+            r#"{"content":"<file name=\"main.glsl\">x</file>"}"#,
+            r#""stop""#,
+        ) + "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":900,\"completion_tokens\":40}}\n\n"
+            + "data: [DONE]\n\n";
+        let (_tx, rx) = stream::canned(&body, 50, true);
+        let mut progress = Progress::new("Test");
+        read_stream(&rx, stream::LIMITS, &mut progress)?;
+        ensure!(
+            progress.usage
+                == Usage {
+                    input: 900,
+                    output: 40
+                },
+            "{:?}",
+            progress.usage
+        );
         Ok(())
     }
 }

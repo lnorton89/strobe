@@ -27,10 +27,10 @@
 //! is tested with a fake one, and the author is one so it is tested with
 //! canned replies: no GL and no network in those tests.
 
-use crate::author::{Author, Part};
+use crate::author::{Author, Part, Usage};
 use crate::prompt::{self, Skill};
 use crate::reply::{self, Candidate};
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use std::path::{Path, PathBuf};
 
 /// What a check says about a candidate.
@@ -52,14 +52,26 @@ pub(crate) trait Checker {
     fn check(&mut self, scene: &Path, out: &Path) -> Result<Verdict>;
 }
 
-/// How many turns the loop may take.
+/// How many turns the loop may take, and what it may touch.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MakeOptions {
     /// Critique rounds after the first scene.
     pub(crate) rounds: u32,
     /// Repairs per round for an answer that cannot be used or compiled.
     pub(crate) repairs: u32,
+    /// Stop asking once the provider has billed this many tokens in all
+    /// (input and output); the scene that stands is still written.
+    pub(crate) max_tokens: u64,
+    /// Write into `--out` although it already holds something (I-16).
+    pub(crate) overwrite: bool,
 }
+
+/// The most critique rounds `--rounds` may ask for (I-16).
+pub(crate) const MAX_ROUNDS: u32 = 8;
+
+/// The token stop unless `--max-tokens` says otherwise: ten turns of a
+/// picture and a long reasoning answer.
+pub(crate) const DEFAULT_MAX_TOKENS: u64 = 1_500_000;
 
 /// How the loop ended.
 #[derive(Debug, Clone)]
@@ -70,6 +82,8 @@ pub(crate) struct Outcome {
     pub(crate) round: Option<u32>,
     /// What happened, one line a step.
     pub(crate) log: Vec<String>,
+    /// What the provider billed for the run.
+    pub(crate) usage: Usage,
 }
 
 /// One round's result: the candidate it ended with and its verdict, or
@@ -84,18 +98,43 @@ fn write_candidate(dir: &Path, candidate: &Candidate) -> Result<()> {
     Ok(())
 }
 
-/// Sends `turn`, then repairs until an answer compiles or the repairs run
-/// out.
+/// Marks an error from the checker (a lost GL context, a full disk): the
+/// run's own failure, which ends it with an error, unlike a provider's.
+#[derive(Debug)]
+struct CheckFailed;
+
+impl std::fmt::Display for CheckFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the check of the scene failed")
+    }
+}
+
+/// Whether the provider has billed as much as the run may spend.
+fn over_budget(author: &dyn Author, options: MakeOptions) -> bool {
+    author.usage().total() >= options.max_tokens
+}
+
+/// Sends `turn`, then repairs until an answer compiles, the repairs run out
+/// or the token stop is reached.
 fn attempt(
     author: &mut dyn Author,
     checker: &mut dyn Checker,
     mut turn: Vec<Part>,
     dir: &Path,
-    repairs: u32,
+    options: MakeOptions,
     log: &mut Vec<String>,
 ) -> Result<Attempt> {
     let mut last: Attempt = None;
-    for repair in 0..=repairs {
+    for repair in 0..=options.repairs {
+        if repair > 0 && over_budget(author, options) {
+            log.push(format!(
+                "{}: token stop reached ({} of {}); no more repairs",
+                dir.display(),
+                author.usage().total(),
+                options.max_tokens
+            ));
+            break;
+        }
         let answer = author.send(turn)?;
         let candidate = match reply::parse(&answer) {
             Ok(candidate) => candidate,
@@ -106,7 +145,9 @@ fn attempt(
             }
         };
         write_candidate(dir, &candidate)?;
-        let verdict = checker.check(dir, &dir.join("check"))?;
+        let verdict = checker
+            .check(dir, &dir.join("check"))
+            .map_err(|error| error.context(CheckFailed))?;
         match &verdict.compile_error {
             Some(error) => {
                 log.push(format!(
@@ -133,7 +174,39 @@ fn attempt(
     Ok(last)
 }
 
-/// Runs the loop for the picture in `picture`, writing into `out`.
+/// Refuses an output folder that already holds something, unless
+/// `overwrite` (I-16). Touches nothing, so the command line can ask before
+/// it opens a GL context or a connection.
+pub(crate) fn check_out(out: &Path, overwrite: bool) -> Result<()> {
+    let occupied = match std::fs::read_dir(out) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error).with_context(|| format!("reading {}", out.display())),
+    };
+    if occupied && !overwrite {
+        bail!(
+            "{} is not empty, and `make` would write over it; pass --overwrite to replace what \
+             is there, or name another --out",
+            out.display()
+        );
+    }
+    Ok(())
+}
+
+/// [`check_out`], then clears the old `rounds/`, so the folder never mixes
+/// two runs. Called before anything is sent, so a refusal costs nothing.
+fn prepare_out(out: &Path, overwrite: bool) -> Result<()> {
+    check_out(out, overwrite)?;
+    let rounds = out.join("rounds");
+    if rounds.exists() {
+        std::fs::remove_dir_all(&rounds)
+            .with_context(|| format!("clearing the old rounds in {}", rounds.display()))?;
+    }
+    Ok(())
+}
+
+/// Runs the loop for the picture in `picture`, writing into `out`. The log
+/// is written on every way out, an error included (I-16).
 pub(crate) fn make(
     author: &mut dyn Author,
     checker: &mut dyn Checker,
@@ -142,22 +215,92 @@ pub(crate) fn make(
     out: &Path,
     options: MakeOptions,
 ) -> Result<Outcome> {
+    prepare_out(out, options.overwrite)?;
+    let options = MakeOptions {
+        rounds: options.rounds.min(MAX_ROUNDS),
+        ..options
+    };
     author.start(&skill.system);
     let mut log = vec![
         format!("author: {}", author.describe()),
         format!("prompt: {}", skill.files.join(", ")),
     ];
+    let result = run(author, checker, picture, out, options, &mut log);
+    let usage = author.usage();
+    log.push(format!(
+        "tokens billed: {} in, {} out ({} in all; stop at {})",
+        usage.input,
+        usage.output,
+        usage.total(),
+        options.max_tokens
+    ));
+    let written = write_log(out, &log);
+    match result {
+        Ok((passed, round)) => {
+            written?;
+            Ok(Outcome {
+                passed,
+                round,
+                log,
+                usage,
+            })
+        }
+        // The error is the news; a log that could not be written too is
+        // noted on stderr, not allowed to hide it.
+        Err(error) => {
+            if let Err(why) = written {
+                eprintln!("could not write the forge log either: {why:#}");
+            }
+            Err(error.context(format!(
+                "the run failed after {} tokens; the log is in {}",
+                usage.total(),
+                out.join("forge-log.md").display()
+            )))
+        }
+    }
+}
+
+/// Writes `forge-log.md`.
+fn write_log(out: &Path, log: &[String]) -> Result<()> {
+    std::fs::create_dir_all(out)?;
+    let mut text = String::from("# Forge log\n\n");
+    for line in log {
+        text.push_str("- ");
+        text.push_str(line);
+        text.push('\n');
+    }
+    std::fs::write(out.join("forge-log.md"), text)?;
+    Ok(())
+}
+
+/// The loop itself: whether the scene that stands passed, and its round.
+fn run(
+    author: &mut dyn Author,
+    checker: &mut dyn Checker,
+    picture: Part,
+    out: &Path,
+    options: MakeOptions,
+    log: &mut Vec<String>,
+) -> Result<(bool, Option<u32>)> {
     // The scene that stands: the last one that passed, else the last one
     // that compiled.
     let mut standing: Option<(u32, Candidate, Verdict)> = None;
     let mut turn = prompt::first(picture);
+    // A failure of the run's own (the checker), kept until the scene that
+    // stands has been written.
+    let mut fatal: Option<anyhow::Error> = None;
     for round in 0..=options.rounds {
         let dir = out.join("rounds").join(round.to_string());
         // A provider failure (timeout, overload, refusal, a cut-off answer)
         // ends the loop, not the run: the scene that stands is still written
         // below, with the log saying why it stopped.
-        let result = match attempt(author, checker, turn, &dir, options.repairs, &mut log) {
+        let result = match attempt(author, checker, turn, &dir, options, log) {
             Ok(result) => result,
+            Err(error) if error.downcast_ref::<CheckFailed>().is_some() => {
+                log.push(format!("round {round}: failed: {error:#}"));
+                fatal = Some(error);
+                break;
+            }
             Err(error) => {
                 log.push(format!("round {round}: stopped: {error:#}"));
                 break;
@@ -194,6 +337,14 @@ pub(crate) fn make(
         if round == options.rounds {
             break;
         }
+        if over_budget(author, options) {
+            log.push(format!(
+                "token stop reached ({} of {}); no more rounds",
+                author.usage().total(),
+                options.max_tokens
+            ));
+            break;
+        }
         let Some((_, _, verdict)) = &standing else {
             log.push("nothing compiled; stopping".to_owned());
             break;
@@ -204,7 +355,7 @@ pub(crate) fn make(
         };
         turn = prompt::critique(&verdict.report, sheet, note.as_deref());
     }
-    let outcome = match &standing {
+    let written = match &standing {
         Some((round, candidate, verdict)) => {
             write_candidate(out, candidate)?;
             log.push(format!(
@@ -216,30 +367,17 @@ pub(crate) fn make(
                     "FAILS a hard gate"
                 }
             ));
-            Outcome {
-                passed: verdict.passed,
-                round: Some(*round),
-                log,
-            }
+            (verdict.passed, Some(*round))
         }
         None => {
             log.push("no scene compiled".to_owned());
-            Outcome {
-                passed: false,
-                round: None,
-                log,
-            }
+            (false, None)
         }
     };
-    std::fs::create_dir_all(out)?;
-    let mut text = String::from("# Forge log\n\n");
-    for line in &outcome.log {
-        text.push_str("- ");
-        text.push_str(line);
-        text.push('\n');
+    match fatal {
+        Some(error) => Err(error),
+        None => Ok(written),
     }
-    std::fs::write(out.join("forge-log.md"), text)?;
-    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -254,6 +392,18 @@ mod tests {
         replies: VecDeque<String>,
         turns: Vec<Vec<Part>>,
         system: String,
+        /// What each answer is billed.
+        bill: Usage,
+        billed: Usage,
+    }
+
+    fn options(rounds: u32, repairs: u32) -> MakeOptions {
+        MakeOptions {
+            rounds,
+            repairs,
+            max_tokens: DEFAULT_MAX_TOKENS,
+            overwrite: false,
+        }
     }
 
     impl Fake {
@@ -262,6 +412,8 @@ mod tests {
                 replies: replies.iter().cloned().collect(),
                 turns: Vec::new(),
                 system: String::new(),
+                bill: Usage::default(),
+                billed: Usage::default(),
             }
         }
 
@@ -289,8 +441,12 @@ mod tests {
         fn start(&mut self, system: &str) {
             system.clone_into(&mut self.system);
         }
+        fn usage(&self) -> Usage {
+            self.billed
+        }
         fn send(&mut self, turn: Vec<Part>) -> Result<String> {
             self.turns.push(turn);
+            self.billed = self.billed.plus(self.bill);
             self.replies
                 .pop_front()
                 .ok_or_else(|| anyhow!("the fake ran out of replies"))
@@ -343,10 +499,7 @@ mod tests {
             &skill(),
             picture(),
             &out,
-            MakeOptions {
-                rounds: 0,
-                repairs: 3,
-            },
+            options(0, 3),
         )?;
         ensure!(
             outcome.passed && outcome.round == Some(0),
@@ -394,10 +547,7 @@ mod tests {
             &skill(),
             picture(),
             &out,
-            MakeOptions {
-                rounds: 2,
-                repairs: 1,
-            },
+            options(2, 1),
         )?;
         ensure!(
             outcome.passed && outcome.round == Some(0),
@@ -444,10 +594,7 @@ mod tests {
             &skill(),
             picture(),
             &out,
-            MakeOptions {
-                rounds: 2,
-                repairs: 1,
-            },
+            options(2, 1),
         )?;
         ensure!(
             outcome.passed && outcome.round == Some(0),
@@ -477,10 +624,7 @@ mod tests {
             &skill(),
             picture(),
             &out,
-            MakeOptions {
-                rounds: 1,
-                repairs: 2,
-            },
+            options(1, 2),
         )?;
         ensure!(
             !outcome.passed && outcome.round.is_none(),
@@ -500,6 +644,232 @@ mod tests {
         ensure!(
             !log.contains("previous scene stands"),
             "round 0 has no previous scene: {log}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn usage_is_summed_into_the_log_and_the_outcome() -> Result<()> {
+        let out = crate::fixture::tempdir("loop-usage")?;
+        let mut author = Fake::new(&[fixture::reply(BROKEN), fixture::reply(fixture::GLSL)]);
+        author.bill = Usage {
+            input: 1_000,
+            output: 250,
+        };
+        let outcome = make(
+            &mut author,
+            &mut FakeChecker,
+            &skill(),
+            picture(),
+            &out,
+            options(0, 3),
+        )?;
+        ensure!(
+            outcome.usage.input == 2_000 && outcome.usage.output == 500,
+            "two answers billed: {:?}",
+            outcome.usage
+        );
+        let log = std::fs::read_to_string(out.join("forge-log.md"))?;
+        ensure!(
+            log.contains("tokens billed: 2000 in, 500 out (2500 in all"),
+            "the bill is in the log: {log}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_existing_scene_refuses_the_run_until_overwrite_and_nothing_is_sent() -> Result<()> {
+        let out = crate::fixture::tempdir("loop-existing")?;
+        std::fs::write(out.join("main.glsl"), "mine")?;
+        let mut author = Fake::new(&[fixture::reply(fixture::GLSL)]);
+        let refused = make(
+            &mut author,
+            &mut FakeChecker,
+            &skill(),
+            picture(),
+            &out,
+            options(0, 1),
+        );
+        ensure!(
+            refused
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("--overwrite")),
+            "the refusal names the flag: {:?}",
+            refused.as_ref().err()
+        );
+        ensure!(
+            author.turns.is_empty(),
+            "nothing was sent, so nothing billed"
+        );
+        ensure!(
+            std::fs::read_to_string(out.join("main.glsl"))? == "mine",
+            "the scene is as it was"
+        );
+        // With the flag the old rounds go first, so two runs do not mix.
+        std::fs::create_dir_all(out.join("rounds").join("7"))?;
+        let outcome = make(
+            &mut author,
+            &mut FakeChecker,
+            &skill(),
+            picture(),
+            &out,
+            MakeOptions {
+                overwrite: true,
+                ..options(0, 1)
+            },
+        )?;
+        ensure!(outcome.passed, "{outcome:?}");
+        ensure!(
+            !out.join("rounds").join("7").exists() && out.join("rounds").join("0").is_dir(),
+            "the old rounds are cleared, the new one written"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_log_is_written_when_the_run_ends_in_an_error() -> Result<()> {
+        // The check passes but its sheet is gone, so reading it for the
+        // critique fails: an I/O error that leaves the loop.
+        struct Failing;
+        impl Checker for Failing {
+            fn check(&mut self, scene: &Path, _out: &Path) -> Result<Verdict> {
+                Ok(Verdict {
+                    compile_error: None,
+                    passed: true,
+                    report: String::new(),
+                    sheet: Some(scene.join("no-such-sheet.png")),
+                })
+            }
+        }
+        let out = crate::fixture::tempdir("loop-error-log")?;
+        let mut author = Fake::new(&[fixture::reply(fixture::GLSL)]);
+        author.bill = Usage {
+            input: 10,
+            output: 5,
+        };
+        let failed = make(
+            &mut author,
+            &mut Failing,
+            &skill(),
+            picture(),
+            &out,
+            options(1, 1),
+        );
+        ensure!(
+            failed
+                .as_ref()
+                .err()
+                .is_some_and(|e| format!("{e:#}").contains("the run failed after 15 tokens")),
+            "the error says what was spent: {:?}",
+            failed.as_ref().err()
+        );
+        let log = std::fs::read_to_string(out.join("forge-log.md"))?;
+        ensure!(
+            log.contains("tokens billed: 10 in, 5 out"),
+            "what was spent is still said: {log}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_token_stop_ends_the_rounds_and_keeps_the_scene() -> Result<()> {
+        let out = crate::fixture::tempdir("loop-token-stop")?;
+        let mut author = Fake::new(&[fixture::reply(fixture::GLSL), fixture::reply(fixture::GLSL)]);
+        author.bill = Usage {
+            input: 600,
+            output: 500,
+        };
+        let outcome = make(
+            &mut author,
+            &mut FakeChecker,
+            &skill(),
+            picture(),
+            &out,
+            MakeOptions {
+                max_tokens: 1_000,
+                ..options(3, 1)
+            },
+        )?;
+        ensure!(
+            author.turns.len() == 1,
+            "no second turn: {}",
+            author.turns.len()
+        );
+        ensure!(outcome.passed && outcome.round == Some(0), "{outcome:?}");
+        ensure!(
+            outcome
+                .log
+                .iter()
+                .any(|line| line.contains("token stop reached")),
+            "the log says so: {:?}",
+            outcome.log
+        );
+        ensure!(out.join("main.glsl").is_file(), "the scene is written");
+        Ok(())
+    }
+
+    #[test]
+    fn rounds_are_clamped() -> Result<()> {
+        let out = crate::fixture::tempdir("loop-clamp")?;
+        // Every answer passes, so the loop would run `rounds` + 1 turns.
+        let replies = vec![fixture::reply(fixture::GLSL); 40];
+        let mut author = Fake::new(&replies);
+        make(
+            &mut author,
+            &mut FakeChecker,
+            &skill(),
+            picture(),
+            &out,
+            options(1_000_000, 0),
+        )?;
+        ensure!(
+            author.turns.len() == usize::try_from(MAX_ROUNDS)? + 1,
+            "clamped to {MAX_ROUNDS} critique rounds: {} turns",
+            author.turns.len()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_checker_that_errors_ends_the_run_with_an_error_and_keeps_the_scene() -> Result<()> {
+        // Round 0 checks fine; the critique round's check fails.
+        struct Lost(u32);
+        impl Checker for Lost {
+            fn check(&mut self, scene: &Path, out: &Path) -> Result<Verdict> {
+                self.0 += 1;
+                if self.0 > 1 {
+                    return Err(anyhow!("the GL context was lost"));
+                }
+                FakeChecker.check(scene, out)
+            }
+        }
+        let out = crate::fixture::tempdir("loop-checker-error")?;
+        let mut author = Fake::new(&[fixture::reply(fixture::GLSL), fixture::reply(fixture::GLSL)]);
+        let failed = make(
+            &mut author,
+            &mut Lost(0),
+            &skill(),
+            picture(),
+            &out,
+            options(2, 1),
+        );
+        ensure!(
+            failed
+                .as_ref()
+                .err()
+                .is_some_and(|e| format!("{e:#}").contains("the GL context was lost")),
+            "the error names the failure: {:?}",
+            failed.as_ref().err()
+        );
+        ensure!(
+            out.join("main.glsl").is_file(),
+            "the scene that stood is kept"
+        );
+        let log = std::fs::read_to_string(out.join("forge-log.md"))?;
+        ensure!(
+            log.contains("the GL context was lost") && log.contains("tokens billed"),
+            "the log says what failed: {log}"
         );
         Ok(())
     }
