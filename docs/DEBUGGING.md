@@ -39,8 +39,8 @@ bug reports. On Windows it also says whether the ANGLE DLLs beside
 `strobe.exe` match the pinned build (D536) and names the ANGLE that
 actually loads, from a hidden ANGLE window's `GL_VERSION` (D544). It lists the
 displays and the MIDI ports too. The probes that can hang in a driver or a
-service (headless GL, the display list, MIDI, the ANGLE window) each run in
-a child process, `strobe --diagnose-probe <name>`, ended at eight seconds
+service (headless GL, native GL, the display list, MIDI, the ANGLE window) each run in
+a child process, `strobe --diagnose-probe <name>`, ended at six seconds
 with a `timed out` row (D955).
 
 ## Environment variables

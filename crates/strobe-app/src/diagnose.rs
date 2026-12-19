@@ -196,6 +196,10 @@ pub fn steps() -> Vec<Step<'static>> {
             probe: Box::new(|| child_probe("gl-headless", CHILD_DEADLINE)),
         },
         Step {
+            name: "gl-native",
+            probe: Box::new(|| child_probe("gl-native", CHILD_DEADLINE)),
+        },
+        Step {
             name: "displays",
             probe: Box::new(|| child_probe("displays", CHILD_DEADLINE)),
         },
@@ -234,13 +238,14 @@ pub fn steps() -> Vec<Step<'static>> {
 /// How long a probe child may run. Five of them can hang in a row and the
 /// package lane gives the whole `--diagnose` sixty seconds, so each gets a
 /// short one: a healthy probe takes well under a second.
-const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// What a probe child prints for `name`: `key=value` rows, one per line.
 /// `strobe --diagnose-probe <name>` runs this and exits.
 pub fn probe_rows(name: &str) -> Option<Rows> {
     Some(match name {
         "gl-headless" => gl_rows(),
+        "gl-native" => gl_native_rows(),
         "displays" => display_rows(),
         "midi" => midi_rows(),
         "angle-loaded" => vec![("angle.loaded".to_string(), angle_loaded())],
@@ -349,6 +354,45 @@ fn run_child(
         return row(format!("the probe ended ({status}) without a row"));
     }
     rows
+}
+
+/// The native window GL facts: a hidden window with the platform's own
+/// driver (WGL on Windows, GLX or EGL elsewhere), desktop 3.3 core, the
+/// context the show uses by default. The headless probe cannot see a
+/// WGL-only driver; this is the row that can (R-14). A hang is the
+/// parent's deadline's problem, which is why it runs in a child.
+fn gl_native_rows() -> Rows {
+    let request = Request {
+        mode: ContextMode::Window,
+        api: Some(Api::DesktopCore33),
+        gl: GlChoice::Only(Backend::Native),
+        tiny: false,
+        window_size: None,
+    };
+    match offscreen::run(&request, |_| {}, |gl, _, _| gl.info()) {
+        Ok(info) => native_rows(Ok(&info.vendor), &info.renderer, &info.version),
+        Err(error) => native_rows(Err(&error.to_string()), "", ""),
+    }
+}
+
+/// The rows for a native probe's outcome: the three GL strings, or why no
+/// 3.3 core context could be made.
+fn native_rows(outcome: Result<&str, &str>, renderer: &str, version: &str) -> Rows {
+    match outcome {
+        Ok(vendor) => vec![
+            (
+                "gl.native".to_string(),
+                "context made (desktop 3.3 core)".to_string(),
+            ),
+            ("gl.native.vendor".to_string(), vendor.to_string()),
+            ("gl.native.renderer".to_string(), renderer.to_string()),
+            ("gl.native.version".to_string(), version.to_string()),
+        ],
+        Err(error) => vec![(
+            "gl.native".to_string(),
+            format!("no desktop 3.3 core context ({error})"),
+        )],
+    }
 }
 
 /// The display list, one row per display, from a winit event loop of its
@@ -823,6 +867,25 @@ mod tests {
         assert!(
             probe_rows("no-such-probe").is_none(),
             "unknown names refused"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_native_probe_says_context_made_or_why_not() -> Result<()> {
+        let made = native_rows(Ok("AMD"), "Radeon RX 580", "3.3.0");
+        assert_eq!(made.len(), 4, "state and three strings: {made:?}");
+        assert!(
+            made.iter()
+                .any(|(k, v)| k == "gl.native.renderer" && v == "Radeon RX 580"),
+            "the renderer: {made:?}"
+        );
+        let failed = native_rows(Err("no pixel format"), "", "");
+        assert!(
+            failed
+                .iter()
+                .any(|(k, v)| k == "gl.native" && v.contains("no pixel format")),
+            "the reason: {failed:?}"
         );
         Ok(())
     }
