@@ -79,7 +79,7 @@ const HOSTS_EVERY: Duration = Duration::from_secs(1);
 
 /// How long a connection taking paint frames (D870) waits on its socket
 /// before it looks for frames to send: at most this much is added to each.
-const PAINT_POLL: Duration = Duration::from_millis(4);
+const PAINT_POLL: Duration = crate::desktop::POLL_ACTIVE;
 
 /// Failed pairing or authentication attempts one connection may make.
 const MAX_FAILURES: u32 = 5;
@@ -452,6 +452,11 @@ struct Session<'a> {
     /// sent paint frames, and polls its socket often enough to send each
     /// as it comes rather than at the next tick.
     paint_open: bool,
+    /// When a changed picture was last sent or a message last came, for
+    /// the idle poll (L-22).
+    active_at: Instant,
+    /// The socket wait now set for a drawn session.
+    polling: Duration,
     paint_out: Vec<crate::desktop::PaintFrame>,
     /// The scene preview last sent (D878), and the buffer it is built in.
     desk_preview_revision: Option<u64>,
@@ -539,6 +544,8 @@ impl<'a> Session<'a> {
             banks_sent: Vec::new(),
             controls_asked: false,
             paint_open: false,
+            active_at: Instant::now(),
+            polling: PAINT_POLL,
             paint_out: Vec::new(),
             desk_preview_revision: None,
             desk_preview_out: Vec::new(),
@@ -629,6 +636,7 @@ impl<'a> Session<'a> {
         match self.reader.read(&mut self.stream) {
             Ok(Some(message)) => {
                 self.heard = Instant::now();
+                self.active_at = self.heard;
                 self.shared.heard(self.conn);
                 if self.spend()? {
                     self.message(message)?;
@@ -647,7 +655,23 @@ impl<'a> Session<'a> {
             }
         }
         self.timers()?;
-        self.push_state()
+        self.push_state()?;
+        self.tune_poll();
+        Ok(())
+    }
+
+    /// A drawn session's socket wait: short while pictures or messages
+    /// move, longer once they have not for half a second (L-22, D945). The
+    /// wait is only how long a frame the app published sits before this
+    /// thread sends it; a message from the controller ends it at once.
+    fn tune_poll(&mut self) {
+        if !self.paint_open {
+            return;
+        }
+        let want = crate::desktop::poll_for(self.active_at.elapsed());
+        if want != self.polling && self.stream.set_read_timeout(Some(want)).is_ok() {
+            self.polling = want;
+        }
     }
 
     /// Takes one token from the bucket. A paired client over its rate gets
@@ -1230,6 +1254,9 @@ impl<'a> Session<'a> {
                 result = Err(self.write_failed("a paint frame", &error));
                 break;
             }
+            if frame.bytes.len() > crate::desktop::KEEPALIVE_BYTES {
+                self.active_at = Instant::now();
+            }
             self.desktop_revision = Some(frame.revision);
         }
         frames.clear();
@@ -1469,6 +1496,8 @@ impl<'a> Session<'a> {
                     self.paint_open = true;
                     // A frame waits at most this long for the socket poll
                     // that sends it; the tick's 100 ms was most of the lag.
+                    self.active_at = Instant::now();
+                    self.polling = PAINT_POLL;
                     if let Err(error) = self.stream.set_read_timeout(Some(PAINT_POLL)) {
                         log::debug!("remote: {}: poll interval not set: {error}", self.peer);
                     }

@@ -511,6 +511,13 @@ computer on the network can ask, so only approve one you recognise. Four
 requests can wait at once, one per address, and an address you deny waits
 30 seconds before it may ask again.
 
+Text is sharpest when both computers use the same display scale (for
+example both at 100 %). The controller draws the host's window from the
+host's own text rendering, so with different scales (a 4K host at 150 % and a
+1080p controller at 100 %) the picture is the right size but its text is
+softer. The host's mouse cursor (an I-beam over a text field, resize arrows
+over a splitter) is shown over the picture.
+
 The host's entire Strobe control window replaces the controller's local UI.
 Click in the image to focus it, then use its controls, keyboard shortcuts,
 editor, playlist, presets and file operations as usual. All edits, imports

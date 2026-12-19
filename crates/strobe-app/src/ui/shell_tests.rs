@@ -2594,6 +2594,39 @@ fn the_palette_opens_the_connect_form_from_its_own_entry() -> Result<()> {
 }
 
 #[test]
+fn a_waiting_pairing_request_is_a_notice_in_perform_and_not_doubled_in_settings() -> Result<()> {
+    let perform = Scenario {
+        lan: true,
+        panes: &[],
+        ..BASE
+    };
+    let drawn = draw(perform, (1440.0, 900.0), 20)?;
+    let rows: Vec<String> = texts(&drawn).into_iter().map(|(_, line, _)| line).collect();
+    assert!(
+        rows.iter()
+            .any(|line| line.contains("Android at 192.168.1.31") && line.contains("New device")),
+        "the request is named in Perform (L-17): {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|line| line == "Open") && rows.iter().any(|line| line == "Deny"),
+        "with Open and Deny: {rows:?}"
+    );
+    let settings = Scenario {
+        lan: true,
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let drawn = draw(settings, (1440.0, 900.0), 20)?;
+    let rows: Vec<String> = texts(&drawn).into_iter().map(|(_, line, _)| line).collect();
+    let asking = rows
+        .iter()
+        .filter(|line| line.contains("Android at 192.168.1.31"))
+        .count();
+    assert_eq!(asking, 1, "the Remote page shows it once: {rows:?}");
+    Ok(())
+}
+
+#[test]
 fn the_connect_form_is_its_own_section_with_a_hint_not_a_value() -> Result<()> {
     let scenario = Scenario {
         lan: true,
@@ -2712,7 +2745,7 @@ fn every_row_settings_search_finds_is_drawn_on_its_page() -> Result<()> {
             panes: &[Pane::Settings],
             ..BASE
         };
-        let drawn = draw(scenario, (1600.0, 3200.0), 4)?;
+        let drawn = draw(scenario, (1600.0, 3600.0), 4)?;
         let lines: Vec<String> = texts(&drawn)
             .into_iter()
             .map(|(_, line, _)| line.trim().to_string())

@@ -707,6 +707,15 @@ impl Lan {
         self.app_end.as_ref().is_some_and(AppEnd::preview_wanted)
     }
 
+    /// The show revisions at which the cues and the favourite slots last
+    /// changed (L-16).
+    pub fn show_sections(&self) -> strobe_remote::bridge::ShowSections {
+        self.app_end
+            .as_ref()
+            .map(AppEnd::show_sections)
+            .unwrap_or_default()
+    }
+
     /// Publishes the show's lists (D763); sent only if they changed.
     pub fn publish_show(&self, lists: strobe_remote::show::ShowLists) {
         if let Some(app_end) = self.app_end.as_ref() {

@@ -1746,6 +1746,12 @@ impl Controller {
         );
         self.sync_preview(ui);
         self.canvas.paint(ui.painter(), rect);
+        // The host's own cursor over its picture: an I-beam over a text
+        // field, resize arrows over a splitter (L-22). Rows drawn here set
+        // theirs after it.
+        if ready && response.hovered() {
+            ui.ctx().set_cursor_icon(self.canvas.cursor());
+        }
         if !ready {
             self.local_drag = false;
             ui.painter()
@@ -2404,6 +2410,10 @@ fn control(
     let mut fence: Option<u64> = None;
     // The link meter (D871), started again once the host accepts us.
     let mut link = meter::Meter::new(Instant::now(), 0);
+    // When a changed picture last came or input last left, and the socket
+    // wait set now (L-22, D945): a quiet session waits longer.
+    let mut active = Instant::now();
+    let mut polling = DRAWN_POLL;
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if authenticated && now.duration_since(last_frame) > Duration::from_secs(3) && !paused {
@@ -2434,6 +2444,9 @@ fn control(
                 last_frame = heard;
                 paused = false;
                 link.frame(heard);
+                if body.len() > strobe_remote::desktop::KEEPALIVE_BYTES {
+                    active = heard;
+                }
                 drawing.take(&mut connection, view, revision, &body)?;
                 *pictured = true;
                 // Not a message: the input below still goes this loop.
@@ -2825,6 +2838,7 @@ fn control(
                     last_input = Some(now);
                 }
                 link.input_sent(now);
+                active = now;
                 // A host that sends its controls also takes input faster
                 // from the desktop holding its lease (D513); an older one
                 // keeps every client to ten messages a second.
@@ -2859,6 +2873,13 @@ fn control(
             pings += 1;
             next_ping = now + Duration::from_secs(5);
         }
+        if drawing.seen {
+            let want = strobe_remote::desktop::poll_for(now.saturating_duration_since(active));
+            if want != polling {
+                connection.set_poll(want)?;
+                polling = want;
+            }
+        }
     }
     Ok(())
 }
@@ -2878,7 +2899,7 @@ const SEND_DRAWN: Duration = Duration::from_millis(16);
 
 /// How long the worker waits on the socket once drawing data flows: a
 /// short wait, so input queued here is not held behind an idle read.
-const DRAWN_POLL: Duration = Duration::from_millis(4);
+const DRAWN_POLL: Duration = strobe_remote::desktop::POLL_ACTIVE;
 
 /// How many decoded frames may wait for the viewer before the worker gives
 /// up on them and asks for a whole one: a viewer this far behind is not

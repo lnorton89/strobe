@@ -31,6 +31,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 use strobe_io::MacroSet;
+use strobe_remote::bridge::ShowSections;
 use strobe_remote::show::{Act, Cue, MacroButton, SceneItem, ShowLists};
 use strobe_scene::preset::FavSlots;
 
@@ -191,6 +192,9 @@ pub struct ActContext<'a> {
     pub favs: &'a FavSlots,
     /// The performance macros.
     pub macros: &'a MacroSet,
+    /// The show revisions at which the cues and the favourite slots last
+    /// changed (L-16).
+    pub sections: ShowSections,
 }
 
 /// What to do with an act.
@@ -216,10 +220,16 @@ fn still_named(sent: &Option<String>, now: &str) -> bool {
 /// Why `act` cannot run now, or what to run. The reasons say what to do.
 pub fn act_check(act: &Act, now: ActContext<'_>) -> ActPlan {
     match act {
-        Act::Cue { index, name } => match now.show {
+        Act::Cue { index, name, rev } => match now.show {
             None => ActPlan::Refuse("needs a playlist; load one on the desktop"),
             Some((_, false)) => ActPlan::Refuse("the playlist is still preparing"),
             Some((show, true)) => match show.rows().get(*index as usize) {
+                // A name alone passes a stale index when a scene repeats
+                // (L-16): the revision the phone saw must not predate the
+                // last change to the cues.
+                Some(_) if rev.is_some_and(|seen| seen < now.sections.cues) => {
+                    ActPlan::Refuse("the playlist changed; look again and pick the cue")
+                }
                 Some(row) if still_named(name, &row.scene) => {
                     ActPlan::Run(Action::JumpToCue(*index as usize))
                 }
@@ -239,7 +249,10 @@ pub fn act_check(act: &Act, now: ActContext<'_>) -> ActPlan {
             Some(names) if names.contains(name) => ActPlan::Run(Action::RecallPreset(name.clone())),
             Some(_) => ActPlan::Refuse("the playing scene has no preset by that name"),
         },
-        Act::Fav { slot } if now.favs.get(*slot as usize).is_some() => {
+        Act::Fav { rev, .. } if rev.is_some_and(|seen| seen < now.sections.favs) => {
+            ActPlan::Refuse("the favourites changed; look again and pick the slot")
+        }
+        Act::Fav { slot, .. } if now.favs.get(*slot as usize).is_some() => {
             ActPlan::Run(Action::RecallFav(*slot as usize))
         }
         Act::Fav { .. } => ActPlan::Refuse("that favourite slot is empty"),
@@ -280,7 +293,74 @@ mod tests {
             presets,
             favs,
             macros,
+            sections: ShowSections::default(),
         }
+    }
+
+    /// A playlist of `names` over an empty library: its rows exist, nothing
+    /// is compiled.
+    fn show_of(names: &[&str]) -> Show {
+        use strobe_playlist::{Cue as PlaylistCue, Playlist, SceneRef, Section};
+        let mut playlist = Playlist::new("tonight");
+        let mut section = Section::new("all");
+        for name in names {
+            section
+                .cues
+                .push(PlaylistCue::new(SceneRef::Library((*name).to_string())));
+        }
+        playlist.sections.push(section);
+        let library = crate::library::Library {
+            dir: std::path::PathBuf::from("no-library"),
+            folders: Vec::new(),
+            entries: Vec::new(),
+        };
+        Show::new(None, playlist, &library, None, None)
+    }
+
+    #[test]
+    fn a_cue_act_from_before_a_removed_cue_is_refused_though_the_name_matches() {
+        // The phone saw [A, A, A] and tapped the second A (index 1).
+        // Cue 0 was removed since: index 1 is still named A, but it is the
+        // cue that was third.
+        let after = show_of(&["A", "A"]);
+        let favs = FavSlots::default();
+        let macros = MacroSet::default();
+        let mut now = context(&favs, &macros, None, &[]);
+        now.show = Some((&after, true));
+        let tap = Act::Cue {
+            index: 1,
+            name: Some("A".into()),
+            rev: Some(4),
+        };
+        assert_eq!(
+            act_check(&tap, now),
+            ActPlan::Run(Action::JumpToCue(1)),
+            "the cues have not changed since revision 4: the name check passes"
+        );
+        now.sections = ShowSections { cues: 5, favs: 0 };
+        assert!(
+            matches!(act_check(&tap, now), ActPlan::Refuse(reason) if reason.contains("changed")),
+            "the cues changed at revision 5, after the phone's 4"
+        );
+        let old_page = Act::Cue {
+            index: 1,
+            name: Some("A".into()),
+            rev: None,
+        };
+        assert_eq!(
+            act_check(&old_page, now),
+            ActPlan::Run(Action::JumpToCue(1)),
+            "a page that sends no revision keeps the name check alone"
+        );
+        let slot = Act::Fav {
+            slot: 0,
+            rev: Some(1),
+        };
+        now.sections = ShowSections { cues: 0, favs: 2 };
+        assert!(
+            matches!(act_check(&slot, now), ActPlan::Refuse(_)),
+            "a favourite act from before the slots changed"
+        );
     }
 
     #[test]
@@ -311,7 +391,8 @@ mod tests {
             act_check(
                 &Act::Cue {
                     index: 0,
-                    name: None
+                    name: None,
+                    rev: None
                 },
                 now
             ),
@@ -389,12 +470,15 @@ mod tests {
             "one it has not"
         );
         assert_eq!(
-            act_check(&Act::Fav { slot: 1 }, now),
+            act_check(&Act::Fav { slot: 1, rev: None }, now),
             ActPlan::Run(Action::RecallFav(1)),
             "a filled slot"
         );
         assert!(
-            matches!(act_check(&Act::Fav { slot: 0 }, now), ActPlan::Refuse(_)),
+            matches!(
+                act_check(&Act::Fav { slot: 0, rev: None }, now),
+                ActPlan::Refuse(_)
+            ),
             "an empty one"
         );
         assert_eq!(

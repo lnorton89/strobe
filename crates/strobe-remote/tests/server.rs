@@ -334,6 +334,8 @@ fn status(response: &str) -> u16 {
 #[derive(Debug, PartialEq)]
 enum Frame {
     Text(String),
+    /// A binary message: a paint frame or a scene preview.
+    Binary(Vec<u8>),
     Close(u16),
     Pong,
     /// The socket closed with no close frame.
@@ -343,6 +345,8 @@ enum Frame {
 struct Ws {
     stream: TcpStream,
     buffer: Vec<u8>,
+    /// How long to wait after every read of 4 KiB: a reader on a slow link.
+    pause: Duration,
 }
 
 /// The handshake a browser sends, with `host` and `origin` as given.
@@ -385,6 +389,7 @@ fn open_as(addr: SocketAddr, host: &str, origin: Option<&str>) -> Result<Ws> {
     Ok(Ws {
         stream,
         buffer: Vec::new(),
+        pause: Duration::ZERO,
     })
 }
 
@@ -438,6 +443,9 @@ impl Ws {
             }
             self.buffer
                 .extend_from_slice(chunk.get(..read).unwrap_or_default());
+            if !self.pause.is_zero() {
+                std::thread::sleep(self.pause);
+            }
         }
         Ok(true)
     }
@@ -471,6 +479,7 @@ impl Ws {
         let payload: Vec<u8> = self.buffer.drain(..at + len).skip(at).collect();
         Ok(match b0 & 0x0f {
             0x1 => Frame::Text(String::from_utf8(payload)?),
+            0x2 => Frame::Binary(payload),
             0x8 => Frame::Close(
                 payload
                     .get(..2)
@@ -485,7 +494,7 @@ impl Ws {
     fn json(&mut self) -> Result<Value> {
         match self.recv()? {
             Frame::Text(text) => Ok(serde_json::from_str(&text)?),
-            other @ (Frame::Close(_) | Frame::Pong | Frame::Eof) => {
+            other @ (Frame::Binary(_) | Frame::Close(_) | Frame::Pong | Frame::Eof) => {
                 bail!("expected a message, got {other:?}")
             }
         }
@@ -508,7 +517,7 @@ impl Ws {
             match self.recv()? {
                 Frame::Close(code) => return Ok(code),
                 Frame::Eof => return Ok(0),
-                Frame::Text(_) | Frame::Pong => {}
+                Frame::Text(_) | Frame::Binary(_) | Frame::Pong => {}
             }
         }
         bail!("the server never closed")
@@ -2076,7 +2085,7 @@ fn a_flood_is_cut_off() -> Result<()> {
     let code = loop {
         match ws.recv()? {
             Frame::Text(text) if text.contains("\"busy\"") => busy = true,
-            Frame::Text(_) | Frame::Pong => {}
+            Frame::Text(_) | Frame::Binary(_) | Frame::Pong => {}
             Frame::Close(code) => break code,
             Frame::Eof => break 0,
         }
@@ -2266,6 +2275,86 @@ fn a_client_that_stops_reading_is_dropped_not_buffered() -> Result<()> {
         logged().contains("is not reading; dropped"),
         "the log says why"
     );
+    Ok(())
+}
+
+#[test]
+fn a_slow_reader_keeps_its_session_and_loses_only_preview_frames() -> Result<()> {
+    use strobe_remote::desktop::{PREVIEW_MAGIC, read_preview};
+    // L-20: the scene preview is one slot the encoder overwrites. A reader
+    // that takes under a megabyte a second cannot keep up with 400 KiB
+    // pictures every 25 ms, and must lose pictures, not its connection.
+    let rig = rig_with(
+        Limits {
+            write_timeout: Duration::from_secs(10),
+            ..limits()
+        },
+        Clients::in_memory(),
+    )?;
+    rig.desktop.enable(true);
+    let (_, _, mut ws) = pair_as(&rig, true)?;
+    ws.send(&json!({"type":"desktop_open"}))?;
+    eventually("the lease", || rig.desktop.active())?;
+    ws.send(&json!({"type":"desktop_paint_open"}))?;
+    ws.send(&json!({"type":"desktop_preview","on":true}))?;
+    ws.pause = Duration::from_millis(5);
+    const PICTURES: u8 = 40;
+    let publisher = {
+        let desktop = rig.desktop.clone();
+        std::thread::spawn(move || {
+            let mut accepted = 0_u32;
+            for n in 0..PICTURES {
+                // JPEG start bytes, the picture's number, then filler.
+                let mut jpeg = vec![n; 400 * 1024];
+                jpeg[0] = 0xFF;
+                jpeg[1] = 0xD8;
+                // The encoder may not have the preview wanted yet.
+                if desktop.publish_preview(&jpeg) {
+                    accepted += 1;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            accepted
+        })
+    };
+    let mut received: Vec<(u64, u8)> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        ensure!(Instant::now() < until, "the last picture never arrived");
+        match ws.recv()? {
+            Frame::Binary(bytes) if bytes.starts_with(&PREVIEW_MAGIC) => {
+                let (revision, jpeg) = read_preview(&bytes).context("a well-formed preview")?;
+                let marker = jpeg.get(2).copied().unwrap_or_default();
+                received.push((revision, marker));
+                if marker == PICTURES - 1 {
+                    break;
+                }
+            }
+            Frame::Binary(_) | Frame::Text(_) | Frame::Pong => {}
+            Frame::Close(code) => bail!("the host closed a slow reader: {code}"),
+            Frame::Eof => bail!("the host dropped a slow reader"),
+        }
+    }
+    let accepted = publisher
+        .join()
+        .map_err(|_| anyhow!("the publisher panicked"))?;
+    ensure!(accepted >= 20, "only {accepted} pictures were taken");
+    assert!(
+        received.len() < accepted as usize,
+        "a slow reader loses pictures: {} of {accepted}",
+        received.len()
+    );
+    assert!(
+        received.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "the pictures that came are in order: {received:?}"
+    );
+    assert_eq!(
+        received.last().map(|(_, marker)| *marker),
+        Some(PICTURES - 1),
+        "and the newest is among them"
+    );
+    assert_eq!(rig.server.connections().len(), 1, "the session is still up");
+    assert!(rig.desktop.active(), "and still holds the lease");
     Ok(())
 }
 

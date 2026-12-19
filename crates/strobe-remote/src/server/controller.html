@@ -805,6 +805,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   var lists = { playlist: null, cues: [], scenes: [], presets: [], favs: [], macros: [] };
   var now = { cue: null, scene: null, preset: null, progress: null, bpm: null, level: 0, meta: {} };
   var armed = { cues: -1, scenes: -1 };
+  var hasLists = false;
   // Scene pictures (D767): by index into the scene list, a data URL or null
   // for none; which were asked and when; and the list they belong to.
   var THUMB_BATCH = 24;
@@ -1184,6 +1185,8 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   function renderLists(message) {
     if (typeof message.revision !== "number" || message.revision <= showRevision || !message.show) { return; }
     showRevision = message.revision;
+    var before = hasLists ? lists : null;
+    hasLists = true;
     lists = message.show;
     var key = lists.scenes.map(function (scene) { return scene.name + (scene.picture ? "+" : "-"); }).join("\n");
     if (key !== thumbKey) {
@@ -1193,11 +1196,39 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       byName = new Map();
       lists.scenes.forEach(function (scene, i) { if (!byName.has(scene.name)) { byName.set(scene.name, i); } });
     }
-    armed.cues = -1;
-    armed.scenes = -1;
-    drawCues();
-    drawScenes();
-    drawPads();
+    // Only the section that changed is drawn again (L-16): a preset change
+    // leaves the grid, the cue list and the armed row where the thumb left
+    // them. An armed row stays armed while it names the same scene.
+    var first = !before;
+    var same = function (a, b) { return JSON.stringify(a) === JSON.stringify(b); };
+    var scenesChanged = first || !same(before.scenes, lists.scenes);
+    var cuesChanged = scenesChanged || !same([before.playlist, before.cues], [lists.playlist, lists.cues]);
+    var padsChanged = scenesChanged || !same([before.favs, before.macros], [lists.favs, lists.macros]);
+    var presetsChanged = first || !same(before.presets, lists.presets);
+    var armedName = {
+      cues: armed.cues >= 0 && before && before.cues[armed.cues] ? before.cues[armed.cues].scene : null,
+      scenes: armed.scenes >= 0 && before && before.scenes[armed.scenes] ? before.scenes[armed.scenes].name : null
+    };
+    if (cuesChanged) { drawCues(first); keepArmed("cues", armedName.cues, lists.cues.map(function (c) { return c.scene; })); }
+    if (scenesChanged) { drawScenes(first); keepArmed("scenes", armedName.scenes, lists.scenes.map(function (c) { return c.name; })); }
+    if (padsChanged) { drawPads(); } else if (presetsChanged) { drawPresets(); }
+  }
+
+  // Arms the row of the same scene again after its list was drawn again:
+  // the same index if it still names `name`, else wherever `name` moved to
+  // when it is unique, else nothing.
+  function keepArmed(kind, name, names) {
+    var index = -1;
+    if (name !== null) {
+      var at = armed[kind];
+      if (names[at] === name) { index = at; }
+      else if (names.indexOf(name) >= 0 && names.indexOf(name) === names.lastIndexOf(name)) { index = names.indexOf(name); }
+    }
+    armed[kind] = index;
+    var rows = document.querySelectorAll("#" + kind + " [data-index]");
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].setAttribute("data-armed", Number(rows[i].getAttribute("data-index")) === index ? "true" : "false");
+    }
   }
 
   function renderLive(message) {
@@ -1344,8 +1375,9 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     return li;
   }
 
-  function drawCues() {
+  function drawCues(scroll) {
     var list = $("cues");
+    var held = holdScroll(list);
     clear(list);
     $("playlist-name").textContent = lists.playlist || "No playlist";
     $("cue-count").textContent = lists.cues.length ? lists.cues.length + " cues" : "";
@@ -1365,7 +1397,8 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       }
       list.appendChild(row("cues", i, cue.scene, cue.length_ms == null ? "open" : minutes(cue.length_ms), "Jump"));
     });
-    markCurrent("cues", now.cue, true);
+    markCurrent("cues", now.cue, scroll);
+    held();
   }
 
   function tile(index, scene) {
@@ -1390,8 +1423,9 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     return li;
   }
 
-  function drawScenes() {
+  function drawScenes(scroll) {
     var list = $("scenes");
+    var held = holdScroll(list);
     if (seen) { seen.disconnect(); }
     clear(list);
     var query = $("scene-search").value.trim().toLowerCase();
@@ -1413,7 +1447,20 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       empty.textContent = query ? "No scene matches." : "The library is empty.";
       list.appendChild(empty);
     }
-    markCurrent("scenes", now.scene, !query);
+    markCurrent("scenes", now.scene, scroll && !query);
+    held();
+  }
+
+  // Remembers where `list` and the box that scrolls it are, and returns
+  // what puts them back after the list is drawn again.
+  function holdScroll(list) {
+    var box = list.parentNode;
+    var top = list.scrollTop;
+    var outer = box ? box.scrollTop : 0;
+    return function () {
+      list.scrollTop = top;
+      if (box) { box.scrollTop = outer; }
+    };
   }
 
   function markCurrent(kind, index, scroll) {
@@ -1737,7 +1784,10 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     thumbKey = "";
     resetThumbs();
     byName = new Map();
-    drawCues(); drawScenes(); drawPads();
+    armed.cues = -1;
+    armed.scenes = -1;
+    hasLists = false;
+    drawCues(true); drawScenes(true); drawPads();
     $("preview").hidden = true;
     $("preview-empty").hidden = false;
     $("preview-empty").textContent = "No preview";
@@ -1775,12 +1825,14 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       var named = kind === "cues" ? (seen && seen.scene) : (seen && seen.name);
       var order = { kind: kind === "cues" ? "cue" : "scene", index: index };
       if (named) { order.name = named; }
+      // The host refuses a cue from before the cue list last changed.
+      if (kind === "cues") { order.rev = showRevision; }
       if (act(order)) { buzz(); }
       arm(kind, -1);
       return;
     }
     var fav = t.closest("button[data-fav]");
-    if (fav && !fav.disabled) { buzz(); act({ kind: "fav", slot: Number(fav.getAttribute("data-fav")) }); return; }
+    if (fav && !fav.disabled) { buzz(); act({ kind: "fav", slot: Number(fav.getAttribute("data-fav")), rev: showRevision }); return; }
     var preset = t.closest("button[data-preset]");
     if (preset) { buzz(); act({ kind: "preset", name: preset.getAttribute("data-preset") }); return; }
   });
@@ -1808,7 +1860,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   document.addEventListener("pointercancel", releaseMacro);
   document.addEventListener("contextmenu", function (event) { if (event.target && event.target.closest && event.target.closest("button")) { event.preventDefault(); } });
 
-  $("scene-search").addEventListener("input", function () { armed.scenes = -1; drawScenes(); });
+  $("scene-search").addEventListener("input", function () { armed.scenes = -1; drawScenes(true); });
   $("host").addEventListener("click", openPicker);
   $("picker-close").addEventListener("click", closePicker);
   $("picker-back").addEventListener("click", closePicker);
