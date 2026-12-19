@@ -349,6 +349,8 @@ fn category_name(category: Category) -> &'static str {
 fn unavailable(command: CommandId, availability: Availability) -> Option<&'static str> {
     match command {
         CommandId::ToggleHold
+        | CommandId::HoldOn
+        | CommandId::HoldOff
         | CommandId::ExtendCue
         | CommandId::RestartCue
         | CommandId::SkipSection
@@ -362,6 +364,8 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         CommandId::GenerateControls if !availability.playing => Some("no scene playing"),
         CommandId::GenerateControls if availability.generating => Some("already measuring"),
         CommandId::ToggleHold
+        | CommandId::HoldOn
+        | CommandId::HoldOff
         | CommandId::ExtendCue
         | CommandId::RestartCue
         | CommandId::SkipSection

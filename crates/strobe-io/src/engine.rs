@@ -258,7 +258,10 @@ impl Engine {
     }
 
     fn capture(&mut self, source: &Source, signal: Signal) -> Outcome {
-        let learnable = matches!(signal, Signal::Analog(_) | Signal::Button(true));
+        let learnable = matches!(
+            signal,
+            Signal::Analog(_) | Signal::Button(true) | Signal::Struck(_) | Signal::Delta(_)
+        );
         let Some(armed) = self.learn.clone() else {
             return Outcome::Ignored;
         };
@@ -294,6 +297,61 @@ impl Engine {
             return Outcome::Conflict;
         }
         Outcome::Learned(self.bind(armed, source.clone()))
+    }
+
+    /// The mappings that are endless encoders, as the hub needs to know
+    /// them: device, channel, controller and encoding (D942).
+    fn encoders(&self) -> impl Iterator<Item = (&Option<String>, u8, u8, crate::mapping::Encoder)> {
+        self.mappings
+            .iter()
+            .filter(|m| m.enabled && m.encoder.is_relative() && !m.wide)
+            .filter_map(|m| match &m.source {
+                Source::MidiCc {
+                    device,
+                    channel,
+                    controller,
+                } => Some((device, *channel, *controller, m.encoder)),
+                Source::MidiNote { .. }
+                | Source::MidiPitchBend { .. }
+                | Source::MidiPressure { .. }
+                | Source::MidiKeyPressure { .. }
+                | Source::MidiProgram { .. }
+                | Source::Osc { .. } => None,
+            })
+    }
+
+    /// The controllers mapped as endless encoders, for
+    /// [`crate::Hub::set_relative`]: the hub sums their clicks (D942).
+    pub fn relative_sources(&self) -> Vec<crate::hub::RelativeCc> {
+        self.encoders()
+            .map(
+                |(device, channel, controller, encoder)| crate::hub::RelativeCc {
+                    device: device.clone(),
+                    channel,
+                    controller,
+                    encoder,
+                },
+            )
+            .collect()
+    }
+
+    /// Whether `current` already is [`Self::relative_sources`], found
+    /// without building it (the app asks every frame).
+    pub fn relative_in_sync(&self, current: &[crate::hub::RelativeCc]) -> bool {
+        let mut left = current.iter();
+        for (device, channel, controller, encoder) in self.encoders() {
+            let Some(entry) = left.next() else {
+                return false;
+            };
+            if entry.device != *device
+                || entry.channel != channel
+                || entry.controller != controller
+                || entry.encoder != encoder
+            {
+                return false;
+            }
+        }
+        left.next().is_none()
     }
 
     // ------------------------------------------------------------ marks
@@ -444,9 +502,12 @@ impl Engine {
         let mut waiting = false;
         let mut unavailable: Option<String> = None;
         for mapping in &mut self.mappings {
-            if !mapping.enabled || !mapping.source.matches(source) {
+            if !mapping.enabled {
                 continue;
             }
+            let Some(signal) = mapping.incoming(source, signal) else {
+                continue;
+            };
             matched = true;
             let cfg = mapping.cfg();
             let result = match flatten(&mapping.target, &self.macros) {
@@ -585,6 +646,12 @@ fn drive_control(
     };
     let kind = def.kind;
     let options = def.values.len().max(1);
+    // A key struck with a velocity is a press to anything not in velocity
+    // mode (the mapping already turned it into a position if it was).
+    let signal = match signal {
+        Signal::Struck(_) => Signal::Button(true),
+        Signal::Analog(_) | Signal::Button(_) | Signal::Delta(_) => signal,
+    };
     let edge = runtime.edge(signal, cfg.threshold);
     match kind {
         ControlKind::Bang(_) => {
@@ -596,7 +663,9 @@ fn drive_control(
             }
         }
         ControlKind::Toggle { .. } => {
-            if matches!(signal, Signal::Button(_)) && cfg.button == ButtonMode::Toggle {
+            if matches!(signal, Signal::Button(_) | Signal::Delta(_))
+                && cfg.button == ButtonMode::Toggle
+            {
                 if edge.pressed {
                     bank.press(index);
                     return Drive::Applied;
@@ -612,12 +681,22 @@ fn drive_control(
             }
         }
         ControlKind::Dropdown { .. } => match signal {
+            Signal::Delta(clicks) => {
+                // Each click moves to the next option or the one before.
+                let current = bank
+                    .target(index)
+                    .map_or(0, |target| target[0].round().max(0.0) as i64);
+                let moved = current + clicks.round() as i64;
+                let next = moved.rem_euclid(options as i64);
+                bank.set(index, Some(0), &[next as f32]);
+                Drive::Applied
+            }
             Signal::Analog(x) => {
                 let value = cfg.shape(x, outer);
                 bank.set_normalized(index, Some(0), &[value]);
                 Drive::Applied
             }
-            Signal::Button(_) => {
+            Signal::Button(_) | Signal::Struck(_) => {
                 if !edge.pressed {
                     return Drive::Idle;
                 }
@@ -633,8 +712,12 @@ fn drive_control(
         | ControlKind::Knob(_)
         | ControlKind::Xy(_)
         | ControlKind::Color { .. } => {
+            if let Signal::Delta(clicks) = signal {
+                return nudge(cfg, flat, bank, found, clicks);
+            }
             let (travel, continuous) = match signal {
                 Signal::Analog(x) => (x, true),
+                Signal::Delta(_) | Signal::Struck(_) => return Drive::Idle,
                 Signal::Button(_) => {
                     if cfg.button == ButtonMode::Toggle {
                         if !edge.pressed {
@@ -683,6 +766,43 @@ fn drive_control(
             Drive::Applied
         }
     }
+}
+
+/// Moves a continuous control by `clicks` of an encoder: each is
+/// [`Cfg::step`] of its reach, towards the other end when the mapping is
+/// inverted, and never out of the part of the range the mapping can reach
+/// (D942). The control's own position is the start, so there is nothing to
+/// pick up.
+fn nudge(
+    cfg: &Cfg,
+    flat: Flat<'_>,
+    bank: &mut ControlBank,
+    found: ControlRef,
+    clicks: f32,
+) -> Drive {
+    let component = found.component.unwrap_or(0);
+    let Some(current) = bank
+        .defs()
+        .get(found.index)
+        .zip(bank.target(found.index))
+        .map(|(def, target)| {
+            def.normalize(component, target.get(component).copied().unwrap_or(0.0))
+        })
+    else {
+        return Drive::Idle;
+    };
+    let outer = flat.range;
+    let (a, b) = (cfg.shape(0.0, outer), cfg.shape(1.0, outer));
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    let direction = if cfg.invert { -1.0 } else { 1.0 };
+    let value = (current + direction * clicks * cfg.step).clamp(low, high);
+    match flat.glide {
+        Some(seconds) => {
+            bank.set_normalized_gliding(found.index, found.component, &[value], seconds)
+        }
+        None => bank.set_normalized(found.index, found.component, &[value]),
+    }
+    Drive::Applied
 }
 
 #[cfg(test)]
@@ -800,6 +920,192 @@ mod tests {
         );
         rig.cc(7, 0);
         assert!(near(rig.value("speed")?, 0.0), "bottom");
+        Ok(())
+    }
+
+    #[test]
+    fn ten_clicks_of_an_encoder_in_one_frame_move_a_slider_ten_steps() -> Result<()> {
+        let mut rig = Rig::new()?;
+        let m = rig.map(16, Target::control("speed"));
+        m.encoder = crate::mapping::Encoder::TwosComplement;
+        m.step = 0.02;
+        let source = Source::MidiCc {
+            device: Some("knob".into()),
+            channel: 1,
+            controller: 16,
+        };
+        // As the hub hands them over: ten clicks summed into one message.
+        assert_eq!(
+            rig.send(source.clone(), Signal::Delta(10.0)),
+            Outcome::Applied(1),
+            "the summed clicks"
+        );
+        assert!(
+            near(rig.value("speed")?, 7.0),
+            "5 + ten steps of 0.02 of 10: {}",
+            rig.value("speed")?
+        );
+        // And as ten raw messages, which the mapping decodes itself.
+        let mut raw = Rig::new()?;
+        let m = raw.map(16, Target::control("speed"));
+        m.encoder = crate::mapping::Encoder::TwosComplement;
+        m.step = 0.02;
+        for _ in 0..10 {
+            raw.cc(16, 1);
+        }
+        assert!(
+            near(raw.value("speed")?, 7.0),
+            "ten +1 messages: {}",
+            raw.value("speed")?
+        );
+        raw.cc(16, 127);
+        assert!(
+            near(raw.value("speed")?, 6.8),
+            "127 is one click back: {}",
+            raw.value("speed")?
+        );
+        for _ in 0..100 {
+            raw.cc(16, 1);
+        }
+        assert!(
+            near(raw.value("speed")?, 10.0),
+            "the end stops it: {}",
+            raw.value("speed")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_three_encoder_encodings_read_their_clicks() {
+        use crate::mapping::Encoder::{Absolute, BinaryOffset, SignBit, TwosComplement};
+        for (encoder, value, clicks) in [
+            (TwosComplement, 1, 1),
+            (TwosComplement, 127, -1),
+            (TwosComplement, 126, -2),
+            (SignBit, 1, 1),
+            (SignBit, 65, -1),
+            (SignBit, 67, -3),
+            (BinaryOffset, 65, 1),
+            (BinaryOffset, 63, -1),
+            (BinaryOffset, 64, 0),
+            (Absolute, 5, 0),
+        ] {
+            assert_eq!(encoder.decode(value), clicks, "{encoder:?} {value}");
+        }
+    }
+
+    #[test]
+    fn a_fourteen_bit_pair_reads_as_one_value() -> Result<()> {
+        let mut rig = Rig::new()?;
+        let m = rig.map(1, Target::control("speed"));
+        m.wide = true;
+        m.takeover = Takeover::Jump;
+        rig.cc(33, 127);
+        rig.cc(1, 64);
+        let want = f32::from((64_u16 << 7) | 127) / 16383.0 * 10.0;
+        assert!(
+            (rig.value("speed")? - want).abs() < 0.001,
+            "CC1=64 with CC33=127: {} vs {want}",
+            rig.value("speed")?
+        );
+        rig.cc(33, 0);
+        assert!(
+            (rig.value("speed")? - f32::from(64_u16 << 7) / 16383.0 * 10.0).abs() < 0.001,
+            "a new least byte moves it a little: {}",
+            rig.value("speed")?
+        );
+        assert_eq!(
+            rig.cc(34, 5),
+            Outcome::Unmapped,
+            "another controller's least byte is nobody's"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_note_in_velocity_mode_drives_a_slider_by_how_hard_it_was_struck() -> Result<()> {
+        let mut rig = Rig::new()?;
+        let source = Source::MidiNote {
+            device: None,
+            channel: 1,
+            note: 36,
+        };
+        let mut mapping = Mapping::new(source, Target::control("speed"));
+        mapping.velocity = true;
+        mapping.takeover = Takeover::Jump;
+        rig.engine.mappings.push(mapping);
+        rig.send(
+            Source::MidiNote {
+                device: Some("pad".into()),
+                channel: 1,
+                note: 36,
+            },
+            Signal::Struck(64.0 / 127.0),
+        );
+        assert!(
+            (rig.value("speed")? - 5.039).abs() < 0.01,
+            "velocity 64: {}",
+            rig.value("speed")?
+        );
+        rig.note(36, false);
+        assert!(
+            (rig.value("speed")? - 5.039).abs() < 0.01,
+            "the release leaves it: {}",
+            rig.value("speed")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_struck_note_presses_a_bang_and_pressure_drives_a_slider() -> Result<()> {
+        let mut rig = Rig::new()?;
+        let pad = Source::MidiNote {
+            device: None,
+            channel: 1,
+            note: 40,
+        };
+        rig.engine
+            .mappings
+            .push(Mapping::new(pad, Target::command("next_scene")));
+        rig.send(
+            Source::MidiNote {
+                device: Some("pad".into()),
+                channel: 1,
+                note: 40,
+            },
+            Signal::Struck(0.8),
+        );
+        assert_eq!(rig.out.len(), 1, "a hit is still a press: {:?}", rig.out);
+        let pressure = Source::MidiPressure {
+            device: None,
+            channel: 1,
+        };
+        let mut mapping = Mapping::new(pressure, Target::control("speed"));
+        mapping.takeover = Takeover::Jump;
+        rig.engine.mappings.push(mapping);
+        rig.send(
+            Source::MidiPressure {
+                device: Some("pad".into()),
+                channel: 1,
+            },
+            Signal::Analog(1.0),
+        );
+        assert!(
+            near(rig.value("speed")?, 10.0),
+            "full pressure: {}",
+            rig.value("speed")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_hub_is_told_which_controllers_are_encoders() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(16, Target::control("speed")).encoder = crate::mapping::Encoder::SignBit;
+        rig.map(17, Target::control("glow"));
+        let relative = rig.engine.relative_sources();
+        assert_eq!(relative.len(), 1, "only the encoder: {relative:?}");
+        assert_eq!(relative[0].controller, 16, "which one");
         Ok(())
     }
 

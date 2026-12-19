@@ -118,7 +118,10 @@ mod device {
                 }
                 MidiMessage::ControlChange { .. }
                 | MidiMessage::PitchBend { .. }
-                | MidiMessage::ProgramChange { .. } => {}
+                | MidiMessage::ProgramChange { .. }
+                | MidiMessage::ChannelPressure { .. }
+                | MidiMessage::KeyPressure { .. }
+                | MidiMessage::ControlDelta { .. } => {}
             }
         }
 

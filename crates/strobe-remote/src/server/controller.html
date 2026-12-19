@@ -644,7 +644,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     </div>
     <div class="grid transport">
       <button type="button" data-command="prev_scene" class="big">Prev</button>
-      <button id="hold" type="button" data-command="toggle_hold" aria-pressed="false" class="big">Hold</button>
+      <button id="hold" type="button" data-command="hold_on" aria-pressed="false" class="big">Hold</button>
       <button type="button" data-command="next_scene" class="primary big">Next</button>
       <button type="button" data-command="restart_cue">Restart</button>
       <button type="button" data-command="extend_cue">+30 s</button>
@@ -1169,6 +1169,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     $("remaining-label").textContent = state.remaining_ms == null ? "No timed cue" : (state.held ? "Held" : "Left in cue");
     var hold = $("hold");
     hold.setAttribute("aria-pressed", state.held ? "true" : "false");
+    hold.setAttribute("data-command", state.held ? "hold_off" : "hold_on");
     hold.textContent = state.held ? "Resume" : "Hold";
     document.body.setAttribute("data-held", state.held ? "true" : "false");
     var audio = AUDIO[state.audio_status] || AUDIO.unknown;

@@ -44,7 +44,7 @@ pub use crate::midi_out::Sender;
 
 use crate::event::Source;
 use crate::macros::MacroSet;
-use crate::mapping::Mapping;
+use crate::mapping::{Encoder, Mapping};
 use crate::target::{Target, flatten, locate_control};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -164,7 +164,9 @@ fn device_of(source: &Source) -> Option<&str> {
     match source {
         Source::MidiCc { device, .. }
         | Source::MidiNote { device, .. }
-        | Source::MidiPitchBend { device, .. } => device.as_deref(),
+        | Source::MidiPitchBend { device, .. }
+        | Source::MidiPressure { device, .. }
+        | Source::MidiKeyPressure { device, .. } => device.as_deref(),
         Source::MidiProgram { .. } | Source::Osc { .. } => None,
     }
 }
@@ -202,6 +204,11 @@ fn message_for(
     if !position.is_finite() {
         return None;
     }
+    // An endless encoder has no position to show, and neither has a
+    // pressure or a velocity (D942).
+    if mapping.encoder != Encoder::Absolute || mapping.velocity {
+        return None;
+    }
     let travel = mapping.cfg().unshape(position, flat.range)?;
     match &mapping.source {
         Source::MidiCc {
@@ -226,7 +233,10 @@ fn message_for(
                 (value >> 7) as u8,
             ])
         }
-        Source::MidiProgram { .. } | Source::Osc { .. } => None,
+        Source::MidiPressure { .. }
+        | Source::MidiKeyPressure { .. }
+        | Source::MidiProgram { .. }
+        | Source::Osc { .. } => None,
     }
 }
 

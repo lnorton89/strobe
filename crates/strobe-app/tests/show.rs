@@ -272,6 +272,29 @@ fn a_playlist_plays_through_and_compiles_nothing_after_its_load() -> Result<()> 
 }
 
 #[test]
+fn hold_on_twice_leaves_the_show_held_and_hold_off_twice_leaves_it_running() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = TempLibrary::new("hold-pair")?;
+    let mut rig = Rig::new(&headless)?;
+    let mut show = Show::new(None, playlist(), &library.library, None, None);
+    rig.load(&mut show)?;
+    for _ in 0..30 {
+        rig.frame(&mut show);
+    }
+    show.command(Command::Hold);
+    show.command(Command::Hold);
+    rig.frame(&mut show);
+    assert!(show.clock().is_held(), "hold twice is still held (D941)");
+    show.command(Command::Unhold);
+    show.command(Command::Unhold);
+    rig.frame(&mut show);
+    assert!(!show.clock().is_held(), "release twice is still released");
+    Ok(())
+}
+
+#[test]
 fn hold_freezes_the_cue_and_next_goes_to_the_next_playable_one() -> Result<()> {
     let Some(headless) = context(Api::DesktopCore33)? else {
         return Ok(());
@@ -1552,6 +1575,87 @@ fn a_scale_change_during_a_crossfade_keeps_the_outgoing_picture() -> Result<()> 
             f32::from(after) > f32::from(before) * 0.8,
             "{api:?}: the outgoing scene keeps its picture through a scale change \
              (D440): red was {before}, then {after}"
+        );
+        show.finish();
+    }
+    Ok(())
+}
+
+#[test]
+fn next_during_a_crossfade_does_not_pop_the_picture() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let library = library_of(
+            &format!("fade-next-{api:?}"),
+            &[
+                ("red", "{}", RED_SHADER),
+                ("green", "{}", GREEN_SHADER),
+                (
+                    "blue",
+                    "{}",
+                    "vec4 renderMain() { return vec4(0.0, 0.0, 1.0, 1.0); }",
+                ),
+            ],
+        )?;
+        let mut rig = Rig::new(&headless)?;
+        let mut playlist = Playlist::new("fade next");
+        let mut section = Section::new("all");
+        section.cues.push(cue_of("red", 6.0, TransitionSpec::cut()));
+        section
+            .cues
+            .push(cue_of("green", 6.0, TransitionSpec::crossfade(4.0)));
+        section
+            .cues
+            .push(cue_of("blue", 6.0, TransitionSpec::crossfade(4.0)));
+        playlist.sections.push(section);
+        let mut show = Show::new(None, playlist, &library.library, None, None);
+        rig.load(&mut show)?;
+        // Forty per cent through the red to green fade.
+        let mut frames = 0;
+        loop {
+            rig.frame(&mut show);
+            frames += 1;
+            let at = show.clock().transition().map_or(0.0, |t| t.progress);
+            if show.composited() && at >= 0.4 {
+                break;
+            }
+            if frames > 1200 {
+                return Err(anyhow!("{api:?}: the crossfade never reached 40%"));
+            }
+        }
+        let before = rig.compositor.read_output();
+        show.command(Command::Next);
+        rig.frame(&mut show);
+        if !show.composited() {
+            return Err(anyhow!("{api:?}: no fade is under way after Next"));
+        }
+        let after = rig.compositor.read_output();
+        assert_eq!(before.len(), after.len(), "{api:?}: same frame size");
+        // Red, green and blue of every pixel; alpha is not part of the picture.
+        let (mut total, mut count) = (0_u64, 0_u64);
+        for (index, (x, y)) in before.iter().zip(&after).enumerate() {
+            if index % 4 != 3 {
+                total += u64::from(x.abs_diff(*y));
+                count += 1;
+            }
+        }
+        let mean = total as f64 / count.max(1) as f64;
+        // Without the kept mix the frame jumps to the green scene at full
+        // strength: about 100 levels of 255. One frame of fade is a few.
+        assert!(
+            mean < 8.0,
+            "{api:?}: Next at 40% of a fade popped the picture by {mean:.1} levels"
+        );
+        // And the fade carries on to blue from there.
+        for _ in 0..(5 * 60) {
+            rig.frame(&mut show);
+        }
+        let end = rig.centre_of_output(&show)?;
+        assert!(
+            end[2] > 250 && end[0] == 0 && end[1] == 0,
+            "{api:?}: the fade ends on the new scene, got {end:?}"
         );
         show.finish();
     }

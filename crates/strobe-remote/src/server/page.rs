@@ -269,7 +269,8 @@ mod tests {
         for command in [
             "next_scene",
             "prev_scene",
-            "toggle_hold",
+            "hold_on",
+            "hold_off",
             "restart_cue",
             "extend_cue",
             "skip_section",

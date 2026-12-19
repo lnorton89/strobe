@@ -120,6 +120,54 @@ fn a_crossfade_gives_the_outgoing_frame_the_mix_and_the_incoming_frame() -> Resu
 }
 
 #[test]
+fn a_kept_mix_is_a_copy_of_the_last_frame_that_a_later_fade_can_leave() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (red, blue) = (folder("{}", RED)?, folder("{}", BLUE)?);
+        let mut a = ScenePlayer::new(gl, &caps, &red, SIZE, Options::default())?;
+        let mut b = ScenePlayer::new(gl, &caps, &blue, SIZE, Options::default())?;
+        render(&mut a, &red, 1)?;
+        render(&mut b, &blue, 1)?;
+        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
+        assert!(compositor.kept_mix().is_none(), "{api:?}: nothing kept yet");
+
+        // Half way from red to blue, kept; then the target moves on.
+        compositor.render(
+            a.output_texture(),
+            b.output_texture(),
+            Blend::Crossfade,
+            0.5,
+        );
+        compositor.keep_mix()?;
+        compositor.render(
+            a.output_texture(),
+            b.output_texture(),
+            Blend::Crossfade,
+            1.0,
+        );
+        let kept = compositor
+            .kept_mix()
+            .ok_or_else(|| anyhow!("{api:?}: no kept mix"))?;
+        // A new fade that leaves the kept picture: at its start the frame
+        // is the kept mix, not red or blue.
+        compositor.render(kept, b.output_texture(), Blend::Crossfade, 0.0);
+        let px = pixel(&compositor.read_output(), SIZE, 16, 9)?;
+        assert!(
+            near(px[0], 128) && near(px[1], 0) && near(px[2], 128),
+            "{api:?}: the fade starts from the kept mix, got {px:?}"
+        );
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_fade_through_black_goes_dark_in_the_middle() -> Result<()> {
     for api in BOTH {
         let Some(headless) = context(api)? else {

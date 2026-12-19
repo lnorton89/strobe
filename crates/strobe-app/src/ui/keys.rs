@@ -250,6 +250,8 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::NextScene => actions.push(Action::NextScene),
         CommandId::PrevScene => actions.push(Action::PrevScene),
         CommandId::ToggleHold => actions.push(Action::ToggleHold),
+        CommandId::HoldOn => actions.push(Action::SetHold(true)),
+        CommandId::HoldOff => actions.push(Action::SetHold(false)),
         CommandId::ExtendCue => actions.push(Action::ExtendCue),
         CommandId::RestartCue => actions.push(Action::RestartCue),
         CommandId::SkipSection => actions.push(Action::SkipSection),

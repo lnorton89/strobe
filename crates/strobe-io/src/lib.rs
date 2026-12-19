@@ -98,7 +98,7 @@ pub use engine::{Armed, Banks, Conflict, Engine, Outcome, Output};
 pub use event::{Arg, DeviceInfo, Event, InputEvent, OscMessage, Signal, Source, Status};
 pub use hub::Hub;
 pub use macros::{Macro, MacroSet};
-pub use mapping::{ButtonMode, Mapping};
+pub use mapping::{ButtonMode, Encoder, Mapping};
 pub use message::MidiMessage;
 pub use takeover::Takeover;
 pub use target::{ActionBank, ControlAction, Resolution, Scope, State, Target, Verb};

@@ -580,6 +580,9 @@ impl Remote {
         let Some(hub) = self.hub.as_mut() else {
             return;
         };
+        // Which controllers are encoders, so the hub sums their clicks
+        // (D942). Nothing happens when the mappings have not changed.
+        hub.sync_relative(&self.engine);
         let mut events = std::mem::take(&mut self.events);
         events.clear();
         hub.drain(MAX_PER_FRAME, &mut events);
