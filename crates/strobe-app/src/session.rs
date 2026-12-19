@@ -301,6 +301,19 @@ pub struct Session {
     folder: SceneFolder,
     /// A Shadertoy import's `iTime`, summed in f64 (D701, I-08).
     import_clock: strobe_shadertoy::convert::ImportClock,
+    /// An import's `iMouse` as Shadertoy keeps it, with the indexes of the
+    /// Mouse pad and Click controls that can drive it (I-14). `None` for
+    /// a scene without them, whose `_mouse` is the pointer as it is.
+    import_mouse: Option<ImportMouse>,
+}
+
+/// What a Shadertoy import needs to turn the pointer and its controls into
+/// `iMouse` (I-14).
+#[derive(Debug, Clone, Copy)]
+struct ImportMouse {
+    pad: usize,
+    click: usize,
+    state: crate::mouse::ShadertoyMouse,
 }
 
 impl Session {
@@ -437,7 +450,21 @@ impl Session {
             last_date: [0.0; 4],
             folder: scene,
             import_clock: strobe_shadertoy::convert::ImportClock::default(),
+            import_mouse: None,
         };
+        session.import_mouse = session
+            .controls
+            .find(strobe_shadertoy::convert::MOUSE_PAD_CONTROL)
+            .zip(
+                session
+                    .controls
+                    .find(strobe_shadertoy::convert::MOUSE_CLICK_CONTROL),
+            )
+            .map(|(pad, click)| ImportMouse {
+                pad,
+                click,
+                state: crate::mouse::ShadertoyMouse::default(),
+            });
         session.send_script_uniforms();
         let (presets, problems) = preset::load_all(dir);
         for problem in problems {
@@ -742,6 +769,37 @@ impl Session {
         }
     }
 
+    /// `mouse` with `_mouse` as an import's `iMouse` (I-14): Shadertoy's
+    /// held position and click pulse, from the Click control when it is on
+    /// (at the Mouse pad) and otherwise from a button held on the pointer.
+    /// Any other scene gets the pointer as it is.
+    fn import_pointer(&mut self, mouse: Mouse) -> Mouse {
+        let [width, height] = self.player.render_size();
+        let Some(import) = self.import_mouse.as_mut() else {
+            return mouse;
+        };
+        let first = |index: usize, controls: &ControlBank, dimension: usize| {
+            controls
+                .output(index)
+                .and_then(|values| values.get(dimension).copied())
+                .unwrap_or(0.0)
+        };
+        let held = if first(import.click, &self.controls, 0) > 0.5 {
+            Some([
+                first(import.pad, &self.controls, 0).clamp(0.0, 1.0) * width as f32,
+                first(import.pad, &self.controls, 1).clamp(0.0, 1.0) * height as f32,
+            ])
+        } else if mouse.click.iter().any(|held| *held > 0.5) {
+            Some([mouse.mouse[0], mouse.mouse[1]])
+        } else {
+            None
+        };
+        Mouse {
+            mouse: import.state.step(held),
+            ..mouse
+        }
+    }
+
     /// Advances the scene by `dt` seconds and renders one frame into the
     /// player's output. `mouse` is the pointer over the output window and
     /// `date` is `strobe_Date` in local time (see [`crate::localtime`]).
@@ -749,6 +807,7 @@ impl Session {
     /// The script's `FRAMECOUNT` runs one ahead of the shader's, because
     /// its first frame already ran at load.
     pub fn advance(&mut self, dt: f32, audio: &mut AudioInput, mouse: Mouse, date: [f32; 4]) {
+        let mouse = self.import_pointer(mouse);
         self.time.advance(dt);
         let time = self.time.seconds();
         let audio = audio.frame_at(time);
@@ -1056,6 +1115,94 @@ mod tests {
             session.startup_media(),
             Some(scene.0.join("loops/rain.png")),
             "a folder-relative path still applies"
+        );
+        Ok(())
+    }
+
+    /// An import of a one-pass shader that shows `iMouse`: red and green are
+    /// its position over the picture, blue is half for `z` positive and half
+    /// more for `w` positive.
+    fn mouse_import(tag: &str) -> anyhow::Result<TempScene> {
+        let json = serde_json::json!({
+            "ver": "0.1",
+            "info": { "id": "Tst900", "name": "mouse", "username": "strobe-tests" },
+            "renderpass": [ { "type": "image", "name": "Image", "inputs": [], "outputs": [],
+                "code": "void mainImage(out vec4 c, in vec2 p) {\n\
+                         c = vec4(iMouse.x / iResolution.x, iMouse.y / iResolution.y,\n\
+                         (iMouse.z > 0.0 ? 0.5 : 0.0) + (iMouse.w > 0.0 ? 0.5 : 0.0), 1.0); }\n" } ]
+        })
+        .to_string();
+        let shader = strobe_shadertoy::Shader::from_json(&json)?;
+        let converted = strobe_shadertoy::convert(&shader, &strobe_shadertoy::Options::default())?;
+        let library =
+            std::env::temp_dir().join(format!("strobe-session-mouse-{tag}-{}", std::process::id()));
+        let dir = strobe_shadertoy::convert::write(&converted, &library, true)?;
+        Ok(TempScene(library.join(dir.file_name().unwrap_or_default())))
+    }
+
+    #[test]
+    fn an_imports_mouse_pad_and_click_drive_its_imouse_as_shadertoy_gives_it() -> anyhow::Result<()>
+    {
+        let scene = mouse_import("controls")?;
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow::anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut audio = AudioInput::new(false);
+        let mut session = Session::load(gl, &caps, &scene.0, "start", [16, 16], 0.0, &mut audio)
+            .map_err(|e| anyhow::anyhow!("load failed: {e}"))?;
+        let pad = session
+            .controls
+            .find("st_mouse_pad")
+            .ok_or_else(|| anyhow::anyhow!("the import has no Mouse pad"))?;
+        let click = session
+            .controls
+            .find("st_mouse_click")
+            .ok_or_else(|| anyhow::anyhow!("the import has no Click"))?;
+        let centre = |session: &Session| {
+            let pixels = session.player.read_output();
+            let at = (8 * 16 + 8) * 4;
+            [pixels[at], pixels[at + 1], pixels[at + 2]]
+        };
+        let mut frame = |session: &mut Session| {
+            session.advance(1.0 / 60.0, &mut audio, Mouse::default(), [0.0; 4]);
+            centre(session)
+        };
+        let idle = frame(&mut session);
+        anyhow::ensure!(idle == [0, 0, 0], "nothing pressed: {idle:?}");
+
+        session.controls.set(pad, None, &[0.25, 0.75]);
+        session.controls.set(click, None, &[1.0]);
+        session.controls.tick(0.0);
+        let pressed = frame(&mut session);
+        anyhow::ensure!(
+            pressed[0].abs_diff(64) <= 2 && pressed[1].abs_diff(191) <= 2 && pressed[2] >= 253,
+            "the press frame: xy at the pad, z and w both positive: {pressed:?}"
+        );
+        let held = frame(&mut session);
+        anyhow::ensure!(
+            held[2].abs_diff(128) <= 2,
+            "held: z positive, w no longer: {held:?}"
+        );
+        session.controls.set(pad, None, &[0.5, 0.5]);
+        session.controls.tick(0.0);
+        let dragged = frame(&mut session);
+        anyhow::ensure!(
+            dragged[0].abs_diff(128) <= 2 && dragged[1].abs_diff(128) <= 2,
+            "the pad drags xy: {dragged:?}"
+        );
+        session.controls.set(click, None, &[0.0]);
+        session.controls.tick(0.0);
+        let released = frame(&mut session);
+        anyhow::ensure!(
+            released[0].abs_diff(128) <= 2 && released[2] == 0,
+            "released: xy kept, z and w not positive: {released:?}"
         );
         Ok(())
     }

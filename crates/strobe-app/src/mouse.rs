@@ -20,6 +20,15 @@
 //! | `_muv` | pointer, `0..1` across the picture |
 //! | `_muvc` | pointer in `_uvc` space: centred, scaled by height |
 //!
+//! ## A Shadertoy import's `iMouse` (I-14)
+//!
+//! [`ShadertoyMouse`] gives an import Shadertoy's own rules where the table
+//! above is SSF's: `xy` moves only while a button is down and keeps the last
+//! drag position after the button goes up, `z` is the press position's x,
+//! positive while held, and `w` is its y, positive on the press frame alone.
+//! Its input is "held, and where": the pointer's, or the import's Mouse pad
+//! and Click controls', which OSC and MIDI can drive.
+//!
 //! Before the pointer has ever entered the window every value is zero
 //! (`docs/OPEN_QUESTIONS.md`, Q2).
 
@@ -86,6 +95,47 @@ impl MouseTracker {
             muv: [x / w, y / h],
             muvc: [(x - 0.5 * w) / h, (y - 0.5 * h) / h],
         }
+    }
+}
+
+/// Shadertoy's `iMouse`, kept frame to frame (I-14).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShadertoyMouse {
+    /// Where it was last held.
+    at: [f32; 2],
+    /// Where the last press landed.
+    pressed_at: [f32; 2],
+    /// Held on the last frame.
+    held: bool,
+    /// Pressed at least once.
+    seen: bool,
+}
+
+impl ShadertoyMouse {
+    /// One frame: `held` is where the button is held down in render pixels
+    /// (origin bottom-left), or `None` when it is up. Returns `iMouse`.
+    pub fn step(&mut self, held: Option<[f32; 2]>) -> [f32; 4] {
+        let mut pulse = false;
+        if let Some(at) = held {
+            if !self.held {
+                self.pressed_at = at;
+                self.seen = true;
+                pulse = true;
+            }
+            self.at = at;
+        }
+        self.held = held.is_some();
+        let [px, py] = self.pressed_at;
+        // Nothing has been pressed yet: every value is zero.
+        if !self.seen {
+            return [0.0; 4];
+        }
+        [
+            self.at[0],
+            self.at[1],
+            if self.held { px } else { -px },
+            if pulse { py } else { -py },
+        ]
     }
 }
 
@@ -173,5 +223,39 @@ mod tests {
         tracker.button(Button::Left, false);
         let up = tracker.uniforms([800, 600], [400, 300]);
         assert!(up.mouse[2] < 0.0 && near(up.click[0], 0.0), "{up:?}");
+    }
+
+    #[test]
+    fn shadertoy_xy_moves_only_while_held_and_keeps_the_last_drag() {
+        let mut mouse = ShadertoyMouse::default();
+        assert_eq!(mouse.step(None), [0.0; 4], "nothing pressed yet");
+        let pressed = mouse.step(Some([10.0, 20.0]));
+        assert_eq!(&pressed[..2], &[10.0, 20.0], "{pressed:?}");
+        let dragged = mouse.step(Some([30.0, 40.0]));
+        assert_eq!(&dragged[..2], &[30.0, 40.0], "xy follows the drag");
+        let released = mouse.step(None);
+        assert_eq!(&released[..2], &[30.0, 40.0], "kept after release");
+        // The pointer hovering elsewhere is not an input.
+        let hovering = mouse.step(None);
+        assert_eq!(&hovering[..2], &[30.0, 40.0], "{hovering:?}");
+    }
+
+    #[test]
+    fn shadertoy_w_is_positive_on_the_press_frame_alone_and_z_while_held() {
+        let mut mouse = ShadertoyMouse::default();
+        let down = mouse.step(Some([10.0, 20.0]));
+        assert!(down[2] > 0.0 && down[3] > 0.0, "press frame: {down:?}");
+        assert_eq!([down[2], down[3]], [10.0, 20.0], "the press position");
+        let held = mouse.step(Some([12.0, 22.0]));
+        assert!(held[2] > 0.0, "z stays positive while held: {held:?}");
+        assert!(
+            held[3] < 0.0,
+            "w is not a pulse past the first frame: {held:?}"
+        );
+        assert_eq!(held[2], 10.0, "z keeps the press position, not the drag");
+        let up = mouse.step(None);
+        assert!(up[2] < 0.0 && up[3] < 0.0, "released: {up:?}");
+        let again = mouse.step(Some([50.0, 60.0]));
+        assert!(again[3] > 0.0, "a second press pulses again: {again:?}");
     }
 }

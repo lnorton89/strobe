@@ -38,8 +38,12 @@
 //! buffer that has not run yet this frame sees that buffer's previous
 //! frame. Strobe's player does exactly that for pass `j >= i`, so the
 //! converter only has to list the passes in Shadertoy's order and mark
-//! every buffer `DOUBLE_BUFFER` so a buffer can read itself. The tests
-//! confirm the rule numerically rather than assuming it.
+//! every buffer that a pass at or before it reads (itself included)
+//! `DOUBLE_BUFFER` and `FULL_PRECISION` (I-10): such a buffer is feedback,
+//! where Shadertoy's 32-bit floats keep an accumulator moving and a counter
+//! exact. A buffer only later passes read has one target, in the player's
+//! default half floats. The tests confirm the rule numerically rather than
+//! assuming it.
 //!
 //! ## Cube maps and the keyboard (D553)
 //!
@@ -100,6 +104,11 @@ pub fn clock_rate(controls: &strobe_scene::control::ControlBank, bass: f32) -> O
     let bass_pace = shim::BASS_FLOOR + shim::BASS_GAIN * bass;
     Some(speed * (1.0 + (bass_pace - 1.0) * audio_time))
 }
+
+/// The import control that is where `iMouse` is pressed (I-14), 0 to 1.
+pub const MOUSE_PAD_CONTROL: &str = names::MOUSE_PAD;
+/// The import control that holds the mouse button down (I-14).
+pub const MOUSE_CLICK_CONTROL: &str = names::MOUSE_CLICK;
 
 /// A Shadertoy import's `iTime`, summed on the host in `f64` (D701, I-08).
 ///
@@ -169,6 +178,10 @@ pub struct Options {
     /// The JSON the shader was parsed from, kept verbatim as
     /// `shadertoy.json` so the import can be redone offline.
     pub original_json: Option<String>,
+    /// Leave a feedback buffer at half-float precision, the player's
+    /// default, instead of asking for Shadertoy's 32-bit floats (I-10).
+    /// For a slow machine; the default is the full precision.
+    pub half_precision_buffers: bool,
 }
 
 /// The result of a conversion: everything needed to write the folder.
@@ -459,7 +472,13 @@ pub fn convert(shader: &Shader, options: &Options) -> Result<Converted, ConvertE
         files.insert("shadertoy.json".to_string(), original.clone().into_bytes());
     }
 
-    let json = scene_json::scene(&plan, shader, &title, &layouts);
+    let json = scene_json::scene(
+        &plan,
+        shader,
+        &title,
+        &layouts,
+        options.half_precision_buffers,
+    );
     // Validate what was generated against the loader's own rules.
     strobe_scene::SceneDef::parse(&json, &title)?;
     files.insert("scene.json".to_string(), json.into_bytes());

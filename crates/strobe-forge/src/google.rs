@@ -27,7 +27,7 @@
 //! **Not run against the real API** (backlog I-07): the shapes follow
 //! Google's documentation and are unit-tested with canned streams only.
 
-use crate::author::{Author, Part};
+use crate::author::{Author, Part, Usage};
 use crate::http;
 use crate::stream::{self, Event, Flow, Progress};
 use anyhow::{Result, anyhow, ensure};
@@ -47,6 +47,7 @@ pub(crate) struct Google {
     model: String,
     system: String,
     contents: Vec<Value>,
+    usage: Usage,
 }
 
 impl Google {
@@ -71,6 +72,7 @@ impl Google {
             model: model.to_owned(),
             system: String::new(),
             contents: Vec::new(),
+            usage: Usage::default(),
         })
     }
 }
@@ -168,6 +170,7 @@ struct Assembly {
     finish: Option<String>,
     block_reason: Option<String>,
     chars: usize,
+    usage: Usage,
 }
 
 impl Assembly {
@@ -187,6 +190,15 @@ impl Assembly {
             .and_then(Value::as_str)
         {
             self.block_reason = Some(reason.to_owned());
+        }
+        // Restated, running, in every chunk: the last one is the total.
+        if let Some(meta) = value.get("usageMetadata") {
+            let read = |key: &str| meta.get(key).and_then(Value::as_u64).unwrap_or(0);
+            self.usage = Usage {
+                input: read("promptTokenCount"),
+                // Thinking is billed as output and counted apart.
+                output: read("candidatesTokenCount") + read("thoughtsTokenCount"),
+            };
         }
         let Some(candidate) = value.pointer("/candidates/0") else {
             return Ok(Flow::Continue);
@@ -238,17 +250,23 @@ pub(crate) fn read_stream(
     progress: &mut Progress,
 ) -> Result<String> {
     let mut assembly = Assembly::default();
-    stream::run(rx, "Google", limits, |event| {
+    let ran = stream::run(rx, "Google", limits, |event| {
         let flow = assembly.event(event)?;
         progress.update(assembly.chars);
         Ok(flow)
-    })?;
+    });
+    progress.usage = assembly.usage;
+    ran?;
     assembly.finish()
 }
 
 impl Author for Google {
     fn describe(&self) -> String {
         format!("Google {}", self.model)
+    }
+
+    fn usage(&self) -> Usage {
+        self.usage
     }
 
     fn start(&mut self, system: &str) {
@@ -261,6 +279,7 @@ impl Author for Google {
             .push(json!({ "role": "user", "parts": parts(&turn) }));
         let body = body(&self.system, &self.contents);
         let url = stream_url(&self.model);
+        let mut progress = Progress::new("Google");
         let outcome = stream::open(
             "Google",
             &url,
@@ -268,7 +287,8 @@ impl Author for Google {
             &body,
             http_error,
         )
-        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut Progress::new("Google")));
+        .and_then(|rx| read_stream(&rx, stream::LIMITS, &mut progress));
+        self.usage = self.usage.plus(progress.usage);
         match outcome {
             Ok(text) => {
                 self.contents
@@ -492,6 +512,24 @@ mod tests {
             anyhow::bail!("finishReason OTHER was accepted as success");
         };
         ensure!(error.to_string().contains("OTHER"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn usage_is_read_with_thinking_counted_as_output() -> Result<()> {
+        let body = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":800,\"candidatesTokenCount\":30,\"thoughtsTokenCount\":200,\"totalTokenCount\":1030}}\r\n\r\n";
+        let (_tx, rx) = stream::canned(body, 50, true);
+        let mut progress = Progress::new("Test");
+        read_stream(&rx, stream::LIMITS, &mut progress)?;
+        ensure!(
+            progress.usage
+                == Usage {
+                    input: 800,
+                    output: 230
+                },
+            "{:?}",
+            progress.usage
+        );
         Ok(())
     }
 }

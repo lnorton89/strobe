@@ -1187,6 +1187,7 @@ impl Running {
             download_textures: !cli.no_texture_download,
         })
         .map_err(|e| format!("Could not start the Shadertoy importer: {e}"))?;
+        import.set_half_precision(ui_state.import_half_precision);
         let health = vec![Health::Unknown; library.entries.len()];
         // A screenshot or a bench run is not the operator's session.
         let (run_marker, previous) = if cli.screenshot.is_some() {
@@ -5434,6 +5435,10 @@ impl Running {
                 Action::MakeThumbnails => self.make_thumbnails(),
                 Action::CopyToLibrary(dir) => self.copy_to_library(&dir),
                 Action::SetShowSynesthesia(show) => self.set_show_synesthesia(show),
+                Action::SetImportHalfPrecision(half) => {
+                    self.ui_state.import_half_precision = half;
+                    self.import.set_half_precision(half);
+                }
                 Action::ImportCueAfter { at, text } => {
                     // One cue import at a time: a second would take the
                     // first's slot, and the first would then play live on

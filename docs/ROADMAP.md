@@ -43,6 +43,15 @@ which backend proved a claim.
 
 ### In flight
 
+- **Imports and `make` (backlog I-10, I-14, I-16; D935-D937).** An import's
+  feedback buffers ask for Shadertoy's 32-bit floats and two targets, and
+  other buffers for neither (a "Half-float buffers" switch in the import pane
+  keeps them half for a slow machine; the T480's cost is not recorded). An
+  import that reads `iMouse` gets Shadertoy's held position and click pulse
+  and a Mouse pad and Click toggle that drive it. `strobe-forge make` retries a
+  429, 5xx or 529 three times, prints and logs the tokens billed, stops at
+  `--max-tokens`, clamps `--rounds` to 8 and refuses a non-empty `--out`
+  without `--overwrite`.
 - **The 2026-12-18 review's first batches are merged (#251 to #267,
   D881-D927).** The full app and UI review
   ([reviews/REVIEW_2026-12-18.md](reviews/REVIEW_2026-12-18.md)) listed 97

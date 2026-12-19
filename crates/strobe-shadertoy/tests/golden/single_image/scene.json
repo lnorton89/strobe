@@ -76,6 +76,27 @@
       "DEFAULT": 0.0,
       "UI_GROUP": "Strobe",
       "DESCRIPTION": "Hue rotation of the picture, degrees."
+    },
+    {
+      "NAME": "st_mouse_pad",
+      "TYPE": "xy",
+      "MIN": 0.0,
+      "MAX": 1.0,
+      "DEFAULT": [
+        0.5,
+        0.5
+      ],
+      "UI_GROUP": "Strobe",
+      "DESCRIPTION": "Where iMouse is pressed, across the picture. Counts while Mouse click is on."
+    },
+    {
+      "NAME": "st_mouse_click",
+      "TYPE": "toggle",
+      "MIN": 0.0,
+      "MAX": 1.0,
+      "DEFAULT": 0.0,
+      "UI_GROUP": "Strobe",
+      "DESCRIPTION": "Hold the mouse button down at the Mouse pad, as iMouse sees it."
     }
   ],
   "SOURCE": {

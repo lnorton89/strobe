@@ -171,7 +171,8 @@ fn every_fixture_makes_a_valid_scene_whose_files_exist() -> Result<()> {
 
 #[test]
 fn the_five_strobe_controls_are_always_added_in_their_group() -> Result<()> {
-    let converted = import("single_image")?;
+    // A shader that does not read iMouse, which adds two more (I-14).
+    let converted = import("common_image")?;
     let def = strobe_scene::SceneDef::parse(text(&converted, "scene.json")?, "t")?;
     let names: Vec<&str> = def.controls.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
@@ -193,6 +194,119 @@ fn the_five_strobe_controls_are_always_added_in_their_group() -> Result<()> {
         .filter_map(|c| c["UI_GROUP"].as_str())
         .collect();
     assert_eq!(groups, vec!["Strobe"; 5], "all in the Strobe group");
+    Ok(())
+}
+
+#[test]
+fn a_shader_that_reads_imouse_gets_a_mouse_pad_and_a_click_toggle() -> Result<()> {
+    let converted = import("single_image")?;
+    let json: Value = serde_json::from_str(text(&converted, "scene.json")?)?;
+    let controls = json["CONTROLS"]
+        .as_array()
+        .ok_or_else(|| anyhow!("no CONTROLS"))?;
+    let kinds: Vec<(&str, &str)> = controls
+        .iter()
+        .filter_map(|c| Some((c["NAME"].as_str()?, c["TYPE"].as_str()?)))
+        .collect();
+    assert_eq!(
+        kinds[5..],
+        [("st_mouse_pad", "xy"), ("st_mouse_click", "toggle")],
+        "after the five, in their group: {kinds:?}"
+    );
+    assert!(
+        controls
+            .iter()
+            .all(|c| c["UI_GROUP"].as_str() == Some("Strobe")),
+        "all in the Strobe group"
+    );
+    strobe_scene::SceneDef::parse(text(&converted, "scene.json")?, "t")?;
+    Ok(())
+}
+
+/// What `scene.json` says about each buffer pass, by target name.
+fn buffer_flags(converted: &Converted) -> Result<Vec<(String, bool, bool)>> {
+    let json: Value = serde_json::from_str(text(converted, "scene.json")?)?;
+    Ok(json["PASSES"]
+        .as_array()
+        .ok_or_else(|| anyhow!("no PASSES"))?
+        .iter()
+        .filter_map(|p| Some((p["TARGET"].as_str()?.to_string(), p)))
+        .filter(|(target, _)| target.starts_with("st_buf_"))
+        .map(|(target, p)| {
+            (
+                target,
+                p["FULL_PRECISION"].as_bool().unwrap_or(false),
+                p["DOUBLE_BUFFER"].as_bool().unwrap_or(false),
+            )
+        })
+        .collect())
+}
+
+#[test]
+fn only_a_buffer_that_is_read_at_or_before_itself_gets_two_targets_and_32_bit_floats() -> Result<()>
+{
+    // Buffer A reads itself; B is read only by the Image pass after it.
+    let buffer = |name: &str, id: u32, code: &str, inputs: Value| {
+        json!({ "type": "buffer", "name": name, "code": code, "inputs": inputs,
+                "outputs": [{ "id": id, "channel": 0 }] })
+    };
+    let from = |id: u32, channel: u32| {
+        json!({ "channel": channel, "ctype": "buffer", "id": id,
+                "src": "/media/previz/buffer00.png" })
+    };
+    let shader = shader(json!([
+        buffer(
+            "Buffer A",
+            257,
+            "void mainImage(out vec4 c, in vec2 p) { c = texelFetch(iChannel0, ivec2(p), 0) + 0.001; }",
+            json!([from(257, 0)])
+        ),
+        buffer("Buffer B", 258, MAIN, json!([])),
+        pass(
+            "image",
+            "Image",
+            "void mainImage(out vec4 c, in vec2 p) { c = texelFetch(iChannel0, ivec2(p), 0) + texelFetch(iChannel1, ivec2(p), 0); }",
+            json!([from(257, 0), from(258, 1)])
+        ),
+    ]))?;
+    let flags = buffer_flags(&convert(&shader, &Options::default())?)?;
+    assert_eq!(flags.len(), 2, "two buffers: {flags:?}");
+    assert!(flags[0].1 && flags[0].2, "A feeds back: {flags:?}");
+    assert_eq!(
+        (flags[1].1, flags[1].2),
+        (false, false),
+        "B is read only later: one half-float target: {flags:?}"
+    );
+    // The Import precision setting keeps the second target and drops 32 bits.
+    let slow = convert(
+        &shader,
+        &Options {
+            half_precision_buffers: true,
+            ..Options::default()
+        },
+    )?;
+    let flags = buffer_flags(&slow)?;
+    assert_eq!(
+        (flags[0].1, flags[0].2),
+        (false, true),
+        "half precision still doubles A: {flags:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_four_buffer_chain_marks_only_the_buffer_an_earlier_pass_reads() -> Result<()> {
+    let flags = buffer_flags(&import("chain_four_buffers")?)?;
+    let marked: Vec<&str> = flags
+        .iter()
+        .filter(|(_, full, double)| *full && *double)
+        .map(|(target, _, _)| target.as_str())
+        .collect();
+    assert_eq!(marked.len(), 1, "only D, which C reads first: {flags:?}");
+    assert!(
+        flags.iter().all(|(_, full, double)| full == double),
+        "FULL_PRECISION and DOUBLE_BUFFER go together: {flags:?}"
+    );
     Ok(())
 }
 

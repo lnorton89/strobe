@@ -164,6 +164,8 @@ pub struct Prefs {
     pub synesthesia: SynesthesiaPref,
     /// Prerendering the library's scenes (D542).
     pub prerender: PrerenderPref,
+    /// How a Shadertoy import is made (I-10).
+    pub import: ImportPref,
     /// Sharing the output through Spout and NDI (D573).
     pub sharing: SharingPref,
     /// Controlling another Strobe (D294): the trust file's path and this
@@ -236,6 +238,15 @@ impl Default for SharingPref {
             size: None,
         }
     }
+}
+
+/// How a Shadertoy import is made (I-10).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportPref {
+    /// Leave a feedback buffer at half floats, for a slow machine, where
+    /// Shadertoy's own are 32-bit. Off: full precision.
+    pub half_precision: bool,
 }
 
 /// Whether the library's scenes are prerendered at launch and when the
@@ -433,6 +444,7 @@ impl Prefs {
             library_page: String::new(),
             synesthesia: SynesthesiaPref::default(),
             prerender: PrerenderPref::default(),
+            import: ImportPref::default(),
             sharing: SharingPref::default(),
             remote: RemotePref::default(),
             unknown: toml::Table::new(),
@@ -910,6 +922,9 @@ mod tests {
         };
         prefs.synesthesia = SynesthesiaPref { show: false };
         prefs.prerender = PrerenderPref { enabled: false };
+        prefs.import = ImportPref {
+            half_precision: true,
+        };
         prefs.remote = RemotePref {
             trust_file: "C:\\Users\\me\\venue.trust".to_string(),
             use_trust: true,

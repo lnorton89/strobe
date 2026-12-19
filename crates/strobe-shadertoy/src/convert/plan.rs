@@ -149,6 +149,26 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// Whether any pass reads `iMouse`, so the import gets the Mouse pad
+    /// and Click controls that drive it (I-14).
+    pub(super) fn mouse_used(&self) -> bool {
+        self.passes
+            .iter()
+            .any(|pass| pass.idents.contains("iMouse"))
+    }
+
+    /// Whether the buffer at `position` in [`Plan::passes`] is read by a
+    /// pass at or before it, itself included: it feeds back, so it needs
+    /// two targets and Shadertoy's 32-bit floats (I-10).
+    pub(super) fn is_fed_back(&self, position: usize) -> bool {
+        self.passes.iter().take(position + 1).any(|pass| {
+            pass.channels
+                .iter()
+                .flatten()
+                .any(|binding| *binding == Binding::Buffer(position))
+        })
+    }
+
     /// The sampler name a binding is read through.
     pub(super) fn sampler_name(&self, binding: Binding) -> String {
         match binding {

@@ -67,6 +67,7 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -199,6 +200,9 @@ pub enum SubmitError {
 
 /// The worker thread and its two channels.
 pub struct Service {
+    /// The "Import precision" setting, read by the worker for each job
+    /// (I-10): half-float feedback buffers instead of Shadertoy's 32-bit.
+    half_precision: Arc<AtomicBool>,
     jobs: SyncSender<Job>,
     done: Receiver<Done>,
     _thread: JoinHandle<()>,
@@ -209,14 +213,24 @@ impl Service {
     pub fn start(config: WorkerConfig) -> std::io::Result<Self> {
         let (jobs, queue) = sync_channel::<Job>(QUEUE);
         let (finished, done) = std::sync::mpsc::channel::<Done>();
+        let half_precision = Arc::new(AtomicBool::new(false));
+        let worker_precision = Arc::clone(&half_precision);
         let thread = std::thread::Builder::new()
             .name("strobe-import".to_string())
-            .spawn(move || work(&queue, &finished, &config))?;
+            .spawn(move || work(&queue, &finished, &config, &worker_precision))?;
         Ok(Self {
+            half_precision,
             jobs,
             done,
             _thread: thread,
         })
+    }
+
+    /// Sets the "Import precision" setting for the jobs that start from now
+    /// on: `true` leaves feedback buffers at half floats, for a slow machine
+    /// (I-10).
+    pub fn set_half_precision(&self, half: bool) {
+        self.half_precision.store(half, Ordering::Relaxed);
     }
 
     /// Queues `input` without blocking.
@@ -286,13 +300,19 @@ impl Service {
 }
 
 /// The worker's loop: one job at a time until the queue closes.
-fn work(queue: &Receiver<Job>, finished: &std::sync::mpsc::Sender<Done>, config: &WorkerConfig) {
+fn work(
+    queue: &Receiver<Job>,
+    finished: &std::sync::mpsc::Sender<Done>,
+    config: &WorkerConfig,
+    half_precision: &AtomicBool,
+) {
     let fetch = UreqFetch::new();
     let endpoints = Endpoints::from_env();
     let cache = AssetCache::in_data_dir(&config.data_dir);
     while let Ok(job) = queue.recv() {
         let options = ImportOptions {
             replace: job.replace,
+            half_precision_buffers: half_precision.load(Ordering::Relaxed),
             downloader: config.download_textures.then_some(Downloader {
                 fetch: &fetch,
                 endpoints: &endpoints,
