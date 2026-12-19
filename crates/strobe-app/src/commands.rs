@@ -727,19 +727,17 @@ pub fn dispatch_with(chord: Chord, focus: Focus, bindings: &Bindings) -> Option<
 
 /// The cue command a press would have run if a focused widget had not kept
 /// its key (U-13): the one to name in the hint, so the operator knows why
-/// the press did nothing. A text field keeps the arrows for its cursor, but
-/// Space is plain typing there and is no news.
+/// the press did nothing. Only a non-text widget (a slider, a card, a
+/// button, a select) says so: in a text field the arrows and Space are
+/// typing, and a hint on each would be noise.
 pub fn swallowed(chord: Chord, focus: Focus, bindings: &Bindings) -> Option<CommandId> {
-    if focus.modal || !focus.widget {
+    if focus.modal || focus.text_edit || !focus.widget {
         return None;
     }
     let command = CommandId::ALL
         .into_iter()
         .find(|c| bindings.chord(*c) == Some(chord))?;
-    if !command.yields_to_focused_widget() || (focus.text_edit && chord.key == Key::Space) {
-        return None;
-    }
-    Some(command)
+    command.yields_to_focused_widget().then_some(command)
 }
 
 /// The keys a text edit uses with the command modifier: select all, copy,

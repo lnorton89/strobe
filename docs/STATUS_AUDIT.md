@@ -990,6 +990,14 @@ survives export.
   ANGLE/D3D11, after D492. Evidence: `target\tornado\corpus-after-d490.*`
   on that machine, and the table in
   [hardware/TORNADO.md](hardware/TORNADO.md).
+- [x] **Synesthesia's install is detected and listed on LIGHTNING** (I-05,
+  2026-12-19): the standard install (`Program Files (x86)\Synesthesia`, data
+  in `%LOCALAPPDATA%`) is found; `Synesthesia::detect` and `Library::scan_with`
+  list 88 scenes (87 in `release` plus the welcome scene in `default`), all
+  read-only inside the install, no notes or errors. Synesthesia was not
+  launched and nothing was copied. The GUI half (tag refused, Copy to my
+  library, Settings hiding them) still needs a person. See
+  [hardware/AMD.md](hardware/AMD.md).
 - [x] **The SSF library computes what Synesthesia's engine computes**
   (D492): `_rotate` in radians, clockwise (44 of the 87 call it), and about
   twenty other helpers, read from the engine's own library. Evidence:

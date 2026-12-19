@@ -672,3 +672,13 @@ after:  strobe --generate-controls <scene> --generate-library <scratch> --genera
   `crates/strobe-autocontrol/tests/engine.rs` skip here (no headless EGL
   device on Windows AMD); CI's Linux job runs them. The sweep above is the
   real-GPU check.
+
+## Synesthesia's installed scenes in the library (2026-12-19, LIGHTNING, I-05)
+
+Synesthesia 1.25.4 is installed at `C:\Program Files (x86)\Synesthesia`
+(data in `%LOCALAPPDATA%\Synesthesia\Data`). Strobe's detection finds it as
+a standard install, with two scene folders (`release`, `default`) and no
+notes. The library scan lists 88 scenes (87 in `release` plus the welcome
+scene), every one read-only inside the install. Synesthesia was not run, and
+nothing was written into the install or copied out of it. Not done: the
+window half (tagging refused, Copy to my library, the Settings switch).
