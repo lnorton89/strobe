@@ -351,6 +351,21 @@ const INDEX: [Entry; 48] = [
         words: "bpm tap beat",
     },
     Entry {
+        page: SettingsPage::Audio,
+        title: audio::CHANNELS,
+        words: "input interface pair stereo left right mono",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::SYNC,
+        words: "delay latency lag offset milliseconds",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::TEMPO_SOURCE,
+        words: "midi clock bpm sequencer mixer",
+    },
+    Entry {
         page: SettingsPage::Appearance,
         title: THEME,
         words: "colour color dark light",

@@ -32,7 +32,7 @@ use crate::script::ScriptState;
 use crate::show::Show;
 use crate::show::generate::GenerateForm;
 use crate::stats::FrameStats;
-use strobe_audio::capture::{DeviceChoice, DeviceInfo};
+use strobe_audio::capture::{ChannelPick, DeviceChoice, DeviceInfo};
 use strobe_io::OscSettings;
 use strobe_playlist::Generated;
 use strobe_scene::control::ControlBank;
@@ -230,6 +230,13 @@ pub enum Action {
     SetReactivity(f32),
     /// Set the gain on the audio time clocks.
     SetAudioSpeed(f32),
+    /// Read these channels of the audio input (P-22); saved for the device.
+    SetAudioChannels(ChannelPick),
+    /// Delay the audio against the picture by this many seconds (P-22);
+    /// saved for the device.
+    SetAudioDelay(f32),
+    /// Take the tempo from here (P-20).
+    SetTempoSource(crate::audio::TempoSource),
     /// Register a tap-tempo tap.
     TapTempo,
     /// A new song started, says the operator (D489).
@@ -410,6 +417,14 @@ pub struct AudioPanel<'a> {
     /// nothing arrives: what the Diagnostics card shows as the input level,
     /// so a dead microphone does not pass for a live one.
     pub input_rms: f32,
+    /// The channels read (P-22).
+    pub channels: ChannelPick,
+    /// The audio delay in seconds (P-22).
+    pub delay: &'a mut f32,
+    /// Where the tempo comes from (P-20).
+    pub tempo_source: crate::audio::TempoSource,
+    /// The tempo a MIDI clock is sending, if one is (P-20).
+    pub midi_bpm: Option<f32>,
 }
 
 /// The browser listener's row in the import panel.
@@ -525,6 +540,8 @@ pub struct TransportPanel<'a> {
     /// The scene a Next press would load: the playlist's next cue, or the
     /// next in library order when there is no playlist.
     pub next: Option<&'a str>,
+    /// The next cue's note, drawn beside NEXT (P-15).
+    pub next_note: Option<&'a str>,
     /// The playlist cue, when a playlist is loaded.
     pub cue: Option<CueTransport<'a>>,
     /// The playing scene's clock, in seconds.

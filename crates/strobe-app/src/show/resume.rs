@@ -45,6 +45,11 @@ pub fn path(data_dir: &Path) -> PathBuf {
     data_dir.join("resume.toml")
 }
 
+/// The control targets saved beside the resume point (P-12).
+pub fn controls_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("resume-controls.toml")
+}
+
 /// What the frame loop can ask the writer to do.
 #[derive(Debug)]
 enum Message {
@@ -52,6 +57,8 @@ enum Message {
     Save(ResumePoint),
     /// Delete the file: the show is over and has nothing to resume.
     Clear,
+    /// Write the active scene's control targets beside it (P-12).
+    Controls(String),
 }
 
 /// The writer thread and the way to reach it.
@@ -96,6 +103,14 @@ impl ResumeWriter {
         }
     }
 
+    /// Hands the thread the active scene's control targets, as text.
+    pub fn save_controls(&self, text: String) {
+        if let Some(sender) = &self.sender {
+            // As for `save`: a closed channel means shutdown.
+            let _ = sender.send(Message::Controls(text));
+        }
+    }
+
     /// Asks the thread to delete the file.
     pub fn clear(&self) {
         if let Some(sender) = &self.sender {
@@ -116,29 +131,54 @@ impl ResumeWriter {
     }
 }
 
-/// The thread: wait for a message, fold whatever else is waiting into it,
-/// do the last thing asked.
+/// The thread: wait for a message, fold whatever else is waiting into the
+/// newest point (or clear) and the newest control targets, write both.
 fn run(path: &Path, receiver: &Receiver<Message>) {
     let mut reported = false;
+    let controls_file = path.with_file_name("resume-controls.toml");
     while let Ok(first) = receiver.recv() {
-        let mut latest = first;
-        while let Ok(next) = receiver.try_recv() {
-            latest = next;
-        }
-        let result = match latest {
-            Message::Save(point) => point.save(path).map_err(|e| e.to_string()),
-            Message::Clear => match std::fs::remove_file(path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("{}: {e}", path.display())),
-            },
+        let mut point = None;
+        let mut controls = None;
+        let mut fold = |message: Message| match message {
+            Message::Controls(text) => controls = Some(text),
+            Message::Save(_) | Message::Clear => point = Some(message),
         };
-        if let Err(error) = result
-            && !reported
+        fold(first);
+        while let Ok(next) = receiver.try_recv() {
+            fold(next);
+        }
+        let mut results = Vec::new();
+        match point {
+            Some(Message::Save(point)) => results.push(point.save(path).map_err(|e| e.to_string())),
+            Some(Message::Clear) => {
+                results.push(remove(path));
+                results.push(remove(&controls_file));
+            }
+            Some(Message::Controls(_)) | None => {}
+        }
+        if let Some(text) = controls
+            && !matches!(point, Some(Message::Clear))
         {
+            let temp = controls_file.with_extension("toml.tmp");
+            results.push(
+                std::fs::write(&temp, text)
+                    .and_then(|()| std::fs::rename(&temp, &controls_file))
+                    .map_err(|e| format!("{}: {e}", controls_file.display())),
+            );
+        }
+        if !reported && let Some(Err(error)) = results.into_iter().find(Result::is_err) {
             reported = true;
             log::warn!("could not write the resume file (reported once): {error}");
         }
+    }
+}
+
+/// Deletes a file; one already gone is fine.
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
@@ -208,6 +248,45 @@ impl Default for SaveTimer {
     }
 }
 
+/// How long the resume file outlives the end of the playlist, so a stray
+/// Next on the last cue can be taken back and a restart in that time still
+/// resumes there (P-14).
+#[derive(Debug, Default)]
+pub struct EndGrace {
+    left: Option<f64>,
+}
+
+impl EndGrace {
+    /// Seconds the file is kept after the end.
+    pub const SECONDS: f64 = 10.0;
+
+    /// The playlist ended: start counting.
+    pub fn arm(&mut self) {
+        self.left = Some(Self::SECONDS);
+    }
+
+    /// The show is playing again: the file is wanted.
+    pub fn cancel(&mut self) {
+        self.left = None;
+    }
+
+    /// Counts `dt` seconds; true once, when the time is up and the file
+    /// should go.
+    pub fn tick(&mut self, dt: f64) -> bool {
+        let Some(left) = self.left.as_mut() else {
+            return false;
+        };
+        if dt.is_finite() && dt > 0.0 {
+            *left -= dt;
+        }
+        if *left <= 0.0 {
+            self.left = None;
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +319,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_file_outlives_the_end_by_ten_seconds_unless_the_show_plays_again() {
+        let mut grace = EndGrace::default();
+        assert!(!grace.tick(100.0), "nothing counts before the end");
+        grace.arm();
+        assert!(!grace.tick(9.0), "still kept after nine seconds");
+        assert!(grace.tick(1.5), "gone after ten");
+        assert!(!grace.tick(100.0), "and said once");
+        grace.arm();
+        grace.cancel();
+        assert!(!grace.tick(100.0), "a show that plays again keeps its file");
+    }
+
+    #[test]
+    fn control_targets_are_written_beside_the_point_and_cleared_with_it() -> Result<()> {
+        let scratch = Scratch::new("controls")?;
+        let path = path(&scratch.0);
+        let controls = controls_path(&scratch.0);
+        let writer = ResumeWriter::start(path.clone());
+        writer.save(point(2, 12.0));
+        writer.save_controls("scene = \"Tunnel\"\n".to_string());
+        writer.finish();
+        assert!(path.exists(), "the point is on disk");
+        let text = std::fs::read_to_string(&controls)?;
+        assert_eq!(text, "scene = \"Tunnel\"\n", "and the targets beside it");
+        let writer = ResumeWriter::start(path.clone());
+        writer.clear();
+        writer.finish();
+        assert!(
+            !path.exists() && !controls.exists(),
+            "clearing the point clears the targets"
+        );
+        Ok(())
     }
 
     #[test]

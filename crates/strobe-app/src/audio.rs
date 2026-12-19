@@ -50,8 +50,8 @@ use std::ops::RangeInclusive;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use strobe_audio::capture::{
-    Capture, CaptureConfig, CaptureError, CaptureState, CaptureStatus, DeviceChoice, DeviceInfo,
-    list_devices,
+    Capture, CaptureConfig, CaptureError, CaptureState, CaptureStatus, ChannelPick, DeviceChoice,
+    DeviceInfo, list_devices,
 };
 use strobe_audio::{AudioFrame, Layout};
 use strobe_diag::failure::{self, Failure, Subsystem};
@@ -71,6 +71,58 @@ pub enum Source {
     Synthetic,
     /// A capture device through the analyser.
     Live,
+}
+
+/// The longest the audio can be delayed against the picture, in seconds
+/// (P-22).
+pub const MAX_DELAY: f32 = 0.5;
+
+/// Frames kept for a delay: half a second at 144 Hz, with room.
+const HISTORY: usize = 96;
+
+/// Where the beat's tempo comes from (P-20).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TempoSource {
+    /// Heard in the audio, or tapped.
+    #[default]
+    Audio,
+    /// The tempo of a MIDI clock, when a device sends one.
+    MidiClock,
+}
+
+impl TempoSource {
+    /// Both, in the order Settings lists them.
+    pub const ALL: [Self; 2] = [Self::Audio, Self::MidiClock];
+
+    /// The name saved in the settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::MidiClock => "midi-clock",
+        }
+    }
+
+    /// The inverse of [`Self::key`].
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.key() == key)
+    }
+
+    /// What Settings calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "Heard in the audio, or tapped",
+            Self::MidiClock => "MIDI clock",
+        }
+    }
+}
+
+/// How a device's settings are filed: by its id, or by which default it is.
+pub fn choice_key(choice: &DeviceChoice) -> String {
+    match choice {
+        DeviceChoice::DefaultInput => "default-input".to_string(),
+        DeviceChoice::DefaultLoopback => "default-loopback".to_string(),
+        DeviceChoice::ById(id) => format!("id:{id}"),
+    }
 }
 
 /// The result of opening capture on its own thread.
@@ -111,6 +163,18 @@ pub struct AudioInput {
     meta_gain: [f32; 2],
     /// The effective gains last sent to the capture, so it is told on change.
     pushed_gain: [f32; 2],
+    /// The channels of the device that are read (P-22).
+    channels: ChannelPick,
+    /// Where the tempo comes from (P-20).
+    tempo_source: TempoSource,
+    /// The tempo a MIDI clock gave last, for the panel.
+    midi_bpm: Option<f32>,
+    /// Seconds the audio is delayed against the picture (P-22).
+    delay: f32,
+    /// Frames of the last [`MAX_DELAY`] seconds, as `(run time, frame)`,
+    /// allocated when a delay is set and written in a ring.
+    history: Vec<(f64, AudioFrame)>,
+    history_next: usize,
     /// The frame handed to the renderer; its vectors are sized once.
     frame: AudioFrame,
     /// Seconds of the run, advanced once a frame ([`Self::advance`]): the
@@ -295,6 +359,12 @@ impl AudioInput {
             speed: 1.0,
             meta_gain: [1.0, 1.0],
             pushed_gain: [1.0, 1.0],
+            channels: ChannelPick::All,
+            tempo_source: TempoSource::Audio,
+            midi_bpm: None,
+            delay: 0.0,
+            history: Vec::new(),
+            history_next: 0,
             frame: AudioFrame::silent(layout),
             run_time: 0.0,
             clock_slots: CLOCKS.map(|(name, _)| SCALARS.iter().position(|n| *n == name)),
@@ -412,6 +482,7 @@ impl AudioInput {
                     capture.set_reactivity(gains[0]);
                     capture.set_audio_speed(gains[1]);
                     self.pushed_gain = gains;
+                    capture.set_channels(self.channels);
                     if self.choice != self.opening {
                         // Chosen in Settings while this capture was opening.
                         capture.select_device(self.choice.clone());
@@ -465,6 +536,14 @@ impl AudioInput {
     /// [`CLOCKS`] carries on from where it was shown. No allocation and no
     /// waiting after the first call.
     pub fn frame_at(&mut self, _time: f32) -> &AudioFrame {
+        self.build_frame();
+        self.apply_delay();
+        &self.frame
+    }
+
+    /// Fills `self.frame` with this frame's audio, from the capture or the
+    /// synthetic track.
+    fn build_frame(&mut self) {
         let time = self.run_time as f32;
         self.poll_threads();
         let desired = match self.capture.as_ref().map(Capture::state) {
@@ -509,7 +588,120 @@ impl AudioInput {
                 self.carry_clocks(Source::Synthetic);
             }
         }
-        &self.frame
+    }
+
+    /// Replaces `self.frame` with the one from `delay` seconds ago, when a
+    /// delay is set (P-22). The ring was allocated by [`Self::set_delay`]
+    /// and `clone_from` reuses each frame's vectors, so nothing allocates
+    /// here. Until the ring has a frame that old, the oldest is shown.
+    fn apply_delay(&mut self) {
+        if self.delay <= 0.0 || self.history.is_empty() {
+            return;
+        }
+        let now = self.run_time;
+        if let Some((at, slot)) = self.history.get_mut(self.history_next) {
+            *at = now;
+            slot.clone_from(&self.frame);
+        }
+        self.history_next = (self.history_next + 1) % self.history.len();
+        let wanted = now - f64::from(self.delay);
+        // The newest slot at or before `wanted`, else the oldest written.
+        let mut best: Option<(f64, usize)> = None;
+        let mut oldest: Option<(f64, usize)> = None;
+        for (index, (at, _)) in self.history.iter().enumerate() {
+            if !at.is_finite() {
+                continue;
+            }
+            if *at <= wanted && best.is_none_or(|(have, _)| *at > have) {
+                best = Some((*at, index));
+            }
+            if oldest.is_none_or(|(have, _)| *at < have) {
+                oldest = Some((*at, index));
+            }
+        }
+        if let Some((_, index)) = best.or(oldest)
+            && let Some((_, slot)) = self.history.get(index)
+        {
+            self.frame.clone_from(slot);
+        }
+    }
+
+    /// Sets the delay of the audio against the picture, 0 to
+    /// [`MAX_DELAY`] seconds, for a delayed PA or a capture chain (P-22).
+    /// The ring of past frames is allocated here, on the control thread.
+    pub fn set_delay(&mut self, seconds: f32) {
+        self.delay = if seconds.is_finite() {
+            seconds.clamp(0.0, MAX_DELAY)
+        } else {
+            0.0
+        };
+        if self.delay > 0.0 && self.history.is_empty() {
+            self.history = (0..HISTORY)
+                .map(|_| (f64::NEG_INFINITY, self.frame.clone()))
+                .collect();
+            self.history_next = 0;
+        } else if self.delay <= 0.0 {
+            self.history = Vec::new();
+        }
+    }
+
+    /// The delay in seconds.
+    pub fn delay(&self) -> f32 {
+        self.delay
+    }
+
+    /// The device chosen.
+    pub fn choice(&self) -> &DeviceChoice {
+        &self.choice
+    }
+
+    /// Puts back what was saved for the chosen device and the tempo source
+    /// (P-20, P-22). Called at the start and when the device changes.
+    pub fn apply_pref(&mut self, pref: &crate::prefs::AudioPref) {
+        let device = pref.devices.get(&choice_key(&self.choice));
+        self.set_channels(
+            device
+                .and_then(|device| ChannelPick::from_key(&device.channels))
+                .unwrap_or_default(),
+        );
+        self.set_delay(device.map_or(0.0, |device| device.delay_ms as f32 / 1000.0));
+        self.set_tempo_source(TempoSource::from_key(&pref.tempo_source).unwrap_or_default());
+    }
+
+    /// Chooses which channels of the device are read (P-22).
+    pub fn set_channels(&mut self, pick: ChannelPick) {
+        self.channels = pick;
+        if let Some(capture) = &self.capture {
+            capture.set_channels(pick);
+        }
+    }
+
+    /// The channels read.
+    pub fn channels(&self) -> ChannelPick {
+        self.channels
+    }
+
+    /// Chooses where the tempo comes from (P-20).
+    pub fn set_tempo_source(&mut self, source: TempoSource) {
+        self.tempo_source = source;
+        self.follow_midi_clock(self.midi_bpm);
+    }
+
+    /// Where the tempo comes from.
+    pub fn tempo_source(&self) -> TempoSource {
+        self.tempo_source
+    }
+
+    /// Hands over the tempo a MIDI clock is sending now, if one is. With
+    /// the source set to the MIDI clock the live analyser holds it (the
+    /// synthetic track is fixed at 120); otherwise it only shows in the
+    /// panel. Called once a frame; the analyser is told only on a change
+    /// of a hundredth.
+    pub fn follow_midi_clock(&mut self, bpm: Option<f32>) {
+        self.midi_bpm = bpm;
+        if let Some(capture) = &self.capture {
+            capture.set_external_bpm(bpm.filter(|_| self.tempo_source == TempoSource::MidiClock));
+        }
     }
 
     /// Keeps the clocks continuous across a change of `source` (D701, P-09).
@@ -745,6 +937,10 @@ impl AudioInput {
             speed: &mut self.speed,
             bpm,
             input_rms: self.frame.energy[0],
+            channels: self.channels,
+            delay: &mut self.delay,
+            tempo_source: self.tempo_source,
+            midi_bpm: self.midi_bpm,
         }
     }
 }
@@ -1041,6 +1237,59 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         anyhow::bail!("the capture never tried the chosen device; last error {error:?}")
+    }
+
+    #[test]
+    fn a_delayed_frame_is_the_one_from_that_long_ago() -> Result<()> {
+        let beat = |input: &mut AudioInput| -> Result<f32> {
+            let at = SCALARS
+                .iter()
+                .position(|name| *name == "syn_BeatTime")
+                .ok_or_else(|| anyhow::anyhow!("no beat time"))?;
+            input
+                .frame_at(0.0)
+                .scalars
+                .get(at)
+                .copied()
+                .ok_or_else(|| anyhow::anyhow!("no beat time in the frame"))
+        };
+        let step = 1.0 / 60.0;
+        let mut late = AudioInput::new(false);
+        late.set_delay(0.3);
+        for _ in 0..120 {
+            late.advance(step);
+            late.frame_at(0.0);
+        }
+        // 0.3 s at 60 Hz is 18 frames: the same track, 18 steps shorter.
+        let mut reference = AudioInput::new(false);
+        for _ in 0..(120 - 18) {
+            reference.advance(step);
+        }
+        let want = beat(&mut reference)?;
+        let got = beat(&mut late)?;
+        assert!(
+            (want - got).abs() < 0.05,
+            "the delayed beat clock {got} is the one from 0.3 s ago {want}"
+        );
+        late.set_delay(0.0);
+        assert_eq!(late.delay(), 0.0, "and the delay can be removed");
+        Ok(())
+    }
+
+    #[test]
+    fn the_tempo_source_and_the_device_files_are_named() {
+        for source in TempoSource::ALL {
+            assert_eq!(
+                TempoSource::from_key(source.key()),
+                Some(source),
+                "{source:?}"
+            );
+        }
+        assert_eq!(
+            choice_key(&DeviceChoice::ById("x".to_string())),
+            "id:x",
+            "a device is filed by its id"
+        );
     }
 
     #[test]

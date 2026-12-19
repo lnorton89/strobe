@@ -264,6 +264,8 @@ body[data-blackout="true"] .screen .dark { display: flex; }
 .now { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: end; }
 .now .scene { font: 600 22px/1.1 var(--display); letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .now .next { color: var(--secondary); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now .note { grid-column: 1; color: var(--label); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now .note[hidden] { display: none; }
 .now .time { grid-row: 1 / span 2; grid-column: 2; text-align: right; font: 500 26px/1 var(--mono); font-variant-numeric: tabular-nums; }
 .now .time small { display: block; margin-top: 4px; color: var(--label); font: 500 10px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; }
 .progress { grid-column: 1 / -1; height: 3px; background: var(--hairline); margin-top: 6px; }
@@ -640,6 +642,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       <p class="scene" id="current">Nothing playing</p>
       <p class="time" id="remaining">--:--<small id="remaining-label">No timed cue</small></p>
       <p class="next">Next: <span id="next">Unknown</span></p>
+      <p class="note" id="next-note" hidden></p>
       <div class="progress" aria-hidden="true"><div id="progress"></div></div>
     </div>
     <div class="grid transport">
@@ -1165,6 +1168,8 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     revision = state.revision;
     $("current").textContent = state.current || "Nothing playing";
     $("next").textContent = state.next || "Unknown";
+    $("next-note").textContent = state.next_note || "";
+    $("next-note").hidden = !state.next_note;
     text("remaining", state.remaining_ms == null ? "--:--" : minutes(state.remaining_ms));
     $("remaining-label").textContent = state.remaining_ms == null ? "No timed cue" : (state.held ? "Held" : "Left in cue");
     var hold = $("hold");

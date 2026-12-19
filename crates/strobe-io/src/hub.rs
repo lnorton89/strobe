@@ -330,6 +330,7 @@ pub struct Hub {
     relative: Arc<RwLock<Vec<RelativeCc>>>,
     osc: Sender<OscControl>,
     midi: Sender<MidiControl>,
+    clock: crate::clock::MidiClock,
     dropped: Arc<AtomicU64>,
     reported_dropped: u64,
     threads: Vec<JoinHandle<()>>,
@@ -366,9 +367,11 @@ impl Hub {
         }
         let midi_tx = tx.clone();
         let initial = midi_settings.clone();
+        let clock = crate::clock::MidiClock::default();
+        let midi_clock = clock.clone();
         match std::thread::Builder::new()
             .name("strobe-midi".into())
-            .spawn(move || midi::run(&midi_rx, &midi_tx, initial))
+            .spawn(move || midi::run(&midi_rx, &midi_tx, midi_clock, initial))
         {
             Ok(handle) => threads.push(handle),
             Err(error) => tx.status(Status::MidiUnavailable(format!(
@@ -381,6 +384,7 @@ impl Hub {
             relative,
             osc: osc_ctl,
             midi: midi_ctl,
+            clock,
             dropped,
             reported_dropped: 0,
             threads,
@@ -418,6 +422,12 @@ impl Hub {
         if !in_sync {
             self.set_relative(&engine.relative_sources());
         }
+    }
+
+    /// The MIDI clock of the open devices, for the app to read a tempo from
+    /// (P-20).
+    pub fn midi_clock(&self) -> &crate::clock::MidiClock {
+        &self.clock
     }
 
     /// Applies new MIDI settings.
@@ -639,6 +649,7 @@ mod tests {
             relative,
             osc,
             midi,
+            clock: crate::clock::MidiClock::default(),
             dropped,
             reported_dropped: 0,
             threads: Vec::new(),

@@ -151,6 +151,8 @@ pub(crate) struct Controls {
     nudge_centi: AtomicI32,
     /// Set to hand the tempo back to the estimator.
     clear_manual: AtomicBool,
+    /// A tempo from an outside clock in hundredths of a BPM, 0 for none.
+    external_centi: AtomicU32,
     /// The instant tap times are measured from.
     epoch: Instant,
 }
@@ -165,6 +167,7 @@ impl Controls {
             tap_micros: AtomicU64::new(NO_TAP),
             nudge_centi: AtomicI32::new(0),
             clear_manual: AtomicBool::new(false),
+            external_centi: AtomicU32::new(0),
             epoch: Instant::now(),
         }
     }
@@ -175,6 +178,10 @@ impl Controls {
         analyzer.set_audio_speed(f32::from_bits(self.audio_speed.load(Ordering::Relaxed)));
         if self.clear_manual.swap(false, Ordering::AcqRel) {
             analyzer.clear_manual_tempo();
+        }
+        let external = self.external_centi.load(Ordering::Relaxed);
+        if external != 0 {
+            analyzer.set_bpm(external as f32 / 100.0);
         }
         let tap = self.tap_micros.swap(NO_TAP, Ordering::AcqRel);
         if tap != NO_TAP {
@@ -344,6 +351,22 @@ impl Capture {
         }
     }
 
+    /// Holds the tempo at an outside clock's (MIDI clock, P-20), or with
+    /// `None` hands it back to the estimator.
+    pub fn set_external_bpm(&self, bpm: Option<f32>) {
+        let centi = bpm
+            .filter(|bpm| bpm.is_finite() && *bpm > 0.0)
+            .map_or(0, |bpm| (bpm * 100.0).round() as u32);
+        let before = self
+            .shared
+            .controls
+            .external_centi
+            .swap(centi, Ordering::AcqRel);
+        if centi == 0 && before != 0 {
+            self.clear_manual_tempo();
+        }
+    }
+
     /// Hands the tempo back to the automatic estimator.
     pub fn clear_manual_tempo(&self) {
         self.shared
@@ -471,6 +494,8 @@ mod tests {
         capture.tap();
         capture.nudge_bpm(2.0);
         capture.clear_manual_tempo();
+        capture.set_external_bpm(Some(128.0));
+        capture.set_external_bpm(None);
         capture.select_device(DeviceChoice::ById("still-no-such-device".to_owned()));
         let until = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < until

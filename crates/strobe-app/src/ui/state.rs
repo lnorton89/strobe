@@ -431,6 +431,8 @@ pub struct UiState {
     /// The playlists opened last, newest first, at most
     /// [`RECENT_PLAYLISTS`] (D481): the empty Playlist page lists them.
     pub recent_playlists: Vec<String>,
+    /// What the audio page remembers per device (P-20, P-22).
+    pub audio: crate::prefs::AudioPref,
     /// The command palette. Not saved: it always starts closed.
     pub command_palette: super::command_palette::PaletteUi,
     /// The question waiting for an answer before a click discards a show
@@ -656,6 +658,7 @@ impl UiState {
             last_scene: prefs.last_scene.clone(),
             asking: None,
             recent_playlists: prefs.recent_playlists.clone(),
+            audio: prefs.audio.clone(),
             theme_id: prefs.theme.clone(),
             reduced_motion: prefs.reduced_motion,
             system_reduced,
@@ -726,6 +729,7 @@ impl UiState {
             enabled: self.prerender.enabled,
         };
         prefs.sharing.clone_from(&self.sharing.saved);
+        prefs.audio.clone_from(&self.audio);
         prefs.remote.clone_from(&self.remote);
         prefs.unknown.clone_from(&self.unknown_prefs);
         prefs
@@ -960,6 +964,12 @@ impl UiState {
         self.prerender.enabled.hash(&mut hasher);
         self.import_half_precision.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
+        self.audio.tempo_source.hash(&mut hasher);
+        for (device, pref) in &self.audio.devices {
+            device.hash(&mut hasher);
+            pref.channels.hash(&mut hasher);
+            pref.delay_ms.hash(&mut hasher);
+        }
         self.remote.trust_file.hash(&mut hasher);
         self.remote.use_trust.hash(&mut hasher);
         self.remote.controller_id.hash(&mut hasher);

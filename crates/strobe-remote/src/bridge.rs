@@ -65,6 +65,8 @@ pub struct Snapshot {
     pub current: Option<String>,
     /// The next one, if known.
     pub next: Option<String>,
+    /// The next cue's note, if it has one (P-15).
+    pub next_note: Option<String>,
     /// Milliseconds left in a timed cue.
     pub remaining_ms: Option<u64>,
     /// Whether a playlist is held.
@@ -82,6 +84,7 @@ impl Default for Snapshot {
         Self {
             current: None,
             next: None,
+            next_note: None,
             remaining_ms: None,
             held: false,
             blackout: false,
@@ -98,6 +101,7 @@ impl Snapshot {
             revision,
             current: self.current.clone(),
             next: self.next.clone(),
+            next_note: self.next_note.clone(),
             remaining_ms: self.remaining_ms,
             held: self.held,
             blackout: self.blackout,

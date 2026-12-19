@@ -567,6 +567,14 @@ impl Remote {
         self.hub.is_some()
     }
 
+    /// The tempo a connected MIDI device's clock is sending now, if one is
+    /// (P-20).
+    pub fn midi_clock_bpm(&self) -> Option<f32> {
+        self.hub
+            .as_ref()
+            .and_then(|hub| hub.midi_clock().bpm(std::time::Instant::now()))
+    }
+
     /// The file this reads, and writes unless it is read-only.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()

@@ -390,6 +390,13 @@ impl Tempo {
         }
     }
 
+    /// Holds the tempo at `bpm`, as an outside clock gives it (P-20).
+    pub(crate) fn set_manual(&mut self, bpm: f32) {
+        if bpm.is_finite() {
+            self.manual = Some(bpm.clamp(BPM_MIN, BPM_MAX));
+        }
+    }
+
     /// Hands the tempo back to the estimator.
     pub(crate) fn clear_manual(&mut self) {
         self.manual = None;
@@ -515,6 +522,17 @@ mod tests {
         taps.tap(0.0);
         let bpm = taps.tap(0.1).unwrap_or(0.0);
         assert_eq!(bpm, BPM_MAX, "600 BPM taps are clamped");
+    }
+
+    #[test]
+    fn an_outside_tempo_is_held_and_clamped() {
+        let mut tempo = Tempo::new(94.0);
+        tempo.set_manual(128.0);
+        assert!((tempo.bpm() - 128.0).abs() < 1e-4, "the clock's tempo");
+        tempo.set_manual(f32::NAN);
+        assert!((tempo.bpm() - 128.0).abs() < 1e-4, "nonsense is ignored");
+        tempo.set_manual(5000.0);
+        assert_eq!(tempo.bpm(), BPM_MAX, "clamped to the reported range");
     }
 
     #[test]

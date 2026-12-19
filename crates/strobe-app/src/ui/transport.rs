@@ -389,18 +389,32 @@ fn cue_text(ui: &mut Ui, model: &Model<'_>, theme: &Palette, narrow: bool) {
             label_font,
             theme::rgb(theme.text_muted),
         );
-        let galley = widgets::truncated(
-            ui,
-            next,
-            name_font,
-            theme.text_muted,
-            rect.right() - nx - SPACE_SM,
-        );
-        ui.painter().galley(
-            egui::pos2(nx, rect.bottom() - galley.size().y - 1.0),
-            galley,
-            theme::rgb(theme.text_muted),
-        );
+        let room = rect.right() - nx - SPACE_SM;
+        let galley = widgets::truncated(ui, next, name_font, theme.text_muted, room);
+        let used = galley.size().x;
+        let y = rect.bottom() - galley.size().y - 1.0;
+        ui.painter()
+            .galley(egui::pos2(nx, y), galley, theme::rgb(theme.text_muted));
+        // The cue's note, after the name, in what room is left (P-15).
+        if let Some(note) = t.next_note
+            && room - used > NOTE_ROOM
+        {
+            let note_font = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+            let galley = widgets::truncated(
+                ui,
+                note,
+                note_font,
+                theme.text_faint,
+                room - used - SPACE_MD,
+            );
+            let at = egui::pos2(nx + used + SPACE_MD, rect.bottom() - galley.size().y - 2.0);
+            ui.painter()
+                .galley(at, galley, theme::rgb(theme.text_faint));
+        }
+    }
+    if let Some(note) = t.next_note {
+        response.on_hover_text(format!("Next cue's note: {note}"));
+        return;
     }
     response.on_hover_text(if t.cue.is_some() {
         "The playlist's current and next cue. Open Playlist for the whole timeline."
@@ -408,6 +422,9 @@ fn cue_text(ui: &mut Ui, model: &Model<'_>, theme: &Palette, narrow: bool) {
         "Scenes step in the order the library shows them. Open a playlist for cues, NEXT and remaining time."
     });
 }
+
+/// Room a note needs beside the next cue's name to be worth drawing.
+const NOTE_ROOM: f32 = 60.0;
 
 /// Room the NOW column keeps free of its swatch and padding.
 const SPACE_LG_AND_A_BIT: f32 = theme::SPACE_LG + SPACE_XS;

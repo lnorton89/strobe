@@ -16,9 +16,13 @@
 //! tick does not move it, and a clock that stops sending ticks reads as no
 //! tempo after [`LOST_AFTER`]. A Stop message clears it at once.
 //!
-//! This module is the counting and the arithmetic. Offering the tempo as a
-//! source in Settings > Audio is a separate step (backlog P-20).
+//! [`MidiClock`] is what the devices share: each device's callback feeds its
+//! own tracker (two controllers never mix their ticks), and the app asks it
+//! once a frame for the tempo to use. Settings > Audio > Tempo source says
+//! whether the app does (P-20).
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Clock ticks in a quarter note, fixed by the MIDI specification.
@@ -95,6 +99,58 @@ impl ClockTracker {
     }
 }
 
+/// The clock of every open MIDI device, shared between the device callbacks
+/// and the app.
+#[derive(Clone, Debug, Default)]
+pub struct MidiClock {
+    devices: Arc<Mutex<HashMap<Arc<str>, ClockTracker>>>,
+}
+
+impl MidiClock {
+    /// Takes a real-time byte from `device`. Called from the device's
+    /// callback; a byte that is not clock, start, continue or stop does
+    /// nothing.
+    pub fn byte(&self, device: &Arc<str>, status: u8, now: Instant) {
+        if !matches!(status, CLOCK | START | CONTINUE | STOP) {
+            return;
+        }
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(Arc::clone(device))
+            .or_default()
+            .byte(status, now);
+    }
+
+    /// Forgets a device that closed: its clock is gone with it.
+    pub fn forget(&self, device: &str) {
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(device);
+    }
+
+    /// The tempo of whichever device is sending a clock at `now`: the
+    /// first by name if two do.
+    pub fn bpm(&self, now: Instant) -> Option<f32> {
+        let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        devices
+            .iter()
+            .filter_map(|(name, tracker)| Some((name, tracker.bpm(now)?)))
+            .min_by(|a, b| a.0.cmp(b.0))
+            .map(|(_, bpm)| bpm)
+    }
+
+    /// Whether any device has sent Start (or Continue) and not Stop.
+    pub fn running(&self) -> bool {
+        self.devices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(ClockTracker::running)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +180,29 @@ mod tests {
         tracker.byte(STOP, end);
         assert!(tracker.bpm(end).is_none(), "stop clears the tempo");
         assert!(!tracker.running(), "and the running state");
+        Ok(())
+    }
+
+    #[test]
+    fn devices_keep_their_own_clocks_and_a_closed_one_is_forgotten() -> Result<()> {
+        let shared = MidiClock::default();
+        let (mixer, pad): (Arc<str>, Arc<str>) = (Arc::from("Mixer"), Arc::from("Pad"));
+        let start = Instant::now();
+        let gap = Duration::from_secs_f32(60.0 / 100.0 / TICKS_PER_BEAT as f32);
+        let mut at = start;
+        for _ in 0..TICKS_PER_BEAT * 4 {
+            shared.byte(&mixer, CLOCK, at);
+            // A stray byte that is not real-time changes nothing.
+            shared.byte(&pad, 0x90, at);
+            at += gap;
+        }
+        let bpm = shared.bpm(at).ok_or_else(|| anyhow::anyhow!("no tempo"))?;
+        assert!((bpm - 100.0).abs() < 0.3, "the mixer's tempo, read {bpm}");
+        shared.byte(&mixer, START, at);
+        assert!(shared.running(), "the mixer started");
+        shared.forget("Mixer");
+        assert!(shared.bpm(at).is_none(), "its clock went with it");
+        assert!(!shared.running(), "and its running state");
         Ok(())
     }
 

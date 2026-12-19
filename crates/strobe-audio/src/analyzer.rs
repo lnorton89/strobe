@@ -522,6 +522,12 @@ impl Analyzer {
         self.tempo.nudge(delta);
     }
 
+    /// Holds the tempo at `bpm`, as an outside clock (MIDI clock) gives it,
+    /// until [`Analyzer::clear_manual_tempo`].
+    pub fn set_bpm(&mut self, bpm: f32) {
+        self.tempo.set_manual(bpm);
+    }
+
     /// Hands the tempo back to the automatic estimator.
     pub fn clear_manual_tempo(&mut self) {
         self.tempo.clear_manual();

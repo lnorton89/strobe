@@ -50,6 +50,7 @@ use std::sync::mpsc::Receiver;
 #[cfg(feature = "midi")]
 mod device {
     use super::{MidiControl, MidiSettings, Receiver, Tx};
+    use crate::clock::MidiClock;
     use crate::event::{DeviceInfo, Event, InputEvent, Status};
     use crate::message::{MidiMessage, device_keys, parse};
     use midir::{MidiInput, MidiInputConnection, MidiInputPort};
@@ -145,6 +146,7 @@ mod device {
 
     struct Worker {
         tx: Tx,
+        clock: MidiClock,
         settings: MidiSettings,
         scanner: Option<MidiInput>,
         /// Each open device by key.
@@ -156,9 +158,15 @@ mod device {
         next_retry: Instant,
     }
 
-    pub(super) fn run(commands: &Receiver<MidiControl>, tx: &Tx, settings: MidiSettings) {
+    pub(super) fn run(
+        commands: &Receiver<MidiControl>,
+        tx: &Tx,
+        clock: MidiClock,
+        settings: MidiSettings,
+    ) {
         let mut worker = Worker {
             tx: tx.clone(),
+            clock,
             settings,
             scanner: None,
             open: HashMap::new(),
@@ -300,14 +308,26 @@ mod device {
             device: &Present,
             held: Arc<Held>,
         ) -> Result<MidiInputConnection<()>, String> {
-            let input = MidiInput::new("strobe-in").map_err(|e| e.to_string())?;
+            let mut input = MidiInput::new("strobe-in").map_err(|e| e.to_string())?;
+            // midir drops the timing clock unless asked (P-20); system
+            // exclusive and active sensing stay dropped.
+            input.ignore(midir::Ignore::SysexAndActiveSense);
             let tx = self.tx.clone();
+            let clock = self.clock.clone();
             let key: Arc<str> = Arc::from(device.key.as_str());
             input
                 .connect(
                     &device.port,
                     "strobe-input",
                     move |_timestamp, bytes, ()| {
+                        // Clock, start, continue and stop are not messages
+                        // for the queue (D915): the tempo tracker takes them.
+                        if let Some(&status) = bytes.first()
+                            && status >= 0xF8
+                        {
+                            clock.byte(&key, status, Instant::now());
+                            return;
+                        }
                         if let Some(message) = parse(bytes) {
                             held.track(message);
                             tx.send(Event::Input(InputEvent::Midi {
@@ -329,6 +349,7 @@ mod device {
                 return;
             };
             drop(open.connection);
+            self.clock.forget(key);
             let device: Arc<str> = Arc::from(key);
             open.held.release(|message| {
                 self.tx.send(Event::Input(InputEvent::Midi {
@@ -552,13 +573,23 @@ pub fn list_ports() -> Result<(Vec<String>, Vec<String>), String> {
 
 /// Runs the MIDI worker until told to shut down.
 #[cfg(feature = "midi")]
-pub(crate) fn run(commands: &Receiver<MidiControl>, tx: &Tx, settings: MidiSettings) {
-    device::run(commands, tx, settings);
+pub(crate) fn run(
+    commands: &Receiver<MidiControl>,
+    tx: &Tx,
+    clock: crate::clock::MidiClock,
+    settings: MidiSettings,
+) {
+    device::run(commands, tx, clock, settings);
 }
 
 /// Without the `midi` feature: say so once, then wait to be stopped.
 #[cfg(not(feature = "midi"))]
-pub(crate) fn run(commands: &Receiver<MidiControl>, tx: &Tx, _settings: MidiSettings) {
+pub(crate) fn run(
+    commands: &Receiver<MidiControl>,
+    tx: &Tx,
+    _clock: crate::clock::MidiClock,
+    _settings: MidiSettings,
+) {
     tx.status(crate::event::Status::MidiUnavailable(
         "this build has no MIDI support (the `midi` feature is off)".to_string(),
     ));
