@@ -98,6 +98,34 @@ pub enum Target {
     PlayNext(usize),
     /// Show this Performance Macro in MAP (U-23, D929).
     Macro(u32),
+    /// One of the Diagnostics pane's Support actions (R-17, D956).
+    Support(Support),
+}
+
+/// What the Support card of the Diagnostics pane does, from the palette too
+/// (R-17, D956).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// Show the logs folder.
+    OpenLogs,
+    /// Show the crash reports folder.
+    OpenCrashes,
+    /// Write the support bundle (no minidump) and show where it went.
+    ExportBundle,
+}
+
+impl Support {
+    /// Every action, in the order the palette lists them.
+    pub const ALL: [Self; 3] = [Self::OpenLogs, Self::OpenCrashes, Self::ExportBundle];
+
+    /// The entry's title.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::OpenLogs => "Open logs folder",
+            Self::OpenCrashes => "Open crash reports folder",
+            Self::ExportBundle => "Export support bundle",
+        }
+    }
 }
 
 impl Target {
@@ -117,7 +145,8 @@ impl Target {
             | Self::Layout(_)
             | Self::ControlDesktop
             | Self::Controls(_)
-            | Self::SavePreset => false,
+            | Self::SavePreset
+            | Self::Support(_) => false,
         }
     }
 }
@@ -244,6 +273,15 @@ pub fn items(bindings: &Bindings, availability: Availability, layouts: &[String]
         shortcut: None,
         unavailable: no_scene,
     });
+    items.extend(Support::ALL.into_iter().map(|action| Item {
+        target: Target::Support(action),
+        title: action.title().to_owned(),
+        name_at: 0,
+        category: "Support",
+        aside: "diagnostics logs crash report bundle".to_owned(),
+        shortcut: None,
+        unavailable: None,
+    }));
     items.extend(layouts.iter().map(|name| Item {
         target: Target::Layout(name.clone()),
         title: format!("Layout: {name}"),

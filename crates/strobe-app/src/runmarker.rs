@@ -20,7 +20,12 @@
 //! - it counts the unclean exits in a row, so two in a row start Strobe
 //!   with no scene at all rather than a third attempt.
 //!
-//! The file is two lines, `streak=<n>` and `scene=<name>`. A marker that
+//! While a playlist plays, no scene is blamed (D881), but the marker names
+//! the cue that was live: `cue=<number>:<scene>`, so the next start's notice
+//! says which cue of the playlist the last run died in (D956).
+//!
+//! The file is `streak=<n>` and `scene=<name>`, with `cue=` when a playlist
+//! was playing. A marker that
 //! cannot be written is a lost convenience, never a failure to start.
 
 use std::path::{Path, PathBuf};
@@ -40,6 +45,9 @@ pub struct Previous {
     /// Unclean exits in a row, this last one included. Zero after a clean
     /// exit or on a first run.
     pub streak: u32,
+    /// The playlist cue that was live when it died, by its number from 1,
+    /// and the cue's scene: set while a playlist played, with no `scene`.
+    pub cue: Option<(usize, String)>,
 }
 
 impl Previous {
@@ -84,18 +92,24 @@ impl RunMarker {
             path: Some(path),
             streak: previous.streak,
         };
-        marker.write(None);
+        marker.write(None, None);
         (marker, previous)
     }
 
     /// Notes that scene `name` is loading, and so may be what kills this run.
     pub fn loading(&self, name: &str) {
-        self.write(Some(name));
+        self.write(Some(name), None);
+    }
+
+    /// Notes the live cue of a playlist: `number` counts from 1. No scene is
+    /// blamed, but the next start can say which cue it was.
+    pub fn cue(&self, number: usize, scene: &str) {
+        self.write(None, Some((number, scene)));
     }
 
     /// Notes that no single scene is the one to blame (a playlist plays).
     pub fn no_scene(&self) {
-        self.write(None);
+        self.write(None, None);
     }
 
     /// Removes the marker: the run ended cleanly.
@@ -107,14 +121,91 @@ impl RunMarker {
         }
     }
 
-    fn write(&self, scene: Option<&str>) {
+    fn write(&self, scene: Option<&str>, cue: Option<(usize, &str)>) {
         let Some(path) = &self.path else {
             return;
         };
-        let text = format!("streak={}\nscene={}\n", self.streak, scene.unwrap_or(""));
+        let mut text = format!("streak={}\nscene={}\n", self.streak, scene.unwrap_or(""));
+        if let Some((number, name)) = cue {
+            // One line: a newline in a scene's name would end it early.
+            text.push_str(&format!(
+                "cue={number}:{}\n",
+                name.replace(['\r', '\n'], " ")
+            ));
+        }
         if let Err(error) = std::fs::write(path, text) {
             log::debug!("run marker {}: {error}", path.display());
         }
+    }
+}
+
+/// The sentence that points at a crash report.
+#[must_use]
+pub fn with_report(text: &str, report: &str) -> String {
+    format!(
+        "{text} The newest report is {report}; the palette's \"Open crash reports folder\" shows it."
+    )
+}
+
+/// How long after start-up the notice keeps looking for the dead run's
+/// report: the crash monitor writes it after the process is gone, and a
+/// launcher can restart Strobe before that (D956).
+pub const REPORT_WAIT_SECONDS: f32 = 5.0;
+
+/// How often the folder is looked at while waiting.
+const REPORT_LOOK_SECONDS: f32 = 0.25;
+
+/// Waits for the report of the run that died to appear, so the notice can
+/// name it. A report already there at start-up is `seen`; only a different
+/// newest one counts as the arrival.
+#[derive(Debug)]
+pub struct ReportWatch {
+    base: String,
+    seen: Option<String>,
+    left: f32,
+    since_look: f32,
+}
+
+impl ReportWatch {
+    /// Watches for a report other than `seen`, for [`REPORT_WAIT_SECONDS`].
+    #[must_use]
+    pub fn new(base: String, seen: Option<String>) -> Self {
+        Self {
+            base,
+            seen,
+            left: REPORT_WAIT_SECONDS,
+            since_look: 0.0,
+        }
+    }
+
+    /// The notice text this watch is for, to tell whether it is still up.
+    #[must_use]
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// Whether the wait is over.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.left <= 0.0
+    }
+
+    /// Advances by `dt` seconds, looking with `newest` at most four times a
+    /// second. Returns the notice text with the report named once it
+    /// appears; the watch is then finished.
+    pub fn poll(&mut self, dt: f32, newest: impl FnOnce() -> Option<String>) -> Option<String> {
+        if self.finished() {
+            return None;
+        }
+        self.left -= dt.max(0.0);
+        self.since_look += dt.max(0.0);
+        if self.since_look < REPORT_LOOK_SECONDS && self.left > 0.0 {
+            return None;
+        }
+        self.since_look = 0.0;
+        let found = newest().filter(|name| self.seen.as_ref() != Some(name))?;
+        self.left = 0.0;
+        Some(with_report(&self.base, &found))
     }
 }
 
@@ -122,6 +213,7 @@ impl RunMarker {
 fn parse(text: &str) -> Previous {
     let mut before = 0_u32;
     let mut scene = None;
+    let mut cue = None;
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("streak=") {
             before = value.trim().parse().unwrap_or(0);
@@ -130,10 +222,15 @@ fn parse(text: &str) -> Previous {
             if !value.is_empty() {
                 scene = Some(value.to_string());
             }
+        } else if let Some(value) = line.strip_prefix("cue=") {
+            cue = value.split_once(':').and_then(|(number, name)| {
+                Some((number.trim().parse().ok()?, name.trim().to_string()))
+            });
         }
     }
     Previous {
         scene,
+        cue,
         streak: before.saturating_add(1),
     }
 }
@@ -143,11 +240,36 @@ mod tests {
     use super::*;
     use anyhow::Result;
 
-    fn scratch(name: &str) -> Result<PathBuf> {
-        let dir =
-            std::env::temp_dir().join(format!("strobe-runmarker-{name}-{}", std::process::id()));
+    /// A folder no other test, run or process shares, removed on drop.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A leftover in the temp folder is harmless.
+            let _removed = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    fn scratch(name: &str) -> Result<Scratch> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "strobe-runmarker-{name}-{}-{stamp}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+        Ok(Scratch(dir))
     }
 
     #[test]
@@ -176,6 +298,64 @@ mod tests {
         let (_marker, third) = RunMarker::open(&dir);
         assert!(third.gives_up(), "two unclean exits in a row: no scene");
         assert!(third.died_on("glow"), "and the latest scene is named");
+        Ok(())
+    }
+
+    #[test]
+    fn a_playlist_death_names_the_cue_and_blames_no_scene() -> Result<()> {
+        let dir = scratch("cue")?;
+        let (marker, _) = RunMarker::open(&dir);
+        marker.no_scene();
+        marker.cue(3, "aurora");
+        let (marker, second) = RunMarker::open(&dir);
+        assert_eq!(
+            second.cue,
+            Some((3, "aurora".to_string())),
+            "the live cue is named"
+        );
+        assert!(!second.died_on("aurora"), "but no scene is blamed (D881)");
+        marker.loading("glow");
+        let (_marker, third) = RunMarker::open(&dir);
+        assert_eq!(third.cue, None, "a later single scene clears the cue");
+        Ok(())
+    }
+
+    #[test]
+    fn a_report_that_arrives_late_updates_the_notice() -> Result<()> {
+        let dir = scratch("late-report")?;
+        let reports = dir.join("crashes");
+        std::fs::create_dir_all(&reports)?;
+        let look = || strobe_diag::report::newest_report(&reports);
+        let mut watch = ReportWatch::new("It stopped.".to_string(), look());
+        assert_eq!(watch.poll(0.3, look), None, "nothing yet");
+        // The monitor finishes writing a moment later.
+        std::fs::write(reports.join("crash-20261001-000001.txt"), "x")?;
+        assert_eq!(watch.poll(0.1, look), None, "not looked at again yet");
+        let text = watch.poll(0.3, look);
+        assert!(
+            text.as_deref().is_some_and(
+                |t| t.contains("crash-20261001-000001.txt") && t.starts_with("It stopped.")
+            ),
+            "the notice names it: {text:?}"
+        );
+        assert!(watch.finished(), "and the watch is over");
+        assert_eq!(watch.poll(0.3, look), None, "nothing more to say");
+        Ok(())
+    }
+
+    #[test]
+    fn a_report_that_never_comes_ends_the_wait_and_an_old_one_is_not_news() -> Result<()> {
+        let mut quiet = ReportWatch::new("t".to_string(), None);
+        assert_eq!(quiet.poll(REPORT_WAIT_SECONDS + 1.0, || None), None, "none");
+        assert!(quiet.finished(), "gave up after the wait");
+        let mut old = ReportWatch::new("t".to_string(), Some("crash-a.txt".to_string()));
+        let same = || Some("crash-a.txt".to_string());
+        assert_eq!(
+            old.poll(1.0, same),
+            None,
+            "the one seen at start-up is not it"
+        );
+        assert!(!old.finished(), "still waiting");
         Ok(())
     }
 

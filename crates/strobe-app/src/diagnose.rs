@@ -16,10 +16,15 @@
 //! GL is probed with a **headless** context (an EGL device display, no
 //! window), desktop 3.3 core first and then GLES 3.0, which answers "does
 //! this machine have a GL driver at all, and which one"; it cannot see a
-//! WGL-only driver on Windows. A native window probe would, but winit makes
-//! one event loop per process and the ANGLE probe below needs it, so it is
-//! not here yet (backlog R-14), nor are MIDI ports and the monitor list. The
-//! audio inputs follow, under a deadline.
+//! WGL-only driver on Windows (the native window probe is R-14's T480 part).
+//!
+//! The probes that can hang in a driver or a service run **in a child
+//! process with a deadline** (D955): the GL context, the ANGLE window, the
+//! MIDI ports and the display list. winit makes one event loop per process,
+//! so the child is also what lets the display list and the ANGLE window each
+//! have one. `strobe --diagnose-probe <name>` prints `key=value` rows and
+//! exits; a child still running at its deadline is killed and leaves a
+//! `timed out` row. The audio inputs stay on a thread under a deadline.
 //!
 //! The report is built **one probe at a time** and the file is written
 //! before the first probe and after each ([`report_in_steps`]): a driver
@@ -42,9 +47,10 @@ use strobe_gfx::{Api, Backend, GlChoice, Headless};
 /// The command-line flags that make a run a helper, not the show, and the
 /// name each gives its log (R-15). Helpers: they open no show, so their
 /// logs must not rotate the show's away.
-const HELPER_FLAGS: [(&str, &str); 8] = [
+const HELPER_FLAGS: [(&str, &str); 9] = [
     ("--screenshot", "screenshot"),
     ("--diagnose", "diagnose"),
+    ("--diagnose-probe", "diagnose"),
     ("--watch-perf", "watch-perf"),
     ("--list-cameras", "list"),
     ("--list-spout", "list"),
@@ -180,14 +186,26 @@ pub fn report_in_steps(steps: Vec<Step<'_>>, mut saved: impl FnMut(&str)) -> Str
     diag::system_report(&rows)
 }
 
-/// The report's probes: GL (headless), the audio
-/// inputs (under a deadline), and on Windows the ANGLE and Spout DLLs beside the program and
-/// the ANGLE that actually loads.
+/// The report's probes: GL (headless), the displays, MIDI and the audio
+/// inputs, each under a deadline, and on Windows the ANGLE and Spout DLLs
+/// beside the program and the ANGLE that actually loads.
 pub fn steps() -> Vec<Step<'static>> {
     let mut steps = vec![
         Step {
             name: "gl-headless",
-            probe: Box::new(gl_rows),
+            probe: Box::new(|| child_probe("gl-headless", CHILD_DEADLINE)),
+        },
+        Step {
+            name: "gl-native",
+            probe: Box::new(|| child_probe("gl-native", CHILD_DEADLINE)),
+        },
+        Step {
+            name: "displays",
+            probe: Box::new(|| child_probe("displays", CHILD_DEADLINE)),
+        },
+        Step {
+            name: "midi",
+            probe: Box::new(|| child_probe("midi", CHILD_DEADLINE)),
         },
         Step {
             name: "audio",
@@ -211,10 +229,260 @@ pub fn steps() -> Vec<Step<'static>> {
         });
         steps.push(Step {
             name: "angle-loaded",
-            probe: Box::new(|| vec![("angle.loaded".to_string(), angle_loaded())]),
+            probe: Box::new(|| child_probe("angle-loaded", CHILD_DEADLINE)),
         });
     }
     steps
+}
+
+/// How long a probe child may run. Five of them can hang in a row and the
+/// package lane gives the whole `--diagnose` sixty seconds, so each gets a
+/// short one: a healthy probe takes well under a second.
+const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// What a probe child prints for `name`: `key=value` rows, one per line.
+/// `strobe --diagnose-probe <name>` runs this and exits.
+pub fn probe_rows(name: &str) -> Option<Rows> {
+    Some(match name {
+        "gl-headless" => gl_rows(),
+        "gl-native" => gl_native_rows(),
+        "displays" => display_rows(),
+        "midi" => midi_rows(),
+        "angle-loaded" => vec![("angle.loaded".to_string(), angle_loaded())],
+        _ => return None,
+    })
+}
+
+/// Runs a probe child (`--diagnose-probe`) and prints its rows in the form
+/// [`parse_rows`] reads. The exit code says whether the name was known.
+pub fn run_probe(name: &str) -> std::process::ExitCode {
+    let Some(rows) = probe_rows(name) else {
+        eprintln!("unknown probe `{name}`");
+        return std::process::ExitCode::FAILURE;
+    };
+    println!("{}", format_rows(&rows));
+    std::process::ExitCode::SUCCESS
+}
+
+/// Rows as `key=value` lines; a newline in a value would split its row, so
+/// it becomes a space.
+fn format_rows(rows: &[(String, String)]) -> String {
+    rows.iter()
+        .map(|(key, value)| format!("{key}={}", value.replace(['\r', '\n'], " ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The rows in a probe child's output: every line with an `=` in it. Any
+/// other line (a driver's chatter on stdout) is ignored.
+fn parse_rows(output: &str) -> Rows {
+    output
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(key, _)| !key.is_empty() && !key.contains(char::is_whitespace))
+        .map(|(key, value)| (key.to_string(), value.trim().to_string()))
+        .collect()
+}
+
+/// Runs this program as `--diagnose-probe <name>` under `deadline`.
+fn child_probe(name: &str, deadline: std::time::Duration) -> Rows {
+    let Ok(exe) = std::env::current_exe() else {
+        return vec![(
+            format!("probe.{name}"),
+            "cannot find the program to run the probe".to_string(),
+        )];
+    };
+    let mut command = std::process::Command::new(exe);
+    command.arg("--diagnose-probe").arg(name);
+    run_child(command, name, deadline)
+}
+
+/// Runs `command`, waits up to `deadline` and returns the rows it printed.
+/// A child still running then is killed, and the answer is one
+/// `probe.<name>: timed out` row; a child that fails to start, or exits
+/// without a row, says so in a row too. The report is never left without a
+/// line for the probe.
+fn run_child(
+    mut command: std::process::Command,
+    name: &str,
+    deadline: std::time::Duration,
+) -> Rows {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let row = |text: String| vec![(format!("probe.{name}"), text)];
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => return row(format!("could not start the probe ({error})")),
+    };
+    // Read on a thread: a child that fills the pipe would block, and a
+    // blocked read must not outlive the kill below.
+    let Some(mut stdout) = child.stdout.take() else {
+        child.kill().ok();
+        child.wait().ok();
+        return row("the probe had no output pipe".to_string());
+    };
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).ok();
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() >= deadline => break None,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(error) => return row(format!("could not wait for the probe ({error})")),
+        }
+    };
+    let Some(status) = status else {
+        child.kill().ok();
+        child.wait().ok();
+        // The pipe closes with the child, so the reader ends.
+        reader.join().ok();
+        return row(format!(
+            "timed out after {} s (the probe was ended)",
+            deadline.as_secs()
+        ));
+    };
+    let rows = parse_rows(&reader.join().unwrap_or_default());
+    if rows.is_empty() {
+        return row(format!("the probe ended ({status}) without a row"));
+    }
+    rows
+}
+
+/// The native window GL facts: a hidden window with the platform's own
+/// driver (WGL on Windows, GLX or EGL elsewhere), desktop 3.3 core, the
+/// context the show uses by default. The headless probe cannot see a
+/// WGL-only driver; this is the row that can (R-14). A hang is the
+/// parent's deadline's problem, which is why it runs in a child.
+fn gl_native_rows() -> Rows {
+    let request = Request {
+        mode: ContextMode::Window,
+        api: Some(Api::DesktopCore33),
+        gl: GlChoice::Only(Backend::Native),
+        tiny: false,
+        window_size: None,
+    };
+    match offscreen::run(&request, |_| {}, |gl, _, _| gl.info()) {
+        Ok(info) => native_rows(Ok(&info.vendor), &info.renderer, &info.version),
+        Err(error) => native_rows(Err(&error.to_string()), "", ""),
+    }
+}
+
+/// The rows for a native probe's outcome: the three GL strings, or why no
+/// 3.3 core context could be made.
+fn native_rows(outcome: Result<&str, &str>, renderer: &str, version: &str) -> Rows {
+    match outcome {
+        Ok(vendor) => vec![
+            (
+                "gl.native".to_string(),
+                "context made (desktop 3.3 core)".to_string(),
+            ),
+            ("gl.native.vendor".to_string(), vendor.to_string()),
+            ("gl.native.renderer".to_string(), renderer.to_string()),
+            ("gl.native.version".to_string(), version.to_string()),
+        ],
+        Err(error) => vec![(
+            "gl.native".to_string(),
+            format!("no desktop 3.3 core context ({error})"),
+        )],
+    }
+}
+
+/// The display list, one row per display, from a winit event loop of its
+/// own (this runs in a probe child, where the loop is free to make).
+fn display_rows() -> Rows {
+    use winit::application::ApplicationHandler;
+    use winit::event::WindowEvent;
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::window::WindowId;
+
+    struct Lister(Option<Vec<strobe_diag::displays::Display>>);
+    impl ApplicationHandler for Lister {
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            self.0 = Some(
+                event_loop
+                    .available_monitors()
+                    .map(|monitor| strobe_diag::displays::Display {
+                        name: monitor.name(),
+                        size: [monitor.size().width, monitor.size().height],
+                        position: [monitor.position().x, monitor.position().y],
+                        refresh_millihertz: monitor.refresh_rate_millihertz(),
+                        scale: monitor.scale_factor(),
+                    })
+                    .collect(),
+            );
+            event_loop.exit();
+        }
+        fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+    }
+    let mut lister = Lister(None);
+    let ran = EventLoop::new()
+        .map_err(|error| error.to_string())
+        .and_then(|event_loop| {
+            event_loop
+                .run_app(&mut lister)
+                .map_err(|error| error.to_string())
+        });
+    match (ran, lister.0) {
+        (Ok(()), Some(displays)) if displays.is_empty() => {
+            vec![("displays".to_string(), "none reported".to_string())]
+        }
+        (Ok(()), Some(displays)) => displays
+            .iter()
+            .map(|display| ("display".to_string(), display.describe()))
+            .collect(),
+        (Err(error), _) => vec![("displays".to_string(), format!("cannot list ({error})"))],
+        (Ok(()), None) => vec![("displays".to_string(), "the loop never started".to_string())],
+    }
+}
+
+/// The MIDI ports the system lists, inputs then outputs.
+fn midi_rows() -> Rows {
+    match strobe_io::list_midi_ports() {
+        Ok((inputs, outputs)) => midi_port_rows(&inputs, &outputs),
+        Err(error) => vec![("midi.ports".to_string(), format!("cannot list ({error})"))],
+    }
+}
+
+/// The report rows for MIDI port names: one per port, or a row saying none.
+fn midi_port_rows(inputs: &[String], outputs: &[String]) -> Rows {
+    let mut rows = Rows::new();
+    for (key, none, names) in [
+        ("midi.input", "midi.inputs", inputs),
+        ("midi.output", "midi.outputs", outputs),
+    ] {
+        if names.is_empty() {
+            rows.push((none.to_string(), "none found".to_string()));
+        }
+        rows.extend(names.iter().map(|name| (key.to_string(), name.clone())));
+    }
+    rows
+}
+
+/// The log line for the capture devices the system lists: how many, and the
+/// defaults by name (R-16). The device list is what the Settings pane shows,
+/// so a session log can say which input the show would have used.
+pub fn audio_devices_line(devices: &[strobe_audio::capture::DeviceInfo]) -> String {
+    use strobe_audio::capture::DeviceKind;
+    let default_of = |kind: DeviceKind| {
+        devices
+            .iter()
+            .find(|device| device.kind == kind && device.is_default)
+            .map_or("none".to_string(), |device| device.name.clone())
+    };
+    format!(
+        "{} capturable device(s); default input: {}; default output (loopback): {}",
+        devices.len(),
+        default_of(DeviceKind::Input),
+        default_of(DeviceKind::Loopback)
+    )
 }
 
 /// Builds the whole report without saving it in between.
@@ -476,6 +744,188 @@ mod tests {
             vec![("a".to_string(), "b".to_string())]
         });
         assert_eq!(fast.len(), 1, "a quick probe returns its rows");
+        Ok(())
+    }
+
+    /// A command that prints `text` and exits, on any host.
+    fn echoing(text: &str) -> std::process::Command {
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "echo", text]);
+            command
+        } else {
+            let mut command = std::process::Command::new("echo");
+            command.arg(text);
+            command
+        };
+        command.env("STROBE_TEST", "1");
+        command
+    }
+
+    /// A command that does nothing for thirty seconds, on any host.
+    fn hanging() -> std::process::Command {
+        if cfg!(windows) {
+            let mut command = std::process::Command::new("ping");
+            command.args(["-n", "30", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = std::process::Command::new("sleep");
+            command.arg("30");
+            command
+        }
+    }
+
+    #[test]
+    fn a_child_probe_that_hangs_is_ended_at_its_deadline_and_the_file_is_still_written()
+    -> Result<()> {
+        use std::cell::RefCell;
+        let started = std::time::Instant::now();
+        let saves: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let steps = vec![
+            Step {
+                name: "stuck",
+                probe: Box::new(|| {
+                    run_child(hanging(), "stuck", std::time::Duration::from_secs(1))
+                }),
+            },
+            Step {
+                name: "after",
+                probe: Box::new(|| vec![("after.ran".to_string(), "yes".to_string())]),
+            },
+        ];
+        let text = report_in_steps(steps, |text| saves.borrow_mut().push(text.to_string()));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the hang was waited out instead of ended: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            text.contains("probe.stuck") && text.contains("timed out after 1 s"),
+            "a timed out row names the probe: {text}"
+        );
+        assert!(
+            text.contains("after.ran"),
+            "the next probe still ran: {text}"
+        );
+        let last = saves.borrow().last().cloned().unwrap_or_default();
+        assert_eq!(last, text, "the file written last is the whole report");
+        Ok(())
+    }
+
+    #[test]
+    fn a_child_probe_that_answers_gives_its_rows() -> Result<()> {
+        let rows = run_child(
+            echoing("midi.input=LaunchpadMini"),
+            "midi",
+            std::time::Duration::from_secs(20),
+        );
+        assert_eq!(
+            rows,
+            vec![("midi.input".to_string(), "LaunchpadMini".to_string())],
+            "the row came through the pipe"
+        );
+        let silent = run_child(
+            echoing("nothing"),
+            "midi",
+            std::time::Duration::from_secs(20),
+        );
+        assert_eq!(silent.len(), 1, "one row says so: {silent:?}");
+        assert!(
+            silent.iter().any(|(key, _)| key == "probe.midi"),
+            "named for the probe: {silent:?}"
+        );
+        let missing = run_child(
+            std::process::Command::new("strobe-no-such-program"),
+            "midi",
+            std::time::Duration::from_secs(1),
+        );
+        assert!(
+            missing
+                .iter()
+                .any(|(_, value)| value.contains("could not start")),
+            "a child that cannot start is a row, not a failure: {missing:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn probe_rows_survive_the_pipe_and_ignore_chatter() -> Result<()> {
+        let rows = vec![
+            ("gl.vendor".to_string(), "Intel".to_string()),
+            (
+                "gl.version".to_string(),
+                "3.3 = core\nsecond line".to_string(),
+            ),
+        ];
+        let back = parse_rows(&format!("driver says hello\n{}\n", format_rows(&rows)));
+        assert_eq!(back.len(), 2, "chatter dropped, rows kept: {back:?}");
+        assert_eq!(
+            back.get(1).map(|(_, value)| value.as_str()),
+            Some("3.3 = core second line"),
+            "an = in a value stays and a newline becomes a space"
+        );
+        assert!(
+            probe_rows("no-such-probe").is_none(),
+            "unknown names refused"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_native_probe_says_context_made_or_why_not() -> Result<()> {
+        let made = native_rows(Ok("AMD"), "Radeon RX 580", "3.3.0");
+        assert_eq!(made.len(), 4, "state and three strings: {made:?}");
+        assert!(
+            made.iter()
+                .any(|(k, v)| k == "gl.native.renderer" && v == "Radeon RX 580"),
+            "the renderer: {made:?}"
+        );
+        let failed = native_rows(Err("no pixel format"), "", "");
+        assert!(
+            failed
+                .iter()
+                .any(|(k, v)| k == "gl.native" && v.contains("no pixel format")),
+            "the reason: {failed:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn midi_ports_become_rows_and_an_empty_side_says_none() -> Result<()> {
+        let rows = midi_port_rows(&["Launchpad".to_string()], &[]);
+        assert_eq!(
+            rows,
+            vec![
+                ("midi.input".to_string(), "Launchpad".to_string()),
+                ("midi.outputs".to_string(), "none found".to_string()),
+            ],
+            "one input, no outputs"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_audio_line_names_both_defaults() -> Result<()> {
+        use strobe_audio::capture::{DeviceInfo, DeviceKind};
+        let device = |name: &str, kind, is_default| DeviceInfo {
+            id: name.to_string(),
+            name: name.to_string(),
+            kind,
+            is_default,
+        };
+        let line = audio_devices_line(&[
+            device("Mic", DeviceKind::Input, true),
+            device("Line", DeviceKind::Input, false),
+            device("Speakers", DeviceKind::Loopback, true),
+        ]);
+        assert_eq!(
+            line, "3 capturable device(s); default input: Mic; default output (loopback): Speakers",
+            "the line"
+        );
+        assert!(
+            audio_devices_line(&[]).contains("default input: none"),
+            "no devices"
+        );
         Ok(())
     }
 

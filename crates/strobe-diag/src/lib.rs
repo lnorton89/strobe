@@ -57,6 +57,7 @@ pub mod clock;
 pub mod context;
 pub mod crash;
 pub mod diag;
+pub mod displays;
 pub mod failure;
 pub mod filter;
 mod fixed;

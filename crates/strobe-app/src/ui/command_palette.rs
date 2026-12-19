@@ -301,6 +301,11 @@ pub fn draw(ctx: &Context, theme: &Palette, model: &mut Model<'_>, actions: &mut
         Target::RecallFav(slot) => actions.push(Action::RecallFav(slot)),
         Target::Controls(action) => actions.push(Action::ControlAction(action)),
         Target::SavePreset => model.ui.side_tab = super::side::SideTab::Presets,
+        Target::Support(action) => {
+            // The Support card says where the file went.
+            model.ui.panes.open(Pane::Diagnostics);
+            super::diagnostics::run_support(action);
+        }
     }
 }
 

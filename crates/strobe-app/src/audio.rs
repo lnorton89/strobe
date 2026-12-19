@@ -435,7 +435,7 @@ impl AudioInput {
         if let Some(receiver) = &self.listing {
             match receiver.try_recv() {
                 Ok(Ok(devices)) => {
-                    log::info!("{} capturable device(s)", devices.len());
+                    log::info!("audio: {}", crate::diagnose::audio_devices_line(&devices));
                     self.devices = devices;
                     self.listing = None;
                 }

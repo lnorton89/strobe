@@ -869,6 +869,10 @@ struct Running {
     /// A fault-injected loss is in force: every `make_current` fails until
     /// the context is rebuilt.
     context_dead: bool,
+    /// Looks for the dead run's report to name in the start-up notice.
+    report_watch: Option<crate::runmarker::ReportWatch>,
+    /// The injected loss reports a guilty reset (`lose-context-guilty`).
+    injected_guilty: bool,
     /// A rebuild the policy decided on, for [`App::settle`] to carry out.
     rebuild: Option<Rebuild>,
 
@@ -1420,6 +1424,8 @@ impl Running {
             recovery,
             faults: Faults::from_env(),
             context_dead: false,
+            report_watch: None,
+            injected_guilty: false,
             rebuild: None,
             import,
             imports_dir,
@@ -1547,9 +1553,13 @@ impl Running {
     /// Says that the last run did not end cleanly, and what Strobe did
     /// about it (R-11).
     fn say_unclean_start(&mut self, previous: &crate::runmarker::Previous, opened: Option<&str>) {
-        let died = previous.scene.as_deref().map_or_else(String::new, |name| {
-            format!(" while {name} was loading or playing")
-        });
+        let died = match (&previous.scene, &previous.cue) {
+            (Some(name), _) => format!(" while {name} was loading or playing"),
+            (None, Some((number, scene))) => {
+                format!(" during cue {number} of the playlist ({scene})")
+            }
+            (None, None) => String::new(),
+        };
         let text = if previous.gives_up() {
             format!(
                 "Strobe stopped unexpectedly twice in a row{died}. It started with no scene: \
@@ -1566,8 +1576,46 @@ impl Running {
                 ),
             }
         };
+        // Point at what it left behind: a crash report, a stall, or the
+        // "unexplained" one for an exit nothing saw (R-12, R-17). The crash
+        // monitor may still be writing the dead run's report, so the notice
+        // is updated if a new one appears in the next few seconds (D956).
+        let crashes = strobe_diag::paths::crashes_dir();
+        let seen = strobe_diag::report::newest_report(&crashes);
+        self.report_watch = Some(crate::runmarker::ReportWatch::new(
+            text.clone(),
+            seen.clone(),
+        ));
+        let text = match seen {
+            Some(report) => crate::runmarker::with_report(&text, &report),
+            None => text,
+        };
         log::warn!("{text}");
         self.say(Tone::Warning, text);
+    }
+
+    /// Names the dead run's report in the start-up notice once it appears.
+    fn watch_for_report(&mut self, dt: f32) {
+        let Some(watch) = self.report_watch.as_mut() else {
+            return;
+        };
+        let updated = watch.poll(dt, || {
+            strobe_diag::report::newest_report(&strobe_diag::paths::crashes_dir())
+        });
+        let base = watch.base().to_string();
+        if watch.finished() {
+            self.report_watch = None;
+        }
+        // Only while the operator still has that notice up.
+        if let Some(text) = updated
+            && self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.text.starts_with(&base))
+        {
+            log::info!("{text}");
+            self.say(Tone::Warning, text);
+        }
     }
 
     fn finished(&self) -> bool {
@@ -1610,7 +1658,11 @@ impl Running {
             // is not asked for: a GL call without a current context can
             // fault inside the driver.
             Err(error) => {
-                self.context_failed(surface, &error, None);
+                // An injected guilty loss stands in for the driver's own
+                // answer, which a real one gives only when asked.
+                let reset = (self.context_dead && self.injected_guilty)
+                    .then_some(strobe_gfx::gl::ResetStatus::Guilty);
+                self.context_failed(surface, &error, reset);
                 false
             }
         }
@@ -1750,6 +1802,7 @@ impl Running {
         );
         self.stack.gfx.gl().mark_lost();
         self.context_dead = true;
+        self.injected_guilty = self.faults.loss_is_guilty();
     }
 
     /// Replaces the lost context: drops everything bound to it, builds a
@@ -1867,6 +1920,8 @@ impl Running {
             gl_summary: stack.summary(),
             stack,
             context_dead: false,
+            report_watch: None,
+            injected_guilty: false,
             rebuild: None,
             pending_resize: None,
             resize_now: false,
@@ -2329,6 +2384,19 @@ impl Running {
                 )
             })
             .collect();
+        // The session log's `displays:` line, at start and on each change.
+        let displays: Vec<strobe_diag::displays::Display> = self
+            .monitors
+            .iter()
+            .map(|monitor| strobe_diag::displays::Display {
+                name: monitor.name(),
+                size: [monitor.size().width, monitor.size().height],
+                position: [monitor.position().x, monitor.position().y],
+                refresh_millihertz: monitor.refresh_rate_millihertz(),
+                scale: monitor.scale_factor(),
+            })
+            .collect();
+        strobe_diag::displays::log_changes(&displays);
         self.monitor_ids.clear();
         self.monitor_ids.extend(self.monitors.iter().map(|monitor| {
             crate::output_monitor::Identity {
@@ -3901,8 +3969,18 @@ impl Running {
             return;
         }
         self.last_cue = cue;
-        if cue.is_none() {
+        let Some(live) = cue else {
             return;
+        };
+        // The death of a playlist is not any scene's fault, but the next
+        // start can say which cue it was (D956).
+        if let Some(scene) = self
+            .stack
+            .show
+            .as_ref()
+            .and_then(|show| show.cue_scene(live))
+        {
+            self.run_marker.cue(live + 1, scene);
         }
         if let Some(session) = self.stack.session.as_ref() {
             self.playing = self
@@ -6915,6 +6993,7 @@ impl Running {
                 session.song_change();
             }
         }
+        self.watch_for_report(dt);
         if show_ready {
             if let Some(report) = self.run_show(|show, env| show.frame(env, dt, wall_dt)) {
                 self.apply_show_report(report);
@@ -8818,6 +8897,7 @@ mod tests {
         let died = |scene: &str, streak| Previous {
             scene: Some(scene.to_string()),
             streak,
+            cue: None,
         };
         let pick = |last, previous: &Previous| {
             launch_scene(

@@ -218,6 +218,11 @@ pub struct Cli {
     /// next to the logs, and exit. Attach it to bug reports.
     #[arg(long)]
     pub diagnose: bool,
+    /// One `--diagnose` probe, run in this process and its rows printed.
+    /// `--diagnose` starts these itself so a probe that hangs in a driver
+    /// can be ended at a deadline (D955); not for people.
+    #[arg(long, hide = true, value_name = "NAME")]
+    pub diagnose_probe: Option<String>,
     /// Print the cameras this machine lists, by the names `--media
     /// "camera:<name>"` takes, and how long listing took; then exit (D528).
     #[arg(long)]
