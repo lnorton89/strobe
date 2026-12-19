@@ -417,3 +417,64 @@ fn resizing_while_keeping_carries_a_feedback_scene_over_and_resizing_does_not() 
     }
     Ok(())
 }
+
+#[test]
+fn a_staged_scene_mixes_at_half_before_and_after_it_takes_the_live_size() -> Result<()> {
+    // The second live slot (U-32): the staged scene is a small picture until
+    // the fader leaves 0, is resized to the live size to be mixed, and is
+    // put back when the fader returns. The mix is the same at both sizes
+    // and the scene renders at each.
+    const SMALL: [i32; 2] = [16, 9];
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (red, blue) = (folder("{}", RED)?, folder("{}", BLUE)?);
+        let mut live = ScenePlayer::new(gl, &caps, &red, SIZE, Options::default())?;
+        let mut staged = ScenePlayer::new(gl, &caps, &blue, SMALL, Options::default())?;
+        render(&mut live, &red, 1)?;
+        render(&mut staged, &blue, 1)?;
+        let compositor = Compositor::new(gl, &caps, SIZE)?;
+
+        compositor.render(
+            live.output_texture(),
+            staged.output_texture(),
+            Blend::Crossfade,
+            0.5,
+        );
+        let small = pixel(&compositor.read_output(), SIZE, 16, 9)?;
+        assert!(
+            near(small[0], 128) && near(small[1], 0) && near(small[2], 128),
+            "{api:?}: half way with the staged scene still small: {small:?}"
+        );
+
+        staged.resize(SIZE)?;
+        render(&mut staged, &blue, 1)?;
+        assert_eq!(staged.render_size(), SIZE, "{api:?}: it took the live size");
+        compositor.render(
+            live.output_texture(),
+            staged.output_texture(),
+            Blend::Crossfade,
+            0.5,
+        );
+        let full = pixel(&compositor.read_output(), SIZE, 16, 9)?;
+        assert!(
+            near(full[0], 128) && near(full[1], 0) && near(full[2], 128),
+            "{api:?}: half way at the live size: {full:?}"
+        );
+
+        staged.resize(SMALL)?;
+        render(&mut staged, &blue, 1)?;
+        let back = pixel(&staged.read_output(), SMALL, 8, 4)?;
+        assert!(
+            near(back[2], 255) && near(back[0], 0),
+            "{api:?}: it still renders after shrinking back: {back:?}"
+        );
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}

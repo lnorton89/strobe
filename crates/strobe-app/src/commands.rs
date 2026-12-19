@@ -271,11 +271,18 @@ pub enum CommandId {
     /// Put the playing scene's controls back to the state before the last
     /// sweep, preset or fav recall (U-20, D968).
     UndoControls,
+    /// Take the staged scene: mix it in over the manual change length, or
+    /// at once when that is a cut (U-32).
+    TakeStaged,
+    /// Throw the staged scene away (U-32).
+    EjectStaged,
+    /// Stage the library's next scene (U-32).
+    StageNext,
 }
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 23] = [
+    pub const ALL: [CommandId; 26] = [
         Self::PrevScene,
         Self::NextScene,
         Self::ToggleHold,
@@ -299,6 +306,9 @@ impl CommandId {
         Self::GenerateControls,
         Self::ToggleTestCard,
         Self::UndoControls,
+        Self::StageNext,
+        Self::TakeStaged,
+        Self::EjectStaged,
     ];
 
     /// The command's stable id, the name mappings, OSC addresses
@@ -329,6 +339,9 @@ impl CommandId {
             Self::ToggleControlsView => "toggle_controls_view",
             Self::ToggleTestCard => "toggle_test_card",
             Self::UndoControls => "undo_controls",
+            Self::TakeStaged => "take_staged",
+            Self::EjectStaged => "eject_staged",
+            Self::StageNext => "stage_next",
         }
     }
 
@@ -368,7 +381,10 @@ impl CommandId {
             | Self::ToggleFullscreen
             | Self::TapTempo
             | Self::NewSong
-            | Self::ToggleTestCard => true,
+            | Self::ToggleTestCard
+            | Self::TakeStaged
+            | Self::EjectStaged
+            | Self::StageNext => true,
         }
     }
 
@@ -398,6 +414,9 @@ impl CommandId {
             Self::ToggleControlsView => "Switch Library / Controls",
             Self::ToggleTestCard => "Test card",
             Self::UndoControls => "Undo control change",
+            Self::TakeStaged => "Take the staged scene",
+            Self::EjectStaged => "Eject the staged scene",
+            Self::StageNext => "Stage the next scene",
         }
     }
 
@@ -420,6 +439,7 @@ impl CommandId {
             | Self::TapTempo
             | Self::NewSong => Category::Playback,
             Self::ToggleTestCard => Category::Window,
+            Self::TakeStaged | Self::EjectStaged | Self::StageNext => Category::Playback,
             Self::FocusBrowserSearch
             | Self::CloseTopmostPane
             | Self::OpenPalette
@@ -459,6 +479,9 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::NewSong
+            | Self::TakeStaged
+            | Self::EjectStaged
+            | Self::StageNext
             | Self::GenerateControls => {
                 return None;
             }
@@ -495,7 +518,10 @@ impl CommandId {
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView
-            | Self::ToggleTestCard => None,
+            | Self::ToggleTestCard
+            | Self::TakeStaged
+            | Self::EjectStaged
+            | Self::StageNext => None,
         }
     }
 
@@ -522,7 +548,10 @@ impl CommandId {
             | Self::GenerateControls
             | Self::UndoControls
             | Self::ToggleControlsView
-            | Self::ToggleTestCard => false,
+            | Self::ToggleTestCard
+            | Self::TakeStaged
+            | Self::EjectStaged
+            | Self::StageNext => false,
         }
     }
 }
@@ -834,7 +863,10 @@ mod tests {
                 "blackout_fade_on",
                 "blackout_fade_off",
                 "new_song",
-                "generate_controls"
+                "generate_controls",
+                "stage_next",
+                "take_staged",
+                "eject_staged"
             ],
             "which"
         );

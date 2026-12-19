@@ -447,7 +447,10 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::GenerateControls
         | CommandId::UndoControls
         | CommandId::ToggleControlsView
-        | CommandId::ToggleTestCard => None,
+        | CommandId::ToggleTestCard
+        | CommandId::TakeStaged
+        | CommandId::EjectStaged
+        | CommandId::StageNext => None,
     }
 }
 

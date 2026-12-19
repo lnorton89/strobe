@@ -70,6 +70,7 @@ pub mod command_palette;
 pub mod commands;
 pub mod console;
 pub mod corpus;
+pub mod deck;
 pub mod desktop;
 pub mod diagnose;
 pub mod dialog;

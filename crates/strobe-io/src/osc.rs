@@ -43,6 +43,7 @@
 //! | `/strobe/fav/<n>` | none, `1` | recalls fav slot `n` (1 to 8) |
 //! | `/strobe/preset/<name>` | none, `1` | recalls a preset of the playing scene (`_` reads as a space) |
 //! | `/strobe/macro/<id or name>` | float 0..1 | drives a Performance Macro |
+//! | `/strobe/deck/mix` | float 0..1 | the staged deck's fader: how much of the staged scene the output shows (ignored while a playlist is loaded) |
 //!
 //! `<name>` is matched by the script API's rule (case, `_`, `-` and spaces
 //! ignored) and may be `group/name`. A mapping for an address always wins
@@ -326,6 +327,7 @@ pub fn builtin_target(address: &str, macros: &MacroSet) -> Option<Target> {
             Some(Target::Meta { name, component })
         }
         "cmd" => (!tail.contains('/')).then(|| Target::command(tail)),
+        "deck" => tail.eq_ignore_ascii_case("mix").then_some(Target::Deck),
         "cue" => number(tail)
             .filter(|n| *n >= 1)
             .map(|number| Target::Cue { number }),
@@ -1071,6 +1073,17 @@ mod tests {
             Some(Target::command("next_scene")),
             "command"
         );
+        assert_eq!(
+            target("/strobe/deck/mix"),
+            Some(Target::Deck),
+            "the deck fader"
+        );
+        assert_eq!(
+            target("/strobe/deck/other"),
+            None,
+            "nothing else is under deck"
+        );
+        assert_eq!(target("/strobe/deck/mix/x"), None, "no deeper");
         assert_eq!(
             target("/strobe/cue/3"),
             Some(Target::Cue { number: 3 }),

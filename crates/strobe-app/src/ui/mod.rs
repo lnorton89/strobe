@@ -68,6 +68,7 @@ pub mod control_layout;
 pub mod control_undo;
 pub mod controls;
 pub mod credits;
+pub mod deck;
 pub mod diagnostics;
 pub mod editor;
 pub mod fonts;
@@ -106,10 +107,10 @@ pub mod widgets;
 
 pub use host::UiHost;
 pub use model::{
-    Action, AddForm, AddKind, AudioPanel, CueTransport, EditorPanel, FailurePanel, GeneratePanel,
-    ImportPanel, LanPanel, ListenerPanel, MapUi, MediaFrom, MediaPanel, Model, NoticePanel, Offer,
-    PerfPanel, PlaylistPanel, PlaylistSource, PlaylistUi, Preview, RemotePanel, ScenePreview,
-    TransportPanel,
+    Action, AddForm, AddKind, AudioPanel, CueTransport, DeckPanel, EditorPanel, FailurePanel,
+    GeneratePanel, ImportPanel, LanPanel, ListenerPanel, MapUi, MediaFrom, MediaPanel, Model,
+    NoticePanel, Offer, PerfPanel, PlaylistPanel, PlaylistSource, PlaylistUi, Preview, RemotePanel,
+    ScenePreview, TransportPanel,
 };
 pub use shell::ShellState;
 pub use state::UiState;
@@ -120,7 +121,8 @@ mod tests {
     /// is where colours are made. `motion` is not here either: it is the
     /// one module allowed to animate. `icon` holds the painting of the
     /// geometry and `state` has no drawing at all.
-    const DRAWING_MODULES: [(&str, &str); 25] = [
+    const DRAWING_MODULES: [(&str, &str); 26] = [
+        ("deck", include_str!("deck.rs")),
         ("tags", include_str!("tags.rs")),
         ("audio", include_str!("audio.rs")),
         ("browser", include_str!("browser.rs")),

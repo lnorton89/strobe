@@ -107,8 +107,8 @@ impl MidiDiffer {
         now: Instant,
         mappings: &[Mapping],
         macros: &MacroSet,
-        scene: Option<&ControlBank>,
-        meta: Option<&ControlBank>,
+        banks: (Option<&ControlBank>, Option<&ControlBank>),
+        deck: Option<f32>,
         out: &mut Vec<MidiOut>,
     ) {
         out.clear();
@@ -140,7 +140,7 @@ impl MidiDiffer {
             let Some(Some(device)) = self.devices.get(index) else {
                 continue;
             };
-            let Some(message) = message_for(mapping, macros, scene, meta) else {
+            let Some(message) = message_for(mapping, macros, banks, deck) else {
                 continue;
             };
             let Some(last) = self.sent.get_mut(index) else {
@@ -176,31 +176,22 @@ fn device_of(source: &Source) -> Option<&str> {
 fn message_for(
     mapping: &Mapping,
     macros: &MacroSet,
-    scene: Option<&ControlBank>,
-    meta: Option<&ControlBank>,
+    banks: (Option<&ControlBank>, Option<&ControlBank>),
+    deck: Option<f32>,
 ) -> Option<[u8; 3]> {
+    let (scene, meta) = banks;
     let flat = flatten(&mapping.target, macros).ok()?;
-    match flat.target {
-        Target::Control { .. } | Target::Meta { .. } => {}
+    let position = match flat.target {
+        Target::Control { .. } | Target::Meta { .. } => control_position(&flat, scene, meta)?,
+        // The deck fader's mix, as a fraction of its travel (U-32).
+        Target::Deck => deck?,
         Target::Command { .. }
         | Target::Cue { .. }
         | Target::FavSlot { .. }
         | Target::Preset { .. }
         | Target::Macro { .. }
         | Target::Action(_) => return None,
-    }
-    let found = locate_control(&flat, scene, meta).ok()?;
-    let bank = match found.bank {
-        crate::target::BankId::Scene => scene?,
-        crate::target::BankId::Meta => meta?,
     };
-    let def = bank.defs().get(found.index)?;
-    if matches!(def.kind, ControlKind::Bang(_)) {
-        return None;
-    }
-    let component = found.component.unwrap_or(0);
-    let raw = *bank.target(found.index)?.get(component)?;
-    let position = def.normalize(component, raw);
     if !position.is_finite() {
         return None;
     }
@@ -238,6 +229,27 @@ fn message_for(
         | Source::MidiProgram { .. }
         | Source::Osc { .. } => None,
     }
+}
+
+/// A control's target as a fraction of its range, or `None` for one with no
+/// position (a bang) or that is not there.
+fn control_position(
+    flat: &crate::target::Flat<'_>,
+    scene: Option<&ControlBank>,
+    meta: Option<&ControlBank>,
+) -> Option<f32> {
+    let found = locate_control(flat, scene, meta).ok()?;
+    let bank = match found.bank {
+        crate::target::BankId::Scene => scene?,
+        crate::target::BankId::Meta => meta?,
+    };
+    let def = bank.defs().get(found.index)?;
+    if matches!(def.kind, ControlKind::Bang(_)) {
+        return None;
+    }
+    let component = found.component.unwrap_or(0);
+    let raw = *bank.target(found.index)?.get(component)?;
+    Some(def.normalize(component, raw))
 }
 
 /// `0..=1` as `0..=16383`, rounded.
@@ -322,7 +334,7 @@ mod tests {
             now,
             mappings,
             &MacroSet::default(),
-            Some(scene),
+            (Some(scene), None),
             None,
             &mut out,
         );
@@ -440,12 +452,82 @@ mod tests {
             Instant::now(),
             &mappings,
             &macros,
-            Some(&scene),
+            (Some(&scene), None),
             None,
             &mut out,
         );
         // speed is half way, the bottom of the macro's reach: the fader's 0.
         assert_eq!(out.first().map(|m| m.bytes[2]), Some(0), "{out:?}");
+        Ok(())
+    }
+
+    /// One collect with the deck at `mix`.
+    fn run_deck(
+        differ: &mut MidiDiffer,
+        now: Instant,
+        mappings: &[Mapping],
+        mix: f32,
+    ) -> Result<Vec<MidiOut>> {
+        let scene = scene()?;
+        let mut out = Vec::new();
+        differ.collect(
+            now,
+            mappings,
+            &MacroSet::default(),
+            (Some(&scene), None),
+            Some(mix),
+            &mut out,
+        );
+        Ok(out)
+    }
+
+    #[test]
+    fn the_deck_fader_is_sent_back_only_when_the_mix_changes() -> Result<()> {
+        let mappings = vec![cc(Some("faders"), 7, Target::Deck)];
+        let mut differ = MidiDiffer::default();
+        let start = Instant::now();
+        let first = run_deck(&mut differ, start, &mappings, 0.5)?;
+        assert_eq!(
+            first.first().map(|m| (m.bytes[0], m.bytes[1], m.bytes[2])),
+            Some((0xB1, 7, 64)),
+            "half way is CC 7 on channel 2 at 64: {first:?}"
+        );
+        let later = start + Duration::from_secs(1);
+        assert!(
+            run_deck(&mut differ, later, &mappings, 0.5)?.is_empty(),
+            "the same mix is not sent again"
+        );
+        let moved = run_deck(&mut differ, later + Duration::from_secs(1), &mappings, 1.0)?;
+        assert_eq!(moved.first().map(|m| m.bytes[2]), Some(127), "{moved:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_deck_fader_feedback_runs_range_and_invert_backwards() -> Result<()> {
+        let mut mapping = cc(Some("faders"), 8, Target::Deck);
+        mapping.invert = true;
+        let out = run_deck(&mut MidiDiffer::default(), Instant::now(), &[mapping], 1.0)?;
+        assert_eq!(
+            out.first().map(|m| m.bytes[2]),
+            Some(0),
+            "a reversed fader at the staged end sits at 0: {out:?}"
+        );
+        let mut mapping = cc(Some("faders"), 9, Target::Deck);
+        mapping.range = [0.0, 0.5];
+        let out = run_deck(&mut MidiDiffer::default(), Instant::now(), &[mapping], 0.25)?;
+        assert_eq!(
+            out.first().map(|m| m.bytes[2]),
+            Some(64),
+            "a fader limited to half the mix, with the mix at a quarter, is half way: {out:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_deck_fader_on_any_device_is_not_fed_back() -> Result<()> {
+        let mappings = vec![cc(None, 7, Target::Deck)];
+        let out = run_deck(&mut MidiDiffer::default(), Instant::now(), &mappings, 0.5)?;
+        assert!(out.is_empty(), "no one device to send it to: {out:?}");
         Ok(())
     }
 

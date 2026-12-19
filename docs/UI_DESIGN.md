@@ -198,7 +198,7 @@ Closed, the panel is a handle strip. In a window too narrow to dock it (below th
 
 With no main pane open (`--no-panes`) the main view is the large preview, with Show output and Fullscreen above it only while the side panel is closed: one set of output buttons on screen at a time, and the monitor is chosen in Settings > Output (D476). Bottom, in every view: the current and next cue, BLACKOUT, and the Performance Macros, whose cards share the strip's width (D476).
 
-Scene browsing must support Preview without replacing the active scene; it is in the card's menu and the palette. A click on a card loads it (D291).
+Scene browsing must support Preview without replacing the active scene; it is in the card's menu and the palette. A staged scene is the staged deck (U-32, D974): while one is staged, Perform shows a strip under the live preview with its picture, a LIVE-to-NEXT fader, Take and Eject; with nothing staged Perform is unchanged. A click on a card loads it (D291).
 
 While the main view is the Controls view and the panel is docked beside it, the panel does not draw the same controls again: its Controls tab is dimmed and it shows Presets instead, without changing the saved tab. A drawer covers the main view, so it keeps its Controls tab (D291).
 

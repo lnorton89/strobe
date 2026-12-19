@@ -1040,7 +1040,7 @@ fn card(
                     widgets::status_chip_over(
                         ui,
                         Icon::Output,
-                        "PREVIEW",
+                        "STAGED",
                         theme.info,
                         Some(theme.app),
                     );
@@ -1447,7 +1447,7 @@ fn preview_card(
                 ui.add_space(SPACE_XS);
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        widgets::chip(ui, "PREVIEW", theme.info, theme.text_on_accent);
+                        widgets::chip(ui, "STAGED", theme.info, theme.text_on_accent);
                         ui.label(egui::RichText::new(preview.name).strong());
                     });
                     ui.label(

@@ -19,6 +19,16 @@
 //! macOS has no reader yet: [`sample`] says `None` and the line has no
 //! memory part.
 
+/// Makes this process's faults end it quietly: no Windows Error Reporting
+/// window, no critical-error box (Windows; nothing elsewhere). For a helper
+/// that is run by something that waits for it, such as the probes of
+/// `--diagnose`: a crash in a GPU driver there must end the process, not
+/// leave a window waiting for a click on a machine nobody sits at.
+pub fn quiet_faults() {
+    #[cfg(windows)]
+    crate::native::quiet_error_mode();
+}
+
 /// Memory and handles at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample {
