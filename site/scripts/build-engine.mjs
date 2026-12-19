@@ -18,7 +18,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 
 const SITE = process.cwd();
@@ -78,3 +79,43 @@ if (!existsSync(WASM)) fail(`${path.relative(REPO, WASM)} was not built`);
 
 mkdirSync(OUT, { recursive: true });
 run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", OUT, WASM]);
+
+/*
+ * The size of what a visitor downloads (W-10). `wasm-opt -Oz` shrinks the
+ * module further; outside CI it is optional, so a machine without it builds
+ * the same engine, a little larger. Either way the
+ * size is printed and held to a budget, so growth shows up in the `site`
+ * lane as a failure rather than as a slower page. Raise the budget in the
+ * same change that grows the engine, saying why.
+ */
+const BUDGET_RAW = 1_600_000;
+const BUDGET_GZIP = 680_000;
+const wasm = path.join(OUT, "strobe_web_bg.wasm");
+// Binaryen is a pinned devDependency (package-lock.json), so `npm ci` brings
+// the same wasm-opt everywhere. In CI it must run, or the budget below would
+// measure a module nobody ships.
+// The features the compiler's output uses and every browser we support has.
+// Not --all-features: that lets Binaryen write imports in a form
+// (compact imports) browsers do not read yet.
+const FEATURES = [
+  "--enable-bulk-memory",
+  "--enable-sign-ext",
+  "--enable-nontrapping-float-to-int",
+  "--enable-mutable-globals",
+  "--enable-multivalue",
+  "--enable-reference-types",
+];
+const WASM_OPT = path.join(SITE, "node_modules", "binaryen", "bin", "wasm-opt");
+try {
+  execFileSync(process.execPath, [WASM_OPT, "-Oz", ...FEATURES, "-o", wasm, wasm], { stdio: "inherit" });
+  console.log("build-engine: wasm-opt -Oz applied");
+} catch (caught) {
+  if (process.env.CI) fail(`wasm-opt did not run, so the size budget would not measure the shipped module: ${caught}`);
+  console.log("build-engine: wasm-opt is not available (npm ci installs it), the module is as wasm-bindgen wrote it");
+}
+const raw = statSync(wasm).size;
+const gzip = gzipSync(readFileSync(wasm), { level: 9 }).length;
+console.log(`build-engine: ${wasm.split(path.sep).pop()} is ${raw} bytes, ${gzip} gzipped (budget ${BUDGET_RAW} and ${BUDGET_GZIP})`);
+if (raw > BUDGET_RAW || gzip > BUDGET_GZIP) {
+  fail(`the engine is over its size budget (${raw} > ${BUDGET_RAW} bytes or ${gzip} > ${BUDGET_GZIP} gzipped)`);
+}

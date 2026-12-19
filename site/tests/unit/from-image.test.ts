@@ -445,7 +445,7 @@ describe("the model's files", () => {
 describe("the free reading", () => {
   const post = (body: string) =>
     new Request("https://x/api/read-image", { method: "POST", body, headers: { "Content-Length": String(body.length) } });
-  const ask = JSON.stringify({ jpegBase64: "QUJD" });
+  const ask = JSON.stringify({ jpegBase64: "/9j/QUJD" });
 
   it("answers in our words only", async () => {
     const response = await readImage(post(ask), {
@@ -461,6 +461,7 @@ describe("the free reading", () => {
     expect((await readImage(post("nope"), { AI })).status, "not JSON").toBe(400);
     expect((await readImage(post('{"jpegBase64":"<script>"}'), { AI })).status, "not base64").toBe(400);
     expect((await readImage(post(JSON.stringify({ jpegBase64: "A".repeat(300_000) })), { AI })).status, "too big").toBe(413);
+    expect((await readImage(post(JSON.stringify({ jpegBase64: "QUJD" })), { AI })).status, "not a JPEG").toBe(400);
     const limited = { AI, READ_LIMIT: { limit: () => Promise.resolve({ success: false }) } };
     expect((await readImage(post(ask), limited)).status, "rate limited").toBe(429);
   });
@@ -471,5 +472,27 @@ describe("the free reading", () => {
     const other = explainFailure("secret internal detail");
     expect(other.status, "anything else").toBe(502);
     expect(other.error, "no internals").not.toContain("secret");
+  });
+});
+
+describe("the free reading's body limit (W-09)", () => {
+  it("refuses a streamed megabyte that names no length, and stops reading it", async () => {
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(new Uint8Array(64 * 1024));
+        if (pulled >= 16) controller.close();
+      },
+    });
+    const request = new Request("https://x/api/read-image", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(request.headers.get("Content-Length"), "no length given").toBeNull();
+    const response = await readImage(request, { AI: { run: () => Promise.resolve({ response: "{}" }) } });
+    expect(response.status, "too large").toBe(413);
+    expect(pulled, "reading stopped near the limit").toBeLessThan(8);
   });
 });

@@ -83,6 +83,14 @@ which backend proved a claim.
   (among them the fades U-18, undo U-20, the interface size U-25, the second
   live slot U-32, encoders P-19, the program cache G-14 and the website's
   W-05 to W-10) and the 24 left partly done.
+- **Website batch 17 (2026-12-18, D951 to D953).** A shared link no longer
+  replaces the visitor's autosaved scene (W-06); a link and a stored scene are
+  bounded like an upload (W-05); the sandbox says when the engine stopped, holds
+  a scene that keeps losing the GPU or never finished compiling, and halves its
+  pixels when frames stay slow (W-07, W-10); a scene's script has no network and
+  the pages carry a content policy (W-08); the Worker, audio, title and deploy
+  loose ends (W-09). Still open: Binaryen in CI, a miniflare round trip of the
+  Worker, and a real-hardware check of the governor.
 - **Renderer batch 12 (2026-12-18, D938 to D940).** Compiled programs are kept
   on disk as driver binaries and fall back to source on any trouble (G-14: 5%
   of the cold load on the RX 580); the thumbnail pass runs in time-bounded

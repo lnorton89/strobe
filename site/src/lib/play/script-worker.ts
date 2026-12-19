@@ -47,6 +47,57 @@ export function workerMain(): void {
     postMessage(message: FromWorker): void;
   };
 
+  /*
+   * A shared scene's script runs on load for whoever opens the link, so it
+   * gets no way out of the worker: no network, no storage, no further
+   * workers (W-08). Each name is shadowed with `undefined` on the global and
+   * on every prototype it could be reached through, before any script text
+   * runs. The page's content policy says the same from outside.
+   */
+  (function lockDown() {
+    const blocked = [
+      "fetch",
+      "XMLHttpRequest",
+      "WebSocket",
+      "WebTransport",
+      "EventSource",
+      "importScripts",
+      "indexedDB",
+      "IDBFactory",
+      "caches",
+      "CacheStorage",
+      "BroadcastChannel",
+      "Worker",
+      "SharedWorker",
+      "FileReaderSync",
+      "RTCPeerConnection",
+      "WebAssembly",
+    ];
+    const targets: object[] = [];
+    for (let at: object | null = scope; at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at)) {
+      targets.push(at);
+    }
+    for (const target of targets) {
+      for (const name of blocked) {
+        try {
+          Object.defineProperty(target, name, { value: undefined, writable: false, configurable: false });
+        } catch {
+          // Already locked on this object, which is what was wanted.
+        }
+      }
+    }
+    const nav = (scope as { navigator?: object }).navigator;
+    if (nav) {
+      for (const name of ["sendBeacon", "serviceWorker", "storage"]) {
+        try {
+          Object.defineProperty(nav, name, { value: undefined, configurable: false });
+        } catch {
+          // Not reachable here.
+        }
+      }
+    }
+  })();
+
   const KEYS: [string[], string[]] = [
     ["x", "y", "z", "w"],
     ["r", "g", "b", "a"],

@@ -77,36 +77,76 @@ async function tap(
   };
 }
 
-/** The microphone. Throws if the visitor refuses it or there is none. */
+/** What a visitor is told when the browser lacks the parts live audio needs. */
+export const NO_LIVE_AUDIO = "this browser cannot do live audio";
+
+function canDoLiveAudio(): boolean {
+  return (
+    typeof AudioContext !== "undefined" &&
+    typeof AudioWorkletNode !== "undefined" &&
+    typeof Blob !== "undefined"
+  );
+}
+
+/**
+ * The microphone. Throws if the visitor refuses it or there is none, and when
+ * the audio tap fails after permission was given the stream's tracks are
+ * stopped and the context closed, so the browser's recording mark goes out.
+ */
 export async function openMicrophone(): Promise<LiveAudio> {
+  if (!canDoLiveAudio() || !navigator.mediaDevices?.getUserMedia) throw new Error(NO_LIVE_AUDIO);
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });
-  const context = new AudioContext();
-  const live = await tap(context, context.createMediaStreamSource(stream), false);
-  return {
-    ...live,
-    stop() {
-      for (const track of stream.getTracks()) track.stop();
-      void context.close();
-    },
+  const release = () => {
+    for (const track of stream.getTracks()) track.stop();
   };
+  let context: AudioContext | undefined;
+  try {
+    context = new AudioContext();
+    const live = await tap(context, context.createMediaStreamSource(stream), false);
+    const opened = context;
+    return {
+      ...live,
+      stop() {
+        release();
+        void opened.close();
+      },
+    };
+  } catch (caught) {
+    release();
+    await context?.close().catch(() => undefined);
+    throw caught;
+  }
 }
 
-/** An audio file, played on a loop. */
+/** An audio file, played on a loop; a failure frees the object URL, the element and the context. */
 export async function openFile(file: File): Promise<LiveAudio> {
-  const element = new Audio(URL.createObjectURL(file));
+  if (!canDoLiveAudio()) throw new Error(NO_LIVE_AUDIO);
+  const url = URL.createObjectURL(file);
+  const element = new Audio(url);
   element.loop = true;
-  const context = new AudioContext();
-  const live = await tap(context, context.createMediaElementSource(element), true);
-  await element.play();
-  return {
-    ...live,
-    element,
-    stop() {
-      element.pause();
-      URL.revokeObjectURL(element.src);
-      void context.close();
-    },
+  let context: AudioContext | undefined;
+  const release = () => {
+    element.pause();
+    URL.revokeObjectURL(url);
   };
+  try {
+    context = new AudioContext();
+    const live = await tap(context, context.createMediaElementSource(element), true);
+    await element.play();
+    const opened = context;
+    return {
+      ...live,
+      element,
+      stop() {
+        release();
+        void opened.close();
+      },
+    };
+  } catch (caught) {
+    release();
+    await context?.close().catch(() => undefined);
+    throw caught;
+  }
 }

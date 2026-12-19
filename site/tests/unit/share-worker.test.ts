@@ -82,12 +82,17 @@ describe("the Worker's share routes", () => {
     expect(page.headers.get("Content-Type")).toContain("text/html");
     expect(html).toContain('<meta property="og:title" content="rings · a Strobe scene"/>');
     expect(html).toContain(`<meta property="og:url" content="${url}"/>`);
+    expect(html, "the tab's title is the scene's").toContain("<title>rings · a Strobe scene</title>");
     expect(html).toContain(`<meta property="og:image" content="https://strobe.example/api/card/${id}.jpg"/>`);
     expect(html).toContain(`<meta name="twitter:image" content="https://strobe.example/api/card/${id}.jpg"/>`);
 
     const picture = await worker.fetch(new Request(`https://strobe.example/api/card/${id}.jpg`), env);
     expect(picture.status).toBe(200);
     expect(picture.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(picture.headers.get("X-Content-Type-Options"), "the card is not sniffed").toBe("nosniff");
+    expect((await worker.fetch(post(SCENE), env)).headers.get("X-Content-Type-Options"), "nor an answer").toBe("nosniff");
+    const stored = await worker.fetch(new Request(`https://strobe.example/api/scene/${id}`), env);
+    expect(stored.headers.get("X-Content-Type-Options"), "nor the scene").toBe("nosniff");
     expect(new Uint8Array(await picture.arrayBuffer())).toEqual(Uint8Array.from(JPEG));
   });
 

@@ -107,6 +107,9 @@ test("the picture comes back with the controls as they were", async ({ page }) =
 test("it comes back more than once", async ({ page }) => {
   await openStored(page, { "main.glsl": BARS });
   for (const round of [1, 2]) {
+    // Two losses within ten seconds hold the scene (W-07, play-stopped.spec.ts);
+    // this test is about coming back, so the second one comes later.
+    if (round === 2) await page.waitForTimeout(10_500);
     await loseContext(page);
     await expect(waiting(page), `round ${round} waits`).toBeVisible();
     await restoreContext(page);

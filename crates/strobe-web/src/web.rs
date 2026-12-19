@@ -81,6 +81,13 @@ fn webgl2(canvas: &HtmlCanvasElement) -> Result<Gl, String> {
         js_sys::Reflect::set(&options, &key.into(), &value.into())
             .map_err(|_| "could not build the context options".to_string())?;
     }
+    // A laptop with two graphics chips should draw on the stronger one (W-10).
+    js_sys::Reflect::set(
+        &options,
+        &"powerPreference".into(),
+        &"high-performance".into(),
+    )
+    .map_err(|_| "could not build the context options".to_string())?;
     let context = canvas
         .get_context_with_context_options("webgl2", &options)
         .map_err(|_| "this browser refused a WebGL2 context".to_string())?

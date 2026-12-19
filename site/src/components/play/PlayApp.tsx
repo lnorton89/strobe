@@ -33,7 +33,8 @@ import ControlsPanel from "@/components/play/ControlsPanel";
 import GeneratePanel, { type GenerateState } from "@/components/play/GeneratePanel";
 import { type LiveAudio, openFile, openMicrophone } from "@/lib/play/audio";
 import { cardFromCanvas } from "@/lib/play/card";
-import { type ControlJson, type Engine, controlDims, loadEngine } from "@/lib/play/engine";
+import { makeGovernor } from "@/lib/play/governor";
+import { type ControlJson, type Engine, controlDims, hasHardwareGl, loadEngine } from "@/lib/play/engine";
 import { applyWrite, metaInfo } from "@/lib/play/meta";
 import {
   BLANK,
@@ -48,6 +49,7 @@ import {
   forSharing,
   imageBytes,
   imageNameFor,
+  LOCAL_BUDGET,
   parseScene,
   presetFile,
   presetName,
@@ -74,7 +76,6 @@ import {
   usesIncludes,
 } from "@/lib/play/generate";
 import type { ConsoleLine, ControlInfo, FromWorker, ToWorker } from "@/lib/play/script-protocol";
-import { workerMain } from "@/lib/play/script-worker";
 
 const FromImagePanel = lazy(() => import("@/components/play/FromImagePanel"));
 
@@ -83,6 +84,10 @@ export type LibraryScene = { slug: string; title: string };
 type AudioMode = "synthetic" | "mic" | "file" | "silent";
 
 const STORAGE_KEY = "strobe.play.scene";
+/** Set in session storage while a scene is compiling: still set on load means the last compile never came back (W-07). */
+const COMPILING_KEY = "strobe.play.compiling";
+/** Context losses this close together stop the scene running by itself (W-07). */
+const LOSS_WINDOW_MS = 10_000;
 const RECOMPILE_MS = 450;
 const SCRIPT_DEADLINE_MS = 1000;
 const MAX_CONSOLE = 200;
@@ -128,26 +133,38 @@ function declaredControls(json: string | undefined): ControlInfo[] {
 }
 
 /**
- * A fresh script worker, started from the source of `workerMain` itself
- * rather than a bundled worker URL, which a Turbopack production build emits
- * as an unbundled .ts file.
+ * A fresh script worker, started from the file scripts/build-script-worker.mts
+ * writes from `workerMain`. A file has the policy of its own response, which
+ * allows the `eval` a scene's script needs and no network (public/_headers); a
+ * Blob worker would inherit the page's policy and could do neither (W-08).
  */
 function startScriptWorker(): Worker {
-  const source = `(${workerMain.toString()})();`;
-  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-  try {
-    return new Worker(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  return new Worker("/generated/script-worker.js");
 }
 
 function readStored(): Scene | undefined {
   try {
     const text = window.localStorage.getItem(STORAGE_KEY);
-    return text ? parseScene(JSON.parse(text)) : undefined;
+    return text ? parseScene(JSON.parse(text), LOCAL_BUDGET) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function setCompiling(on: boolean) {
+  try {
+    if (on) window.sessionStorage.setItem(COMPILING_KEY, "1");
+    else window.sessionStorage.removeItem(COMPILING_KEY);
+  } catch {
+    // Session storage blocked: the guard is lost, nothing else.
+  }
+}
+
+function compileWasUnfinished(): boolean {
+  try {
+    return window.sessionStorage.getItem(COMPILING_KEY) !== null;
+  } catch {
+    return false;
   }
 }
 
@@ -175,6 +192,15 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const scalarNames = useRef<string[]>([]);
   const [renderer, setRenderer] = useState("");
   const [fatal, setFatal] = useState<string | null>(null);
+  /** The engine threw while drawing a frame, which a wasm trap leaves unusable (W-07). */
+  const [stopped, setStopped] = useState<string | null>(null);
+  /** A scene that is not run by itself, and why; Run it or Open blank answers (W-07). */
+  const [held, setHeld] = useState<{ scene: Scene; why: "crash" | "context" } | null>(null);
+  const lossTimes = useRef<number[]>([]);
+  /** Halves the picture's pixels while frames stay slow (W-10); `fit` sizes the canvas again. */
+  const governor = useRef(makeGovernor());
+  const fit = useRef<() => void>(() => undefined);
+  const stoppedRef = useRef(false);
   /** The browser has taken the WebGL context and not yet given it back (D559). */
   const [lostContext, setLostContext] = useState(false);
   const contextLost = useRef(false);
@@ -225,6 +251,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   /** Which compile is newest: a slow one finding it has been overtaken stops. */
   const compiles = useRef(makeLatest());
   const awaiting = useRef<number | null>(null);
+  /** What the script's load said was wrong; each frame's own answer would otherwise wipe it (W-07). */
+  const loadError = useRef<string | null>(null);
   const controlsDirty = useRef(false);
   /** The script reads the picture, so each frame message carries it. */
   const readsFinal = useRef(false);
@@ -237,6 +265,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   sceneRef.current = scene;
   const audioRef = useRef(audioMode);
   audioRef.current = audioMode;
+  /** The scene an address brought, until it is edited or another is opened (W-06). */
+  const fromAddress = useRef<Scene | null>(null);
   /** The last scene that compiled, which a rebuilt engine plays first (D559). */
   const goodScene = useRef<Scene | null>(null);
 
@@ -253,6 +283,11 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       try {
         const bindings = await loadEngine();
         if (cancelled || !canvas.current) return;
+        if (!hasHardwareGl()) {
+          setNotice(
+            "This browser is drawing with software, not a graphics chip, so frames will be slow. The picture lowers its resolution to keep up.",
+          );
+        }
         const made = new bindings.Engine(canvas.current, 48_000);
         engine.current = made;
         // Each visit draws its own sequence of looks, as the app seeds from
@@ -275,8 +310,20 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       first ??= await decodeShare(window.location.hash).catch(() => undefined);
       const slug = new URLSearchParams(window.location.search).get("scene");
       if (!first && slug) first = await fetchScene(slug).catch(() => undefined);
+      // A scene that came from an address is not the visitor's own: it is
+      // not stored until they edit it, so a friend's link never replaces
+      // their autosaved work (W-06).
+      if (first) fromAddress.current = first;
       first ??= readStored() ?? BLANK;
       if (cancelled) return;
+      if (compileWasUnfinished() && first !== BLANK) {
+        // The last compile never came back: the scene may be what killed the
+        // tab or the GPU. Start blank, keep the scene stored, and ask (W-07).
+        setCompiling(false);
+        setHeld({ scene: first, why: "crash" });
+        fromAddress.current = BLANK;
+        first = BLANK;
+      }
       setScene(first);
       // Back from a provider's sign-in, which leaves a code in the address:
       // the panel finishes it, and opens itself.
@@ -302,10 +349,11 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       const made = engine.current;
       // With the context gone nothing can compile; the rebuild compiles the
       // scene as it then is.
-      if (!made || contextLost.current) return;
+      if (!made || contextLost.current || stoppedRef.current) return;
       stopScript();
       const mine = compiles.current.begin();
       setScriptError(null);
+      loadError.current = null;
       readsFinal.current = false;
       let extras: [string, number][] = [];
       let script: Worker | null = null;
@@ -340,7 +388,10 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         } else {
           log(loaded.console);
           extras = loaded.uniforms;
-          if (loaded.error) setScriptError(loaded.error);
+          if (loaded.error) {
+            loadError.current = loaded.error;
+            setScriptError(loaded.error);
+          }
         }
       }
       // The script takes a while to load; the context can go meanwhile, or a
@@ -351,6 +402,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         return;
       }
       try {
+        setCompiling(true);
         let json = made.load(next.title, next.files, imageBytes(next), JSON.stringify(extras));
         goodScene.current = next;
         // A newly opened scene starts from its `default` preset, as in the app.
@@ -383,13 +435,15 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             // would otherwise re-render the page every frame.
             if (data.writes.length > 0) controlsDirty.current = true;
             log(data.console);
-            setScriptError(data.error ?? null);
+            setScriptError(data.error ?? loadError.current);
           };
           worker.current = script;
         }
       } catch (caught) {
         script?.terminate();
         setError(String(caught));
+      } finally {
+        setCompiling(false);
       }
     },
     [log, stopScript],
@@ -399,7 +453,10 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const opened = useRef<Scene | null>(null);
   useEffect(() => {
     if (!scene) return;
-    store(scene);
+    if (fromAddress.current !== scene) {
+      fromAddress.current = null;
+      store(scene);
+    }
     // An edit stops a run: what it measured is no longer the scene.
     const run = generating.current;
     if (run && !sameSources(scene, run.snapshot)) {
@@ -473,12 +530,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
     let frames = 0;
     let since = performance.now();
     let panelAt = 0;
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
+    const step = (now: number) => {
       const made = engine.current;
       const element = canvas.current;
       if (!made || !element || contextLost.current) return;
       const c = clock.current;
+      const gap = c.last === 0 ? 0 : now - c.last;
       const dt = c.last === 0 ? 1 / 60 : Math.min((now - c.last) / 1000, 0.1);
       c.last = now;
       if (!playingRef.current) {
@@ -488,6 +545,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       }
       c.time += dt;
       c.frame += 1;
+      if (governor.current.frame(gap, now)) {
+        fit.current();
+        setNotice(
+          "Frames were slow, so the picture is drawn with fewer pixels. Reload the page to try the full size again.",
+        );
+      }
 
       if (live.current) made.pushSamples(live.current.drain());
       const m = mouse.current;
@@ -552,16 +615,29 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         since = now;
       }
     };
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      try {
+        step(now);
+      } catch (caught) {
+        // After a wasm trap every frame would throw again and the picture
+        // would freeze with only the console to say so: stop and say it.
+        cancelAnimationFrame(raf);
+        stoppedRef.current = true;
+        stopScript();
+        setStopped(String(caught));
+      }
+    };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [stepGenerate]);
+  }, [stepGenerate, stopScript]);
 
   // The canvas's pixels follow its box, at up to twice the CSS size.
   useEffect(() => {
     const element = canvas.current;
     if (!element) return;
-    const observer = new ResizeObserver(() => {
-      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const size = () => {
+      const ratio = Math.min(window.devicePixelRatio || 1, 2) * governor.current.side;
       const width = Math.max(1, Math.round(element.clientWidth * ratio));
       const height = Math.max(1, Math.round(element.clientHeight * ratio));
       if (element.width === width && element.height === height) return;
@@ -574,7 +650,9 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       } catch (caught) {
         setError(String(caught));
       }
-    });
+    };
+    fit.current = size;
+    const observer = new ResizeObserver(size);
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -611,7 +689,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   async function fetchScene(slug: string): Promise<Scene> {
     const response = await fetch(`/generated/play/${encodeURIComponent(slug)}.json`);
     if (!response.ok) throw new Error(`no scene ${slug}`);
-    const parsed = parseScene(await response.json());
+    const parsed = parseScene(await response.json(), LOCAL_BUDGET);
     if (!parsed) throw new Error(`scene ${slug} has no main.glsl`);
     return parsed;
   }
@@ -639,6 +717,9 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
     const rebuild = async () => {
       const made = engine.current;
       if (!made) return;
+      const now = performance.now();
+      lossTimes.current = [...lossTimes.current.filter((t) => now - t < LOSS_WINDOW_MS), now];
+      const repeated = lossTimes.current.length >= 2;
       try {
         made.rebind(element);
       } catch (caught) {
@@ -651,6 +732,17 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       clock.current.last = 0;
       contextLost.current = false;
       setLostContext(false);
+      if (repeated) {
+        // A scene that makes the browser take the context again and again
+        // is not run again by itself; a reload would do the same, so the
+        // flag keeps the next load from auto-running it too.
+        const current = sceneRef.current;
+        if (current) {
+          setHeld({ scene: current, why: "context" });
+          setCompiling(true);
+        }
+        return;
+      }
       // The last good scene first: a broken edit in the editor keeps its picture.
       const good = goodScene.current;
       if (good) {
@@ -690,6 +782,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   }, [compile, stopScript]);
 
   const open = useCallback((next: Scene) => {
+    setHeld(null);
     stopGenerate();
     // A preset's picture behind syn_Media belonged to the scene before.
     engine.current?.forgetMedia();
@@ -705,6 +798,22 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       history.replaceState(null, "", "/play/");
     }
   }, [stopGenerate]);
+
+  /** Runs the scene that was held back, on the visitor's say (W-07). */
+  const runHeld = useCallback(() => {
+    if (!held) return;
+    lossTimes.current = [];
+    fromAddress.current = null;
+    open(held.scene);
+  }, [held, open]);
+
+  /** Opens a blank scene without storing it, so the held scene stays what a reload brings (W-07). */
+  const openBlank = useCallback(() => {
+    lossTimes.current = [];
+    setCompiling(false);
+    fromAddress.current = BLANK;
+    open(BLANK);
+  }, [open]);
 
   const edit = useCallback((file: string, text: string) => {
     // Local edits win over the address: a reload must not bring the shared
@@ -742,6 +851,17 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       url = await uploadShare(carried, cardFromCanvas(canvas.current));
       history.replaceState(null, "", new URL(url).pathname);
     } catch (caught) {
+      // A link opens only a scene within the share limits (W-05), so one over
+      // them gets no link that could not be opened.
+      if (!parseScene(carried)) {
+        setShared({
+          url: "",
+          copied: false,
+          working: false,
+          problem: "This scene is too large for a link (256 KB of text, 16 files). Export keeps it as a zip.",
+        });
+        return;
+      }
       const fragment = await encodeShare(carried);
       url = `${window.location.origin}/play/#${fragment}`;
       problem = String(caught).replace(/^Error: /, "");
@@ -1132,6 +1252,27 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
               Loading the engine…
             </p>
           ) : null}
+          {stopped ? (
+            <div
+              className="absolute inset-0 grid place-items-center bg-black p-4 text-center font-mono text-xs text-white"
+              role="alert"
+              data-testid="play-engine-stopped"
+            >
+              <div className="max-w-md">
+                <p className="text-sm">The engine stopped</p>
+                <p className="mt-2">
+                  Something went wrong inside it and it cannot draw any more. Your scene is
+                  saved in this browser; reload to carry on.
+                </p>
+                <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap text-left opacity-70">
+                  {stopped}
+                </pre>
+                <button type="button" className={`${BUTTON} mt-3`} onClick={() => window.location.reload()}>
+                  Reload
+                </button>
+              </div>
+            </div>
+          ) : null}
           {lostContext ? (
             <p
               className="absolute inset-0 grid place-items-center bg-black p-4 text-center font-mono text-xs text-white"
@@ -1406,6 +1547,21 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
           className="max-h-48 min-h-16 overflow-y-auto border-t border-hairline bg-panel px-4 py-2 font-mono text-xs"
           aria-live="polite"
         >
+          {held ? (
+            <div className="mb-2 flex flex-wrap items-center gap-3 text-[#f5c26b]" role="alert" data-testid="play-held">
+              <span>
+                {held.why === "crash"
+                  ? "The last run of your scene did not finish, so it was not started. It is still saved."
+                  : "The browser took the graphics context again and again while your scene ran, so it was not started again. It is still saved."}
+              </span>
+              <button type="button" className={BUTTON} onClick={runHeld}>
+                Run again
+              </button>
+              <button type="button" className={BUTTON} onClick={openBlank}>
+                Open blank
+              </button>
+            </div>
+          ) : null}
           {notice ? (
             <p className="flex justify-between gap-3 text-accent-text">
               <span>{notice}</span>

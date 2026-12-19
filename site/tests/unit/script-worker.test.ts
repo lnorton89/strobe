@@ -303,3 +303,47 @@ describe("meta controls in the script worker (D841)", () => {
     expect(refused.error).toMatch(/`bank` must be "scene" or "meta", not "output"/);
   });
 });
+
+describe("the script worker's reach (W-08)", () => {
+  it("has no network, storage or further workers inside a script", () => {
+    const { post } = startWorker();
+    const loaded = post({
+      type: "load",
+      source: `console.log([
+        typeof fetch,
+        typeof XMLHttpRequest,
+        typeof WebSocket,
+        typeof importScripts,
+        typeof indexedDB,
+        typeof Worker,
+        typeof self.fetch,
+        typeof globalThis.fetch,
+      ].join(","));
+      let reached = "no";
+      try { reached = typeof Object.getPrototypeOf(self).fetch; } catch (e) { reached = "blocked"; }
+      console.log(reached);
+      try { fetch("/api/share"); console.log("called"); } catch (e) { console.log("threw"); }`,
+      controls: CONTROLS,
+      scalars: SCALARS,
+    });
+    if (loaded?.type !== "loaded") throw new Error("no loaded message came back");
+    const lines = loaded.console.map((line) => line.text);
+    expect(lines[0], "every network and storage global is undefined").toBe(
+      Array(8).fill("undefined").join(","),
+    );
+    expect(lines[1], "the prototype chain does not give it back").not.toBe("function");
+    expect(lines[2], "calling it throws instead of sending").toBe("threw");
+  });
+
+  it("still runs a script that does not reach out", () => {
+    const { post } = startWorker();
+    const loaded = post({
+      type: "load",
+      source: `function update() { setUniform("a", 1); }`,
+      controls: CONTROLS,
+      scalars: SCALARS,
+    });
+    if (loaded?.type !== "loaded") throw new Error("no loaded message came back");
+    expect(loaded.error, "no error").toBeUndefined();
+  });
+});

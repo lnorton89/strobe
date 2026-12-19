@@ -30,6 +30,25 @@ export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
  */
 export const SHARE_IMAGE_BYTES = 48 * 1024;
 
+/**
+ * What a scene that arrives from outside may hold (W-05). A share link, a
+ * stored short link and the Worker's upload all keep to the Worker's
+ * budget: 256 KB of text and at most 16 files, with the pictures inside
+ * SHARE_IMAGE_BYTES. The visitor's own storage and a zip they chose keep to
+ * the zip's.
+ */
+export type SceneBudget = { files: number; textBytes: number; imageBytes: number };
+
+export const MAX_SCENE_BYTES = 256 * 1024;
+export const MAX_SCENE_FILES = 16;
+
+/** What a share link or another visitor's scene may carry. */
+export const SHARE_BUDGET: SceneBudget = {
+  files: MAX_SCENE_FILES,
+  textBytes: MAX_SCENE_BYTES,
+  imageBytes: SHARE_IMAGE_BYTES + 2 * 16,
+};
+
 /** The folder of a scene's presets, as in the app (strobe_scene::preset). */
 export const PRESET_DIR = "presets/";
 
@@ -180,17 +199,26 @@ async function pump(bytes: Uint8Array, stream: CompressionStream | Decompression
 }
 
 const deflate = (bytes: Uint8Array) => pump(bytes, new CompressionStream("deflate-raw"));
-const inflate = (bytes: Uint8Array) => pump(bytes, new DecompressionStream("deflate-raw"));
-
 /** Most entries a zip may list, and most bytes all its entries may inflate to. */
 export const MAX_ZIP_ENTRIES = 256;
 export const MAX_ZIP_BYTES = 32 * 1024 * 1024;
+
+/** What the visitor's own storage and a library scene may hold: the zip's limits. */
+export const LOCAL_BUDGET: SceneBudget = {
+  files: MAX_ZIP_ENTRIES,
+  textBytes: MAX_ZIP_BYTES,
+  imageBytes: MAX_ZIP_BYTES,
+};
 
 /**
  * Inflates `bytes`, reading the output chunk by chunk and giving up with an
  * error once it passes `limit`, so a deflate bomb never grows past it.
  */
-async function inflateWithin(bytes: Uint8Array, limit: number): Promise<Uint8Array> {
+async function inflateWithin(
+  bytes: Uint8Array,
+  limit: number,
+  what = "the zip",
+): Promise<Uint8Array> {
   const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
@@ -201,7 +229,7 @@ async function inflateWithin(bytes: Uint8Array, limit: number): Promise<Uint8Arr
     total += value.byteLength;
     if (total > limit) {
       await reader.cancel();
-      throw new Error("the zip unpacks to too much data");
+      throw new Error(`${what} unpacks to too much data`);
     }
     chunks.push(value);
   }
@@ -237,8 +265,13 @@ export async function encodeShare(scene: Scene): Promise<string> {
 export async function decodeShare(fragment: string): Promise<Scene | undefined> {
   const text = fragment.replace(/^#/, "");
   if (!text.startsWith(FRAGMENT_KEY)) return undefined;
-  const json = new TextDecoder().decode(await inflate(fromBase64Url(text.slice(FRAGMENT_KEY.length))));
-  return parseScene(JSON.parse(json));
+  const encoded = text.slice(FRAGMENT_KEY.length);
+  // Deflate cannot shrink below a bit a byte, and a link that long is no link.
+  if (encoded.length > MAX_SCENE_BYTES) return undefined;
+  // The inflated JSON is the scene's text and pictures, base64 and escapes
+  // included, so it may run past the Worker's byte budget by a third or so.
+  const bytes = await inflateWithin(fromBase64Url(encoded), 2 * MAX_SCENE_BYTES, "the link");
+  return parseScene(JSON.parse(new TextDecoder().decode(bytes)));
 }
 
 /*
@@ -302,15 +335,28 @@ export async function fetchShared(id: string): Promise<Scene> {
   return scene;
 }
 
-/** A scene from untrusted JSON: only string files and base64 pictures with valid names survive. */
-export function parseScene(value: unknown): Scene | undefined {
+/**
+ * A scene from untrusted JSON: only string files and base64 pictures with
+ * valid names survive, and one over `budget` (the share limits unless a
+ * caller says it is the visitor's own) is refused whole (W-05).
+ */
+export function parseScene(value: unknown, budget: SceneBudget = SHARE_BUDGET): Scene | undefined {
   if (value === null || typeof value !== "object") return undefined;
   const { title, files, images } = value as { title?: unknown; files?: unknown; images?: unknown };
   if (files === null || typeof files !== "object") return undefined;
   const clean: SceneFiles = {};
-  for (const [name, text] of Object.entries(files as Record<string, unknown>)) {
-    if (validFileName(name) && typeof text === "string") clean[name] = text;
+  const entries = Object.entries(files as Record<string, unknown>);
+  if (entries.length > 4 * budget.files) return undefined;
+  let textBytes = 0;
+  for (const [name, text] of entries) {
+    if (!validFileName(name) || typeof text !== "string") continue;
+    // A character is at most three bytes, so the length bounds the work.
+    if (text.length > budget.textBytes) return undefined;
+    textBytes += new TextEncoder().encode(text).length;
+    if (textBytes > budget.textBytes) return undefined;
+    clean[name] = text;
   }
+  if (Object.keys(clean).length > budget.files) return undefined;
   if (!clean["main.glsl"]) return undefined;
   const scene: Scene = {
     title: typeof title === "string" && title ? title.slice(0, 80) : "untitled",
@@ -318,8 +364,11 @@ export function parseScene(value: unknown): Scene | undefined {
   };
   if (images !== null && typeof images === "object") {
     const pictures: SceneImages = {};
+    let imageBytes = 0;
     for (const [name, data] of Object.entries(images as Record<string, unknown>)) {
       if (validImageName(name) && typeof data === "string" && /^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+        imageBytes += base64Bytes(data);
+        if (imageBytes > budget.imageBytes) return undefined;
         pictures[name] = data;
       }
     }
