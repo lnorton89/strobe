@@ -179,8 +179,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   a drawn control row can be swallowed, and the preview's cost on the T480
   and its bandwidth between two machines are unmeasured (backlog L-11,
   L-19, L-20).
-- The controller's own worker still polls its socket at 4 ms (16 ms when
-  quiet), a CJK input method is untried on a second machine, and text is
-  sharp only between screens of the same scale (backlog L-22, D967).
+- A CJK input method is untried on a second machine, and text is sharp only
+  between screens of the same scale (backlog L-22, D967).
 - Plain HTTP is for trusted networks only, by design (D252): the page is an
   installable app only through the operator's own HTTPS proxy (D258).

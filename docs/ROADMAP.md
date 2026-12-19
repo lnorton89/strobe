@@ -50,8 +50,8 @@ which backend proved a claim.
   drawn session's thread sleeps until a frame is published or a message
   arrives, a controller's input method (CJK) composes in the host's field
   with its candidate list at the host's caret, and the font atlas is
-  mipmapped on a coarser screen. Not done: the controller's own 4 ms poll,
-  the two-machine run, and splitting presets and favourites from the
+  mipmapped on a coarser screen; the controller's worker waits on a wake
+  too (10 wake-ups a second idle). Not done: the two-machine run, and splitting presets and favourites from the
   library message.
 - **Imports and `make` (backlog I-10, I-14, I-16; D935-D937).** An import's
   feedback buffers ask for Shadertoy's 32-bit floats and two targets, and

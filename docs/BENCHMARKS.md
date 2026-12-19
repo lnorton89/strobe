@@ -1237,8 +1237,15 @@ and 0.52 s for the control (about 0.07% of one core, below what separates one
 run from another), from the first of two ten-minute runs, whose test ended in
 an error only after its measured time (the client's last wait, fixed); the
 second run's wake count is the one above, and its CPU was not read. Not
-measured: the controller's own worker, which still polls its socket at 4 ms
-and 16 ms when quiet, and a real host's frame loop.
+measured: a real host's frame loop.
+
+The controller's worker, the same way (`desktop::tests::rigged::an_idle_drawn_controller_sleeps_between_the_hosts_keepalives`,
+a real `Controller` against the scripted host, `STROBE_IDLE_SECS=120`): it
+woke 1200 times in 120 s, **10.0 a second**, with the host's keepalive once a
+second. Before, it polled its socket every 4 ms and every 16 ms once quiet
+(about 62 a second, D945). Its reader thread blocks in the socket and is not
+counted; the worker's wake is notified by that thread, by the viewer queuing
+input, an edit or the preview switch, and otherwise ticks every 100 ms.
 
 ## Wanted
 

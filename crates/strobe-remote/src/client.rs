@@ -12,8 +12,11 @@
 
 use crate::server::ws::{self, Message, Reader};
 use crate::{ClientMessage, ServerMessage};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The `Host` header [`Connection::connect`] sends for `address`: the
@@ -37,6 +40,27 @@ pub struct Connection {
     /// Payload bytes of every message the host sent, text and binary, for
     /// the controller's link meter.
     received: u64,
+    /// The host's messages read on a thread of its own, once
+    /// [`Connection::start_feed`] was called (L-22).
+    feed: Option<Feed>,
+}
+
+/// Messages a controller's reader thread has read and not yet handed over.
+const FEED_MAX: usize = 256;
+
+/// What a feed's thread leaves for the worker.
+struct Feed {
+    queue: Arc<Mutex<VecDeque<Result<Message, ws::WsError>>>>,
+    stop: Arc<AtomicBool>,
+    wake: Arc<crate::desktop::Wake>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(feed) = &self.feed {
+            feed.stop.store(true, Ordering::Release);
+        }
+    }
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -111,6 +135,7 @@ impl Connection {
             stream,
             reader: Reader::server(crate::desktop::MAX_FRAME),
             received: 0,
+            feed: None,
         })
     }
 
@@ -169,11 +194,7 @@ impl Connection {
     /// As [`Self::receive`], taking the host's binary paint frames too
     /// (D870).
     pub fn receive_any(&mut self) -> io::Result<Option<Incoming>> {
-        match self
-            .reader
-            .read(&mut self.stream)
-            .map_err(|error| read_error(&error))?
-        {
+        match self.next_message().map_err(|error| read_error(&error))? {
             Some(Message::Text(text)) => {
                 self.received = self.received.saturating_add(text.len() as u64);
                 serde_json::from_str(&text)
@@ -208,6 +229,92 @@ impl Connection {
                 },
             )),
             Some(Message::Pong) | None => Ok(None),
+        }
+    }
+
+    /// Moves reading to a thread of its own, which wakes `wake` for each
+    /// message, so the worker can wait on `wake` ([`Self::wait`]) instead of
+    /// polling the socket (L-22). The thread ends when the connection is
+    /// dropped or its socket closed. Writing stays with the caller.
+    pub fn start_feed(&mut self, wake: Arc<crate::desktop::Wake>) -> io::Result<()> {
+        if self.feed.is_some() {
+            return Ok(());
+        }
+        let mut stream = self.stream.try_clone()?;
+        stream.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let reader = std::mem::replace(&mut self.reader, Reader::server(0));
+        let feed = Feed {
+            queue: Arc::default(),
+            stop: Arc::default(),
+            wake,
+        };
+        let (queue, stop, waker) = (
+            Arc::clone(&feed.queue),
+            Arc::clone(&feed.stop),
+            Arc::clone(&feed.wake),
+        );
+        std::thread::Builder::new()
+            .name("desktop controller reader".into())
+            .spawn(move || {
+                let mut reader = reader;
+                while !stop.load(Ordering::Acquire) {
+                    let full =
+                        queue.lock().unwrap_or_else(PoisonError::into_inner).len() >= FEED_MAX;
+                    if full {
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    match reader.read(&mut stream) {
+                        Ok(Some(message)) => {
+                            queue
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push_back(Ok(message));
+                            waker.notify();
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            queue
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push_back(Err(error));
+                            waker.notify();
+                            return;
+                        }
+                    }
+                }
+            })?;
+        self.feed = Some(feed);
+        Ok(())
+    }
+
+    /// Waits up to `timeout` for the feed to have a message or its wake to
+    /// be notified. Returns at once if a message is waiting, and does
+    /// nothing without a feed (the socket's own read timeout is the wait).
+    pub fn wait(&self, timeout: Duration) {
+        if let Some(feed) = &self.feed {
+            let waiting = !feed
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty();
+            if !waiting {
+                feed.wake.wait(timeout);
+            }
+        }
+    }
+
+    /// The next message: from the feed if there is one, else after one
+    /// read of the socket.
+    fn next_message(&mut self) -> Result<Option<Message>, ws::WsError> {
+        match &self.feed {
+            Some(feed) => feed
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+                .map_or(Ok(None), |item| item.map(Some)),
+            None => self.reader.read(&mut self.stream),
         }
     }
 

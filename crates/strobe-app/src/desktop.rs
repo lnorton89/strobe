@@ -911,6 +911,9 @@ pub struct Controller {
     /// Whether the person wants the host's scene preview (D878): on until
     /// they turn it off, kept across connections. The worker reads it.
     preview_on: Arc<AtomicBool>,
+    /// Wakes the worker when the viewer queues input, an edit or a wish,
+    /// and when the host's reader thread has a message (L-22).
+    wake: Arc<strobe_remote::desktop::Wake>,
     /// The preview drawn over the host's (D878).
     shown_preview: ShownPreview,
     preview_supported: bool,
@@ -958,6 +961,7 @@ impl Default for Controller {
             canvas: paint::Canvas::default(),
             overlay: None,
             preview_on: Arc::new(AtomicBool::new(true)),
+            wake: Arc::default(),
             shown_preview: ShownPreview::default(),
             preview_supported: false,
         }
@@ -1091,6 +1095,7 @@ impl Controller {
             socket: Arc::clone(&self.socket),
             credential: Arc::clone(&self.credential),
             preview_wish: Arc::clone(&self.preview_on),
+            wake: Arc::clone(&self.wake),
             trust,
         };
         let (sender, inputs) = sync_channel(512);
@@ -1255,7 +1260,7 @@ impl Controller {
     fn send(&mut self, event: Input) {
         if let Some(sender) = &self.sender {
             match sender.try_send(event) {
-                Ok(()) => {}
+                Ok(()) => self.wake.notify(),
                 // A worker held up has a full queue. A pointer position is
                 // let go (D726): the next move or press carries a newer
                 // one, and the host's edges are all still in order.
@@ -1472,6 +1477,7 @@ impl Controller {
                             .clicked()
                         {
                             preview_wish.store(!preview_on, Ordering::Relaxed);
+                            self.wake.notify();
                         }
                     }
                     let label = ui.small(format!("Controlling {address}"));
@@ -1654,12 +1660,14 @@ impl Controller {
         self.mirror.ease(dt);
         self.easing = !covered.is_empty() && self.mirror.easing();
         for edit in edits {
-            if let Some(sender) = &self.edits
-                && sender.try_send(edit).is_err()
-            {
-                // The worker is gone or far behind: the host's own values
-                // come back on the next publication.
-                log::debug!("desktop controller: a control edit was not queued");
+            if let Some(sender) = &self.edits {
+                if sender.try_send(edit).is_err() {
+                    // The worker is gone or far behind: the host's own
+                    // values come back on the next publication.
+                    log::debug!("desktop controller: a control edit was not queued");
+                } else {
+                    self.wake.notify();
+                }
             }
         }
         if self.easing {
@@ -2140,6 +2148,8 @@ struct Link {
     credential: Arc<Mutex<Option<Credential>>>,
     /// Whether the person wants the host's scene preview (D878).
     preview_wish: Arc<AtomicBool>,
+    /// See `DesktopController::wake`.
+    wake: Arc<strobe_remote::desktop::Wake>,
     /// Prove this trust file instead of a code, and retry on a drop.
     trust: Option<trusted::Plan>,
 }
@@ -2377,6 +2387,7 @@ fn control(
         credential,
         trust,
         preview_wish,
+        wake,
     } = link;
     let address = *address;
     let approval_limit = *approval_limit;
@@ -2421,11 +2432,16 @@ fn control(
     let mut fence: Option<u64> = None;
     // The link meter (D871), started again once the host accepts us.
     let mut link = meter::Meter::new(Instant::now(), 0);
-    // When a changed picture last came or input last left, and the socket
-    // wait set now (L-22, D945): a quiet session waits longer.
-    let mut active = Instant::now();
-    let mut polling = DRAWN_POLL;
     while !stop.load(Ordering::Relaxed) {
+        // A drawn session sleeps until the host sends something or the
+        // viewer queues input (L-22), or the next tick for its timers, or
+        // the moment input may next go out.
+        let slept = Instant::now();
+        let wait = match next_send.checked_duration_since(slept) {
+            Some(due) => due.clamp(MIN_WAIT, DRAWN_TICK),
+            None => DRAWN_TICK,
+        };
+        connection.wait(wait);
         let now = Instant::now();
         if authenticated && now.duration_since(last_frame) > Duration::from_secs(3) && !paused {
             let mut view = view.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2455,10 +2471,7 @@ fn control(
                 last_frame = heard;
                 paused = false;
                 link.frame(heard);
-                if body.len() > strobe_remote::desktop::KEEPALIVE_BYTES {
-                    active = heard;
-                }
-                drawing.take(&mut connection, view, revision, &body)?;
+                drawing.take(&mut connection, view, revision, &body, wake)?;
                 *pictured = true;
                 // Not a message: the input below still goes this loop.
                 None
@@ -2849,7 +2862,6 @@ fn control(
                     last_input = Some(now);
                 }
                 link.input_sent(now);
-                active = now;
                 // A host that sends its controls also takes input faster
                 // from the desktop holding its lease (D513); an older one
                 // keeps every client to ten messages a second.
@@ -2884,13 +2896,6 @@ fn control(
             pings += 1;
             next_ping = now + Duration::from_secs(5);
         }
-        if drawing.seen {
-            let want = strobe_remote::desktop::poll_for(now.saturating_duration_since(active));
-            if want != polling {
-                connection.set_poll(want)?;
-                polling = want;
-            }
-        }
     }
     Ok(())
 }
@@ -2908,9 +2913,17 @@ const SEND_FAST: Duration = Duration::from_millis(50);
 /// the desktop holding its lease.
 const SEND_DRAWN: Duration = Duration::from_millis(16);
 
-/// How long the worker waits on the socket once drawing data flows: a
-/// short wait, so input queued here is not held behind an idle read.
+/// How long the worker waits on the socket when no reader thread could be
+/// made for a drawn session: a short wait, so input queued here is not
+/// held behind an idle read.
 const DRAWN_POLL: Duration = strobe_remote::desktop::POLL_ACTIVE;
+
+/// The longest a drawn session's worker sleeps before it looks at its
+/// timers: pings, the pause check, the controls and the preview wish.
+const DRAWN_TICK: Duration = Duration::from_millis(100);
+
+/// The shortest wait: input due to go out in a moment is not busy-waited.
+const MIN_WAIT: Duration = Duration::from_millis(1);
 
 /// How many decoded frames may wait for the viewer before the worker gives
 /// up on them and asks for a whole one: a viewer this far behind is not
@@ -2995,10 +3008,15 @@ impl Drawing {
         view: &Mutex<View>,
         revision: u64,
         body: &[u8],
+        wake: &Arc<strobe_remote::desktop::Wake>,
     ) -> io::Result<()> {
         if !self.seen {
             self.seen = true;
-            connection.set_poll(DRAWN_POLL)?;
+            // Reading moves to its own thread and the worker waits on the
+            // wake, which input and the host's frames both notify (L-22).
+            if connection.start_feed(Arc::clone(wake)).is_err() {
+                connection.set_poll(DRAWN_POLL)?;
+            }
             log::info!("desktop controller: the host sends its UI as drawing data");
         }
         let (frame, weight) = match paint::decode_sized(body) {
@@ -6935,6 +6953,51 @@ mod tests {
                     .iter()
                     .any(|message| matches!(message, ClientMessage::DesktopPaintOpen {})),
                 "the drawing was still asked for, and its answer is not the preview's"
+            );
+            controller.disconnect();
+            Ok(())
+        }
+
+        /// The controller's worker over loopback with the host sending only
+        /// its one-a-second keepalive: how often does the worker wake?
+        /// A measurement for docs/BENCHMARKS.md (L-22); set `STROBE_IDLE_SECS`.
+        #[test]
+        #[ignore = "a measurement: STROBE_IDLE_SECS seconds (120 by default)"]
+        fn an_idle_drawn_controller_sleeps_between_the_hosts_keepalives() -> Result<()> {
+            let seconds: u64 = std::env::var("STROBE_IDLE_SECS")
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(120);
+            let host = FakeHost::bind()?;
+            let mut controller = Controller::default();
+            controller.address = host.address().to_string();
+            controller.code = "123456".into();
+            controller.connect();
+            let mut peer = host.accept()?;
+            peer.pair_by_code()?;
+            let keepalive = |revision: u64| -> Result<Vec<u8>> {
+                let body = paint::encode(&paint::Frame::default()).map_err(anyhow::Error::msg)?;
+                let mut message = strobe_remote::desktop::PAINT_MAGIC.to_vec();
+                message.extend_from_slice(&revision.to_le_bytes());
+                message.extend_from_slice(&body);
+                Ok(message)
+            };
+            peer.send_binary(&keepalive(1)?)?;
+            within(PATIENCE, || controller.wake.waits() > 0)?;
+            // Let the worker settle into its drawn wait.
+            std::thread::sleep(Duration::from_secs(2));
+            let before = controller.wake.waits();
+            let until = Instant::now() + Duration::from_secs(seconds);
+            let mut revision = 1;
+            while Instant::now() < until {
+                revision += 1;
+                peer.send_binary(&keepalive(revision)?)?;
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            let woke = controller.wake.waits() - before;
+            println!(
+                "idle measurement: the controller's worker woke {woke} times in {seconds} s, {:.2} a second",
+                woke as f64 / seconds as f64
             );
             controller.disconnect();
             Ok(())
