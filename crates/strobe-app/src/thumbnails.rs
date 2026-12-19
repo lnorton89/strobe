@@ -25,6 +25,7 @@
 use crate::library::{Entry, Source};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// The scene time rendered before the frame is taken, in seconds.
 pub const RENDER_SECONDS: f32 = 3.0;
@@ -32,8 +33,54 @@ pub const RENDER_SECONDS: f32 = 3.0;
 /// The time step of a thumbnail render: 30 frames a second of scene time.
 pub const DT: f32 = 1.0 / 30.0;
 
-/// Frames rendered per step of the app's loop.
+/// The most frames rendered in one step of the app's loop.
 pub const FRAMES_PER_STEP: u32 = 15;
+
+/// What one step may spend while a scene is live on a visible output
+/// (G-15, D939): a quarter of a 60 fps frame, so the output's own frame
+/// still fits in the other three quarters on a machine that has the time.
+pub const LIVE_STEP_BUDGET: Duration = Duration::from_millis(4);
+
+/// What one step may spend while the output is hidden or shows nothing.
+pub const IDLE_STEP_BUDGET: Duration = Duration::from_millis(30);
+
+/// Frames a scene needs after its first when it reads no earlier frame:
+/// two, so the driver has finished what it defers to the first draw.
+pub const STATELESS_FRAMES: u32 = 2;
+
+/// How many frames to render in one step: as many as fit in `budget` at
+/// `frame_cost` (what the step's first frame took), at least one so a slow
+/// machine still gets there, never more than [`FRAMES_PER_STEP`] or `left`.
+pub fn frames_in_step(budget: Duration, frame_cost: Duration, left: u32) -> u32 {
+    let fit = if frame_cost.is_zero() {
+        FRAMES_PER_STEP
+    } else {
+        let whole = budget.as_nanos() / frame_cost.as_nanos();
+        u32::try_from(whole).unwrap_or(FRAMES_PER_STEP)
+    };
+    fit.clamp(1, FRAMES_PER_STEP).min(left)
+}
+
+/// Whether the next scene may be loaded now. A load on a driver that links
+/// on the calling thread holds the output for its whole compile, so it waits
+/// until the output shows nothing: no scene playing or the window hidden. A
+/// driver that compiles in the background is handed the scene and polled
+/// (`Session::begin`), which never stalls, so it may load any time.
+pub fn may_load(compiles_in_parallel: bool, output_visible: bool, scene_playing: bool) -> bool {
+    compiles_in_parallel || !output_visible || !scene_playing
+}
+
+/// The frames to render after the scene loads, and whether the clock first
+/// jumps to [`RENDER_SECONDS`]: the full run-up for a scene that builds on
+/// earlier frames (or a script that does), two frames at the end time for
+/// one that does not.
+pub fn run_up(reads_history: bool, scripted: bool) -> (u32, bool) {
+    if reads_history || scripted {
+        (frames(), false)
+    } else {
+        (STATELESS_FRAMES, true)
+    }
+}
 
 /// Frames rendered before the frame is taken.
 pub fn frames() -> u32 {
@@ -172,6 +219,60 @@ mod tests {
         queue.add([PathBuf::from("c")]);
         assert_eq!(queue.progress(), Some((0, 1)), "a new run counts afresh");
         assert_eq!(frames(), 90, "three seconds at 30 frames a second");
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_renders_what_fits_the_budget_and_at_least_one_frame() -> anyhow::Result<()> {
+        let ms = Duration::from_millis;
+        assert_eq!(frames_in_step(ms(4), ms(1), 90), 4, "four 1 ms frames");
+        assert_eq!(
+            frames_in_step(ms(4), ms(40), 90),
+            1,
+            "a slow frame still goes"
+        );
+        assert_eq!(frames_in_step(ms(30), ms(1), 90), FRAMES_PER_STEP, "capped");
+        assert_eq!(
+            frames_in_step(ms(4), ms(1), 2),
+            2,
+            "never past what is left"
+        );
+        assert_eq!(
+            frames_in_step(ms(4), Duration::ZERO, 90),
+            FRAMES_PER_STEP,
+            "free"
+        );
+        assert_eq!(frames_in_step(ms(4), ms(1), 0), 0, "nothing left");
+        Ok(())
+    }
+
+    #[test]
+    fn a_blocking_load_waits_for_an_idle_output() -> anyhow::Result<()> {
+        assert!(
+            may_load(true, true, true),
+            "a background compile never stalls"
+        );
+        assert!(
+            !may_load(false, true, true),
+            "a visible, playing output waits"
+        );
+        assert!(
+            may_load(false, false, true),
+            "a hidden output may be stalled"
+        );
+        assert!(may_load(false, true, false), "so may one showing nothing");
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_scene_with_history_needs_the_full_run_up() -> anyhow::Result<()> {
+        assert_eq!(run_up(true, false), (90, false), "feedback: three seconds");
+        assert_eq!(run_up(false, true), (90, false), "a script: three seconds");
+        assert_eq!(
+            run_up(false, false),
+            (STATELESS_FRAMES, true),
+            "stateless: a jump"
+        );
         Ok(())
     }
 }

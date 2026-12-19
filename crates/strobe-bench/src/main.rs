@@ -57,6 +57,7 @@
 //! llvmpipe: absolute numbers are CPU rasterisation, but the *ranking* of
 //! scenes and the effect of a renderer change hold.
 
+mod cache;
 mod floor;
 mod post;
 mod probe;
@@ -175,6 +176,11 @@ struct Cli {
     /// `floor.md` (G-16).
     #[arg(long, group = "mode")]
     floor: bool,
+    /// Load the library twice with the on-disk program cache, cold then
+    /// warm, and report each total instead of benchmarking; the cache folder
+    /// is `program-cache` under `--out`. Writes `cache.md` (G-14).
+    #[arg(long, group = "mode")]
+    cache: bool,
     /// Probe the driver at a ladder of sizes (plus `--size`) instead of
     /// benchmarking: does it clear, draw into and read back a target, and
     /// what viewport does it keep. Writes `probe.md`. For a machine whose
@@ -364,6 +370,24 @@ fn run(
             Ok(())
         } else {
             Err(anyhow!("the post stage raised a GL error; see post.md"))
+        };
+    }
+    if cli.cache {
+        let (report, passed) = cache::run(
+            gl,
+            caps,
+            context,
+            &cli.library,
+            &cli.out.join("program-cache"),
+            size,
+            options,
+        )?;
+        println!("{report}");
+        std::fs::write(cli.out.join("cache.md"), &report)?;
+        return if passed {
+            Ok(())
+        } else {
+            Err(anyhow!("the cache run left a GL error; see cache.md"))
         };
     }
     if cli.floor {

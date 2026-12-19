@@ -1191,6 +1191,26 @@ native, the new 6.1 to 8.0, 1.3 to 2.4 and 1.7 to 1.9).
 - Not done: the T480 and 1080p figures, scene 19's half-resolution
   restructure, and the heavy tags on 09, 20 and 21 (no measured win found).
 
+## 2026-12-18: the program cache, cold and warm (G-14, D938)
+
+`strobe-bench --cache` loads the library twice with the on-disk program cache
+on (each scene built as the app builds one, then dropped): once with the
+folder emptied first, once against the files that run wrote. Windows 10, AMD
+Radeon RX 580 (driver 26.5.2), release-fast, the 22 scenes and their 38
+programs:
+
+| Backend | Cold | Warm | Warm as a share of cold |
+|---|---:|---:|---:|
+| native OpenGL 3.3 | 1000 ms | 50 ms | 5.0% |
+| ANGLE on D3D11 | 8596 ms | 382 ms | 4.4% |
+
+Every program hit on the warm run (38 of 38) and none was refused. The target
+was under 15%. The T480 figure (its cold library load is 5.3 to 5.5 s, above)
+is still to be taken. A damaged file and a binary the driver refuses are both
+covered by `strobe-gfx/tests/progcache.rs` (which needs headless EGL) and were
+checked by hand in the app on this machine: a corrupted cache file fell back
+to source and the screenshot was byte-identical.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

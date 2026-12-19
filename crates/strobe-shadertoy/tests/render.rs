@@ -1089,3 +1089,45 @@ fn gl_fragcolor_in_code_that_never_runs_does_not_blacken_the_pass() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn two_channels_reading_one_buffer_differently_each_get_their_own_wrap() -> Result<()> {
+    // The buffer is a horizontal ramp. Channel 0 clamps and channel 1
+    // repeats, both read past the right edge: 1.0 and 0.25 (I-15).
+    let sampler = |wrap: &str| {
+        serde_json::json!({ "filter": "nearest", "wrap": wrap, "vflip": "true",
+                            "srgb": "false", "internal": "byte" })
+    };
+    let json = serde_json::json!({
+        "ver": "0.1",
+        "info": { "id": "Tst102", "name": "two-wraps", "username": "strobe-tests" },
+        "renderpass": [
+            { "type": "buffer", "name": "Buffer A",
+              "code": "void mainImage(out vec4 c, in vec2 p) { c = vec4(p.x / iResolution.x, 0.0, 0.0, 1.0); }\n",
+              "inputs": [], "outputs": [ { "id": 257, "channel": 0 } ] },
+            { "type": "image", "name": "Image",
+              "code": "void mainImage(out vec4 c, in vec2 p) { c = vec4(texture(iChannel0, vec2(1.25, 0.5)).r, texture(iChannel1, vec2(1.25, 0.5)).r, 0.0, 1.0); }\n",
+              "inputs": [
+                { "id": 257, "ctype": "buffer", "channel": 0, "sampler": sampler("clamp") },
+                { "id": 257, "ctype": "buffer", "channel": 1, "sampler": sampler("repeat") } ],
+              "outputs": [] }
+        ]
+    })
+    .to_string();
+    let (_, scene) = import_text(&json, "two-wraps")?;
+    for api in BOTH {
+        let Some(frame) = render(api, &scene, 4, full_precision(), |_, _| Ok(()))? else {
+            continue;
+        };
+        let [r, g, ..] = frame.center();
+        assert!(
+            r.abs_diff(255) <= 6,
+            "{api:?}: clamp reads the last texel (255), got {r}"
+        );
+        assert!(
+            g.abs_diff(64) <= 10,
+            "{api:?}: repeat reads 0.25 (64), got {g}"
+        );
+    }
+    Ok(())
+}

@@ -64,6 +64,14 @@ which backend proved a claim.
   (among them the fades U-18, undo U-20, the interface size U-25, the second
   live slot U-32, encoders P-19, the program cache G-14 and the website's
   W-05 to W-10) and the 24 left partly done.
+- **Renderer batch 12 (2026-12-18, D938 to D940).** Compiled programs are kept
+  on disk as driver binaries and fall back to source on any trouble (G-14: 5%
+  of the cold load on the RX 580); the thumbnail pass runs in time-bounded
+  steps, hands scenes to background compilers and skips its run-up for a
+  scene with no history (G-15); a buffer can be read through alias names with
+  their own wrap and filter, and the Shadertoy importer uses them (I-15). Still
+  to measure on the T480: the cache's warm total and a `perf:` log through a
+  thumbnail pass.
 - **After v0.6.0: the code work that needs no device (2026-12-11).**
   A playlist's precompile and the launch prerender compile in the
   background where the driver can, so ANGLE-D3D11 no longer freezes the

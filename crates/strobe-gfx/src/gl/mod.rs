@@ -65,8 +65,9 @@ pub mod window;
 #[cfg(feature = "xr")]
 pub mod xr;
 
+use crate::progcache::{Binary, ProgramCache};
 use glow::HasContext;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 #[cfg(feature = "native")]
 use std::ffi::{CStr, CString};
@@ -110,6 +111,15 @@ pub struct Gl {
     /// smashing) for a side of 2^30, and below that the "texture" comes back
     /// with no storage and only a pending error to say so.
     max_texture_side: i32,
+    /// Whether the driver hands out and takes back program binaries
+    /// (`glGetProgramBinary`; at least one binary format), asked once when
+    /// the context is built (G-14). Never true on the browser's WebGL.
+    program_binary: bool,
+    /// The on-disk program cache, when the host turned it on
+    /// ([`Self::enable_program_cache`]); shared by every clone.
+    cache: Rc<RefCell<Option<ProgramCache>>>,
+    /// Cache hits, misses and stores so far; shared by every clone.
+    cache_counts: Rc<Cell<[u64; 3]>>,
     /// `!Send` and `!Sync`: the context is current on one thread only.
     _thread: PhantomData<*const ()>,
 }
@@ -365,6 +375,9 @@ pub struct Info {
     /// (`KHR_parallel_shader_compile` or `ARB_parallel_shader_compile`), so
     /// a program's completion can be polled rather than waited for (G-08).
     pub parallel_compile: bool,
+    /// Whether the driver gives out and takes back program binaries, so a
+    /// compiled program can be kept on disk (G-14).
+    pub program_binary: bool,
 }
 
 /// What a context has bound, as [`Gl::bindings`] reads it. Object names are
@@ -487,12 +500,29 @@ impl Gl {
             trace: Rc::new(trace::Trace::from_env()),
             parallel,
             max_texture_side: i32::MAX,
+            program_binary: false,
+            cache: Rc::new(RefCell::new(None)),
+            cache_counts: Rc::new(Cell::new([0; 3])),
             _thread: PhantomData,
         };
         gl.max_texture_side = match gl.get_i32(glow::MAX_TEXTURE_SIZE) {
             limit if limit > 0 => limit,
             _ => i32::MAX,
         };
+        // The browser's glow has no program binaries to give.
+        // Asked only where the enum exists, so no stray error is left for
+        // the next `glGetError`: core since GL 4.1 and ES 3.0, or the ARB
+        // extension.
+        let has_binaries = {
+            let version = gl.raw.version();
+            let extensions = gl.raw.supported_extensions();
+            version.is_embedded
+                || (version.major, version.minor) >= (4, 1)
+                || extensions.contains("GL_ARB_get_program_binary")
+        };
+        gl.program_binary = !cfg!(target_arch = "wasm32")
+            && has_binaries
+            && gl.get_i32(glow::NUM_PROGRAM_BINARY_FORMATS) > 0;
         if parallel {
             // As many compiler threads as the driver will give. Its default
             // is its own choice, and may be none.
@@ -643,6 +673,7 @@ impl Gl {
             max_texture_size: self.get_i32(glow::MAX_TEXTURE_SIZE),
             max_texture_units: self.get_i32(glow::MAX_TEXTURE_IMAGE_UNITS),
             gpu_timer,
+            program_binary: self.program_binary,
             // Compiles and links that the driver finishes on its own
             // threads, polled with `COMPLETION_STATUS_KHR` instead of
             // waited on (G-08, D555). ANGLE exposes the KHR name.
@@ -864,10 +895,154 @@ impl Gl {
             gl: self.clone(),
             raw,
         };
+        if self.program_binary && self.cache.borrow().is_some() {
+            // Must come before the link for the driver to keep a binary.
+            self.retrievable_hint(raw);
+        }
         self.attach(raw, vertex.raw);
         self.attach(raw, fragment.raw);
         self.link_program(raw);
         Ok(program)
+    }
+
+    // ------------------------------------------------------ program cache
+
+    /// Turns on the on-disk program cache in `dir` (G-14, D938), for this
+    /// context's driver and `dialect`. Returns whether it is on: false where
+    /// the driver has no program binaries, which then compile from source
+    /// as before.
+    pub fn enable_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
+        if !self.program_binary {
+            return false;
+        }
+        let cache = ProgramCache::new(
+            dir,
+            &self.get_string(glow::VENDOR),
+            &self.get_string(glow::RENDERER),
+            &self.get_string(glow::VERSION),
+            dialect,
+        );
+        *self.cache.borrow_mut() = Some(cache);
+        true
+    }
+
+    /// Turns the program cache off.
+    pub fn disable_program_cache(&self) {
+        *self.cache.borrow_mut() = None;
+    }
+
+    /// The cache folder, when the cache is on.
+    pub fn program_cache_dir(&self) -> Option<std::path::PathBuf> {
+        self.cache
+            .borrow()
+            .as_ref()
+            .map(|cache| cache.dir().to_path_buf())
+    }
+
+    /// Removes every file in the cache folder (a cold run).
+    pub fn clear_program_cache(&self) {
+        if let Some(cache) = self.cache.borrow().as_ref() {
+            cache.clear();
+        }
+    }
+
+    /// Hits, misses and stores of the program cache so far.
+    pub fn program_cache_counts(&self) -> (u64, u64, u64) {
+        let [hits, misses, stores] = self.cache_counts.get();
+        (hits, misses, stores)
+    }
+
+    fn count_cache(&self, slot: usize) {
+        let mut counts = self.cache_counts.get();
+        if let Some(count) = counts.get_mut(slot) {
+            *count += 1;
+        }
+        self.cache_counts.set(counts);
+    }
+
+    /// Looks `vertex` and `fragment` up in the program cache. A hit is a
+    /// linked program built from the stored binary with no compile. Any
+    /// failure (no file, a damaged one, a driver that refuses the binary) is
+    /// a miss: the file is deleted and the caller compiles from source, then
+    /// hands the program to [`Self::store_program`] under the returned key.
+    pub fn cached_program(&self, vertex: &str, fragment: &str) -> CacheLookup {
+        let (key, binary) = {
+            let guard = self.cache.borrow();
+            let Some(cache) = guard.as_ref() else {
+                return CacheLookup::Off;
+            };
+            let key = cache.key(vertex, fragment);
+            let binary = cache.load(&key);
+            (key, binary)
+        };
+        let Some(binary) = binary else {
+            self.count_cache(1);
+            return CacheLookup::Miss(key);
+        };
+        if let Ok(raw) = self.create_program() {
+            let program = Program {
+                gl: self.clone(),
+                raw,
+            };
+            self.give_program_binary(
+                raw,
+                &glow::ProgramBinary {
+                    buffer: binary.bytes,
+                    format: binary.format,
+                },
+            );
+            if self.program_linked(raw) {
+                self.count_cache(0);
+                return CacheLookup::Hit(program);
+            }
+        }
+        // A refused binary leaves GL_INVALID_ENUM or _VALUE behind; it is
+        // ours, so it is cleared before anyone else reads the flag.
+        self.clear_errors();
+        if let Some(cache) = self.cache.borrow().as_ref() {
+            cache.remove(&key);
+        }
+        self.count_cache(1);
+        CacheLookup::Miss(key)
+    }
+
+    /// Keeps `program`'s binary under `key` from [`Self::cached_program`].
+    /// Does nothing if the driver gives none; a failed write is ignored.
+    pub fn store_program(&self, key: &str, program: &Program) {
+        let Some(binary) = self.fetch_program_binary(program.raw) else {
+            return;
+        };
+        let stored = self.cache.borrow().as_ref().is_some_and(|cache| {
+            cache.store(
+                key,
+                &Binary {
+                    format: binary.format,
+                    bytes: binary.buffer,
+                },
+            )
+        });
+        if stored {
+            self.count_cache(2);
+        }
+    }
+
+    fn retrievable_hint(&self, program: glow::Program) {
+        // SAFETY: current-context invariant; only called when the driver
+        // reported program binary formats.
+        unsafe { self.raw.program_binary_retrievable_hint(program, true) }
+    }
+
+    fn fetch_program_binary(&self, program: glow::Program) -> Option<glow::ProgramBinary> {
+        self.count_query();
+        // SAFETY: current-context invariant; glow sizes the buffer from
+        // GL_PROGRAM_BINARY_LENGTH before reading into it.
+        unsafe { self.raw.get_program_binary(program) }
+    }
+
+    fn give_program_binary(&self, program: glow::Program, binary: &glow::ProgramBinary) {
+        // SAFETY: current-context invariant; glow passes the buffer's
+        // pointer and exact length, and the bytes passed a checksum.
+        unsafe { self.raw.program_binary(program, binary) }
     }
 
     /// Whether the driver has finished `program`'s compile and link, so
@@ -1436,6 +1611,68 @@ impl Gl {
         self.objects.set(self.objects.get() - 1);
         // SAFETY: current-context invariant; called once, from Texture::drop.
         unsafe { self.raw.delete_texture(texture) }
+    }
+
+    // ------------------------------------------------------------ samplers
+
+    /// A sampler object holding `sampling`'s wrap and filter (I-15). Bound
+    /// to a unit with [`Self::bind_sampler`], it overrides the settings of
+    /// whichever texture is on that unit, so one texture can be read in more
+    /// than one way. GL 3.3 and ES 3.0 both have them.
+    pub fn new_sampler(&self, sampling: Sampling) -> Result<Sampler, String> {
+        let raw = self.create_sampler()?;
+        let sampler = Sampler {
+            gl: self.clone(),
+            raw,
+        };
+        for (name, value) in [
+            (glow::TEXTURE_WRAP_S, sampling.wrap),
+            (glow::TEXTURE_WRAP_T, sampling.wrap),
+            (glow::TEXTURE_MIN_FILTER, sampling.min),
+            (glow::TEXTURE_MAG_FILTER, sampling.mag),
+        ] {
+            self.sampler_parameter(raw, name, value as i32);
+        }
+        Ok(sampler)
+    }
+
+    /// Makes `sampler` the sampler of texture unit `unit`.
+    pub fn bind_sampler(&self, unit: u32, sampler: &Sampler) {
+        self.bind_raw_sampler(unit, Some(sampler.raw));
+    }
+
+    /// Takes any sampler off texture unit `unit`, so the texture's own
+    /// settings apply again.
+    pub fn unbind_sampler(&self, unit: u32) {
+        self.bind_raw_sampler(unit, None);
+    }
+
+    fn create_sampler(&self) -> Result<glow::Sampler, String> {
+        // SAFETY: current-context invariant.
+        let made = unsafe { self.raw.create_sampler() };
+        if made.is_ok() {
+            self.objects.set(self.objects.get() + 1);
+        }
+        made
+    }
+
+    fn sampler_parameter(&self, sampler: glow::Sampler, name: u32, value: i32) {
+        // SAFETY: current-context invariant; `sampler` is live and an
+        // invalid enum is a GL error, not undefined behaviour.
+        unsafe { self.raw.sampler_parameter_i32(sampler, name, value) }
+    }
+
+    fn bind_raw_sampler(&self, unit: u32, sampler: Option<glow::Sampler>) {
+        // SAFETY: current-context invariant; the handle is owned by a live
+        // Sampler, or None for no sampler. A unit past the driver's limit is
+        // a GL error, not undefined behaviour.
+        unsafe { self.raw.bind_sampler(unit, sampler) }
+    }
+
+    fn delete_sampler(&self, sampler: glow::Sampler) {
+        self.objects.set(self.objects.get() - 1);
+        // SAFETY: current-context invariant; called once, from Sampler::drop.
+        unsafe { self.raw.delete_sampler(sampler) }
     }
 
     // ------------------------------------------------------------ framebuffers
@@ -2011,6 +2248,17 @@ impl Drop for Shader {
     }
 }
 
+/// The outcome of [`Gl::cached_program`].
+#[derive(Debug)]
+pub enum CacheLookup {
+    /// The cache is off, or the driver keeps no binaries.
+    Off,
+    /// No usable binary: compile from source, then store under this key.
+    Miss(String),
+    /// A program linked from a stored binary.
+    Hit(Program),
+}
+
 /// A linked program.
 #[derive(Debug)]
 pub struct Program {
@@ -2201,6 +2449,22 @@ pub enum FenceStatus {
     Pending,
     /// The driver could not answer (a lost context, say).
     Failed,
+}
+
+/// A sampler object: wrap and filter settings that override a bound
+/// texture's own (I-15).
+#[derive(Debug)]
+pub struct Sampler {
+    gl: Gl,
+    raw: glow::Sampler,
+}
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        if !self.gl.is_lost() {
+            self.gl.delete_sampler(self.raw);
+        }
+    }
 }
 
 /// A vertex array object.

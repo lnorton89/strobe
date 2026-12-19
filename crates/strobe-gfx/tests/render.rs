@@ -3009,3 +3009,69 @@ fn a_texture_serial_never_repeats_even_when_gl_reuses_a_name() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn two_names_for_one_buffer_read_it_with_their_own_wrap() -> Result<()> {
+    // The buffer holds a horizontal ramp; each name samples it past the
+    // right edge, where clamp, repeat and mirror give different answers
+    // (I-15). One of them is the pass's own name, so the sampler objects
+    // must not leak onto it.
+    let json = r#"{ "PASSES": [ {
+        "TARGET": "buf", "FLOAT": false, "WRAP": "mirror", "FILTER": "nearest",
+        "ALIASES": [ {"NAME": "bufClamp", "WRAP": "clamp"},
+                     {"NAME": "bufRepeat", "WRAP": "repeat"} ] } ] }"#;
+    let shader = r#"
+        vec4 renderMain() {
+            if (PASSINDEX == 0) { return vec4(_uv.x, 0.0, 0.0, 1.0); }
+            vec2 p = vec2(1.25, 0.5);
+            return vec4(texture(bufClamp, p).r, texture(bufRepeat, p).r, texture(buf, p).r, 1.0);
+        }"#;
+    for api in BOTH {
+        let Some(px) = render_center(api, Options::default(), json, shader, 2)? else {
+            continue;
+        };
+        let near_by = |actual: u8, expected: u8| actual.abs_diff(expected) <= 8;
+        assert!(
+            near_by(px[0], 251),
+            "{api:?}: clamp reads the last texel, got {px:?}"
+        );
+        assert!(near_by(px[1], 68), "{api:?}: repeat reads 0.25, got {px:?}");
+        assert!(
+            near_by(px[2], 195),
+            "{api:?}: the buffer's own name still mirrors to 0.75, got {px:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scene_with_sampler_aliases_asks_the_driver_nothing_while_it_plays() -> Result<()> {
+    let json = r#"{ "PASSES": [ {
+        "TARGET": "buf", "ALIASES": [ {"NAME": "bufClamp", "WRAP": "clamp"} ] } ] }"#;
+    let shader = r#"
+        vec4 renderMain() {
+            if (PASSINDEX == 0) { return vec4(_uv, 0.5, 1.0); }
+            return texture(bufClamp, _uv * 1.5) + texture(buf, _uv);
+        }"#;
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let loaded = gl.state_queries();
+        for frame in 0..10_u64 {
+            render_frame(&mut player, &controls, frame);
+        }
+        assert_eq!(
+            gl.state_queries(),
+            loaded,
+            "{api:?}: binding sampler objects asks the driver nothing"
+        );
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+    }
+    Ok(())
+}

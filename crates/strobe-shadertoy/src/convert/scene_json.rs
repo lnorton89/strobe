@@ -62,6 +62,18 @@ struct Pass {
     full_precision: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keep_on_resize: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<Alias>,
+}
+
+/// Another sampler name for a pass's target, with its own wrap and filter
+/// (I-15, D940).
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct Alias {
+    name: String,
+    wrap: &'static str,
+    filter: &'static str,
 }
 
 #[derive(Serialize)]
@@ -209,12 +221,13 @@ pub(super) fn scene(plan: &Plan, shader: &Shader, title: &str, layouts: &[Layout
                 filter: "nearest",
                 full_precision: Some(true),
                 keep_on_resize: keep.then_some(true),
+                aliases: Vec::new(),
             });
             pass_sources.push(names::CLOCK_FILE.to_string());
         }
     }
     let mut buffer = 0;
-    for planned in &plan.passes {
+    for (position, planned) in plan.passes.iter().enumerate() {
         pass_sources.push(planned.file.clone());
         if let (Role::Buffer(_), Some(target)) = (planned.role, &planned.target) {
             let sampling = plan.sampling.get(buffer).copied();
@@ -229,6 +242,16 @@ pub(super) fn scene(plan: &Plan, shader: &Shader, title: &str, layouts: &[Layout
                 filter: sampling.map_or("linear", |s| filter_name(s.filter)),
                 full_precision: None,
                 keep_on_resize: None,
+                aliases: plan
+                    .aliases
+                    .iter()
+                    .filter(|alias| alias.buffer == position)
+                    .map(|alias| Alias {
+                        name: alias.name.clone(),
+                        wrap: wrap_name(alias.sampling.wrap),
+                        filter: filter_name(alias.sampling.filter),
+                    })
+                    .collect(),
             });
         }
     }
