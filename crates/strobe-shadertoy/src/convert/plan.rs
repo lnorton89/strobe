@@ -51,6 +51,9 @@ pub(super) enum Role {
 pub(super) enum Binding {
     /// The target of `Plan::passes[n]`.
     Buffer(usize),
+    /// `Plan::aliases[n]`: a buffer read through a name with its own
+    /// sampler settings (I-15).
+    BufferAlias(usize),
     /// `Plan::images[n]`.
     Image(usize),
     /// `Plan::cubes[n]`, a `samplerCube`.
@@ -63,6 +66,17 @@ pub(super) enum Binding {
     Keyboard,
     /// The black image.
     Black,
+}
+
+/// A second sampler name for a buffer's target, for a channel whose filter
+/// or wrap differs from the one the buffer's own sampler has (I-15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlannedAlias {
+    /// Position of the buffer in `Plan::passes`.
+    pub buffer: usize,
+    /// Sampler name.
+    pub name: String,
+    pub sampling: TargetSampling,
 }
 
 /// A texture file bound as a scene image.
@@ -131,6 +145,8 @@ pub(super) struct Plan {
     pub passes: Vec<PlannedPass>,
     /// Sampling for each buffer's target, parallel to the buffers in `passes`.
     pub sampling: Vec<TargetSampling>,
+    /// Buffers' extra sampler names (I-15).
+    pub aliases: Vec<PlannedAlias>,
     pub images: Vec<PlannedImage>,
     pub cubes: Vec<PlannedCube>,
     /// Whether some cube map input reads the black cube.
@@ -157,6 +173,10 @@ impl Plan {
                 .get(n)
                 .and_then(|p| p.target.clone())
                 .unwrap_or_else(|| names::BLACK_IMAGE.to_string()),
+            Binding::BufferAlias(n) => self
+                .aliases
+                .get(n)
+                .map_or_else(|| names::BLACK_IMAGE.to_string(), |a| a.name.clone()),
             Binding::Image(n) => self
                 .images
                 .get(n)
@@ -351,6 +371,7 @@ pub(super) fn build(shader: &Shader, options: &Options) -> Result<Plan, ConvertE
         clock: false,
         passes: Vec::new(),
         sampling: Vec::new(),
+        aliases: Vec::new(),
         images: Vec::new(),
         cubes: Vec::new(),
         black_cube_used: false,
@@ -440,7 +461,6 @@ pub(super) fn build(shader: &Shader, options: &Options) -> Result<Plan, ConvertE
                     pass: &name,
                     by_id: &by_id,
                     by_letter: &by_letter,
-                    names: &display_names,
                 },
                 input,
             )?;
@@ -512,8 +532,6 @@ struct BindContext<'a> {
     pass: &'a str,
     by_id: &'a BTreeMap<String, usize>,
     by_letter: &'a BTreeMap<usize, usize>,
-    /// Display names of the passes, by position in the plan.
-    names: &'a [String],
 }
 
 /// Binds one input.
@@ -616,11 +634,22 @@ fn bind(
                     target_sampling.insert(position, wanted);
                 }
                 Some(first) if *first != wanted => {
-                    plan.warnings.push(Warning::SamplerConflict {
-                        buffer: cx.names.get(position).cloned().unwrap_or_default(),
-                        pass: pass.clone(),
-                        channel,
+                    // Shadertoy sets filter and wrap on each channel; the
+                    // buffer's own sampler has the first reader's, so this
+                    // channel reads through a name of its own (I-15).
+                    let existing = plan
+                        .aliases
+                        .iter()
+                        .position(|a| a.buffer == position && a.sampling == wanted);
+                    let index = existing.unwrap_or_else(|| {
+                        plan.aliases.push(PlannedAlias {
+                            buffer: position,
+                            name: names::alias_name(plan.aliases.len()),
+                            sampling: wanted,
+                        });
+                        plan.aliases.len() - 1
                     });
+                    return Ok(Binding::BufferAlias(index));
                 }
                 Some(_) => {}
             }

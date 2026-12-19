@@ -1,0 +1,383 @@
+// ============================================================================
+// Module:       strobe_gfx::progcache
+// Description:  The on-disk cache of linked program binaries (G-14): keys,
+//               a checked file format, a size cap and pruning. No GL.
+//
+// Dependencies: std only (the GL calls live in crate::gl)
+// ============================================================================
+
+//! Program binaries kept between runs (G-14, D938).
+//!
+//! A driver that compiles GLSL from source on every launch makes a library
+//! of 22 scenes cost 5 seconds on a 2018 laptop. After a good link the
+//! driver can hand back its own binary (`glGetProgramBinary`); the next run
+//! gives it back (`glProgramBinary`) and skips the compile. This module is
+//! only the disk half, so it is tested without a context:
+//!
+//! - A **key** names one program: the driver's vendor, renderer and version
+//!   strings, the dialect, and the exact vertex and fragment source. A new
+//!   driver, a new GPU or an edited shader is a different key, so a stale
+//!   binary is never offered to a driver that did not make it.
+//! - A **file** is a header (magic, binary format, length, a checksum of
+//!   the payload and of the key) and the driver's bytes. A short, damaged
+//!   or foreign file reads as a miss and is deleted: a truncated binary can
+//!   crash some drivers, so nothing unchecked reaches `glProgramBinary`.
+//! - A **cap** bounds the folder; storing past it removes the oldest files
+//!   first.
+//!
+//! Every failure is a miss, never an error: the caller compiles from source.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+/// Opens every cache file.
+const MAGIC: [u8; 4] = *b"SPB1";
+
+/// Header: magic, format, payload length, payload checksum, key checksum.
+const HEADER: usize = 4 + 4 + 8 + 8 + 8;
+
+/// The file extension, so pruning touches nothing else in the folder.
+const EXTENSION: &str = "spb";
+
+/// How much the folder may hold before the oldest files go.
+pub const DEFAULT_CAP_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A cache folder.
+#[derive(Debug, Clone)]
+pub struct ProgramCache {
+    dir: PathBuf,
+    cap_bytes: u64,
+    /// The driver's identity (vendor, renderer, version) and dialect: the
+    /// part of every key that does not change while this context lives.
+    driver: String,
+}
+
+/// A program's binary as the driver gave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binary {
+    /// The driver's binary format token.
+    pub format: u32,
+    /// The bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// FNV-1a over `data`, from `basis`.
+fn fnv(basis: u64, data: &[u8]) -> u64 {
+    data.iter().fold(basis, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Two independent 64-bit hashes of `parts`, each part length-prefixed so
+/// `("ab", "c")` and `("a", "bc")` differ.
+fn hash_parts(parts: &[&str]) -> (u64, u64) {
+    let mut a = 0xcbf2_9ce4_8422_2325_u64;
+    let mut b = 0x8422_2325_cbf2_9ce4_u64;
+    for part in parts {
+        let length = (part.len() as u64).to_le_bytes();
+        a = fnv(fnv(a, &length), part.as_bytes());
+        b = fnv(fnv(b, part.as_bytes()), &length);
+    }
+    (a, b)
+}
+
+impl ProgramCache {
+    /// A cache in `dir` (made on the first store) for the driver named by
+    /// `vendor`, `renderer`, `version` and `dialect`.
+    pub fn new(dir: PathBuf, vendor: &str, renderer: &str, version: &str, dialect: &str) -> Self {
+        Self {
+            dir,
+            cap_bytes: DEFAULT_CAP_BYTES,
+            driver: format!("{vendor}\u{1f}{renderer}\u{1f}{version}\u{1f}{dialect}"),
+        }
+    }
+
+    /// Replaces the size cap.
+    #[must_use]
+    pub fn with_cap(mut self, cap_bytes: u64) -> Self {
+        self.cap_bytes = cap_bytes;
+        self
+    }
+
+    /// The folder.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The key of the program made from `vertex` and `fragment` on this
+    /// driver: 32 hex digits, which is also the file's name.
+    pub fn key(&self, vertex: &str, fragment: &str) -> String {
+        let (a, b) = hash_parts(&[&self.driver, vertex, fragment]);
+        format!("{a:016x}{b:016x}")
+    }
+
+    fn path(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("{key}.{EXTENSION}"))
+    }
+
+    /// The stored binary for `key`, or `None` for no file, a damaged one
+    /// (which is deleted) or one made for another key.
+    pub fn load(&self, key: &str) -> Option<Binary> {
+        let path = self.path(key);
+        let data = fs::read(&path).ok()?;
+        let parsed = parse(&data, key);
+        if parsed.is_none() {
+            // A damaged file is a miss; failing to delete it just means the
+            // next run finds it damaged again.
+            let _ = fs::remove_file(&path);
+        }
+        parsed
+    }
+
+    /// Stores `binary` under `key`, then prunes to the cap. The file is
+    /// written whole under a temporary name and renamed, so a reader never
+    /// sees half of one. Returns whether it was stored; the caller ignores
+    /// a failure (a read-only folder just means no cache).
+    pub fn store(&self, key: &str, binary: &Binary) -> bool {
+        if binary.bytes.is_empty() || fs::create_dir_all(&self.dir).is_err() {
+            return false;
+        }
+        let path = self.path(key);
+        let temporary = self.dir.join(format!("{key}.tmp"));
+        let written = fs::File::create(&temporary)
+            .and_then(|mut file| {
+                file.write_all(&encode(binary, key))?;
+                file.flush()
+            })
+            .and_then(|()| fs::rename(&temporary, &path));
+        if written.is_err() {
+            // Nothing to do if the temporary is already gone.
+            let _ = fs::remove_file(&temporary);
+            return false;
+        }
+        self.prune(&path);
+        true
+    }
+
+    /// Removes the file for `key`: a binary the driver refused.
+    pub fn remove(&self, key: &str) {
+        // A file that will not delete is refused again next time, harmlessly.
+        let _ = fs::remove_file(self.path(key));
+    }
+
+    /// Removes every cache file, as a bench's cold run starts.
+    pub fn clear(&self) {
+        for (path, _, _) in self.files() {
+            // A file that will not delete stays; the cap prunes it later.
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// How many bytes the cache files hold.
+    pub fn size(&self) -> u64 {
+        self.files().iter().map(|(_, size, _)| size).sum()
+    }
+
+    /// The cache files: path, size, last change.
+    fn files(&self) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|e| e == EXTENSION))
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                Some((entry.path(), meta.len(), when))
+            })
+            .collect()
+    }
+
+    /// Deletes the oldest files until the folder is within the cap, never
+    /// the one just written.
+    fn prune(&self, keep: &Path) {
+        let mut files = self.files();
+        let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+        if total <= self.cap_bytes {
+            return;
+        }
+        files.sort_by_key(|(_, _, when)| *when);
+        for (path, size, _) in files {
+            if total <= self.cap_bytes {
+                break;
+            }
+            if path == keep {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(size);
+            }
+        }
+    }
+}
+
+/// The file's bytes for `binary` under `key`.
+fn encode(binary: &Binary, key: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER + binary.bytes.len());
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&binary.format.to_le_bytes());
+    out.extend_from_slice(&(binary.bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(&fnv(0xcbf2_9ce4_8422_2325, &binary.bytes).to_le_bytes());
+    out.extend_from_slice(&fnv(0xcbf2_9ce4_8422_2325, key.as_bytes()).to_le_bytes());
+    out.extend_from_slice(&binary.bytes);
+    out
+}
+
+/// Reads a file's bytes back, or `None` if anything about them is off.
+fn parse(data: &[u8], key: &str) -> Option<Binary> {
+    let header = data.get(..HEADER)?;
+    let payload = data.get(HEADER..)?;
+    if header.get(..4)? != MAGIC {
+        return None;
+    }
+    let word = |from: usize, len: usize| header.get(from..from + len);
+    let format = u32::from_le_bytes(word(4, 4)?.try_into().ok()?);
+    let length = u64::from_le_bytes(word(8, 8)?.try_into().ok()?);
+    let payload_sum = u64::from_le_bytes(word(16, 8)?.try_into().ok()?);
+    let key_sum = u64::from_le_bytes(word(24, 8)?.try_into().ok()?);
+    if length != payload.len() as u64
+        || payload.is_empty()
+        || payload_sum != fnv(0xcbf2_9ce4_8422_2325, payload)
+        || key_sum != fnv(0xcbf2_9ce4_8422_2325, key.as_bytes())
+    {
+        return None;
+    }
+    Some(Binary {
+        format,
+        bytes: payload.to_vec(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    /// A folder of this test's own, removed at the end.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("strobe-progcache-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn cache(scratch: &Scratch) -> ProgramCache {
+        ProgramCache::new(scratch.0.clone(), "V", "R", "4.6", "glsl330")
+    }
+
+    fn binary(fill: u8, len: usize) -> Binary {
+        Binary {
+            format: 0x1234,
+            bytes: vec![fill; len],
+        }
+    }
+
+    #[test]
+    fn a_stored_binary_comes_back_for_its_key() -> Result<()> {
+        let scratch = Scratch::new("round");
+        let cache = cache(&scratch);
+        let key = cache.key("vert", "frag");
+        assert!(cache.load(&key).is_none(), "nothing stored yet");
+        assert!(cache.store(&key, &binary(7, 100)), "stored");
+        assert_eq!(cache.load(&key), Some(binary(7, 100)), "round trip");
+        Ok(())
+    }
+
+    #[test]
+    fn the_key_follows_the_driver_the_dialect_and_every_source_byte() -> Result<()> {
+        let base = ProgramCache::new(PathBuf::new(), "V", "R", "4.6", "glsl330");
+        let key = base.key("v", "f");
+        assert_eq!(key, base.key("v", "f"), "stable");
+        assert_ne!(key, base.key("v", "f "), "an edited shader");
+        assert_ne!(key, base.key("vf", ""), "the split between the stages");
+        for other in [
+            ProgramCache::new(PathBuf::new(), "V2", "R", "4.6", "glsl330"),
+            ProgramCache::new(PathBuf::new(), "V", "R2", "4.6", "glsl330"),
+            ProgramCache::new(PathBuf::new(), "V", "R", "4.7", "glsl330"),
+            ProgramCache::new(PathBuf::new(), "V", "R", "4.6", "es300"),
+        ] {
+            assert_ne!(key, other.key("v", "f"), "a different driver or dialect");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_damaged_file_is_a_miss_and_is_deleted() -> Result<()> {
+        let scratch = Scratch::new("damaged");
+        let cache = cache(&scratch);
+        let key = cache.key("v", "f");
+        assert!(cache.store(&key, &binary(9, 64)), "stored");
+        let path = cache.path(&key);
+        let mut bytes = fs::read(&path)?;
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        fs::write(&path, &bytes)?;
+        assert!(cache.load(&key).is_none(), "a flipped byte is a miss");
+        assert!(!path.exists(), "and the file is gone");
+
+        assert!(cache.store(&key, &binary(9, 64)), "stored again");
+        let whole = fs::read(&path)?;
+        fs::write(&path, &whole[..whole.len() - 5])?;
+        assert!(cache.load(&key).is_none(), "a truncated file is a miss");
+        fs::write(&path, b"nonsense")?;
+        assert!(cache.load(&key).is_none(), "a foreign file is a miss");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_stored_under_another_key_is_not_offered() -> Result<()> {
+        let scratch = Scratch::new("renamed");
+        let cache = cache(&scratch);
+        let one = cache.key("v", "one");
+        let two = cache.key("v", "two");
+        assert!(cache.store(&one, &binary(1, 32)), "stored");
+        fs::copy(cache.path(&one), cache.path(&two))?;
+        assert!(cache.load(&two).is_none(), "a copy under a new name");
+        Ok(())
+    }
+
+    #[test]
+    fn storing_past_the_cap_removes_the_oldest_files_first() -> Result<()> {
+        let scratch = Scratch::new("prune");
+        let cache = cache(&scratch).with_cap(3 * (HEADER as u64 + 100) + 10);
+        let keys: Vec<String> = (0..5).map(|i| cache.key("v", &format!("f{i}"))).collect();
+        for (i, key) in keys.iter().enumerate() {
+            assert!(cache.store(key, &binary(i as u8 + 1, 100)), "stored {i}");
+            // File times can tie on a coarse clock; space them out.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(
+            cache.size() <= 3 * (HEADER as u64 + 100) + 10,
+            "within the cap"
+        );
+        assert!(cache.load(&keys[4]).is_some(), "the newest stays");
+        assert!(cache.load(&keys[0]).is_none(), "the oldest went");
+        Ok(())
+    }
+
+    #[test]
+    fn clear_removes_cache_files_and_nothing_else() -> Result<()> {
+        let scratch = Scratch::new("clear");
+        let cache = cache(&scratch);
+        let key = cache.key("v", "f");
+        assert!(cache.store(&key, &binary(2, 16)), "stored");
+        let other = scratch.0.join("notes.txt");
+        fs::write(&other, "keep")?;
+        cache.clear();
+        assert!(cache.load(&key).is_none(), "cache file cleared");
+        assert!(other.exists(), "a stranger's file left alone");
+        Ok(())
+    }
+}

@@ -254,6 +254,9 @@ pub fn fragment(request: &Request<'_>) -> String {
         if let Some(target) = &pass.target {
             let _ = writeln!(out, "uniform sampler2D {target};");
         }
+        for alias in &pass.aliases {
+            let _ = writeln!(out, "uniform sampler2D {};", alias.name);
+        }
     }
     for image in &scene.images {
         let _ = writeln!(out, "uniform sampler2D {};", image.name);

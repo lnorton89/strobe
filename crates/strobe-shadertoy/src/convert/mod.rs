@@ -226,7 +226,9 @@ pub enum Warning {
         channel: u32,
     },
     /// Two passes read one buffer with different sampler settings; the
-    /// first reader's settings are used for everyone.
+    /// first reader's settings are used for everyone. No longer produced:
+    /// a channel with other settings reads through an alias with its own
+    /// sampler object (I-15, D940). Kept so older reports still read.
     SamplerConflict {
         /// The buffer's name.
         buffer: String,

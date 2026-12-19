@@ -89,6 +89,24 @@ pub struct PassDef {
     /// `KEEP_ON_RESIZE` (D495): a resize that restarts the passes reading
     /// this one does not restart it too, unless its own size changes.
     pub keep_on_resize: bool,
+    /// More sampler names this pass's target is read by, each with its own
+    /// wrap and filter (I-15). Empty for almost every pass.
+    pub aliases: Vec<SamplerAlias>,
+}
+
+/// A second name for a pass's target with sampler settings of its own
+/// (I-15): the renderer binds a sampler object with these settings to the
+/// unit that name reads, so one buffer can be read clamped through one name
+/// and repeating through another, as Shadertoy's per-channel settings do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SamplerAlias {
+    /// The sampler name.
+    pub name: String,
+    /// Wrap mode of reads through this name.
+    pub wrap: Wrap,
+    /// Filter mode of reads through this name. `Mipmap` needs the pass
+    /// itself to be mipmapped, and reads as `Linear` otherwise.
+    pub filter: Filter,
 }
 
 /// An image file bound as a `sampler2D`.
@@ -294,6 +312,7 @@ impl SceneDef {
             full_precision: false,
             fixed: None,
             keep_on_resize: false,
+            aliases: Vec::new(),
         });
 
         let images = raw
@@ -421,6 +440,11 @@ impl SceneDef {
             .iter()
             .map(|c| c.name.as_str())
             .chain(self.passes.iter().filter_map(|p| p.target.as_deref()))
+            .chain(
+                self.passes
+                    .iter()
+                    .flat_map(|p| p.aliases.iter().map(|a| a.name.as_str())),
+            )
             .chain(self.images.iter().map(|i| i.name.as_str()))
             .chain(self.cubemaps.iter().map(|c| c.name.as_str()))
             .chain(self.transition_uniforms.iter().map(|t| t.name.as_str()))
@@ -670,6 +694,18 @@ fn pass_def(index: usize, raw: &RawPass, design: [f32; 2]) -> Result<PassDef, Sc
         filter,
         full_precision: raw.full_precision.unwrap_or(false),
         keep_on_resize: raw.keep_on_resize.unwrap_or(false),
+        aliases: raw
+            .aliases
+            .iter()
+            .map(|alias| {
+                Ok(SamplerAlias {
+                    name: alias.name.trim().to_string(),
+                    wrap: parse_wrap(alias.wrap.as_deref(), wrap).map_err(|v| option("WRAP", v))?,
+                    filter: parse_filter(alias.filter.as_deref(), filter)
+                        .map_err(|v| option("FILTER", v))?,
+                })
+            })
+            .collect::<Result<Vec<_>, SceneError>>()?,
         // Literal pixel sizes are absolute, as in Synesthesia (D194); `$WIDTH`
         // and `$HEIGHT` expressions follow the output and the render scale
         // (D11). FIXED_SIZE overrides either way (D191).

@@ -427,6 +427,10 @@ struct Stack {
     /// left before its picture is taken. Owns GL objects, so it sits
     /// before the context.
     thumbnail: Option<(Session, u32)>,
+    /// The scene whose shaders the driver is compiling for its thumbnail
+    /// (G-15), with its name. Owns GL objects, so it sits before the
+    /// context.
+    thumbnail_loading: Option<(session::PendingSession, String)>,
     /// The playlist being played, if one is loaded. Its parked scenes own GL
     /// objects, so it sits before the context in drop order (D151).
     show: Option<Show>,
@@ -468,6 +472,7 @@ impl Stack {
         // `strobe_gfx::gl::debug`.
         gldebug::enable(gfx.gl_mut());
         record_gl_facts(&gfx);
+        enable_program_cache(&gfx);
         let control = gfx
             .add_window(event_loop, layout.control.clone())
             .map_err(|e| format!("Could not open the control window: {e}"))?;
@@ -534,6 +539,7 @@ impl Stack {
             prerendering: None,
             prerendered: Prerender::default(),
             thumbnail: None,
+            thumbnail_loading: None,
             show: None,
             compositor,
             post,
@@ -571,6 +577,7 @@ impl Stack {
             prerendering,
             prerendered,
             thumbnail,
+            thumbnail_loading,
             show,
             compositor,
             post,
@@ -599,6 +606,7 @@ impl Stack {
             drop(prerendering);
             drop(prerendered);
             drop(thumbnail);
+            drop(thumbnail_loading);
             drop(compositor);
             drop(post);
             share.abandon();
@@ -613,6 +621,7 @@ impl Stack {
             drop(prerendering);
             drop(prerendered);
             drop(thumbnail);
+            drop(thumbnail_loading);
             drop(compositor);
             drop(post);
             drop(share);
@@ -732,6 +741,9 @@ struct Running {
     /// When the thumbnail job may load its next scene, by the same rule
     /// (D547, D550).
     thumbnail_next: Instant,
+    /// Whether the thumbnail pass has said it is waiting for an idle
+    /// output, so the log hears it once.
+    thumbnail_waiting: bool,
     /// When the prerender in progress began, for its log line.
     prerender_began: Option<Instant>,
     /// `--no-prerender`: off this run, whatever Settings says (D542).
@@ -1296,6 +1308,7 @@ impl Running {
             live_stamp: None,
             prerender_next: Instant::now(),
             thumbnail_next: Instant::now(),
+            thumbnail_waiting: false,
             prerender_began: None,
             prerender_off_this_run: cli.no_prerender,
             thumbnails: thumbnails::Queue::default(),
@@ -4704,12 +4717,16 @@ impl Running {
         }
     }
 
-    /// Works the thumbnail queue (D547): starts the next scene, loaded at
-    /// the thumbnail's size, or renders [`thumbnails::FRAMES_PER_STEP`]
-    /// more frames of the one started, and saves its picture after the
-    /// last. Waits while a playlist is loaded (its scenes come first), a
-    /// load is waiting, the context is being rebuilt or a screenshot is
-    /// being taken.
+    /// Works the thumbnail queue (D547, G-15, D939): starts the next scene,
+    /// loaded at the thumbnail's size, or renders more frames of the one
+    /// started, and saves its picture after the last. Waits while a
+    /// playlist is loaded (its scenes come first), a load is waiting, the
+    /// context is being rebuilt or a screenshot is being taken.
+    ///
+    /// Each step is bounded by time ([`thumbnails::frames_in_step`]), a
+    /// scene is handed to a driver that compiles in the background and
+    /// polled, and on a driver that links on this thread a load waits until
+    /// the output is hidden or shows nothing ([`thumbnails::may_load`]).
     fn step_thumbnails(&mut self) {
         if !self.thumbnails.is_busy()
             || self.stack.show.is_some()
@@ -4720,35 +4737,69 @@ impl Running {
         {
             return;
         }
-        if self.stack.thumbnail.is_none() && self.thumbnails.is_rendering() {
+        if self.stack.thumbnail.is_none()
+            && self.stack.thumbnail_loading.is_none()
+            && self.thumbnails.is_rendering()
+        {
             // Its scene died with a rebuilt context.
             self.thumbnails.finish();
         }
         if !self.make_current(Surface::Output) {
             return;
         }
+        if self.stack.thumbnail_loading.is_some() {
+            self.poll_thumbnail_loading();
+            return;
+        }
         let Some((mut session, left)) = self.stack.thumbnail.take() else {
-            // Loading the next scene compiles it, which holds the frame
-            // loop: the output draws for four times as long first (D550).
+            // Loading the next scene may hold the frame loop: the output
+            // draws for four times as long first (D550).
             let now = Instant::now();
             if now < self.thumbnail_next {
                 return;
             }
+            if !thumbnails::may_load(
+                self.stack.gfx.gl().compiles_in_parallel(),
+                self.output_visible,
+                self.stack.session.is_some(),
+            ) {
+                if !self.thumbnail_waiting {
+                    self.thumbnail_waiting = true;
+                    log::info!(
+                        "thumbnail: waiting for the output to be hidden or idle (this driver compiles on the frame thread, G-15)"
+                    );
+                }
+                return;
+            }
+            self.thumbnail_waiting = false;
             self.start_thumbnail();
             self.thumbnail_next = prerender::next_step(now, Instant::now());
             return;
         };
-        let frames = left.min(thumbnails::FRAMES_PER_STEP);
-        for _ in 0..frames {
+        let budget = if self.output_visible && self.stack.session.is_some() {
+            thumbnails::LIVE_STEP_BUDGET
+        } else {
+            thumbnails::IDLE_STEP_BUDGET
+        };
+        let began = Instant::now();
+        let mut drawn = 0;
+        let mut frames = left.min(1);
+        while drawn < frames {
             session.advance(
                 thumbnails::DT,
                 &mut self.audio,
                 Default::default(),
                 [0.0; 4],
             );
+            drawn += 1;
+            if drawn == 1 {
+                // What the first frame cost sets how many more fit.
+                frames = thumbnails::frames_in_step(budget, began.elapsed(), left);
+            }
         }
-        if left > frames {
-            self.stack.thumbnail = Some((session, left - frames));
+        let left = left - drawn;
+        if left > 0 {
+            self.stack.thumbnail = Some((session, left));
             return;
         }
         self.save_thumbnail(&session);
@@ -4758,7 +4809,9 @@ impl Running {
 
     /// Loads the next queued scene at the thumbnail's size, to be rendered
     /// by the following steps; a scene that is gone or does not load is
-    /// skipped and logged.
+    /// skipped and logged. On a driver that compiles in the background the
+    /// shaders are handed over and [`Self::poll_thumbnail_loading`] takes
+    /// it from there.
     fn start_thumbnail(&mut self) {
         let Some(dir) = self.thumbnails.take_next() else {
             return;
@@ -4775,7 +4828,7 @@ impl Running {
             return;
         };
         let [w, h] = snapshot::SIZE;
-        match Session::load(
+        match Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &dir,
@@ -4784,12 +4837,47 @@ impl Running {
             0.0,
             &mut self.audio,
         ) {
-            Ok(session) => self.stack.thumbnail = Some((session, thumbnails::frames())),
+            Ok(pending) => {
+                self.stack.thumbnail_loading = Some((pending, name));
+                self.poll_thumbnail_loading();
+            }
             Err(error) => {
                 log::info!("thumbnail: {name} does not load: {error}");
                 self.thumbnails.finish();
             }
         }
+    }
+
+    /// Finishes the thumbnail scene once the driver is done with it: one
+    /// poll a frame, which costs nothing.
+    fn poll_thumbnail_loading(&mut self) {
+        let gl = self.stack.gfx.gl();
+        if !self
+            .stack
+            .thumbnail_loading
+            .as_ref()
+            .is_some_and(|(pending, _)| pending.ready(gl))
+        {
+            return;
+        }
+        let Some((pending, name)) = self.stack.thumbnail_loading.take() else {
+            return;
+        };
+        match pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps()) {
+            Ok(mut session) => {
+                let (frames, jump) =
+                    thumbnails::run_up(session.player.reads_history(), session.is_scripted());
+                if jump {
+                    session.restart_clock(thumbnails::RENDER_SECONDS);
+                }
+                self.stack.thumbnail = Some((session, frames));
+            }
+            Err(error) => {
+                log::info!("thumbnail: {name} does not load: {error}");
+                self.thumbnails.finish();
+            }
+        }
+        self.thumbnail_next = prerender::next_step(Instant::now(), Instant::now());
     }
 
     /// Writes the last frame `session` drew as its scene's thumbnail, as
@@ -7713,6 +7801,24 @@ struct CloseFacts {
     /// The output is shown fullscreen on the control window's monitor, so
     /// it is in front of the control window whatever focus says.
     output_fills_control_monitor: bool,
+}
+
+/// Turns on the on-disk program cache (G-14, D938) under the data folder's
+/// `shader-cache`, unless `STROBE_NO_PROGRAM_CACHE` is set. A driver that
+/// keeps no program binaries leaves it off. A damaged or refused file only
+/// costs one compile from source.
+fn enable_program_cache(gfx: &WindowedContext) {
+    if std::env::var_os("STROBE_NO_PROGRAM_CACHE").is_some() {
+        log::info!("program cache: off (STROBE_NO_PROGRAM_CACHE)");
+        return;
+    }
+    let dir = strobe_diag::paths::base_dir().join("shader-cache");
+    let dialect = format!("{:?}", gfx.caps().dialect);
+    if gfx.gl().enable_program_cache(dir.clone(), &dialect) {
+        log::info!("program cache: {}", dir.display());
+    } else {
+        log::info!("program cache: this driver keeps no program binaries");
+    }
 }
 
 /// What became of `--playlist` at launch.

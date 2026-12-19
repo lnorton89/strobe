@@ -39,7 +39,8 @@
 use crate::assets::{self, AssetProblem, MediaRequest};
 use crate::caps::{Caps, FloatPrecision};
 use crate::gl::{
-    Format, Framebuffer, Gl, LinkFailure, Program, Sampling, Stage, Texture, VertexArray,
+    CacheLookup, Format, Framebuffer, Gl, LinkFailure, Program, Sampling, Stage, Texture,
+    VertexArray,
 };
 use crate::media::Media;
 use crate::readback::FinalPassReader;
@@ -215,6 +216,10 @@ struct Compiled {
     extras: Vec<(Loc, ExtraType)>,
     /// Active samplers and their units.
     samplers: Vec<(Source, u32)>,
+    /// The units that read a pass through an alias (I-15), as unit, pass and
+    /// the alias's position in that pass. Each also has an entry in
+    /// `samplers`, so everything that asks what a program reads sees it.
+    alias_units: Vec<(u32, usize, usize)>,
 }
 
 /// One pass's runtime state.
@@ -294,6 +299,8 @@ pub struct ScenePlayer {
     extras: Vec<(String, ExtraType)>,
     /// This frame's values for `extras`, in the same order.
     extra_values: Vec<[f32; 4]>,
+    /// One sampler object per alias of each pass, `[pass][alias]` (I-15).
+    alias_samplers: Vec<Vec<crate::gl::Sampler>>,
     /// The asynchronous 64x36 readback behind `textureFinalPass`, when a
     /// host asked for it ([`ScenePlayer::enable_final_pass_readback`]).
     readback: Option<FinalPassReader>,
@@ -415,6 +422,7 @@ impl ScenePlayer {
             started.push(start_program(
                 gl,
                 &vertex,
+                &vertex_src,
                 source,
                 scene.shader_for(index).to_string(),
                 scene.file_for(index).to_string(),
@@ -605,6 +613,28 @@ impl ScenePlayer {
         ];
         let vao = gl.vertex_array().map_err(res)?;
 
+        // One sampler object per alias, made here with the rest of the
+        // load; a frame only binds them (I-15).
+        let alias_samplers = def
+            .passes
+            .iter()
+            .map(|pass| {
+                pass.aliases
+                    .iter()
+                    .map(|alias| {
+                        let filter =
+                            if alias.filter == Filter::Mipmap && pass.filter != Filter::Mipmap {
+                                // A pass without mipmaps cannot be read through them.
+                                Filter::Linear
+                            } else {
+                                alias.filter
+                            };
+                        gl.new_sampler(sampling_for(alias.wrap, filter))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(res)?;
         let mut player = Self {
             gl: gl.clone(),
             caps: caps.clone(),
@@ -638,6 +668,7 @@ impl ScenePlayer {
             extras: extras.to_vec(),
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
+            alias_samplers,
         };
         player.passes = player.allocate_passes(programs, render_size, &[], &[])?;
         // A FLOAT pass on a context that cannot render floats is 8-bit and a
@@ -1203,6 +1234,32 @@ impl ScenePlayer {
         }
     }
 
+    /// Whether what a frame draws depends on frames before it: a
+    /// double-buffered or self-reading pass, a pass reading one at or after
+    /// it in the order (so last frame's), or `syn_FinalPass`. A scene that
+    /// does not (a function of time and audio alone) looks the same after
+    /// two frames as after two hundred, so a thumbnail needs no run-up
+    /// (G-15).
+    pub fn reads_history(&self) -> bool {
+        self.def.passes.iter().any(|pass| pass.double_buffer)
+            || self.passes.iter().enumerate().any(|(index, state)| {
+                state
+                    .program
+                    .samplers
+                    .iter()
+                    .any(|(source, _)| match source {
+                        Source::FinalPass => true,
+                        Source::Pass(read) => *read >= index,
+                        Source::Media
+                        | Source::Spectrum
+                        | Source::LevelTrail
+                        | Source::ShadertoyAudio
+                        | Source::Image(_)
+                        | Source::Cubemap(_) => false,
+                    })
+            })
+    }
+
     /// The two finished-frame targets at `size`.
     fn new_finals(&self, size: [i32; 2]) -> Result<[Target; 2], PlayerError> {
         let res = |e: String| PlayerError::Resource(e);
@@ -1522,7 +1579,15 @@ impl ScenePlayer {
                 let texture = self.sampler_texture(*source, inputs.time);
                 gl.bind_unit(*unit, texture);
             }
+            for (unit, j, k) in &program.alias_units {
+                if let Some(sampler) = self.alias_samplers.get(*j).and_then(|row| row.get(*k)) {
+                    gl.bind_sampler(*unit, sampler);
+                }
+            }
             gl.draw_fullscreen_triangle();
+            for (unit, _, _) in &program.alias_units {
+                gl.unbind_sampler(*unit);
+            }
 
             if index == last {
                 self.final_current = 1 - self.final_current;
@@ -1950,7 +2015,12 @@ impl PendingPlayer {
 /// terms of.
 struct Started {
     program: crate::gl::Program,
-    fragment: crate::gl::Shader,
+    /// The fragment stage, compiled alongside; `None` for a program that
+    /// came from the program cache and was never compiled (G-14).
+    fragment: Option<crate::gl::Shader>,
+    /// Where to keep the binary once the program links from source; `None`
+    /// when the cache is off or this program came from it.
+    store_key: Option<String>,
     /// The assembled shader.
     source: String,
     /// The pass's code as the scene holds it.
@@ -1965,6 +2035,7 @@ struct Started {
 fn start_program(
     gl: &Gl,
     vertex: &crate::gl::Shader,
+    vertex_source: &str,
     source: String,
     user_code: String,
     file: String,
@@ -1974,13 +2045,31 @@ fn start_program(
         pass,
         message: format!("link: {log}"),
     };
+    // A stored binary skips the compile; any trouble with it is a miss
+    // and the program is built from source as before (G-14).
+    let store_key = match gl.cached_program(vertex_source, &source) {
+        CacheLookup::Hit(program) => {
+            return Ok(Started {
+                program,
+                fragment: None,
+                store_key: None,
+                source,
+                user_code,
+                file,
+                pass,
+            });
+        }
+        CacheLookup::Miss(key) => Some(key),
+        CacheLookup::Off => None,
+    };
     let fragment = gl
         .start_compile(Stage::Fragment, &source)
         .map_err(refused)?;
     let program = gl.start_link(vertex, &fragment).map_err(refused)?;
     Ok(Started {
         program,
-        fragment,
+        fragment: Some(fragment),
+        store_key,
         source,
         user_code,
         file,
@@ -2000,35 +2089,45 @@ fn finish_program(
     let Started {
         program,
         fragment,
+        store_key,
         source,
         user_code,
         file,
         pass,
     } = started;
-    let program = gl
-        .finish_link(program, vertex, &fragment)
-        .map_err(|failure| match failure {
-            LinkFailure::Fragment(log) => PlayerError::Program {
-                pass,
-                message: describe_log(
-                    &log,
-                    Fragment {
-                        source: &source,
-                        user_code: &user_code,
-                        file: &file,
-                    },
-                ),
-            },
-            LinkFailure::Vertex(log) => PlayerError::Program {
-                pass,
-                message: format!("vertex: {log}"),
-            },
-            LinkFailure::Link(log) => PlayerError::Program {
-                pass,
-                message: format!("link: {log}"),
-            },
-        })?;
-    drop(fragment);
+    let program = match fragment {
+        // From the program cache: already linked.
+        None => program,
+        Some(fragment) => {
+            let linked = gl.finish_link(program, vertex, &fragment);
+            let program = linked.map_err(|failure| match failure {
+                LinkFailure::Fragment(log) => PlayerError::Program {
+                    pass,
+                    message: describe_log(
+                        &log,
+                        Fragment {
+                            source: &source,
+                            user_code: &user_code,
+                            file: &file,
+                        },
+                    ),
+                },
+                LinkFailure::Vertex(log) => PlayerError::Program {
+                    pass,
+                    message: format!("vertex: {log}"),
+                },
+                LinkFailure::Link(log) => PlayerError::Program {
+                    pass,
+                    message: format!("link: {log}"),
+                },
+            })?;
+            drop(fragment);
+            if let Some(key) = &store_key {
+                gl.store_program(key, &program);
+            }
+            program
+        }
+    };
     let loc = |name: &str| gl.uniform_location(&program, name);
 
     gl.use_program(&program);
@@ -2040,18 +2139,19 @@ fn finish_program(
     // shares one with a sampler2D, which GL rejects at draw time.
     let limit = u32::try_from(caps.info.max_texture_units).unwrap_or(0);
     let mut samplers = Vec::new();
+    let mut alias_units = Vec::new();
     let mut unit = 0_u32;
     let mut wanted = 0_u32;
-    let mut assign = |name: &str, source: Source| {
-        let Some(location) = gl.uniform_location(&program, name) else {
-            return;
-        };
+    let mut assign = |name: &str, source: Source| -> Option<u32> {
+        let location = gl.uniform_location(&program, name)?;
         wanted += 1;
         if limit == 0 || unit < limit {
             gl.uniform_i32(&location, unit as i32);
             samplers.push((source, unit));
             unit += 1;
+            return Some(unit - 1);
         }
+        None
     };
     assign("syn_FinalPass", Source::FinalPass);
     assign("syn_Media", Source::Media);
@@ -2061,6 +2161,13 @@ fn finish_program(
     for (j, p) in def.passes.iter().enumerate() {
         if let Some(target) = &p.target {
             assign(target, Source::Pass(j));
+            // Other names for the same target, read with settings of their
+            // own through a sampler object (I-15).
+            for (k, alias) in p.aliases.iter().enumerate() {
+                if let Some(unit) = assign(&alias.name, Source::Pass(j)) {
+                    alias_units.push((unit, j, k));
+                }
+            }
         }
     }
     for (i, image) in def.images.iter().enumerate() {
@@ -2106,6 +2213,7 @@ fn finish_program(
             .collect(),
         extras: extras.iter().map(|(name, ty)| (loc(name), *ty)).collect(),
         samplers,
+        alias_units,
         program,
     })
 }

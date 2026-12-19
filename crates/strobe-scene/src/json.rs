@@ -281,6 +281,22 @@ pub struct RawPass {
     /// extension, D495). For a pass that carries state over time: a
     /// Shadertoy import's clock.
     pub keep_on_resize: Option<bool>,
+    /// Other names this pass's target is read by, each with a wrap and
+    /// filter of its own (a Strobe extension, I-15): Shadertoy sets those
+    /// per input channel, so two channels may read one buffer differently.
+    pub aliases: Vec<RawAlias>,
+}
+
+/// One more sampler name for a pass's target.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE", default)]
+pub struct RawAlias {
+    /// The sampler name.
+    pub name: String,
+    /// `repeat`, `clamp` or `mirror`. Absent means the pass's own.
+    pub wrap: Option<String>,
+    /// `linear`, `nearest` or `mipmap`. Absent means the pass's own.
+    pub filter: Option<String>,
 }
 
 /// One image.

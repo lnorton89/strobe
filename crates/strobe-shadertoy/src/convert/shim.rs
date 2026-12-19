@@ -424,6 +424,7 @@ pub(super) fn pass_file(plan: &Plan, pass: &PlannedPass, shader: &Shader) -> Gen
             Some(Binding::Audio) => "strobe_clock.x".to_string(),
             Some(
                 Binding::Buffer(_)
+                | Binding::BufferAlias(_)
                 | Binding::Image(_)
                 | Binding::Cube(_)
                 | Binding::BlackCube

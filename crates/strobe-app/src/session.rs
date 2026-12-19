@@ -652,6 +652,12 @@ impl Session {
         self.restart_clock(start);
     }
 
+    /// Whether the scene runs a script, whose state a skipped run-up would
+    /// leave unbuilt.
+    pub fn is_scripted(&self) -> bool {
+        self.script_source.is_some()
+    }
+
     /// Starts the scene clock and the frame count over at `start`, keeping
     /// what the passes have drawn. A playlist does this when a cue begins
     /// (D151): a scene that played an hour ago starts its next cue at its

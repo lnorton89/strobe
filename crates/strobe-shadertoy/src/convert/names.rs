@@ -83,6 +83,12 @@ pub(super) fn image_name(n: usize) -> String {
     format!("st_tex{n}")
 }
 
+/// The sampler name of the `n`th alias of a buffer's target: a second name
+/// for a buffer read with sampler settings of its own (I-15, D940).
+pub(super) fn alias_name(n: usize) -> String {
+    format!("st_alias{n}")
+}
+
 /// The sampler name of the `n`th distinct cube map.
 pub(super) fn cube_name(n: usize) -> String {
     format!("st_cube{n}")
@@ -138,6 +144,7 @@ pub(super) fn reserved() -> Vec<String> {
     .collect();
     names.extend((0..4).map(buffer_target));
     names.extend((0..16).map(image_name));
+    names.extend((0..16).map(alias_name));
     names.extend((0..16).map(cube_name));
     names
 }

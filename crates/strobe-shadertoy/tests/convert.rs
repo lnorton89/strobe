@@ -1034,3 +1034,57 @@ fn buffer_order_comes_from_names_then_ids_then_position() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn two_channels_reading_one_buffer_with_different_wrap_each_get_their_own_sampler() -> Result<()> {
+    let sampler = |wrap: &str| {
+        json!({ "filter": "nearest", "wrap": wrap, "vflip": "true", "srgb": "false",
+                "internal": "byte" })
+    };
+    let buffer = json!({ "type": "buffer", "name": "Buffer A",
+        "code": "void mainImage(out vec4 c, in vec2 p) { c = vec4(p / iResolution.xy, 0.0, 1.0); }\n",
+        "inputs": [], "outputs": [ { "id": 257, "channel": 0 } ] });
+    let image = pass(
+        "image",
+        "Image",
+        "void mainImage(out vec4 c, in vec2 p) { \
+         c = texture(iChannel0, vec2(1.25, 0.5)) + texture(iChannel1, vec2(1.25, 0.5)); }\n",
+        json!([
+            { "id": 257, "ctype": "buffer", "channel": 0, "sampler": sampler("clamp") },
+            { "id": 257, "ctype": "buffer", "channel": 1, "sampler": sampler("repeat") }
+        ]),
+    );
+    let converted = convert(&shader(json!([buffer, image]))?, &Options::default())?;
+    assert!(
+        !converted
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::SamplerConflict { .. })),
+        "a second setting is honoured now, not warned about: {:?}",
+        converted.warnings
+    );
+    let def = strobe_scene::SceneDef::parse(text(&converted, "scene.json")?, "t")?;
+    let buffer_pass = def
+        .passes
+        .iter()
+        .find(|p| p.target.as_deref() == Some("st_buf_a"))
+        .ok_or_else(|| anyhow!("no Buffer A pass"))?;
+    assert_eq!(
+        buffer_pass.wrap,
+        strobe_scene::scene::Wrap::Clamp,
+        "the buffer keeps its first reader's wrap"
+    );
+    assert_eq!(buffer_pass.aliases.len(), 1, "the other wrap has a name");
+    let alias = &buffer_pass.aliases[0];
+    assert_eq!(
+        alias.wrap,
+        strobe_scene::scene::Wrap::Repeat,
+        "the alias repeats"
+    );
+    let main = text(&converted, "main.glsl")?;
+    assert!(
+        main.contains(&alias.name) && main.contains("st_buf_a"),
+        "iChannel0 reads the buffer and iChannel1 its alias: {main}"
+    );
+    Ok(())
+}
