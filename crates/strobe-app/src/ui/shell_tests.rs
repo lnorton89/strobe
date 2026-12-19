@@ -5010,6 +5010,33 @@ fn the_cue_keys_work_after_a_click_on_a_slider() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_cue_key_a_focused_field_keeps_says_so_and_runs_nothing() -> Result<()> {
+    // U-13: Right into a focused text field moves its cursor; the operator
+    // is told why Next did nothing and how to get the keys back.
+    let size = (1440.0, 900.0);
+    let frames = vec![
+        vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+        Vec::new(),
+        vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        Vec::new(),
+    ];
+    let drawn = draw_events(BASE, size, frames)?;
+    assert!(
+        !drawn.all_actions.contains(&Action::NextScene),
+        "Right into a focused widget is not NextScene: {:?}",
+        drawn.all_actions
+    );
+    assert!(
+        texts(&drawn)
+            .iter()
+            .any(|(_, line, _)| line.contains("gives the show its keys back")),
+        "the hint says how to get the keys back: {:?}",
+        texts(&drawn)
+    );
+    Ok(())
+}
+
 /// Whether any line of text drawn in the last frame reads `line`.
 fn says(drawn: &Drawn, line: &str) -> bool {
     texts(drawn).iter().any(|(_, text, _)| text == line)

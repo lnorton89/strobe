@@ -425,6 +425,9 @@ pub struct UiState {
     /// The diagnostics console shows only warnings and errors. Not saved:
     /// an operator who left it on would miss the info lines next time.
     pub console_problems_only: bool,
+    /// A cue key a focused widget kept, and when its hint ends (U-13). Not
+    /// saved.
+    pub swallowed_key: Option<(crate::commands::CommandId, f64)>,
     /// The library folder name of the scene last loaded, reopened at the
     /// next launch (T480 Task 21).
     pub last_scene: String,
@@ -622,6 +625,7 @@ impl UiState {
             custom_title_bar: prefs.custom_title_bar,
             hand_load_asks: prefs.hand_load_asks,
             console_problems_only: false,
+            swallowed_key: None,
             command_palette: super::command_palette::PaletteUi::default(),
             editor: super::editor::EditorUi::default(),
             tag_draft: None,
