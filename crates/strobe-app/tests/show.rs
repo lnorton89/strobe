@@ -1357,10 +1357,26 @@ fn a_show_that_ends_a_second_time_clears_its_resume_point_again() -> Result<()> 
         rig.frame(&mut show);
     }
     assert!(show.ended(), "the playlist ended again");
+    // The point outlives the end by ten seconds (P-14): a stray Next on the
+    // last cue can still be taken back. The writer is a thread, so give it
+    // a moment to have written the position saved during the second run.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !file.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        file.exists(),
+        "the point is still there right after the end"
+    );
+    // Frames carry the show's own clock, so ten seconds of them is the
+    // grace, with no real waiting.
+    for _ in 0..(11 * 60) {
+        rig.frame(&mut show);
+    }
     show.finish();
     assert!(
         !file.exists(),
-        "an ended show leaves no resume point, the second time too"
+        "an ended show leaves no resume point once the grace has run, the second time too"
     );
     Ok(())
 }
