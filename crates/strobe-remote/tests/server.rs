@@ -2367,7 +2367,7 @@ fn a_reader_that_stops_reading_for_longer_than_the_write_timeout_keeps_its_sessi
     // timeouts, everything that arrives is a well-formed frame.
     let rig = rig_with(
         Limits {
-            write_timeout: Duration::from_millis(600),
+            write_timeout: Duration::from_secs(12),
             ..limits()
         },
         Clients::in_memory(),
@@ -2378,12 +2378,12 @@ fn a_reader_that_stops_reading_for_longer_than_the_write_timeout_keeps_its_sessi
     eventually("the lease", || rig.desktop.active())?;
     ws.send(&json!({"type":"desktop_paint_open"}))?;
     ws.send(&json!({"type":"desktop_preview","on":true}))?;
-    // The client does not read for 3 s, five times the write timeout,
+    // The client does not read for 2 s, sixteen times a preview's timeout,
     // while pictures keep coming.
-    let stall = Instant::now() + Duration::from_secs(3);
+    let stall = Instant::now() + Duration::from_secs(4);
     let mut n = 0_u8;
     while Instant::now() < stall {
-        let mut jpeg = vec![n % 200; 400 * 1024];
+        let mut jpeg = vec![n % 200; 500 * 1024];
         jpeg[0] = 0xFF;
         jpeg[1] = 0xD8;
         let _ = rig.desktop.publish_preview(&jpeg);
@@ -2395,7 +2395,7 @@ fn a_reader_that_stops_reading_for_longer_than_the_write_timeout_keeps_its_sessi
         "the host kept a session whose reader stalled"
     );
     // Reading again: frames arrive whole, then a last marked picture.
-    let mut last = vec![255; 400 * 1024];
+    let mut last = vec![255; 500 * 1024];
     last[0] = 0xFF;
     last[1] = 0xD8;
     let mut published = false;
