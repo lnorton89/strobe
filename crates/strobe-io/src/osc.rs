@@ -73,7 +73,7 @@
 //! and `.../lock`,
 //! scene-specific `/controls/<scenename>/...`, and every other address that
 //! takes a string argument (`/scenes`, `/presets/new`, `/playlist/select`,
-//! `/media/name`), whose text the decoder drops. A message carrying two or three numbers to a whole xy or
+//! `/media/name`, decided in D989), whose text the decoder drops. A message carrying two or three numbers to a whole xy or
 //! colour control sets its components, as Synesthesia's do
 //! ([`crate::engine::Engine::components`]).
 
@@ -830,6 +830,21 @@ mod tests {
         );
         let nan = packet("/x", vec![rosc::OscType::Float(f32::NAN)])?;
         assert!(decode(&nan)?.is_empty(), "NaN is not a value");
+        Ok(())
+    }
+
+    #[test]
+    fn synesthesias_other_string_addresses_reach_nothing_by_decision() -> Result<()> {
+        // P-08, D989: loading a scene by name, a new preset, a playlist by
+        // name and a media name have no Strobe meaning; each is dropped, and
+        // none is guessed into a neighbour's address.
+        for address in ["/scenes", "/presets/new", "/playlist/select", "/media/name"] {
+            let message = packet(address, vec![rosc::OscType::String("Hex Array".into())])?;
+            assert!(
+                decode(&message)?.is_empty(),
+                "{address} with a name decodes to nothing"
+            );
+        }
         Ok(())
     }
 
