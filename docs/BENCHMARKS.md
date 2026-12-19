@@ -1246,6 +1246,17 @@ second. Before, it polled its socket every 4 ms and every 16 ms once quiet
 (about 62 a second, D945). Its reader thread blocks in the socket and is not
 counted; the worker's wake is notified by that thread, by the viewer queuing
 input, an edit or the preview switch, and otherwise ticks every 100 ms.
+## 2026-12-18: the second live slot (U-32, D974)
+
+Not measured on a GPU yet. By construction the staged scene costs nothing
+more than the old preview while the fader is at 0 (a 384-wide render at the
+control window's 30 Hz), and above 0 it is a second full-size scene plus the
+compositor's mix, as a playlist transition is (D154): about double the scene
+cost for as long as the fader is off 0. `strobe --stage-mix 0.5 --preview
+<scene>` holds that state for a run; its frame time and `GPU timing` lines
+are the figure to take on the T480 and an HD 4000 (screenshot mode steps a
+fixed clock, so it is not the place to time it). The mix itself is covered
+by `strobe-gfx/tests/compositor.rs`.
 
 ## Wanted
 

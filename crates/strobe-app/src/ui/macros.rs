@@ -621,7 +621,7 @@ fn body(
                 actions.push(Action::RecallPreset(name.clone()));
             }
         }
-        Target::Macro { .. } => {}
+        Target::Macro { .. } | Target::Deck => {}
         Target::Action(action) => {
             let label = target_label_capitalised(&Target::Action(action.clone()));
             if controls::bang_button(ui, theme, &label).clicked() {

@@ -404,11 +404,25 @@
 - **Acceptance:** shell tests that a multi-select plus Add yields N insert edits, and that overwriting a filled slot needs a second press.
 
 ### U-32 A second live slot: stage the next look, then mix it in
-- **Status:** Open (review 2026-12-18; a feature). D150 names it as what would reopen the hand-load rule.
+- **Status:** In progress (D974, 2026-12-18; review 2026-12-18; a feature). Built: a scene staged in the preview shows as a STAGED strip under Perform's live picture, with a LIVE-to-STAGED fader that mixes it into the output through the compositor, Take (over the manual change length, installing the already-compiled session), Eject, the commands `stage_next`, `take_staged` and `eject_staged`, and the fader as a MIDI-learnable mapping target and the OSC address `/strobe/deck/mix`. Staging never unloads a playlist. Left: the fader over a running playlist (U-33), the staged scene's own controls (U-34), and its cost on the T480 and an HD 4000 (BENCHMARKS.md names the run). The two headless-GL tests (the compositor mix at 0.5, a staged scene mixed over a playing show) ran in no local environment: CI's Linux job is their first run.
 - **Priority and effort:** P3, L.
 - **Evidence:** the only way to try a scene on the output is to take it live; the browser's preview is a small separate player that cannot be tweaked or sent. The compositor already mixes two scenes during a playlist transition.
-- **Work:** a NEXT deck: a staged session rendered at preview size with its own controls, then a commit button or fader driving the compositor, with the playlist left running underneath. It also answers U-16 and gives U-18 its second scene.
+- **Work:** a staged deck: a staged session rendered at preview size with its own controls, then a commit button or fader driving the compositor, with the playlist left running underneath. It also answers U-16 and gives U-18 its second scene.
 - **Acceptance:** a compositor render test with a staged session at fader 0.5; an app test that staging does not unload the show.
+
+### U-33 The staged scene mixed in over a running playlist
+- **Status:** Open (D974; split from U-32).
+- **Priority and effort:** P3, M.
+- **Evidence:** the fader is off while a playlist is loaded, because the live picture is then the show's, mid-transition at times, and the compositor is the show's. Take over a playlist is a hand load that stops it (D150).
+- **Work:** a second compositor target for the deck's mix, fed by whatever the output shows (the show's frame or its own mix), so the fader works over a running show and Take hands the output to the staged scene without ending the playlist, or pauses it by choice.
+- **Acceptance:** a render test of the mix over a show mid-transition; an app test that the playlist is still loaded and on its cue after a Take, if that is the chosen rule.
+
+### U-34 The staged scene has its own controls
+- **Status:** Open (D974; split from U-32).
+- **Priority and effort:** P3, M.
+- **Evidence:** the Controls view, the macros and the mappings act on the live session only, so a staged scene cannot be tweaked before it is taken; it plays with its defaults.
+- **Work:** a way to point the controls pane at the staged session (a toggle on the strip), with mappings and macros staying on the live scene until it is taken.
+- **Acceptance:** a shell test that the pane shows the staged scene's controls and writes to its bank, and an app test that a value set on the staged scene is still set after Take.
 
 ## Epic C — SSF, scripting and shader compatibility
 

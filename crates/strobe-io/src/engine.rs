@@ -69,6 +69,8 @@ pub enum Output {
     FavSlot(u8),
     /// Recall this preset of the playing scene.
     Preset(String),
+    /// Set the staged deck's fader to this fraction of `u16::MAX` (U-32).
+    DeckMix(u16),
     /// Default or randomize a bank, a group or a control (D247); the app
     /// carries it out with [`crate::ControlAction::apply`], since the
     /// randomness is the app's.
@@ -610,10 +612,34 @@ fn drive(
         Target::FavSlot { slot } => fire(cfg, runtime, signal, out, || Output::FavSlot(*slot)),
         Target::Preset { name } => fire(cfg, runtime, signal, out, || Output::Preset(name.clone())),
         Target::Macro { .. } => Drive::Unavailable("a macro cannot point at a macro".to_string()),
+        Target::Deck => drive_deck(cfg, flat.range, signal, out),
         Target::Action(action) => {
             fire(cfg, runtime, signal, out, || Output::Action(action.clone()))
         }
     }
+}
+
+/// The deck fader's position as a fraction of `u16::MAX`: an analog or struck
+/// signal is the position (shaped by the mapping's range and curve), a button
+/// is an end; an encoder's step has no position to move from and is left
+/// alone.
+fn drive_deck(cfg: &Cfg, range: Option<[f32; 2]>, signal: Signal, out: &mut Vec<Output>) -> Drive {
+    let position = match signal {
+        Signal::Analog(value) | Signal::Struck(value) => value,
+        Signal::Button(down) => {
+            if down {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Signal::Delta(_) => return Drive::Idle,
+    };
+    let shaped = cfg.shape(position, range).clamp(0.0, 1.0);
+    out.push(Output::DeckMix(
+        (shaped * f32::from(u16::MAX)).round() as u16
+    ));
+    Drive::Applied
 }
 
 fn fire(
@@ -1541,6 +1567,69 @@ mod tests {
             near(rig.value("on")?, 0.0),
             "the second press toggled it off again"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cc_mapped_to_the_deck_fader_sends_its_position() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(21, Target::Deck);
+        rig.cc(21, 0);
+        rig.cc(21, 127);
+        rig.cc(21, 64);
+        let half = (f32::from(64_u8) / 127.0 * f32::from(u16::MAX)).round() as u16;
+        assert_eq!(
+            rig.out,
+            vec![
+                Output::DeckMix(0),
+                Output::DeckMix(u16::MAX),
+                Output::DeckMix(half)
+            ],
+            "each message is a position, ends included"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_deck_fader_honours_the_mappings_range_and_invert() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(22, Target::Deck).invert = true;
+        rig.cc(22, 127);
+        assert_eq!(rig.out, vec![Output::DeckMix(0)], "inverted, full is live");
+        Ok(())
+    }
+
+    #[test]
+    fn the_builtin_osc_address_drives_the_deck_fader() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.osc("/strobe/deck/mix", Signal::Analog(0.5));
+        rig.osc("/strobe/deck/mix", Signal::Analog(2.0));
+        assert_eq!(
+            rig.out,
+            vec![
+                Output::DeckMix((0.5_f32 * f32::from(u16::MAX)).round() as u16),
+                Output::DeckMix(u16::MAX)
+            ],
+            "a position, clamped to the end"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn learn_binds_a_controller_to_the_deck_fader() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.engine.arm_new(Target::Deck);
+        rig.cc(30, 100);
+        assert!(
+            rig.engine
+                .mappings
+                .iter()
+                .any(|mapping| mapping.target == Target::Deck),
+            "learn made a mapping for the deck"
+        );
+        rig.out.clear();
+        rig.cc(30, 127);
+        assert_eq!(rig.out, vec![Output::DeckMix(u16::MAX)], "and it drives it");
         Ok(())
     }
 

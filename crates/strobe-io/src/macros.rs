@@ -631,6 +631,7 @@ fn reach(found: &Macro, scene: Option<&ControlBank>, meta: Option<&ControlBank>)
         | Target::Cue { .. }
         | Target::FavSlot { .. }
         | Target::Preset { .. }
+        | Target::Deck
         | Target::Macro { .. }
         | Target::Action(_) => return Reach::NotAControl,
     };
