@@ -156,7 +156,8 @@ export function cardPage(
   scene: { title: string; url: string; image?: string },
 ): string {
   const title = `${scene.title} · a Strobe scene`;
-  let page = html;
+  // The tab's own title names the scene too, not only the cards (W-09).
+  let page = html.replace(/<title>[^<]*<\/title>/i, () => `<title>${attribute(title)}</title>`);
   for (const name of ["og:title", "twitter:title"]) page = setMeta(page, name, title);
   page = setMeta(page, "og:url", scene.url);
   if (scene.image !== undefined) {

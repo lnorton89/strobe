@@ -14,12 +14,18 @@
  * tested without Cloudflare (tests/unit/scene-store.test.ts).
  */
 
-import { SHARE_IMAGE_BYTES, validFileName, validImageName } from "../src/lib/play/files";
+import {
+  MAX_SCENE_BYTES,
+  MAX_SCENE_FILES,
+  SHARE_IMAGE_BYTES,
+  validFileName,
+  validImageName,
+} from "../src/lib/play/files";
 
 /** Largest upload accepted, in bytes: far above any real scene's text. */
-export const MAX_BYTES = 256 * 1024;
+export const MAX_BYTES = MAX_SCENE_BYTES;
 /** Most files one scene may carry. */
-export const MAX_FILES = 16;
+export const MAX_FILES = MAX_SCENE_FILES;
 /** Characters of the hash a link carries: 50 bits, ample for content names. */
 export const ID_LENGTH = 10;
 /** A longer name, used only if a short one is ever taken by other content. */

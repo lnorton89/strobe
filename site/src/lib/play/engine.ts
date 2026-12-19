@@ -127,3 +127,17 @@ export function controlDims(type: string): number {
   if (base === "color" || base === "colour") return 3;
   return 1;
 }
+
+/**
+ * Whether the browser can give a hardware WebGL2 context. A context asked for
+ * with `failIfMajorPerformanceCaveat` is refused where the browser would fall
+ * back to software rendering, so null here means slow frames are likely. It
+ * is asked once, on a canvas of its own that is given up at once, before the
+ * engine takes its context (W-10).
+ */
+export function hasHardwareGl(): boolean {
+  const probe = document.createElement("canvas");
+  const gl = probe.getContext("webgl2", { failIfMajorPerformanceCaveat: true });
+  gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  return gl !== null;
+}

@@ -30,6 +30,10 @@ env:
 jobs:
   deploy:
     name: deploy (Cloudflare)
+    # A pre-release is not the site's release: the site names the latest
+    # release at build time, and a release candidate must not go live (W-09).
+    # A run started by hand is the owner's choice and goes ahead.
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     environment: site
     # Cold caches compile the renderer for wasm32 from scratch.

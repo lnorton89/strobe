@@ -35,6 +35,7 @@ export async function serveModelFile(
   if (!object) return new Response("the model has not been uploaded", { status: 404 });
   const headers = {
     "Content-Type": type,
+    "X-Content-Type-Options": "nosniff",
     "Content-Length": String(object.size),
     ETag: object.httpEtag,
     "Cache-Control": "public, max-age=31536000, immutable",

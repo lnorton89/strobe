@@ -18,11 +18,11 @@
   },
   "scripts": {
     "assets": "node scripts/sync-assets.mjs && tsx scripts/sync-release.mts && tsx scripts/render-cards.mts",
-    "predev": "npm run assets && npm run engine && node scripts/copy-clip.mjs",
+    "predev": "npm run assets && npm run script-worker && npm run engine && node scripts/copy-clip.mjs",
     "dev": "next dev",
-    "prebuild": "npm run assets && npm run engine && node scripts/copy-clip.mjs",
+    "prebuild": "npm run assets && npm run script-worker && npm run engine && node scripts/copy-clip.mjs",
     "build": "next build",
-    "postbuild": "node scripts/flatten-segments.mjs",
+    "postbuild": "node scripts/flatten-segments.mjs && node scripts/csp.mjs",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
@@ -37,6 +37,7 @@
     "deploy": "npx --yes netlify-cli@27 deploy --prod",
     "deploy:preview": "npx --yes netlify-cli@27 deploy",
     "engine": "node scripts/build-engine.mjs",
+    "script-worker": "tsx scripts/build-script-worker.mts",
     "deploy:cf": "node scripts/deploy-cloudflare.mjs",
     "upload:clip": "node scripts/upload-clip-model.mjs",
     "deploy:cf:preview": "node scripts/deploy-cloudflare.mjs --preview"

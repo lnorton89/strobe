@@ -4,6 +4,8 @@ import {
   type Scene,
   base64ToBytes,
   bytesToBase64,
+  LOCAL_BUDGET,
+  MAX_SCENE_BYTES,
   decodeShare,
   encodeShare,
   fileOrder,
@@ -214,5 +216,50 @@ describe("overtaken work", () => {
     const newer = latest.begin();
     expect(latest.isCurrent(slow)).toBe(false);
     expect(latest.isCurrent(newer)).toBe(true);
+  });
+});
+
+describe("a share link is bounded like an upload (W-05)", () => {
+  const MAIN = "vec4 renderMain() { return vec4(1.0); }";
+
+  /** A fragment carrying `bytes` raw bytes deflated: a few hundred bytes for zeros. */
+  async function fragmentOf(bytes: Uint8Array): Promise<string> {
+    const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+    const packed = new Uint8Array(await new Response(stream).arrayBuffer());
+    let text = "";
+    for (const byte of packed) text += String.fromCharCode(byte);
+    return `#s=${btoa(text).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")}`;
+  }
+
+  it("refuses a fragment of 100 MB of zeros, and quickly", async () => {
+    const bomb = await fragmentOf(new Uint8Array(100 * 1024 * 1024));
+    expect(bomb.length, "the link itself is small").toBeLessThan(200_000);
+    const started = performance.now();
+    await expect(decodeShare(bomb), "the bomb is refused").rejects.toThrow(/too much data/);
+    expect(performance.now() - started, "without inflating it all").toBeLessThan(2000);
+  });
+
+  it("still opens a scene within the budget", async () => {
+    const scene: Scene = { title: "ok", files: { "main.glsl": MAIN } };
+    expect(await decodeShare(`#${await encodeShare(scene)}`)).toEqual(scene);
+  });
+
+  it("refuses a scene with too many files, too much text or too many pictures", () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 17 }, (_, i) => [`f${i}.glsl`, "x"]),
+    );
+    expect(parseScene({ files: { ...many, "main.glsl": MAIN } }), "17 files").toBeUndefined();
+    expect(parseScene({ files: { "main.glsl": MAIN.padEnd(MAX_SCENE_BYTES + 1, " ") } }), "over 256 KB").toBeUndefined();
+    const wide = "\u20ac".repeat(MAX_SCENE_BYTES / 3 + 1);
+    expect(parseScene({ files: { "main.glsl": wide } }), "wide characters count as bytes").toBeUndefined();
+    const big = bytesToBase64(new Uint8Array(SHARE_IMAGE_BYTES + 1024));
+    expect(parseScene({ files: { "main.glsl": MAIN }, images: { "a.png": big } }), "pictures over 48 KB").toBeUndefined();
+    expect(parseScene({ files: { "main.glsl": MAIN } })?.files["main.glsl"], "a small one").toBe(MAIN);
+  });
+
+  it("lets the visitor's own storage hold what a zip may", () => {
+    const big = bytesToBase64(new Uint8Array(SHARE_IMAGE_BYTES + 1024));
+    const own = parseScene({ files: { "main.glsl": MAIN }, images: { "a.png": big } }, LOCAL_BUDGET);
+    expect(own?.images?.["a.png"], "kept").toBe(big);
   });
 });

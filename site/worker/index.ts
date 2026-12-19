@@ -14,6 +14,7 @@
  * other request is a static file served without it.
  */
 
+import { readBounded } from "./bounded";
 import { type ModelBucket, serveModelFile } from "./model-store";
 import { type Ai, readImage } from "./read-image";
 import { type Bucket, MAX_BYTES, isSceneId, loadScene, storeSceneOnce, validateScene } from "./scene-store";
@@ -27,6 +28,8 @@ import {
   storeCard,
 } from "./share-card";
 
+export { readBounded };
+
 type Env = {
   ASSETS: { fetch(request: Request | URL | string): Promise<Response> };
   SCENES: Bucket & CardBucket;
@@ -39,37 +42,8 @@ type Env = {
 function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", ...headers },
+    headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff", ...headers },
   });
-}
-
-/**
- * The request's body as bytes, or undefined once it passes `limit`. The
- * stream is read chunk by chunk and abandoned at the limit, so a body with
- * no Content-Length (or a false one) is never held whole.
- */
-export async function readBounded(request: Request, limit: number): Promise<Uint8Array | undefined> {
-  if (!request.body) return new Uint8Array();
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  const all = new Uint8Array(total);
-  let at = 0;
-  for (const chunk of chunks) {
-    all.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return all;
 }
 
 async function share(request: Request, env: Env): Promise<Response> {
@@ -115,6 +89,7 @@ async function card(id: string, env: Env): Promise<Response> {
   return new Response(bytes, {
     headers: {
       "Content-Type": "image/jpeg",
+      "X-Content-Type-Options": "nosniff",
       // A scene keeps the first card it gets, so this never changes either.
       "Cache-Control": "public, max-age=31536000, immutable",
     },
@@ -153,6 +128,7 @@ async function scene(id: string, env: Env): Promise<Response> {
   return new Response(text, {
     headers: {
       "Content-Type": "application/json",
+      "X-Content-Type-Options": "nosniff",
       // A name is the content's hash, so what it names never changes.
       "Cache-Control": "public, max-age=31536000, immutable",
     },

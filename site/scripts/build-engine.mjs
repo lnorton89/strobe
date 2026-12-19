@@ -18,7 +18,8 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 
 const SITE = process.cwd();
@@ -78,3 +79,27 @@ if (!existsSync(WASM)) fail(`${path.relative(REPO, WASM)} was not built`);
 
 mkdirSync(OUT, { recursive: true });
 run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", OUT, WASM]);
+
+/*
+ * The size of what a visitor downloads (W-10). `wasm-opt -Oz` shrinks the
+ * module further where Binaryen is installed; it is not required, so a
+ * machine without it builds the same engine, a little larger. Either way the
+ * size is printed and held to a budget, so growth shows up in the `site`
+ * lane as a failure rather than as a slower page. Raise the budget in the
+ * same change that grows the engine, saying why.
+ */
+const BUDGET_RAW = 1_800_000;
+const BUDGET_GZIP = 650_000;
+const wasm = path.join(OUT, "strobe_web_bg.wasm");
+try {
+  execFileSync("wasm-opt", ["-Oz", "--all-features", "-o", wasm, wasm], { stdio: "inherit" });
+  console.log("build-engine: wasm-opt -Oz applied");
+} catch {
+  console.log("build-engine: wasm-opt is not available, the module is as wasm-bindgen wrote it");
+}
+const raw = statSync(wasm).size;
+const gzip = gzipSync(readFileSync(wasm), { level: 9 }).length;
+console.log(`build-engine: ${wasm.split(path.sep).pop()} is ${raw} bytes, ${gzip} gzipped (budget ${BUDGET_RAW} and ${BUDGET_GZIP})`);
+if (raw > BUDGET_RAW || gzip > BUDGET_GZIP) {
+  fail(`the engine is over its size budget (${raw} > ${BUDGET_RAW} bytes or ${gzip} > ${BUDGET_GZIP} gzipped)`);
+}

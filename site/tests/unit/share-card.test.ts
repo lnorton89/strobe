@@ -143,8 +143,9 @@ describe("a shared scene's card", () => {
     expect(page).toContain('<meta property="og:image" content="https://strobe.example/api/card/abcdefghjk.jpg"/>');
     expect(page).toContain('<meta name="twitter:image" content="https://strobe.example/api/card/abcdefghjk.jpg"/>');
     expect(page).toContain(`content="A frame of Loaded Knife, a scene shared from Strobe's sandbox."`);
-    // What it does not own stays as it was.
-    expect(page).toContain("<title>Play · Strobe</title>");
+    // The tab's title is the scene's too (W-09); what the function does not own stays as it was.
+    expect(page).toContain("<title>Loaded Knife · a Strobe scene</title>");
+    expect(page).not.toContain("<title>Play");
     expect(page).toContain('<meta property="og:image:width" content="1200"/>');
     expect(page).toContain('<meta name="twitter:card" content="summary_large_image"/>');
   });
