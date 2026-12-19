@@ -91,7 +91,9 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
 
 /// What the strip says about the staged scene and the output.
 fn status_line(deck: &super::model::DeckPanel) -> &'static str {
-    if deck.mix >= 1.0 {
+    if deck.mix >= 1.0 && deck.playlist {
+        "Held over the playlist, which keeps running. Move the fader back to return to it."
+    } else if deck.mix >= 1.0 {
         "Taken."
     } else if deck.taking {
         "Taking..."
@@ -156,18 +158,31 @@ fn fader_row(
         });
         if take
             .inner
-            .on_hover_text(if deck.playlist {
+            .on_hover_text(if deck.playlist && !deck.can_mix {
                 "Load it now. This stops the playlist."
+            } else if deck.playlist {
+                "Mix it in over the manual change length and hold it over the playlist, which keeps running"
             } else {
                 "Mix it in over the manual change length and make it live"
             })
             .clicked()
         {
-            if deck.playlist {
+            if deck.playlist && !deck.can_mix {
                 super::guard::load(model, actions, index);
             } else {
                 actions.push(Action::DeckTake);
             }
+        }
+        let mut pointed = deck.controls_staged;
+        if ui
+            .checkbox(&mut pointed, "Controls")
+            .on_hover_text(
+                "Show the staged scene's controls in the Controls pane. Mappings and macros \
+                 stay on the live scene until it is taken.",
+            )
+            .changed()
+        {
+            actions.push(Action::DeckControls(pointed));
         }
         if widgets::button(ui, theme, Some(Icon::Close), "Eject")
             .on_hover_text("Throw the staged scene away. The output is unchanged.")

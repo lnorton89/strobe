@@ -444,6 +444,14 @@ struct Stack {
     show: Option<Show>,
     /// The transition mixer, compiled once when the context opens (D154).
     compositor: Compositor,
+    /// The staged deck's own mixer, for a fader over a running playlist
+    /// (U-33, D975): the show's compositor holds the show's picture, so the
+    /// deck's mix of that picture and the staged scene is drawn into this
+    /// one. Made when the fader first leaves 0 over a show and kept (shrunk)
+    /// after, so its program compiles once and nothing is made per frame.
+    deck_mix: Option<Compositor>,
+    /// This frame's output picture is in `deck_mix`, not `compositor`.
+    deck_over: bool,
     /// The output post stage (the meta controls), compiled once when the
     /// context opens and idle unless a value is off neutral (D180).
     post: Post,
@@ -560,6 +568,8 @@ impl Stack {
             thumbnail_loading: None,
             show: None,
             compositor,
+            deck_mix: None,
+            deck_over: false,
             post,
             test_card: None,
             fade_post,
@@ -601,6 +611,8 @@ impl Stack {
             thumbnail_loading,
             show,
             compositor,
+            deck_mix,
+            deck_over: _,
             post,
             test_card,
             fade_post,
@@ -632,6 +644,7 @@ impl Stack {
             drop(thumbnail);
             drop(thumbnail_loading);
             drop(compositor);
+            drop(deck_mix);
             drop(post);
             drop(test_card);
             drop(fade_post);
@@ -650,6 +663,7 @@ impl Stack {
             drop(thumbnail);
             drop(thumbnail_loading);
             drop(compositor);
+            drop(deck_mix);
             drop(post);
             drop(test_card);
             drop(fade_post);
@@ -988,6 +1002,8 @@ struct Running {
     preview_clock: Instant,
     /// How much of the staged scene (the preview) the output shows (U-32).
     deck: crate::deck::Deck,
+    /// The controls pane shows the staged scene's controls (U-34, D976).
+    controls_staged: bool,
     /// Whether the staged scene is at the live render size, which it is
     /// while any of it is on the output and not otherwise (D974).
     deck_sized: bool,
@@ -1204,6 +1220,22 @@ struct Notice {
 /// How long a notice stays up on its own.
 const NOTICE_SECONDS: u64 = 12;
 
+/// The mixer whose target holds this frame's composited picture: the deck's
+/// when its fader is over a running playlist (U-33, D975), else the
+/// transition compositor. A macro, not a method, so the borrow is of those
+/// two fields and the rest of the stack stays free to change beside it.
+macro_rules! mixed {
+    ($stack:expr) => {
+        match $stack.deck_mix.as_ref() {
+            Some(deck) if $stack.deck_over => deck,
+            Some(_) | None => &$stack.compositor,
+        }
+    };
+}
+
+/// The size the deck's own mixer shrinks to while the fader is at 0 (U-33).
+const DECK_IDLE_SIZE: [i32; 2] = [16, 16];
+
 /// The size the browser's preview is rendered at: small, because it shares
 /// the GPU with the show.
 const PREVIEW_WIDTH: i32 = 384;
@@ -1367,6 +1399,7 @@ impl Running {
             pending_preview: None,
             preview_clock: now,
             deck: crate::deck::Deck::default(),
+            controls_staged: false,
             deck_sized: false,
             deck_drawn: false,
             deck_commit: false,
@@ -2012,6 +2045,7 @@ impl Running {
             preview_index: None,
             pending_preview: None,
             deck: crate::deck::Deck::default(),
+            controls_staged: false,
             deck_sized: false,
             deck_drawn: false,
             deck_commit: false,
@@ -3034,7 +3068,7 @@ impl Running {
         } else if self.posted {
             stack.post.output_texture()
         } else if composited {
-            stack.compositor.output_texture()
+            mixed!(stack).output_texture()
         } else if let Some(session) = stack.session.as_ref() {
             session.player.output_texture()
         } else {
@@ -3103,6 +3137,7 @@ impl Running {
         crate::ui::DeckPanel {
             mix: self.deck.mix(),
             taking: self.deck.taking(),
+            controls_staged: self.controls_staged,
             can_mix: self.deck_usable(),
             playlist: self.stack.show.is_some(),
             reason,
@@ -3114,7 +3149,11 @@ impl Running {
         crate::deck::Situation {
             staged: self.stack.preview.is_some(),
             live: self.stack.session.is_some(),
-            playlist: self.stack.show.is_some(),
+            show_waiting: self
+                .stack
+                .show
+                .as_ref()
+                .is_some_and(|show| show.phase() != Phase::Ready),
             changing: self.stack.hand_fade.is_some() || self.loading.is_some(),
         }
     }
@@ -3129,6 +3168,14 @@ impl Running {
     fn deck_release(&mut self) {
         self.deck.reset();
         self.deck_drawn = false;
+        self.stack.deck_over = false;
+        // The deck's own target gives its memory back; its program stays.
+        if let Some(mix) = self.stack.deck_mix.as_mut()
+            && mix.size() != DECK_IDLE_SIZE
+            && let Err(error) = mix.resize(DECK_IDLE_SIZE)
+        {
+            log::warn!("the deck's mixer could not shrink: {error}");
+        }
         if !std::mem::take(&mut self.deck_sized) {
             return;
         }
@@ -3144,10 +3191,15 @@ impl Running {
     /// Mixes the staged scene into the output by the deck's number (U-32,
     /// D974): at 0 it costs nothing here (the staged scene is a small
     /// picture advanced by the control window); above 0 it renders at the
-    /// live size every output frame and the compositor mixes the two, and
-    /// at 1 it becomes the live scene.
+    /// live size every output frame and a compositor mixes the two. With no
+    /// playlist the transition compositor does, and at 1 the staged scene
+    /// becomes the live one. Over a running playlist the deck's own mixer
+    /// does, fed by whatever the show puts on the output (its scene, or its
+    /// transition's mix), and at 1 the staged scene is held on the output
+    /// with the show still loaded and running underneath (U-33, D975).
     fn step_deck(&mut self, dt: f32) {
         self.deck_drawn = false;
+        self.stack.deck_over = false;
         if !self.deck_usable() {
             if self.deck.mixing() || self.deck_sized {
                 self.deck_release();
@@ -3157,7 +3209,14 @@ impl Running {
         if let Some(mix) = self.stage_mix.take() {
             self.deck.set(mix);
         }
-        let done = self.deck.step(dt);
+        let over_show = self.stack.show.is_some();
+        let mut done = self.deck.step(dt);
+        if done && over_show {
+            // Held at the staged scene: nothing is installed, the fader
+            // stays at 1 and the hand can bring it back.
+            self.deck.set(1.0);
+            done = false;
+        }
         if !self.deck.mixing() {
             if self.deck_sized {
                 self.deck_release();
@@ -3192,21 +3251,59 @@ impl Running {
             self.commit_deck();
             return;
         }
-        let Some(live) = self.stack.session.as_ref() else {
+        let blend = crate::deck::blend(self.ui_state.manual_change);
+        let mix = self.deck.mix();
+        let stack = &mut self.stack;
+        let Some(staged) = stack.preview.as_ref() else {
             return;
         };
-        if let Err(error) = self.stack.compositor.resize(render) {
-            log::warn!("the deck's mix could not be resized, leaving it: {error}");
-            self.deck_release();
-            return;
+        if over_show {
+            if stack.deck_mix.is_none() {
+                match Compositor::new(stack.gfx.gl(), stack.gfx.caps(), render) {
+                    Ok(made) => stack.deck_mix = Some(made),
+                    Err(error) => {
+                        log::warn!("the deck's mixer could not start: {error}");
+                        self.deck_release();
+                        return;
+                    }
+                }
+            }
+            let Some(target) = stack.deck_mix.as_mut() else {
+                return;
+            };
+            if let Err(error) = target.resize(render) {
+                log::warn!("the deck's mix could not be resized, leaving it: {error}");
+                self.deck_release();
+                return;
+            }
+            // What the output shows now: the show's mix while it
+            // transitions, else its scene.
+            let Some(live) = stack.session.as_ref() else {
+                return;
+            };
+            let base = if stack.show.as_ref().is_some_and(Show::composited) {
+                stack.compositor.output_texture()
+            } else {
+                live.player.output_texture()
+            };
+            target.render(base, staged.player.output_texture(), blend, mix);
+            stack.deck_over = true;
+        } else {
+            let Some(live) = stack.session.as_ref() else {
+                return;
+            };
+            if let Err(error) = stack.compositor.resize(render) {
+                log::warn!("the deck's mix could not be resized, leaving it: {error}");
+                self.deck_release();
+                return;
+            }
+            stack.compositor.render(
+                live.player.output_texture(),
+                staged.player.output_texture(),
+                blend,
+                mix,
+            );
         }
-        let blend = crate::deck::blend(self.ui_state.manual_change);
-        self.stack.compositor.render(
-            live.player.output_texture(),
-            staged.player.output_texture(),
-            blend,
-            self.deck.mix(),
-        );
         self.deck_drawn = true;
     }
 
@@ -3221,6 +3318,7 @@ impl Running {
         };
         self.deck.reset();
         self.deck_sized = false;
+        self.controls_staged = false;
         let Some(entry) = self.library.entries.get(index).cloned() else {
             return;
         };
@@ -3230,14 +3328,17 @@ impl Running {
         self.deck_commit = false;
     }
 
-    /// Takes the staged scene: with no playlist it is mixed in over the
-    /// manual change length (a cut when that is a cut); with one it is a
-    /// hand load, which stops the playlist as it always did (D150).
+    /// Takes the staged scene: it is mixed in over the manual change length
+    /// (a cut when that is a cut). With no playlist it then becomes the live
+    /// scene; over a running playlist it is held on the output and the
+    /// playlist stays loaded, on its cue and running (U-33, D975). Only when
+    /// the fader cannot mix (a playlist still compiling, a change under way)
+    /// is it a hand load, which stops the playlist as it always did (D150).
     fn take_staged(&mut self) {
         let Some(index) = self.preview_index else {
             return;
         };
-        if self.stack.show.is_some() || !self.deck_usable() {
+        if !self.deck_usable() {
             self.request_load(index);
             return;
         }
@@ -3848,6 +3949,7 @@ impl Running {
     fn close_preview(&mut self) {
         self.stack.preview = None;
         self.preview_index = None;
+        self.controls_staged = false;
         self.deck.reset();
         self.deck_sized = false;
         self.deck_drawn = false;
@@ -6432,6 +6534,9 @@ impl Running {
                         self.deck.set(value);
                     }
                 }
+                Action::DeckControls(on) => {
+                    self.controls_staged = on && self.stack.preview.is_some();
+                }
                 Action::DeckTake => {
                     if self.preview_index.is_some() {
                         self.take_staged();
@@ -7614,7 +7719,7 @@ impl Running {
                 } else if self.posted {
                     self.stack.post.present(window);
                 } else if composited {
-                    self.stack.compositor.present(window);
+                    mixed!(self.stack).present(window);
                 } else if let Some(session) = self.stack.session.as_ref() {
                     session.player.present(window);
                 }
@@ -7649,8 +7754,8 @@ impl Running {
                 let pixels = self.stack.post.read_output();
                 shot.save_top_down(Target::Output, [w as u32, h as u32], pixels)
             } else if composited {
-                let [w, h] = self.stack.compositor.size();
-                let pixels = self.stack.compositor.read_output();
+                let [w, h] = mixed!(self.stack).size();
+                let pixels = mixed!(self.stack).read_output();
                 shot.save_top_down(Target::Output, [w as u32, h as u32], pixels)
             } else if let Some(session) = self.stack.session.as_ref() {
                 let [w, h] = session.player.render_size();
@@ -7727,7 +7832,7 @@ impl Running {
             return false;
         }
         let source = if composited {
-            self.stack.compositor.output_texture()
+            mixed!(self.stack).output_texture()
         } else {
             session.player.output_texture()
         };
@@ -7756,7 +7861,7 @@ impl Running {
         let texture = if self.posted {
             Some(stack.post.output_texture())
         } else if composited {
-            Some(stack.compositor.output_texture())
+            Some(mixed!(stack).output_texture())
         } else {
             stack.session.as_ref().map(|s| s.player.output_texture())
         };
@@ -7790,7 +7895,7 @@ impl Running {
         let texture = if self.posted {
             Some(stack.post.output_texture())
         } else if composited {
-            Some(stack.compositor.output_texture())
+            Some(mixed!(stack).output_texture())
         } else {
             stack.session.as_ref().map(|s| s.player.output_texture())
         };
@@ -7816,7 +7921,7 @@ impl Running {
         // receiver that connects first shows black rather than nothing.
         let idle = !composited && stack.session.is_none();
         let clean = if composited {
-            stack.compositor.output_texture()
+            mixed!(stack).output_texture()
         } else if let Some(session) = stack.session.as_ref() {
             session.player.output_texture()
         } else {
@@ -7881,7 +7986,7 @@ impl Running {
         let picture = if self.posted && !idle {
             stack.post.output_texture()
         } else if composited {
-            stack.compositor.output_texture()
+            mixed!(stack).output_texture()
         } else if let Some(session) = stack.session.as_ref() {
             session.player.output_texture()
         } else {
@@ -8156,7 +8261,7 @@ impl Running {
             })
         } else if composited {
             // The mixed frame of a running transition.
-            let texture = self.stack.compositor.output_texture();
+            let texture = mixed!(self.stack).output_texture();
             Some(Preview {
                 texture: self.stack.ui.preview_texture(texture.raw()),
                 aspect: texture.width() as f32 / texture.height().max(1) as f32,
@@ -8316,6 +8421,12 @@ impl Running {
             scene_title,
             scene_transitions,
             controls,
+            staged_controls: staged_controls_of(
+                self.controls_staged,
+                self.stack.preview.as_mut(),
+                self.preview_index,
+                &self.library.entries,
+            ),
             media,
             meta,
             preview,
@@ -8578,6 +8689,26 @@ impl Running {
         let mouse = strobe_gfx::Mouse::default();
         session.advance(dt, &mut self.audio, mouse, self.local_date.now());
     }
+}
+
+/// The staged scene's controls for the controls pane, while the deck
+/// strip's toggle points it there (U-34, D976).
+fn staged_controls_of<'a>(
+    on: bool,
+    staged: Option<&'a mut Session>,
+    index: Option<usize>,
+    entries: &'a [crate::library::Entry],
+) -> Option<crate::ui::StagedControls<'a>> {
+    if !on {
+        return None;
+    }
+    let (session, index) = (staged?, index?);
+    let name = entries.get(index).map_or("", |entry| entry.name.as_str());
+    Some(crate::ui::StagedControls {
+        index,
+        name,
+        bank: &mut session.controls,
+    })
 }
 
 /// The actions the mapper's outputs ask for: commands, cues, fav slots and

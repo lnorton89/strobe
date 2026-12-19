@@ -1863,6 +1863,197 @@ fn a_staged_scene_mixed_over_a_playing_show_leaves_the_show_running() -> Result<
     Ok(())
 }
 
+/// The centre pixel of an RGBA8 frame of `size` read back top row first.
+fn centre_of(pixels: &[u8], size: [i32; 2]) -> Result<[u8; 3]> {
+    let offset = ((size[1] / 2 * size[0] + size[0] / 2) * 4) as usize;
+    let px = pixels
+        .get(offset..offset + 3)
+        .ok_or_else(|| anyhow!("readback too short"))?;
+    Ok([px[0], px[1], px[2]])
+}
+
+#[test]
+fn the_deck_mixes_over_a_show_mid_transition_in_its_own_target_and_holds_at_staged() -> Result<()> {
+    // U-33, D975: the show's compositor holds the show's picture (here the
+    // red to green crossfade); the deck's mix of that picture and the staged
+    // blue is drawn into a second compositor, so the show's own mix is not
+    // overwritten and the show keeps running. At 1 the output is the staged
+    // scene alone and the show is still loaded, on a cue.
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = TempLibrary::new("deck-over")?;
+    let mut rig = Rig::new(&headless)?;
+    let mut show = Show::new(None, playlist(), &library.library, None, None);
+    rig.load(&mut show)?;
+    let deck = Compositor::new(rig.gl, &rig.caps, SIZE)?;
+    let blue = library
+        .library
+        .entries
+        .iter()
+        .find(|entry| entry.name == "blue")
+        .ok_or_else(|| anyhow!("the blue scene is in the library"))?;
+    let mut staged = Session::load(
+        rig.gl,
+        &rig.caps,
+        &blue.dir,
+        &blue.name,
+        [16, 9],
+        0.0,
+        &mut rig.audio,
+    )
+    .map_err(|error| anyhow!("staging failed: {error}"))?;
+    staged.player.resize(SIZE)?;
+
+    // Into the crossfade, past its middle.
+    let mut frames = 0;
+    while frames < 600 {
+        rig.frame(&mut show);
+        frames += 1;
+        if show.composited() && show.clock().transition().is_some_and(|t| t.progress > 0.4) {
+            break;
+        }
+    }
+    assert!(show.composited(), "the show is mid-transition");
+    let shows = centre_of(&rig.compositor.read_output(), rig.compositor.size())?;
+    assert!(
+        shows[0] > 20 && shows[1] > 20 && shows[2] == 0,
+        "the show's own mix is red and green, got {shows:?}"
+    );
+
+    staged.advance(
+        DT,
+        &mut rig.audio,
+        Mouse::default(),
+        [2026.0, 9.0, 10.0, 0.0],
+    );
+    deck.render(
+        rig.compositor.output_texture(),
+        staged.player.output_texture(),
+        strobe_gfx::Blend::Crossfade,
+        0.5,
+    );
+    let mixed = centre_of(&deck.read_output(), deck.size())?;
+    assert!(
+        mixed[2] > 100 && mixed[0] > 10 && mixed[1] > 10,
+        "half way holds the show's transition and the staged blue, got {mixed:?}"
+    );
+    assert!(
+        mixed[0].abs_diff(shows[0] / 2) < 16 && mixed[1].abs_diff(shows[1] / 2) < 16,
+        "the show's share is half of what it showed: {shows:?} then {mixed:?}"
+    );
+    let after = centre_of(&rig.compositor.read_output(), rig.compositor.size())?;
+    assert_eq!(
+        after, shows,
+        "the deck drew into its own target: the show's mix is as it was"
+    );
+
+    // Held at the staged scene: the output is blue alone, and the show,
+    // which kept running underneath, is loaded and on a cue.
+    let cue = show.clock().current();
+    for _ in 0..30 {
+        rig.frame(&mut show);
+        staged.advance(
+            DT,
+            &mut rig.audio,
+            Mouse::default(),
+            [2026.0, 9.0, 10.0, 0.0],
+        );
+        let base = if show.composited() {
+            rig.compositor.output_texture()
+        } else {
+            rig.active
+                .as_ref()
+                .ok_or_else(|| anyhow!("the show has a scene on the output"))?
+                .player
+                .output_texture()
+        };
+        deck.render(
+            base,
+            staged.player.output_texture(),
+            strobe_gfx::Blend::Crossfade,
+            1.0,
+        );
+    }
+    let held = centre_of(&deck.read_output(), deck.size())?;
+    assert!(
+        held[2] > 250 && held[0] < 5 && held[1] < 5,
+        "at 1 the output is the staged scene alone, got {held:?}"
+    );
+    assert_eq!(show.phase(), Phase::Ready, "the playlist is still loaded");
+    assert!(!show.ended(), "and has not ended");
+    assert!(
+        show.clock().current().is_some_and(|now| Some(now) >= cue),
+        "and kept its cue: {cue:?} then {:?}",
+        show.clock().current()
+    );
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn a_value_set_on_the_staged_scene_is_still_set_when_it_becomes_the_live_one() -> Result<()> {
+    // U-34, D976: Take installs the staged `Session` itself, already
+    // compiled, so what was set on it while staged is what plays.
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = preset_library("staged-value")?;
+    let mut rig = Rig::new(&headless)?;
+    let entry = library
+        .library
+        .entries
+        .first()
+        .ok_or_else(|| anyhow!("the tint scene is in the library"))?;
+    let mut staged = Session::load(
+        rig.gl,
+        &rig.caps,
+        &entry.dir,
+        &entry.name,
+        SIZE,
+        0.0,
+        &mut rig.audio,
+    )
+    .map_err(|error| anyhow!("staging failed: {error}"))?;
+    let index = staged
+        .controls
+        .find("amount")
+        .ok_or_else(|| anyhow!("no amount control"))?;
+    staged.controls.set(index, None, &[0.8]);
+    for _ in 0..30 {
+        staged.advance(
+            DT,
+            &mut rig.audio,
+            Mouse::default(),
+            [2026.0, 9.0, 10.0, 0.0],
+        );
+    }
+    // The take: the session is moved into the live slot, as `install` does.
+    let _ = rig.active.replace(staged);
+    assert!(
+        (amount(&rig)? - 0.8).abs() < 1e-4,
+        "the value set while staged is the live scene's: {}",
+        amount(&rig)?
+    );
+    let live = rig
+        .active
+        .as_mut()
+        .ok_or_else(|| anyhow!("nothing is playing"))?;
+    live.advance(
+        DT,
+        &mut rig.audio,
+        Mouse::default(),
+        [2026.0, 9.0, 10.0, 0.0],
+    );
+    let pixels = live.player.read_output();
+    let shown = centre_of(&pixels, live.player.render_size())?;
+    assert!(
+        shown[0] > 180,
+        "and it is what the scene draws, got {shown:?}"
+    );
+    Ok(())
+}
+
 /// A one-cue playlist of `scene`, 30 s long so it outlasts the test.
 fn single_cue_playlist(name: &str, scene: &str) -> Playlist {
     let mut playlist = Playlist::new(name);

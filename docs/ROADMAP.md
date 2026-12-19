@@ -94,7 +94,7 @@ which backend proved a claim.
   Open: the real-device checks listed in
   [STATUS_AUDIT.md](STATUS_AUDIT.md), the 18 items left partly done (most wait
   on the T480, a projector, a real window or two machines), and the staged
-  deck's U-33 and U-34.
+  deck's U-33 and U-34 (built in D975 to D977, awaiting CI).
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
   describes the live preview and the self-reconnect and has a command-line
   table; every crate README must have its gaps section; `docs/README.md`
@@ -142,9 +142,13 @@ which backend proved a claim.
   staged deck under Perform's live picture, with a fader that mixes it into the
   output through the compositor, Take, Eject, and the `stage_next`,
   `take_staged` and `eject_staged` commands for MIDI, OSC and the palette; the
-  fader is a MIDI-learnable mapping target and `/strobe/deck/mix`. Left: the
-  fader over a running playlist (U-33), the staged scene's own controls (U-34)
-  and its timing on the T480.
+  fader is a MIDI-learnable mapping target and `/strobe/deck/mix`. U-33 (D975,
+  D977): the fader works over a running playlist, mixing into the deck's own
+  compositor target from whatever the output shows, and Take holds the staged
+  scene over the show, which stays loaded and keeps running. U-34 (D976): a
+  Controls toggle on the strip points the Controls pane at the staged scene's
+  controls; mappings and macros stay on the live scene. Left: the deck's timing
+  on the T480 and an HD 4000, and the headless-GL tests' first run on CI.
 - **Renderer batch 12 (2026-12-18, D938 to D940).** Compiled programs are kept
   on disk as driver binaries and fall back to source on any trouble (G-14: 5%
   of the cold load on the RX 580); the thumbnail pass runs in time-bounded

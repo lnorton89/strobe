@@ -110,7 +110,7 @@ pub use model::{
     Action, AddForm, AddKind, AudioPanel, CueTransport, DeckPanel, EditorPanel, FailurePanel,
     GeneratePanel, ImportPanel, LanPanel, ListenerPanel, MapUi, MediaFrom, MediaPanel, Model,
     NoticePanel, Offer, PerfPanel, PlaylistPanel, PlaylistSource, PlaylistUi, Preview, RemotePanel,
-    ScenePreview, TransportPanel,
+    ScenePreview, StagedControls, TransportPanel,
 };
 pub use shell::ShellState;
 pub use state::UiState;
