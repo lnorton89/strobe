@@ -763,6 +763,9 @@ struct Finished {
     fenced: bool,
     /// The GPU finished the work before its fence.
     work_done: bool,
+    /// When the fence was seen signalled, so a log can say how long the GPU
+    /// took ([`Preparing::healthy`]).
+    done_at: Option<Instant>,
 }
 
 /// Which scene the app was preparing, so a lost context is blamed on the work
@@ -820,6 +823,7 @@ impl Preparing {
             at: now,
             fenced: false,
             work_done: false,
+            done_at: None,
         });
     }
 
@@ -838,6 +842,7 @@ impl Preparing {
     pub fn work_done(&mut self, scene: &str) {
         if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
             f.work_done = true;
+            f.done_at = Some(Instant::now());
         }
     }
 
@@ -851,8 +856,21 @@ impl Preparing {
     /// The driver's reset status was read and said the context is fine: the
     /// scenes whose work the GPU has finished stop being suspects. Those
     /// whose work is still pending stay, and so does what is under way.
-    pub fn healthy(&mut self) {
-        self.finished.retain(|f| !f.work_done);
+    /// Returns the ones cleared, each with how long its fence took from the
+    /// end of its preparation, for a log line (nothing for a scene that was
+    /// never fenced).
+    pub fn healthy(&mut self) -> Vec<(String, Duration)> {
+        let mut cleared = Vec::new();
+        self.finished.retain(|f| {
+            if f.work_done {
+                let took = f
+                    .done_at
+                    .map_or(Duration::ZERO, |done| done.saturating_duration_since(f.at));
+                cleared.push((f.scene.clone(), took));
+            }
+            !f.work_done
+        });
+        cleared
     }
 
     /// Whether any finished scene still waits for its fence.
@@ -2001,6 +2019,29 @@ mod tests {
             preparing.suspect(10, at(5, base)),
             Some((Job::Playlist, "06")),
             "the single-name view is the latest, as it was"
+        );
+    }
+
+    #[test]
+    fn a_healthy_read_names_the_scenes_it_clears_and_what_their_fences_took() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["03", "05"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 1, at(0, base));
+            preparing.fenced(scene);
+        }
+        preparing.work_done("03");
+        let cleared = preparing.healthy();
+        let cleared_names: Vec<&str> = cleared.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            cleared_names,
+            ["03"],
+            "only the scene whose fence signalled is cleared, and named"
+        );
+        assert!(
+            preparing.healthy().is_empty(),
+            "a second read has nothing left to clear, so logs nothing"
         );
     }
 

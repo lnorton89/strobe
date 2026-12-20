@@ -880,3 +880,12 @@ driver that is late even with one scene at a time, the prerender and the
 thumbnail pass with several suspects, a real GPU hang (the hang is injected: the
 fence is held back, the GPU is not stalled), and several scenes compiled in one
 frame at warm-up.
+
+### Words for a set-aside scene (D1120, 2026-12-20)
+
+A playlist with `STROBE_FAULT=lose-context-preparing:03-kaleido-tunnel=guilty`
+(debug log): cue 2 reads "skipped: its scene was set aside after the graphics
+context was lost while it was being prepared", the summary "3 scene(s)
+compiled, 0 failed to compile, 1 set aside after a lost context", and each
+healthy status read logs the scenes it clears with their fence times
+("01-aurora-gradient (3 ms)"). Nothing says it failed to compile or hung the GPU.
