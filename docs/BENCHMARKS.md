@@ -1469,6 +1469,22 @@ once. On the RX 580 (native, 1920x1080) ten banded runs had no frame over
 frame (260 to 405 ms, `pictures pending at finish: true`, in `finish`), as
 expected. The T480's spike is not reproduced here; its trace is owed.
 
+### Where the T480's frame-0 stall is not (G-10)
+
+The T480's trace (10 native runs) put the 505 ms in `glFinish` on frame 0 of
+two banded runs, before any staging call (the line says `stage -`), which is
+why those lines have no join, alloc or band entries: staging had not run, and
+the trace is not broken. The third spike was in the all-in-`finish` path
+(`finish` 27 ms, `glFinish` 490 ms), which is its upload draining as on the
+RX 580 (250 to 400 ms there) and expected. So the frame-0 stall is something
+queued before the loop: `--picture-load` now times, with a `glFinish` after each,
+`ScenePlayer::begin` for a scene with no picture (the program link alone) and
+for the picture scene, and prints them as the "set-up" line of each run. If
+the stall moves into a set-up figure, it is the driver's link or storage; if
+it stays on frame 0 with set-up near zero, it is not ours to queue (a clock
+state change: the spikes came with the 1.33 ms steady median, the slower GPU
+clock). RX 580: set-up is 0.6 to 15 ms with `glFinish` after it 0.0 ms.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and
