@@ -3,12 +3,15 @@
 //
 // SUBJECT. Four big bodies and six small droplets, all smooth-unioned into
 // one signed-distance field that lives inside a bounding sphere, so a ray
-// that misses the metal costs nothing. The look is the reflections: the
-// studio is an analytic environment (two softboxes, a few neon tubes, a hoop
-// light and a glossy floor, all in true black), evaluated in the reflected
-// direction with an edge width taken from the surface curvature, so a tube
-// stays crisp on a big body and melts to a smear on a tiny droplet instead of
-// crawling. At grazing angles a thin-film tint creeps in.
+// that misses the metal costs nothing. The metal is opaque: a perfect mirror
+// of a bright photographer's studio, analytic and evaluated in the reflected
+// direction (pale walls rising to a bright ceiling over a black glossy floor
+// with a hard horizon, softboxes, neon tubes, black flags that cut hard bars
+// through the reflection), with an edge width taken from the surface
+// curvature, so a tube stays crisp on a big body and melts to a smear on a
+// tiny droplet instead of crawling. Near the silhouette the reflection
+// eases toward a soft room tone so no thin dark or coloured outline forms.
+// The thin-film tint is off by default (`film`).
 //
 // MUSIC. Kicks push two springs that fling the droplets away from their
 // bodies and let them fall back, overshooting; bass sets the amplitude of
@@ -91,7 +94,7 @@ vec4 clockPass() {
     vec4 prev0 = texelFetch(clock, ivec2(0, 0), 0);
     vec4 prev1 = texelFetch(clock, ivec2(1, 0), 0);
     vec4 prev2 = texelFetch(clock, ivec2(2, 0), 0);
-    float bangCounter = slam; // DEVHOOK
+    float bangCounter = slam;
     float tgt = ceil(bangCounter - 0.02);
     int i = int(_xy.x);
     bool fresh = prev0.x <= 0.0;
@@ -158,6 +161,7 @@ float map(vec3 p) {
         if (j < gNd) { d = smin(d, length(p - gD[j].xyz) - gD[j].w, 0.11); }
     }
     d = mix(d, length(p) - gRh, gSph);
+    if (quality < 0.3) { return d; }
     float w = sin(10.0 * dot(p, gW1) - gPh) + 0.6 * sin(6.5 * dot(p, gW2) - 0.8 * gPh + 1.3);
     return d + gAmp * w;
 }
@@ -178,38 +182,34 @@ float lbox(vec2 ae, vec2 c, vec2 hb, float ang, float rad, float w) {
 
 vec3 studio(vec3 d, float w) {
     d.xz = rot(gYaw) * d.xz;
-    float below = smoothstep(0.0, 0.05 + w, -d.y);
-    float dy = d.y;
-    d.y = abs(d.y);
-    vec2 ae = vec2(atan(d.x, d.z), asin(clamp(d.y, 0.0, 1.0)));
-    // Walls, ceiling and floor all glow a little, in the lights' colours, so
-    // every part of the metal reflects something and none of it goes flat black.
-    float wash = 0.5 + 0.5 * cos(ae.x + 0.6);
-    vec3 wall = gFill * wash + gTubeA * (1.0 - wash) * 0.8 + gKey * 0.25;
-    wall = mix(vec3(0.50, 0.55, 0.66), wall, 0.32);
-    vec3 c = vec3(0.010) + wall * (0.08 + 0.26 * exp(-ae.y * 2.6));
-    c += vec3(0.8, 0.85, 1.0) * 0.30 * smoothstep(0.3, 1.2, ae.y);
-    c += gTubeB * 0.22 * exp(-dy * dy * 300.0);
-    // Big dim softboxes either side, and the brighter lights.
-    c += gKey * 0.55 * lbox(ae, vec2(-1.9, 0.35), vec2(0.55, 0.45), 0.0, 0.2, w * 2.0 + 0.08);
-    c += gFill * 0.50 * lbox(ae, vec2(1.8, 0.25), vec2(0.55, 0.50), 0.0, 0.2, w * 2.0 + 0.08);
-    c += gKey * 3.4 * lbox(ae, vec2(-0.85, 0.55), vec2(0.62, 0.28), 0.30, 0.10, w);
-    c += gKey * 1.2 * lbox(ae, vec2(0.30, 1.30), vec2(0.90, 0.30), 0.0, 0.2, w * 2.0 + 0.04);
-    c += gFill * 2.6 * lbox(ae, vec2(0.95, 0.22), vec2(0.22, 0.62), 0.0, 0.12, w);
-    c += gTubeA * 6.0 * lbox(ae, vec2(2.35, 0.35), vec2(0.028, 0.90), 0.0, 0.028, w + 0.01);
-    c += gTubeB * 5.0 * lbox(ae, vec2(-2.05, 0.45), vec2(0.70, 0.025), 0.8, 0.025, w + 0.01);
-    c += gTubeA * 4.0 * lbox(ae, vec2(0.15, 0.95), vec2(0.55, 0.03), 0.0, 0.03, w + 0.01);
-    c += gTubeB * 5.0 * lbox(ae, vec2(-0.30, 0.30), vec2(0.022, 0.50), 0.0, 0.022, w + 0.01);
-    c += gTubeA * 4.0 * lbox(ae, vec2(0.50, 0.10), vec2(0.45, 0.022), -0.15, 0.022, w + 0.01);
-    // The hoop light is broken into arcs of changing width, and soft.
-    vec3 hn = vec3(0.3154, 0.2703, 0.9099);
-    float hoop = abs(asin(clamp(dot(d, hn), -1.0, 1.0)));
-    float ha = atan(dot(d, vec3(0.9490, 0.0, -0.3154)), dot(d, vec3(-0.2460, 0.9628, -0.1100)));
-    float arc = max(0.0, 0.55 * sin(ha * 2.0 + 0.7) + 0.45 * sin(ha * 5.0 + 2.1));
-    float hw = 0.012 + 0.03 * arc;
-    c += gTubeB * 3.0 * arc * (1.0 - smoothstep(hw - w - 0.01, hw + w + 0.012, hoop));
-    // The floor: the same room, dimmer and tinted, brightest at the horizon.
-    return c * mix(1.0, 0.55, below);
+    float el = asin(clamp(d.y, -1.0, 1.0));
+    float az = atan(d.x, d.z);
+    vec2 ae = vec2(az, abs(el));
+    // A bright room: pale walls that brighten toward the ceiling over a dark,
+    // glossy floor, with a hard horizon between them. The metal reflects this
+    // everywhere, so no part of it is ever see-through dark.
+    float wall = smoothstep(-0.015 - w, 0.015 + w, el);
+    vec3 sky = mix(vec3(0.62, 0.66, 0.74), vec3(1.25, 1.28, 1.38), smoothstep(0.1, 1.1, el));
+    vec3 flo = vec3(0.012, 0.014, 0.020) + vec3(0.28, 0.30, 0.34) * exp(-pow(el * 4.5, 2.0));
+    vec3 c = mix(flo, sky, wall);
+    // A bright strip along the foot of the wall, the horizon's crisp line.
+    c += vec3(1.2, 1.25, 1.35) * (1.0 - smoothstep(0.004, 0.020 + w, abs(el - 0.035)));
+    // Big softboxes and strips, tinted by the palette.
+    c += gKey * 3.2 * lbox(ae, vec2(-1.0, 0.62), vec2(0.70, 0.34), 0.28, 0.10, w + 0.012);
+    c += gKey * 1.5 * lbox(ae, vec2(0.35, 1.18), vec2(1.00, 0.30), 0.0, 0.2, w * 2.0 + 0.02);
+    c += gFill * 2.6 * lbox(ae, vec2(1.25, 0.40), vec2(0.20, 0.60), 0.0, 0.12, w + 0.012);
+    c += gFill * 1.6 * lbox(ae, vec2(-2.45, 0.30), vec2(0.30, 0.55), 0.0, 0.12, w + 0.012);
+    // Neon tubes: thin and strong.
+    c += gTubeA * 5.0 * lbox(ae, vec2(2.35, 0.40), vec2(0.026, 0.85), 0.0, 0.026, w + 0.008);
+    c += gTubeB * 4.5 * lbox(ae, vec2(-1.85, 0.55), vec2(0.60, 0.022), 0.6, 0.022, w + 0.008);
+    c += gTubeA * 3.5 * lbox(ae, vec2(0.05, 0.92), vec2(0.50, 0.026), 0.0, 0.026, w + 0.008);
+    c += gTubeB * 4.0 * lbox(ae, vec2(0.62, 0.30), vec2(0.020, 0.45), 0.0, 0.020, w + 0.008);
+    // Black flags: dark panels that give the mirror its hard graphic bars.
+    float f1 = (1.0 - smoothstep(-w - 0.01, w + 0.01, abs(az - 0.00) - 0.16)) * smoothstep(-0.35, -0.2 + w, el) * (1.0 - smoothstep(0.65, 0.8 + w, el));
+    float f2 = (1.0 - smoothstep(-w - 0.01, w + 0.01, abs(az + 2.15) - 0.22)) * (1.0 - smoothstep(0.9, 1.0 + w, el));
+    float f3 = (1.0 - smoothstep(-w - 0.01, w + 0.01, abs(az - 2.30) - 0.12)) * (1.0 - smoothstep(0.7, 0.8 + w, el));
+    c *= 1.0 - 0.93 * max(f1, max(f2, f3));
+    return c;
 }
 
 // ------------------------------------------------------------- the picture
@@ -263,10 +263,10 @@ vec4 panel() {
     float calm = 1.0 - smoothstep(0.55, 1.0, g);
     gAmp = waveAmt * (0.006 + 0.020 * bass) * calm * (1.0 + 2.5 * smoothstep(0.0, 0.5, ar) * exp(-max(ar, 0.0)));
     gSph = smoothstep(0.55, 0.95, g);
-    gRh = 0.68 * massAmt;
+    gRh = 0.74 * massAmt;
     gW1 = normalize(vec3(0.8, 0.35, 0.5));
     gW2 = normalize(vec3(-0.4, 0.2, 0.9));
-    gNd = quality > 0.5 ? ND : 3;
+    gNd = quality > 0.5 ? ND : 2;
     for (int j = 0; j < NB; j++) { gB[j] = texelFetch(clock, ivec2(3 + j, 0), 0); }
     for (int j = 0; j < ND; j++) { gD[j] = texelFetch(clock, ivec2(3 + NB + j, 0), 0); }
 
@@ -308,6 +308,7 @@ vec4 panel() {
             tOut = max(tOut, bb + sqrt(dd));
         }
     }
+    bg += (gKey * 0.6 + gFill * 0.4) * 0.040 * exp(-pow((p0.y + 0.22) * 3.2, 2.0)) * (1.0 - 0.4 * abs(p0.x));
     vec3 col = bg;
     if (tOut > tIn) {
         float t = max(tIn, 0.0);
@@ -315,23 +316,28 @@ vec4 panel() {
         float tMin = t;
         float rMin = 1e3;
         bool hit = false;
+        float lastD = 1e3;
         int maxSteps = int(mix(12.0, 40.0, quality));
         for (int i = 0; i < 40; i++) {
             if (i >= maxSteps) { break; }
             float d = map(ro + rd * t);
+            lastD = d;
             float r = d / t;
             if (r < rMin) { rMin = r; tMin = t; }
             if (d < mix(0.0022, 0.0008, quality) * t) { hit = true; break; }
             t += d * mix(1.0, 0.85, quality);
             if (t > tEnd) { break; }
         }
+        // A ray that ran out of steps close to the metal is a hit, so a slow
+        // setting never slices a body at a grazing edge.
+        if (!hit && t <= tEnd && lastD < 0.06) { hit = true; }
         float f0 = 0.0;
         if (hit) { f0 = map(ro + rd * t); t += f0; }
         float cov = hit ? 1.0 : 1.0 - smoothstep(0.0, pxAng * 1.1, rMin);
         if (cov > 0.002) {
             float ts = hit ? t : tMin;
             vec3 p = ro + rd * ts;
-            float e = 0.016;
+            float e = clamp(ts * pxAng * 1.2, 0.003, 0.016);
             vec2 k = vec2(1.0, -1.0);
             float f1 = map(p + k.xyy * e);
             float f2 = map(p + k.yyx * e);
@@ -344,6 +350,7 @@ vec4 panel() {
             float nv = clamp(dot(n, -rd), 0.0, 1.0);
             vec3 r = reflect(rd, n);
             vec3 env = studio(r, min(w, 0.6));
+            env = mix(env, vec3(0.34, 0.35, 0.38), (1.0 - smoothstep(0.0, 0.22, nv)) * 0.55);
             // Crevices see other metal, not the studio.
             float ao = 1.0;
             if (quality > 0.3) {
@@ -360,7 +367,7 @@ vec4 panel() {
             float th = 0.22 + 1.7 * (1.0 - nv) + 0.25 * high + 0.08 * sin(p.x * 3.0 + T);
             vec3 filmc = 0.5 + 0.5 * cos(TAU * (th + vec3(0.0, 0.33, 0.67)));
             vec3 F = mix(gMetal, vec3(1.0), pow(1.0 - nv, 5.0) * 0.2);
-            F = mix(F, F * filmc * 1.7, clamp(film * 0.3, 0.0, 1.0));
+            F = mix(F, F * filmc * 1.7, clamp(film * 0.6, 0.0, 1.0));
             F = mix(F, filmc * 1.3, clamp(film * gr, 0.0, 1.0));
             vec3 shaded = env * F * ao;
             col = mix(bg, shaded, cov);

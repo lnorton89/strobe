@@ -6,7 +6,8 @@
   "DESCRIPTION": "A wet window at night with a city out of focus behind it: soft bokeh in a chosen palette (sodium amber, taxi red, cold teal), building windows, street lamps and cars crossing on every bar. Drops bead on the fogged glass, gather, run and leave clear trails, and each one holds a small, upside-down, much sharper picture of the city. Hats tap new beads onto the glass, bass makes the pane shiver, a car sweeps past on the bar. Hit suspend and the rain stops dead in mid-run, hangs while the lights bloom, then every drop climbs back up its own trail. Intimate and cinematic until the drop.",
   "PASSES": [
     { "TARGET": "clock", "WIDTH": 2, "HEIGHT": 1, "FLOAT": true, "DOUBLE_BUFFER": true, "WRAP": "clamp", "FILTER": "nearest", "FULL_PRECISION": true },
-    { "TARGET": "cityBuf", "WIDTH": "$WIDTH/2", "HEIGHT": "$HEIGHT/2", "FLOAT": true }
+    { "TARGET": "bokehBuf", "WIDTH": "$WIDTH/4", "HEIGHT": "$HEIGHT/4", "FLOAT": true },
+    { "TARGET": "cityBuf", "WIDTH": "$WIDTH/3", "HEIGHT": "$HEIGHT/3", "FLOAT": true }
   ],
   "CONTROLS": [
     { "NAME": "speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "How fast the drops run. At zero the rain hangs where it is.", "UI_GROUP": "motion" },
@@ -19,7 +20,7 @@
     { "NAME": "traffic", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Brightness of the car lights that sweep past on each bar. At zero the street is empty.", "UI_GROUP": "city" },
     { "NAME": "palette", "TYPE": "dropdown", "LABELS": ["Sodium and taxi", "Neon alley", "Blue hour", "Late bar"], "VALUES": [0, 1, 2, 3], "DEFAULT": 0, "DESCRIPTION": "The colours of the city: amber, red and teal; magenta, violet and cyan; cold blues; or deep reds and ambers.", "UI_GROUP": "color" },
     { "NAME": "brightness", "TYPE": "slider smooth", "MIN": 0.4, "MAX": 1.6, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Overall exposure.", "UI_GROUP": "color" },
-    { "NAME": "quality", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Drops the mist, the beads left in trails and the nearest discs for speed on a slow GPU.", "UI_GROUP": "audio" },
+    { "NAME": "quality", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Drops the mist, the small beads, the beads left in trails, the sharp street seen through the drops, the nearest bokeh and half the window rows for speed on a slow GPU.", "UI_GROUP": "audio" },
     { "NAME": "reactivity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "How strongly the music moves everything. At zero the scene ignores it.", "UI_GROUP": "audio" }
   ],
   "TAGS": ["2d", "rain", "window", "bokeh", "city", "cinematic", "audio-reactive", "dark"]
