@@ -115,7 +115,7 @@ which runs Strobe's own player as WebAssembly.
 
 <!-- @compare-note -->
 
-Checked against Synesthesia 1.25.4. The README has the full table, every claim's source, and where Synesthesia is ahead.
+Synesthesia's column is from its own public pages and our tests of 1.25.4, checked 2026-12-19. The README has every source, what else Strobe does, and where Synesthesia is ahead.
 
 <!-- @compare-disclaimer -->
 

@@ -24,29 +24,54 @@ import { readScenes } from "@/lib/scenes";
 import { BADGES, DEFAULT_BRANCH, RELEASE_STAGE, REPO_URL } from "@/lib/site";
 
 /**
- * README.md's comparison table, the rows with a source. A row that only
- * says what Strobe does is left out here; the README lists those too.
+ * README.md's comparison table, trimmed to the rows that fit. Every row
+ * has its source there, checked 2026-12-19; so does where Synesthesia is ahead.
  */
 const COMPARISON = [
   [
     "Scene files",
     "SSF",
-    "The same .synScene folders, read as they are, so scenes move over at no cost",
+    "The same .synScene folders, read as they are",
   ],
   [
-    "OSC input",
-    "A Pro-licence feature, off on the free install (1.25.4)",
-    "In the one build, off until you switch it on",
+    "Platforms",
+    "macOS and Windows",
+    "Windows is the target; Linux builds; macOS not yet",
   ],
   [
-    "MIDI mappings",
-    "Internal identifiers with no export (1.25.4)",
-    "Plain JSON in show-control.json",
+    "Price",
+    "Free with a watermark; Standard $199, Pro $399, one-time",
+    "Free source-available; run it for pay, do not sell it",
   ],
   [
-    "A show with no audio input",
-    "No mute and no \"none\" device (1.25.4)",
-    "A synthetic or ambient source, and an automatic synthetic fallback",
+    "OSC",
+    "Pro only",
+    "In the one build",
+  ],
+  [
+    "MIDI",
+    "Mappable, with feedback and pickup mode; no mapping export in 1.25.4",
+    "Mappable, with feedback and soft takeover; plain JSON mappings",
+  ],
+  [
+    "Spout, Syphon, NDI",
+    "Spout and Syphon output in Standard; NDI in Pro",
+    "Spout and NDI, in and out, in the one build",
+  ],
+  [
+    "Shadertoy",
+    "Imports a pasted URL",
+    "Imports from the shader's page, with live audio",
+  ],
+  [
+    "Playlists",
+    "A countdown per entry",
+    "Inherited settings, a tag generator, bar lengths, a time-of-day anchor",
+  ],
+  [
+    "Scene changes",
+    "Crossfade or fade to black",
+    "Cut, crossfade, fade through black, custom GLSL, a staged fader",
   ],
 ] as const;
 

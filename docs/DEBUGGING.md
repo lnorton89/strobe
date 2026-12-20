@@ -178,7 +178,7 @@ perf: 59.9 fps over 60 s, 0 late of 3594 frames, worst gap 17.9 ms, gpu 2.10 ms,
   mean of each part: making the context current, egui's layout, egui's GL
   paint, and the buffer swap. A part near one refresh period (16.7 ms at
   60 Hz) is a wait for a vertical blank, and each such wait makes an output
-  frame late (TORNADO T11, T12).
+  frame late (GTX 1080 Ti desktop).
   The count drops to about 120 a minute while the fullscreen output covers
   the control window ("control window covered" in the log).
   **unpainted** counts the redraws the event loop ran because Windows sent
@@ -264,7 +264,7 @@ host from before D567 has no feed: the viewer goes without the strip, and
    one asked for, the attempt fails and says so ("asked ANGLE for Vulkan,
    and it started on another backend"). `angle-vulkan` needs
    `vulkan-1.dll` beside `strobe.exe`: an earlier ANGLE (Electron 38's) did not start on
-   the loader an NVIDIA driver installs in System32 (TORNADO, 2026-10-26).
+   the loader an NVIDIA driver installs in System32 (GTX 1080 Ti desktop, 2026-10-26).
 3. Check the context line: robust or not, and what
    `reset_status` said after a failure.
 4. A GPU timing line says whether adaptive resolution can work on this

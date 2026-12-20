@@ -56,7 +56,7 @@ Source-available, Windows first, with Linux building and running too.
   drive it from MIDI and OSC, or from a phone or another Strobe over the LAN
   (opt-in, trusted networks only).
 - **VR, Spout and NDI.** An experimental OpenXR output (screen, dome, sphere,
-  immersive; run on a Vive Pro, built from source), and the finished picture
+  immersive; tried on one headset, a Vive Pro; built from source), and the finished picture
   shared by Spout and NDI.
 - **A browser `/play`.** [Strobe's own player compiled to wasm](https://strobe.lnorton89.workers.dev),
   as a Shadertoy-style sandbox on WebGL2.
@@ -73,33 +73,34 @@ section links the document that goes deeper.
 
 ### The library and the staged deck
 
-![The Library: thumbnails of every scene, a staged scene above the grid, and its mix on the live preview](docs/images/tour/deck.jpg)
+![Perform: the live picture with a staged scene mixed in at one half, and the staged strip with its fader, Take and Eject](docs/images/tour/deck.jpg)
 
-The rail on the left holds the views (Library, Controls, Import, Playlist,
-Editor, Mappings, Diagnostics, Settings). The panel on the right is always there:
-the live preview, frame rate, BPM, eight fav slots, and tabs for the playlist,
-controls, presets and the scene. The transport and **BLACKOUT** stay at the bottom
-whatever view is up, with the macro strip above them.
+The rail on the left holds the views (Library, Controls, Import, Playlist, Editor,
+Mappings, Diagnostics, Settings). Perform is the live preview with the transport and
+**BLACKOUT** at the bottom whatever view is up, and the macro strip above them.
 
-Click a card and the scene plays (it says PREPARING while it compiles, and if it
-fails the scene that was playing carries on, with the reason on the card).
-*Preview without loading* does something else: it **stages** the scene above the
-grid. The staged scene has a fader that mixes it into the output and a **Take**,
-with the same blend a manual change uses. The picture above is that fader at one
-half, `09-sdf-cathedral` live and `15-neon-ribbon-flow` staged. The mix works over a
-running playlist too, and a Take holds the staged scene over it while the
-playlist keeps running ([D974](docs/decisions/D974.md), [D975](docs/decisions/D975.md),
-[D977](docs/decisions/D977.md)). It is a cued next scene rather than an A/B deck:
-there is no second always-on renderer, and the staged slot is the same preview
-session the browser uses.
+Click a card in the Library and the scene plays (it says PREPARING while it compiles,
+and if it fails the scene that was playing carries on, with the reason on the card).
+*Preview without loading* does something else: it **stages** the scene. In Perform a
+strip appears under the picture with a LIVE-to-STAGED fader, a **Take** and an
+**Eject**, and the controls pane can point at the staged scene. The picture above is
+that fader at one half, `09-sdf-cathedral` live and `15-neon-ribbon-flow` staged,
+mixed with the blend a manual change uses. Over a running playlist the mix holds the
+staged scene while the playlist keeps running underneath
+([D974](docs/decisions/D974.md), [D975](docs/decisions/D975.md),
+[D977](docs/decisions/D977.md)). It is a cued next scene rather than an A/B deck: there
+is no second always-on renderer, and the staged slot is the same preview session the
+browser uses.
 
-> **In Strobe:** the staged scene mixes over a running playlist without stopping
-> it, and the controls pane can point at the staged scene to set it up before it
-> goes out ([D976](docs/decisions/D976.md)).
+> **In Synesthesia** ([FAQ](https://app.synesthesia.live/docs/faq/), checked 2026-12-19): a scene change is a crossfade or a fade to
+> black, chosen in Settings, with a mix duration. **In Strobe:** those two, a cut
+> and your own GLSL, plus a staged scene on a fader you can hold at any mix over a
+> running playlist, with the controls pane pointed at it to set it up before it goes
+> out ([D976](docs/decisions/D976.md)).
 
 ### Playlists and transitions
 
-![The Playlist pane: five cues with their transitions, one skipped because its scene failed to compile](docs/images/tour/playlist.jpg)
+![The Playlist pane with the example lobby playlist running: eleven cues in three sections, minute and bar lengths, crossfades, fade-through-black and a cut, and the live picture beside it](docs/images/tour/playlist.jpg)
 
 A playlist is a TOML file, and a cue that names only a scene is complete: its
 duration, how it advances and its transition come from its section, then from the
@@ -126,20 +127,23 @@ cues = [
 ]
 ```
 
-That is [`playlists/example.toml`](playlists/example.toml), trimmed. Transitions are a
+That is [`playlists/example.toml`](playlists/example.toml), trimmed. The picture runs the whole file with its `anchor` line removed, so it starts at once. Transitions are a
 cut, a crossfade, fade-through-black, or **your own GLSL** (the
 [transition demo](playlists/transition-demo.toml) wipes with
 [`wipe.glsl`](playlists/transitions/wipe.glsl)); a cue whose scene will not compile is
-skipped with a line in the log, as `ghost-scene` is in the picture. The **Generate**
+skipped with a line in the log. The countdown at the bottom right counts down with a
+minus sign (`-02:16`), and counts up with a plus when a cue has no length. The **Generate**
 card builds a section from scene `TAGS`, a length and a transition with a seed.
 Before a show starts every scene in it is compiled, the next one warms up off
 screen, and `resume.toml` puts a closed show back where it was (`--no-resume`
 starts from the top). The anchor holds the show until a time of day, so a lobby
 loop starts itself at 09:00.
 
-> **In Strobe:** settings are inherited down playlist, section and cue, durations
-> can be bar counts, a generator builds sections from tags, and a playlist can be
-> anchored to the wall clock.
+> **In Synesthesia:** playlists have a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)),
+> and OSC steps them ([OSC manual](https://app.synesthesia.live/docs/manual/osc.html), checked 2026-12-19).
+> **In Strobe:** the playlist is a text file whose settings inherit down playlist,
+> section and cue, durations can be bar counts, a generator builds sections from
+> tags, and a playlist can be anchored to a time of day.
 
 ### Controls, macros, MIDI and OSC
 
@@ -169,10 +173,12 @@ Not yet verified: no MIDI controller has been used with the app (backlog
 [P-04](docs/IMPLEMENTATION_BACKLOG.md)); the MIDI path is tested from recorded
 bytes, and learn is checked through OSC only.
 
-> **In Synesthesia 1.25.4:** MIDI mappings are stored as internal identifiers with
-> no export ([COMPATIBILITY.md](docs/COMPATIBILITY.md), [R23](docs/OPEN_QUESTIONS.md)),
-> so they cannot be copied to a second machine. **In Strobe:** they are plain JSON,
-> `show-control.json`.
+> **In Synesthesia:** MIDI is mappable with output to LED rings and a pickup mode
+> ([MIDI & OSC FAQ](https://app.synesthesia.live/docs/faq/midi_osc.html), checked 2026-12-19), and OSC needs the Pro licence ([licence FAQ](https://app.synesthesia.live/docs/faq/license.html)).
+> Its 1.25.4 mappings are internal identifiers with no export
+> ([COMPATIBILITY.md](docs/COMPATIBILITY.md), [R23](docs/OPEN_QUESTIONS.md)). **In
+> Strobe:** the same feedback and soft takeover, OSC in the one build, and mappings
+> that are plain JSON in `show-control.json`, so they copy to another machine.
 
 ### Generated controls
 
@@ -185,8 +191,6 @@ save them into the scene (the files they replace are backed up first) or into a
 copy. It also runs in the browser sandbox. A scripted scene is measured with its
 script running, and a scene it cannot measure is reported as that, rather than as
 "no controls" ([D995](docs/decisions/D995.md)).
-
-> **In Strobe:** a scene or import with no controls gets measured, reviewable ones.
 
 ### Shadertoy import
 
@@ -206,9 +210,12 @@ Honest limit: live import from Shadertoy's site is not yet verified end to end;
 the converter is tested against exported JSON. See
 [COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
-> **In Strobe:** Shadertoy shaders, multipass and with live audio, are imported
-> from the page. Importing is not part of the SSF format, and we have not checked
-> what Synesthesia offers for it.
+> **In Synesthesia:** a Shadertoy URL pasted into the Import tab is converted ([FAQ](https://app.synesthesia.live/docs/faq/), checked 2026-12-19);
+> since 1.24, audio channels are approximated with its spectrum texture, cubemaps work
+> and volume textures become noise ([1.24 changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)).
+> **In Strobe:** the shader is sent from its own page by a userscript, buffers A to D
+> become passes, the audio channel is your live sound, and the source and licence are
+> kept in the folder. Both are conversions, and both warn that some shaders need edits.
 
 ### The scene editor
 
@@ -231,8 +238,10 @@ networks only (it refuses a public address and runs without HTTPS unless you put
 your own proxy in front), and it has not yet been tried on real phones. The
 guide is in [USER_GUIDE.md](docs/USER_GUIDE.md#remote-control-from-a-phone).
 
-> **In Strobe:** a phone or another desktop can run the whole show over the LAN,
-> and a controller can watch a show machine's frame rate with `--watch-perf`.
+> **In Synesthesia:** the documentation describes control from outside through MIDI and
+> OSC ([manual](https://app.synesthesia.live/docs/manual/osc.html), checked 2026-12-19). **In Strobe:**
+> MIDI and OSC too, plus a phone page and desktop-to-desktop control that you approve on
+> the laptop, and `--watch-perf` to watch a show machine's frame rate.
 
 ### Outputs
 
@@ -250,8 +259,8 @@ settings, and a failed Spout or NDI sender is reopened rather than ending the sh
 - **VR.** `--vr screen|dome|sphere|immersive` through OpenXR: the picture on a curved
   screen, over you as a dome, all round you, or, for the five scenes written for
   it, drawn per eye from where each eye is. It is experimental, built from source
-  with the `vr` feature, and has run on a Vive Pro under SteamVR; the 90 Hz
-  measurements are not yet taken ([VR.md](docs/VR.md)).
+  with the `vr` feature, and has been tried on one headset, a Vive Pro under SteamVR, and
+  no other, and the 90 Hz measurements are not yet taken ([VR.md](docs/VR.md)).
 - **Projector power.** PJLink with a Panasonic NTCONTROL fallback from
   Settings > Projectors, a phone page with a token, and a `pj` command, never
   sending a command mid-transition and waiting out a lamp's warm-up.
@@ -261,8 +270,11 @@ settings, and a failed Spout or NDI sender is reopened rather than ending the sh
   the Spout and NDI shows, and is not in the preview, the phone's picture or VR
   ([D964](docs/decisions/D964.md)). Not yet seen on a real projector.
 
-> **In Strobe:** Spout and NDI out, Spout and NDI in as scene media, VR output,
-> projector power and a test card are in the one build.
+> **In Synesthesia:** Spout and Syphon output come with Standard, NDI and OSC with Pro
+> ([licence FAQ](https://app.synesthesia.live/docs/faq/license.html), checked 2026-12-19); its site says video goes to and from other software
+> ([features](https://synesthesia.live/features)). **In Strobe:** Spout and NDI, in and
+> out, are in the one build, with a clean feed beside the show picture, projector power
+> and a test card.
 
 ### The browser sandbox
 
@@ -460,10 +472,14 @@ a decision with its reasons, and most have a test behind them.
   minute after the first with flat memory and no runtime compiles (details under
   [Performance](#performance)).
 
+> **In Synesthesia:** the 1.24 changelog says a crash that only takes down the
+> interface tries to recover and relaunch without restarting the app
+> ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html), checked 2026-12-19),
+> and its troubleshooting page covers a corrupt settings file, black scenes and low
+> frame rates ([page](https://app.synesthesia.live/docs/faq/troubleshooting.html)).
 > **In Strobe:** a runaway script is interrupted, a failed edit keeps the last good
-> scene up, an ANGLE fallback exists for a broken GL driver, a GPU reset is recovered
-> on both backends, and a closed or crashed show resumes. These are Strobe's own
-> behaviours; we have not tested Synesthesia against any of them.
+> scene up, a GPU reset is recovered on both backends, ANGLE stands in for a broken GL
+> driver, and a closed or crashed show resumes.
 
 ## Performance
 
@@ -479,8 +495,8 @@ the newest measurement of each scene on each machine (60 fps needs under 16.7 ms
 | RX 580 | 04-voronoi-glass | 1920x1080 | 0.65 ms |
 | RX 580 | 09-sdf-cathedral | 1920x1080 | 3.18 ms |
 | RX 580 | 10-volume-clouds | 1920x1080 | 12.87 ms |
-| Ryzen 3 3200U, Vega 3 (venue mini-PC) | 05-domain-warp | 1920x1080 | 9.96 ms |
-| Ryzen 3 3200U, Vega 3 (venue mini-PC) | 14-electric-bloom | 1920x1080 | 18.74 ms |
+| Ryzen 3 3200U, Vega 3 mini PC | 05-domain-warp | 1920x1080 | 9.96 ms |
+| Ryzen 3 3200U, Vega 3 mini PC | 14-electric-bloom | 1920x1080 | 18.74 ms |
 | ThinkPad T480, UHD 620 | 19-vr-orbital-nebula | 1280x720 | 15.58 ms |
 | ThinkPad T480, UHD 620 | 09-sdf-cathedral | 1280x720 | 18.75 ms |
 | ThinkPad T480, UHD 620 | 10-volume-clouds | 1280x720 | 70.18 ms (33.6 ms at its cheapest settings) |
@@ -616,37 +632,47 @@ reopen it. Some of the more interesting:
 ## Strobe and Synesthesia
 
 Synesthesia is the behavioural reference for the scene format, the controls and the
-meta stage, and Strobe was checked against its 1.25.4 install where a claim needed
-it. This table says only what the repository has evidence for; "not compared" means
-we did not look, not that Synesthesia lacks it.
+meta stage. Strobe is independent and not affiliated with it. The right-hand column is
+what Strobe does; the left is from Synesthesia's own pages (the
+[FAQ](https://app.synesthesia.live/docs/faq/), [features](https://synesthesia.live/features),
+[pricing](https://synesthesia.live/pricing), [changelogs](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html))
+and from our tests of its 1.25.4 install, all checked 2026-12-19. Prices and editions change; its pricing page is
+the authority.
 
-| | Synesthesia 1.25.4 | Strobe |
+| | Synesthesia | Strobe |
 |---|---|---|
-| Scene files | SSF | The same `.synScene` folders, read as they are, so your scenes move over at no cost ([COMPATIBILITY.md](docs/COMPATIBILITY.md)). Strobe adds optional keys of its own; we have not tested such scenes in Synesthesia |
-| OSC input | A Pro-licence feature, off on the free install ([AMD.md](docs/hardware/AMD.md), task A6) | In the one build, off until you switch it on |
-| MIDI mappings | Internal identifiers with no export ([COMPATIBILITY.md](docs/COMPATIBILITY.md), [R23](docs/OPEN_QUESTIONS.md)) | Plain JSON in `show-control.json` |
-| A show with no audio input | No mute and no "none" device ([T480.md](docs/hardware/T480.md), 2026-12-02) | `--audio synthetic` or `ambient`, and an automatic synthetic fallback |
-| Shadertoy import | Not compared | From the page: multipass, live audio, source and licence kept |
-| Generated controls | Not compared | Measured, reviewable sliders for scenes that have none |
-| Playlists | Not compared | Inherited settings, tag-based generator, bar-length cues, wall-clock anchor |
-| A runaway script | Not compared | Interrupted within a 4 ms frame budget; the scene keeps rendering |
-| A broken GL driver | Not compared | ANGLE fallback on Direct3D 11, Vulkan or desktop GL |
-| A GPU reset | Not compared | Recovered on both backends, real resets on the RX 580 |
-| Staged scene over a playlist | Not compared | A fader and a Take |
-| Remotes, VR, Spout and NDI in and out, browser sandbox | Not compared | All in the build (phones and a headset only lightly tested) |
-| Linux | Not compared | Builds and runs on X11 and Wayland, on Mesa |
-| Source | Not compared | Source-available, readable, with its decisions |
+| Scene files | SSF | The same `.synScene` folders, read as they are, so your scenes move over at no cost ([COMPATIBILITY.md](docs/COMPATIBILITY.md)). Strobe adds optional keys of its own, not tested in Synesthesia |
+| Platforms | macOS 10.13 and Windows 10 or later; the FAQ names no other ([FAQ](https://app.synesthesia.live/docs/faq/)) | Windows is the target; Linux builds and runs on Mesa; macOS does not run yet |
+| Hardware | OpenGL 3.3 or later and a dedicated graphics card, with a GTX 1060 as the baseline it names ([FAQ](https://app.synesthesia.live/docs/faq/)) | OpenGL 3.3 floor, with ANGLE for a broken driver; measured on a UHD 620 laptop and a Ryzen 3 3200U mini PC, which run the lighter scenes and not the heaviest ([BENCHMARKS.md](docs/BENCHMARKS.md)) |
+| Price | Free with a watermark and no time limit; Standard $199 and Pro $399, one-time, 30-day online sync ([pricing](https://synesthesia.live/pricing), [licence FAQ](https://app.synesthesia.live/docs/faq/license.html)) | Free source-available (MIT with the Commons Clause): run it for pay, do not sell it ([LICENSE](LICENSE)) |
+| OSC | Pro only, input and output ([MIDI & OSC FAQ](https://app.synesthesia.live/docs/faq/midi_osc.html)); off on the free install ([RX 580 desktop log](docs/hardware/AMD.md)) | In the one build, off until you switch it on |
+| MIDI | Mappable, with LED feedback and pickup mode ([MIDI & OSC FAQ](https://app.synesthesia.live/docs/faq/midi_osc.html)); 1.25.4 mappings have no export ([COMPATIBILITY.md](docs/COMPATIBILITY.md), R23) | Mappable, with feedback and soft takeover; mappings are plain JSON you can copy |
+| Spout, Syphon, NDI | Spout and Syphon output in Standard; NDI in Pro ([licence FAQ](https://app.synesthesia.live/docs/faq/license.html)) | Spout and NDI, in and out, in the one build (NDI needs its runtime) |
+| Shadertoy | Imports a pasted URL, with audio inputs approximated since 1.24 ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)) | Imports from the shader's page, buffers A to D as passes, live audio |
+| Playlists | Yes, with a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)) | Inherited settings, a tag generator, bar-length cues and a time-of-day anchor |
+| Scene changes | Crossfade or fade to black ([FAQ](https://app.synesthesia.live/docs/faq/)) | Cut, crossfade, fade through black, custom GLSL, and a staged fader |
+| An interface crash | The 1.24 interface-only crashes try to relaunch themselves ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)) | A lost GL context or GPU reset is rebuilt; a frozen show restarts without the scene that caused it |
+| A show with no audio input | 1.25.4 has no mute and no "none" device ([T480.md](docs/hardware/T480.md), 2026-12-02) | `--audio synthetic` or `ambient`, and an automatic synthetic fallback |
 
-**Where Synesthesia is ahead.** It is a shipped commercial product, and Strobe is
-still for testing. It runs on macOS, which Strobe does not
-([GETTING_STARTED.md](docs/GETTING_STARTED.md)). It ships its own library of about 90
-scenes (87 in `release` on 1.25.4, plus a welcome scene) and has a marketplace, where
-Strobe ships 22 and its plan leaves a marketplace out of scope ([PLAN.md](docs/PLAN.md)).
-It is the reference for the meta controls, and Strobe's are rated Degraded against
-them; against its shipped thumbnails, of 17 scenes 3 drew the same, 8 close and 5
-different ([COMPATIBILITY.md](docs/COMPATIBILITY.md), task A6). Strobe has not yet
-been used with a MIDI controller, a phone or an HD 4000. Synesthesia's scenes stay
-under its EULA: Strobe reads your own install and never writes to it.
+**Also in Strobe.** Things Strobe does that we have no comparison for, so there is no
+Synesthesia column:
+
+- Generated controls for scenes and imports that have none, measured and reviewable.
+- A script interrupted within a 4 ms frame budget, so a runaway loop cannot freeze the show.
+- A phone page and desktop-to-desktop control, with approval on the laptop and a venue trust file.
+- An experimental OpenXR output: screen, dome, sphere and an immersive mode.
+- Projector power over PJLink, and a test card on Ctrl+T.
+- A browser sandbox, and `strobe-forge` to make a scene from a picture.
+- Resume after a crash, and a last good scene that stays up through a failed edit.
+
+**Where Synesthesia is ahead.** It is a shipped commercial product with support, and
+Strobe is still for testing. It runs on macOS, and ships 80 to 100 or more scenes with
+a marketplace of free and paid ones (its pages give both figures), where Strobe ships
+22 and has no marketplace. Its editor has a debugger, autocomplete and a built-in
+Lygia library. It is the reference for the meta controls, and Strobe's are rated
+Degraded against them: of 17 scenes compared with its thumbnails, 3 drew the same, 8
+close and 5 different ([COMPATIBILITY.md](docs/COMPATIBILITY.md)). Its scenes stay
+under its licence: Strobe reads your own install and never writes to it.
 
 ## Quick start
 
