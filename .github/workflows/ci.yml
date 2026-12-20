@@ -387,7 +387,12 @@ jobs:
       # (the dialect the ANGLE path speaks), with no display and no GPU,
       # and Xvfb for the `render` lane's window tests.
       - name: Install headless GL
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 xvfb libasound2-dev pkg-config
+        # The runner image lists Microsoft's package server too. Nothing here comes
+        # from it, and when it answers 403 `apt-get update` fails the job.
+        run: |
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libegl-mesa0 libgl1-mesa-dri libglx-mesa0 libxkbcommon-dev libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 xvfb libasound2-dev pkg-config
       # `check`: clippy, strobe-io without MIDI, the Windows cross-check.
       # `test`: with STROBE_REQUIRE_HEADLESS_GL, so a missing driver fails.
       # `render`: the app on Xvfb (two windows, one shared context, frames

@@ -6057,14 +6057,7 @@ impl Running {
             budget,
             left,
             || began.elapsed(),
-            || {
-                session.advance(
-                    thumbnails::DT,
-                    &mut self.audio,
-                    Default::default(),
-                    [0.0; 4],
-                )
-            },
+            || session.advance(thumbnails::DT, &mut self.audio, Default::default(), [0.0; 4]),
         );
         let left = left - drawn;
         if left > 0 {
