@@ -3563,3 +3563,59 @@ fn a_scene_primed_with_a_probe_frame_then_released_starts_like_a_fresh_one() -> 
     }
     Ok(())
 }
+
+#[test]
+fn a_build_in_steps_makes_the_same_player_one_unit_at_a_time() -> Result<()> {
+    // D1117: a host behind a playing scene advances the build with a budget
+    // so no frame waits for all of it; each program and each pass's targets
+    // is a step, and the picture is the one a single `finish` makes.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "a", "WIDTH": 8, "HEIGHT": 8, "FLOAT": true},
+        {"TARGET": "b", "DOUBLE_BUFFER": true}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return vec4(0.25); }\n\
+                      if (PASSINDEX == 1) { return texture(b, _uv) + vec4(0.125); }\n\
+                      return vec4(texture(b, _uv).rgb + texture(a, _uv).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut whole = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let mut pending = ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+        let mut steps = 0;
+        while !pending.advance(gl, &caps, Some(std::time::Duration::ZERO))? {
+            steps += 1;
+            anyhow::ensure!(steps < 100, "{api:?}: the build never finished");
+        }
+        // Three programs, the setup, then three passes' targets.
+        assert!(
+            steps >= 6,
+            "{api:?}: a zero budget runs one unit per call, got {steps} calls"
+        );
+        let mut stepped = pending.finish(gl, &caps)?;
+        for frame in 0..3 {
+            render_one(&mut whole, &controls, frame, false);
+            render_one(&mut stepped, &controls, frame, false);
+            assert_eq!(
+                whole.read_output(),
+                stepped.read_output(),
+                "{api:?}: frame {frame} of a stepped build is the whole build's"
+            );
+        }
+        // Dropped half-way, it frees what it made and leaves the context
+        // clean.
+        let mut half = ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+        for _ in 0..5 {
+            half.advance(gl, &caps, Some(std::time::Duration::ZERO))?;
+        }
+        drop(half);
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+    }
+    Ok(())
+}
