@@ -809,13 +809,16 @@ fn review(
     theme::card(theme).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let Some(written) = summary.written.as_ref() else {
-            ui.label(
-                egui::RichText::new(format!(
+            // Nothing could be measured is not the same finding as nothing
+            // that mattered (D995): say which, and offer only Dismiss.
+            let text = match summary.not_measured.as_deref() {
+                Some(why) => format!("Not measured: {why}"),
+                None => format!(
                     "No useful controls in {}: {} literal(s) measured, none moved the picture enough.",
                     summary.scene, summary.candidates
-                ))
-                .color(theme::rgb(theme.text)),
-            );
+                ),
+            };
+            ui.label(egui::RichText::new(text).color(theme::rgb(theme.text)));
             if widgets::button(ui, theme, None, "Dismiss").clicked() {
                 actions.push(Action::DismissGenerated);
             }
@@ -835,6 +838,13 @@ fn review(
             .strong()
             .color(theme::rgb(theme.text)),
         );
+        if let Some(why) = summary.not_measured.as_deref() {
+            ui.label(
+                egui::RichText::new(format!("Some literals were not measured: {why}"))
+                    .small()
+                    .color(theme::rgb(theme.text_muted)),
+            );
+        }
         let faithful = summary
             .fidelity
             .map_or_else(|| "not measured".to_owned(), |f| format!("{:.1}% off", f * 100.0));

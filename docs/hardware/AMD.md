@@ -657,7 +657,12 @@ after:  strobe --generate-controls <scene> --generate-library <scratch> --genera
   either way (`neon_city` 2 to 3, `deeper_v2` 8 to 7, and so on), as the
   script now moves what they draw.
 - Still none, 14 scenes: `pxl_sort_1` reports "not measured: the scene draws
-  black at the scoring frames"; `kaleidowhoa_man` is not a pure function of
+  black at the scoring frames". It is black in play too, not a probe gap: its
+  `scene.json` says "This scene only works if you have selected 'Media'", it
+  has no `MEDIA` of its own and its buffer feeds on the media picture, so with
+  no media chosen the picture is black in the app as well (the same family as
+  the seven black media scenes of I-05). The review now shows "Not measured:
+  <reason>" for it, with Dismiss only; `kaleidowhoa_man` is not a pure function of
   time; `equirectangular`, `primitiv_logik`, `raw_video`, `test_card` and
   `waterly` have 0 candidates; `PLUS`, `canvas`, `dark_twister`,
   `myoplasm`, `square_shoals`, `sun_set` and `thresholder` have 1 to 12
