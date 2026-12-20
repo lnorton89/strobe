@@ -97,6 +97,8 @@ impl Snap {
         self.polled = Some(now);
         let request = self.dir.join("snap.txt");
         let name = std::fs::read_to_string(&request).ok()?;
+        // Nothing to do if it cannot be removed: the request is then read
+        // again, and the capture is only overwritten.
         let _ = std::fs::remove_file(&request);
         let name = name.trim();
         // A bare file name, so a request cannot write outside the folder.

@@ -88,6 +88,17 @@ In the app at 1440x810: before, 52 to 56 fps at the lowest render scale (0.25),
 compiler keeps in scratch memory (D1085), not the amount of work; ANGLE on
 D3D11 was already 16.2 ms at 720p before the change and 15.7 after.
 
+### 2026-12-20: eight senders at once, five minutes (M-06, D1079)
+
+`release-fast`, 1280x720 shared size, scene 09, synthetic audio, the control window minimised, a list of eight senders (four Spout, four NDI; two of each carrying the full output and two the clean picture), each read by its own receiver process for 300 s. LIGHTNING, a shared machine: other sessions started builds during the run (up to five compiler or linker processes were seen), so the CPU figure is high; the rates and the memory are not affected.
+
+| | Result |
+|---|---|
+| Delivered by each of the eight receivers | 58.9 fps (17,671 to 17,676 frames) |
+| Strobe's CPU | 135% of one core (machine load 21 to 32%) |
+| Working set, start and end | 317 and 318 MB |
+| Private bytes, start and end | 857 and 858 MB |
+
 ### 2026-12-20: ANGLE's three backends on the RX 580 (LIGHTNING), the corpus, a 30-minute Vulkan soak, the NDI cap, and a verdict on Vulkan as a fallback (G-05, C-02, M-06)
 
 Machine: LIGHTNING (Windows 10, Radeon RX 580, driver 31.0.21925.1001).

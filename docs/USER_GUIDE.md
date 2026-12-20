@@ -250,9 +250,12 @@ Scenes react to sound through the default **recording** device.
   Notch and anything else that reads Spout) or **NDI** (the network: OBS,
   vMix, Resolume or NDI Studio Monitor on another computer), and has its
   own switch, **name** (what a receiver lists: type a new one and press
-  Enter), **picture** and, for NDI, **groups** and **frame rate**. **Add
-  Spout** and **Add NDI** put a new one at the end; **Remove** takes one out;
-  the switch turns one on or off while the show runs. The list is saved.
+  Enter) and **picture**, in one row; for NDI, **Groups and frame rate** are
+  folded under the row until set or opened. **Add Spout** and **Add NDI** put
+  a new one at the end; the cross takes one out; the switch turns one on or
+  off while the show runs. Changing the picture or the frame rate changes the
+  running sender without a receiver dropping out; a new name or group is a
+  different stream and starts it again. The list is saved.
   Two senders of one protocol cannot share a name (a receiver could not tell
   them apart), and Settings says so when you try.
 - **What goes out** depends on the sender's **picture**:
