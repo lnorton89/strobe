@@ -64,6 +64,10 @@ pub const DIR_FLAG: &str = "--link-helper-dir";
 /// The most a helper may be replaced in one run.
 pub const MAX_DEATHS: u32 = 4;
 
+/// How many times a background link may be ended to let a scene somebody
+/// asked for through. The next time it is deferred for the run (D1095).
+pub const MAX_CUTS: u8 = 2;
+
 /// How long the app waits on the helper before it builds the scene itself.
 /// An asked scene is built here at most this long after the helper stopped
 /// answering, and the scene that was playing keeps playing meanwhile, the
@@ -400,12 +404,30 @@ struct InFlight {
 
 struct Pending {
     request: Request,
-    reply: Reply,
+    /// Everybody who wants this program: equal keys share one link.
+    replies: Vec<Reply>,
     /// When it was asked for.
     queued: Instant,
+    /// How many times a background job was cut short to let an asked one
+    /// through (twice at most, then it is deferred).
+    cuts: u8,
     /// How many helpers have died while holding this job. The first death
     /// gives it to the next helper; the second refuses it.
     deaths: u8,
+}
+
+impl Pending {
+    /// Nobody wants the answer any more: every ticket was dropped.
+    fn cancelled(&self) -> bool {
+        self.replies.iter().all(Reply::cancelled)
+    }
+
+    /// Gives the answer to everybody waiting for it.
+    fn answer(self, answer: Answer) {
+        for reply in self.replies {
+            reply.send(answer);
+        }
+    }
 }
 
 struct Manager {
@@ -478,7 +500,7 @@ impl Manager {
             );
             self.end_helper();
             if let Some(f) = self.in_flight.take() {
-                f.pending.reply.send(Answer::TimedOut);
+                f.pending.answer(Answer::TimedOut);
             }
             // It was working, only slow: no death counts towards turning
             // it off.
@@ -488,17 +510,50 @@ impl Manager {
         let unwanted = self
             .in_flight
             .as_ref()
-            .is_some_and(|f| f.pending.reply.cancelled());
+            .is_some_and(|f| f.pending.cancelled());
         let waiting = self
             .asked
             .iter()
             .chain(self.background.iter())
-            .any(|p| !p.reply.cancelled() && p.queued.elapsed() > self.limits.abandoned);
+            .any(|p| !p.cancelled() && p.queued.elapsed() > self.limits.abandoned);
         if unwanted && waiting {
             log::info!("link helper: ending a link nobody wants any more; another is waiting");
             self.end_helper();
             // Its ticket is gone; nothing to tell and no death to count.
             self.in_flight = None;
+            self.pump();
+            return;
+        }
+        // A background job (the library's preparation) in flight while a
+        // scene somebody asked for waits: the performer's pick comes first.
+        let in_the_way = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.pending.request.background);
+        let asked_waiting = self
+            .asked
+            .iter()
+            .any(|p| !p.cancelled() && p.queued.elapsed() > self.limits.abandoned);
+        if in_the_way && asked_waiting {
+            log::info!(
+                "link helper: ending a background link so the scene somebody asked for goes next"
+            );
+            self.end_helper();
+            if let Some(mut flight) = self.in_flight.take() {
+                // The helper was working and nothing crashed: no death.
+                if flight.pending.cuts >= MAX_CUTS {
+                    log::info!(
+                        "link helper: {} was cut short {MAX_CUTS} times; too slow to prepare behind a show this run",
+                        flight.pending.request.key
+                    );
+                    flight.pending.answer(Answer::Deferred);
+                } else {
+                    flight.pending.cuts += 1;
+                    // Back of the background queue, behind what has not had
+                    // a turn.
+                    self.background.push_back(flight.pending);
+                }
+            }
             self.pump();
             return;
         }
@@ -522,10 +577,10 @@ impl Manager {
     /// it is built here).
     fn fail_everything_waiting(&mut self) {
         for pending in self.asked.drain(..).chain(self.background.drain(..)) {
-            pending.reply.send(Answer::Failed);
+            pending.answer(Answer::Failed);
         }
         if let Some(f) = self.in_flight.take() {
-            f.pending.reply.send(Answer::Failed);
+            f.pending.answer(Answer::Failed);
         }
     }
 
@@ -556,6 +611,12 @@ impl Manager {
             reply.send(Answer::Failed);
             return;
         }
+        // The same key is the same program (a hash of the driver and dialect,
+        // the vertex and the fragment source): one link serves every asker.
+        let Some(reply) = self.join(&request, reply) else {
+            self.pump();
+            return;
+        };
         let queue = if request.background {
             &mut self.background
         } else {
@@ -563,11 +624,50 @@ impl Manager {
         };
         queue.push_back(Pending {
             request,
-            reply,
+            replies: vec![reply],
             queued: Instant::now(),
+            cuts: 0,
             deaths: 0,
         });
         self.pump();
+    }
+
+    /// Hands `reply` to the job with the same key, in flight or queued, and
+    /// gives it back when there is no such job. Somebody asking for it
+    /// makes it an asked job: a queued background one moves to the front of
+    /// the asked queue's turn order (behind asked jobs already waiting), and
+    /// one in flight is no longer cut short for another asked job.
+    fn join(&mut self, request: &Request, reply: Reply) -> Option<Reply> {
+        let asking = !request.background;
+        let key = request.key.as_str();
+        if let Some(flight) = self
+            .in_flight
+            .as_mut()
+            .filter(|f| f.pending.request.key == key)
+        {
+            flight.pending.replies.push(reply);
+            if asking {
+                flight.pending.request.background = false;
+            }
+            return None;
+        }
+        if let Some(pending) = self.asked.iter_mut().find(|p| p.request.key == key) {
+            pending.replies.push(reply);
+            return None;
+        }
+        if let Some(at) = self.background.iter().position(|p| p.request.key == key) {
+            if asking {
+                if let Some(mut pending) = self.background.remove(at) {
+                    pending.replies.push(reply);
+                    pending.request.background = false;
+                    self.asked.push_back(pending);
+                }
+            } else if let Some(pending) = self.background.get_mut(at) {
+                pending.replies.push(reply);
+            }
+            return None;
+        }
+        Some(reply)
     }
 
     fn message(&mut self, id: u64, message: Up) {
@@ -602,7 +702,7 @@ impl Manager {
                         }
                         // A helper that answers is a working one.
                         self.deaths = 0;
-                        pending.reply.send(if stored {
+                        pending.answer(if stored {
                             Answer::Stored
                         } else {
                             Answer::Failed
@@ -646,9 +746,9 @@ impl Manager {
                     "link helper: two helpers died on {}; the load is refused",
                     pending.request.key
                 );
-                pending.reply.send(Answer::Refused);
+                pending.answer(Answer::Refused);
             } else if self.deaths > MAX_DEATHS {
-                pending.reply.send(Answer::Failed);
+                pending.answer(Answer::Failed);
             } else {
                 let queue = if pending.request.background {
                     &mut self.background
@@ -676,10 +776,10 @@ impl Manager {
             (conn.kill)();
         }
         if let Some(flight) = self.in_flight.take() {
-            flight.pending.reply.send(Answer::Failed);
+            flight.pending.answer(Answer::Failed);
         }
         for pending in self.asked.drain(..).chain(self.background.drain(..)) {
-            pending.reply.send(Answer::Failed);
+            pending.answer(Answer::Failed);
         }
     }
 
@@ -709,7 +809,7 @@ impl Manager {
             else {
                 return;
             };
-            if pending.reply.cancelled() {
+            if pending.cancelled() {
                 continue;
             }
             break pending;
@@ -735,7 +835,7 @@ impl Manager {
                 sent: None,
             });
         } else {
-            next.reply.send(Answer::Failed);
+            next.answer(Answer::Failed);
             self.crashed();
         }
     }
@@ -1558,6 +1658,192 @@ mod tests {
         // Releases the stand-in's wait so its thread ends.
         let _ = rig.gate.send(());
         Ok(())
+    }
+
+    /// Waits until the stand-in helpers have seen `count` jobs.
+    fn until_seen(rig: &Rig, count: usize) -> anyhow::Result<()> {
+        let began = Instant::now();
+        while rig.seen.lock().map(|s| s.len()).unwrap_or(0) < count {
+            anyhow::ensure!(
+                began.elapsed() < Duration::from_secs(10),
+                "the helper never saw {count} jobs"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    fn eager() -> Limits {
+        Limits {
+            linking: Duration::from_secs(60),
+            abandoned: Duration::from_millis(200),
+            ..quick()
+        }
+    }
+
+    #[test]
+    fn a_scene_somebody_asked_for_goes_before_a_background_link_in_the_way() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), eager());
+        let background = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        let began = Instant::now();
+        assert_eq!(
+            answer(host.submit(request("asked", false))),
+            Answer::Stored,
+            "the performer's pick is linked next"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "it did not wait behind the background link"
+        );
+        assert!(host.available(), "no death was counted");
+        // The background job went back in the queue and gets its turn
+        // again: two tokens, one for the helper that was ended.
+        rig.gate.send(())?;
+        rig.gate.send(())?;
+        assert_eq!(
+            answer(background),
+            Answer::Stored,
+            "and is linked after all, once nobody is waiting"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_background_link_cut_short_twice_is_deferred_not_built_here() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), eager());
+        let background = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        for (n, key) in ["first", "second"].into_iter().enumerate() {
+            assert_eq!(
+                answer(host.submit(request(key, false))),
+                Answer::Stored,
+                "{key} goes through"
+            );
+            // The requeued background job starts again behind it.
+            until_seen(&rig, 3 + 2 * n)?;
+        }
+        assert_eq!(
+            answer(host.submit(request("third", false))),
+            Answer::Stored,
+            "the third goes through too"
+        );
+        assert_eq!(
+            answer(background),
+            Answer::Deferred,
+            "cut short twice already: too slow for this run, so the preparation skips it"
+        );
+        assert!(host.available(), "and no death was ever counted");
+        Ok(())
+    }
+
+    fn seen(rig: &Rig) -> Vec<String> {
+        rig.seen.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn asking_for_the_scene_already_linking_in_the_background_shares_the_link() -> anyhow::Result<()>
+    {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), eager());
+        let background = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        let asked = host.submit(request("slow", false));
+        // Longer than an asked job may wait behind a background link: it
+        // is the same link, so nothing cuts it.
+        std::thread::sleep(Duration::from_millis(600));
+        rig.gate.send(())?;
+        assert_eq!(answer(asked), Answer::Stored, "the asker gets the answer");
+        assert_eq!(
+            answer(background),
+            Answer::Stored,
+            "and so does the library"
+        );
+        assert_eq!(seen(&rig), ["slow"], "one link, not three");
+        assert_eq!(
+            rig.connects.load(Ordering::SeqCst),
+            1,
+            "one helper, never ended"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn asking_for_a_queued_background_scene_moves_it_past_the_others() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), quick_wait());
+        let first = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        let other = host.submit(request("other", true));
+        let target = host.submit(request("target", true));
+        let asked = host.submit(request("target", false));
+        rig.gate.send(())?;
+        for (name, ticket) in [
+            ("first", first),
+            ("other", other),
+            ("target", target),
+            ("asked", asked),
+        ] {
+            assert_eq!(answer(ticket), Answer::Stored, "{name}");
+        }
+        assert_eq!(
+            seen(&rig),
+            ["slow", "target", "other"],
+            "the asked scene goes before the background one, once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_one_of_two_tickets_for_a_link_leaves_the_other_alive() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), quick_wait());
+        let blocker = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        let library = host.submit(request("target", true));
+        let asked = host.submit(request("target", false));
+        drop(library);
+        rig.gate.send(())?;
+        assert_eq!(answer(blocker), Answer::Stored, "the blocker");
+        assert_eq!(
+            answer(asked),
+            Answer::Stored,
+            "the other ticket still wanted it, so it was linked"
+        );
+        assert_eq!(seen(&rig), ["slow", "target"], "linked once");
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_somebody_asked_for_is_not_cut_for_another_asked_one() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), eager());
+        let library = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        let asked = host.submit(request("slow", false));
+        let other = host.submit(request("other", false));
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(
+            rig.connects.load(Ordering::SeqCst),
+            1,
+            "not cut: somebody wants it"
+        );
+        rig.gate.send(())?;
+        assert_eq!(answer(asked), Answer::Stored, "asked");
+        assert_eq!(answer(library), Answer::Stored, "library");
+        assert_eq!(answer(other), Answer::Stored, "the other, after it");
+        Ok(())
+    }
+
+    /// Nothing is ever cut or timed out in these.
+    fn quick_wait() -> Limits {
+        Limits {
+            linking: Duration::from_secs(60),
+            abandoned: Duration::from_secs(60),
+            ..quick()
+        }
     }
 
     #[test]

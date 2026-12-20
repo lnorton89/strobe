@@ -93,6 +93,13 @@ pub enum PlayerError {
     /// GL refused to allocate a resource.
     #[error("GL resource: {0}")]
     Resource(String),
+    /// The library's preparation behind a playing scene got no program from
+    /// the link helper (it was late, too slow, ended, or off) and does not
+    /// build one on the frame thread, where it would freeze the show. The
+    /// scene is not broken: it is skipped for this run and loads when asked
+    /// for. Never shown as a scene's own error.
+    #[error("{0}")]
+    Deferred(String),
 }
 
 /// How programs are built.
@@ -1589,9 +1596,28 @@ impl ScenePlayer {
 
     /// Renders every pass for one frame.
     pub fn render(&mut self, inputs: &FrameInputs<'_>) {
+        self.draw(inputs, false);
+    }
+
+    /// A frame that shades one pixel per pass whatever the pass's size, and
+    /// builds no mip levels: for priming a scene behind a show (D1097). The
+    /// driver still specialises each program for its target, which is what
+    /// a prime is for, but a pass with a literal 1920x1080 size costs a
+    /// pixel, not a frame of GPU time the playing scene's next frame would
+    /// wait for. What the targets hold afterwards is not a picture: the
+    /// caller releases them ([`Self::release_targets`]) before the scene
+    /// is shown.
+    pub fn render_probe(&mut self, inputs: &FrameInputs<'_>) {
+        self.draw(inputs, true);
+    }
+
+    fn draw(&mut self, inputs: &FrameInputs<'_>, probe: bool) {
         self.poll_media();
         let gl = self.gl.clone();
         gl.plain_state();
+        if probe {
+            gl.scissor_to_one_pixel();
+        }
         gl.bind_vertex_array(&self.vao);
         let last = self.passes.len().saturating_sub(1);
         let flush = self.caps.flush_between_passes;
@@ -1647,6 +1673,7 @@ impl ScenePlayer {
                     pass.current = 1 - pass.current;
                 }
                 if pass.mipmap
+                    && !probe
                     && let Some(target) = pass.targets.get(pass.current)
                 {
                     gl.generate_mipmaps(&target.texture);
@@ -1654,6 +1681,9 @@ impl ScenePlayer {
             }
         }
         tell_pass(None);
+        if probe {
+            gl.plain_state();
+        }
         gl.bind_framebuffer(None);
         if let Some(readback) = self.readback.as_mut() {
             readback.capture(&self.finals[self.final_current].fbo);
@@ -2496,6 +2526,10 @@ enum Build {
         ticket: Ticket,
         key: String,
         vertex_source: Rc<str>,
+        /// Asked for as the library's preparation, not by the performer: a
+        /// program the helper does not deliver is skipped, never built on
+        /// the frame thread behind a playing scene.
+        background: bool,
     },
 }
 
@@ -2557,6 +2591,7 @@ fn start_program(
                 ticket: gl.submit_link(key, vertex_source, &source),
                 key: key.clone(),
                 vertex_source: Rc::from(vertex_source),
+                background: gl.linking_in_background(),
             },
             None => {
                 return Err(refused(
@@ -2634,6 +2669,7 @@ fn finish_program(
             ticket,
             key,
             vertex_source,
+            background,
         } => {
             // The helper stored its binary under `key`: loaded here as any
             // cache hit. Anything else (no answer, a refused binary) is the
@@ -2645,11 +2681,16 @@ fn finish_program(
                     CacheLookup::Miss(_) | CacheLookup::Off => None,
                 },
                 Answer::Failed => None,
+                Answer::Deferred => None,
                 Answer::Refused => {
                     return Err(PlayerError::Program {
                         pass,
                         message: crate::helper::REFUSED.to_string(),
                     });
+                }
+                // Too slow to prepare behind a show is not a scene's fault.
+                Answer::TimedOut if background => {
+                    return Err(PlayerError::Deferred(crate::helper::TIMED_OUT.to_string()));
                 }
                 Answer::TimedOut => {
                     return Err(PlayerError::Program {
@@ -2660,6 +2701,11 @@ fn finish_program(
             };
             match from_helper {
                 Some(program) => program,
+                None if background => {
+                    return Err(PlayerError::Deferred(format!(
+                        "the link helper gave no program for pass {pass} ({key}); not built on the frame thread while a scene may be playing"
+                    )));
+                }
                 None => {
                     log::warn!(
                         "link helper gave no program for pass {pass} ({key}); building it on the frame thread"

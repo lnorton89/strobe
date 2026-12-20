@@ -182,21 +182,21 @@ pub const MIN_GAP: Duration = Duration::from_millis(50);
 /// output at 7 fps for the minute the library took.
 pub const DRAW_PER_STEP: u32 = 4;
 
-/// Whether the next scene may be compiled now (G-15, D994, D996).
+/// Whether the next scene may be compiled now (G-15, D994, D1095).
 /// `unthrottled` is true for a driver that compiles in the background
-/// itself, or when [`gate_lifted`]. Otherwise the library waits until no
-/// scene is playing, even with a link helper: the frame thread does not
-/// link, but a driver may still serialise a heavy link against the playing
-/// scene's draws (one 3.8 s stall was seen while a ten-pass scene was
-/// prepared behind a playing one, D996), and a hidden output does not help:
-/// the control window draws on the same thread. Scenes somebody asks for
-/// and a playlist's precompile use the worker whenever they like.
+/// itself, a link helper that is working (`Gl::links_off_thread`: the T480
+/// prepared 115 scenes behind a playing one in 45 to 48 s with no late frame
+/// in the second minute), or when [`gate_lifted`]. Otherwise the library
+/// waits until no scene is playing: a driver that links on the frame thread
+/// holds it for the whole link, and a hidden output does not help, the
+/// control window draws on the same thread. A helper that turns off during
+/// the run brings the gate back, since `links_off_thread` is false then.
 pub fn may_step(unthrottled: bool, scene_playing: bool) -> bool {
     unthrottled || !scene_playing
 }
 
 /// The variable that lifts the gate on preparing the library behind a
-/// playing scene when a link helper does the linking, for measurements.
+/// playing scene whatever the driver and the helper, for measurements.
 pub const BACKGROUND_LINKS_ENV: &str = "STROBE_BACKGROUND_LINKS";
 
 /// Whether [`BACKGROUND_LINKS_ENV`] is set to `1`.

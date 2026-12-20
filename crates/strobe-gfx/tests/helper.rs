@@ -497,3 +497,43 @@ fn a_link_that_never_ended_is_not_built_here_and_fails_the_load() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn the_librarys_preparation_never_builds_on_the_frame_thread_when_the_helper_gives_nothing()
+-> Result<()> {
+    for answer in [
+        Answer::Failed,
+        Answer::TimedOut,
+        Answer::Deferred,
+        Answer::Stored, // promised, and nothing stored
+    ] {
+        for api in BOTH {
+            let scratch = Scratch::new("background")?;
+            let Some(headless) = main_context(api, &scratch.0, std::rc::Rc::new(Fixed(answer)))?
+            else {
+                continue;
+            };
+            let gl = headless.gl();
+            let caps = Caps::from_info(gl.info());
+            let (compiles, links) = (gl.shader_compiles(), gl.program_links());
+            gl.link_in_background(true);
+            let error = build_and_render(gl, &caps, &folder(GOOD)?)
+                .err()
+                .ok_or_else(|| anyhow!("{api:?}/{answer:?}: nothing was built, so no scene"))?;
+            gl.link_in_background(false);
+            assert!(
+                matches!(
+                    error.downcast_ref::<strobe_gfx::PlayerError>(),
+                    Some(strobe_gfx::PlayerError::Deferred(_))
+                ),
+                "{api:?}/{answer:?}: skipped, not a broken scene, got {error}"
+            );
+            assert_eq!(
+                (gl.shader_compiles(), gl.program_links()),
+                (compiles, links),
+                "{api:?}/{answer:?}: nothing was compiled or linked on the frame thread"
+            );
+        }
+    }
+    Ok(())
+}

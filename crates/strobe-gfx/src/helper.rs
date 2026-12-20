@@ -70,6 +70,11 @@ pub enum Answer {
     /// tried again; and it is not built on the frame thread either, which
     /// would freeze the show for as long. The load fails.
     TimedOut,
+    /// A background job (the library's preparation) was cut short twice to
+    /// let a scene somebody asked for through: it is too slow to prepare
+    /// behind a show for this run. The preparation skips it, and does not
+    /// build it on the frame thread or mark the scene as broken.
+    Deferred,
 }
 
 /// A host's link helper.
