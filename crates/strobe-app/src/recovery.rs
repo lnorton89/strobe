@@ -854,6 +854,28 @@ pub enum Blame {
     Nobody,
 }
 
+/// The scene a recovery puts on the output when it does not load the one
+/// that was playing again (left out, quarantined or blamed as the
+/// culprit): the scene that was on the output before it in this run, one
+/// step back (D1114). `None` is black, as before.
+///
+/// - `playing_back` is whether the playing scene was loaded again.
+/// - `playlist` is whether a show was running: its clock decides what plays.
+/// - `earlier` is the scene replaced by the last load, if there was one.
+/// - `unusable` says whether a scene is left out, quarantined or failed.
+#[must_use]
+pub fn back_to(
+    playing_back: bool,
+    playlist: bool,
+    earlier: Option<&str>,
+    unusable: impl Fn(&str) -> bool,
+) -> Option<&str> {
+    if playing_back || playlist {
+        return None;
+    }
+    earlier.filter(|name| !unusable(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1741,5 +1763,59 @@ mod tests {
             culprits.blame(None, Some("aurora"), true, Some(ResetStatus::Innocent));
         }
         assert!(!culprits.left_out("aurora"), "a playing scene is not one");
+    }
+
+    fn fine(_: &str) -> bool {
+        false
+    }
+
+    #[test]
+    fn a_scene_that_does_not_come_back_gives_way_to_the_one_before_it() {
+        assert_eq!(
+            back_to(false, false, Some("aurora"), fine),
+            Some("aurora"),
+            "the scene on the output before it comes back"
+        );
+    }
+
+    #[test]
+    fn a_scene_that_is_loaded_again_leaves_the_earlier_one_alone() {
+        assert_eq!(
+            back_to(true, false, Some("aurora"), fine),
+            None,
+            "the playing scene came back, so nothing else is loaded"
+        );
+    }
+
+    #[test]
+    fn a_playlist_decides_for_itself_what_plays() {
+        assert_eq!(
+            back_to(false, true, Some("aurora"), fine),
+            None,
+            "the show's clock chooses, not this rule"
+        );
+    }
+
+    #[test]
+    fn with_no_earlier_scene_the_output_stays_black() {
+        assert_eq!(
+            back_to(false, false, None, fine),
+            None,
+            "a start-up scene or a restored session has none before it"
+        );
+    }
+
+    #[test]
+    fn an_earlier_scene_that_is_out_or_failed_is_not_loaded() {
+        assert_eq!(
+            back_to(false, false, Some("aurora"), |name| name == "aurora"),
+            None,
+            "left out, quarantined or failed: black, as before"
+        );
+        assert_eq!(
+            back_to(false, false, Some("aurora"), |name| name == "kaleido"),
+            Some("aurora"),
+            "only the earlier scene's own state counts"
+        );
     }
 }

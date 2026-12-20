@@ -225,6 +225,7 @@ pub fn context_rebuilt(
     elapsed_ms: u128,
     scene: Option<&str>,
     reloaded: bool,
+    back: Option<&str>,
 ) -> Failure {
     let mut failure = Failure::new(Subsystem::Context, "rebuild");
     if let Some(scene) = scene {
@@ -238,6 +239,10 @@ pub fn context_rebuilt(
         .message(&rebuild.cause)
         .action(match (scene, reloaded) {
             (Some(name), true) => format!("output recovered; {name} reloaded"),
+            (Some(name), false) if back.is_some() => format!(
+                "output recovered; {name} not loaded again, {} (the scene before it) is on the output instead",
+                back.unwrap_or_default()
+            ),
             (Some(name), false) => {
                 format!("output recovered; {name} could not be reloaded, showing black")
             }
@@ -491,6 +496,7 @@ mod tests {
             412,
             Some("09-sdf"),
             true,
+            None,
         )
         .to_string();
         for needle in [
@@ -509,12 +515,19 @@ mod tests {
     #[test]
     fn a_recovery_without_a_scene_or_with_a_failed_reload_says_so() -> Result<()> {
         let rebuild = lost_after_three_frames(false);
-        let none = context_rebuilt(&rebuild, Backend::Native, 5, None, false).to_string();
+        let none = context_rebuilt(&rebuild, Backend::Native, 5, None, false, None).to_string();
         assert!(none.contains("no scene was playing"), "no scene:\n{none}");
-        let failed = context_rebuilt(&rebuild, Backend::Native, 5, Some("x"), false).to_string();
+        let failed =
+            context_rebuilt(&rebuild, Backend::Native, 5, Some("x"), false, None).to_string();
         assert!(
             failed.contains("could not be reloaded"),
             "failed:\n{failed}"
+        );
+        let back =
+            context_rebuilt(&rebuild, Backend::Native, 5, Some("x"), false, Some("w")).to_string();
+        assert!(
+            back.contains("w (the scene before it) is on the output instead"),
+            "back:\n{back}"
         );
         Ok(())
     }
