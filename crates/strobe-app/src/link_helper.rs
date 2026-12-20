@@ -36,7 +36,7 @@
 //!   once even if the main thread is inside a driver call. The host kills it
 //!   on drop and never waits for it.
 //! - **Failure:** anything but a stored binary (a crash, a hang past
-//!   [`HANG_LIMIT`], a refused link, a different driver) answers
+//!   [`Limits::hang`], a refused link, a different driver) answers
 //!   [`Answer::Failed`] and the scene is built on the frame thread, never
 //!   blamed for the helper. A helper that dies is replaced at most
 //!   [`MAX_RESTARTS`] times in a run, then it is off.
