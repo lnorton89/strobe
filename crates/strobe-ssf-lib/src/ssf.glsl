@@ -113,16 +113,27 @@ vec4 _hash44(vec4 p4) { p4 = fract(p4 * vec4(0.1031, 0.1030, 0.0973, 0.1099)); p
 // between `_rand` at the integers, in 2D a smoothstep between them, and in 3D
 // a permutation hash (the 289 polynomial) with smoothstep interpolation.
 
+// A shared corner must be one exact float whichever cell asks (D1088). With a
+// constant `vec2(1.0, 0.0)` a compiler may fold `dot(i + vec2(1.0, 0.0), k)`
+// into `dot(i, k) + k.x`, which rounds the corner differently in the two cells
+// beside it, and `_rand`'s x43758 turns that last bit into a step along the
+// cell edge (Intel's GL and Vulkan drivers, and AMD's D3D11 in one scene).
+// `one` is 1.0 for any scene time there can be, but the compiler cannot see
+// it, so it adds it first: `i + one` is exact below 2^24, and the neighbour's
+// `floor` gives the same float.
+
 float _noise(float x) {
     float i = floor(x);
-    return mix(_rand(i), _rand(i + 1.0), fract(x));
+    float one = step(-1.0e30, TIME);
+    return mix(_rand(i), _rand(i + one), fract(x));
 }
 
 float _noise(vec2 x) {
     vec2 i = floor(x);
+    float one = step(-1.0e30, TIME);
     vec2 u = smoothstep(vec2(0.0), vec2(1.0), fract(x));
-    return mix(mix(_rand(i), _rand(i + vec2(1.0, 0.0)), u.x),
-               mix(_rand(i + vec2(0.0, 1.0)), _rand(i + vec2(1.0, 1.0)), u.x), u.y);
+    return mix(mix(_rand(i), _rand(i + vec2(one, 0.0)), u.x),
+               mix(_rand(i + vec2(0.0, one)), _rand(i + vec2(one, one)), u.x), u.y);
 }
 
 vec4 strobe_mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }

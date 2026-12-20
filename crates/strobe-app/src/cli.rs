@@ -102,6 +102,13 @@ pub struct Cli {
     /// says (D542): each scene compiles when it is first loaded.
     #[arg(long)]
     pub no_prerender: bool,
+    /// Queue the thumbnail pass at start, as the library's "Make
+    /// thumbnails" button does (D547, D939, D996): a picture for every scene
+    /// of a writable folder that has none. For measuring the pass's cost to
+    /// the frame loop with a `perf:` log, and for refreshing a library
+    /// without opening the browser.
+    #[arg(long)]
+    pub make_thumbnails: bool,
     /// Scene to load at start: a folder name, or a unique prefix of one.
     /// The library folder's own scenes are found before Synesthesia's.
     #[arg(long)]
@@ -316,6 +323,13 @@ pub struct Cli {
     /// The worker adds to authored controls.
     #[arg(long, hide = true, requires = "generate_controls")]
     pub generate_merge: bool,
+    /// Run as the link helper (G-15, D996) for this backend, `native` or
+    /// `angle`: the app starts itself this way. Not for people.
+    #[arg(long, value_name = "BACKEND", hide = true)]
+    pub link_helper: Option<String>,
+    /// The link helper's program cache folder.
+    #[arg(long, value_name = "DIR", hide = true, requires = "link_helper")]
+    pub link_helper_dir: Option<PathBuf>,
     /// Search text to put in the scene browser at launch.
     #[arg(long, value_name = "TEXT")]
     pub browser_query: Option<String>,
@@ -1120,6 +1134,19 @@ mod tests {
         assert!(
             host.remote && host.control.is_none(),
             "with --remote it is the host's, as in D288"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_thumbnail_pass_is_queued_at_start_only_when_asked() -> Result<()> {
+        assert!(
+            !Cli::try_parse_from(["strobe"])?.make_thumbnails,
+            "off by default"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe", "--make-thumbnails"])?.make_thumbnails,
+            "--make-thumbnails queues it"
         );
         Ok(())
     }

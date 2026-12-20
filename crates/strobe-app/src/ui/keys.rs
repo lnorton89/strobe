@@ -154,6 +154,16 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
         modal: modal_open,
     };
     let bindings = model.remote.bindings;
+    // One Esc does one thing, the innermost (D1090). egui lets go of a
+    // focused widget or text field on Esc before this runs, so the field is
+    // already gone when the press is read: an Esc that finds the keyboard
+    // gone from what had it last frame was that field's, and an Esc with a
+    // popup or a select list open is the popup's. Neither also goes back a
+    // view.
+    let esc_taken = std::mem::replace(&mut model.ui.widget_had_focus, focus.widget)
+        && !focus.widget
+        || egui::Popup::is_any_open(ctx)
+        || super::widgets::select_open(ctx);
     let mut commands: [Option<CommandId>; MAX_PER_FRAME] = [None; MAX_PER_FRAME];
     let mut count = 0;
     // Presses of keys that are no command, for the macros (D228). Their
@@ -188,7 +198,9 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
                 shift: modifiers.shift,
                 alt: modifiers.alt,
             };
-            let command = if *pressed {
+            let command = if *pressed && esc_taken && key == Key::Escape {
+                None
+            } else if *pressed {
                 dispatch_with(chord, focus, bindings)
             } else {
                 None
@@ -224,13 +236,45 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
     for command in commands.into_iter().flatten() {
         run(command, model, actions);
     }
-    if let Some(command) = hint {
-        let now = ctx.input(|i| i.time);
-        model.ui.swallowed_key = Some((command, now + HINT_SECONDS));
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(HINT_SECONDS));
-    }
+    track_hint(ctx, model, focus.widget, hint);
     if focus_lost {
         release_held_macros(model, actions);
+    }
+}
+
+/// Starts, keeps or ends the swallowed-key hint (D1090). It starts on the
+/// first cue key a keyboard-focused widget keeps, once for that widget (the
+/// arrows nudging a slider are not a mistake to flag on every press), and it
+/// ends as soon as no widget has the focus: Esc, a click or Tab away gave the
+/// show its keys back, so "went to the control you are on" would be false.
+fn track_hint(ctx: &Context, model: &mut Model<'_>, widget: bool, press: Option<CommandId>) {
+    let focused = ctx.memory(|m| m.focused());
+    let now = ctx.input(|i| i.time);
+    let before = (model.ui.swallowed_key, model.ui.swallowed_for);
+    let after = next_hint(before, widget, focused, press, now);
+    (model.ui.swallowed_key, model.ui.swallowed_for) = after;
+    if after.0 != before.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(HINT_SECONDS));
+    }
+}
+
+/// The hint state after a frame: `(hint and its end, the widget it was said
+/// for)`. Pure, so the rule is tested without a window.
+type HintState = (Option<(CommandId, f64)>, Option<egui::Id>);
+
+fn next_hint(
+    state: HintState,
+    widget: bool,
+    focused: Option<egui::Id>,
+    press: Option<CommandId>,
+    now: f64,
+) -> HintState {
+    if !widget {
+        return (None, None);
+    }
+    match press {
+        Some(command) if state.1 != focused => (Some((command, now + HINT_SECONDS)), focused),
+        Some(_) | None => state,
     }
 }
 
@@ -391,6 +435,40 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    #[test]
+    fn the_hint_is_said_once_per_focused_widget_and_ends_when_focus_goes() {
+        let slider = Some(egui::Id::unique("slider"));
+        let card = Some(egui::Id::unique("card"));
+        let none: HintState = (None, None);
+        let first = next_hint(none, true, slider, Some(CommandId::NextScene), 10.0);
+        assert_eq!(first.0, Some((CommandId::NextScene, 10.0 + HINT_SECONDS)));
+        let again = next_hint(first, true, slider, Some(CommandId::PrevScene), 11.0);
+        assert_eq!(
+            again, first,
+            "a second press on the same widget is not said again"
+        );
+        let late = next_hint(first, true, slider, Some(CommandId::NextScene), 99.0);
+        assert_eq!(late, first, "nor after the hint ran out");
+        let other = next_hint(first, true, card, Some(CommandId::ToggleHold), 12.0);
+        assert_eq!(
+            other.0,
+            Some((CommandId::ToggleHold, 12.0 + HINT_SECONDS)),
+            "another widget"
+        );
+        let quiet = next_hint(none, true, slider, None, 10.0);
+        assert_eq!(quiet, none, "no cue key, no hint");
+        let gone = next_hint(first, false, None, None, 11.0);
+        assert_eq!(
+            gone, none,
+            "Esc, a click or Tab away gives the keys back, so the hint ends"
+        );
+        let anew = next_hint(gone, true, slider, Some(CommandId::NextScene), 20.0);
+        assert!(
+            anew.0.is_some(),
+            "the same widget focused again is said again"
+        );
     }
 
     #[test]

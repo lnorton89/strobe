@@ -143,7 +143,7 @@ The rail, top to bottom, each a main view (D281):
 7. Diagnostics.
 8. Settings (at the bottom).
 
-A click shows that view; a click on the view shown keeps it. Esc closes the topmost pane but never the last main view, so the main view is always one the rail names (D479). There is no PLAY entry any more: the side panel has the preview, and `--no-panes` still gives the large one. Ctrl+K reaches every view, and every scene and preset, by name.
+A click shows that view; a click on the view shown keeps it. Esc does one thing, the innermost (a field or control with the keyboard, an open list), and only with none of those closes the topmost pane, but never the last main view, so the main view is always one the rail names (D479). There is no PLAY entry any more: the side panel has the preview, and `--no-panes` still gives the large one. Ctrl+K reaches every view, and every scene and preset, by name.
 
 Expanded rail: icon + word (D473). Below 1000 points: icon only. A short window scrolls the upper items and keeps Settings.
 

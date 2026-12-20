@@ -49,7 +49,8 @@ use strobe_gfx::{Api, Backend, GlChoice, Headless};
 /// The command-line flags that make a run a helper, not the show, and the
 /// name each gives its log (R-15). Helpers: they open no show, so their
 /// logs must not rotate the show's away.
-const HELPER_FLAGS: [(&str, &str); 10] = [
+const HELPER_FLAGS: [(&str, &str); 11] = [
+    ("--link-helper", "link-helper"),
     ("--screenshot", "screenshot"),
     ("--diagnose", "diagnose"),
     ("--diagnose-probe", "diagnose"),

@@ -798,6 +798,62 @@ mod tests {
     }
 
     #[test]
+    fn only_a_cue_key_a_focused_widget_kept_is_swallowed() {
+        let bindings = Bindings::default();
+        let on_widget = Focus {
+            widget: true,
+            ..FREE
+        };
+        for key in [Key::Right, Key::Left, Key::Space] {
+            let chord = Chord::plain(key);
+            let command = dispatch_with(chord, FREE, &bindings);
+            assert!(
+                command.is_some(),
+                "{key:?} is a cue key when nothing has focus"
+            );
+            assert_eq!(
+                swallowed(chord, on_widget, &bindings),
+                command,
+                "{key:?} on a widget"
+            );
+            assert_eq!(
+                swallowed(chord, FREE, &bindings),
+                None,
+                "{key:?} with nothing focused"
+            );
+            let typing = Focus {
+                text_edit: true,
+                widget: true,
+                ..FREE
+            };
+            assert_eq!(
+                swallowed(chord, typing, &bindings),
+                None,
+                "{key:?} typing is not swallowed"
+            );
+            let modal = Focus {
+                modal: true,
+                ..on_widget
+            };
+            assert_eq!(
+                swallowed(chord, modal, &bindings),
+                None,
+                "{key:?} in a modal"
+            );
+        }
+        assert_eq!(
+            swallowed(Chord::plain(Key::B), on_widget, &bindings),
+            None,
+            "blackout is never kept by a widget, so there is nothing to explain"
+        );
+        assert_eq!(
+            swallowed(Chord::plain(Key::Letter('Q')), on_widget, &bindings),
+            None,
+            "a key that is no command"
+        );
+    }
+
+    #[test]
     fn a_text_field_keeps_plain_keys_and_its_own_chords_but_not_the_rest() {
         let typing = Focus {
             text_edit: true,

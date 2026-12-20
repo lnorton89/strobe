@@ -42,6 +42,7 @@ use crate::gl::{
     CacheLookup, Format, Framebuffer, Gl, LinkFailure, Program, Sampling, Stage, Texture,
     VertexArray,
 };
+use crate::helper::{Answer, Ticket};
 use crate::media::Media;
 use crate::readback::FinalPassReader;
 use std::path::Path;
@@ -372,12 +373,19 @@ impl ScenePlayer {
         check_absolute_sizes(&def, texture_limit(caps))?;
 
         let vertex_src = assemble::vertex(caps.dialect);
-        let vertex = gl
-            .start_compile(Stage::Vertex, &vertex_src)
-            .map_err(|log| PlayerError::Program {
-                pass: 0,
-                message: format!("vertex: {log}"),
-            })?;
+        // With a link helper (G-15) a cache miss is linked in the helper,
+        // vertex stage and all; this thread compiles nothing then.
+        let vertex = if gl.has_link_helper() {
+            None
+        } else {
+            Some(
+                gl.start_compile(Stage::Vertex, &vertex_src)
+                    .map_err(|log| PlayerError::Program {
+                        pass: 0,
+                        message: format!("vertex: {log}"),
+                    })?,
+            )
+        };
 
         // Different source per pass means different programs: sharing one
         // is not an option, so `PASS_SOURCES` overrides the benchmark's
@@ -421,7 +429,7 @@ impl ScenePlayer {
             pass_program.push(started.len());
             started.push(start_program(
                 gl,
-                &vertex,
+                vertex.as_ref(),
                 &vertex_src,
                 source,
                 scene.shader_for(index).to_string(),
@@ -471,7 +479,9 @@ impl ScenePlayer {
         let extras = extras.as_slice();
         let finished = started
             .into_iter()
-            .map(|program| finish_program(gl, caps, &def, extras, &vertex, program).map(Rc::new))
+            .map(|program| {
+                finish_program(gl, caps, &def, extras, vertex.as_ref(), program).map(Rc::new)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let programs = pass_program
             .iter()
@@ -1964,7 +1974,7 @@ pub struct PendingPlayer {
     render_size: [i32; 2],
     options: Options,
     extras: Vec<(String, ExtraType)>,
-    vertex: crate::gl::Shader,
+    vertex: Option<crate::gl::Shader>,
     /// One per distinct program: one per pass, or one shared.
     started: Vec<Started>,
     /// Which of `started` each pass runs.
@@ -2228,7 +2238,7 @@ impl PendingPlayer {
             && self
                 .started
                 .iter()
-                .all(|started| gl.link_finished(&started.program))
+                .all(|started| started.build.finished(gl))
     }
 
     /// Sends the scene's decoded pictures to the GPU, at most about
@@ -2457,10 +2467,7 @@ impl PendingPlayer {
 /// One pass program handed to the driver, and what its errors are told in
 /// terms of.
 struct Started {
-    program: crate::gl::Program,
-    /// The fragment stage, compiled alongside; `None` for a program that
-    /// came from the program cache and was never compiled (G-14).
-    fragment: Option<crate::gl::Shader>,
+    build: Build,
     /// Where to keep the binary once the program links from source; `None`
     /// when the cache is off or this program came from it.
     store_key: Option<String>,
@@ -2473,11 +2480,41 @@ struct Started {
     pass: usize,
 }
 
+/// Where one pass program is being made.
+enum Build {
+    /// From the program cache: already linked (G-14).
+    Cached(crate::gl::Program),
+    /// Handed to the driver on this context, with the fragment stage kept
+    /// to read its log (D555).
+    Driver {
+        program: crate::gl::Program,
+        fragment: crate::gl::Shader,
+    },
+    /// Handed to the link helper (G-15), with what it takes to load the
+    /// binary it stores, or to build the program here if it fails.
+    Helper {
+        ticket: Ticket,
+        key: String,
+        vertex_source: Rc<str>,
+    },
+}
+
+impl Build {
+    /// Whether finishing it will not wait.
+    fn finished(&self, gl: &Gl) -> bool {
+        match self {
+            Self::Cached(_) => true,
+            Self::Driver { program, .. } => gl.link_finished(program),
+            Self::Helper { ticket, .. } => ticket.is_ready(),
+        }
+    }
+}
+
 /// Hands one pass program to the driver: its fragment shader is compiled
 /// and linked with `vertex`, and nothing waits for either (D555).
 fn start_program(
     gl: &Gl,
-    vertex: &crate::gl::Shader,
+    vertex: Option<&crate::gl::Shader>,
     vertex_source: &str,
     source: String,
     user_code: String,
@@ -2493,8 +2530,7 @@ fn start_program(
     let store_key = match gl.cached_program(vertex_source, &source) {
         CacheLookup::Hit(program) => {
             return Ok(Started {
-                program,
-                fragment: None,
+                build: Build::Cached(program),
                 store_key: None,
                 source,
                 user_code,
@@ -2505,13 +2541,32 @@ fn start_program(
         CacheLookup::Miss(key) => Some(key),
         CacheLookup::Off => None,
     };
-    let fragment = gl
-        .start_compile(Stage::Fragment, &source)
-        .map_err(refused)?;
-    let program = gl.start_link(vertex, &fragment).map_err(refused)?;
+    let build = match vertex {
+        Some(vertex) => {
+            let fragment = gl
+                .start_compile(Stage::Fragment, &source)
+                .map_err(refused)?;
+            let program = gl.start_link(vertex, &fragment).map_err(refused)?;
+            Build::Driver { program, fragment }
+        }
+        // A helper that is gone answers with a ticket that is lost at once,
+        // and the program is built on this thread in `finish`. Without a
+        // cache key there is nowhere for the helper to put the binary.
+        None => match &store_key {
+            Some(key) => Build::Helper {
+                ticket: gl.submit_link(key, vertex_source, &source),
+                key: key.clone(),
+                vertex_source: Rc::from(vertex_source),
+            },
+            None => {
+                return Err(refused(
+                    "the vertex stage was not built and there is no cache key".to_string(),
+                ));
+            }
+        },
+    };
     Ok(Started {
-        program,
-        fragment: Some(fragment),
+        build,
         store_key,
         source,
         user_code,
@@ -2526,49 +2581,102 @@ fn finish_program(
     caps: &Caps,
     def: &SceneDef,
     extras: &[(String, ExtraType)],
-    vertex: &crate::gl::Shader,
+    vertex: Option<&crate::gl::Shader>,
     started: Started,
 ) -> Result<Compiled, PlayerError> {
     let Started {
-        program,
-        fragment,
+        build,
         store_key,
         source,
         user_code,
         file,
         pass,
     } = started;
-    let program = match fragment {
+    let failed = |failure: LinkFailure| match failure {
+        LinkFailure::Fragment(log) => PlayerError::Program {
+            pass,
+            message: describe_log(
+                &log,
+                Fragment {
+                    source: &source,
+                    user_code: &user_code,
+                    file: &file,
+                },
+            ),
+        },
+        LinkFailure::Vertex(log) => PlayerError::Program {
+            pass,
+            message: format!("vertex: {log}"),
+        },
+        LinkFailure::Link(log) => PlayerError::Program {
+            pass,
+            message: format!("link: {log}"),
+        },
+    };
+    let program = match build {
         // From the program cache: already linked.
-        None => program,
-        Some(fragment) => {
-            let linked = gl.finish_link(program, vertex, &fragment);
-            let program = linked.map_err(|failure| match failure {
-                LinkFailure::Fragment(log) => PlayerError::Program {
+        Build::Cached(program) => program,
+        Build::Driver { program, fragment } => {
+            let Some(vertex) = vertex else {
+                return Err(PlayerError::Program {
                     pass,
-                    message: describe_log(
-                        &log,
-                        Fragment {
-                            source: &source,
-                            user_code: &user_code,
-                            file: &file,
-                        },
-                    ),
-                },
-                LinkFailure::Vertex(log) => PlayerError::Program {
-                    pass,
-                    message: format!("vertex: {log}"),
-                },
-                LinkFailure::Link(log) => PlayerError::Program {
-                    pass,
-                    message: format!("link: {log}"),
-                },
-            })?;
+                    message: "link: the vertex stage was not built".to_string(),
+                });
+            };
+            let program = gl.finish_link(program, vertex, &fragment).map_err(failed)?;
             drop(fragment);
             if let Some(key) = &store_key {
                 gl.store_program(key, &program);
             }
             program
+        }
+        Build::Helper {
+            ticket,
+            key,
+            vertex_source,
+        } => {
+            // The helper stored its binary under `key`: loaded here as any
+            // cache hit. Anything else (no answer, a refused binary) is the
+            // helper's trouble, never the scene's: build it here, and only a
+            // failure here is the scene's own.
+            let from_helper = match ticket.wait() {
+                Answer::Stored => match gl.cached_program(&vertex_source, &source) {
+                    CacheLookup::Hit(program) => Some(program),
+                    CacheLookup::Miss(_) | CacheLookup::Off => None,
+                },
+                Answer::Failed => None,
+                Answer::Refused => {
+                    return Err(PlayerError::Program {
+                        pass,
+                        message: crate::helper::REFUSED.to_string(),
+                    });
+                }
+                Answer::TimedOut => {
+                    return Err(PlayerError::Program {
+                        pass,
+                        message: crate::helper::TIMED_OUT.to_string(),
+                    });
+                }
+            };
+            match from_helper {
+                Some(program) => program,
+                None => {
+                    log::warn!(
+                        "link helper gave no program for pass {pass} ({key}); building it on the frame thread"
+                    );
+                    let vertex = gl
+                        .compile(Stage::Vertex, &vertex_source)
+                        .map_err(|log| failed(LinkFailure::Vertex(log)))?;
+                    let fragment = gl
+                        .compile(Stage::Fragment, &source)
+                        .map_err(|log| failed(LinkFailure::Fragment(log)))?;
+                    let program = gl
+                        .link(&vertex, &fragment)
+                        .map_err(|log| failed(LinkFailure::Link(log)))?;
+                    gl.store_program(&key, &program);
+                    program
+                }
+            }
         }
     };
     let loc = |name: &str| gl.uniform_location(&program, name);

@@ -51,6 +51,10 @@ pub struct ProgramCache {
     /// The driver's identity (vendor, renderer, version) and dialect: the
     /// part of every key that does not change while this context lives.
     driver: String,
+    /// The same driver's identity under the plain dialect, when this cache
+    /// is the helper's tagged one: the keys the presenting context's binaries
+    /// were stored under before the tag (D1058).
+    legacy_driver: Option<String>,
 }
 
 /// A program's binary as the driver gave it.
@@ -90,7 +94,32 @@ impl ProgramCache {
             dir,
             cap_bytes: DEFAULT_CAP_BYTES,
             driver: format!("{vendor}\u{1f}{renderer}\u{1f}{version}\u{1f}{dialect}"),
+            legacy_driver: None,
         }
+    }
+
+    /// Marks this cache as the tagged form of the one for `plain`'s
+    /// dialect: [`Self::retire_legacy`] then deletes what the plain one
+    /// stored for the same sources. Only this driver's own plain entries
+    /// are ever named, so another driver's files in the folder are safe.
+    #[must_use]
+    pub fn retiring(mut self, plain: &ProgramCache) -> Self {
+        self.legacy_driver = Some(plain.driver.clone());
+        self
+    }
+
+    /// Deletes the file the untagged cache would have stored for these
+    /// sources (a binary the presenting context made, the wrong origin on a
+    /// helper driver). A no-op for a cache that is not tagged, and when
+    /// there is no such file.
+    pub fn retire_legacy(&self, vertex: &str, fragment: &str) {
+        let Some(driver) = &self.legacy_driver else {
+            return;
+        };
+        let (a, b) = hash_parts(&[driver, vertex, fragment]);
+        // A file that is not there, or will not delete, is left as it is;
+        // the size cap prunes it in the end.
+        let _ = fs::remove_file(self.path(&format!("{a:016x}{b:016x}")));
     }
 
     /// Replaces the size cap.
@@ -282,6 +311,48 @@ mod tests {
             format: 0x1234,
             bytes: vec![fill; len],
         }
+    }
+
+    #[test]
+    fn a_tagged_cache_retires_its_own_drivers_plain_entries_and_no_others() -> Result<()> {
+        let scratch = Scratch::new("legacy");
+        let make = |renderer: &str, dialect: &str| {
+            ProgramCache::new(scratch.0.clone(), "v", renderer, "1", dialect)
+        };
+        let binary = Binary {
+            format: 1,
+            bytes: vec![1, 2, 3],
+        };
+        let plain = make("gpu", "Core33");
+        let other = make("other gpu", "Core33+helper");
+        let other_plain = make("other gpu", "Core33");
+        let tagged = make("gpu", "Core33+helper").retiring(&plain);
+        let (old, theirs, ours) = (
+            plain.key("v", "f"),
+            other_plain.key("v", "f"),
+            tagged.key("v", "f"),
+        );
+        assert!(plain.store(&old, &binary), "old entry stored");
+        assert!(
+            other_plain.store(&theirs, &binary),
+            "another driver's stored"
+        );
+        assert!(tagged.store(&ours, &binary), "the tagged entry stored");
+        assert!(
+            other.load(&other.key("v", "f")).is_none(),
+            "nothing for other"
+        );
+        tagged.retire_legacy("v", "f");
+        assert!(
+            plain.load(&old).is_none(),
+            "this driver's plain entry is gone"
+        );
+        assert!(
+            other_plain.load(&theirs).is_some(),
+            "another driver's entry, even for the same sources, stays"
+        );
+        assert!(tagged.load(&ours).is_some(), "the tagged entry stays");
+        Ok(())
     }
 
     #[test]
