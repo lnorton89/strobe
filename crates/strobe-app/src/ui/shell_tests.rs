@@ -946,6 +946,7 @@ fn sample_generated() -> crate::generate::Outcome {
             },
         ],
         suggestions: vec!["speed with syn_BassLevel: motion follows the low end".to_string()],
+        not_measured: None,
     })
 }
 

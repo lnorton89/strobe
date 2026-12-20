@@ -137,6 +137,10 @@ pub struct Report {
     /// The original's renders differ by more than the visibility threshold,
     /// so nothing could be measured and nothing was generated (D875).
     pub unstable: bool,
+    /// Why nothing could be measured, when that is the finding: the scene
+    /// draws black, or its script was not run or failed, so a candidate
+    /// reads "not scored" and not "dead".
+    pub not_measured: Option<String>,
     /// Every candidate found, in analysis order.
     pub candidates: Vec<CandidateReport>,
     /// The names of the controls written, in the order they are listed.
@@ -316,6 +320,9 @@ impl Report {
                 "not a pure function of time: renders of the original differ by {:.5}, so no control was generated",
                 self.noise
             );
+        }
+        if let Some(why) = &self.not_measured {
+            let _ = writeln!(out, "not measured: {why}");
         }
         let weak = count(&|v| matches!(v, Verdict::Weak { .. }));
         let limited = count(&|v| matches!(v, Verdict::QualityLimit { .. }));

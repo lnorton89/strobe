@@ -42,7 +42,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 pub use strobe_autocontrol::report::Kept;
-use strobe_autocontrol::{Options, authored_controls, generate, write_scene};
+use strobe_autocontrol::{Options, authored_controls, generate, generate_scripted, write_scene};
 use strobe_gfx::offscreen::{self, ContextMode, Request};
 use strobe_scene::SceneFolder;
 
@@ -80,6 +80,10 @@ pub struct Summary {
     pub kept: Vec<Kept>,
     /// Suggested audio pairings, one line each, for the review.
     pub suggestions: Vec<String>,
+    /// Why nothing could be measured, when that is the answer: the scene
+    /// draws black, or its script could not run (not "no control found").
+    #[serde(default)]
+    pub not_measured: Option<String>,
 }
 
 /// A worker's whole answer.
@@ -148,7 +152,15 @@ fn run_worker(args: &WorkerArgs) -> Result<Summary, String> {
         |why| log::info!("generate controls: {why}"),
         |gl, caps, context| {
             let line = format!("{context} | {}", caps.info.renderer);
-            generate(gl, caps, &folder, &options).map(|g| (g, line))
+            let made = match folder.script.as_deref().filter(|s| !s.trim().is_empty()) {
+                // The script runs for every probe, as a loaded scene runs it.
+                Some(source) => {
+                    let script = crate::generate_script::factory(source, &folder.def.title);
+                    generate_scripted(gl, caps, &folder, &options, script)
+                }
+                None => generate(gl, caps, &folder, &options),
+            };
+            made.map(|g| (g, line))
         },
     )
     .map_err(|e| format!("no GL context to measure with: {e}"))?
@@ -172,6 +184,7 @@ fn run_worker(args: &WorkerArgs) -> Result<Summary, String> {
         fidelity: report.fidelity,
         kept: report.kept_controls(),
         suggestions: report.suggestion_lines(),
+        not_measured: report.not_measured.clone(),
     })
 }
 
@@ -644,6 +657,7 @@ mod tests {
                 context: "float t = TIME * 0.5;".to_owned(),
             }],
             suggestions: vec!["speed with syn_BassLevel: bass drives motion".to_owned()],
+            not_measured: None,
         });
         let text = serde_json::to_string(&outcome)?;
         assert_eq!(
@@ -749,6 +763,7 @@ mod tests {
             fidelity: Some(0.0),
             kept: kept.clone(),
             suggestions: Vec::new(),
+            not_measured: None,
         };
         let proposed: Vec<Review> = kept.iter().map(Review::of).collect();
         assert_eq!(

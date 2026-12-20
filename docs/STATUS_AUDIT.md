@@ -863,7 +863,8 @@ they apply, and explicit supported, degraded or unsupported claims.
   faces upright and unmirrored, +Y overhead, nothing black; hardware/AMD.md).
   **Auto-controls on real scenes (I-03), same machine and day:** all 133 scenes
   of `scenes/`, `user-scenes/` and Synesthesia's install ran with no refusal
-  and no hang (495 controls kept in 113 scenes; hardware/AMD.md).
+  and no hang (495 controls kept in 113 scenes; hardware/AMD.md). A second sweep with
+  the script run while scoring and 30 frames for feedback scenes kept 519 in 119 (D995).
 - [x] Shadertoy acquisition (stage 2, D110-D117), against fakes. *Evidence:*
   `cargo test -p strobe-shadertoy` (REST, downloader, cache, pipeline and
   listener, with a loopback mock Shadertoy and no live site); under Xvfb

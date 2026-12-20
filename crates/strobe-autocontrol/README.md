@@ -199,6 +199,13 @@ IDs given here; a gap with no ID is by design, with its decision named.
   `--context window` on the T480's Intel UHD 620, native and ANGLE, where
   two runs were byte-identical and both backends kept the same controls
   ([`T480.md`](../../docs/hardware/T480.md), commit 855cd5d).
+- **A scene's script is run while it is measured** when the host gives the
+  engine a `ScriptFactory`, as the app's worker does; a scene whose script
+  cannot run, or that draws black, reports "not measured" and never "dead"
+  (by design, D995). The `strobe-autocontrol` command line has no script host, so for
+  a scripted scene it only reports the candidates it could not tell apart as
+  not measured; run the scene through `strobe --generate-controls` for the
+  full measurement.
 - **The app's review** (D202, D219, D246) keeps or drops each control,
   re-ranges a slider and renames a control; the kept controls are saved
   into the scene itself, with backups, or kept as a copy (D488). The

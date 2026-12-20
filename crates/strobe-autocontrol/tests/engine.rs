@@ -34,13 +34,14 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use strobe_autocontrol::generate::{
     Choice, GenerateError, Generated, Job, Options, Phase, authored_controls, generate,
-    rewrite_chosen,
+    generate_scripted, rewrite_chosen,
 };
 use strobe_autocontrol::output::write_scene;
 use strobe_autocontrol::report::Verdict;
-use strobe_autocontrol::score::{Rig, ScoreOptions, difference};
+use strobe_autocontrol::score::{Rig, ScoreOptions, ScriptFactory, ScriptFeed, difference};
 use strobe_autocontrol::source::Sources;
 use strobe_gfx::{Api, Caps, Headless};
 use strobe_scene::SceneFolder;
@@ -1149,6 +1150,154 @@ fn a_scripted_scene_compiles_with_the_uniforms_its_script_creates() -> Result<()
         !strobe_autocontrol::score::is_black(&drawn),
         "the rewritten scripted scene draws"
     );
+    Ok(())
+}
+
+/// A script that publishes `gain = 1`, standing in for strobe-script (which
+/// the engine cannot link, it builds for the browser): the host's job is to
+/// hand back the uniforms' values.
+struct FixedGain {
+    values: Vec<[f32; 4]>,
+    fault: bool,
+}
+
+impl ScriptFeed for FixedGain {
+    fn frame(
+        &mut self,
+        _time: f32,
+        _dt: f32,
+        _frame: u64,
+        _audio: &[f32],
+        _controls: &mut strobe_scene::control::ControlBank,
+    ) -> &[[f32; 4]] {
+        &self.values
+    }
+
+    fn faulted(&self) -> bool {
+        self.fault
+    }
+}
+
+/// A scene whose picture the script drives: a `gain` the script sets scales
+/// the tint, so with the script's uniform at zero the picture is black.
+fn gain_scene(base: &str) -> Result<SceneFolder> {
+    scene_from(
+        "gain",
+        &[
+            (
+                "script.js",
+                "function update(dt) { setUniform('gain', 1.0); }\n",
+            ),
+            (
+                "main.glsl",
+                &format!(
+                    "vec4 renderMain() {{\n\
+                     \x20   vec3 tint = vec3(0.9, 0.45, 0.2);\n\
+                     \x20   return vec4({base} + tint * gain * (0.5 + 0.5 * _uv.x), 1.0);\n\
+                     }}\n"
+                ),
+            ),
+        ],
+    )
+}
+
+fn kept_names(generated: &Generated) -> Vec<String> {
+    generated.report.kept.clone()
+}
+
+// I-03, LIGHTNING 2026-12-19: 11 scripted Synesthesia scenes kept nothing,
+// every candidate "dead", because scoring left the script's uniforms at zero.
+// With the script run, the picture it drives responds to a literal.
+#[test]
+fn a_script_driven_picture_is_measured_with_the_script_run() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let caps = Caps::from_info(gl.info());
+    let folder = gain_scene("vec3(0.0)")?;
+    let options = Options::default();
+
+    // Not run: the picture is black, so nothing is measured, and no
+    // candidate is called dead.
+    let unrun = generate(gl, &caps, &folder, &options)?;
+    assert!(
+        unrun.report.not_measured.is_some() && unrun.report.kept.is_empty(),
+        "an unrun script is not measured: {}",
+        unrun.report.detail()
+    );
+    assert!(
+        unrun
+            .report
+            .candidates
+            .iter()
+            .all(|c| c.verdict == Verdict::NotScored),
+        "not measured, never dead: {}",
+        unrun.report.detail()
+    );
+
+    // Run: the colour moves the picture.
+    let script: ScriptFactory = Rc::new(|_controls, _extras| {
+        Some(Box::new(FixedGain {
+            values: vec![[1.0, 0.0, 0.0, 0.0]],
+            fault: false,
+        }) as Box<dyn ScriptFeed>)
+    });
+    let run = generate_scripted(gl, &caps, &folder, &options, script)?;
+    assert!(
+        run.report.not_measured.is_none(),
+        "measured: {}",
+        run.report.detail()
+    );
+    assert!(
+        kept_names(&run).iter().any(|name| name.contains("color")),
+        "the tint became a control: {}",
+        run.report.detail()
+    );
+    Ok(())
+}
+
+// A script that cannot start, or that faults, leaves a lit picture whose
+// literals read dead only because the script did nothing.
+#[test]
+fn a_script_that_cannot_run_makes_dead_candidates_not_measured() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let caps = Caps::from_info(gl.info());
+    // A grey floor keeps the picture lit with the script's gain at zero.
+    let folder = gain_scene("vec3(0.3)")?;
+    let options = Options::default();
+    let cases: [(&str, ScriptFactory); 2] = [
+        ("cannot start", Rc::new(|_controls, _extras| None)),
+        (
+            "faults",
+            Rc::new(|_controls, _extras| {
+                Some(Box::new(FixedGain {
+                    values: Vec::new(),
+                    fault: true,
+                }) as Box<dyn ScriptFeed>)
+            }),
+        ),
+    ];
+    for (what, script) in cases {
+        let generated = generate_scripted(gl, &caps, &folder, &options, script)?;
+        assert!(
+            generated.report.not_measured.is_some(),
+            "{what}: says it was not measured: {}",
+            generated.report.detail()
+        );
+        assert!(
+            generated
+                .report
+                .candidates
+                .iter()
+                .all(|c| c.verdict != Verdict::Dead),
+            "{what}: nothing is called dead: {}",
+            generated.report.detail()
+        );
+    }
     Ok(())
 }
 

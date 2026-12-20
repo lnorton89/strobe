@@ -615,3 +615,55 @@ and the PNGs looked at. **Verdict: pass on both.**
 |---|---|
 | Cube map | `6 texture(s) found, 0 still missing`. The frame shows the magenta +Z wall on the left with its "UP" upright and unmirrored and the red +X wall on the right, the white top bands meeting the blue +Y ceiling above, as GL's cube rule puts them (the same picture as on the T480). Nothing black. Native and ANGLE frames look identical (the bytes differ by filtering only) |
 | Keyboard | `Image channel 1: keyboard input reads black (Strobe has no key feed, so every key reads as up (D553))` on import; the scene draws its all-keys-up gradient, and the native and ANGLE frames are byte-identical |
+
+## Auto-controls: scripted and feedback scenes, before and after (2026-12-19, LIGHTNING, I-03, D995)
+
+Machine: LIGHTNING (Radeon RX 580, native GL 3.3 core), `release-fast`. The
+first sweep above left 20 of 133 scenes with no controls. Two causes were
+confirmed and fixed (D995), then the same 133 scenes were swept again.
+
+**Cause 1, scripted scenes.** Scoring declared a script's uniforms at zero and
+never ran `script.js`. Without the script, `thresholder` draws an entirely
+black baseline (`strobe-autocontrol thresholder --dry-run`: "the scene draws
+black, and its script was not run here"), and `molten`'s candidates all scored
+0.00000. With the script run for every probe (the app worker's
+`generate_script`, the load frame first, then a frame per rendered frame),
+`molten` keeps 6 controls instead of 0. The engine cannot link the script
+host (browser build, D558), so the command line `strobe-autocontrol` still
+runs no script: it now says "not measured" for those scenes instead of
+"dead". The full measurement is the app's worker.
+
+**Cause 2, feedback scenes.** `scenes/06-feedback-trails`' three candidates
+scored 0.00205, 0.00202 and 0.00137 at 10 frames, under the 0.003 threshold,
+because a trail has not built up. At 30 frames they score 0.0042, 0.0043 and
+0.0157, and all three are kept. A scene with a double-buffered pass or
+`syn_FinalPass` now renders 30 frames a probe.
+
+Sweeps (one scene at a time, nothing written into the libraries):
+
+```text
+before: strobe-autocontrol <scene> --dry-run --force-merge --context window --gl native
+after:  strobe --generate-controls <scene> --generate-library <scratch> --generate-report <json> --generate-merge
+```
+
+| | Scenes | With controls | Controls kept | Refused or failed | Slowest scene |
+|---|---:|---:|---:|---:|---:|
+| Before (no script run, 10 frames) | 133 | 113 | 495 | 0 | 31 s |
+| After (script run, 30 frames for history) | 133 | 119 | 519 | 0 | 23 s |
+
+- Recovered: `06-feedback-trails` (0 to 3), and the scripted `molten` (0 to
+  6), `entombed_silicon_dreams` (0 to 4), `hills_eels` (0 to 2), `circles5`
+  and `mandelbrot_decoration` (0 to 1 each). Other scenes moved by one control
+  either way (`neon_city` 2 to 3, `deeper_v2` 8 to 7, and so on), as the
+  script now moves what they draw.
+- Still none, 14 scenes: `pxl_sort_1` reports "not measured: the scene draws
+  black at the scoring frames"; `kaleidowhoa_man` is not a pure function of
+  time; `equirectangular`, `primitiv_logik`, `raw_video`, `test_card` and
+  `waterly` have 0 candidates; `PLUS`, `canvas`, `dark_twister`,
+  `myoplasm`, `square_shoals`, `sun_set` and `thresholder` have 1 to 12
+  candidates, all dead with the script running (video or media inputs, or
+  structural literals). Their scripts ran, so "dead" is the finding.
+- Not verified on this machine: the new GL tests in
+  `crates/strobe-autocontrol/tests/engine.rs` skip here (no headless EGL
+  device on Windows AMD); CI's Linux job runs them. The sweep above is the
+  real-GPU check.
