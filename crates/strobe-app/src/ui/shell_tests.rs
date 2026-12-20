@@ -81,6 +81,9 @@ const ZOOMED_SIZES: [(f32, f32); 6] = [
 /// One state of the app to draw.
 #[derive(Clone, Copy, Debug)]
 struct Scenario {
+    /// A screen reader sets the value bar of this name to this value once
+    /// the tree has been built (U-10, D999).
+    screen_reader_sets: Option<(&'static str, f64)>,
     name: &'static str,
     scenes: usize,
     playing: bool,
@@ -217,6 +220,7 @@ struct Scenario {
 }
 
 const BASE: Scenario = Scenario {
+    screen_reader_sets: None,
     name: "playing",
     scenes: 6,
     playing: true,
@@ -1173,6 +1177,8 @@ struct Drawn {
     textures: egui::TexturesDelta,
     /// Each widget keyboard focus landed on, in order (U-10).
     stops: Vec<Stop>,
+    /// The last pass's AccessKit tree, when it was on (U-10, D999).
+    tree: Option<egui::accesskit::TreeUpdate>,
     /// The heap allocations each frame's pass made on this thread (D800).
     allocations: Vec<u64>,
     /// How many of the live scene's controls sit off their defaults.
@@ -1547,10 +1553,33 @@ fn draw_events_with(
     let mut textures = egui::TexturesDelta::default();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(size.0, size.1));
     let mut stops: Vec<(egui::Id, Stop)> = Vec::new();
+    let mut tree = None;
     let mut last_focus = None;
     let mut allocations = Vec::with_capacity(frames.len());
-    for events in frames {
+    let mut set_sent = false;
+    for mut events in frames {
         actions.clear();
+        if let Some((bar, to)) = scenario.screen_reader_sets
+            && !set_sent
+            && let Some((id, _)) = tree
+                .as_ref()
+                .and_then(|tree: &egui::accesskit::TreeUpdate| {
+                    tree.nodes.iter().find(|(_, node)| {
+                        node.role() == egui::Role::Slider
+                            && node.label().is_some_and(|l| l.eq_ignore_ascii_case(bar))
+                    })
+                })
+        {
+            set_sent = true;
+            events.push(egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::SetValue,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: Some(egui::accesskit::ActionData::NumericValue(to)),
+                },
+            ));
+        }
         if let Some(entry) = scenario.focus_card.and_then(|i| library.entries.get(i)) {
             // The id the card registers (browser::card), so it holds the
             // keyboard focus as a Tab to it would leave it.
@@ -1779,6 +1808,7 @@ fn draw_events_with(
             ));
         }
         last_focus = focus;
+        tree = pass.accesskit.or(tree);
         shapes = pass.shapes;
         all_actions.extend(actions.iter().cloned());
     }
@@ -1799,6 +1829,7 @@ fn draw_events_with(
         main: ui_state.panes.shown_in(crate::workspace::Dock::Main),
         textures,
         stops: stops.into_iter().map(|(_, stop)| stop).collect(),
+        tree,
         allocations,
     })
 }
@@ -2639,6 +2670,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         main: None,
         textures,
         stops: Vec::new(),
+        tree: None,
         allocations: Vec::new(),
     })
 }
@@ -5569,5 +5601,152 @@ fn a_preset_off_its_look_shows_revert_and_it_recalls_the_preset() -> Result<()> 
         3,
     )?;
     assert!(!says(&steady, "Revert"), "no Revert while it matches");
+    Ok(())
+}
+
+// ------------------------------------------------- screen readers (U-10)
+
+/// Every node of `drawn`'s AccessKit tree as (role, name).
+fn tree_nodes(drawn: &Drawn) -> Result<Vec<(egui::Role, String)>> {
+    let tree = drawn
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+    Ok(tree
+        .nodes
+        .iter()
+        .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_string()))
+        .collect())
+}
+
+fn has_node(nodes: &[(egui::Role, String)], role: egui::Role, name: &str) -> bool {
+    nodes.iter().any(|(r, n)| *r == role && n == name)
+}
+
+#[test]
+fn the_performance_controls_reach_a_screen_reader_with_names_and_roles() -> Result<()> {
+    let drawn = draw_events_with(BASE, (1440.0, 900.0), vec![Vec::new(); 3], true)?;
+    let nodes = tree_nodes(&drawn)?;
+    for (role, name) in [
+        (egui::Role::Button, "Blackout"),
+        (egui::Role::Button, "Next scene in the library (Right)"),
+        (egui::Role::Button, "Previous scene in the library (Left)"),
+        (egui::Role::Button, "01-scene-0, playing"),
+        (egui::Role::Button, "02-scene-1"),
+        (egui::Role::Button, "More for 02-scene-1"),
+        (egui::Role::Button, "Favourite 02-scene-1"),
+        (egui::Role::ComboBox, "Sort by"),
+        (egui::Role::TextInput, "Search the library"),
+    ] {
+        assert!(
+            has_node(&nodes, role, name),
+            "no {role:?} named {name:?} in {nodes:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_value_bar_carries_its_value_and_range_and_takes_a_value_from_a_screen_reader() -> Result<()> {
+    let scenario = Scenario {
+        name: "controls",
+        panes: CONTROLS,
+        ..BASE
+    };
+    let first = draw_events_with(scenario, (1440.0, 900.0), vec![Vec::new(); 3], true)?;
+    let tree = first
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+    let (_, bar) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == egui::Role::Slider
+                && node
+                    .label()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("speed"))
+        })
+        .ok_or_else(|| anyhow::anyhow!("no value bar named speed"))?;
+    assert_eq!(bar.numeric_value(), Some(0.7_f32 as f64), "its value");
+    assert_eq!(
+        (bar.min_numeric_value(), bar.max_numeric_value()),
+        (Some(0.0), Some(2.0)),
+        "its range"
+    );
+    for action in [
+        egui::accesskit::Action::SetValue,
+        egui::accesskit::Action::Increment,
+        egui::accesskit::Action::Decrement,
+    ] {
+        assert!(bar.supports_action(action), "the bar offers {action:?}");
+    }
+    let moved = draw_events_with(
+        Scenario {
+            screen_reader_sets: Some(("speed", 1.5)),
+            ..scenario
+        },
+        (1440.0, 900.0),
+        vec![Vec::new(); 4],
+        true,
+    )?;
+    assert_eq!(
+        moved.live_modified,
+        first.live_modified + 1,
+        "SetValue from a screen reader moved the control off its default"
+    );
+    let tree = moved
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+    let value = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == egui::Role::Slider
+                && node
+                    .label()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("speed"))
+        })
+        .and_then(|(_, node)| node.numeric_value());
+    assert_eq!(
+        value,
+        Some(1.5),
+        "the bar now reads the value it was set to"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_deck_strip_is_named_for_a_screen_reader() -> Result<()> {
+    let scenario = Scenario {
+        name: "perform with a staged scene half in",
+        previewing: true,
+        deck_mix: 0.5,
+        panes: &[],
+        ..BASE
+    };
+    let drawn = draw_events_with(scenario, (1440.0, 900.0), vec![Vec::new(); 3], true)?;
+    let nodes = tree_nodes(&drawn)?;
+    for (role, name) in [
+        (egui::Role::Slider, "Mix the next scene"),
+        (egui::Role::Button, "Take"),
+        (egui::Role::Button, "Eject"),
+    ] {
+        assert!(
+            has_node(&nodes, role, name),
+            "no {role:?} named {name:?} in {nodes:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_frame_with_no_screen_reader_builds_no_tree() -> Result<()> {
+    let drawn = draw_events_with(BASE, (1440.0, 900.0), vec![Vec::new(); 3], false)?;
+    assert!(
+        drawn.tree.is_none(),
+        "AccessKit off must mean no tree is built"
+    );
     Ok(())
 }

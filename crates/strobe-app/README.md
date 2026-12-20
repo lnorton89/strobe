@@ -285,6 +285,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
   `--diagnose`; on the T480 also F11, the hidden output (Task 9) and the
   first Perform UI at 150% scaling (Task 12)
   ([`hardware/`](../../docs/hardware/)).
+- Screen readers: the AccessKit adapter is on for the control window
+  (D999), verified with UI Automation on LIGHTNING. Left: a pass with
+  Narrator or NVDA by a person, and VoiceOver and AT-SPI, which this
+  machine cannot run (backlog U-10).
 - T480 bug 1 (native `make_current` failing on `09-sdf-cathedral` at full
   scale) no longer reproduces under adaptive resolution, nor at a forced
   scale of 1.0 (Task 8). Context recovery (D66) is verified under Xvfb and

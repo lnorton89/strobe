@@ -317,6 +317,16 @@ pub fn bar(
             let delta = response.drag_delta().x / rect.width() * span;
             *value += if fine { delta * 0.1 } else { delta };
         }
+        match super::widgets::bar_request(ui, response.id) {
+            Some(super::widgets::BarRequest::Set(to)) => *value = to as f32,
+            Some(super::widgets::BarRequest::Up) => {
+                *value += nudge_size(egui::Modifiers::NONE) * span;
+            }
+            Some(super::widgets::BarRequest::Down) => {
+                *value -= nudge_size(egui::Modifiers::NONE) * span;
+            }
+            None => {}
+        }
         if response.has_focus() {
             let (step, modifiers) = ui.input(|i| {
                 let step = f32::from(i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::ArrowUp))
@@ -351,6 +361,14 @@ pub fn bar(
     let font = egui::TextStyle::Body.resolve(ui.style());
     paint_bar(ui, theme, &response, spec, *value, typing.is_none());
     super::widgets::describe_slider(&response, ui.is_enabled(), spec.label, f64::from(*value));
+    if usable {
+        super::widgets::declare_bar(
+            ui,
+            response.id,
+            (f64::from(min), f64::from(max)),
+            f64::from(nudge_size(egui::Modifiers::NONE) * span),
+        );
+    }
 
     if let Some(mut text) = typing {
         let field = Rect::from_min_max(
