@@ -486,12 +486,15 @@ impl ScenePlayer {
         pending.stage(gl, usize::MAX, true);
         lap.mark("staged uploads");
         let staged = pending.staged.take().unwrap_or_default();
-        let (render_size, requested, pinned, options) = (
-            pending.render_size,
-            pending.requested,
-            pending.pinned,
-            pending.options,
-        );
+        // A scene with a pinned size (D280) has final targets of that size
+        // even when parked at 1x1: a probe build makes them one texel too
+        // (D1119); `reallocate` builds the real ones before it is shown.
+        let render_size = if pending.probe_sizes {
+            [1, 1]
+        } else {
+            pending.render_size
+        };
+        let (requested, pinned, options) = (pending.requested, pending.pinned, pending.options);
         let def = pending.def.clone();
         let extras = pending.extras.as_slice();
         let programs = pending

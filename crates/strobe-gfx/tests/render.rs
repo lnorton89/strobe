@@ -3708,3 +3708,51 @@ fn a_probe_built_scene_holds_one_texel_targets_and_is_a_fresh_scene_once_realloc
     }
     Ok(())
 }
+
+#[test]
+fn a_pinned_scene_prepared_behind_a_show_has_one_texel_finals_too() -> Result<()> {
+    // D1119: a scene that fetches texels of a frame-sized pass is pinned to
+    // that size (D280), so its final targets are 64x48 even parked at 1x1.
+    // Prepared behind a show they are one texel as well, and showing the
+    // scene rebuilds them at the pinned size.
+    let json = r#"{ "WIDTH": 64, "HEIGHT": 48, "PASSES": [
+        {"TARGET": "grid", "WIDTH": 64, "HEIGHT": 48}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return vec4(0.25); }\n\
+                      return vec4(texelFetch(grid, ivec2(3, 3), 0).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let fresh = ScenePlayer::new(gl, &caps, &scene, [1, 1], Options::default())?;
+        assert_eq!(
+            fresh.read_output().len(),
+            64 * 48 * 4,
+            "{api:?}: the scene is pinned, so a fresh one parked at 1x1 is 64x48"
+        );
+        let mut pending = ScenePlayer::begin(gl, &caps, &scene, [1, 1], Options::default(), &[])?;
+        pending.probe_sizes();
+        pending.advance(gl, &caps, None)?;
+        let mut parked = pending.finish(gl, &caps)?;
+        assert_eq!(
+            parked.read_output().len(),
+            4,
+            "{api:?}: its final targets are one texel while it waits"
+        );
+        render_one(&mut parked, &controls, 0, true);
+        parked.release_targets();
+        parked.reallocate([32, 18])?;
+        assert_eq!(
+            parked.read_output().len(),
+            64 * 48 * 4,
+            "{api:?}: shown, it is at its pinned size again"
+        );
+    }
+    Ok(())
+}

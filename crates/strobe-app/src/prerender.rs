@@ -204,6 +204,18 @@ pub fn probe_sizes(scene_playing_visible: bool) -> bool {
     scene_playing_visible
 }
 
+/// Makes the prerender wait for the GPU after each prime and say how long
+/// it took, to tell the driver's work at a program's first draw from
+/// the frame thread's own (`STROBE_PRIME_FINISH=1`, a diagnostic: the wait
+/// is itself a stall).
+pub const PRIME_FINISH_ENV: &str = "STROBE_PRIME_FINISH";
+
+/// Whether [`PRIME_FINISH_ENV`] is set to `1`.
+pub fn prime_finish() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var(PRIME_FINISH_ENV).is_ok_and(|value| value == "1"))
+}
+
 /// The variable that lifts the gate on preparing the library behind a
 /// playing scene whatever the driver and the helper, for measurements.
 pub const BACKGROUND_LINKS_ENV: &str = "STROBE_BACKGROUND_LINKS";
