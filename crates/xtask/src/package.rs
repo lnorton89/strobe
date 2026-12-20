@@ -26,6 +26,8 @@
 //! - **the notices** are the generated file, not an empty one;
 //! - **the version resource** on `strobe.exe` names the version in the
 //!   zip's name, so Explorer's Properties says which build it is (D244);
+//! - **the icon**: `strobe.exe`'s resources hold the brand icon, an icon
+//!   group of all six sizes, read from the PE's resource directory (R-06);
 //! - **the symbols**: the `.pdb` in the symbols zip has the GUID the
 //!   program's CodeView record names, so a minidump from this program
 //!   symbolicates against it and against nothing else;
@@ -483,6 +485,23 @@ pub(crate) fn check(args: &CheckArgs, work: &Path) -> Result<Checked> {
         format!("strobe.exe's version resource says `{version}`, the package is {expected}"),
     );
 
+    // The executable carries the brand icon (R-06, D241): a group of icon
+    // images in its resources, which Explorer and the taskbar show. A build
+    // with no resource compiler would ship without one.
+    match icon_images(&exe) {
+        Ok((images, groups)) => note(
+            &mut checked,
+            groups >= 1 && images >= ICON_SIZES,
+            format!("strobe.exe carries its icon ({images} images in {groups} group)"),
+            format!(
+                "strobe.exe has {images} icon images in {groups} groups, the brand icon has {ICON_SIZES} sizes in one"
+            ),
+        ),
+        Err(error) => checked
+            .problems
+            .push(format!("strobe.exe's resources are unreadable: {error:#}")),
+    }
+
     // Every DLL the program imports directly is part of Windows or in the
     // package. One that is neither (the MSVC runtime, say) would make a
     // clean machine refuse to start it, which no test here would notice.
@@ -921,6 +940,63 @@ impl Pe {
     }
 }
 
+/// The sizes `assets/brand/icon.ico` holds (`cargo xtask brand`).
+const ICON_SIZES: usize = 6;
+
+/// How many icon images (`RT_ICON`) and icon groups (`RT_GROUP_ICON`) a PE
+/// file's resources hold, from the resource directory (the third data
+/// directory).
+fn icon_images(exe: &Path) -> Result<(usize, usize)> {
+    let image = Pe::read(exe)?;
+    let (rva, size) = image.directory(2)?;
+    if rva == 0 {
+        return Ok((0, 0));
+    }
+    let at = image
+        .file_offset(rva)?
+        .context("the resource directory is in no section")?;
+    let root = image
+        .bytes
+        .get(at..at + size)
+        .context("the resource directory is cut short")?;
+    count_icons(root)
+}
+
+/// [`icon_images`] over the resource section's bytes, which start at the
+/// root `IMAGE_RESOURCE_DIRECTORY` (16 bytes, then 8-byte entries of an id
+/// and an offset whose top bit marks a subdirectory).
+fn count_icons(root: &[u8]) -> Result<(usize, usize)> {
+    const RT_ICON: u32 = 3;
+    const RT_GROUP_ICON: u32 = 14;
+    let entries = |at: usize| -> Result<Vec<(u32, u32)>> {
+        let named = usize::from(u16_at(root, at + 12, "a resource directory")?);
+        let ids = usize::from(u16_at(root, at + 14, "a resource directory")?);
+        (0..named + ids)
+            .map(|i| {
+                let entry = at + 16 + i * 8;
+                Ok((
+                    u32_at(root, entry, "a resource entry")?,
+                    u32_at(root, entry + 4, "a resource entry")?,
+                ))
+            })
+            .collect()
+    };
+    let (mut images, mut groups) = (0, 0);
+    for (id, target) in entries(0)? {
+        if target & 0x8000_0000 == 0 {
+            continue;
+        }
+        let sub = usize::try_from(target & 0x7fff_ffff).context("offset does not fit")?;
+        let count = entries(sub)?.len();
+        match id {
+            RT_ICON => images = count,
+            RT_GROUP_ICON => groups = count,
+            _ => {}
+        }
+    }
+    Ok((images, groups))
+}
+
 /// The DLLs a PE file imports directly, from its import directory (the
 /// second data directory): one `IMAGE_IMPORT_DESCRIPTOR` of 20 bytes per
 /// DLL, its name's RVA at byte 12, ended by an all-zero descriptor.
@@ -1107,6 +1183,51 @@ mod tests {
             guid,
             "the PDB beside the program is its own"
         );
+        Ok(())
+    }
+
+    /// A resource section of two types, three `RT_ICON` images and one
+    /// `RT_GROUP_ICON`, built by hand.
+    #[test]
+    fn icons_are_counted_in_the_resource_directory() -> Result<()> {
+        fn directory(ids: &[(u32, u32)]) -> Vec<u8> {
+            let mut out = vec![0u8; 12];
+            out.extend(0u16.to_le_bytes());
+            out.extend(u16::try_from(ids.len()).unwrap_or(0).to_le_bytes());
+            for (id, target) in ids {
+                out.extend(id.to_le_bytes());
+                out.extend(target.to_le_bytes());
+            }
+            out
+        }
+        let sub = 0x8000_0000u32;
+        // The root: two entries, at 16 + 16 = 32 bytes. The RT_ICON
+        // directory at 32 (three entries), the group's at 32 + 40 = 72.
+        let mut bytes = directory(&[(3, sub | 32), (14, sub | 72)]);
+        bytes.extend(directory(&[(1, 0x100), (2, 0x110), (3, 0x120)]));
+        bytes.extend(directory(&[(1, 0x130)]));
+        assert_eq!(count_icons(&bytes)?, (3, 1), "three images, one group");
+        assert!(count_icons(&bytes[..10]).is_err(), "cut short is refused");
+        Ok(())
+    }
+
+    /// A program built in this checkout carries the brand icon, when one
+    /// has been built (R-06); with none, there is nothing to read.
+    #[test]
+    fn a_built_app_carries_its_icon() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        for profile in ["release", "release-fast"] {
+            let exe = root.join(profile).join("strobe.exe");
+            if !exe.is_file() {
+                continue;
+            }
+            let (images, groups) = icon_images(&exe)?;
+            assert!(
+                groups >= 1 && images >= ICON_SIZES,
+                "{} has {images} icon images in {groups} groups",
+                exe.display()
+            );
+        }
         Ok(())
     }
 

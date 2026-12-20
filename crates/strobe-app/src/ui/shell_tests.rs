@@ -5105,6 +5105,61 @@ fn the_cue_keys_work_after_a_click_on_a_slider() -> Result<()> {
     Ok(())
 }
 
+const KEY_HINT: &str = "gives the show its keys back";
+
+#[test]
+fn a_cue_key_a_focused_widget_keeps_says_so_and_runs_nothing() -> Result<()> {
+    // U-13: Tab onto a button or a slider, then Right: the widget keeps the
+    // key, and the operator is told why Next did nothing.
+    let frames = vec![
+        Vec::new(),
+        Vec::new(),
+        vec![press(egui::Key::Tab, egui::Modifiers::NONE)],
+        Vec::new(),
+        vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        Vec::new(),
+    ];
+    let drawn = draw_events(BASE, (1440.0, 900.0), frames)?;
+    assert!(
+        !drawn.all_actions.contains(&Action::NextScene),
+        "Right into a focused widget is not NextScene: {:?}",
+        drawn.all_actions
+    );
+    assert!(
+        texts(&drawn)
+            .iter()
+            .any(|(_, line, _)| line.contains(KEY_HINT)),
+        "the hint says how to get the keys back: {:?}",
+        texts(&drawn)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_arrows_in_a_text_field_show_no_hint() -> Result<()> {
+    let frames = vec![
+        vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+        Vec::new(),
+        vec![press(egui::Key::ArrowLeft, egui::Modifiers::NONE)],
+        vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        Vec::new(),
+    ];
+    let drawn = draw_events(BASE, (1440.0, 900.0), frames)?;
+    assert!(
+        !drawn.all_actions.contains(&Action::NextScene),
+        "the arrows in a field are the cursor's: {:?}",
+        drawn.all_actions
+    );
+    assert!(
+        texts(&drawn)
+            .iter()
+            .all(|(_, line, _)| !line.contains(KEY_HINT)),
+        "no hint while typing: {:?}",
+        texts(&drawn)
+    );
+    Ok(())
+}
+
 /// Whether any line of text drawn in the last frame reads `line`.
 fn says(drawn: &Drawn, line: &str) -> bool {
     texts(drawn).iter().any(|(_, text, _)| text == line)

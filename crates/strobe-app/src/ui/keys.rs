@@ -23,7 +23,7 @@
 //! those with the same table (`App::output_key`).
 
 use super::model::{Action, Model};
-use crate::commands::{Chord, CommandId, Focus, Key, dispatch_with};
+use crate::commands::{Bindings, Chord, CommandId, Focus, Key, dispatch_with};
 use crate::workspace::Pane;
 use egui::Context;
 
@@ -123,6 +123,28 @@ fn surrender_pointer_focus(ctx: &Context) {
     });
 }
 
+/// How long the hint stays up after a cue key was kept by a focused widget.
+const HINT_SECONDS: f64 = 4.0;
+
+/// The sentence for the banner while the hint is up, and the time it ends.
+pub fn swallowed_hint(
+    swallowed: Option<(CommandId, f64)>,
+    now: f64,
+    bindings: &Bindings,
+) -> Option<String> {
+    let (command, until) = swallowed?;
+    if now >= until {
+        return None;
+    }
+    let key = bindings
+        .chord(command)
+        .map_or_else(|| "That key".to_owned(), Chord::label);
+    Some(format!(
+        "{key} went to the control you are on, so {} did not run. Esc or a click on the preview gives the show its keys back.",
+        command.name().to_lowercase()
+    ))
+}
+
 /// Reads this frame's key presses and runs the commands they invoke.
 pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &mut Vec<Action>) {
     surrender_pointer_focus(ctx);
@@ -139,6 +161,8 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
     let mut loose_presses = 0;
     // The window lost focus this frame: no release may follow (D401).
     let mut focus_lost = false;
+    // A cue key a focused widget kept this frame (U-13).
+    let mut hint = None;
     ctx.input(|input| {
         for event in &input.events {
             if matches!(event, egui::Event::WindowFocused(false)) {
@@ -169,6 +193,12 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
             } else {
                 None
             };
+            if *pressed
+                && command.is_none()
+                && let Some(swallowed) = crate::commands::swallowed(chord, focus, bindings)
+            {
+                hint = Some(swallowed);
+            }
             if let Some(command) = command {
                 if let Some(slot) = commands.get_mut(count) {
                     *slot = Some(command);
@@ -193,6 +223,11 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
     });
     for command in commands.into_iter().flatten() {
         run(command, model, actions);
+    }
+    if let Some(command) = hint {
+        let now = ctx.input(|i| i.time);
+        model.ui.swallowed_key = Some((command, now + HINT_SECONDS));
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(HINT_SECONDS));
     }
     if focus_lost {
         release_held_macros(model, actions);

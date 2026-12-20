@@ -725,6 +725,21 @@ pub fn dispatch_with(chord: Chord, focus: Focus, bindings: &Bindings) -> Option<
     Some(command)
 }
 
+/// The cue command a press would have run if a focused widget had not kept
+/// its key (U-13): the one to name in the hint, so the operator knows why
+/// the press did nothing. Only a non-text widget (a slider, a card, a
+/// button, a select) says so: in a text field the arrows and Space are
+/// typing, and a hint on each would be noise.
+pub fn swallowed(chord: Chord, focus: Focus, bindings: &Bindings) -> Option<CommandId> {
+    if focus.modal || focus.text_edit || !focus.widget {
+        return None;
+    }
+    let command = CommandId::ALL
+        .into_iter()
+        .find(|c| bindings.chord(*c) == Some(chord))?;
+    command.yields_to_focused_widget().then_some(command)
+}
+
 /// The keys a text edit uses with the command modifier: select all, copy,
 /// paste, cut, undo, redo.
 const TEXT_EDIT_KEYS: [char; 6] = ['A', 'C', 'V', 'X', 'Z', 'Y'];

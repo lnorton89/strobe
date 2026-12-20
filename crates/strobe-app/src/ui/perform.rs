@@ -151,6 +151,13 @@ pub fn banners(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
             .ui
             .open_settings(super::settings::SettingsPage::Remote);
     }
+    let now = ui.input(|i| i.time);
+    if let Some(hint) =
+        super::keys::swallowed_hint(model.ui.swallowed_key, now, model.remote.bindings)
+    {
+        widgets::banner(ui, theme, Tone::Info, &hint, |_| {});
+        ui.add_space(SPACE_XS);
+    }
     if let Some(hint) = model.drop_hint {
         widgets::banner(ui, theme, Tone::Info, hint, |_| {});
         ui.add_space(SPACE_XS);
