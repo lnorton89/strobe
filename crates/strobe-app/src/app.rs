@@ -915,6 +915,8 @@ struct Running {
     actions: Vec<Action>,
 
     screenshot: Option<Screenshot>,
+    /// A live run's snapshot on request (`STROBE_SNAP_DIR`).
+    snap: Option<crate::screenshot::Snap>,
     output_frames: u64,
     start_time: f32,
     failure: Option<String>,
@@ -1597,6 +1599,7 @@ impl Running {
                 0.0
             },
             screenshot,
+            snap: crate::screenshot::Snap::from_env(),
             output_frames: 0,
             failure: None,
             recovery,
@@ -9066,6 +9069,20 @@ impl Running {
             match shot.save(Target::Control, [size.width, size.height], pixels) {
                 Ok(path) => log::info!("wrote {}", path.display()),
                 Err(e) => self.failure = Some(e),
+            }
+        }
+        if let Some(snap) = self.snap.as_mut()
+            && let Some(base) = snap.requested(now)
+        {
+            let pixels = self
+                .stack
+                .gfx
+                .gl()
+                .read_default_rgba8(size.width as i32, size.height as i32);
+            match Screenshot::new(base, 0).save(Target::Control, [size.width, size.height], pixels)
+            {
+                Ok(path) => log::info!("wrote {}", path.display()),
+                Err(e) => log::warn!("snapshot: {e}"),
             }
         }
         let swap_began = Instant::now();

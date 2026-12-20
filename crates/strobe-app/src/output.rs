@@ -149,6 +149,15 @@ impl Ask {
             && self.fps == sender.ndi_fps
     }
 
+    /// Whether `sender` is still the same stream to a receiver: the same
+    /// protocol, name and groups. A change of picture or frame-rate cap is
+    /// not one: both are decided on our side of the sender (the plan and the
+    /// tag) and are applied to the running sender (D1075), so a receiver does
+    /// not drop out of the show.
+    fn same_stream(&self, sender: &SenderPref) -> bool {
+        self.kind == sender.kind && self.name == sender.name && self.groups == sender.ndi_groups
+    }
+
     /// The least time between two NDI frames, from the cap. No cap sends at
     /// the 60 fps the sender advertises (M-12), not at the display's rate: a
     /// 144 Hz output would otherwise send 144 frames a second under a 60 fps
@@ -201,6 +210,27 @@ impl Slot {
             counted_from: None,
             fps: 0.0,
             size: None,
+        }
+    }
+}
+
+/// Applies a changed picture or frame-rate cap to a sender that keeps
+/// running: nothing is closed or opened, so no receiver drops out.
+fn retune(slot: &mut Slot, sender: &SenderPref) {
+    if slot.ask.is(sender) {
+        return;
+    }
+    if slot.ask.source != sender.source {
+        slot.ask.source = sender.source;
+        slot.size = None;
+    }
+    if slot.ask.fps != sender.ndi_fps {
+        slot.ask.fps = sender.ndi_fps;
+        slot.next_pack = None;
+        slot.counted = 0;
+        slot.counted_from = None;
+        if let Some(output) = slot.ndi.as_mut() {
+            output.set_rate(sender.ndi_fps);
         }
     }
 }
@@ -445,9 +475,13 @@ impl Sharing {
             }
         }
         let keeps = |slot: &Slot, spouts: &[SpoutHeld]| {
-            enabled
-                .iter()
-                .any(|sender| sender.id == slot.id && slot.ask.is(sender))
+            // A refused slot is never kept: its twin may be gone (renamed,
+            // turned off, removed), and the only way to find out is to try
+            // to open it again.
+            !slot.refused
+                && enabled
+                    .iter()
+                    .any(|sender| sender.id == slot.id && slot.ask.same_stream(sender))
                 && !refused.iter().any(|(id, _)| *id == slot.id)
                 && !(slot.ask.kind == SenderKind::Spout
                     && (stale || !spouts.iter().any(|held| held.id == slot.id)))
@@ -460,7 +494,9 @@ impl Sharing {
         let mut next: Vec<Slot> = Vec::with_capacity(enabled.len());
         for sender in &enabled {
             if let Some(at) = old.iter().position(|slot| slot.id == sender.id) {
-                next.push(old.swap_remove(at));
+                let mut slot = old.swap_remove(at);
+                retune(&mut slot, sender);
+                next.push(slot);
                 continue;
             }
             let mut slot = Slot::new(sender.id, Ask::of(sender));
@@ -769,16 +805,14 @@ fn status_of(slot: &Slot) -> String {
     }
     match slot.ask.kind {
         SenderKind::Spout => match slot.size {
-            Some([w, h]) => format!("live at {w}x{h}"),
-            None => "waiting for the first frame".to_owned(),
+            Some([w, h]) => format!("Live at {w}x{h}"),
+            None => "Waiting for the first frame".to_owned(),
         },
         SenderKind::Ndi => match slot.receivers {
-            Some(0) => {
-                "waiting for a receiver (nothing is read back until one connects)".to_owned()
-            }
-            Some(1) => format!("to 1 receiver at {:.0} fps", slot.fps),
-            Some(n) => format!("to {n} receivers at {:.0} fps", slot.fps),
-            None => format!("at {:.0} fps", slot.fps),
+            Some(0) => "Waiting for a receiver".to_owned(),
+            Some(1) => format!("To 1 receiver at {:.0} fps", slot.fps),
+            Some(n) => format!("To {n} receivers at {:.0} fps", slot.fps),
+            None => format!("At {:.0} fps", slot.fps),
         },
     }
 }
@@ -1118,6 +1152,114 @@ mod tests {
             "the second says why: {second:?}"
         );
         assert!(third.note.is_empty(), "NDI is a separate list of names");
+    }
+
+    /// The refused sender opens once its earlier twin is off, renamed or
+    /// gone (the slot used to be kept, with its refusal, for ever).
+    #[test]
+    fn a_refused_sender_opens_when_its_twin_is_turned_off_renamed_or_removed() -> Result<()> {
+        for kind in [SenderKind::Spout, SenderKind::Ndi] {
+            for change in ["off", "rename", "remove"] {
+                let mut sharing = Sharing::new();
+                let mut gpu = GpuShare::default();
+                let mut live = list(&[
+                    (kind, SenderSource::Show, "Twin", 0),
+                    (kind, SenderSource::Clean, "twin", 0),
+                ]);
+                let opened = apply(&mut sharing, &mut gpu, &live);
+                assert_eq!(opened.len(), 1, "{kind:?}: the second is refused");
+                match change {
+                    "off" => live.senders[0].enabled = false,
+                    "rename" => live.senders[0].name = "Other".to_owned(),
+                    _ => {
+                        live.senders.remove(0);
+                    }
+                }
+                let opened = apply(&mut sharing, &mut gpu, &live);
+                let wanted = if change == "rename" { 2 } else { 1 };
+                assert_eq!(
+                    opened.len(),
+                    wanted,
+                    "{kind:?} {change}: the refused sender opens ({opened:?})"
+                );
+                let second = sharing
+                    .lines()
+                    .iter()
+                    .find(|line| line.id == 1)
+                    .ok_or_else(|| anyhow!("{kind:?} {change}: no line for it"))?;
+                assert!(
+                    second.note.is_empty(),
+                    "{kind:?} {change}: and its refusal is gone: {second:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A sink that records the rate it was last told.
+    struct Rated {
+        fps: Arc<AtomicUsize>,
+    }
+
+    impl Sink for Rated {
+        fn send(&mut self, _pixels: Pixels<'_>) -> Result<(), Problem> {
+            Ok(())
+        }
+
+        fn set_rate(&mut self, fps: u32) {
+            self.fps.store(fps as usize, Ordering::SeqCst);
+        }
+    }
+
+    /// The picture and the frame-rate cap are ours to decide, so changing
+    /// them on a running sender opens and closes nothing: a receiver stays
+    /// connected through the show (D1075).
+    #[test]
+    fn a_new_picture_or_cap_is_applied_in_place_and_a_new_name_reopens() -> Result<()> {
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let told = Arc::new(AtomicUsize::new(0));
+        let mut live = list(&[
+            (SenderKind::Ndi, SenderSource::Show, "Stage", 30),
+            (SenderKind::Spout, SenderSource::Show, "Main", 0),
+        ]);
+        let mut open = |_: &Ask| -> Result<Box<dyn Sink>, Problem> {
+            opens.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Rated { fps: told.clone() }))
+        };
+        sharing.apply_with(&live, &mut gpu, &mut open);
+        assert_eq!(opens.load(Ordering::SeqCst), 2, "two opened");
+        for fps in [24, 25, 26, 27, 0] {
+            live.senders[0].ndi_fps = fps;
+            sharing.apply_with(&live, &mut gpu, &mut open);
+        }
+        live.senders[0].source = SenderSource::Clean;
+        live.senders[1].source = SenderSource::Clean;
+        sharing.apply_with(&live, &mut gpu, &mut open);
+        assert_eq!(
+            opens.load(Ordering::SeqCst),
+            2,
+            "dragging the cap and changing the picture opened nothing again"
+        );
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            0,
+            "the NDI sender was told the last rate (0, the default of 60)"
+        );
+        let stage = sharing.slots.first().ok_or_else(|| anyhow!("no slot"))?;
+        assert_eq!(stage.ask.source, SenderSource::Clean, "the picture moved");
+        assert_eq!(stage.ask.fps, 0, "and the cap");
+        let main = sharing.slots.get(1).ok_or_else(|| anyhow!("no slot"))?;
+        assert_eq!(main.ask.source, SenderSource::Clean, "Spout's too");
+        live.senders[0].name = "Booth".to_owned();
+        sharing.apply_with(&live, &mut gpu, &mut open);
+        assert_eq!(
+            opens.load(Ordering::SeqCst),
+            3,
+            "a new name is a new stream: it reopens"
+        );
+        Ok(())
     }
 
     #[test]

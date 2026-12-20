@@ -258,7 +258,9 @@ Scenes react to sound through the default **recording** device.
 - **What goes out** depends on the sender's **picture**:
   - **The full output** is the finished picture, after the output's look and
     mirrors. **Blackout blackens it too**, so a mixer fed from Strobe goes
-    dark with your projector. While no scene is playing, black goes out, so
+    dark with your projector: with a **Blackout fade** it dims over the same
+    time as the output, stays black, and fades back up with it. While no
+    scene is playing, black goes out, so
     a receiver that connects first shows black rather than nothing.
   - **The clean picture** is the scene before the output's look and mirrors,
     and blackout leaves it alone. Use it when a mixer wants the raw picture

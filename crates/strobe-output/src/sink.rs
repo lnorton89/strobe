@@ -74,6 +74,11 @@ pub trait Sink: Send + 'static {
         None
     }
 
+    /// Tells a destination that carries a frame rate the rate to send at,
+    /// in frames a second (0 for 60), without opening it again. The default
+    /// does nothing: only NDI says a rate, and it says it on every frame.
+    fn set_rate(&mut self, _fps: u32) {}
+
     /// Releases the destination now, on the thread that owns it.
     ///
     /// Dropping does the same, so a backend whose release has to happen on a
@@ -156,6 +161,13 @@ impl Output {
     /// How many receivers the sink says are connected, when it can tell.
     pub fn receivers(&self) -> Option<u32> {
         self.sink.as_ref().and_then(|sink| sink.receivers())
+    }
+
+    /// Changes the frame rate the sink advertises, without closing it.
+    pub fn set_rate(&mut self, fps: u32) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink.set_rate(fps);
+        }
     }
 
     /// Frames a sink took.

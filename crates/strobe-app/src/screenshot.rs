@@ -60,6 +60,50 @@ impl Target {
     }
 }
 
+/// How often a live run looks for a snapshot request.
+const SNAP_POLL: Duration = Duration::from_millis(250);
+
+/// A snapshot of a live run's control window, on request: the same read of
+/// the window's own back buffer as `--screenshot`, for a window that is
+/// really on screen with its real settings. Set `STROBE_SNAP_DIR` to a
+/// folder; writing a file `snap.txt` in it holding a name makes the next
+/// control frame write `<name>-control.png` there and delete the request.
+/// Unset, none of this runs.
+#[derive(Debug)]
+pub struct Snap {
+    dir: PathBuf,
+    polled: Option<Instant>,
+}
+
+impl Snap {
+    /// The environment variable that turns it on.
+    pub const ENV: &'static str = "STROBE_SNAP_DIR";
+
+    /// A snapshotter for `STROBE_SNAP_DIR`, when it is set.
+    pub fn from_env() -> Option<Self> {
+        let dir = std::env::var_os(Self::ENV).map(PathBuf::from)?;
+        Some(Self { dir, polled: None })
+    }
+
+    /// The base path to write a capture to, when one was asked for since the
+    /// last look. The request is removed so it is taken once.
+    pub fn requested(&mut self, now: Instant) -> Option<PathBuf> {
+        if self
+            .polled
+            .is_some_and(|at| now.saturating_duration_since(at) < SNAP_POLL)
+        {
+            return None;
+        }
+        self.polled = Some(now);
+        let request = self.dir.join("snap.txt");
+        let name = std::fs::read_to_string(&request).ok()?;
+        let _ = std::fs::remove_file(&request);
+        let name = name.trim();
+        // A bare file name, so a request cannot write outside the folder.
+        (!name.is_empty() && !name.contains(['/', '\\', ':'])).then(|| self.dir.join(name))
+    }
+}
+
 /// The state of one screenshot run.
 #[derive(Debug)]
 pub struct Screenshot {
@@ -280,6 +324,33 @@ mod tests {
             "given up only once"
         );
         assert!(!shot.control_due(), "no control capture after giving up");
+        Ok(())
+    }
+
+    #[test]
+    fn a_snapshot_request_is_taken_once_and_cannot_leave_its_folder() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-snap-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let mut snap = Snap {
+            dir: dir.clone(),
+            polled: None,
+        };
+        let start = Instant::now();
+        assert!(snap.requested(start).is_none(), "nothing asked for");
+        std::fs::write(dir.join("snap.txt"), "one\n")?;
+        let later = start + SNAP_POLL * 2;
+        assert_eq!(
+            snap.requested(later),
+            Some(dir.join("one")),
+            "the name in the request is the base of the file"
+        );
+        assert!(!dir.join("snap.txt").exists(), "and the request is gone");
+        std::fs::write(dir.join("snap.txt"), "..\\evil")?;
+        assert!(
+            snap.requested(later + SNAP_POLL * 2).is_none(),
+            "a name with a separator writes nothing"
+        );
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }

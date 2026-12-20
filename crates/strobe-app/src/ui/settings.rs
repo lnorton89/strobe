@@ -201,9 +201,12 @@ const PICKER_MIN: f32 = 140.0;
 /// The widest a dropdown in a settings row grows.
 const SELECT_WIDTH: f32 = 220.0;
 
-/// The width of a text field in a settings row: the dropdowns' width, so a
-/// page of rows has one shape of control to the right.
-const FIELD_WIDTH: f32 = SELECT_WIDTH;
+/// A sender's name and groups field, and its picture and rate selects: sized
+/// so a switch, kind, name, picture and Remove fit one row of the card.
+const SENDER_FIELD_WIDTH: f32 = 150.0;
+const SENDER_SELECT_WIDTH: f32 = 164.0;
+/// The kind's label, one width, so the names of senders line up.
+const SENDER_KIND_WIDTH: f32 = 44.0;
 
 /// The width of the slot a shortcut's key chip sits in, left-aligned, so the
 /// chips of the Shortcuts page start at one x.
@@ -222,10 +225,10 @@ const SCALE: &str = "Render scale";
 pub const PRERENDER: &str = "Prerender scenes";
 const SHARING: &str = "Sharing";
 const ADD_SENDER: &str = "Add a sender";
-const SENDER_NAME: &str = "Name";
+const NDI_OPTIONS: &str = "Groups and frame rate";
 const SENDER_PICTURE: &str = "Picture";
-const NDI_GROUPS: &str = "NDI groups";
-const NDI_FPS: &str = "NDI frame rate";
+const NDI_GROUPS: &str = "Groups";
+const NDI_FPS: &str = "Frame rate";
 const NDI_ABOUT: &str = "About NDI";
 const SHARE_SIZE: &str = "Shared size";
 const THEME: &str = "Theme";
@@ -876,7 +879,8 @@ fn changes(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
         group.row(
             Row::new(BLACKOUT_FADE).description(
                 "How long the output takes to go dark, and to come back. 0 is a cut, as \
-                 before. The preview and the shared feeds still show the scene.",
+                 before. Full-output senders fade with it and stay black; the preview \
+                 and clean-picture senders keep the scene.",
             ),
             |ui| {
                 let slider = form::slider(
@@ -1006,24 +1010,21 @@ fn sharing(
         let mut chosen: Option<SharingEdit> = None;
         let ids: Vec<u32> = state.live.senders.iter().map(|sender| sender.id).collect();
         for id in ids {
+            // One block a sender: the group's own hairline is the only
+            // separation between two.
             group.block(|ui| {
                 ui.push_id(("sender", id), |ui| {
-                    form::inset(ui, theme, |card| {
-                        if let Some(edit) = sender_card(card, theme, state, id) {
-                            chosen = Some(edit);
-                        }
-                    });
+                    if let Some(edit) = sender_block(ui, theme, state, id) {
+                        chosen = Some(edit);
+                    }
                 });
             });
         }
         let count = state.live.senders.len();
         let full = count >= crate::senders::MAX_SENDERS;
         let description = format!(
-            "{count} of {} senders. Spout shares the GPU texture with programs on this \
-             computer (Windows). NDI sends frames over the network and needs the NDI 6 \
-             runtime from NDI Tools. Senders of one picture share one readback. A sender's picture is the full output, \
-             black while blacked out, or the clean scene before the output's look, which \
-             blackout leaves alone.",
+            "{count} of {} senders. Spout shares with programs on this computer; NDI goes \
+             over the network and needs the NDI 6 runtime from NDI Tools.",
             crate::senders::MAX_SENDERS
         );
         let mut row = Row::new(ADD_SENDER).description(&description);
@@ -1093,125 +1094,174 @@ fn sharing(
     });
 }
 
-/// One sender's card: its switch with what the sender says, then its name
-/// (with Remove), its picture, and for NDI its groups and frame-rate cap.
-/// Returns the one change made this frame.
-fn sender_card(
-    card: &mut form::Group<'_>,
+/// One sender, in a row or two: its switch, its kind, its name, its picture
+/// and Remove together, then what it says about itself in a line under (its
+/// status, a note, or "Set by the command line"). An NDI sender's groups and
+/// frame-rate cap are folded away until they are set or opened, so a list of
+/// eight stays about two screens. Returns the one change made this frame.
+fn sender_block(
+    ui: &mut Ui,
     theme: &Palette,
     state: &mut super::state::SharingUi,
     id: u32,
 ) -> Option<SharingEdit> {
     let sender = state.live.get(id)?.clone();
     let mut chosen: Option<SharingEdit> = None;
-    let heading = format!("{} · {}", sender.kind.label(), sender.name.trim());
+    let heading = format!("{} sender {}", sender.kind.label(), sender.name.trim());
     let this_run = state.saved.get(id).is_none_or(|saved| *saved != sender);
-    let description = if this_run {
-        "Set by the command line for this run: not saved."
-    } else {
-        ""
-    };
     let refusal = match &state.refusal {
         Some((Some(refused), why)) if *refused == id => Some(why.clone()),
         Some(_) | None => None,
     };
-    let line = state.line(id);
-    let (text, colour) = match (&refusal, line) {
-        (Some(why), _) => (why.as_str(), theme.danger),
-        (None, Some(line)) if !line.note.is_empty() => (line.note.as_str(), theme.warning),
-        (None, Some(line)) => (line.status.as_str(), theme.text_muted),
-        (None, None) => ("", theme.text_muted),
+    // What the sender says: a short status goes on the row itself, after
+    // Remove; a refusal or a failure, which is longer and wants reading, has
+    // a line under it.
+    let (status, text, colour) = match (&refusal, state.line(id)) {
+        (Some(why), _) => (String::new(), why.clone(), theme.danger),
+        (None, Some(line)) if !line.note.is_empty() => {
+            (String::new(), line.note.clone(), theme.warning)
+        }
+        (None, Some(line)) => (line.status.clone(), String::new(), theme.text_muted),
+        (None, None) => (String::new(), String::new(), theme.text_muted),
     };
-    let mut row = Row::new(&heading);
-    if !description.is_empty() {
-        row = row.description(description);
-    }
-    if !text.is_empty() {
-        row = row.note(text, colour);
-    }
-    let mut enabled = sender.enabled;
-    if card.toggle(row, &mut enabled).changed() {
-        chosen = Some(SharingEdit::Enable(id, enabled));
-    }
     let draft = state
         .name_drafts
         .entry(id)
         .or_insert_with(|| sender.name.clone());
-    card.wide_row(Row::new(SENDER_NAME), |ui| {
-        if widgets::button(ui, theme, Some(Icon::Close), "Remove")
-            .on_hover_text("Stop this sender and take it out of the list")
-            .clicked()
-        {
-            chosen = Some(SharingEdit::Remove(id));
+    let mut under: Option<String> = None;
+    ui.horizontal_wrapped(|ui| {
+        let mut enabled = sender.enabled;
+        if form::toggle(ui, theme, &mut enabled, &heading).changed() {
+            chosen = Some(SharingEdit::Enable(id, enabled));
         }
-        // Less than what is left: the field's frame and the gap after the
-        // button would wrap it onto a line of its own.
-        let width = (ui.available_size_before_wrap().x - 16.0).max(96.0);
-        let field = form::field(ui, theme, draft, "Strobe", width);
+        ui.add_sized(
+            [SENDER_KIND_WIDTH, ui.spacing().interact_size.y],
+            egui::Label::new(
+                egui::RichText::new(sender.kind.label()).color(theme::rgb(theme.text_muted)),
+            ),
+        );
+        let field = form::field(ui, theme, draft, "Strobe", SENDER_FIELD_WIDTH);
         if form::escaped(ui, &field) {
             draft.clone_from(&sender.name);
         } else if field.lost_focus() && commit(draft, &sender.name) {
             chosen = Some(SharingEdit::Name(id, draft.trim().to_owned()));
         }
-    });
-    card.row(Row::new(SENDER_PICTURE), |ui| {
         let options: Vec<(SenderSource, &str)> = SenderSource::ALL
             .into_iter()
             .map(|source| (source, source.label()))
             .collect();
         let mut source = sender.source;
-        let width = ui.available_width().min(SELECT_WIDTH);
         if widgets::select(
             ui,
             ("source", id),
             SENDER_PICTURE,
             &mut source,
             &options,
-            width,
+            SENDER_SELECT_WIDTH,
         )
         .on_hover_text(
             "The full output is what the projector shows, black while blacked out. The \
-                 clean picture is the scene before the output's look and mirrors, which \
-                 blackout leaves alone.",
+             clean picture is the scene before the output's look and mirrors, which \
+             blackout leaves alone.",
         )
         .changed()
         {
             chosen = Some(SharingEdit::Source(id, source));
         }
+        if widgets::icon_button(
+            ui,
+            theme,
+            Icon::Close,
+            "Remove this sender: it stops and leaves the list",
+        )
+        .clicked()
+        {
+            chosen = Some(SharingEdit::Remove(id));
+        }
+        if !status.is_empty() {
+            // On the row when it fits whole, else under it: a status that
+            // wrapped inside what is left of the row read as a stray word.
+            let galley = ui.painter().layout_no_wrap(
+                status.clone(),
+                theme::description_font(),
+                theme::rgb(theme.text_muted),
+            );
+            if galley.size().x <= ui.available_width() {
+                ui.add(egui::Label::new(galley));
+            } else {
+                under = Some(status.clone());
+            }
+        }
     });
+    let said = if this_run {
+        Some("Set by the command line for this run: not saved.")
+    } else {
+        None
+    };
+    for (words, tint) in [
+        (said, theme.text_muted),
+        (under.as_deref(), theme.text_muted),
+        (Some(text.as_str()), colour),
+    ] {
+        if let Some(words) = words.filter(|words| !words.is_empty()) {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(words)
+                        .font(theme::description_font())
+                        .color(theme::rgb(tint)),
+                )
+                .wrap(),
+            );
+        }
+    }
     if sender.kind == SenderKind::Ndi {
-        let draft = state
+        let set = !sender.ndi_groups.is_empty() || sender.ndi_fps != 0;
+        let groups = state
             .groups_drafts
             .entry(id)
             .or_insert_with(|| sender.ndi_groups.clone());
-        card.row(Row::new(NDI_GROUPS), |ui| {
-            let field = form::field(ui, theme, draft, "Public", FIELD_WIDTH).on_hover_text(
-                "Comma-separated; only receivers in a group see the stream. Empty sends to \
-                     everyone.",
-            );
-            if form::escaped(ui, &field) {
-                draft.clone_from(&sender.ndi_groups);
-            } else if field.lost_focus() && draft.trim() != sender.ndi_groups {
-                chosen = Some(SharingEdit::NdiGroups(id, draft.trim().to_owned()));
-            }
-        });
-        card.row(Row::new(NDI_FPS), |ui| {
-            let labels = NDI_RATES.map(rate_label);
-            let options: Vec<(u32, &str)> = NDI_RATES
-                .into_iter()
-                .zip(labels.iter().map(String::as_str))
-                .collect();
-            let mut rate = sender.ndi_fps;
-            let width = ui.available_width().min(SELECT_WIDTH);
-            if widgets::select(ui, ("ndi-fps", id), NDI_FPS, &mut rate, &options, width)
+        egui::CollapsingHeader::new(
+            egui::RichText::new(NDI_OPTIONS).color(theme::rgb(theme.text_muted)),
+        )
+        .id_salt(("ndi-options", id))
+        .default_open(set)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(NDI_GROUPS);
+                let field = form::field(ui, theme, groups, "Public", SENDER_FIELD_WIDTH)
+                    .on_hover_text(
+                        "Comma-separated; only receivers in a group see the stream. Empty \
+                         sends to everyone.",
+                    );
+                if form::escaped(ui, &field) {
+                    groups.clone_from(&sender.ndi_groups);
+                } else if field.lost_focus() && groups.trim() != sender.ndi_groups {
+                    chosen = Some(SharingEdit::NdiGroups(id, groups.trim().to_owned()));
+                }
+                ui.label(NDI_FPS);
+                let labels = NDI_RATES.map(rate_label);
+                let options: Vec<(u32, &str)> = NDI_RATES
+                    .into_iter()
+                    .zip(labels.iter().map(String::as_str))
+                    .collect();
+                let mut rate = sender.ndi_fps;
+                if widgets::select(
+                    ui,
+                    ("ndi-fps", id),
+                    NDI_FPS,
+                    &mut rate,
+                    &options,
+                    SENDER_SELECT_WIDTH,
+                )
                 .on_hover_text(
                     "The most frames a second this stream sends: a lower rate halves the \
-                         network and the readback.",
+                     network and the readback.",
                 )
                 .changed()
-            {
-                chosen = Some(SharingEdit::NdiFps(id, rate));
-            }
+                {
+                    chosen = Some(SharingEdit::NdiFps(id, rate));
+                }
+            });
         });
     }
     chosen
