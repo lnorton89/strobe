@@ -50,14 +50,47 @@
 //! not disturbed.
 
 use crate::candidate::{Candidate, ValueType};
+use std::rc::Rc;
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{
     AudioTextures, Caps, FrameInputs, Mouse, Options, PendingPlayer, PlayerError, ScenePlayer,
 };
 use strobe_scene::SceneFolder;
+use strobe_scene::assemble::ExtraType;
 use strobe_scene::audio::SCALARS;
 use strobe_scene::control::{ControlBank, ControlDef};
 use strobe_scene::synthetic;
+
+/// A scene's `script.js`, running for one probe: the host gives it the
+/// frame's inputs and takes back the values of the uniforms it publishes.
+///
+/// The engine cannot run JavaScript itself (it builds for the browser, where
+/// QuickJS does not, D558), so a host that can hands it one of these. Without
+/// one a script's uniforms stay at zero, and a picture the script drives
+/// does not move with a literal.
+pub trait ScriptFeed {
+    /// Runs the script's frame at `time` and returns its uniforms' values,
+    /// in the order of the `extras` the feed was made for. The script may
+    /// write `controls`. The first call is the scene's load frame.
+    fn frame(
+        &mut self,
+        time: f32,
+        dt: f32,
+        frame: u64,
+        audio: &[f32],
+        controls: &mut ControlBank,
+    ) -> &[[f32; 4]];
+
+    /// Whether the script has thrown, timed out or been switched off since
+    /// it started, so what it published cannot be trusted.
+    fn faulted(&self) -> bool;
+}
+
+/// Starts a scene's script for one probe: `controls` are the probe's bank
+/// (the names the script may write) and `extras` the uniforms the shaders
+/// were compiled with, in upload order. `None` when the script cannot start.
+pub type ScriptFactory =
+    Rc<dyn Fn(&ControlBank, &[(String, ExtraType)]) -> Option<Box<dyn ScriptFeed>>>;
 
 /// What the renderer measures with.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -130,6 +163,10 @@ pub struct Rig {
     controls: Vec<ControlDef>,
     transitions: Vec<f32>,
     options: ScoreOptions,
+    /// Starts the scene's script for each probe, when the host can run one.
+    script: Option<ScriptFactory>,
+    /// A probe's script could not start or faulted while it ran.
+    script_failed: bool,
 }
 
 /// A [`Rig`] whose shaders the driver is still building (D555, D558).
@@ -170,6 +207,8 @@ impl PendingRig {
             controls: self.controls,
             transitions: self.transitions,
             options: self.options,
+            script: None,
+            script_failed: false,
         })
     }
 }
@@ -246,6 +285,18 @@ impl Rig {
         }
     }
 
+    /// Runs the scene's script for every probe, through `factory`, so the
+    /// uniforms it publishes are live as they are when the scene plays.
+    pub fn set_script(&mut self, factory: ScriptFactory) {
+        self.script = Some(factory);
+    }
+
+    /// Whether a probe's script could not start or faulted: what it drew
+    /// cannot be trusted to show the script's own picture.
+    pub fn script_failed(&self) -> bool {
+        self.script_failed
+    }
+
     /// Renders one probe: every control at its default except `overrides`
     /// (control index, raw component values).
     pub fn render(&mut self, overrides: &[(usize, Vec<f32>)]) -> Result<Frames, ScoreError> {
@@ -258,6 +309,14 @@ impl Rig {
         for (index, values) in overrides {
             bank.set(*index, None, values);
         }
+        let mut feed = match &self.script {
+            Some(factory) => {
+                let started = factory(&bank, self.player.extras());
+                self.script_failed |= started.is_none();
+                started
+            }
+            None => None,
+        };
         let mut audio = vec![0.0; SCALARS.len()];
         // Synesthesia's spectrum width, as the analyser uses (D269).
         let mut spectrum = vec![[0.0_f32; 4]; 1024];
@@ -277,6 +336,10 @@ impl Rig {
                 // live capture (D112).
                 shadertoy: None,
             });
+            if let Some(feed) = feed.as_mut() {
+                let values = feed.frame(time, self.options.dt, u64::from(frame), &audio, &mut bank);
+                self.player.set_script_uniforms(values);
+            }
             self.player.render(&FrameInputs {
                 time,
                 frame: u64::from(frame),
@@ -289,6 +352,9 @@ impl Rig {
                 captured.push(self.player.read_output());
             }
             bank.tick(self.options.dt);
+        }
+        if feed.as_ref().is_some_and(|feed| feed.faulted()) {
+            self.script_failed = true;
         }
         match self.gl.error() {
             Some(code) => Err(ScoreError::Gl(code)),

@@ -42,9 +42,10 @@ use crate::candidate::{Candidate, Group, Kind, LOOP_CAP, ValueType};
 use crate::naming::{Taken, assign, assign_with_roles};
 use crate::report::{CandidateReport, Report, ReportOptions, Verdict, round5};
 use crate::rewrite::{self, AudioBind, PlannedControl};
-use crate::score::{self, PendingRig, Probing, Rig, ScoreError, ScoreOptions};
+use crate::score::{self, PendingRig, Probing, Rig, ScoreError, ScoreOptions, ScriptFactory};
 use crate::source::Sources;
 use crate::suggest;
+use std::rc::Rc;
 use strobe_gfx::Caps;
 use strobe_gfx::gl::Gl;
 use strobe_scene::SceneFolder;
@@ -282,6 +283,7 @@ pub fn rewrite_chosen(folder: &SceneFolder, choices: &[Choice]) -> Result<Genera
         fidelity: None,
         noise: 0.0,
         unstable: false,
+        not_measured: None,
         candidates: Vec::new(),
         kept: chosen
             .iter()
@@ -427,6 +429,21 @@ const NOISE_RENDERS: usize = 4;
 /// How many times a rewrite is drawn at the most while it measures over the
 /// fidelity limit (D875).
 const CHECK_RENDERS: usize = 3;
+
+/// Frames a scene that draws from its own earlier frames is rendered before
+/// a probe is read: at ten, the trail a literal shapes has not built up and
+/// the effect sits under the visibility threshold (`06-feedback-trails`: 0.002
+/// at 10 frames, 0.016 at 30; LIGHTNING, 2026-12-19).
+const HISTORY_FRAMES: u32 = 30;
+
+/// Whether `folder` reads what it drew before: a double-buffered pass, kept from one
+/// frame to the next, or `syn_FinalPass`.
+fn needs_history(folder: &SceneFolder) -> bool {
+    folder.def.passes.iter().any(|pass| pass.double_buffer)
+        || Sources::from_folder(folder)
+            .iter()
+            .any(|(_, text)| text.contains("syn_FinalPass"))
+}
 
 /// Runs the whole engine on `folder`.
 pub fn generate(
@@ -680,6 +697,10 @@ pub struct Job {
     options: Options,
     /// The pictures a host with no folder holds (D554, D840).
     pictures: Pictures,
+    /// Runs the scene's `script.js` for each probe, when the host can.
+    script: Option<ScriptFactory>,
+    /// A probe's script could not start or faulted.
+    script_failed: bool,
     rows: Vec<CandidateReport>,
     report: Report,
     /// The original's picture, once rendered.
@@ -734,6 +755,11 @@ impl Job {
             });
         }
         let candidates = analysis.candidates.clone();
+        let mut options = *options;
+        if needs_history(folder) {
+            options.score.frames = options.score.frames.max(HISTORY_FRAMES);
+        }
+        let options = &options;
         let rows = candidates
             .iter()
             .map(|c| CandidateReport::new(c, Verdict::NotScored))
@@ -750,6 +776,7 @@ impl Job {
             fidelity: None,
             noise: 0.0,
             unstable: false,
+            not_measured: None,
             candidates: Vec::new(),
             kept: Vec::new(),
             suggestions: Vec::new(),
@@ -762,6 +789,8 @@ impl Job {
             candidates,
             options: *options,
             pictures: Pictures::default(),
+            script: None,
+            script_failed: false,
             rows,
             report,
             original: Vec::new(),
@@ -779,6 +808,16 @@ impl Job {
     #[must_use]
     pub fn with_pictures(mut self, pictures: Pictures) -> Self {
         self.pictures = pictures;
+        self
+    }
+
+    /// Gives the job a way to run the scene's `script.js` for every probe, so
+    /// the uniforms the script publishes are live as they are in play. A
+    /// scene with a script that is not run, or that cannot run, reports its
+    /// candidates as not measured rather than dead.
+    #[must_use]
+    pub fn with_script(mut self, script: ScriptFactory) -> Self {
+        self.script = Some(script);
         self
     }
 
@@ -880,6 +919,7 @@ impl Job {
                 if renders.len() < NOISE_RENDERS {
                     return Ok(Next::Stage(Stage::OriginalMore(rig, renders)));
                 }
+                self.script_failed |= rig.script_failed();
                 drop(rig);
                 // The picture the rewrite must match is the one the others
                 // most resemble, and the one farthest from the rest is left
@@ -908,6 +948,16 @@ impl Job {
                         self.options.score.threshold
                     );
                     return Ok(Next::Done(Box::new(self.unstable())));
+                }
+                if score::is_black(&self.original) {
+                    // Nothing a literal does can show on a black picture, so
+                    // every candidate would read dead: it is not measured.
+                    let why = if self.script_unrun() {
+                        "the scene draws black, and its script was not run here"
+                    } else {
+                        "the scene draws black at the scoring frames"
+                    };
+                    return Ok(Next::Done(Box::new(self.not_measured(why))));
                 }
                 self.start_scoring()?
             }
@@ -972,6 +1022,7 @@ impl Job {
                 if !probing.step(&mut rig)? {
                     return Ok(Next::Stage(Stage::Scoring { rig, live, probing }));
                 }
+                self.script_failed |= rig.script_failed();
                 drop(rig);
                 let (measures, _) = probing.finish();
                 self.decide(&live, &measures);
@@ -1034,6 +1085,9 @@ impl Job {
     /// A finished build, with the job's pictures uploaded.
     fn finish_rig(&self, pending: PendingRig) -> Result<Rig, ScoreError> {
         let mut rig = pending.finish(&self.caps)?;
+        if let Some(script) = &self.script {
+            rig.set_script(Rc::clone(script));
+        }
         for (index, bytes) in &self.pictures.images {
             rig.replace_image(*index, bytes);
         }
@@ -1044,6 +1098,29 @@ impl Job {
             rig.replace_media_still(bytes);
         }
         Ok(rig)
+    }
+
+    /// The scene has a script that was not run, or that faulted or could not
+    /// start when it was: what a literal does to its picture was measured
+    /// with the script's uniforms at zero, or not at all.
+    fn script_unrun(&self) -> bool {
+        let scripted = self
+            .folder
+            .script
+            .as_deref()
+            .is_some_and(|source| !source.trim().is_empty());
+        scripted && (self.script.is_none() || self.script_failed)
+    }
+
+    /// The scene as it came in, with every candidate marked as not
+    /// measured, for `why`.
+    fn not_measured(&mut self, why: &str) -> Generated {
+        for row in &mut self.rows {
+            row.verdict = Verdict::NotScored;
+        }
+        self.report.not_measured = Some(why.to_string());
+        log::warn!("{}: not measured: {why}", self.folder.def.title);
+        self.untouched()
     }
 
     /// The scene as it came in, with every candidate marked as not scored
@@ -1187,6 +1264,8 @@ impl Job {
     /// Verdicts: dead, broken, or effective and ranked; then which to keep.
     fn decide(&mut self, live: &[usize], measures: &[score::Measure]) {
         let mut effective: Vec<(usize, f32)> = Vec::new();
+        let unrun = self.script_unrun();
+        let mut unmeasured = false;
         for (id, measure) in live.iter().zip(measures) {
             let Some(row) = self.rows.get_mut(*id) else {
                 continue;
@@ -1195,10 +1274,24 @@ impl Job {
             match measure.broken {
                 Some(reason) => row.verdict = Verdict::Broken { reason },
                 None if measure.score < self.options.score.threshold => {
-                    row.verdict = Verdict::Dead;
+                    // Dead is a finding about the scene. With a script that
+                    // was not run, it is only the absence of one.
+                    row.verdict = if unrun {
+                        Verdict::NotScored
+                    } else {
+                        Verdict::Dead
+                    };
+                    unmeasured |= unrun;
                 }
                 None => effective.push((*id, round5(measure.score))),
             }
+        }
+        if unmeasured {
+            self.report.not_measured = Some(
+                "its script was not run, or failed, so a picture the script drives did not \
+                 respond: those candidates are not measured"
+                    .to_string(),
+            );
         }
         effective.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         // Kept: the strongest, within a fraction of the best, one Quality
@@ -1354,6 +1447,21 @@ impl Job {
     }
 }
 
+/// [`generate`] with the scene's script run for every probe, through
+/// `script`.
+pub fn generate_scripted(
+    gl: &Gl,
+    caps: &Caps,
+    folder: &SceneFolder,
+    options: &Options,
+    script: ScriptFactory,
+) -> Result<Generated, GenerateError> {
+    let analysis = analyze(&Sources::from_folder(folder));
+    Job::from_analysis(gl, caps, folder, &analysis, options)?
+        .with_script(script)
+        .run()
+}
+
 /// [`generate`] with the candidates given rather than found: the analysis
 /// is a pure function of the code, so this is `generate` for an unchanged
 /// `analysis`. Tests use it to hand the engine a candidate it must catch.
@@ -1370,6 +1478,33 @@ pub fn generate_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_that_reads_its_own_last_frame_is_given_frames_to_build_up() -> anyhow::Result<()> {
+        let folder = |main: &'static str, json: &'static str| {
+            SceneFolder::from_files("history", move |name| match name {
+                "scene.json" => Some(json.to_string()),
+                "main.glsl" => Some(main.to_string()),
+                _ => None,
+            })
+        };
+        let plain = folder("vec4 renderMain() { return vec4(0.5); }", "{}")?;
+        assert!(!needs_history(&plain), "a still picture needs none");
+        let trails = folder(
+            "vec4 renderMain() { return texture(syn_FinalPass, _uv) * 0.9; }",
+            "{}",
+        )?;
+        assert!(needs_history(&trails), "syn_FinalPass is the last frame");
+        let buffered = folder(
+            "vec4 renderMain() { return vec4(0.5); }",
+            r#"{ "PASSES": [ { "TARGET": "acc", "DOUBLE_BUFFER": true } ] }"#,
+        )?;
+        assert!(
+            needs_history(&buffered),
+            "a double-buffered pass is the last frame"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_hosts_pictures_are_found_by_path_then_file_name() -> anyhow::Result<()> {

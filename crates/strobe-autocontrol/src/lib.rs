@@ -60,9 +60,9 @@ pub use analyze::{Analysis, analyze};
 pub use candidate::{Candidate, Group, Kind, Site, ValueType};
 pub use generate::{
     Choice, ChoiceError, FIDELITY_LIMIT, Faces, GenerateError, Generated, Job, Options, Phase,
-    Pictures, Progress, authored_controls, generate, generate_from, is_authored, pictures_from,
-    rewrite_chosen,
+    Pictures, Progress, authored_controls, generate, generate_from, generate_scripted, is_authored,
+    pictures_from, rewrite_chosen,
 };
 pub use output::{OutputError, rewritten_files, write_scene};
 pub use report::{Kept, Report};
-pub use score::ScoreOptions;
+pub use score::{ScoreOptions, ScriptFactory, ScriptFeed};

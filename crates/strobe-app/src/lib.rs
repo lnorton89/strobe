@@ -80,6 +80,7 @@ pub mod failures;
 pub mod fault;
 pub mod foreground;
 pub mod generate;
+pub mod generate_script;
 pub mod gldebug;
 pub mod icon;
 pub mod import;

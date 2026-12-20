@@ -107,6 +107,8 @@ struct Scenario {
     generating: bool,
     /// A generate-controls result is waiting for review.
     generated: bool,
+    /// The waiting result is "not measured": the script could not run (D995).
+    unmeasured: bool,
     /// The playing scene was just imported, so Import offers to generate
     /// controls for it (D246).
     imported: bool,
@@ -231,6 +233,7 @@ const BASE: Scenario = Scenario {
     mapped: false,
     generating: false,
     generated: false,
+    unmeasured: false,
     imported: false,
     capturing: None,
     macro_capture: None,
@@ -912,8 +915,23 @@ fn sample_doc() -> crate::editor::Doc {
 }
 
 /// A worker's result for the review card.
-fn sample_generated() -> crate::generate::Outcome {
+fn sample_generated(unmeasured: bool) -> crate::generate::Outcome {
     use crate::generate::{Kept, Outcome, Summary};
+    if unmeasured {
+        return Outcome::Done(Summary {
+            scene: "Molten".to_string(),
+            source: PathBuf::from("scenes/02-scene-1.synScene"),
+            written: None,
+            context: "headless EGL device | llvmpipe".to_string(),
+            candidates: 15,
+            fidelity: None,
+            kept: Vec::new(),
+            suggestions: Vec::new(),
+            not_measured: Some(
+                "its script faulted, so the picture it drives did not respond".to_string(),
+            ),
+        });
+    }
     Outcome::Done(Summary {
         scene: "Aurora Field".to_string(),
         source: PathBuf::from("scenes/01-scene-0.synScene"),
@@ -946,6 +964,7 @@ fn sample_generated() -> crate::generate::Outcome {
             },
         ],
         suggestions: vec!["speed with syn_BassLevel: motion follows the low end".to_string()],
+        not_measured: None,
     })
 }
 
@@ -1447,7 +1466,9 @@ fn draw_events_with(
         .playlist
         .then(|| sample_show(&library, scenario.shader_cue))
         .transpose()?;
-    let generated = scenario.generated.then(sample_generated);
+    let generated = scenario
+        .generated
+        .then(|| sample_generated(scenario.unmeasured));
     let mut editor_doc =
         (scenario.panes.contains(&Pane::Editor) && !scenario.editor_empty).then(sample_doc);
     let playing_dir = std::path::PathBuf::from("scenes/01-aurora.synScene");
@@ -3575,6 +3596,40 @@ fn generated_controls_are_reviewed_and_saved_from_the_controls_view() -> Result<
             .any(|a| matches!(a, Action::SaveGeneratedToScene)),
         "the review in the Controls view saves into the scene (D488): {:?}",
         drawn.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scene_that_could_not_be_measured_says_why_and_offers_no_apply() -> Result<()> {
+    let size = (1600.0, 1000.0);
+    let review = Scenario {
+        generated: true,
+        unmeasured: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let drawn = draw(review, size, 2)?;
+    let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, line, _)| line).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Not measured: its script faulted")),
+        "the reason is shown plainly: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("No useful controls")),
+        "and it is not passed off as no controls found: {lines:?}"
+    );
+    for apply in ["Save to this scene", "Keep as a copy", "Apply"] {
+        assert!(
+            !lines.iter().any(|line| line == apply),
+            "a scene that was not measured offers no {apply}: {lines:?}"
+        );
+    }
+    assert!(
+        lines.iter().any(|line| line == "Dismiss"),
+        "it can be dismissed: {lines:?}"
     );
     Ok(())
 }
