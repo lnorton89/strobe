@@ -171,11 +171,11 @@ vec3 sky(vec3 d, float high, int q) {
         float g1 = vnoise3(d * 3.2);
         float g2 = vnoise3(d * 7.5 + 4.0);
         float g3 = vnoise3(d * 17.0 + 9.0);
-        float gas = 0.55 * g1 + 0.3 * g2 + 0.15 * g3;
+        float gas = 0.7 * g1 + 0.3 * g2 + 0.05 * g3;
         float lane = smoothstep(0.42, 0.62, vnoise3(d * 5.0 + 1.0 + vec3(0.0, lat * 6.0, 0.0)));
-        vec3 gcol = mix(vec3(0.10, 0.17, 0.42), vec3(0.62, 0.32, 0.20), smoothstep(0.1, 1.0, band * g2 + 0.2 * g1));
-        c += gcol * band * gas * gas * (1.0 - 0.8 * lane) * 3.0 * nebula;
-        c += vec3(0.05, 0.06, 0.11) * band * nebula;
+        vec3 gcol = mix(vec3(0.07, 0.12, 0.30), vec3(0.20, 0.26, 0.50), smoothstep(0.1, 1.0, band * g2 + 0.2 * g1));
+        c += gcol * band * gas * gas * (1.0 - 0.8 * lane) * 1.5 * nebula;
+        c += vec3(0.025, 0.04, 0.08) * band * nebula;
     }
     return c * stars;
 }
@@ -219,11 +219,11 @@ vec3 discLight(float r, float ph, float g, vec4 c0, vec4 c1, float bass, float d
     float clump = exp(-dA * dA / 0.12) * smoothstep(5.0, 7.0, r) * (1.0 - smoothstep(12.0, 17.0, r));
     tex += clump * (0.8 + 1.4 * c1.w) ;
     temp *= 1.0 + 0.3 * flare;
-    float xo = g * temp * (0.62 + 0.3 * gEnergy + 0.5 * bass + 0.5 * flare);
+    float xo = g * temp * (0.62 + 0.3 * gEnergy + 0.5 * bass + 0.3 * flare);
     float I = pow(max(xo, 0.0), 2.2) * tex * 1.5;
     float edge = smoothstep(R_IN + 0.9, R_IN + 2.4, r) * (1.0 - smoothstep(R_OUT * 0.55, R_OUT, r));
     alpha = clamp(edge * (0.55 + 0.45 * tex), 0.0, 1.0) * rayK;
-    return heat(xo * 0.85 + 0.12 * clump) * I * edge * disc;
+    return heat(min(xo * 0.85 + 0.12 * clump, 1.55)) * I * edge * disc;
 }
 
 // ------------------------------------------------------------ panel
@@ -335,7 +335,8 @@ vec4 panel() {
                     float g = sqrt(max(1.0 - 3.0 * uc, 0.05)) / max(1.0 - Lz * pow(uc, 1.5), 0.25);
                     float al;
                     vec3 e = discLight(rc, ph, g, c0, c1, bass, drop, flare, k == 0 ? 0.96 : 0.9, al);
-                    col += tr * e * al;
+                    float inner = b < B_CRIT ? smoothstep(7.0, 9.5, rc) : 1.0;
+                    col += tr * e * al * inner;
                     tr *= 1.0 - al;
                 }
             }
@@ -368,7 +369,7 @@ vec4 panel() {
 
     // Haze takes the disc's colours.
     float gH = sqrt(0.7) / max(1.0 - Lz * 0.035, 0.4);
-    if (haze > 0.0) { col += tr * heat(0.55 * gH + 0.2 * flare) * haze * 0.07 * (1.0 + 0.8 * bass + 1.2 * flare); }
+    if (haze > 0.0 && b > B_CRIT) { col += tr * heat(0.55 * gH + 0.2 * flare) * haze * 0.07 * (1.0 + 0.8 * bass + 1.2 * flare); }
 
     // Sky: the direction where the ray ends, in the frame of the hole.
     float shadow = smoothstep(B_CRIT - 0.5 * bpx, B_CRIT + 0.5 * bpx, b);
@@ -422,9 +423,12 @@ vec4 panel() {
 
     // Tone: a soft shoulder, with the bloom of anything very bright.
     col *= brightness;
-    col = col / (1.0 + 0.22 * col);
-    col = 1.0 - exp(-col * 1.5);
-    col += vec3(0.04, 0.03, 0.03) * smoothstep(0.7, 1.0, col) * 0.0;
+    // Compress by luminance so highlights keep their colour and their streaks.
+    float lum = max(dot(col, vec3(0.3, 0.55, 0.15)), 1e-4);
+    float lumT = 1.0 - exp(-lum * 0.6);
+    lumT = lumT / (1.0 + 0.12 * lumT);
+    col = col * (lumT / lum);
+    col = min(col, vec3(1.0) - 0.04 * exp(-col * 2.0));
     float vig = 1.0 - 0.28 * dot(_uvc, _uvc);
     // A little dither stops banding in the dark sky.
     float dith = (_hash12(_xy + fract(TIME) * 11.0) - 0.5) / 255.0;

@@ -82,7 +82,7 @@
       "NAME": "disc",
       "TYPE": "slider smooth",
       "MIN": 0,
-      "MAX": 2,
+      "MAX": 1.6,
       "DEFAULT": 1,
       "PARAMS": 0.04,
       "DESCRIPTION": "Brightness of the accretion disc. At zero only the ring and the stars remain.",

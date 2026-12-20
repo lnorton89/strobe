@@ -67,11 +67,11 @@ vec4 clockPass() {
     float tgt = max(kick, idle);
     float sq = p0.z;
     float sqN = tgt > sq ? sq + (tgt - sq) * (1.0 - exp(-dt * 26.0)) : sq * exp(-dt * 1.4);
-    float vel = p1.z + max(sqN - sq, 0.0) * 0.16;
+    float vel = p1.z + max(sqN - sq, 0.0) * 0.42;
     vel *= exp(-dt * 2.2);
     vel -= p1.y * 5.0 * dt;
-    float py = clamp(p1.y + vel * dt, -0.2, 0.2);
-    float px = 0.07 * sin(flowT * 0.21) + 0.035 * sin(flowT * 0.47 + 1.3);
+    float py = clamp(p1.y + vel * dt, -0.2, 0.2) + 0.0;
+    float px = 0.22 * sin(flowT * 0.083) + 0.08 * sin(flowT * 0.21 + 1.3);
     float age = p1.w + dt;
     float lvl = clamp(syn_Level, 0.0, 1.0);
     float slow = mix(p2.y, lvl, 1.0 - exp(-dt / 7.0));
@@ -152,7 +152,7 @@ vec4 histAt(float age) {
 
 // A far jellyfish: a shell with a rim and a few strands. q is relative to
 // the bell's margin centre, in frame heights; r is the bell's radius.
-vec3 smallJelly(vec2 q, float r, float sq, float seed, float px, float lit, float T) {
+vec3 smallJelly(vec2 q, float r, float sq, float seed, float px, float lit, float T, vec3 cA) {
     float R = r * (1.0 - 0.22 * sq);
     float Hb = r * 0.85 * (1.0 + 0.15 * sq);
     float yn = q.y / Hb;
@@ -165,7 +165,7 @@ vec3 smallJelly(vec2 q, float r, float sq, float seed, float px, float lit, floa
         float tt = sqrt(max(w * w - x2, 0.0)) - sqrt(max(wi * wi - x2, 0.0));
         float inside = 1.0 - smoothstep(-aa, aa, abs(q.x) - w);
         float e = (0.1 + 4.0 * tt * tt / (R * R)) * inside;
-        c += mix(gA, gHot, min(0.15 * lit, 0.4)) * e * (0.22 + 1.5 * lit);
+        c += mix(cA, mix(cA, vec3(1.0), 0.65), min(0.15 * lit, 0.4)) * e * (0.22 + 1.5 * lit);
     }
     // strands
     float s = clamp(-q.y / (r * 2.6), 0.0, 1.0);
@@ -177,7 +177,7 @@ vec3 smallJelly(vec2 q, float r, float sq, float seed, float px, float lit, floa
             float xs = fi * 0.45 * R * (1.0 - 0.15 * sq) + sw * s * 3.0;
             float d = abs(q.x - xs);
             float wd = max(px * 0.8, 0.004 * r);
-            c += gA * (exp(-d * d / (wd * wd * 2.0)) * 0.7) * fade * (0.15 + 1.4 * lit);
+            c += cA * (exp(-d * d / (wd * wd * 2.0)) * 0.7) * fade * (0.15 + 1.4 * lit);
         }
     }
     return c;
@@ -189,8 +189,8 @@ vec3 smallJelly(vec2 q, float r, float sq, float seed, float px, float lit, floa
 // centre. sq is the squeeze 0..1.
 vec3 hero(vec2 q, float sq, float T, float lightT, float mid, float flare, float px, int qual, float bassE) {
     float R0 = 0.40 * hero_size;
-    float R = R0 * (1.0 - 0.2 * sq);
-    float Hb = R0 * 0.95 * (1.0 + 0.14 * sq);
+    float R = R0 * (1.0 - 0.34 * sq) * (1.0 + 0.08 * (1.0 - sq));
+    float Hb = R0 * 0.95 * (1.0 + 0.38 * sq) * (1.0 - 0.1 * (1.0 - sq));
     float x = q.x;
     float y = q.y;
     float sc = R0 / 0.26;
@@ -273,8 +273,9 @@ vec3 hero(vec2 q, float sq, float T, float lightT, float mid, float flare, float
         float ang = atan(ey, ex);
         float irr = 0.35 + 0.65 * vnoise(vec2(ang * 5.0 + 2.0, T * 0.1));
         float scal = 0.55 + 0.45 * sin(ang * 28.0 + T * 0.2);
-        float rim = exp(-dd * dd / (px * px * 6.0)) * irr * scal;
-        float halo = exp(-dd / 0.010) * 0.14 * irr;
+        float rimIn = 1.0 - smoothstep(R * 0.955, R * 0.995, abs(x));
+        float rim = exp(-dd * dd / (px * px * 6.0)) * irr * scal * rimIn;
+        float halo = exp(-dd / 0.010) * 0.14 * irr * rimIn;
         col += mix(gA, vec3(1.0), 0.4) * (rim * 0.75 + halo) * (0.55 + 0.7 * sq) * boost;
     }
 
@@ -292,10 +293,14 @@ vec3 hero(vec2 q, float sq, float T, float lightT, float mid, float flare, float
             float cx = fk * 0.05 * sc * (1.0 + 1.1 * s) + wave * (0.2 + s) + 0.05 * (hh.x - sq) * fk * sc;
             float fr = 0.55 + 0.9 * vnoise(vec2(s * 26.0 + fk * 7.0, 1.7 + fk) + vec2(0.0, T * 0.35));
             float wdt = 0.0125 * sc * (1.0 - 0.5 * s) * fr;
-            float dx = abs(x - cx);
+            // Ruffled, lace-like edges: the edge wanders and the width pulses.
+            float ruf = 0.006 * sc * sin(s * 47.0 + fk * 5.0 + T * 0.9) + 0.0035 * sc * sin(s * 113.0 + fk * 2.0 - T * 1.3) * sin(s * 9.0 + fk);
+            float dx = abs(x - cx + ruf);
+            wdt *= 0.8 + 0.4 * abs(sin(s * 23.0 + fk * 1.3));
             float cov = 1.0 - smoothstep(wdt * 0.5, wdt * 1.1 + px, dx);
             float core = exp(-pow(dx / (wdt * 0.55 + px), 2.0));
-            arm += (0.55 * cov + 0.9 * core) * (1.0 - s) * (0.8 + 0.5 * sin(s * 40.0 - lightT * 2.0 + fk));
+            float edgeL = exp(-pow((dx - wdt * 0.95) / (px * 2.0 + wdt * 0.12), 2.0)) * 0.7;
+            arm += (0.5 * cov + 0.8 * core + edgeL) * (1.0 - s) * (0.8 + 0.5 * sin(s * 40.0 - lightT * 2.0 + fk));
         }
         col += mix(gB, gA, 0.2 + 0.5 * s) * arm * (0.40 + 0.65 * mid) * boost * smoothstep(0.0, 0.04 * sc, -y);
     }
@@ -360,6 +365,22 @@ vec4 panel() {
     // The camera sways a little.
     vec2 cam = vec2(0.04 * sin(T * 0.11), 0.02 * sin(T * 0.15 + 1.0)) * sway_amt;
     p += cam;
+    vec2 hc = vec2(c1.x, -0.17 + c1.y + 0.06 * sin(T * 0.061 + 0.7));
+    vec2 pHero = p;
+
+    // The drop's pressure wave: an uneven front that leaves the hero and
+    // bends the water behind it as it passes.
+    vec2 wv = p - hc;
+    float wl = length(wv) + 1e-4;
+    float wang = atan(wv.y, wv.x);
+    float rad = age * 1.05 * (1.0 + 0.1 * vnoise(vec2(wang * 2.5, 1.0 + age * 0.4)) + 0.05 * sin(wang * 7.0 + 2.0));
+    float wenv = exp(-age / 2.6) * (1.0 - exp(-age * 6.0));
+    float wd = (wl - rad);
+    float front = exp(-wd * wd / 0.00035) * wenv;
+    float bendK = exp(-wd * wd / 0.012) * wenv;
+    p += (wv / wl) * (-0.05 * bendK * sin(wd * 55.0) + 0.02 * bendK);
+    float reach = exp(-pow((wl - rad) / 0.16, 2.0)) * wenv;
+    float dropIn = smoothstep(0.0, 1.0, age) * exp(-age / 10.0);
 
     // Water: almost black, a faint teal from above, light shafts, haze.
     float sky = smoothstep(-0.5, 0.6, p.y);
@@ -372,23 +393,30 @@ vec4 panel() {
         col += vec3(0.02, 0.07, 0.10) * sh * shafts * (0.8 + 0.5 * flare);
     }
 
-    // The swarm far behind: three depth layers of small jellyfish.
+    // The swarm: three depth layers far behind, and on a drop a fourth comes
+    // in close, in several colours.
+    vec3 hueV = vec3(0.6, 0.25, 1.0);
+    vec3 hueM = vec3(1.0, 0.6, 0.15);
+    vec3 hueG = vec3(0.2, 1.0, 0.45);
     if (swarm > 0.0) {
-        int nL = qual > 0 ? 3 : 1;
-        for (int L = 0; L < 3; L++) {
+        int nL = qual > 0 ? 4 : 1;
+        for (int L = 0; L < 4; L++) {
             if (L >= nL) { break; }
+            if (L == 3 && dropIn < 0.02) { continue; }
             float fL = float(L);
-            float sc = mix(0.8, 0.36, fL * 0.5);
+            float sc = L == 3 ? 0.62 : mix(0.8, 0.36, fL * 0.5);
             vec2 cell = vec2(0.75, 0.9) * sc;
             float par = 0.5 - 0.17 * fL;
-            vec2 pl = p * 1.0 - cam * (par - 1.0) * 0.0;
+            vec2 pl = p;
             pl.x += T * 0.004 * (1.0 + fL) + cam.x * (par - 1.0);
             pl.y -= T * (0.012 + 0.006 * fL);
+            if (L == 3) { pl.y -= (1.0 - dropIn) * 0.35; }
             vec2 id = floor(pl / cell);
             for (int dj = 0; dj < 2; dj++) {
                 vec2 cid = id + vec2(0.0, float(dj));
                 float h0 = _hash12(cid + fL * 17.0);
-                if (h0 > 0.75 * swarm + 0.2) { continue; }
+                float dens = L == 3 ? 0.45 * dropIn : 0.75 * swarm + 0.2;
+                if (h0 > dens) { continue; }
                 vec2 h = _hash22(cid + 3.3 + fL * 11.0);
                 vec2 ctr = (cid + vec2(0.2 + 0.6 * h.x, 0.25 + 0.4 * h.y)) * cell;
                 vec2 qq = pl - ctr;
@@ -397,48 +425,49 @@ vec4 panel() {
                 float seed = _hash12(cid * 1.7 + fL);
                 float own = pow(0.5 + 0.5 * sin(T * (0.8 + 0.4 * seed) + seed * TAU), 5.0);
                 float sqj = max(own * 0.8, sq * 0.4);
-                // The drop's wave sweeps across the layers.
-                vec2 wp = (ctr - pl + p) * vec2(0.9, 0.45);
-                float ph = (wp.x + wp.y) * 1.6 + 0.8 - age * 1.7 + 0.35 * fL;
-                float lit = exp(-ph * ph / 0.18) * exp(-age / 4.0) * (1.0 - exp(-age * 4.0)) * 3.2;
-                vec3 j = smallJelly(qq, r, sqj, seed, px, lit, T);
+                // The wave lights each one as it reaches it.
+                float dj2 = length(ctr - pl + pHero - hc);
+                float lit = exp(-pow((dj2 - rad) / 0.2, 2.0)) * wenv * 3.5;
+                if (L == 3) { lit += 0.9 * dropIn; }
+                float hc3 = _hash12(cid + 5.5);
+                vec3 cA = hc3 < 0.4 ? gA : (hc3 < 0.62 ? hueV : (hc3 < 0.82 ? hueM : hueG));
+                vec3 j = smallJelly(qq, r, sqj, seed, px, lit, T, cA);
                 float haze = 1.0 - 0.28 * fL;
+                if (L == 3) { haze = 1.0; }
                 col += j * haze * 1.55 * 0.55;
             }
         }
     }
 
     // The hero.
-    vec2 hc = vec2(c1.x, -0.06 + c1.y);
-    vec2 q = p - hc;
+    vec2 q = pHero - hc;
     // It leans with its sideways drift.
-    q = rot(0.06 * sin(T * 0.21) + 0.5 * (c1.x - 0.07 * sin(T * 0.21)) * 0.0) * q;
+    q = rot(0.16 * sin(T * 0.083 + 0.4) + 0.05 * sin(T * 0.19)) * q;
     // Wide soft glow of its light on the water around it.
     float rr = length(q * vec2(1.0, 0.8));
     col += mix(gA, gB, 0.15) * exp(-rr * 3.2) * (0.010 + 0.01 * mid + 0.09 * flare + 0.012 * sq) * glow * 3.0;
     if (abs(q.x) < 0.85 && q.y > -1.6 && q.y < 0.7) { col += hero(q, sq, T, lightT, mid, flare, px, qual, bass) * glow; }
 
-    // The shock of the drop: a ring of light through the water.
-    float rad = age * 0.95;
-    float shock = exp(-pow((length(q) - rad) / 0.035, 2.0)) * exp(-age / 1.8) * (1.0 - exp(-age * 8.0));
-    col += gHot * shock * 0.6 * glow;
+    // The wave's front itself: thin, blue-green, uneven, with a faint wake.
+    float unev = 0.45 + 0.55 * vnoise(vec2(wang * 6.0, age * 2.0));
+    col += vec3(0.12, 0.8, 0.7) * front * unev * 0.55 * glow;
+    col += vec3(0.05, 0.3, 0.35) * bendK * 0.07 * glow;
 
-    // Plankton: specks that drift up, sparkling on the highs.
+    // Plankton: specks that drift up, sparkling on the highs and on the wave.
     if (plankton > 0.0 && qual > 0) {
         for (int L = 0; L < 2; L++) {
-            if (qual == 0 && L == 1) { break; }
             float fL = float(L);
             float gs = 26.0 + 22.0 * fL;
             vec2 pp = p * gs + vec2(T * 0.25 * (1.0 + fL), -T * (0.35 + 0.2 * fL)) + cam * gs * 0.3 * fL;
             vec2 id = floor(pp);
             vec2 f = fract(pp);
             vec3 h = _hash32(id + fL * 31.0);
-            if (h.z > 0.32) { continue; }
+            if (h.z > 0.4) { continue; }
             vec2 c = 0.2 + 0.6 * h.xy;
             float d = length(f - c) * (1.0 / gs);
-            float tw = 0.25 + 3.0 * high * pow(0.5 + 0.5 * sin(T * (3.0 + 6.0 * h.x) + h.y * TAU), 3.0);
-            float s = exp(-d * d / (px * px * 2.0)) * tw * (0.3 + 0.7 * h.z * 1.5);
-            col += mix(gA, vec3(1.0), 0.6) * s * 0.28 * plankton * (1.0 - 0.4 * fL);
+            float tw = 0.25 + 3.0 * high * pow(0.5 + 0.5 * sin(T * (3.0 + 6.0 * h.x) + h.y * TAU), 3.0) + 3.5 * reach;
+            float s = exp(-d * d / (px * px * 3.0)) * tw * (0.3 + 0.7 * h.z * 1.5);
+            col += mix(gA, vec3(0.6, 1.0, 0.9), 0.5 + 0.4 * reach) * s * 0.75 * plankton * (1.0 - 0.4 * fL);
         }
     }
 
