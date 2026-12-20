@@ -82,7 +82,7 @@ const MAX_CANVAS_GALLEYS: usize = 4 * MAX_GALLEYS;
 /// one (a test pins `EPAINT_VERSION`). A controller refuses a body of
 /// another format with a message, rather than reading it as something
 /// else.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
 /// The brush key of the host's live scene preview (D878). It is not a
 /// texture the host sends: the controller draws the picture it was sent
@@ -95,7 +95,7 @@ const PREVIEW_SLOT: u64 = u64::MAX;
 
 /// The epaint version [`FORMAT`] was made for; `Cargo.lock` must agree.
 #[cfg(test)]
-const EPAINT_VERSION: &str = "0.38.0";
+const EPAINT_VERSION: &str = "0.38.1";
 
 /// How many consecutive frames too big for the wire, or that would not
 /// encode, the host tries again after before it stops until the
