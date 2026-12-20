@@ -126,7 +126,7 @@ fn idle(main: Option<Pane>) -> &'static str {
         }
         Some(Pane::Diagnostics) => "What the machine and the show are doing, and the console.",
         Some(Pane::Settings) => {
-            "Output, audio, appearance, library, the LAN remote, projectors, shortcuts and About."
+            "Output, audio, appearance, library, the LAN remote, projectors, VR, shortcuts and About."
         }
         Some(Pane::Inspector) => "The panel: preview, controls, playlist, presets and edit.",
     }

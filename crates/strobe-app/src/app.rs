@@ -1316,6 +1316,14 @@ impl Running {
         // Sharing the output (D573): flags lay this run's choice over the
         // saved one, and are never written back.
         crate::output::apply_flags(cli, &mut ui_state.sharing);
+        // The same for VR (M-08): `--vr` and its options win for this run.
+        ui_state
+            .vr
+            .apply_flags(&crate::vr_settings::VrFlags::of(cli));
+        #[cfg(feature = "vr")]
+        ui_state.vr.set_loader(crate::vr::loader());
+        #[cfg(feature = "vr")]
+        let vr = crate::vr::Vr::from_live(&ui_state.vr.live);
         if cli.system_title_bar {
             ui_state.custom_title_bar = false;
         }
@@ -1508,7 +1516,7 @@ impl Running {
             picker: crate::picker::Picker::default(),
             share: crate::output::Sharing::new(),
             #[cfg(feature = "vr")]
-            vr: crate::vr::Vr::from_cli(cli),
+            vr,
             desktop_capture: crate::desktop::Capture::default(),
             desktop_paint: crate::desktop::paint::Streamer::default(),
             desktop_input: crate::desktop::HostInput::default(),
@@ -7012,6 +7020,11 @@ impl Running {
                     );
                 }
                 Action::SetPrerender(on) => self.set_prerender(on),
+                Action::SetVr(edit) => {
+                    self.ui_state.vr.choose(&edit);
+                    self.apply_vr();
+                }
+                Action::RetryVr => self.retry_vr(),
                 Action::SetSharing(edit) => {
                     self.ui_state.sharing.choose(edit);
                     self.apply_sharing();
@@ -8394,6 +8407,12 @@ impl Running {
             }
             stack.perf.set_vsync(vsync);
         }
+        // Settings turned VR off and the session is closed: let go.
+        if vr.stopped() {
+            self.vr = None;
+            self.sync_vr_status();
+            return;
+        }
         // The controllers steer the playing scene (D762). A scene step goes
         // through the same action as the transport's buttons.
         let step = vr.steer(
@@ -8402,6 +8421,7 @@ impl Running {
             stack.session.as_mut(),
             Instant::now(),
         );
+        self.sync_vr_status();
         if let Some(delta) = step {
             let mut actions = vec![if delta > 0 {
                 Action::NextScene
@@ -8409,6 +8429,57 @@ impl Running {
                 Action::PrevScene
             }];
             self.apply(&mut actions);
+        }
+    }
+
+    /// Puts the VR choice Settings just changed to work: starts VR when it
+    /// was off, changes the surface, its placement or the eye scale of one
+    /// that runs, or ends it, all at once (M-08). The headset itself is
+    /// opened, and closed, by the next frame, on the render thread.
+    #[cfg(feature = "vr")]
+    fn apply_vr(&mut self) {
+        let live = &self.ui_state.vr.live;
+        match self.vr.as_mut() {
+            Some(vr) => vr.apply(live),
+            None => self.vr = crate::vr::Vr::from_live(live),
+        }
+        self.ui_state.vr.set_loader(crate::vr::loader());
+        self.sync_vr_status();
+    }
+
+    /// No VR in this build: Settings offers none of it, so nothing asks.
+    #[cfg(not(feature = "vr"))]
+    fn apply_vr(&mut self) {}
+
+    /// Tries the headset again, as Settings' button asks.
+    #[cfg(feature = "vr")]
+    fn retry_vr(&mut self) {
+        if let Some(vr) = self.vr.as_mut() {
+            vr.retry(&self.stack.vr);
+        }
+        self.ui_state.vr.set_loader(crate::vr::loader());
+        self.sync_vr_status();
+    }
+
+    /// No VR in this build.
+    #[cfg(not(feature = "vr"))]
+    fn retry_vr(&mut self) {}
+
+    /// Copies the headset's state to the Settings page when it changed.
+    #[cfg(feature = "vr")]
+    fn sync_vr_status(&mut self) {
+        let ui = &mut self.ui_state.vr;
+        match self.vr.as_ref() {
+            Some(vr) if vr.revision() != ui.seen => {
+                ui.status.clone_from(vr.status());
+                ui.seen = vr.revision();
+            }
+            Some(_) => {}
+            None if ui.seen != 0 => {
+                ui.status = crate::vr_settings::VrStatus::default();
+                ui.seen = 0;
+            }
+            None => {}
         }
     }
 
