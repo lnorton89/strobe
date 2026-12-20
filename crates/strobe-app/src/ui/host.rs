@@ -168,6 +168,7 @@ impl UiHost {
                     .map_or(edge, |side| side.min(edge)),
             );
         }
+        raw_input.focused = viewport_focused(self.remote_painting, raw_input.focused);
         self.remote_pass = !self.desktop_events.is_empty();
         raw_input.events.append(&mut self.desktop_events);
         let egui::FullOutput {
@@ -309,6 +310,17 @@ pub fn window_commands_allowed(remote_pass: bool) -> bool {
     !remote_pass
 }
 
+/// Whether egui is told this window has the keyboard (D1022). A text field
+/// draws its caret, and blinks it, only in a focused viewport; a host whose
+/// UI is drawn on a controller is typed into from there while its own window
+/// sits unfocused (behind, or on another desk), so the controller's picture
+/// had no caret in any field. While a controller takes the drawing, the
+/// viewport counts as focused.
+#[must_use]
+pub fn viewport_focused(remote_painting: bool, os_focused: bool) -> bool {
+    remote_painting || os_focused
+}
+
 #[cfg(test)]
 mod window_command_tests {
     use super::window_commands_allowed;
@@ -322,6 +334,48 @@ mod window_command_tests {
         assert!(
             window_commands_allowed(false),
             "the operator's own pass still can"
+        );
+    }
+
+    #[test]
+    fn a_field_typed_into_from_a_controller_draws_its_caret_in_an_unfocused_window() {
+        use super::viewport_focused;
+
+        fn shapes_with(focused: bool) -> usize {
+            let ctx = egui::Context::default();
+            let mut text = String::from("aur");
+            let mut count = 0;
+            // The first pass gives the field focus; the later ones draw its caret.
+            for pass in 0..4 {
+                let raw = egui::RawInput {
+                    focused,
+                    time: Some(f64::from(pass) * 0.1),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| {
+                    let response = ui.text_edit_singleline(&mut text);
+                    if pass == 0 {
+                        response.request_focus();
+                    }
+                });
+                output.textures_delta.clear();
+                count = output.shapes.len();
+            }
+            count
+        }
+        let unfocused = shapes_with(viewport_focused(false, false));
+        let driven = shapes_with(viewport_focused(true, false));
+        assert!(
+            driven > unfocused,
+            "a driven host's field has a caret shape the unfocused one lacks: {driven} vs {unfocused}"
+        );
+        assert!(
+            viewport_focused(false, true),
+            "the operator's own focus is never taken away"
+        );
+        assert!(
+            !viewport_focused(false, false),
+            "a host nobody drives and nobody focuses is unfocused"
         );
     }
 }

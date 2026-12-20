@@ -21,6 +21,9 @@
 //! | `lose-context@60` | After 60 output frames have been presented, the context dies: from then on every `make_current`, on either window, fails with an injected error and the `Gl` is marked lost, as if the driver had reset. A rebuild gives the app a new, working context. |
 //! | `lose-context@60,200` | Two losses, after 60 and after 200 output frames. A bare number after a `lose-context` item adds another frame. |
 //! | `lose-context-guilty@60` | As `lose-context@60`, but the driver says the scene's own work caused the reset (`GL_GUILTY_CONTEXT_RESET`), so the playing scene is quarantined at once and not reloaded into the new context (R-11). Run it twice under one `STROBE_DIAG_DIR` to see the second start not reopen the scene. |
+//! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass or a playlist's precompile), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Options follow the name after `=`, joined with `+`: `guilty` or `innocent` is what the driver says about the reset (default: it says nothing), and `once` fires only the first time. Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is left alone by background preparation after the first loss and quarantined after the second (D1061). |
+//! | `freeze-preparing:glow` | The frame loop blocks for good, as `freeze@N` does and a reset is taken as confirmed, when `glow` begins to be prepared, so the stall watchdog's restart can be seen naming `glow` and not the scene playing (D1064). First process of a restart chain only. |
+//! | `thumbnails@30` | After 30 output frames the thumbnail pass is queued for every scene without a picture, as the library's "Make thumbnails" button does. Fires once. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
 //! | `hang@120` | After 120 output frames the frame loop freezes for fifteen seconds (a sleep in the scene frame), so the stall watchdog's log line, its minidump and its recovery line can be checked without a broken driver (R-13). Fires once. |
@@ -41,9 +44,21 @@
 //! silently turn a test into a no-op that passes.
 
 use strobe_gfx::Backend;
+use strobe_gfx::gl::ResetStatus;
 
 /// The environment variable.
 pub const ENV: &str = "STROBE_FAULT";
+
+/// A loss injected when a scene begins to be prepared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreparingLoss {
+    scene: String,
+    /// What the driver says about the reset.
+    status: Option<ResetStatus>,
+    /// Fires the first time only.
+    once: bool,
+    fired: bool,
+}
 
 /// The faults in force.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -53,6 +68,12 @@ pub struct Faults {
     lose_at: Vec<u64>,
     /// The injected loss is one the driver blames on the playing scene.
     guilty: bool,
+    /// Scenes whose preparation loses the context when it begins.
+    lose_preparing: Vec<PreparingLoss>,
+    /// Scenes whose preparation freezes the frame loop for good.
+    freeze_preparing: Vec<String>,
+    /// The output-frame count at which the thumbnail pass is queued.
+    thumbnails_at: Option<u64>,
     /// Backends whose rebuild fails.
     fail_rebuild: Vec<Backend>,
     /// The output-frame count at which the process aborts.
@@ -99,6 +120,18 @@ impl Faults {
             } else if let Some(frame) = item.strip_prefix("lose-context@") {
                 faults.lose_at.push(frame_number(frame, item)?);
                 after_lose = true;
+            } else if let Some(scene) = item.strip_prefix("lose-context-preparing:") {
+                faults.lose_preparing.push(preparing_loss(scene, item)?);
+                after_lose = false;
+            } else if let Some(scene) = item.strip_prefix("freeze-preparing:") {
+                if scene.trim().is_empty() {
+                    return Err(format!("`{item}`: name the scene to freeze on"));
+                }
+                faults.freeze_preparing.push(scene.trim().to_string());
+                after_lose = false;
+            } else if let Some(frame) = item.strip_prefix("thumbnails@") {
+                faults.thumbnails_at = Some(frame_number(frame, item)?);
+                after_lose = false;
             } else if let Some(backend) = item.strip_prefix("fail-rebuild:") {
                 faults.fail_rebuild.push(match backend {
                     "native" => Backend::Native,
@@ -121,7 +154,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], freeze-preparing:<scene>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -133,6 +166,9 @@ impl Faults {
     /// Whether no fault is configured.
     pub fn is_empty(&self) -> bool {
         self.lose_at.is_empty()
+            && self.lose_preparing.is_empty()
+            && self.freeze_preparing.is_empty()
+            && self.thumbnails_at.is_none()
             && self.fail_rebuild.is_empty()
             && self.crash_at.is_none()
             && self.hang_at.is_none()
@@ -150,6 +186,36 @@ impl Faults {
         let due = self.lose_at.iter().take_while(|at| **at <= frames).count();
         self.lose_at.drain(..due);
         due > 0
+    }
+
+    /// Whether the context should die now because the scene called `name`
+    /// begins to be prepared (`lose-context-preparing:`): `Some(status)`,
+    /// the status the driver gives, when it should. Fires every time unless
+    /// `once`, so a recovery that prepares the scene again meets the fault
+    /// again.
+    pub fn lose_while_preparing(&mut self, name: &str) -> Option<Option<ResetStatus>> {
+        let loss = self
+            .lose_preparing
+            .iter_mut()
+            .find(|loss| loss.scene == name && !(loss.once && loss.fired))?;
+        loss.fired = true;
+        Some(loss.status)
+    }
+
+    /// Whether the frame loop should freeze for good because `name` begins
+    /// to be prepared (`freeze-preparing:`).
+    pub fn freeze_while_preparing(&self, name: &str) -> bool {
+        self.freeze_preparing.iter().any(|scene| scene == name)
+    }
+
+    /// Whether the thumbnail pass should be queued now, with `frames`
+    /// output frames presented. Fires once.
+    pub fn thumbnails_due(&mut self, frames: u64) -> bool {
+        if self.thumbnails_at.is_some_and(|at| frames >= at) {
+            self.thumbnails_at = None;
+            return true;
+        }
+        false
     }
 
     /// Whether the process should abort now, with `frames` output frames
@@ -192,6 +258,30 @@ impl Faults {
                 "lose the context{} after output frame {}",
                 if self.guilty { " (guilty reset)" } else { "" },
                 frames.join(", ")
+            ));
+        }
+        for loss in &self.lose_preparing {
+            parts.push(format!(
+                "lose the context whenever {} is being prepared{}",
+                loss.scene,
+                match loss.status {
+                    Some(ResetStatus::Guilty) => " (guilty reset)",
+                    Some(ResetStatus::Innocent) => " (innocent reset)",
+                    Some(
+                        ResetStatus::Unknown | ResetStatus::NoError | ResetStatus::Unsupported,
+                    )
+                    | None => "",
+                }
+            ));
+        }
+        for scene in &self.freeze_preparing {
+            parts.push(format!(
+                "freeze the frame loop when {scene} is being prepared"
+            ));
+        }
+        if let Some(frame) = self.thumbnails_at {
+            parts.push(format!(
+                "queue the thumbnail pass after output frame {frame}"
             ));
         }
         for backend in &self.fail_rebuild {
@@ -251,6 +341,33 @@ fn recurse(depth: u64) -> u64 {
         0
     };
     deeper + u64::from(std::hint::black_box(pad)[0])
+}
+
+/// `name[=option+option]` of a `lose-context-preparing:` item.
+fn preparing_loss(text: &str, item: &str) -> Result<PreparingLoss, String> {
+    let (scene, options) = text.split_once('=').unwrap_or((text, ""));
+    if scene.trim().is_empty() {
+        return Err(format!("`{item}`: name the scene to lose the context on"));
+    }
+    let mut loss = PreparingLoss {
+        scene: scene.trim().to_string(),
+        status: None,
+        once: false,
+        fired: false,
+    };
+    for option in options.split('+').map(str::trim).filter(|o| !o.is_empty()) {
+        match option {
+            "guilty" => loss.status = Some(ResetStatus::Guilty),
+            "innocent" => loss.status = Some(ResetStatus::Innocent),
+            "once" => loss.once = true,
+            _ => {
+                return Err(format!(
+                    "`{item}`: `{option}` is not guilty, innocent or once"
+                ));
+            }
+        }
+    }
+    Ok(loss)
 }
 
 fn frame_number(text: &str, item: &str) -> Result<u64, String> {
@@ -376,6 +493,69 @@ mod tests {
         assert!(faults.freeze_due(90), "at the frame");
         assert!(!faults.freeze_due(91), "only once");
         assert!(Faults::parse("freeze@later").is_err(), "a frame number");
+        Ok(())
+    }
+
+    #[test]
+    fn a_loss_while_a_named_scene_is_prepared_parses_and_fires_every_time() -> Result<()> {
+        let mut faults = Faults::parse("lose-context-preparing:glow, lose-context@60")
+            .map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "configured");
+        assert_eq!(faults.lose_while_preparing("glow"), Some(None), "named");
+        assert_eq!(faults.lose_while_preparing("glow"), Some(None), "again");
+        assert_eq!(faults.lose_while_preparing("aurora"), None, "not another");
+        assert!(
+            faults.describe().contains("glow is being prepared"),
+            "described: {}",
+            faults.describe()
+        );
+        assert!(
+            Faults::parse("lose-context-preparing:").is_err(),
+            "a scene is named"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_preparing_loss_can_say_what_the_driver_says_and_fire_once() -> Result<()> {
+        let mut faults = Faults::parse(
+            "lose-context-preparing:a=guilty,lose-context-preparing:b=innocent+once,lose-context-preparing:c=once",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            faults.lose_while_preparing("a"),
+            Some(Some(ResetStatus::Guilty)),
+            "guilty"
+        );
+        assert_eq!(
+            faults.lose_while_preparing("b"),
+            Some(Some(ResetStatus::Innocent)),
+            "innocent"
+        );
+        assert_eq!(faults.lose_while_preparing("b"), None, "once");
+        assert_eq!(
+            faults.lose_while_preparing("c"),
+            Some(None),
+            "unknown, once"
+        );
+        assert_eq!(faults.lose_while_preparing("c"), None, "once");
+        assert!(
+            Faults::parse("lose-context-preparing:a=sulky").is_err(),
+            "an unknown option"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn freezing_while_preparing_and_queuing_thumbnails_parse() -> Result<()> {
+        let mut faults =
+            Faults::parse("freeze-preparing:glow,thumbnails@30").map_err(anyhow::Error::msg)?;
+        assert!(faults.freeze_while_preparing("glow"), "named");
+        assert!(!faults.freeze_while_preparing("dusk"), "not another");
+        assert!(!faults.thumbnails_due(29), "early");
+        assert!(faults.thumbnails_due(30), "due");
+        assert!(!faults.thumbnails_due(31), "once");
+        assert!(Faults::parse("freeze-preparing:").is_err(), "a scene");
         Ok(())
     }
 

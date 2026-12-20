@@ -107,6 +107,7 @@ and `scenes/` this way.
 | `song`, `snapshot`, `thumbnails` | Hearing a new song start (or taking the operator's word, `new_song`), a scene's thumbnail taken from its live frame, and thumbnails made by rendering scenes offscreen. |
 | `awake`, `foreground`, `localtime`, `brand` | Keeping the computer awake while the output is fullscreen (D556), noticing when the fullscreen output is not the foreground window, local time for `strobe_Date` (cached offset, no allocation), and the window icons. |
 | `vr`, `vr_remote` | Experimental OpenXR output and steering a show from the controllers (the `vr` feature; D760-D762). Eye players compile beside the scene's load and follow `syn_Media` (D860). |
+| `vr_settings` | The VR page's model, in every build: the saved choice and the run's with `--vr` laid over it, one edit at a time, the headset's state, what is sent, and the words for both (D1070-D1074). |
 | `failures`, `dialog`, `gldebug`, `diagnose`, `screenshot` | Errors, crash dialogs, driver messages, `--diagnose` and `--screenshot`. |
 
 ## Usage
@@ -146,7 +147,7 @@ Flags (from the clap `Cli`):
 | `--control <host:port>` | none | Open straight into the viewer of another Strobe (D275, D294). |
 | `--make-remote-trust <file>` | | Write a new trust file, print how to use it, and exit. |
 | `--watch-perf <host:port>`, `--perf-csv <file>`, `--perf-seconds <n>` | none | With `--remote-trust`: watch another Strobe's live performance feed with no window, one line a second, optionally appending CSV rows and stopping after N seconds. |
-| `--vr screen\|dome\|sphere\|immersive`, `--vr-scale`, `--vr-distance`, `--vr-arc`, `--vr-tilt` | off | Experimental VR output; only in a build made with `--features vr` (D760, D761). |
+| `--vr screen\|dome\|sphere\|immersive`, `--vr-scale`, `--vr-distance`, `--vr-arc`, `--vr-tilt`, `--vr-lift` | off | Experimental VR output; only in a build made with `--features vr` (D760, D761). Settings > VR keeps the same choices, saved under `[vr]` in `ui.toml`; a flag wins for one run and is never saved (D1070). |
 | `--listen`, `--listen-port <n>` | off, `47811` | Accept shaders from the "Send to Strobe" userscript on 127.0.0.1 (the Import panel's switch does the same; the panel shows the token). |
 | `--no-texture-download` | off | Do not download textures on import; they read black and are listed in `images/pending-assets.json`. |
 | `--diagnose` | off | Print a machine/build/GL/audio report, save it beside the logs, exit. On Windows it also checks the ANGLE DLLs against the pin and names the ANGLE that loads (D544). |
@@ -333,7 +334,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - VR output (the `vr` feature, D760-D762, D860) is experimental. It has been run
   on the owner's Vive Pro under SteamVR (owner report, 2026-12-19); the
   acceptance figures (frame rate without reprojection, each mode's
-  measurements) are not yet measured (backlog M-08).
+  measurements) are not yet measured (backlog M-08). Settings > VR (D1070-D1074)
+  is tested without a headset (the loader missing, no runtime, the states the
+  code reaches and the page's words); what the page shows with a headset on is
+  not yet checked.
 - Linux has run under Xvfb, on Wayland (Weston) and under WSL2 with Mesa,
   including Mesa's D3D12 driver on an RX 580, but not yet on a real Linux
   GPU (backlog R-08); macOS is not built yet (no CGL provider, D55; backlog

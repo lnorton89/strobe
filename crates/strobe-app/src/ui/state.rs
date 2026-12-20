@@ -584,6 +584,8 @@ pub struct UiState {
     pub import_half_precision: bool,
     /// Sharing the output through Spout and NDI (D570).
     pub sharing: SharingUi,
+    /// The VR output's choices and state (M-08).
+    pub vr: crate::vr_settings::VrUi,
     /// What the "Control another Strobe" form remembers (D294). Saved.
     pub remote: crate::prefs::RemotePref,
     /// The Settings pane's layout name field. Not saved.
@@ -705,6 +707,7 @@ impl UiState {
         let mut state = Self {
             panes: prefs.to_panes(),
             sharing: SharingUi::from_saved(prefs.sharing.clone()),
+            vr: crate::vr_settings::VrUi::from_saved(prefs.vr.clone(), crate::vr_settings::BUILT),
             browser: BrowserState {
                 query: prefs.browser.query.clone(),
                 filter: HealthFilter::from_key(&prefs.browser.filter),
@@ -842,6 +845,7 @@ impl UiState {
             enabled: self.prerender.enabled,
         };
         prefs.sharing.clone_from(&self.sharing.saved);
+        prefs.vr.clone_from(&self.vr.saved);
         prefs.audio.clone_from(&self.audio);
         prefs.remote.clone_from(&self.remote);
         prefs.unknown.clone_from(&self.unknown_prefs);
@@ -1077,6 +1081,7 @@ impl UiState {
         self.prerender.enabled.hash(&mut hasher);
         self.import_half_precision.hash(&mut hasher);
         self.sharing.saved.hash(&mut hasher);
+        self.vr.saved.hash_into(&mut hasher);
         self.audio.tempo_source.hash(&mut hasher);
         for (device, pref) in &self.audio.devices {
             device.hash(&mut hasher);

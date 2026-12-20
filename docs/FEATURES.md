@@ -128,7 +128,9 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
   (confetti under a blacklight), all audio-reactive.
 - **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
   the headset modes described in [`VR.md`](VR.md) (they play on a
-  flat screen too).
+  flat screen too). In a build with VR, *Settings > VR* chooses the mode and
+  where the picture hangs, applies it at once and says in words whether the
+  loader and the headset are found.
 - **Showpieces:** `26-event-horizon` (a black hole whose light is bent by a
   per-pixel ray integration) and `27-leviathan` (a bioluminescent jellyfish
   that swims on the kick).

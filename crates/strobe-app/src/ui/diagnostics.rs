@@ -337,7 +337,9 @@ fn needs_work(ui: &mut Ui, model: &Model<'_>, theme: &Palette, actions: &mut Vec
         .iter()
         .zip(model.health)
         .filter_map(|(entry, health)| match health {
-            Health::Failed(reason) => Some((entry.name.as_str(), reason.as_str())),
+            Health::Failed(reason) | Health::Skipped(reason) => {
+                Some((entry.name.as_str(), reason.as_str()))
+            }
             Health::Unknown | Health::Ready => None,
         })
         .collect();

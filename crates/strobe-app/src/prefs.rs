@@ -175,6 +175,10 @@ pub struct Prefs {
     pub import: ImportPref,
     /// Sharing the output through Spout and NDI (D573).
     pub sharing: SharingPref,
+    /// The experimental VR output (M-08): which surface the show hangs on in
+    /// a headset, and where. Only a build made with `--features vr` acts on
+    /// it; every build keeps it.
+    pub vr: VrPref,
     /// Fades by hand (U-18): how a hand-loaded scene replaces the playing
     /// one, and how long blackout takes.
     pub fades: FadePref,
@@ -209,6 +213,162 @@ pub struct RemotePref {
 }
 
 pub use crate::senders::SharingPref;
+
+/// What the VR output shows in the headset (M-08, D760, D761). `Off` is the
+/// default: nothing starts SteamVR unless the operator asked for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VrChoice {
+    /// No headset output.
+    #[default]
+    Off,
+    /// The show's picture on a flat screen that curves round the viewer.
+    Screen,
+    /// The picture on a tilted fisheye dome.
+    Dome,
+    /// The picture on the inside of a sphere.
+    Sphere,
+    /// A scene written for VR is drawn once per eye around the viewer; any
+    /// other scene shows on the screen.
+    Immersive,
+}
+
+impl VrChoice {
+    /// Every choice, in the order the dropdown lists them.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Screen,
+        Self::Dome,
+        Self::Sphere,
+        Self::Immersive,
+    ];
+
+    /// The mode the headset code runs for it; `None` for off.
+    pub fn mode(self) -> Option<strobe_gfx::vr::Mode> {
+        use strobe_gfx::vr::{Mode, Shape};
+        match self {
+            Self::Off => None,
+            Self::Screen => Some(Mode::Surface(Shape::Screen)),
+            Self::Dome => Some(Mode::Surface(Shape::Dome)),
+            Self::Sphere => Some(Mode::Surface(Shape::Sphere)),
+            Self::Immersive => Some(Mode::Immersive),
+        }
+    }
+
+    /// The choice that runs `mode`.
+    pub fn of(mode: strobe_gfx::vr::Mode) -> Self {
+        use strobe_gfx::vr::{Mode, Shape};
+        match mode {
+            Mode::Surface(Shape::Screen) => Self::Screen,
+            Mode::Surface(Shape::Dome) => Self::Dome,
+            Mode::Surface(Shape::Sphere) => Self::Sphere,
+            Mode::Immersive => Self::Immersive,
+        }
+    }
+}
+
+/// The experimental VR output's saved choices (M-08). `--vr` and its
+/// options override them for one run and are never written back, as the
+/// sharing flags are (D573). An option that is `None` follows the surface's
+/// own default, so changing the surface moves it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrPref {
+    /// What the headset shows.
+    pub mode: VrChoice,
+    /// Immersive mode's eye size against the runtime's recommendation.
+    pub scale: f32,
+    /// The surface's distance in metres; `None` for the surface's own.
+    pub distance: Option<f32>,
+    /// The screen's width in degrees of the circle round the viewer.
+    pub arc: Option<f32>,
+    /// How far the dome leans forward, in degrees.
+    pub tilt: Option<f32>,
+    /// The screen's centre above eye level, in metres.
+    pub lift: Option<f32>,
+}
+
+impl Default for VrPref {
+    fn default() -> Self {
+        Self {
+            mode: VrChoice::Off,
+            scale: Self::SCALE_DEFAULT,
+            distance: None,
+            arc: None,
+            tilt: None,
+            lift: None,
+        }
+    }
+}
+
+impl VrPref {
+    /// The eye scale when nothing says otherwise: SteamVR's recommendation
+    /// already follows its own resolution slider, which on a fast GPU is
+    /// well above the panel.
+    pub const SCALE_DEFAULT: f32 = 0.8;
+    /// The range of the eye scale.
+    pub const SCALE: std::ops::RangeInclusive<f32> = 0.25..=2.0;
+    /// The range of the distance, in metres. The command line takes any
+    /// distance from half a metre up; Settings stops at a far wall.
+    pub const DISTANCE: std::ops::RangeInclusive<f32> = 0.5..=30.0;
+    /// The range of the screen's arc, in degrees.
+    pub const ARC: std::ops::RangeInclusive<f32> = 10.0..=359.0;
+    /// The range of the dome's tilt, in degrees.
+    pub const TILT: std::ops::RangeInclusive<f32> = -90.0..=90.0;
+    /// The range of the screen's lift, in metres.
+    pub const LIFT: std::ops::RangeInclusive<f32> = -3.0..=3.0;
+
+    /// The same values forced into their ranges, with a hand-edited file's
+    /// nonsense (NaN, a negative distance) put back to the default.
+    #[must_use]
+    pub fn cleaned(mut self) -> Self {
+        let fix = |value: f32, range: &std::ops::RangeInclusive<f32>| -> Option<f32> {
+            value
+                .is_finite()
+                .then(|| value.clamp(*range.start(), *range.end()))
+        };
+        self.scale = fix(self.scale, &Self::SCALE).unwrap_or(Self::SCALE_DEFAULT);
+        self.distance = self.distance.and_then(|v| fix(v, &Self::DISTANCE));
+        self.arc = self.arc.and_then(|v| fix(v, &Self::ARC));
+        self.tilt = self.tilt.and_then(|v| fix(v, &Self::TILT));
+        self.lift = self.lift.and_then(|v| fix(v, &Self::LIFT));
+        self
+    }
+
+    /// The placement these choices make: the surface's own, with each
+    /// option laid over it.
+    pub fn placement(&self) -> strobe_gfx::vr::Placement {
+        let shape = self
+            .mode
+            .mode()
+            .map_or(strobe_gfx::vr::Shape::Screen, strobe_gfx::vr::Mode::shape);
+        let mut placement = strobe_gfx::vr::Placement::of(shape);
+        if let Some(distance) = self.distance {
+            placement.distance = distance;
+        }
+        if let Some(arc) = self.arc {
+            placement.arc_degrees = arc;
+        }
+        if let Some(tilt) = self.tilt {
+            placement.tilt_degrees = tilt;
+        }
+        if let Some(lift) = self.lift {
+            placement.lift = lift;
+        }
+        placement
+    }
+
+    /// Feeds every field to `hasher` (floats by their bits), so the saved
+    /// state's fingerprint sees a change.
+    pub fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.mode.hash(hasher);
+        self.scale.to_bits().hash(hasher);
+        for option in [self.distance, self.arc, self.tilt, self.lift] {
+            option.map(f32::to_bits).hash(hasher);
+        }
+    }
+}
 
 /// How a Shadertoy import is made (I-10).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -472,6 +632,7 @@ impl Prefs {
             prerender: PrerenderPref::default(),
             import: ImportPref::default(),
             sharing: SharingPref::default(),
+            vr: VrPref::default(),
             fades: FadePref::default(),
             audio: AudioPref::default(),
             remote: RemotePref::default(),
@@ -1380,6 +1541,72 @@ width = 0.0
         assert_eq!(prefs.theme, "light", "the theme survives");
         assert_eq!(prefs.fades.blackout_seconds, 2.0, "the fade survives");
         assert_eq!(dropped.len(), 1, "one line lost: {dropped:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn vr_choices_round_trip_and_an_old_file_has_none() -> Result<()> {
+        let old = Prefs::from_text("theme = \"light\"\n[sharing]\nspout = true\n")
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(old.vr, VrPref::default(), "a file from before has VR off");
+        assert_eq!(old.vr.mode, VrChoice::Off, "and nothing starts SteamVR");
+        assert!(
+            old.sharing.senders.iter().any(|s| s.enabled),
+            "the rest of the old file still loads"
+        );
+        let prefs = Prefs {
+            vr: VrPref {
+                mode: VrChoice::Dome,
+                scale: 1.25,
+                distance: Some(6.5),
+                arc: None,
+                tilt: Some(-20.0),
+                lift: Some(0.5),
+            },
+            ..Prefs::default()
+        };
+        let text = prefs.to_text().map_err(anyhow::Error::msg)?;
+        assert!(
+            text.contains("[vr]") && text.contains("mode = \"dome\""),
+            "{text}"
+        );
+        let back = Prefs::from_text(&text).map_err(anyhow::Error::msg)?;
+        assert_eq!(back.vr, prefs.vr, "what was saved is what loads");
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_vr_value_costs_that_value_and_nothing_else() -> Result<()> {
+        let text = "[vr]\nmode = \"cube\"\nscale = 1.5\ndistance = 7.0\n";
+        let (prefs, dropped) = Prefs::parse(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(prefs.vr.mode, VrChoice::Off, "an unknown mode is off");
+        assert_eq!(prefs.vr.scale, 1.5, "the scale survives");
+        assert_eq!(prefs.vr.distance, Some(7.0), "and the distance");
+        assert_eq!(dropped, vec!["vr.mode".to_string()], "the mode is named");
+        Ok(())
+    }
+
+    #[test]
+    fn a_newer_builds_vr_keys_survive_and_nonsense_numbers_are_put_right() -> Result<()> {
+        let text = "[vr]\nmode = \"sphere\"\nscale = 90.0\ndistance = -4.0\nfoveation = 2\n";
+        let prefs = Prefs::from_text(text).map_err(anyhow::Error::msg)?;
+        let saved = prefs.to_text().map_err(anyhow::Error::msg)?;
+        assert!(
+            saved.contains("foveation = 2"),
+            "an unknown key is kept: {saved}"
+        );
+        let cleaned = prefs.vr.clone().cleaned();
+        assert_eq!(cleaned.scale, 2.0, "the scale is held to its range");
+        assert_eq!(cleaned.distance, Some(0.5), "and the distance");
+        assert_eq!(cleaned.mode, VrChoice::Sphere, "the mode stands");
+        let nan = VrPref {
+            scale: f32::NAN,
+            arc: Some(f32::INFINITY),
+            ..VrPref::default()
+        }
+        .cleaned();
+        assert_eq!(nan.scale, VrPref::SCALE_DEFAULT, "NaN is the default scale");
+        assert_eq!(nan.arc, None, "an infinite arc follows the surface");
         Ok(())
     }
 

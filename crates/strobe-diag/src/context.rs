@@ -39,6 +39,11 @@ pub const GL_VERSION: &str = "gl.version";
 pub const GL_BACKEND: &str = "gl.backend";
 /// The scene that is playing.
 pub const SCENE: &str = "scene.name";
+/// The scene being prepared (linked, drawn once, or rendered for its
+/// thumbnail) or just prepared with its GPU work possibly still in flight,
+/// absent when none is: a freeze or a reset is blamed on it before the
+/// playing scene (D1060).
+pub const PREPARING: &str = "scene.preparing";
 /// Output render size, such as `1280x720`.
 pub const RENDER_SIZE: &str = "render.size";
 

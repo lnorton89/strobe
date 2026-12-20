@@ -295,21 +295,42 @@ fn filter_group(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
 
 /// The toolbar on a row of its own, for a narrow window: new scene and
 /// refresh at the left, the thumbnail-size switch at the right, as
-/// Synesthesia's library has them.
+/// Synesthesia's library has them. It is laid out from the width left (not
+/// from a window size or an interface size): with its words if the row has
+/// room for them, without if not, and with the size switch on a row of its
+/// own when even the icons and the switch do not fit side by side. Drawn in
+/// a row too narrow, the switch was painted over the thumbnail button.
 fn toolbar(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
-    /// Below this width the button drops its words.
-    const LABELLED: f32 = 300.0;
+    let gaps = ui.spacing().item_spacing.x * 3.0;
+    let with_words = NEW_SCENE_WORDS + 2.0 * CONTROL_HEIGHT + SIZE_SWITCH_WIDTH + gaps;
+    let icons_only = 3.0 * CONTROL_HEIGHT + SIZE_SWITCH_WIDTH + gaps;
+    let width = ui.available_width();
+    let labelled = width >= with_words;
+    let side_by_side = width >= icons_only;
     ui.horizontal(|ui| {
         ui.set_height(CONTROL_HEIGHT);
-        let labelled = ui.available_width() >= LABELLED;
         new_scene_button(ui, model, theme, labelled);
         refresh_button(ui, theme, actions);
         thumbnails_button(ui, model, theme, actions);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if side_by_side {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                size_switch(ui, model, theme);
+            });
+        }
+    });
+    if !side_by_side {
+        ui.horizontal(|ui| {
+            ui.set_height(CONTROL_HEIGHT);
             size_switch(ui, model, theme);
         });
-    });
+    }
 }
+
+/// What the labelled New scene button takes, and what the S, M and L switch
+/// takes, in points (measured from the drawn widgets; the toolbar's tests
+/// check that nothing overlaps at the widths they stand for).
+const NEW_SCENE_WORDS: f32 = 118.0;
+const SIZE_SWITCH_WIDTH: f32 = 172.0;
 
 /// New scene: it opens Import. `labelled` keeps its words.
 fn new_scene_button(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, labelled: bool) {
@@ -1128,7 +1149,7 @@ fn card(
              without loading, favourite it or edit it."
         });
     }
-    if let Health::Failed(reason) = health {
+    if let Health::Failed(reason) | Health::Skipped(reason) = health {
         response.clone().on_hover_text(reason);
     } else if response.hovered() && !entry.tags.is_empty() {
         // Built only while hovered: a card never allocates per frame.
@@ -1364,6 +1385,11 @@ fn byline(ui: &mut Ui, theme: &Palette, line: &Line<'_>, x: f32, band: Rect, wid
             Cow::Owned(format!("Failed: {}", reason.lines().next().unwrap_or(""))),
             theme.danger,
         ),
+        Health::Skipped(_) => (
+            Some(Icon::Error),
+            Cow::Borrowed("Skipped when preparing ahead; plays when asked for"),
+            theme.warning,
+        ),
         Health::Ready if !line.author.is_empty() => (
             Some(Icon::Check),
             Cow::Borrowed(line.author),
@@ -1381,6 +1407,8 @@ fn byline(ui: &mut Ui, theme: &Palette, line: &Line<'_>, x: f32, band: Rect, wid
     if let Some(icon) = icon {
         let tint = if matches!(line.health, Health::Failed(_)) {
             theme.danger
+        } else if matches!(line.health, Health::Skipped(_)) {
+            theme.warning
         } else {
             theme.success
         };

@@ -128,7 +128,7 @@ use crate::localtime::LocalDate;
 use crate::mouse::{Button, MouseTracker};
 use crate::perf::{self, Performance};
 use crate::prerender::{self, Prerender, Stamp};
-use crate::recovery::{Decision, Event, Rebuild, Recovery, Surface};
+use crate::recovery::{Blame, Decision, Event, Job, Preparing, Rebuild, Recovery, Surface};
 use crate::remote::{Overrides, Remote};
 use crate::screenshot::{Screenshot, Target};
 use crate::session::{self, Session};
@@ -929,7 +929,7 @@ struct Running {
     /// Looks for the dead run's report to name in the start-up notice.
     report_watch: Option<crate::runmarker::ReportWatch>,
     /// The injected loss reports a guilty reset (`lose-context-guilty`).
-    injected_guilty: bool,
+    injected_status: Option<strobe_gfx::gl::ResetStatus>,
     /// A rebuild the policy decided on, for [`App::settle`] to carry out.
     rebuild: Option<Rebuild>,
 
@@ -1013,6 +1013,15 @@ struct Running {
     swap_pacer: crate::pacing::SwapPacer,
     /// Scenes blamed for a lost GL context (R-11).
     culprits: crate::recovery::Culprits,
+    /// Which scene is being prepared in the background, so a lost context
+    /// is blamed on it and not on the scene playing (D1060).
+    preparing: Preparing,
+    /// A fault injected by `STROBE_FAULT` to land on the next frame, so the
+    /// loss is noticed after the scene's preparation call returned.
+    inject_next_frame: Option<Option<strobe_gfx::gl::ResetStatus>>,
+    /// Where the library's prerender carries on after a recovery: the folder
+    /// of the scene that was blamed, whose followers go first (D1060).
+    prerender_resume: Option<PathBuf>,
     /// A scene the UI asked for, to be loaded *after* the frame that shows
     /// "preparing" has been painted, because loading blocks.
     ///
@@ -1306,6 +1315,14 @@ impl Running {
         // Sharing the output (D573): flags lay this run's choice over the
         // saved one, and are never written back.
         crate::output::apply_flags(cli, &mut ui_state.sharing);
+        // The same for VR (M-08): `--vr` and its options win for this run.
+        ui_state
+            .vr
+            .apply_flags(&crate::vr_settings::VrFlags::of(cli));
+        #[cfg(feature = "vr")]
+        ui_state.vr.set_loader(crate::vr::loader());
+        #[cfg(feature = "vr")]
+        let vr = crate::vr::Vr::from_live(&ui_state.vr.live);
         if cli.system_title_bar {
             ui_state.custom_title_bar = false;
         }
@@ -1440,6 +1457,9 @@ impl Running {
             run_marker,
             swap_pacer: crate::pacing::SwapPacer::default(),
             culprits: crate::recovery::Culprits::default(),
+            preparing: Preparing::default(),
+            inject_next_frame: None,
+            prerender_resume: None,
             pending_load: None,
             awake: crate::awake::KeepAwake::default(),
             loading: None,
@@ -1498,7 +1518,7 @@ impl Running {
             picker: crate::picker::Picker::default(),
             share: crate::output::Sharing::new(),
             #[cfg(feature = "vr")]
-            vr: crate::vr::Vr::from_cli(cli),
+            vr,
             desktop_capture: crate::desktop::Capture::default(),
             desktop_paint: crate::desktop::paint::Streamer::default(),
             desktop_input: crate::desktop::HostInput::default(),
@@ -1583,7 +1603,7 @@ impl Running {
             faults: Faults::from_env(),
             context_dead: false,
             report_watch: None,
-            injected_guilty: false,
+            injected_status: None,
             rebuild: None,
             import,
             imports_dir,
@@ -1834,8 +1854,7 @@ impl Running {
             Err(error) => {
                 // An injected guilty loss stands in for the driver's own
                 // answer, which a real one gives only when asked.
-                let reset = (self.context_dead && self.injected_guilty)
-                    .then_some(strobe_gfx::gl::ResetStatus::Guilty);
+                let reset = self.injected_status.filter(|_| self.context_dead);
                 self.context_failed(surface, &error, reset);
                 false
             }
@@ -1943,11 +1962,11 @@ impl Running {
             return;
         }
         let scene = self.stack.session.as_ref().map(|s| s.name.clone());
-        failure::report(failures::context_lost(
-            &rebuild,
-            self.stack.gfx.backend(),
-            scene.as_deref(),
-        ));
+        let mut lost = failures::context_lost(&rebuild, self.stack.gfx.backend(), scene.as_deref());
+        if let Some((job, name)) = self.preparing.suspect(self.output_frames, Instant::now()) {
+            lost = lost.detail("preparing", format!("{name} (being {})", job.doing()));
+        }
+        failure::report(lost);
         self.stack.gfx.gl().mark_lost();
         self.rebuild = Some(rebuild);
     }
@@ -1967,8 +1986,56 @@ impl Running {
         ));
     }
 
+    /// `scene` begins to be prepared for `job`: a lost context from here on
+    /// is blamed on it first (D1060). The session context names it too, so
+    /// the stall watchdog's restart skips it and not the scene playing.
+    fn prep_begin(&mut self, job: Job, scene: &str) {
+        self.preparing.begin(job, scene);
+        self.publish_preparing();
+        self.preparing_faults(scene);
+    }
+
+    /// `STROBE_FAULT`: what happens because `scene` begins to be prepared.
+    fn preparing_faults(&mut self, scene: &str) {
+        if let Some(status) = self.faults.lose_while_preparing(scene) {
+            self.inject_next_frame = Some(status);
+        }
+        if strobe_diag::restart::restarts() == 0 && self.faults.freeze_while_preparing(scene) {
+            log::error!(
+                "{}: freezing the frame loop for good while {scene} is being prepared",
+                fault::ENV
+            );
+            fault::freeze();
+        }
+    }
+
+    /// `scene`'s preparation for `job` ends; its GPU work may still be in
+    /// flight, so it stays the suspect for a few frames.
+    fn prep_end(&mut self, job: Job, scene: &str) {
+        self.preparing
+            .end(job, scene, self.output_frames, Instant::now());
+        self.publish_preparing();
+    }
+
+    /// Ends whatever `job` had under way.
+    fn prep_end_job(&mut self, job: Job) {
+        self.preparing
+            .end_job(job, self.output_frames, Instant::now());
+        self.publish_preparing();
+    }
+
+    /// Writes the scene being prepared into the session context when it
+    /// changes, for the crash report and the watchdog.
+    fn publish_preparing(&mut self) {
+        match self.preparing.publish(self.output_frames, Instant::now()) {
+            Some(Some(name)) => context::set(context::PREPARING, name),
+            Some(None) => context::remove(context::PREPARING),
+            None => {}
+        }
+    }
+
     /// `STROBE_FAULT`: the context dies as if the driver had reset it.
-    fn inject_loss(&mut self) {
+    fn inject_loss(&mut self, status: Option<strobe_gfx::gl::ResetStatus>) {
         log::warn!(
             "{}: injected context loss after {} output frames",
             fault::ENV,
@@ -1976,7 +2043,7 @@ impl Running {
         );
         self.stack.gfx.gl().mark_lost();
         self.context_dead = true;
-        self.injected_guilty = self.faults.loss_is_guilty();
+        self.injected_status = status;
     }
 
     /// Replaces the lost context: drops everything bound to it, builds a
@@ -1994,11 +2061,38 @@ impl Running {
         // context twice, is not loaded into the new one (R-11): it would
         // only take the new context down too.
         let culprit_at = self.playing;
-        let culprit = reload.is_none()
-            && scene.as_deref().is_some_and(|name| {
-                self.culprits
-                    .lost_while_playing(name, first.cause.reset_status())
-            });
+        // Whom to blame (D1060): the scene being prepared, or just prepared
+        // with its GPU work maybe in flight, before the one playing.
+        let suspect = self
+            .preparing
+            .suspect(self.output_frames, started)
+            .map(|(job, name)| (job, name.to_string()));
+        let was_stopped = self.culprits.prepare_stopped();
+        let blame = self.culprits.blame(
+            suspect.as_ref().map(|(job, name)| (*job, name.as_str())),
+            scene.as_deref(),
+            reload.is_none(),
+            first.cause.reset_status(),
+        );
+        let culprit = matches!(blame, Blame::Playing { quarantined: true });
+        if let Blame::Prepared {
+            scene: name,
+            quarantined,
+            ..
+        } = &blame
+        {
+            // Before anything is prepared again. A second loss or a guilty
+            // one quarantines (a replacement inherits it, a cue is passed
+            // over); the first only defers it (D1061).
+            if *quarantined {
+                strobe_diag::restart::quarantine(name);
+            } else {
+                strobe_diag::restart::defer_preparing(name);
+            }
+        }
+        // What was being prepared died with the context.
+        self.preparing.clear();
+        self.publish_preparing();
         let carried = Carried {
             layout: Layout::capture(
                 &self.stack,
@@ -2111,7 +2205,7 @@ impl Running {
             stack,
             context_dead: false,
             report_watch: None,
-            injected_guilty: false,
+            injected_status: None,
             rebuild: None,
             pending_resize: None,
             resize_now: false,
@@ -2156,6 +2250,7 @@ impl Running {
         }
         running.stack.perf.resume_scale(carried.scale);
         running.refresh_monitors(event_loop);
+        let prepared_note = running.blame_preparation(&blame, was_stopped);
         if let Some((source, playlist, point)) = reload {
             // The show's scenes died with the context: compile them again
             // and carry on from the cue that was playing.
@@ -2193,13 +2288,13 @@ impl Running {
             reloaded,
         ));
         running.notice = Some(Notice {
-            tone: if (reloaded || scene.is_none()) && !culprit {
+            tone: if (reloaded || scene.is_none()) && !culprit && prepared_note.is_none() {
                 Tone::Info
             } else {
                 Tone::Warning
             },
             text: format!(
-                "The graphics context was lost and rebuilt on {} in {} ms{}.",
+                "The graphics context was lost and rebuilt on {} in {} ms{}.{}",
                 failures::backend_label(running.stack.gfx.backend()),
                 elapsed.as_millis(),
                 match (&scene, reloaded) {
@@ -2208,7 +2303,8 @@ impl Running {
                         format!("; {name} caused it and is not loaded again"),
                     (Some(name), false) => format!("; {name} could not be reloaded"),
                     (None, _) => String::new(),
-                }
+                },
+                prepared_note.as_deref().unwrap_or_default()
             ),
             since: Instant::now(),
             offer: None,
@@ -2230,6 +2326,100 @@ impl Running {
         // The prerendered scenes died with the context too.
         running.plan_prerender();
         Ok(running)
+    }
+
+    /// Acts on a loss blamed on a scene being prepared (D1060): its row
+    /// says so, the prerender carries on after it, and the log and the
+    /// operator are told in words. Returns the sentence the notice adds.
+    /// The scene is already in `strobe_diag::restart`'s quarantine, which is
+    /// what keeps the prerender, the thumbnail pass and a playlist's
+    /// precompile off it; a load by hand is not refused.
+    ///
+    /// `was_stopped` is whether background preparation had already stopped
+    /// before this loss, so that it is said once.
+    fn blame_preparation(&mut self, blame: &Blame, was_stopped: bool) -> Option<String> {
+        let (scene, job, losses, driver, quarantined) = match blame {
+            Blame::Prepared {
+                scene,
+                job,
+                losses,
+                driver,
+                quarantined,
+            } => (scene, job, losses, driver, *quarantined),
+            Blame::Innocent { preparing } => {
+                log::info!(
+                    "the driver says another context caused the reset: no scene is blamed, \
+                     and none is counted against"
+                );
+                let mut note = " The driver said another program caused it, so no scene is blamed."
+                    .to_string();
+                if *preparing {
+                    note.push_str(&self.prepare_limit_note(was_stopped).unwrap_or_default());
+                }
+                return Some(note);
+            }
+            Blame::Playing { .. } | Blame::Nobody => return None,
+        };
+        let entry = self
+            .library
+            .entries
+            .iter()
+            .position(|entry| entry.name == *scene);
+        if let Some(index) = entry {
+            let dir = self.library.entries.get(index).map(|e| e.dir.clone());
+            self.prerender_resume = dir;
+            let health = if quarantined {
+                Health::Failed(format!(
+                    "it made the GPU context fail while it was being {}, twice or by the driver's word, so it is not prepared again; load it by hand if you must",
+                    job.doing()
+                ))
+            } else {
+                Health::Skipped(format!(
+                    "the GPU context was lost while it was being {}; it is skipped when preparing ahead for the rest of this run, and plays when it is asked for",
+                    job.doing()
+                ))
+            };
+            self.set_health(index, health);
+        }
+        let stopped = self.culprits.prepare_stopped();
+        failure::report(failures::prepare_blamed(
+            scene,
+            *job,
+            *losses,
+            *driver,
+            quarantined,
+            stopped,
+        ));
+        let mut note = if quarantined {
+            format!(
+                " It happened while {scene} was being {}, for the second time or by the driver's word: {scene} is not prepared again, and a playlist passes it over (you can still load it by hand).",
+                job.doing()
+            )
+        } else {
+            format!(
+                " It happened while {scene} was being {}: {scene} is skipped when preparing ahead for the rest of this run, and still plays when it is asked for.",
+                job.doing()
+            )
+        };
+        note.push_str(&self.prepare_limit_note(was_stopped).unwrap_or_default());
+        Some(note)
+    }
+
+    /// Says once, in the log and for the operator's notice, that preparing
+    /// in the background stops: when the loss just counted reached a limit
+    /// ([`crate::recovery::Culprits::prepare_stopped`], D1062).
+    fn prepare_limit_note(&self, was_stopped: bool) -> Option<String> {
+        if was_stopped || !self.culprits.prepare_stopped() {
+            return None;
+        }
+        log::warn!(
+            "prepare: the graphics driver keeps resetting while scenes are being prepared; \
+             preparing in the background stops for this run (a scene still compiles when it is loaded)"
+        );
+        Some(
+            " The graphics driver keeps resetting while scenes are prepared ahead, so Strobe stops doing it for this run; each scene compiles when you load it."
+                .to_string(),
+        )
     }
 
     // ----------------------------------------------------------- scheduling
@@ -3607,16 +3797,36 @@ impl Running {
     /// already, except the live one. Nothing is planned while the switch
     /// is off, and parked scenes are let go.
     fn plan_prerender(&mut self) {
-        if !self.prerender_on() {
+        if !self.prerender_on() || self.culprits.prepare_stopped() {
             self.drop_prerendered();
             return;
         }
-        let dirs: Vec<PathBuf> = self
+        let mut dirs: Vec<PathBuf> = self
             .library
             .entries
             .iter()
             .map(|entry| entry.dir.clone())
             .collect();
+        // After a recovery the prerender carries on with the scenes after
+        // the one that was blamed; those before it were parked in the lost
+        // context and are rebuilt last (D1060).
+        if let Some(at) = self
+            .prerender_resume
+            .take()
+            .and_then(|dir| dirs.iter().position(|d| *d == dir))
+        {
+            dirs.rotate_left(at + 1);
+        }
+        // Scenes blamed for a lost context are not prepared again (D1060),
+        // nor those a frozen predecessor named (D983).
+        let skipped: Vec<PathBuf> = self
+            .library
+            .entries
+            .iter()
+            .filter(|entry| strobe_diag::restart::skipped_when_preparing(&entry.name))
+            .map(|entry| entry.dir.clone())
+            .collect();
+        dirs.retain(|dir| !skipped.contains(dir));
         let live = self
             .stack
             .session
@@ -3745,6 +3955,7 @@ impl Running {
         };
         let stamp = prerender::stamp(&dir);
         let began = Instant::now();
+        self.prep_begin(Job::Prerender, &name);
         match Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
@@ -3768,6 +3979,7 @@ impl Running {
                 self.poll_prerendering();
             }
             Err(error) => {
+                self.prep_end(Job::Prerender, &name);
                 log::info!("prerender: {name} does not load: {error}");
                 self.set_health(index, Health::Failed(summarize(&error.to_string())));
                 self.prerender_next = prerender::next_step(began, Instant::now());
@@ -3820,6 +4032,7 @@ impl Running {
             .map(|_| index)
             .or_else(|| self.library.entries.iter().position(|e| e.dir == dir))
         else {
+            self.prep_end_job(Job::Prerender);
             return;
         };
         let name = self
@@ -3847,6 +4060,7 @@ impl Running {
                 self.set_health(index, Health::Failed(summarize(&error.to_string())));
             }
         }
+        self.prep_end(Job::Prerender, &name);
         self.prerender_next = prerender::next_step(began, Instant::now());
         self.note_prerender_step();
     }
@@ -3860,7 +4074,8 @@ impl Running {
         };
         let stamp = prerender::stamp(&dir);
         let started = Instant::now();
-        match Session::load(
+        self.prep_begin(Job::Prerender, &name);
+        let loaded = Session::load(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &dir,
@@ -3868,7 +4083,8 @@ impl Running {
             crate::show::run::PARKED,
             self.start_time,
             &mut self.audio,
-        ) {
+        );
+        match loaded {
             Ok(mut session) => {
                 session.prime(&mut self.audio, self.start_time);
                 // Drawn once; its buffers start from black when it plays,
@@ -3888,6 +4104,7 @@ impl Running {
                 self.set_health(index, Health::Failed(summarize(&error.to_string())));
             }
         }
+        self.prep_end(Job::Prerender, &name);
     }
 
     /// Readies a parked scene to play at `size` from `start`, as a fresh
@@ -3942,6 +4159,8 @@ impl Running {
         let prerendered = &self.stack.prerendered;
         self.ui_state.prerender.note = if self.prerender_off_this_run {
             "Off for this run (--no-prerender).".to_string()
+        } else if self.culprits.prepare_stopped() {
+            "Stopped for this run: preparing scenes ahead reset the graphics driver. A scene compiles when it is loaded.".to_string()
         } else if !self.ui_state.prerender.enabled {
             "Off: a scene compiles when it is first loaded.".to_string()
         } else if prerendered.remaining() > 0 {
@@ -4765,9 +4984,26 @@ impl Running {
         if !compiling {
             return;
         }
-        let Some(Step::Finished(step)) = self.run_show(|show, env| show.compile_step(env)) else {
+        let step = self.run_show(|show, env| {
+            let step = show.compile_step(env);
+            let in_flight = show.in_flight_names();
+            (step, in_flight)
+        });
+        let Some((step, in_flight)) = step else {
             return;
         };
+        for name in &in_flight {
+            self.preparing_faults(name);
+        }
+        let names: Vec<&str> = in_flight.iter().map(String::as_str).collect();
+        self.preparing
+            .sync(Job::Playlist, &names, self.output_frames, Instant::now());
+        let Step::Finished(step) = step else {
+            self.publish_preparing();
+            return;
+        };
+        self.preparing_faults(&step.scene);
+        self.prep_end(Job::Playlist, &step.scene);
         if let Some(index) = step.library_index {
             let health = match step.failure {
                 Some(reason) => Health::Failed(summarize(&reason)),
@@ -5710,6 +5946,13 @@ impl Running {
     /// Queues a rendered thumbnail for every scene that has no picture and
     /// that Strobe may write (D547), and says how many.
     fn make_thumbnails(&mut self) {
+        if self.culprits.prepare_stopped() {
+            self.say(
+                Tone::Warning,
+                "Thumbnails are not made for the rest of this run: preparing scenes reset the graphics driver.",
+            );
+            return;
+        }
         let wanting = thumbnails::wanting(&self.library.entries);
         let added = self.thumbnails.add(wanting);
         match (added, self.thumbnails.is_busy()) {
@@ -5731,6 +5974,11 @@ impl Running {
     /// polled, and on a driver that links on this thread a load waits until
     /// the output is hidden or shows nothing ([`thumbnails::may_load`]).
     fn step_thumbnails(&mut self) {
+        if self.culprits.prepare_stopped() && self.thumbnails.is_busy() {
+            // Preparing has reset the driver too often this run (D1060).
+            self.thumbnails.cancel();
+            return;
+        }
         if !self.thumbnails.is_busy()
             || self.stack.show.is_some()
             || self.pending_load.is_some()
@@ -5745,6 +5993,7 @@ impl Running {
             && self.thumbnails.is_rendering()
         {
             // Its scene died with a rebuilt context.
+            self.prep_end_job(Job::Thumbnail);
             self.thumbnails.finish();
         }
         if !self.make_current(Surface::Output) {
@@ -5806,7 +6055,9 @@ impl Running {
             return;
         }
         self.save_thumbnail(&session);
+        let name = session.name.clone();
         drop(session);
+        self.prep_end(Job::Thumbnail, &name);
         self.thumbnails.finish();
     }
 
@@ -5830,7 +6081,13 @@ impl Running {
             self.thumbnails.finish();
             return;
         };
+        if strobe_diag::restart::skipped_when_preparing(&name) {
+            log::info!("thumbnail: {name} is skipped: it made the GPU context fail (D1060)");
+            self.thumbnails.finish();
+            return;
+        }
         let [w, h] = snapshot::SIZE;
+        self.prep_begin(Job::Thumbnail, &name);
         match Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
@@ -5846,6 +6103,7 @@ impl Running {
             }
             Err(error) => {
                 log::info!("thumbnail: {name} does not load: {error}");
+                self.prep_end(Job::Thumbnail, &name);
                 self.thumbnails.finish();
             }
         }
@@ -5877,6 +6135,7 @@ impl Running {
             }
             Err(error) => {
                 log::info!("thumbnail: {name} does not load: {error}");
+                self.prep_end(Job::Thumbnail, &name);
                 self.thumbnails.finish();
             }
         }
@@ -6778,6 +7037,11 @@ impl Running {
                     );
                 }
                 Action::SetPrerender(on) => self.set_prerender(on),
+                Action::SetVr(edit) => {
+                    self.ui_state.vr.choose(&edit);
+                    self.apply_vr();
+                }
+                Action::RetryVr => self.retry_vr(),
                 Action::SetSharing(edit) => {
                     // A refusal is kept on the sharing state for Settings to
                     // show beside the sender, in words.
@@ -7657,8 +7921,18 @@ impl Running {
             return;
         }
         if self.faults.lose_context_due(self.output_frames) {
-            self.inject_loss();
+            self.inject_loss(
+                self.faults
+                    .loss_is_guilty()
+                    .then_some(strobe_gfx::gl::ResetStatus::Guilty),
+            );
+        } else if let Some(status) = self.inject_next_frame.take() {
+            self.inject_loss(status);
         }
+        if self.faults.thumbnails_due(self.output_frames) {
+            self.make_thumbnails();
+        }
+        self.publish_preparing();
         if self.faults.hang_due(self.output_frames) {
             log::error!(
                 "{}: freezing the frame loop on purpose after {} output frames",
@@ -8152,6 +8426,12 @@ impl Running {
             }
             stack.perf.set_vsync(vsync);
         }
+        // Settings turned VR off and the session is closed: let go.
+        if vr.stopped() {
+            self.vr = None;
+            self.sync_vr_status();
+            return;
+        }
         // The controllers steer the playing scene (D762). A scene step goes
         // through the same action as the transport's buttons.
         let step = vr.steer(
@@ -8160,6 +8440,7 @@ impl Running {
             stack.session.as_mut(),
             Instant::now(),
         );
+        self.sync_vr_status();
         if let Some(delta) = step {
             let mut actions = vec![if delta > 0 {
                 Action::NextScene
@@ -8167,6 +8448,57 @@ impl Running {
                 Action::PrevScene
             }];
             self.apply(&mut actions);
+        }
+    }
+
+    /// Puts the VR choice Settings just changed to work: starts VR when it
+    /// was off, changes the surface, its placement or the eye scale of one
+    /// that runs, or ends it, all at once (M-08). The headset itself is
+    /// opened, and closed, by the next frame, on the render thread.
+    #[cfg(feature = "vr")]
+    fn apply_vr(&mut self) {
+        let live = &self.ui_state.vr.live;
+        match self.vr.as_mut() {
+            Some(vr) => vr.apply(live),
+            None => self.vr = crate::vr::Vr::from_live(live),
+        }
+        self.ui_state.vr.set_loader(crate::vr::loader());
+        self.sync_vr_status();
+    }
+
+    /// No VR in this build: Settings offers none of it, so nothing asks.
+    #[cfg(not(feature = "vr"))]
+    fn apply_vr(&mut self) {}
+
+    /// Tries the headset again, as Settings' button asks.
+    #[cfg(feature = "vr")]
+    fn retry_vr(&mut self) {
+        if let Some(vr) = self.vr.as_mut() {
+            vr.retry(&self.stack.vr);
+        }
+        self.ui_state.vr.set_loader(crate::vr::loader());
+        self.sync_vr_status();
+    }
+
+    /// No VR in this build.
+    #[cfg(not(feature = "vr"))]
+    fn retry_vr(&mut self) {}
+
+    /// Copies the headset's state to the Settings page when it changed.
+    #[cfg(feature = "vr")]
+    fn sync_vr_status(&mut self) {
+        let ui = &mut self.ui_state.vr;
+        match self.vr.as_ref() {
+            Some(vr) if vr.revision() != ui.seen => {
+                ui.status.clone_from(vr.status());
+                ui.seen = vr.revision();
+            }
+            Some(_) => {}
+            None if ui.seen != 0 => {
+                ui.status = crate::vr_settings::VrStatus::default();
+                ui.seen = 0;
+            }
+            None => {}
         }
     }
 

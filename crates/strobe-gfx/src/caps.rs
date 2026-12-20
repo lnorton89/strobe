@@ -57,6 +57,10 @@ pub struct Caps {
     /// Whether RGBA32F textures filter linearly: always on desktop, on ES
     /// only with `OES_texture_float_linear` (G-09).
     pub full_float_filter: bool,
+    /// Whether the renderer submits what it has drawn after every pass but
+    /// the last: on ANGLE over Vulkan, where a pass that samples the
+    /// previous pass's output can read it before it is written (D1065).
+    pub flush_between_passes: bool,
 }
 
 impl Caps {
@@ -70,6 +74,7 @@ impl Caps {
             // needs EXT_color_buffer_float (ANGLE on D3D11 exposes it).
             float_render: !es || info.es_float_render,
             full_float_filter: !es || info.es_float_linear,
+            flush_between_passes: es && runs_on_vulkan(&info.renderer),
             info,
         }
     }
@@ -85,6 +90,13 @@ impl Caps {
             (true, FloatPrecision::Full | FloatPrecision::Half) => Format::Rgba16f,
         }
     }
+}
+
+/// Whether an ANGLE renderer string names its Vulkan backend, as in
+/// `ANGLE (AMD, Vulkan 1.3.260 (Radeon RX 580 Series ...), ...)`. The string
+/// is read once, when the context is made (D485 checks it the same way).
+fn runs_on_vulkan(renderer: &str) -> bool {
+    renderer.starts_with("ANGLE") && renderer.contains("Vulkan")
 }
 
 #[cfg(test)]
@@ -105,6 +117,39 @@ mod tests {
             parallel_compile: false,
             program_binary: false,
         }
+    }
+
+    fn on(renderer: &str, parsed: (u32, u32, bool)) -> Caps {
+        Caps::from_info(Info {
+            renderer: renderer.to_string(),
+            ..info(parsed, true)
+        })
+    }
+
+    #[test]
+    fn only_angle_over_vulkan_flushes_between_passes() {
+        let vulkan = "ANGLE (AMD, Vulkan 1.3.260 (Radeon RX 580 Series (0x000067DF)), AMD proprietary driver-2.0.279)";
+        let d3d11 = "ANGLE (AMD, Radeon RX 580 Series (0x000067DF) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.21925.1001)";
+        assert!(
+            on(vulkan, (3, 0, true)).flush_between_passes,
+            "ANGLE on Vulkan"
+        );
+        assert!(
+            !on(d3d11, (3, 0, true)).flush_between_passes,
+            "ANGLE on D3D11"
+        );
+        assert!(
+            !on("Radeon RX 580 Series", (3, 3, false)).flush_between_passes,
+            "native GL"
+        );
+        assert!(
+            !on("NVIDIA GeForce Vulkan Interop", (3, 3, false)).flush_between_passes,
+            "a desktop renderer that merely says Vulkan"
+        );
+        assert!(
+            !on("llvmpipe (LLVM 15.0.6, 256 bits)", (3, 0, true)).flush_between_passes,
+            "Mesa on a CI runner"
+        );
     }
 
     #[test]
