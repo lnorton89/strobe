@@ -1,0 +1,8 @@
+{
+  "TITLE": "Probe: JSON pass FLOAT 1",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "A buffer pass whose FLOAT flag is the JSON number 1, not true (Q35, S15). The pass writes 2.0; the output shows it times 0.25: grey 0.5 if the target is float, grey 0.25 if it is 8-bit (clamped to 1.0).",
+  "PASSES": [
+    { "TARGET": "buf", "WIDTH": 4, "HEIGHT": 4, "FIXED_SIZE": true, "FLOAT": 1 }
+  ]
+}
