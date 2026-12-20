@@ -1149,7 +1149,7 @@ fn card(
              without loading, favourite it or edit it."
         });
     }
-    if let Health::Failed(reason) = health {
+    if let Health::Failed(reason) | Health::Skipped(reason) = health {
         response.clone().on_hover_text(reason);
     } else if response.hovered() && !entry.tags.is_empty() {
         // Built only while hovered: a card never allocates per frame.
@@ -1385,6 +1385,11 @@ fn byline(ui: &mut Ui, theme: &Palette, line: &Line<'_>, x: f32, band: Rect, wid
             Cow::Owned(format!("Failed: {}", reason.lines().next().unwrap_or(""))),
             theme.danger,
         ),
+        Health::Skipped(_) => (
+            Some(Icon::Error),
+            Cow::Borrowed("Skipped when preparing ahead; plays when asked for"),
+            theme.warning,
+        ),
         Health::Ready if !line.author.is_empty() => (
             Some(Icon::Check),
             Cow::Borrowed(line.author),
@@ -1402,6 +1407,8 @@ fn byline(ui: &mut Ui, theme: &Palette, line: &Line<'_>, x: f32, band: Rect, wid
     if let Some(icon) = icon {
         let tint = if matches!(line.health, Health::Failed(_)) {
             theme.danger
+        } else if matches!(line.health, Health::Skipped(_)) {
+            theme.warning
         } else {
             theme.success
         };

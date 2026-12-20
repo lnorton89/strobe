@@ -215,8 +215,13 @@ Scenes react to sound through the default **recording** device.
 
 - **In a VR headset** (experimental, only in a build you make yourself
   with `--features vr`): see [VR.md](VR.md) for the Vive Pro setup, the
-  screen, dome, sphere and immersive modes, and the three scenes made for
-  VR.
+  screen, dome, sphere and immersive modes, and the five scenes made for
+  VR. *Settings > VR* holds the same choices in a page: what the headset
+  shows, how far away it hangs, and whether the OpenXR loader and the
+  headset are found, each failure in words, with **Try again**. Choices
+  apply at once and are saved; `--vr` and its options win for one run and
+  the page says which they hold. A build without `--features vr` shows the
+  page and says it has no VR.
 - **Show output** / F11 as above. **Blackout** (B, or the button) darkens
   the output while the scene keeps running in the preview.
 - For a machine that starts Strobe by itself (a venue PC), put the output

@@ -265,6 +265,12 @@ pub enum Action {
     /// Prerender the library's scenes, or stop and let them go (D542).
     /// Applied at once and saved.
     SetPrerender(bool),
+    /// Change the VR output as this says, and save it (M-08). Applied at once
+    /// where the headset code is built in.
+    SetVr(crate::vr_settings::VrEdit),
+    /// Try the headset again now: it failed, gave up or was closed by the
+    /// runtime (M-08).
+    RetryVr,
     /// Import this file path, Shadertoy id or URL.
     Import(String),
     /// Replace the scene the import panel is asking about.
