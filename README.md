@@ -263,6 +263,8 @@ settings, and a failed Spout or NDI sender is reopened rather than ending the sh
   it, drawn per eye from where each eye is. It is experimental, built from source
   with the `vr` feature, and has been tried on one headset, a Vive Pro under SteamVR, and
   no other, and the 90 Hz measurements are not yet taken ([VR.md](docs/VR.md)).
+  *Settings > VR* keeps the choices and says whether the loader and the
+  headset are found; the flags win for one run.
 - **Projector power.** PJLink with a Panasonic NTCONTROL fallback from
   Settings > Projectors, a phone page with a token, and a `pj` command, never
   sending a command mid-transition and waiting out a lamp's warm-up.

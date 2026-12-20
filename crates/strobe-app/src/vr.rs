@@ -60,9 +60,11 @@
 //!   lets the runtime call into a context that no longer exists.
 
 use crate::audio::AudioInput;
-use crate::cli::Cli;
+use crate::prefs::VrPref;
 use crate::session::{PendingSession, Session};
 use crate::vr_remote::Remote;
+use crate::vr_settings::{Loader, Showing, VrState, VrStatus};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::caps::Caps;
@@ -93,11 +95,6 @@ fn retry_after(failures: u32) -> Duration {
         .checked_mul(1_u32 << doublings)
         .map_or(RETRY_CAP, |wait| wait.min(RETRY_CAP))
 }
-
-/// Immersive mode's eye size against the runtime's recommendation, unless
-/// `--vr-scale` says otherwise. SteamVR's recommendation already follows
-/// its own resolution slider, which on a fast GPU is well above the panel.
-const DEFAULT_SCALE: f32 = 0.8;
 
 /// How far ahead the controllers' label hangs, and how wide it is, in metres.
 const LABEL_DISTANCE: f32 = 1.3;
@@ -199,41 +196,58 @@ pub(crate) struct Vr {
     remote: Remote,
     /// Where the head looked when the label last changed: it hangs there.
     anchor: Option<Origin>,
+    /// The connection and what it carries, for Settings (M-08).
+    status: VrStatus,
+    /// Which change of [`Self::status`] this is: a number nothing else has
+    /// held, so the app copies the status only when it moved.
+    revision: u64,
+    /// Settings turned VR off: the next frame ends the session on the
+    /// render thread, with the context current, and [`Self::stopped`] says
+    /// when it is done.
+    stopping: bool,
+    /// The session is closed after [`Self::stopping`]: the app lets go.
+    stopped: bool,
+}
+
+/// The number the next status change takes, across every [`Vr`] this run
+/// makes, so a new one never repeats an old one's.
+static REVISIONS: AtomicU64 = AtomicU64::new(1);
+
+/// Says what VR was set to, in the log.
+fn log_choice(mode: Mode, placement: &Placement, scale: f32) {
+    log::info!(
+        "VR (experimental): {}{} at {:.1} m{}",
+        mode.name(),
+        match mode {
+            Mode::Immersive => format!(" (eyes at {scale:.2}x), else a screen"),
+            Mode::Surface(_) => String::new(),
+        },
+        placement.distance,
+        match mode.shape() {
+            Shape::Screen => format!(", {:.0}° wide", placement.arc_degrees),
+            Shape::Dome => format!(", leaning {:.0}°", placement.tilt_degrees),
+            Shape::Sphere => String::new(),
+        }
+    );
+}
+
+/// Whether Khronos's OpenXR loader loads, for Settings (M-08). Loading it
+/// starts no runtime.
+pub(crate) fn loader() -> Loader {
+    match strobe_gfx::gl::xr::loader_check() {
+        Ok(()) => Loader::Found,
+        Err(why) => Loader::Missing(why),
+    }
 }
 
 impl Vr {
-    /// The VR output `--vr` and its options ask for, if any.
-    pub(crate) fn from_cli(cli: &Cli) -> Option<Self> {
-        let mode = cli.vr?;
-        let shape = mode.shape();
-        let mut placement = Placement::of(shape);
-        if let Some(distance) = cli.vr_distance {
-            placement.distance = distance.max(0.5);
-        }
-        if let Some(arc) = cli.vr_arc {
-            placement.arc_degrees = arc.clamp(10.0, 359.0);
-        }
-        if let Some(tilt) = cli.vr_tilt {
-            placement.tilt_degrees = tilt.clamp(-90.0, 90.0);
-        }
-        if let Some(lift) = cli.vr_lift {
-            placement.lift = lift;
-        }
-        let scale = cli.vr_scale.unwrap_or(DEFAULT_SCALE).clamp(0.25, 2.0);
-        log::info!(
-            "VR (experimental): {}{} at {:.1} m{}",
-            mode.name(),
-            match mode {
-                Mode::Immersive => format!(" (eyes at {scale:.2}x), else a screen"),
-                Mode::Surface(_) => String::new(),
-            },
-            placement.distance,
-            match shape {
-                Shape::Screen => format!(", {:.0}° wide", placement.arc_degrees),
-                Shape::Dome => format!(", leaning {:.0}°", placement.tilt_degrees),
-                Shape::Sphere => String::new(),
-            }
-        );
+    /// The VR output `live` asks for (the saved choice with the command
+    /// line over it), if any.
+    pub(crate) fn from_live(live: &VrPref) -> Option<Self> {
+        let mode = live.mode.mode()?;
+        let placement = live.placement();
+        let scale = live.scale;
+        log_choice(mode, &placement, scale);
         Some(Self {
             mode,
             placement,
@@ -246,7 +260,82 @@ impl Vr {
             vsync_before: None,
             remote: Remote::default(),
             anchor: None,
+            status: VrStatus {
+                state: VrState::Looking,
+                showing: Showing::Nothing,
+            },
+            revision: REVISIONS.fetch_add(1, Ordering::Relaxed),
+            stopping: false,
+            stopped: false,
         })
+    }
+
+    /// Adopts a change Settings made, at once: another surface, its
+    /// placement, the eye scale, or off. Nothing here needs a restart. Off
+    /// is carried out by the next [`Self::frame`], which ends the session
+    /// where the context is current.
+    pub(crate) fn apply(&mut self, live: &VrPref) {
+        let Some(mode) = live.mode.mode() else {
+            self.stopping = true;
+            return;
+        };
+        self.stopping = false;
+        let placement = live.placement();
+        // A slider drags through many values: only a new mode is said.
+        if mode != self.mode {
+            log_choice(mode, &placement, live.scale);
+        }
+        self.mode = mode;
+        self.placement = placement;
+        self.scale = live.scale;
+    }
+
+    /// Tries the headset again now: the operator asked, which is the
+    /// consent a session the runtime ended did not have. Does nothing while
+    /// a session is open.
+    pub(crate) fn retry(&mut self, gpu: &VrGpu) {
+        if gpu.output.is_some() {
+            return;
+        }
+        self.failed_at = None;
+        self.failures = 0;
+        self.reported = false;
+        self.ended = false;
+        self.stopping = false;
+        self.set_state(VrState::Looking);
+        log::info!("VR: trying the headset again, as asked");
+    }
+
+    /// The connection and what it carries.
+    pub(crate) fn status(&self) -> &VrStatus {
+        &self.status
+    }
+
+    /// Which change of [`Self::status`] this is.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether Settings turned VR off and the session is closed: the app
+    /// drops this and says nothing more.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Records a new connection state, if it is one.
+    fn set_state(&mut self, state: VrState) {
+        if self.status.state != state {
+            self.status.state = state;
+            self.revision = REVISIONS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Records what is being sent, if it changed.
+    fn set_showing(&mut self, showing: Showing) {
+        if self.status.showing != showing {
+            self.status.showing = showing;
+            self.revision = REVISIONS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// One frame of the controllers against the playing scene (D762), after
@@ -318,6 +407,9 @@ impl Vr {
         self.pacing = false;
         // The new context starts with its own vsync.
         self.vsync_before = None;
+        if !self.ended && !self.stopping {
+            self.set_state(VrState::Looking);
+        }
     }
 
     /// Whether the headset paces the frame loop now.
@@ -338,6 +430,18 @@ impl Vr {
         now: Instant,
     ) -> bool {
         let before = self.pacing;
+        if self.stopping {
+            // Settings turned VR off. Dropping the output ends the session
+            // here, where the context is current, the way a lost headset's
+            // does; the eyes and the label go with it.
+            gpu.building = None;
+            gpu.eyes = None;
+            gpu.output = None;
+            self.pacing = false;
+            self.stopped = true;
+            log::info!("VR: turned off in Settings; the session is closed");
+            return before;
+        }
         if gpu.output.is_none()
             && !self.ended
             && self.failures < MAX_FAILURES
@@ -351,6 +455,12 @@ impl Vr {
                     self.failures = 0;
                     // A new outage is said again.
                     self.reported = false;
+                    if let Some(output) = gpu.output.as_ref() {
+                        self.set_state(VrState::Open {
+                            headset: output.summary().to_string(),
+                            running: false,
+                        });
+                    }
                 }
                 Err(error) => self.failed(&error, now),
             }
@@ -425,6 +535,7 @@ impl Vr {
                     );
                     *output = None;
                     self.ended = true;
+                    self.set_state(VrState::Ended);
                 }
                 Ok(Frame::Idle | Frame::Hidden | Frame::Shown) => {}
                 Err(error) => {
@@ -434,7 +545,45 @@ impl Vr {
             }
         }
         self.pacing = output.as_ref().is_some_and(XrOutput::running);
+        let rerun = if let VrState::Open { headset, running } = &self.status.state
+            && *running != self.pacing
+        {
+            Some(headset.clone())
+        } else {
+            None
+        };
+        if let Some(headset) = rerun {
+            self.set_state(VrState::Open {
+                headset,
+                running: self.pacing,
+            });
+        }
+        let showing = self.showing_now(gpu, &picture, live.map(Session::id));
+        self.set_showing(showing);
         self.pacing != before
+    }
+
+    /// What this frame sent to the headset, for Settings.
+    fn showing_now(&self, gpu: &VrGpu, picture: &Picture<'_>, live: Option<u64>) -> Showing {
+        let Some(output) = gpu.output.as_ref() else {
+            return Showing::Nothing;
+        };
+        if picture.black {
+            return Showing::Black;
+        }
+        if !self.immersive() {
+            return Showing::Surface(self.mode.shape());
+        }
+        let Some(live) = live else {
+            return Showing::Mixing;
+        };
+        match gpu.eyes.as_ref() {
+            Some(eyes) if eyes.session == live && !eyes.players.is_empty() => Showing::Eyes {
+                size: scaled(output.eye_size(), self.scale),
+            },
+            Some(eyes) if eyes.session == live => Showing::Flat,
+            _ => Showing::Compiling,
+        }
     }
 
     /// Hands the eyes of a scene still loading to the driver, so they
@@ -475,6 +624,18 @@ impl Vr {
     fn failed(&mut self, error: &str, now: Instant) {
         self.failed_at = Some(now);
         self.failures = self.failures.saturating_add(1);
+        let error_text = error.to_string();
+        self.set_state(if self.failures >= MAX_FAILURES {
+            VrState::GaveUp {
+                error: error_text,
+                failures: self.failures,
+            }
+        } else {
+            VrState::Waiting {
+                error: error_text,
+                failures: self.failures,
+            }
+        });
         if self.failures >= MAX_FAILURES {
             log::warn!(
                 "VR: {} failures in a row; not trying again until the context is rebuilt or \
@@ -639,6 +800,119 @@ fn open(gpu: &mut VrGpu, gl: &Gl, caps: &Caps) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::prefs::VrChoice;
+
+    fn on(mode: VrChoice) -> Result<Vr, String> {
+        Vr::from_live(&VrPref {
+            mode,
+            ..VrPref::default()
+        })
+        .ok_or_else(|| "VR should be on".to_string())
+    }
+
+    #[test]
+    fn off_makes_no_vr_and_a_mode_makes_one_that_is_looking() -> Result<(), String> {
+        assert!(
+            Vr::from_live(&VrPref::default()).is_none(),
+            "off is no output at all"
+        );
+        let vr = on(VrChoice::Dome)?;
+        assert_eq!(vr.status().state, VrState::Looking, "not tried yet");
+        assert_eq!(vr.status().showing, Showing::Nothing, "nothing sent");
+        assert!(!vr.immersive(), "a dome is a surface");
+        assert!(on(VrChoice::Immersive)?.immersive(), "immersive is");
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_in_settings_moves_the_surface_and_placement_without_a_restart() -> Result<(), String>
+    {
+        let mut vr = on(VrChoice::Screen)?;
+        assert_eq!(vr.placement.distance, 4.0, "the screen's own distance");
+        vr.apply(&VrPref {
+            mode: VrChoice::Dome,
+            scale: 0.5,
+            tilt: Some(10.0),
+            ..VrPref::default()
+        });
+        assert_eq!(vr.mode, Mode::Surface(Shape::Dome), "the surface moved");
+        assert_eq!(vr.placement.distance, 10.0, "and took the dome's distance");
+        assert_eq!(vr.placement.tilt_degrees, 10.0, "with its own tilt");
+        assert_eq!(vr.scale, 0.5, "the eye scale moved");
+        assert!(!vr.stopping, "still on");
+        vr.apply(&VrPref::default());
+        assert!(vr.stopping, "off is carried out by the next frame");
+        vr.apply(&VrPref {
+            mode: VrChoice::Sphere,
+            ..VrPref::default()
+        });
+        assert!(!vr.stopping, "turned on again before that frame");
+        Ok(())
+    }
+
+    #[test]
+    fn failures_are_said_then_given_up_and_trying_again_starts_over() -> Result<(), String> {
+        let mut vr = on(VrChoice::Screen)?;
+        let gpu = VrGpu::default();
+        let now = Instant::now();
+        let first = vr.revision();
+        vr.failed("no headset found", now);
+        assert_eq!(
+            vr.status().state,
+            VrState::Waiting {
+                error: "no headset found".to_string(),
+                failures: 1
+            },
+            "the first failure waits"
+        );
+        assert_ne!(vr.revision(), first, "a change is a new revision");
+        let seen = vr.revision();
+        vr.failed("no headset found", now);
+        vr.failed("no headset found", now);
+        vr.failed("no headset found", now);
+        vr.failed("no headset found", now);
+        assert!(
+            matches!(vr.status().state, VrState::GaveUp { failures: 5, .. }),
+            "five in a row give up: {:?}",
+            vr.status().state
+        );
+        let after = vr.revision();
+        vr.set_state(vr.status().state.clone());
+        assert_eq!(vr.revision(), after, "no change, no new revision");
+        assert!(after > seen, "the revisions only grow");
+        vr.ended = true;
+        vr.retry(&gpu);
+        assert_eq!(vr.status().state, VrState::Looking, "looking again");
+        assert!(!vr.ended && vr.failures == 0, "by hand, even after an end");
+        assert!(vr.failed_at.is_none(), "at once, not after the wait");
+        Ok(())
+    }
+
+    #[test]
+    fn a_rebuilt_context_looks_again_unless_the_runtime_ended_the_session() -> Result<(), String> {
+        let mut vr = on(VrChoice::Screen)?;
+        vr.failed("x", Instant::now());
+        vr.context_changed();
+        assert_eq!(vr.status().state, VrState::Looking, "on the new context");
+        vr.ended = true;
+        vr.set_state(VrState::Ended);
+        vr.context_changed();
+        assert_eq!(vr.status().state, VrState::Ended, "an end stays an end");
+        Ok(())
+    }
+
+    #[test]
+    fn each_revision_is_new_across_instances() -> Result<(), String> {
+        let a = on(VrChoice::Screen)?;
+        let b = on(VrChoice::Screen)?;
+        assert_ne!(
+            a.revision(),
+            b.revision(),
+            "a new Vr never repeats an old one's number, so Settings copies it"
+        );
+        Ok(())
+    }
 
     #[test]
     fn an_eye_scales_from_the_runtimes_size_and_never_vanishes() {

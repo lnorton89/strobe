@@ -805,6 +805,14 @@ fn image_framebuffer(gl: &Gl, name: u32) -> Result<Framebuffer, String> {
     }
 }
 
+/// Whether the OpenXR loader loads, and if not, why in words an operator can
+/// act on. Loading the library starts no runtime and no SteamVR: it is the
+/// first step of [`XrOutput::open`], asked alone so Settings can say whether
+/// the loader is there before anything is tried (M-08).
+pub fn loader_check() -> Result<(), String> {
+    load_entry().map(drop)
+}
+
 /// The OpenXR loader, from `openxr_loader.dll` beside the executable or on
 /// `PATH`.
 fn load_entry() -> Result<xr::Entry, String> {
