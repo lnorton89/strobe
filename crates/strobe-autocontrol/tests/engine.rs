@@ -155,7 +155,7 @@ fn library_scenes() -> Result<Vec<PathBuf>> {
 /// minutes on llvmpipe. The test is about which controls are found, not
 /// the picture, so its copy of the scene simulates on a coarser grid.
 fn shrink_fixed_passes(scene: &mut serde_json::Map<String, serde_json::Value>) {
-    const WIDEST: u64 = 256;
+    const WIDEST: u64 = 128;
     let Some(passes) = scene.get_mut("PASSES").and_then(|p| p.as_array_mut()) else {
         return;
     };
