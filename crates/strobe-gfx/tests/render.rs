@@ -3043,6 +3043,7 @@ fn the_share_stage_packs_uyvy_top_row_first_and_blacks_out() -> Result<()> {
             black: false,
             texture: true,
             pixels: true,
+            tag: 0,
         };
         let mut packed = None;
         for _ in 0..30 {

@@ -1,49 +1,61 @@
 // ============================================================================
 // Module:       strobe_app::output
-// Description:  Sharing the finished picture: the Spout and NDI senders the
-//               operator turned on, the GPU stage that sizes, blacks out and
-//               packs the picture for them, and the line Settings shows.
+// Description:  Sharing the finished picture: the list of Spout and NDI
+//               senders the operator keeps, the GPU stage per source that
+//               sizes, blacks out and packs the picture for them, and the
+//               lines Settings shows for each sender.
 //
 // Dependencies: strobe-output (the senders, Output and its policy),
-//               strobe-gfx (the share stage, the texture); crate::prefs; log
+//               strobe-gfx (the share stage, the texture);
+//               crate::{prefs, senders}; log
 // ============================================================================
 
-//! Sharing the picture (D570, D571, D573; backlog M-06).
+//! Sharing the picture (D570, D571, D573, D1075 to D1079; backlog M-06).
 //!
 //! Strobe draws one finished picture a frame, after the output post stage and
 //! at the picture's size rather than a window's. This module hands that
-//! picture to whichever senders the operator turned on, the way the VJ tools
-//! people already use do it (research in `docs/research/m06-ndi-spout.md`):
+//! picture, and the clean one before the post stage, to the senders in the
+//! operator's list ([`crate::senders`]), the way the VJ tools people already
+//! use do it (research in `docs/research/m06-ndi-spout.md`):
 //!
-//! - **What goes out** is the show's final picture: after the post stage's
-//!   master, colour and mirrors, and black while the show is blacked out, so
-//!   a receiver on another screen goes dark with the projector.
-//! - **Its size** is the picture's own, or a fixed size chosen in Settings
-//!   (`--share-size`), so a 720p render can feed a 1080p mixer input.
+//! - **What a sender carries** is its source: the show's final picture
+//!   (after the post stage's master, colour and mirrors, black while the show
+//!   is blacked out) or the clean picture (before the post stage, never
+//!   blacked out by the blackout, black only while nothing plays).
+//! - **Its size** is the picture's own, or one fixed size chosen in Settings
+//!   (`--share-size`) for every sender.
+//! - **One stage per source, not per sender.** Each source has one
+//!   [`ShareStage`]: one scaled draw, one UYVY pack and one fenced readback
+//!   a frame however many senders take it. Two NDI senders of the full
+//!   output read the GPU once; an NDI and a Spout sender of the clean
+//!   picture share the one scaled texture. The most the list can ever cost
+//!   is two draws, two packs and two readbacks a frame; [`plan`] decides
+//!   them and is tested by counting.
 //! - **Spout** takes the texture itself, on the render thread with the
-//!   context current: nothing is read back (D571). A second Spout sender,
-//!   the **clean feed**, can carry the picture before the post stage and
-//!   never blacked out, under a name of its own (D574), for a mixer that
-//!   wants the raw scene beside the show's output.
-//! - **NDI** takes UYVY packed on the GPU and read back through a fenced ring
-//!   (`strobe_gfx::share`), submitted asynchronously. While NDI reports no
-//!   receiver, nothing is packed or read back at all; an optional cap limits
-//!   how many frames a second go out.
+//!   context current: nothing is read back (D571). The Spout library copies
+//!   the texture into each sender's own shared surface, which is a GPU copy
+//!   per Spout sender and is not Strobe's to share.
+//! - **NDI** takes UYVY packed on the GPU and read back through the ring
+//!   (`strobe_gfx::share`), submitted asynchronously. While a sender reports
+//!   no receiver, it asks for nothing: no pack, no readback. Its frame-rate
+//!   cap is its own, and a frame read back for two senders goes to each one
+//!   that was due when the read began (the stage's tag, D1076).
 //!
-//! A sender that fails is said once and dropped, and frames go nowhere while
-//! it is down: a shared output never stops the show. Each frame the senders
-//! the operator asked for are checked, and one that is down is opened again
-//! on a backoff of one second doubling to thirty (D570, backlog M-09), on
-//! the render thread, where Spout needs the context current. Only the change
-//! of state is said: the failure once, "back" once, and a try that fails
-//! again is silent.
+//! A sender that fails is said once, with its name, and dropped, and frames
+//! go nowhere for it while it is down: no other sender and never the show
+//! is touched (D1078). Each frame, the senders that are on and down are
+//! opened again on a backoff of one second doubling to thirty (D570, backlog
+//! M-09), on the render thread, where Spout needs the context current. Only
+//! the change of state is said: the failure once, "back" once, and a try
+//! that fails again is silent.
 //!
-//! The GPU side ([`GpuShare`]: the stage and the Spout sender, both bound to
-//! the GL context) lives in the app's context stack and goes with it; a
+//! The GPU side ([`GpuShare`]: the stages and the Spout senders, both bound
+//! to the GL context) lives in the app's context stack and goes with it; a
 //! rebuilt context gets a fresh one, and [`Sharing::context_changed`] makes
-//! the Spout sender open again on it.
+//! the Spout senders open again on it.
 
 use crate::prefs::SharingPref;
+use crate::senders::{SenderKind, SenderLine, SenderPref, SenderSource};
 use std::time::{Duration, Instant};
 use strobe_gfx::caps::Caps;
 use strobe_gfx::gl::{Gl, Texture};
@@ -53,40 +65,41 @@ use strobe_output::{
     SpoutSender, Status,
 };
 
-/// How often NDI's receiver count is asked, and the status line redrawn.
+/// How often NDI's receiver count is asked, and the status lines redrawn.
 const POLL: Duration = Duration::from_millis(500);
 
-/// The share pieces that belong to one GL context: the stage and the Spout
-/// sender, whose interop is tied to the context it was made on.
+/// A Spout sender and the number of the sender in the list it belongs to.
+/// Its output is `None` while it has never opened.
+struct SpoutHeld {
+    id: u32,
+    output: Option<Output>,
+}
+
+/// The share pieces that belong to one GL context: a stage for each source,
+/// and the Spout senders, whose interop is tied to the context they were
+/// made on.
 #[derive(Default)]
 pub(crate) struct GpuShare {
-    stage: Option<ShareStage>,
-    /// The stage would not build; said once, then Spout goes direct.
+    /// Indexed by [`SenderSource::index`]; built when a sender first wants
+    /// that source.
+    stages: [Option<ShareStage>; 2],
+    /// A stage would not build; said once, then Spout goes direct.
     stage_failed: bool,
-    spout: Option<Output>,
-    /// The clean feed's own stage, for its size (D574).
-    clean_stage: Option<ShareStage>,
-    /// The clean feed: a second Spout sender (D574).
-    clean: Option<Output>,
+    spouts: Vec<SpoutHeld>,
 }
 
 impl GpuShare {
-    /// Lets go of everything after the context was lost: the stage's GL
+    /// Lets go of everything after the context was lost: the stages' GL
     /// objects are skipped by their owners on a lost context, and the Spout
-    /// sender is leaked rather than released, because releasing it calls
+    /// senders are leaked rather than released, because releasing them calls
     /// into a context that no longer exists.
     pub(crate) fn abandon(self) {
-        let Self {
-            stage,
-            spout,
-            clean_stage,
-            clean,
-            ..
-        } = self;
-        drop(stage);
-        drop(clean_stage);
-        for sender in [spout, clean].into_iter().flatten() {
-            std::mem::forget(sender);
+        let Self { stages, spouts, .. } = self;
+        drop(stages);
+        for held in spouts {
+            if let Some(output) = held.output {
+                std::mem::forget(output);
+            }
         }
     }
 }
@@ -96,186 +109,264 @@ impl GpuShare {
 pub(crate) struct Pictures<'a> {
     /// The show's picture: after the post stage.
     pub(crate) show: &'a Texture,
-    /// The clean feed's picture: before the post stage (D574).
+    /// The clean picture: before the post stage (D574).
     pub(crate) clean: &'a Texture,
     /// The show is blacked out: the show's picture goes out black.
     pub(crate) black: bool,
-    /// Nothing is playing: the clean feed goes out black too, so a receiver
-    /// that connects before a scene is chosen shows black, not nothing.
+    /// Nothing is playing: the clean picture goes out black too, so a
+    /// receiver that connects before a scene is chosen shows black, not
+    /// nothing.
     pub(crate) clean_black: bool,
 }
 
-/// What the operator asked of NDI, compared without allocating per frame.
+/// What a sender was opened for, compared without allocating per frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct NdiAsk {
+struct Ask {
+    kind: SenderKind,
+    source: SenderSource,
     name: String,
     groups: String,
     fps: u32,
 }
 
-/// The senders' state that outlives a context, and what Settings shows.
-pub(crate) struct Sharing {
+impl Ask {
+    fn of(sender: &SenderPref) -> Self {
+        Self {
+            kind: sender.kind,
+            source: sender.source,
+            name: sender.name.clone(),
+            groups: sender.ndi_groups.clone(),
+            fps: sender.ndi_fps,
+        }
+    }
+
+    /// Whether `sender` still asks for this, without building another.
+    fn is(&self, sender: &SenderPref) -> bool {
+        self.kind == sender.kind
+            && self.source == sender.source
+            && self.name == sender.name
+            && self.groups == sender.ndi_groups
+            && self.fps == sender.ndi_fps
+    }
+
+    /// The least time between two NDI frames, from the cap. No cap sends at
+    /// the 60 fps the sender advertises (M-12), not at the display's rate: a
+    /// 144 Hz output would otherwise send 144 frames a second under a 60 fps
+    /// label.
+    fn interval(&self) -> Duration {
+        let paced = if self.fps == 0 { 60 } else { self.fps };
+        Duration::from_secs_f64(1.0 / f64::from(paced))
+    }
+}
+
+/// One sender that is on: what it was opened for and how it is doing. Its
+/// NDI output is here; a Spout one is in [`GpuShare`].
+struct Slot {
+    id: u32,
+    ask: Ask,
+    /// NDI only.
     ndi: Option<Output>,
-    /// When each sender that is down is tried again: Spout, the clean feed,
-    /// NDI (M-09).
-    retry: [Backoff; 3],
-    /// The Spout name last applied (`Some(None)` for off); `None` until the
-    /// first apply, or after a context change.
-    asked_spout: Option<Option<String>>,
-    /// The clean feed's name last applied, as for Spout (D574).
-    asked_clean: Option<Option<String>>,
-    /// The NDI options last applied, as for Spout.
-    asked_ndi: Option<Option<NdiAsk>>,
-    size: Option<[i32; 2]>,
-    /// The least time between two NDI frames, from the cap.
-    interval: Option<Duration>,
-    spout_note: String,
-    clean_note: String,
-    ndi_note: String,
-    stage_note: String,
-    /// The shared size the stage last failed to make, so it is not tried
-    /// again every frame; cleared when the size changes.
-    failed_size: Option<Option<[i32; 2]>>,
-    /// The clean feed's stage failed at that size.
-    clean_failed_size: Option<Option<[i32; 2]>>,
-    /// When NDI's next frame is due, for the cap.
+    /// Refused before it opened (another sender of the protocol has its
+    /// name): not a failure to retry.
+    refused: bool,
+    /// Whether its output is sending, as of this frame.
+    live: bool,
+    backoff: Backoff,
+    /// What went wrong with it, said once; empty while all is well.
+    note: String,
+    /// NDI: when its next frame is due, for the cap.
     next_pack: Option<Instant>,
     receivers: Option<u32>,
-    polled: Option<Instant>,
     /// NDI frames sent since `counted_from`, for the measured rate.
     counted: u32,
     counted_from: Option<Instant>,
-    ndi_fps: f32,
-    /// The Spout picture's size, for the status line.
-    spout_size: Option<[u32; 2]>,
-    /// The clean feed's size, for the status line.
-    clean_size: Option<[u32; 2]>,
-    status: String,
-    /// What went wrong with Spout, and with NDI or the stage, for each row.
-    notes: [String; 2],
+    fps: f32,
+    /// Spout: the size last shared, for the status line.
+    size: Option<[u32; 2]>,
+}
+
+impl Slot {
+    fn new(id: u32, ask: Ask) -> Self {
+        Self {
+            id,
+            ask,
+            ndi: None,
+            refused: false,
+            live: false,
+            backoff: Backoff::new(),
+            note: String::new(),
+            next_pack: None,
+            receivers: None,
+            counted: 0,
+            counted_from: None,
+            fps: 0.0,
+            size: None,
+        }
+    }
+}
+
+/// A sender's bit in a [`SourcePlan::tag`]; none for a number out of range.
+fn bit(id: u32) -> u32 {
+    1_u32.checked_shl(id).unwrap_or(0)
+}
+
+/// What one source's stage is asked for this frame, from [`plan`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SourcePlan {
+    /// A Spout sender takes the texture.
+    texture: bool,
+    /// An NDI sender is due a frame: one pack and one readback.
+    pixels: bool,
+    /// The NDI senders (by bit of their number) that are due this frame.
+    tag: u32,
+}
+
+/// Decides this frame's work, one [`SourcePlan`] a source: a texture when
+/// any live Spout sender carries it, and one pack and read when any live NDI
+/// sender with a receiver is due. Moves each due sender's deadline on.
+fn plan(slots: &mut [Slot], now: Instant) -> [SourcePlan; 2] {
+    let mut plans = [SourcePlan::default(); 2];
+    for slot in slots.iter_mut().filter(|slot| slot.live) {
+        let Some(plan) = plans.get_mut(slot.ask.source.index()) else {
+            continue;
+        };
+        match slot.ask.kind {
+            SenderKind::Spout => plan.texture = true,
+            SenderKind::Ndi => {
+                let interval = Some(slot.ask.interval());
+                if slot.receivers != Some(0) && pack_due(interval, slot.next_pack, now) {
+                    slot.next_pack = pack_next(interval, slot.next_pack, now);
+                    plan.pixels = true;
+                    plan.tag |= bit(slot.id);
+                }
+            }
+        }
+    }
+    plans
+}
+
+/// Hands a source's shared texture to each live Spout sender that carries
+/// it. A sender that fails is taken down by its [`Output`] and no other is
+/// touched.
+fn deliver_texture(
+    slots: &mut [Slot],
+    spouts: &mut [SpoutHeld],
+    source: SenderSource,
+    texture: SharedTexture,
+) {
+    for slot in slots
+        .iter_mut()
+        .filter(|slot| slot.live && slot.ask.kind == SenderKind::Spout && slot.ask.source == source)
+    {
+        let Some(output) = spouts
+            .iter_mut()
+            .find(|held| held.id == slot.id)
+            .and_then(|held| held.output.as_mut())
+        else {
+            continue;
+        };
+        output.show_texture(texture);
+        slot.size = Some([texture.width, texture.height]);
+    }
+}
+
+/// Hands a read-back frame to each live NDI sender of `source` that was due
+/// when the read began (`tag`). A sender that fails is taken down by its
+/// [`Output`] and no other is touched.
+fn deliver_pixels(slots: &mut [Slot], source: SenderSource, tag: u32, frame: Pixels<'_>) {
+    for slot in slots.iter_mut().filter(|slot| {
+        slot.live
+            && slot.ask.kind == SenderKind::Ndi
+            && slot.ask.source == source
+            && tag & bit(slot.id) != 0
+    }) {
+        let Some(ndi) = slot.ndi.as_mut() else {
+            continue;
+        };
+        if ndi.show(frame) == strobe_output::Outcome::Sent {
+            slot.counted += 1;
+        }
+    }
+}
+
+/// How a sender opens: the real runtimes in the app, a fake in a test.
+type Opener<'a> = &'a mut dyn FnMut(&Ask) -> Result<Box<dyn Sink>, Problem>;
+
+/// Opens `ask` on its runtime.
+fn open_real(ask: &Ask) -> Result<Box<dyn Sink>, Problem> {
+    match ask.kind {
+        SenderKind::Spout => SpoutSender::open(&ask.name).map(|s| Box::new(s) as Box<dyn Sink>),
+        SenderKind::Ndi => NdiSender::open(&NdiOptions {
+            name: ask.name.clone(),
+            groups: ask.groups.clone(),
+            fps: ask.fps,
+        })
+        .map(|s| Box::new(s) as Box<dyn Sink>),
+    }
+}
+
+/// The senders' state that outlives a context, and what Settings shows.
+pub(crate) struct Sharing {
+    /// The senders that are on, in the list's order.
+    slots: Vec<Slot>,
+    /// The context changed: the Spout senders are opened again.
+    stale: bool,
+    size: Option<[i32; 2]>,
+    /// What was said of the stage building, for the NDI senders that cannot
+    /// do without it.
+    stage_note: String,
+    /// What was said of a stage's size, for each source.
+    size_notes: [String; 2],
+    /// The shared size a stage last failed to make, so it is not tried again
+    /// every frame; cleared when the size changes.
+    failed_size: [Option<Option<[i32; 2]>>; 2],
+    polled: Option<Instant>,
+    /// What Settings shows for each sender that is on.
+    lines: Vec<SenderLine>,
 }
 
 impl Sharing {
     /// A run with nothing shared yet.
     pub(crate) fn new() -> Self {
         Self {
-            ndi: None,
-            retry: [Backoff::new(); 3],
-            asked_spout: None,
-            asked_clean: None,
-            asked_ndi: None,
+            slots: Vec::new(),
+            stale: false,
             size: None,
-            interval: None,
-            spout_note: String::new(),
-            clean_note: String::new(),
-            ndi_note: String::new(),
             stage_note: String::new(),
-            failed_size: None,
-            clean_failed_size: None,
-            next_pack: None,
-            receivers: None,
+            size_notes: [String::new(), String::new()],
+            failed_size: [None, None],
             polled: None,
-            counted: 0,
-            counted_from: None,
-            ndi_fps: 0.0,
-            spout_size: None,
-            clean_size: None,
-            status: String::new(),
-            notes: [String::new(), String::new()],
+            lines: Vec::new(),
         }
     }
 
-    /// What went wrong with Spout, and with NDI, each for its own Settings
-    /// row: empty while all is well.
-    pub(crate) fn notes(&self) -> [&str; 2] {
-        [&self.notes[0], &self.notes[1]]
+    /// What Settings shows for each sender that is on: its note when
+    /// something is wrong, else its status.
+    pub(crate) fn lines(&self) -> &[SenderLine] {
+        &self.lines
     }
 
-    /// One line on what is being shared, for the Settings row.
-    pub(crate) fn status(&self) -> &str {
-        &self.status
-    }
-
-    /// The context was rebuilt: the Spout sender went with the old one, so
-    /// the next apply opens it again on the new.
+    /// The context was rebuilt: the Spout senders went with the old one, so
+    /// the next apply opens them again on the new.
     pub(crate) fn context_changed(&mut self) {
-        self.asked_spout = None;
-        self.asked_clean = None;
-        self.retry[0].recovered();
-        self.retry[1].recovered();
+        self.stale = true;
+        for slot in &mut self.slots {
+            if slot.ask.kind == SenderKind::Spout {
+                slot.backoff.recovered();
+            }
+        }
     }
 
     /// Applies `live`: opens a sender that was turned on or renamed, closes
-    /// one turned off, and does nothing (and allocates nothing) when neither
-    /// changed. Opening is where a missing runtime is reported.
+    /// one turned off or removed, and does nothing (and allocates nothing)
+    /// when none changed. Opening is where a missing runtime is reported.
     pub(crate) fn apply(&mut self, live: &SharingPref, gpu: &mut GpuShare) -> bool {
+        self.apply_with(live, gpu, &mut open_real)
+    }
+
+    /// [`Self::apply`] with the way a sender opens given.
+    fn apply_with(&mut self, live: &SharingPref, gpu: &mut GpuShare, open: Opener<'_>) -> bool {
         let mut changed = false;
-        let spout_wanted = live.spout.then_some(live.spout_name.as_str());
-        let spout_same = self
-            .asked_spout
-            .as_ref()
-            .is_some_and(|asked| asked.as_deref() == spout_wanted);
-        if !spout_same {
-            gpu.spout = None;
-            self.retry[0].recovered();
-            self.spout_note.clear();
-            self.spout_size = None;
-            gpu.spout = spout_wanted.and_then(|name| open_spout(name, &mut self.spout_note));
-            self.asked_spout = Some(spout_wanted.map(str::to_owned));
-            changed = true;
-        }
-        let clean_wanted = live.spout_clean.then_some(live.spout_clean_name.as_str());
-        let clean_same = self
-            .asked_clean
-            .as_ref()
-            .is_some_and(|asked| asked.as_deref() == clean_wanted);
-        if !clean_same || !spout_same {
-            gpu.clean = None;
-            self.retry[1].recovered();
-            self.clean_note.clear();
-            self.clean_size = None;
-            gpu.clean = clean_wanted.and_then(|name| {
-                if spout_wanted.is_some_and(|main| main.trim() == name.trim()) {
-                    self.clean_note = format!(
-                        "the clean feed needs a name of its own; `{name}` is the main sender's"
-                    );
-                    return None;
-                }
-                open_spout(name, &mut self.clean_note)
-            });
-            self.asked_clean = Some(clean_wanted.map(str::to_owned));
-            changed = true;
-        }
-        let ndi_same = self.asked_ndi.as_ref().is_some_and(|asked| match asked {
-            None => !live.ndi,
-            Some(ask) => {
-                live.ndi
-                    && ask.name == live.ndi_name
-                    && ask.groups == live.ndi_groups
-                    && ask.fps == live.ndi_fps
-            }
-        });
-        if !ndi_same {
-            // The old sender goes first: two of the same name fight.
-            self.ndi = None;
-            self.retry[2].recovered();
-            self.ndi_note.clear();
-            self.receivers = None;
-            self.polled = None;
-            self.counted = 0;
-            self.counted_from = None;
-            self.ndi_fps = 0.0;
-            let ask = live.ndi.then(|| NdiAsk {
-                name: live.ndi_name.clone(),
-                groups: live.ndi_groups.clone(),
-                fps: live.ndi_fps,
-            });
-            self.ndi = ask
-                .as_ref()
-                .and_then(|ask| open_ndi(ask, &mut self.ndi_note));
-            self.asked_ndi = Some(ask);
-            changed = true;
-        }
         let size = live.size.map(|[w, h]| {
             [
                 i32::try_from(w).unwrap_or(i32::MAX),
@@ -284,133 +375,175 @@ impl Sharing {
         });
         if size != self.size {
             self.size = size;
-            // A new size is a new try: forget the old size's failure and
-            // its note.
-            if self.failed_size.take().is_some() {
-                self.stage_note.clear();
-            }
-            if self.clean_failed_size.take().is_some() {
-                self.clean_note.clear();
+            // A new size is a new try: forget the old size's failure and its
+            // note.
+            for (failed, note) in self.failed_size.iter_mut().zip(&mut self.size_notes) {
+                if failed.take().is_some() {
+                    note.clear();
+                }
             }
             changed = true;
         }
-        // No cap sends at the 60 fps the sender advertises (M-12), not at the
-        // display's rate: a 144 Hz output would otherwise send 144 frames a
-        // second under a 60 fps label.
-        let paced = if live.ndi_fps == 0 { 60 } else { live.ndi_fps };
-        let interval = Some(Duration::from_secs_f64(1.0 / f64::from(paced)));
-        if interval != self.interval {
-            self.interval = interval;
-            changed = true;
+        if self.unchanged(live, gpu) {
+            if changed {
+                self.refresh();
+            }
+            return changed;
         }
-        if changed {
-            self.refresh_note();
-            self.refresh_status(gpu);
+        self.rebuild(live, gpu, open);
+        self.refresh();
+        true
+    }
+
+    /// Whether the senders running are the ones `live` asks for, checked
+    /// without allocating: this is called every frame.
+    fn unchanged(&self, live: &SharingPref, gpu: &GpuShare) -> bool {
+        if self.stale {
+            return false;
         }
-        changed
+        let mut wanted = live.senders.iter().filter(|sender| sender.enabled);
+        let mut spouts = 0;
+        for slot in &self.slots {
+            let Some(sender) = wanted.next() else {
+                return false;
+            };
+            if slot.id != sender.id || !slot.ask.is(sender) {
+                return false;
+            }
+            spouts += usize::from(slot.ask.kind == SenderKind::Spout);
+        }
+        wanted.next().is_none() && gpu.spouts.len() == spouts
+    }
+
+    /// Closes the senders `live` no longer asks for, then opens the ones it
+    /// newly does, keeping the rest running untouched.
+    fn rebuild(&mut self, live: &SharingPref, gpu: &mut GpuShare, open: Opener<'_>) {
+        let stale = std::mem::take(&mut self.stale);
+        // A name another sender of the protocol, earlier in the list, has:
+        // the earlier one keeps it, and this one says why it is not sending.
+        let enabled: Vec<&SenderPref> = live.senders.iter().filter(|s| s.enabled).collect();
+        let mut refused: Vec<(u32, String)> = Vec::new();
+        for (at, sender) in enabled.iter().enumerate() {
+            let name = sender.name.trim().to_lowercase();
+            let twin = enabled.get(..at).and_then(|before| {
+                before.iter().find(|other| {
+                    other.kind == sender.kind
+                        && other.name.trim().to_lowercase() == name
+                        && !refused.iter().any(|(id, _)| *id == other.id)
+                })
+            });
+            if twin.is_some() {
+                refused.push((
+                    sender.id,
+                    format!(
+                        "{} needs a name of its own: `{}` is an earlier {} sender's",
+                        sender.kind.label(),
+                        sender.name.trim(),
+                        sender.kind.label()
+                    ),
+                ));
+            }
+        }
+        let keeps = |slot: &Slot, spouts: &[SpoutHeld]| {
+            enabled
+                .iter()
+                .any(|sender| sender.id == slot.id && slot.ask.is(sender))
+                && !refused.iter().any(|(id, _)| *id == slot.id)
+                && !(slot.ask.kind == SenderKind::Spout
+                    && (stale || !spouts.iter().any(|held| held.id == slot.id)))
+        };
+        // The ones that go are dropped first: two senders of one name fight.
+        let mut old = std::mem::take(&mut self.slots);
+        old.retain(|slot| keeps(slot, &gpu.spouts));
+        gpu.spouts
+            .retain(|held| old.iter().any(|slot| slot.id == held.id));
+        let mut next: Vec<Slot> = Vec::with_capacity(enabled.len());
+        for sender in &enabled {
+            if let Some(at) = old.iter().position(|slot| slot.id == sender.id) {
+                next.push(old.swap_remove(at));
+                continue;
+            }
+            let mut slot = Slot::new(sender.id, Ask::of(sender));
+            let mut output = None;
+            if let Some((_, why)) = refused.iter().find(|(id, _)| *id == sender.id) {
+                slot.refused = true;
+                why.clone_into(&mut slot.note);
+            } else {
+                match open(&slot.ask) {
+                    Ok(sink) => {
+                        log::info!("{}", opened_line(&slot.ask));
+                        output = Some(Output::open(slot.ask.name.clone(), sink));
+                    }
+                    Err(problem) => slot.note = problem.to_string(),
+                }
+            }
+            match slot.ask.kind {
+                SenderKind::Spout => gpu.spouts.push(SpoutHeld {
+                    id: slot.id,
+                    output,
+                }),
+                SenderKind::Ndi => slot.ndi = output,
+            }
+            next.push(slot);
+        }
+        self.slots = next;
     }
 
     /// Whether anything is being shared, so the frame can skip all of this.
-    /// A sender that is asked for but down counts: the frame is where it is
-    /// opened again (M-09).
-    pub(crate) fn active(&self, gpu: &GpuShare) -> bool {
-        gpu.spout.is_some() || gpu.clean.is_some() || self.ndi.is_some() || self.asks_for_senders()
+    /// A sender that is on and down counts: the frame is where it is opened
+    /// again (M-09).
+    pub(crate) fn active(&self) -> bool {
+        !self.slots.is_empty()
     }
 
-    /// Whether the operator has any sender turned on, up or down.
-    fn asks_for_senders(&self) -> bool {
-        matches!(self.asked_spout, Some(Some(_)))
-            || matches!(self.asked_clean, Some(Some(_)))
-            || matches!(self.asked_ndi, Some(Some(_)))
-    }
-
-    /// Opens again each sender that is turned on and down, when its backoff
-    /// says so. Returns whether a note or the status line changed.
-    fn revive(&mut self, gpu: &mut GpuShare, now: Instant) -> bool {
+    /// Opens again each sender that is on and down, when its backoff says so.
+    /// Returns whether a note changed.
+    fn revive(&mut self, gpu: &mut GpuShare, now: Instant, open: Opener<'_>) -> bool {
         let mut changed = false;
-        if let Some(Some(name)) = self.asked_spout.as_ref()
-            && down(gpu.spout.as_ref())
-        {
-            let name = name.clone();
-            changed |= revive(
-                &mut gpu.spout,
-                &name,
-                &mut self.retry[0],
-                &mut self.spout_note,
-                now,
-                || SpoutSender::open(&name).map(|sender| Box::new(sender) as Box<dyn Sink>),
-            );
-            if gpu
-                .spout
-                .as_ref()
-                .is_some_and(|out| out.status() == Status::Live)
-            {
-                self.spout_size = None;
+        for slot in &mut self.slots {
+            if slot.refused {
+                continue;
             }
-        }
-        if let Some(Some(name)) = self.asked_clean.as_ref()
-            && down(gpu.clean.as_ref())
-            // The clean feed that was refused the main sender's name is not
-            // a failure to retry.
-            && !matches!(&self.asked_spout, Some(Some(main)) if main.trim() == name.trim())
-        {
-            let name = name.clone();
-            changed |= revive(
-                &mut gpu.clean,
-                &name,
-                &mut self.retry[1],
-                &mut self.clean_note,
-                now,
-                || SpoutSender::open(&name).map(|sender| Box::new(sender) as Box<dyn Sink>),
-            );
-            if gpu
-                .clean
-                .as_ref()
-                .is_some_and(|out| out.status() == Status::Live)
-            {
-                self.clean_size = None;
-            }
-        }
-        if let Some(Some(ask)) = self.asked_ndi.as_ref()
-            && down(self.ndi.as_ref())
-        {
-            let options = NdiOptions {
-                name: ask.name.clone(),
-                groups: ask.groups.clone(),
-                fps: ask.fps,
+            let output = match slot.ask.kind {
+                SenderKind::Spout => gpu
+                    .spouts
+                    .iter_mut()
+                    .find(|held| held.id == slot.id)
+                    .map(|held| &mut held.output),
+                SenderKind::Ndi => Some(&mut slot.ndi),
             };
+            let Some(output) = output else { continue };
+            if !down(output.as_ref()) {
+                continue;
+            }
+            let ask = slot.ask.clone();
             changed |= revive(
-                &mut self.ndi,
-                &options.name,
-                &mut self.retry[2],
-                &mut self.ndi_note,
+                output,
+                &ask.name,
+                &mut slot.backoff,
+                &mut slot.note,
                 now,
-                || NdiSender::open(&options).map(|sender| Box::new(sender) as Box<dyn Sink>),
+                || open(&ask),
             );
-            if self
-                .ndi
+            if output
                 .as_ref()
                 .is_some_and(|out| out.status() == Status::Live)
             {
-                // Receivers are counted again from the new sender.
-                self.receivers = None;
-                self.polled = None;
-                self.counted = 0;
-                self.counted_from = None;
+                // Counted again from the new sender.
+                slot.size = None;
+                slot.receivers = None;
+                slot.counted = 0;
+                slot.counted_from = None;
             }
-        }
-        if changed {
-            self.refresh_note();
-            self.refresh_status(gpu);
         }
         changed
     }
 
-    /// Hands this frame's picture to every open sender: `pictures.show` (the
-    /// post stage's output), black instead when `pictures.black`, and
-    /// `pictures.clean` (before the post stage, never black) to the clean
-    /// feed. Returns whether the note or the status line changed, so the app
-    /// copies them to Settings only then.
+    /// Hands this frame's pictures to every open sender: the show's (black
+    /// when `pictures.black`) to the senders of the full output and the clean
+    /// one (black only when `pictures.clean_black`) to the senders of the
+    /// clean picture. Returns whether a line changed, so the app copies them
+    /// to Settings only then.
     pub(crate) fn frame(
         &mut self,
         gpu: &mut GpuShare,
@@ -419,44 +552,75 @@ impl Sharing {
         pictures: Pictures<'_>,
         now: Instant,
     ) -> bool {
-        let Pictures {
-            show: source,
-            clean: clean_source,
-            black,
-            clean_black,
-        } = pictures;
-        if !self.active(gpu) {
+        if !self.active() {
             return false;
         }
-        let mut changed_note = self.revive(gpu, now);
+        let mut changed = self.revive(gpu, now, &mut open_real);
         let poll = self.polled.is_none_or(|at| now.duration_since(at) >= POLL);
         if poll {
             self.polled = Some(now);
-            self.receivers = self.ndi.as_ref().and_then(Output::receivers);
         }
-        let ndi_live = self
-            .ndi
-            .as_ref()
-            .is_some_and(|ndi| ndi.status() == Status::Live);
-        let due = pack_due(self.interval, self.next_pack, now);
-        let pixels = ndi_live && self.receivers != Some(0) && due;
-        if pixels {
-            self.next_pack = pack_next(self.interval, self.next_pack, now);
+        for slot in &mut self.slots {
+            slot.live = match slot.ask.kind {
+                SenderKind::Spout => gpu
+                    .spouts
+                    .iter()
+                    .find(|held| held.id == slot.id)
+                    .is_some_and(|held| !down(held.output.as_ref())),
+                SenderKind::Ndi => !down(slot.ndi.as_ref()),
+            };
+            if poll && slot.ask.kind == SenderKind::Ndi {
+                slot.receivers = slot.ndi.as_ref().and_then(Output::receivers);
+            }
         }
-        let want = Want {
-            size: self.size,
-            black,
-            texture: gpu.spout.is_some(),
-            pixels,
-        };
-        if gpu.stage.is_none() && !gpu.stage_failed {
-            match ShareStage::new(gl, caps)
-                .and_then(|main| ShareStage::new(gl, caps).map(|clean| (main, clean)))
-            {
-                Ok((stage, clean)) => {
-                    gpu.stage = Some(stage);
-                    gpu.clean_stage = Some(clean);
+        let plans = plan(&mut self.slots, now);
+        for source in SenderSource::ALL {
+            let (picture, black) = match source {
+                SenderSource::Show => (pictures.show, pictures.black),
+                SenderSource::Clean => (pictures.clean, pictures.clean_black),
+            };
+            let Some(wanted) = plans.get(source.index()).copied() else {
+                continue;
+            };
+            changed |= self.share_source(gpu, (gl, caps), source, (picture, black), wanted);
+        }
+        changed |= self.take_failures(gpu);
+        if poll {
+            for slot in &mut self.slots {
+                let from = *slot.counted_from.get_or_insert(now);
+                let span = now.duration_since(from).as_secs_f32();
+                if span >= 1.0 {
+                    slot.fps = slot.counted as f32 / span;
+                    slot.counted = 0;
+                    slot.counted_from = Some(now);
                 }
+            }
+            changed |= self.refresh();
+        } else if changed {
+            changed |= self.refresh();
+        }
+        changed
+    }
+
+    /// One source's stage for this frame: the draw and the pack as `wanted`
+    /// says, then the texture to its Spout senders and the read-back frame to
+    /// the NDI senders that were due. Returns whether a note changed.
+    fn share_source(
+        &mut self,
+        gpu: &mut GpuShare,
+        (gl, caps): (&Gl, &Caps),
+        source: SenderSource,
+        (picture, black): (&Texture, bool),
+        wanted: SourcePlan,
+    ) -> bool {
+        if !(wanted.texture || wanted.pixels) {
+            return false;
+        }
+        let at = source.index();
+        let mut changed = false;
+        if gpu.stages[at].is_none() && !gpu.stage_failed {
+            match ShareStage::new(gl, caps) {
+                Ok(stage) => gpu.stages[at] = Some(stage),
                 Err(error) => {
                     gpu.stage_failed = true;
                     self.stage_note = format!(
@@ -464,212 +628,225 @@ impl Sharing {
                          as it is, and NDI cannot send"
                     );
                     log::warn!("{}", self.stage_note);
+                    changed = true;
                 }
             }
         }
-        let texture = match gpu.stage.as_mut() {
-            Some(_) if self.failed_size == Some(self.size) => None,
-            Some(stage) => match stage.prepare(source, want) {
+        let want = Want {
+            size: self.size,
+            black,
+            texture: wanted.texture,
+            pixels: wanted.pixels,
+            tag: wanted.tag,
+        };
+        let texture = match gpu.stages[at].as_mut() {
+            Some(_) if self.failed_size[at] == Some(self.size) => None,
+            Some(stage) => match stage.prepare(picture, want) {
                 Ok(texture) => texture,
                 Err(error) => {
-                    self.failed_size = Some(self.size);
-                    self.stage_note = format!("the shared picture could not be sized: {error}");
-                    self.refresh_note();
-                    changed_note = true;
+                    self.failed_size[at] = Some(self.size);
+                    self.size_notes[at] = format!(
+                        "the {} could not be sized: {error}",
+                        source.label().to_lowercase()
+                    );
+                    changed = true;
                     None
                 }
             },
-            None => want.texture.then(|| source.share()),
+            None => wanted.texture.then(|| picture.share()),
         };
-        if let (Some(spout), Some(texture)) = (gpu.spout.as_mut(), texture) {
+        if let Some(texture) = texture {
             let width = u32::try_from(texture.width).unwrap_or(0);
             let height = u32::try_from(texture.height).unwrap_or(0);
-            spout.show_texture(SharedTexture::new(texture.id, width, height));
-            self.spout_size = Some([width, height]);
+            deliver_texture(
+                &mut self.slots,
+                &mut gpu.spouts,
+                source,
+                SharedTexture::new(texture.id, width, height),
+            );
         }
-        if let Some(clean) = gpu.clean.as_mut() {
-            let want = Want {
-                size: self.size,
-                black: clean_black,
-                texture: true,
-                pixels: false,
-            };
-            let texture = match gpu.clean_stage.as_mut() {
-                Some(_) if self.clean_failed_size == Some(self.size) => None,
-                Some(stage) => match stage.prepare(clean_source, want) {
-                    Ok(texture) => texture,
-                    Err(error) => {
-                        self.clean_failed_size = Some(self.size);
-                        self.clean_note =
-                            format!("the clean feed's picture could not be sized: {error}");
-                        self.refresh_note();
-                        changed_note = true;
-                        None
-                    }
-                },
-                None => Some(clean_source.share()),
-            };
-            if let Some(texture) = texture {
-                let width = u32::try_from(texture.width).unwrap_or(0);
-                let height = u32::try_from(texture.height).unwrap_or(0);
-                clean.show_texture(SharedTexture::new(texture.id, width, height));
-                self.clean_size = Some([width, height]);
-            }
-        }
-        if let (Some(ndi), Some(stage)) = (self.ndi.as_mut(), gpu.stage.as_mut())
-            && let Some((data, [width, height])) = stage.take_pixels()
+        if wanted.pixels
+            && let Some(stage) = gpu.stages[at].as_mut()
+            && let Some((data, [width, height], tag)) = stage.take_tagged()
         {
-            let sent = ndi.show(Pixels {
-                width,
-                height,
-                layout: Layout::Uyvy,
-                data,
-            });
-            if sent == strobe_output::Outcome::Sent {
-                self.counted += 1;
-            }
-        }
-        let mut changed = changed_note | self.take_failures(gpu);
-        if poll {
-            let from = *self.counted_from.get_or_insert(now);
-            let span = now.duration_since(from).as_secs_f32();
-            if span >= 1.0 {
-                self.ndi_fps = self.counted as f32 / span;
-                self.counted = 0;
-                self.counted_from = Some(now);
-            }
-            changed |= self.refresh_status(gpu);
+            deliver_pixels(
+                &mut self.slots,
+                source,
+                tag,
+                Pixels {
+                    width,
+                    height,
+                    layout: Layout::Uyvy,
+                    data,
+                },
+            );
         }
         changed
     }
 
-    /// Notes a sender the policy took down, once per outage.
+    /// Notes each sender the policy took down, once per outage, with its
+    /// name: several senders may be on, and "NDI stopped" alone would not
+    /// say which.
     fn take_failures(&mut self, gpu: &GpuShare) -> bool {
         let mut changed = false;
-        if self.spout_note.is_empty()
-            && let Some(reason) = gpu.spout.as_ref().and_then(down_reason)
-        {
-            self.spout_note = format!("Spout stopped: {reason}");
-            changed = true;
-        }
-        if self.clean_note.is_empty()
-            && let Some(reason) = gpu.clean.as_ref().and_then(down_reason)
-        {
-            self.clean_note = format!("The clean feed stopped: {reason}");
-            changed = true;
-        }
-        if self.ndi_note.is_empty()
-            && let Some(reason) = self.ndi.as_ref().and_then(down_reason)
-        {
-            self.ndi_note = format!("NDI stopped: {reason}");
-            changed = true;
-        }
-        if changed {
-            self.refresh_note();
+        for slot in &mut self.slots {
+            if !slot.note.is_empty() {
+                continue;
+            }
+            let output = match slot.ask.kind {
+                SenderKind::Ndi => slot.ndi.as_ref(),
+                SenderKind::Spout => gpu
+                    .spouts
+                    .iter()
+                    .find(|held| held.id == slot.id)
+                    .and_then(|held| held.output.as_ref()),
+            };
+            if let Some(reason) = output.and_then(down_reason) {
+                slot.note = format!(
+                    "{} `{}` stopped: {reason}",
+                    slot.ask.kind.label(),
+                    slot.ask.name.trim()
+                );
+                changed = true;
+            }
         }
         changed
     }
 
-    /// Rebuilds the two notes: Spout's with the clean feed's, and NDI's with
-    /// the stage's (which only NDI cannot do without). Only on a change.
-    fn refresh_note(&mut self) {
-        // Both senders failing for one reason (no SpoutLibrary.dll) say it
-        // once, not twice in a row.
-        let join = |[first, second]: [&String; 2]| {
-            if second.is_empty() || second == first {
-                first.clone()
-            } else if first.is_empty() {
-                second.clone()
+    /// Rebuilds what Settings shows for each sender; returns whether it
+    /// changed. Twice a second at most, and on a change, so its allocation is
+    /// not a per-frame one.
+    fn refresh(&mut self) -> bool {
+        let mut lines = Vec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            // The stage not building stops NDI, which cannot do without it;
+            // Spout shares the picture as it is.
+            let stage = if slot.ask.kind == SenderKind::Ndi {
+                self.stage_note.as_str()
             } else {
-                format!("{first} {second}")
+                ""
+            };
+            let sized = self
+                .size_notes
+                .get(slot.ask.source.index())
+                .map_or("", String::as_str);
+            let note = [slot.note.as_str(), stage, sized]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let status = if note.is_empty() {
+                status_of(slot)
+            } else {
+                String::new()
+            };
+            lines.push(SenderLine {
+                id: slot.id,
+                note,
+                status,
+            });
+        }
+        for line in &lines {
+            if !line.note.is_empty()
+                && !self
+                    .lines
+                    .iter()
+                    .any(|old| old.id == line.id && old.note == line.note)
+            {
+                log::warn!("sharing: {}", line.note);
             }
-        };
-        let notes = [
-            join([&self.spout_note, &self.clean_note]),
-            join([&self.ndi_note, &self.stage_note]),
-        ];
-        for (new, old) in notes.iter().zip(&self.notes) {
-            if !new.is_empty() && new != old {
-                log::warn!("sharing: {new}");
-            }
         }
-        self.notes = notes;
-    }
-
-    /// Rebuilds the status line; returns whether it changed. Twice a second
-    /// at most, so its allocation is not a per-frame one.
-    fn refresh_status(&mut self, gpu: &GpuShare) -> bool {
-        let mut parts = Vec::with_capacity(3);
-        if let Some(spout) = gpu.spout.as_ref()
-            && spout.status() == Status::Live
-        {
-            parts.push(match self.spout_size {
-                Some([w, h]) => format!("Spout: `{}` live at {w}x{h}", spout.name()),
-                None => format!("Spout: `{}` waiting for the first frame", spout.name()),
-            });
-        }
-        if let Some(clean) = gpu.clean.as_ref()
-            && clean.status() == Status::Live
-        {
-            parts.push(match self.clean_size {
-                Some([w, h]) => format!("clean feed `{}` live at {w}x{h}", clean.name()),
-                None => format!("clean feed `{}` waiting for the first frame", clean.name()),
-            });
-        }
-        if let Some(ndi) = self.ndi.as_ref()
-            && ndi.status() == Status::Live
-        {
-            parts.push(match self.receivers {
-                Some(0) => format!(
-                    "NDI: `{}` waiting for a receiver (nothing is read back until one connects)",
-                    ndi.name()
-                ),
-                Some(1) => format!(
-                    "NDI: `{}` to 1 receiver at {:.0} fps",
-                    ndi.name(),
-                    self.ndi_fps
-                ),
-                Some(n) => format!(
-                    "NDI: `{}` to {n} receivers at {:.0} fps",
-                    ndi.name(),
-                    self.ndi_fps
-                ),
-                None => format!("NDI: `{}` at {:.0} fps", ndi.name(), self.ndi_fps),
-            });
-        }
-        let status = parts.join(" · ");
-        let changed = status != self.status;
-        self.status = status;
+        let changed = lines != self.lines;
+        self.lines = lines;
         changed
     }
 }
 
-/// Lays this run's sharing flags over the saved choice: `--spout` and
-/// `--ndi` turn a sender on under a name, the others set its options. Only
-/// `live` changes, so the flags are never saved (D573).
+/// The status line for a sender that is up.
+fn status_of(slot: &Slot) -> String {
+    if !slot.live {
+        return String::new();
+    }
+    match slot.ask.kind {
+        SenderKind::Spout => match slot.size {
+            Some([w, h]) => format!("live at {w}x{h}"),
+            None => "waiting for the first frame".to_owned(),
+        },
+        SenderKind::Ndi => match slot.receivers {
+            Some(0) => {
+                "waiting for a receiver (nothing is read back until one connects)".to_owned()
+            }
+            Some(1) => format!("to 1 receiver at {:.0} fps", slot.fps),
+            Some(n) => format!("to {n} receivers at {:.0} fps", slot.fps),
+            None => format!("at {:.0} fps", slot.fps),
+        },
+    }
+}
+
+/// What the log says when a sender opens.
+fn opened_line(ask: &Ask) -> String {
+    let what = match ask.source {
+        SenderSource::Show => "the output",
+        SenderSource::Clean => "the clean picture",
+    };
+    match ask.kind {
+        SenderKind::Spout => format!("sharing {what} through Spout as `{}`", ask.name),
+        SenderKind::Ndi if ask.groups.is_empty() => {
+            format!("sharing {what} over NDI as `{}`", ask.name)
+        }
+        SenderKind::Ndi => format!(
+            "sharing {what} over NDI as `{}` in groups {}",
+            ask.name, ask.groups
+        ),
+    }
+}
+
+/// Lays this run's sharing flags over the saved list: `--spout`, `--ndi` and
+/// `--spout-clean` turn a sender on under a name, the others set an option.
+/// Only `live` changes, so the flags are never saved (D573, D1077):
+///
+/// - `--spout NAME` is the list's first Spout sender of the full output: it
+///   is turned on and renamed for this run, or one is added if there is
+///   none. `--spout-clean NAME` is the same for the clean picture, and
+///   `--ndi NAME` for NDI's full output.
+/// - `--ndi-groups` and `--ndi-fps` set that option on every NDI sender for
+///   this run.
+/// - `--share-size` sets the size.
+///
+/// A flag that needs a sender the full list has no room for is said in the
+/// log and skipped.
 pub(crate) fn apply_flags(cli: &crate::cli::Cli, sharing: &mut crate::ui::state::SharingUi) {
-    let live = &mut sharing.live;
-    if let Some(name) = cli.spout.as_deref() {
-        live.spout = true;
-        name.clone_into(&mut live.spout_name);
+    for (name, kind, source) in [
+        (cli.spout.as_deref(), SenderKind::Spout, SenderSource::Show),
+        (
+            cli.spout_clean.as_deref(),
+            SenderKind::Spout,
+            SenderSource::Clean,
+        ),
+        (cli.ndi.as_deref(), SenderKind::Ndi, SenderSource::Show),
+    ] {
+        if let Some(name) = name {
+            sharing.flag_sender(kind, source, name);
+        }
     }
-    if let Some(name) = cli.spout_clean.as_deref() {
-        live.spout_clean = true;
-        name.clone_into(&mut live.spout_clean_name);
-    }
-    if let Some(name) = cli.ndi.as_deref() {
-        live.ndi = true;
-        name.clone_into(&mut live.ndi_name);
-    }
-    if let Some(groups) = cli.ndi_groups.as_deref() {
-        groups.clone_into(&mut live.ndi_groups);
-    }
-    if let Some(fps) = cli.ndi_fps {
-        live.ndi_fps = fps;
+    for sender in sharing
+        .live
+        .senders
+        .iter_mut()
+        .filter(|sender| sender.kind == SenderKind::Ndi)
+    {
+        if let Some(groups) = cli.ndi_groups.as_deref() {
+            groups.clone_into(&mut sender.ndi_groups);
+        }
+        if let Some(fps) = cli.ndi_fps {
+            sender.ndi_fps = fps;
+        }
     }
     match cli.share_size {
-        Some(crate::cli::ShareSize::Picture) => live.size = None,
-        Some(crate::cli::ShareSize::Fixed(width, height)) => live.size = Some([width, height]),
+        Some(crate::cli::ShareSize::Picture) => sharing.live.size = None,
+        Some(crate::cli::ShareSize::Fixed(width, height)) => {
+            sharing.live.size = Some([width, height]);
+        }
         None => {}
     }
     sharing.reset_drafts();
@@ -736,21 +913,6 @@ fn revive(
     }
 }
 
-/// Opens a Spout sender named `name`. The failure is worded for the console
-/// and the Settings row.
-fn open_spout(name: &str, note: &mut String) -> Option<Output> {
-    match SpoutSender::open(name) {
-        Ok(sender) => {
-            log::info!("sharing the output through Spout as `{name}`");
-            Some(Output::open(name, Box::new(sender)))
-        }
-        Err(problem) => {
-            *note = problem.to_string();
-            None
-        }
-    }
-}
-
 /// How early a frame may be taken for its deadline: under a millisecond, so
 /// float rounding in a 60 Hz show's frame times never skips a whole frame.
 const PACK_SLACK: Duration = Duration::from_millis(1);
@@ -777,136 +939,478 @@ fn pack_next(interval: Option<Duration>, due: Option<Instant>, now: Instant) -> 
     Some(if next <= now { now + interval } else { next })
 }
 
-/// Opens an NDI sender for `ask`.
-fn open_ndi(ask: &NdiAsk, note: &mut String) -> Option<Output> {
-    let options = NdiOptions {
-        name: ask.name.clone(),
-        groups: ask.groups.clone(),
-        fps: ask.fps,
-    };
-    match NdiSender::open(&options) {
-        Ok(sender) => {
-            log::info!(
-                "sharing the output over NDI as `{}`{}",
-                ask.name,
-                if ask.groups.is_empty() {
-                    String::new()
-                } else {
-                    format!(" in groups {}", ask.groups)
-                }
-            );
-            Some(Output::open(ask.name.clone(), Box::new(sender)))
-        }
-        Err(problem) => {
-            *note = problem.to_string();
-            None
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Result;
+    use crate::senders::MAX_SENDERS;
+    use anyhow::{Result, anyhow};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// A sink that takes every frame, counts what it was sent, and counts two
+    /// receivers.
+    struct Counting {
+        sent: Arc<AtomicUsize>,
+    }
+
+    impl Sink for Counting {
+        fn send(&mut self, _pixels: Pixels<'_>) -> Result<(), Problem> {
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn send_texture(&mut self, _texture: SharedTexture) -> Result<(), Problem> {
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn receivers(&self) -> Option<u32> {
+            Some(2)
+        }
+    }
+
+    /// A sink whose every send fails.
+    struct Broken;
+
+    impl Sink for Broken {
+        fn send(&mut self, _pixels: Pixels<'_>) -> Result<(), Problem> {
+            Err(Problem::new("the network card went away"))
+        }
+
+        fn send_texture(&mut self, _texture: SharedTexture) -> Result<(), Problem> {
+            Err(Problem::new("the shared surface was lost"))
+        }
+    }
+
+    /// A list of `(kind, source, name, fps)` senders, numbered in order, all on.
+    fn list(senders: &[(SenderKind, SenderSource, &str, u32)]) -> SharingPref {
+        SharingPref {
+            senders: senders
+                .iter()
+                .enumerate()
+                .map(|(id, (kind, source, name, fps))| SenderPref {
+                    id: u32::try_from(id).unwrap_or(0),
+                    enabled: true,
+                    kind: *kind,
+                    name: (*name).to_owned(),
+                    source: *source,
+                    ndi_groups: String::new(),
+                    ndi_fps: *fps,
+                })
+                .collect(),
+            size: None,
+        }
+    }
+
+    /// An opener that counts what it opens and fails for the names in `fail`.
+    fn opener<'a>(
+        opened: &'a mut Vec<String>,
+        sent: &'a Arc<AtomicUsize>,
+        fail: &'a [&str],
+    ) -> impl FnMut(&Ask) -> Result<Box<dyn Sink>, Problem> + 'a {
+        move |ask: &Ask| {
+            if fail.contains(&ask.name.as_str()) {
+                return Err(Problem::new(format!("{} would not start", ask.name)));
+            }
+            opened.push(format!("{} {}", ask.kind.label(), ask.name));
+            Ok(Box::new(Counting { sent: sent.clone() }))
+        }
+    }
+
+    fn apply(sharing: &mut Sharing, gpu: &mut GpuShare, live: &SharingPref) -> Vec<String> {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let mut opened = Vec::new();
+        sharing.apply_with(live, gpu, &mut opener(&mut opened, &sent, &[]));
+        opened
+    }
+
     #[test]
-    fn nothing_is_opened_or_said_while_both_are_off() {
+    fn nothing_is_opened_or_said_while_the_list_is_empty() {
         let mut sharing = Sharing::new();
         let mut gpu = GpuShare::default();
         let live = SharingPref::default();
         assert!(
-            sharing.apply(&live, &mut gpu),
-            "the first apply is a change"
-        );
-        assert!(!sharing.active(&gpu), "nothing is shared");
-        assert!(
-            sharing.notes().iter().all(|note| note.is_empty()),
-            "and nothing is wrong"
+            apply(&mut sharing, &mut gpu, &live).is_empty(),
+            "no senders"
         );
         assert!(
-            !sharing.apply(&live, &mut gpu),
-            "the same settings again change nothing"
+            !sharing.active(),
+            "nothing is shared, so the frame skips it all"
+        );
+        assert!(sharing.lines().is_empty(), "and nothing is said");
+        assert!(
+            !sharing.apply_with(&live, &mut gpu, &mut |_: &Ask| Err(Problem::new("unused"))),
+            "the same list again changes nothing"
         );
     }
 
     #[test]
-    fn a_size_or_a_cap_is_a_change_without_a_sender() {
+    fn a_sender_off_in_the_list_is_not_opened() {
+        let mut live = list(&[(SenderKind::Spout, SenderSource::Show, "Main", 0)]);
+        live.senders[0].enabled = false;
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        assert!(
+            apply(&mut sharing, &mut gpu, &live).is_empty(),
+            "off is off"
+        );
+        assert!(!sharing.active(), "and costs the frame nothing");
+    }
+
+    #[test]
+    fn a_change_opens_and_closes_only_the_senders_it_touches() -> Result<()> {
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let mut live = list(&[
+            (SenderKind::Spout, SenderSource::Show, "Main", 0),
+            (SenderKind::Ndi, SenderSource::Show, "Stage", 30),
+            (SenderKind::Ndi, SenderSource::Clean, "Raw", 0),
+        ]);
+        let opened = apply(&mut sharing, &mut gpu, &live);
+        assert_eq!(
+            opened,
+            ["Spout Main", "NDI Stage", "NDI Raw"],
+            "each opened once, in the list's order"
+        );
+        live.senders[1].name = "Booth".to_owned();
+        let opened = apply(&mut sharing, &mut gpu, &live);
+        assert_eq!(opened, ["NDI Booth"], "a rename reopens that sender alone");
+        live.senders[0].enabled = false;
+        assert!(
+            apply(&mut sharing, &mut gpu, &live).is_empty(),
+            "off opens nothing"
+        );
+        assert_eq!(sharing.slots.len(), 2, "and the sender is gone");
+        assert_eq!(gpu.spouts.len(), 0, "with its Spout output");
+        let order: Vec<_> = sharing.slots.iter().map(|s| s.ask.name.as_str()).collect();
+        assert_eq!(order, ["Booth", "Raw"], "the others stay in order");
+        live.senders.remove(1);
+        let sent = Arc::new(AtomicUsize::new(0));
+        let mut opened = Vec::new();
+        sharing.apply_with(&live, &mut gpu, &mut opener(&mut opened, &sent, &[]));
+        assert!(opened.is_empty(), "removing opens nothing");
+        let order: Vec<_> = sharing.slots.iter().map(|s| s.id).collect();
+        assert_eq!(order, [2], "only the sender still listed runs");
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_sender_of_a_name_is_refused_and_the_first_is_not() {
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let live = list(&[
+            (SenderKind::Spout, SenderSource::Show, "Strobe", 0),
+            (SenderKind::Spout, SenderSource::Clean, " strobe", 0),
+            (SenderKind::Ndi, SenderSource::Clean, "Strobe", 0),
+        ]);
+        let opened = apply(&mut sharing, &mut gpu, &live);
+        assert_eq!(
+            opened,
+            ["Spout Strobe", "NDI Strobe"],
+            "the second Spout `Strobe` is not opened; NDI has names of its own"
+        );
+        let [first, second, third] = sharing.lines() else {
+            return;
+        };
+        assert!(first.note.is_empty(), "the first is fine: {first:?}");
+        assert!(
+            second.note.contains("name of its own"),
+            "the second says why: {second:?}"
+        );
+        assert!(third.note.is_empty(), "NDI is a separate list of names");
+    }
+
+    #[test]
+    fn a_sender_that_will_not_open_says_so_and_the_others_run() {
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let live = list(&[
+            (SenderKind::Ndi, SenderSource::Show, "A", 0),
+            (SenderKind::Ndi, SenderSource::Show, "B", 0),
+            (SenderKind::Spout, SenderSource::Clean, "C", 0),
+        ]);
+        let sent = Arc::new(AtomicUsize::new(0));
+        let mut opened = Vec::new();
+        sharing.apply_with(&live, &mut gpu, &mut opener(&mut opened, &sent, &["B"]));
+        assert_eq!(opened, ["NDI A", "Spout C"], "B failed, the rest opened");
+        let notes: Vec<_> = sharing.lines().iter().map(|l| l.note.as_str()).collect();
+        assert_eq!(notes, ["", "B would not start", ""], "only B has a note");
+        assert!(sharing.active(), "and the show shares");
+    }
+
+    #[test]
+    fn a_sender_that_fails_while_sending_is_down_alone() -> Result<()> {
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let live = list(&[
+            (SenderKind::Ndi, SenderSource::Show, "Good", 0),
+            (SenderKind::Ndi, SenderSource::Show, "Bad", 0),
+            (SenderKind::Spout, SenderSource::Show, "Tex", 0),
+        ]);
+        let sent = Arc::new(AtomicUsize::new(0));
+        sharing.apply_with(&live, &mut gpu, &mut |ask: &Ask| {
+            if ask.name == "Bad" {
+                Ok(Box::new(Broken) as Box<dyn Sink>)
+            } else {
+                Ok(Box::new(Counting { sent: sent.clone() }) as Box<dyn Sink>)
+            }
+        });
+        for slot in &mut sharing.slots {
+            slot.live = true;
+        }
+        let frame = [0_u8; 8];
+        let pixels = Pixels {
+            width: 2,
+            height: 2,
+            layout: Layout::Uyvy,
+            data: &frame,
+        };
+        deliver_pixels(&mut sharing.slots, SenderSource::Show, 0b11, pixels);
+        deliver_texture(
+            &mut sharing.slots,
+            &mut gpu.spouts,
+            SenderSource::Show,
+            SharedTexture::new(1, 4, 4),
+        );
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            2,
+            "the good NDI sender and the Spout one took their frame; the bad one did not"
+        );
+        assert!(sharing.take_failures(&gpu), "the failure is noted");
+        let bad = sharing.slots.get(1).ok_or_else(|| anyhow!("no slot"))?;
+        assert!(
+            bad.note.contains("NDI `Bad` stopped") && bad.note.contains("network card"),
+            "in plain words, naming the sender: {:?}",
+            bad.note
+        );
+        assert!(
+            sharing
+                .slots
+                .iter()
+                .enumerate()
+                .all(|(at, slot)| at == 1 || slot.note.is_empty()),
+            "and no other sender has anything said"
+        );
+        assert!(!sharing.take_failures(&gpu), "said once");
+        // The next frame: the bad one is skipped, the good one goes on.
+        for slot in &mut sharing.slots {
+            slot.live = slot.ndi.as_ref().is_none_or(|o| o.status() == Status::Live);
+        }
+        deliver_pixels(&mut sharing.slots, SenderSource::Show, 0b11, pixels);
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            3,
+            "only the good sender took the next one"
+        );
+        // It opens again on its backoff, with the others untouched.
+        let now = Instant::now();
+        let mut opened = Vec::new();
+        let mut open = opener(&mut opened, &sent, &[]);
+        assert!(
+            !sharing.revive(&mut gpu, now, &mut open),
+            "not in the same frame"
+        );
+        let later = now + Duration::from_secs(2);
+        assert!(
+            sharing.revive(&mut gpu, later, &mut open),
+            "after the first wait"
+        );
+        assert!(
+            sharing.slots.iter().all(|slot| slot.note.is_empty()),
+            "it is back, and its note is cleared"
+        );
+        Ok(())
+    }
+
+    /// A list of NDI and Spout senders as slots that are live, with `receivers`.
+    fn live_slots(senders: &[(SenderKind, SenderSource, u32)]) -> Vec<Slot> {
+        senders
+            .iter()
+            .enumerate()
+            .map(|(id, (kind, source, fps))| {
+                let mut slot = Slot::new(
+                    u32::try_from(id).unwrap_or(0),
+                    Ask {
+                        kind: *kind,
+                        source: *source,
+                        name: format!("s{id}"),
+                        groups: String::new(),
+                        fps: *fps,
+                    },
+                );
+                slot.live = true;
+                slot
+            })
+            .collect()
+    }
+
+    #[test]
+    fn senders_of_one_source_share_one_readback_and_one_texture() {
+        let now = Instant::now();
+        // Four NDI and three Spout senders of the full output, two NDI and
+        // one Spout of the clean picture: nine senders, two sources.
+        let mut slots = live_slots(&[
+            (SenderKind::Ndi, SenderSource::Show, 0),
+            (SenderKind::Ndi, SenderSource::Show, 30),
+            (SenderKind::Ndi, SenderSource::Show, 60),
+            (SenderKind::Ndi, SenderSource::Show, 25),
+            (SenderKind::Spout, SenderSource::Show, 0),
+            (SenderKind::Spout, SenderSource::Show, 0),
+            (SenderKind::Spout, SenderSource::Show, 0),
+            (SenderKind::Ndi, SenderSource::Clean, 0),
+            (SenderKind::Ndi, SenderSource::Clean, 30),
+            (SenderKind::Spout, SenderSource::Clean, 0),
+        ]);
+        let plans = plan(&mut slots, now);
+        let readbacks = plans.iter().filter(|p| p.pixels).count();
+        let textures = plans.iter().filter(|p| p.texture).count();
+        assert_eq!(readbacks, 2, "one readback a source, not one an NDI sender");
+        assert_eq!(
+            textures, 2,
+            "one scaled texture a source, not one a Spout sender"
+        );
+        assert_eq!(
+            plans[0].tag, 0b1111,
+            "all four NDI senders of the show take the frame"
+        );
+        assert_eq!(
+            plans[1].tag, 0b1_1000_0000,
+            "and the two of the clean picture"
+        );
+    }
+
+    #[test]
+    fn a_slow_senders_deadline_is_its_own() {
+        let start = Instant::now();
+        let mut slots = live_slots(&[
+            (SenderKind::Ndi, SenderSource::Show, 60),
+            (SenderKind::Ndi, SenderSource::Show, 30),
+        ]);
+        let (mut fast, mut slow) = (0, 0);
+        let mut readbacks = 0;
+        for frame in 0..60 {
+            let now = start + Duration::from_secs_f64(f64::from(frame) / 60.0);
+            let plans = plan(&mut slots, now);
+            readbacks += usize::from(plans[0].pixels);
+            fast += u32::from(plans[0].tag & 1 != 0);
+            slow += u32::from(plans[0].tag & 2 != 0);
+        }
+        assert!(fast.abs_diff(60) <= 1, "60 fps asked, {fast} frames");
+        assert!(slow.abs_diff(30) <= 1, "30 fps asked, {slow} frames");
+        assert_eq!(
+            readbacks, 60,
+            "the two senders cost one readback a frame, the faster one's"
+        );
+    }
+
+    #[test]
+    fn a_sender_with_no_receiver_asks_for_nothing_and_a_down_one_neither() {
+        let now = Instant::now();
+        let mut slots = live_slots(&[
+            (SenderKind::Ndi, SenderSource::Show, 0),
+            (SenderKind::Ndi, SenderSource::Clean, 0),
+        ]);
+        slots[0].receivers = Some(0);
+        slots[1].live = false;
+        let plans = plan(&mut slots, now);
+        assert_eq!(
+            plans,
+            [SourcePlan::default(); 2],
+            "no receiver and no sender mean no pack and no read"
+        );
+        slots[0].receivers = Some(1);
+        assert!(
+            plan(&mut slots, now)[0].pixels,
+            "a receiver connects: it packs"
+        );
+    }
+
+    #[test]
+    fn the_list_costs_at_most_two_readbacks_at_its_limit() {
+        let kinds: Vec<_> = (0..MAX_SENDERS)
+            .map(|n| {
+                (
+                    if n % 2 == 0 {
+                        SenderKind::Ndi
+                    } else {
+                        SenderKind::Spout
+                    },
+                    if n % 3 == 0 {
+                        SenderSource::Clean
+                    } else {
+                        SenderSource::Show
+                    },
+                    0,
+                )
+            })
+            .collect();
+        let mut slots = live_slots(&kinds);
+        let plans = plan(&mut slots, Instant::now());
+        assert!(
+            plans.iter().filter(|p| p.pixels).count() <= 2,
+            "{MAX_SENDERS} senders, at most one readback a source"
+        );
+    }
+
+    #[test]
+    fn a_size_is_a_change_without_a_sender() {
         let mut sharing = Sharing::new();
         let mut gpu = GpuShare::default();
         let mut live = SharingPref::default();
-        sharing.apply(&live, &mut gpu);
+        apply(&mut sharing, &mut gpu, &live);
         live.size = Some([1920, 1080]);
-        assert!(sharing.apply(&live, &mut gpu), "a new size applies");
-        assert_eq!(sharing.size, Some([1920, 1080]), "and is kept");
-        live.ndi_fps = 30;
-        assert!(sharing.apply(&live, &mut gpu), "a new cap applies");
-        assert_eq!(
-            sharing.interval,
-            Some(Duration::from_secs_f64(1.0 / 30.0)),
-            "as the least time between frames"
+        assert!(
+            sharing.apply_with(&live, &mut gpu, &mut |_: &Ask| Err(Problem::new("unused"))),
+            "a new size applies"
         );
+        assert_eq!(sharing.size, Some([1920, 1080]), "and is kept");
     }
 
     #[test]
     fn a_new_size_clears_the_last_sizes_failure() {
         let mut sharing = Sharing::new();
         let mut gpu = GpuShare::default();
-        let mut live = SharingPref::default();
-        sharing.apply(&live, &mut gpu);
-        sharing.failed_size = Some(None);
-        sharing.stage_note = "the shared picture could not be sized: no memory".to_owned();
-        sharing.clean_failed_size = Some(None);
-        sharing.clean_note = "the clean feed's picture could not be sized: no memory".to_owned();
-        sharing.refresh_note();
+        let mut live = list(&[(SenderKind::Spout, SenderSource::Show, "Main", 0)]);
+        apply(&mut sharing, &mut gpu, &live);
+        sharing.failed_size[0] = Some(None);
+        sharing.size_notes[0] = "the full output could not be sized: no memory".to_owned();
+        sharing.refresh();
+        assert!(!sharing.lines()[0].note.is_empty(), "the failure is shown");
         live.size = Some([1920, 1080]);
-        assert!(sharing.apply(&live, &mut gpu), "a new size applies");
+        let sent = Arc::new(AtomicUsize::new(0));
+        let mut opened = Vec::new();
         assert!(
-            sharing.failed_size.is_none() && sharing.clean_failed_size.is_none(),
-            "the new size is tried"
+            sharing.apply_with(&live, &mut gpu, &mut opener(&mut opened, &sent, &[])),
+            "a new size applies"
         );
+        assert!(sharing.failed_size[0].is_none(), "the new size is tried");
         assert!(
-            sharing.notes().iter().all(|note| note.is_empty()),
+            sharing.lines()[0].note.is_empty(),
             "and the old failure is no longer shown: {:?}",
-            sharing.notes()
+            sharing.lines()
         );
     }
 
     #[test]
-    fn the_clean_feed_refuses_the_main_senders_name() {
+    fn a_context_change_opens_the_spout_senders_again_and_not_ndi() {
         let mut sharing = Sharing::new();
         let mut gpu = GpuShare::default();
-        let live = SharingPref {
-            spout: true,
-            spout_clean: true,
-            spout_clean_name: SharingPref::default().spout_name,
-            ..SharingPref::default()
-        };
-        sharing.apply(&live, &mut gpu);
-        assert!(gpu.clean.is_none(), "no second sender of the same name");
-        assert!(
-            sharing.notes()[0].contains("name of its own"),
-            "and the Spout row says why: {:?}",
-            sharing.notes()
-        );
-    }
-
-    #[test]
-    fn one_reason_for_both_spout_senders_is_said_once() {
-        let mut sharing = Sharing::new();
-        let reason = "Spout output needs SpoutLibrary.dll".to_owned();
-        sharing.spout_note.clone_from(&reason);
-        sharing.clean_note.clone_from(&reason);
-        sharing.refresh_note();
-        assert_eq!(sharing.notes()[0], reason, "the same reason, once");
-        sharing.clean_note = "The clean feed stopped: gone".to_owned();
-        sharing.refresh_note();
+        let live = list(&[
+            (SenderKind::Spout, SenderSource::Show, "Main", 0),
+            (SenderKind::Ndi, SenderSource::Show, "Net", 0),
+        ]);
+        apply(&mut sharing, &mut gpu, &live);
+        sharing.context_changed();
+        // The new context's GpuShare is empty.
+        let mut fresh = GpuShare::default();
+        let opened = apply(&mut sharing, &mut fresh, &live);
         assert_eq!(
-            sharing.notes()[0],
-            format!("{reason} The clean feed stopped: gone"),
-            "two different reasons are both said"
+            opened,
+            ["Spout Main"],
+            "Spout is opened on the new context; NDI went on"
         );
+        assert_eq!(fresh.spouts.len(), 1, "its output is in the new GpuShare");
     }
 
     /// Frames packed in one second of a `hz` show under a `cap`.
@@ -949,15 +1453,16 @@ mod tests {
 
     #[test]
     fn no_cap_paces_at_the_advertised_sixty_on_a_fast_display() {
-        let mut sharing = Sharing::new();
-        let mut gpu = GpuShare::default();
-        let live = SharingPref::default();
-        sharing.apply(&live, &mut gpu);
+        let ask = Ask {
+            kind: SenderKind::Ndi,
+            source: SenderSource::Show,
+            name: "x".to_owned(),
+            groups: String::new(),
+            fps: 0,
+        };
         assert_eq!(
-            sharing
-                .interval
-                .map(|i| (1.0 / i.as_secs_f64()).round() as u32),
-            Some(60),
+            (1.0 / ask.interval().as_secs_f64()).round() as u32,
+            60,
             "no cap means the sender's 60 fps"
         );
         let got = packed_in_a_second(144, 60);
@@ -968,35 +1473,6 @@ mod tests {
     }
 
     #[test]
-    fn a_context_change_asks_for_spout_again() {
-        let mut sharing = Sharing::new();
-        let mut gpu = GpuShare::default();
-        let live = SharingPref::default();
-        sharing.apply(&live, &mut gpu);
-        sharing.context_changed();
-        assert!(
-            sharing.apply(&live, &mut gpu),
-            "after a rebuild the Spout choice is applied again"
-        );
-    }
-
-    /// A sink that takes every frame and counts two receivers.
-    struct Flaky {
-        sent: Arc<AtomicUsize>,
-    }
-
-    impl Sink for Flaky {
-        fn send(&mut self, _pixels: Pixels<'_>) -> Result<(), Problem> {
-            self.sent.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-
-        fn receivers(&self) -> Option<u32> {
-            Some(2)
-        }
-    }
-
-    #[test]
     fn a_sender_that_failed_is_opened_again_on_the_backoff_and_said_once() -> Result<()> {
         let sent = Arc::new(AtomicUsize::new(0));
         let tries = AtomicUsize::new(0);
@@ -1004,7 +1480,7 @@ mod tests {
             if tries.fetch_add(1, Ordering::SeqCst) < 3 {
                 Err(Problem::new("the runtime is not up"))
             } else {
-                Ok(Box::new(Flaky { sent: sent.clone() }))
+                Ok(Box::new(Counting { sent: sent.clone() }))
             }
         };
         let start = Instant::now();
@@ -1044,7 +1520,7 @@ mod tests {
         assert_eq!(tried_at, [1, 3, 7, 15], "1 s, then 2, 4, 8 s apart");
         assert_eq!(said, 1, "only the recovery changes the note");
         assert!(note.is_empty(), "the note is cleared on recovery");
-        let output = slot.as_mut().ok_or_else(|| anyhow::anyhow!("no output"))?;
+        let output = slot.as_mut().ok_or_else(|| anyhow!("no output"))?;
         assert_eq!(output.status(), Status::Live, "the sender is live again");
         assert_eq!(output.receivers(), Some(2), "receivers are counted again");
         assert_eq!(
@@ -1056,7 +1532,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_sender_in_a_slot_is_reopened_in_place() -> Result<()> {
+    fn a_failed_sender_in_a_slot_is_reopened_in_place() {
         let sent = Arc::new(AtomicUsize::new(0));
         let mut slot = Some(Output::new("show"));
         let mut backoff = Backoff::new();
@@ -1071,10 +1547,99 @@ mod tests {
             &mut backoff,
             &mut note,
             start + Duration::from_secs(2),
-            || Ok(Box::new(Flaky { sent: sent.clone() }) as Box<dyn Sink>),
+            || Ok(Box::new(Counting { sent: sent.clone() }) as Box<dyn Sink>),
         );
         assert!(!changed, "no note to clear");
         assert!(!down(slot.as_ref()), "the down output is live again");
+    }
+
+    fn flagged(args: &[&str], saved: SharingPref) -> Result<crate::ui::state::SharingUi> {
+        let mut argv = vec!["strobe"];
+        argv.extend_from_slice(args);
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(argv)?;
+        let mut ui = crate::ui::state::SharingUi::from_saved(saved);
+        apply_flags(&cli, &mut ui);
+        Ok(ui)
+    }
+
+    #[test]
+    fn the_old_flags_mean_what_they_did_over_an_empty_list() -> Result<()> {
+        let ui = flagged(
+            &[
+                "--spout",
+                "Mix",
+                "--spout-clean",
+                "Raw",
+                "--ndi",
+                "Net",
+                "--ndi-fps",
+                "30",
+                "--ndi-groups",
+                "stage",
+                "--share-size",
+                "1280x720",
+            ],
+            SharingPref::default(),
+        )?;
+        let got: Vec<_> = ui
+            .live
+            .senders
+            .iter()
+            .map(|s| (s.kind, s.source, s.name.as_str(), s.enabled, s.ndi_fps))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (SenderKind::Spout, SenderSource::Show, "Mix", true, 0),
+                (SenderKind::Spout, SenderSource::Clean, "Raw", true, 0),
+                (SenderKind::Ndi, SenderSource::Show, "Net", true, 30),
+            ],
+            "the three senders the flags made"
+        );
+        assert_eq!(ui.live.senders[2].ndi_groups, "stage", "groups on NDI");
+        assert_eq!(ui.live.size, Some([1280, 720]), "the size");
+        assert!(ui.saved.senders.is_empty(), "and none of it saved");
+        Ok(())
+    }
+
+    #[test]
+    fn a_flag_overrides_the_saved_sender_for_the_run_and_never_the_file() -> Result<()> {
+        let mut saved = list(&[
+            (SenderKind::Spout, SenderSource::Show, "Saved", 0),
+            (SenderKind::Ndi, SenderSource::Clean, "Clean net", 25),
+            (SenderKind::Ndi, SenderSource::Show, "Main net", 60),
+        ]);
+        saved.senders[0].enabled = false;
+        let ui = flagged(&["--spout", "Flagged", "--ndi-fps", "30"], saved.clone())?;
+        assert_eq!(
+            ui.live.senders.len(),
+            3,
+            "no extra sender: the first Spout one is used"
+        );
+        assert!(ui.live.senders[0].enabled, "turned on by the flag");
+        assert_eq!(ui.live.senders[0].name, "Flagged", "under the flag's name");
+        assert!(
+            ui.live
+                .senders
+                .iter()
+                .filter(|s| s.kind == SenderKind::Ndi)
+                .all(|s| s.ndi_fps == 30),
+            "--ndi-fps reaches every NDI sender for this run"
+        );
+        assert_eq!(ui.saved, saved, "the saved list is untouched");
+        let none = flagged(&[], saved.clone())?;
+        assert_eq!(none.live, saved, "no flags, no change");
+        Ok(())
+    }
+
+    #[test]
+    fn a_flag_with_no_room_in_the_list_is_skipped() -> Result<()> {
+        let mut full = SharingPref::default();
+        for id in 0..MAX_SENDERS {
+            full.add(u32::try_from(id)?, SenderKind::Ndi, SenderSource::Show)?;
+        }
+        let ui = flagged(&["--spout", "Mix"], full.clone())?;
+        assert_eq!(ui.live, full, "nothing is added past the limit");
         Ok(())
     }
 }

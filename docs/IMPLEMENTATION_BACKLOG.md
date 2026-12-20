@@ -846,7 +846,7 @@
 - **Acceptance:** deterministic tests for no audio, low confidence, track boundary and manual override; no double transition with a cue transition already in progress.
 
 ### M-06 NDI and Spout output
-- **Status:** **Built to the surveyed tools' feature set, with a clean Spout feed, and verified publishing through Spout (D570 to D574), 2026-11-26. NDI and Spout verified end to end on LIGHTNING, in OBS Studio as well as by independent receivers.**
+- **Status:** **Built to the surveyed tools' feature set, with a list of senders, and verified publishing through Spout (D570 to D574, D1075 to D1079), 2026-12-20. NDI and Spout verified end to end on LIGHTNING, in OBS Studio as well as by independent receivers; the list of senders verified with five at once.**
   - [research/m06-ndi-spout.md](research/m06-ndi-spout.md) covers the SDK and runtime story, licensing, pixel formats and costs. It also holds a survey of how Synesthesia, Resolume, TouchDesigner, MadMapper, OBS, vMix and Millumin expose sharing.
   - **Built:**
     - Settings > Output > Sharing, saved: Spout and NDI on or off, editable names, NDI groups and a frame-rate cap, and a shared size (the picture's own, or 720p to 4K). The same options exist as one-run flags: `--spout`, `--ndi`, `--ndi-groups`, `--ndi-fps` and `--share-size`.
@@ -856,6 +856,7 @@
     - A status line shows names, size, NDI receivers and rate. Each sender's failure is said once on its own row.
     - NDI's licence lines and links are beside the choice and in About.
     - A clean feed: a second Spout sender with the picture before the post stage, never blacked out, under its own name (D574, `--spout-clean`).
+    - **A list of senders** (D1075 to D1079, 2026-12-20), replacing the three fixed ones: up to eight, each Spout or NDI with its own name, picture (the full output or the clean picture, so an NDI stream can be clean), and for NDI its groups and frame-rate cap, added, renamed, switched and removed while the show runs and saved. Names are unique per protocol; old settings load as the same senders; `--spout`, `--spout-clean`, `--ndi`, `--ndi-groups` and `--ndi-fps` keep their meaning for the run (D1077). One stage per source, so senders of one picture share one scaled draw and one readback, whatever their number (D1076); each fails alone and says so by name (D1078). Not built, by decision: NDI audio, alpha, per-sender size.
     - Spout's library ships in the release zip (D576, v0.5.1): `SpoutLibrary.dll` 2.007.018 pinned in `scripts/native-deps.json` like ANGLE, packaged with its licence, and checked by the package lane through `--diagnose`, so Spout needs nothing installed.
     - `strobe-bench --share` times every path. On the RX 580 at 1080p the NDI path costs the frame 0.54 ms of CPU, against the first cut's 5.8 ms (45 ms worst), and is paced without a drop.
   - **Verified:**
@@ -871,12 +872,13 @@
     - OBS Studio 33.0.1 with the Spout plugin (win-spout 1.15.0) and DistroAV 6.2.2 shows all three feeds at once: Spout main, Spout clean and NDI, upright. On a still test card (75% colour bars over an eight-step grey ramp), OBS's NDI picture matches its Spout picture within one level on every patch, with exact values (191, 0 and 255), so the UYVY pack's BT.709 limited range decodes correctly in a third-party receiver. Blackout over OSC turns the main Spout and NDI feeds black in OBS and leaves the clean feed; `/strobe/meta/invert` inverts the main and NDI feeds and not the clean one.
     - The NDI frame-rate cap is tested on a synthetic clock (`output::tests`): 30 fps on 60 Hz takes 30, on 75 Hz 38, on 144 Hz 36.
     - The cap's delivered rate on a quiet LIGHTNING (2026-12-20, `release-fast` of `dae97385`, NDI Tools 6.4, a `grafton-ndi` receiver on the same machine, 20 s a run, 3 runs a setting, order rotated, load 1 to 5%): `--ndi-fps 30` delivered 30.00, 30.00 and 30.00 fps; `--ndi-fps 60` 58.99, 59.00 and 58.99 and no cap 58.99, 59.00 and 59.02 (the show runs at the display's 59 fps); 1280x720. Detail in BENCHMARKS.md (2026-12-20).
+  - **Verified for the list of senders (LIGHTNING, 2026-12-20, `release-fast`, a shared machine, NDI Tools 6.4):** five senders at once from a saved list at 1280x720 (Spout full output, Spout clean, NDI full output capped at 30, NDI clean, NDI full output), each read by its own receiver process (a Spout 2.007 receiver, `strobe-output`'s NDI receiver). With the show blacked out the three full-output senders delivered black and the two clean ones the scene, upright; delivered rates 58.6, 58.6, 30.0, 59.0 and 59.0 fps (the show runs at 59). Cost against `dae97385`'s build with the old flags, and the numbers, in D1079 and BENCHMARKS.md.
   - **Still not verified:**
     - Resolume, TouchDesigner or MadMapper as receivers (OBS is checked).
     - NDI to a second machine over the network, and for 30 minutes; the cap on a display faster than 60 Hz (LIGHTNING's is 60 Hz).
+    - The list's cost on the T480; a Settings run with eight senders on a real second machine; the list on Linux or macOS (Spout is Windows only, NDI is untested there).
     - The frame cost on the T480 (`strobe-bench --share` there).
   - **Left, in demand order:**
-    - More than two senders, or a clean NDI stream: a list of senders, each with a source, a protocol and a name (D574).
     - Spout and NDI input as a media source: its own item, M-07 (D575).
     - NDI audio.
     - Alpha (D248).

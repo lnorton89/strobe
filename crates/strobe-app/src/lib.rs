@@ -112,6 +112,7 @@ pub mod remote_controls;
 pub mod runmarker;
 pub mod screenshot;
 pub mod script;
+pub mod senders;
 pub mod session;
 pub mod share_input;
 pub mod show;

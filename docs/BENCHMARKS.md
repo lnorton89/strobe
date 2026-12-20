@@ -1940,3 +1940,23 @@ T480 or any other OS.
 - [x] The same sweep on the T480 (2026-10-27, above): every scene pays for
   its pixels there, 22% to 73% saved at half scale.
 - [ ] The same sweep on llvmpipe.
+
+## 2026-12-20: the list of senders against the fixed ones (D1079, M-06)
+
+On LIGHTNING, a shared machine (load 1 to 100% from other work), `release-fast`
+of `dae97385` against this branch, `--scene 09`, synthetic audio, 1280x720
+shared size, one receiver process per sender. Strobe's CPU time over 15 s, as a
+percent of one core, three runs in order:
+
+| Senders (flags) | before | after |
+|---|---|---|
+| none | 91.9, 35.5, 47.1 | 30.8, 38.8, 35.4 |
+| NDI | 31.6, 61.2, 46.5 | 41.9, 42.2, 40.5 |
+| Spout + NDI | 57.4, 81.2, 80.5 | 66.8, 76.4, 67.1 |
+| Spout + clean Spout + NDI | 72.5, 77.4, 81.0 | 83.4, 73.2, 61.0 |
+
+No difference outside the noise. Five senders from a saved list at once
+(Spout full and clean, NDI full capped at 30, NDI clean, a second NDI full)
+delivered 58.6, 58.6, 30.0, 59.0 and 59.0 fps to their receivers. Taken on a
+loaded machine: repeat on a quiet one and on the T480 before quoting a number.
+

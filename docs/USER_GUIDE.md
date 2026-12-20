@@ -240,30 +240,51 @@ Scenes react to sound through the default **recording** device.
   are read on the same 0 to 1 scale, so an old playlist that sets meta
   values needs them moved: brightness 0 becomes 0.5, for example.
 - **Sharing the picture with another program.** Settings > Output > Sharing
-  turns on **Spout** (Windows: Resolume, OBS with the Spout plugin,
-  TouchDesigner, MadMapper, Notch and anything else that reads Spout) or **NDI** (the network: OBS,
-  vMix, Resolume or NDI Studio Monitor on another computer). Each has a name,
-  which is what a receiver lists; type a new one and press Enter. The choice
-  is saved.
-- **What goes out** is the finished picture, after the output's look and
-  mirrors. **Blackout blackens it too**, so a mixer fed from Strobe goes dark
-  with your projector. While no scene is playing, black goes out, so a
-  receiver that connects first shows black rather than nothing. **Shared size** is the picture's own, which follows
-  the render scale, or a fixed size (720p to 4K) that a mixer input can rely
-  on whatever the scene renders at.
-- **Clean feed.** A second Spout sender, with a name of its own, carries the
-  scene before the output's look and mirrors, and blackout leaves it alone.
-  Use it when a mixer wants the raw picture beside the show, or needs to
-  keep a picture while the projector is dark.
-- **NDI options.**
+  keeps a short list of **senders**, up to eight. Each is **Spout**
+  (Windows: Resolume, OBS with the Spout plugin, TouchDesigner, MadMapper,
+  Notch and anything else that reads Spout) or **NDI** (the network: OBS,
+  vMix, Resolume or NDI Studio Monitor on another computer), and has its
+  own switch, **name** (what a receiver lists: type a new one and press
+  Enter), **picture** and, for NDI, **groups** and **frame rate**. **Add
+  Spout** and **Add NDI** put a new one at the end; **Remove** takes one out;
+  the switch turns one on or off while the show runs. The list is saved.
+  Two senders of one protocol cannot share a name (a receiver could not tell
+  them apart), and Settings says so when you try.
+- **What goes out** depends on the sender's **picture**:
+  - **The full output** is the finished picture, after the output's look and
+    mirrors. **Blackout blackens it too**, so a mixer fed from Strobe goes
+    dark with your projector. While no scene is playing, black goes out, so
+    a receiver that connects first shows black rather than nothing.
+  - **The clean picture** is the scene before the output's look and mirrors,
+    and blackout leaves it alone. Use it when a mixer wants the raw picture
+    beside the show, or needs to keep a picture while the projector is dark.
+    Spout or NDI can carry either picture, so an NDI stream can be clean.
+  - **Shared size** is one setting for every sender: the picture's own, which
+    follows the render scale, or a fixed size (720p to 4K) that a mixer input
+    can rely on whatever the scene renders at.
+- **Senders cost little to add.** Senders that carry the same picture share
+  the work: the picture is scaled once, and read back from the graphics card
+  once, for all the NDI senders of it. At most two readbacks a frame happen
+  however long the list is (one for each picture), and a sender with nobody
+  connected asks for none.
+- **A sender that fails stays alone.** If one cannot start (NDI's runtime is
+  missing, a name is taken) or stops (the network went), its own row says
+  what happened in words, once, and Strobe tries it again by itself; the
+  other senders and the show carry on.
+- **NDI options**, for each NDI sender:
   - **Frame rate** caps how many frames a second go out (25 to 60, or every
     frame); a lower rate eases a busy network.
   - **Groups** limit which receivers see the stream.
   - While no receiver is connected, Strobe does no NDI work at all.
-  - The row under Spout says what is going out: the name, the size, how many
-    NDI receivers are connected and the rate.
+  - Each sender's row says what is going out: the size, how many NDI
+    receivers are connected and the rate.
+- **Settings from before the list** are kept: a Spout, clean feed or NDI
+  sender you had turned on or named is in the list, under the same name.
 - **From the command line**, for a launcher, for this run only (Settings
-  stays as you left it):
+  stays as you left it). `--spout` turns on, and names, the list's first
+  Spout sender of the full output (adding one if there is none),
+  `--spout-clean` the Spout clean picture's, `--ndi` the NDI full output's;
+  `--ndi-groups` and `--ndi-fps` apply to every NDI sender:
 
   ```text
   strobe --spout "Strobe" --spout-clean "Strobe Clean" --ndi "Strobe" --ndi-fps 30 --ndi-groups "Stage" --share-size 1920x1080

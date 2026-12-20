@@ -208,50 +208,7 @@ pub struct RemotePref {
     pub controller_id: String,
 }
 
-/// Sharing the output with other programs (D570, D573): the two senders,
-/// the names receivers list, and how the picture is sized and paced. Saved,
-/// as every VJ tool saves it; `--spout` and friends override it for one run
-/// without being written back.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SharingPref {
-    /// Publish through Spout (Windows).
-    pub spout: bool,
-    /// The name Spout receivers list.
-    pub spout_name: String,
-    /// Publish a second Spout sender with the picture before the post stage,
-    /// never blacked out (D574).
-    pub spout_clean: bool,
-    /// The clean feed's name.
-    pub spout_clean_name: String,
-    /// Send over NDI.
-    pub ndi: bool,
-    /// The name NDI receivers list (NDI prefixes the computer's name).
-    pub ndi_name: String,
-    /// NDI groups, comma-separated; empty for the default group.
-    pub ndi_groups: String,
-    /// The most frames a second NDI sends; 0 sends every frame.
-    pub ndi_fps: u32,
-    /// The shared picture's size; `None` follows the picture's own.
-    pub size: Option<[u32; 2]>,
-}
-
-impl Default for SharingPref {
-    /// Both off, named for the program, every frame at the picture's size.
-    fn default() -> Self {
-        Self {
-            spout: false,
-            spout_name: "Strobe".to_string(),
-            spout_clean: false,
-            spout_clean_name: "Strobe Clean".to_string(),
-            ndi: false,
-            ndi_name: "Strobe".to_string(),
-            ndi_groups: String::new(),
-            ndi_fps: 0,
-            size: None,
-        }
-    }
-}
+pub use crate::senders::SharingPref;
 
 /// How a Shadertoy import is made (I-10).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -584,6 +541,16 @@ impl Prefs {
     /// so the side panel that took its place follows the window instead of
     /// keeping it (D281).
     fn migrate(&mut self) {
+        // The keys a file from before the list of senders (D1075) had under
+        // `[sharing]` became senders on load; they are not written back.
+        if let Some(toml::Value::Table(sharing)) = self.unknown.get_mut("sharing") {
+            for key in crate::senders::LEGACY_KEYS {
+                sharing.remove(key);
+            }
+            if sharing.is_empty() {
+                self.unknown.remove("sharing");
+            }
+        }
         // The library's Controls page is the Controls view now (D479): a
         // file saved on it opens there, over the library.
         if std::mem::take(&mut self.library_page) == "controls"
@@ -1231,6 +1198,30 @@ width = 0.0
         for pane in Pane::ALL {
             assert!(!panes.is_open(pane), "{pane:?} opened by an unknown key");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn an_old_sharing_table_becomes_senders_and_its_keys_are_not_written_back() -> Result<()> {
+        let text = "[sharing]\nspout = true\nspout_name = \"Main\"\nndi = true\n\
+                    ndi_fps = 30\nlaser = \"on\"\n";
+        let prefs = Prefs::from_text(text).map_err(anyhow::Error::msg)?;
+        assert_eq!(prefs.sharing.senders.len(), 2, "Spout and NDI, as before");
+        let saved = prefs.to_text().map_err(anyhow::Error::msg)?;
+        let table: toml::Table = toml::from_str(&saved)?;
+        let sharing = table
+            .get("sharing")
+            .and_then(toml::Value::as_table)
+            .ok_or_else(|| anyhow::anyhow!("no sharing table: {saved}"))?;
+        for key in crate::senders::LEGACY_KEYS {
+            assert!(!sharing.contains_key(key), "`{key}` is gone: {saved}");
+        }
+        assert!(
+            sharing.contains_key("laser"),
+            "an unknown key stays: {saved}"
+        );
+        let again = Prefs::from_text(&saved).map_err(anyhow::Error::msg)?;
+        assert_eq!(again.sharing, prefs.sharing, "and it reads back the same");
         Ok(())
     }
 
