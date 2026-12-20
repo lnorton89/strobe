@@ -128,6 +128,8 @@ fn requests(ui: &mut Ui, theme: &Palette, panel: &LanPanel<'_>, actions: &mut Ve
     for request in &panel.view.requests {
         let message = request_words(request, &panel.view.clients, now);
         ui.add_space(theme::SPACE_MD);
+        let top = ui.cursor().min.y;
+        let mut approve = None;
         widgets::banner_whole(ui, theme, Tone::Warning, &message, |ui| {
             if widgets::button(ui, theme, None, "Deny").clicked() {
                 actions.push(Action::DecideRemotePairing {
@@ -135,14 +137,42 @@ fn requests(ui: &mut Ui, theme: &Palette, panel: &LanPanel<'_>, actions: &mut Ve
                     approve: false,
                 });
             }
-            if widgets::primary_button(ui, theme, "Approve").clicked() {
+            let button = widgets::primary_button(ui, theme, "Approve");
+            approve = Some(button.rect);
+            if button.clicked() {
                 actions.push(Action::DecideRemotePairing {
                     id: request.id,
                     approve: true,
                 });
             }
         });
+        bring_into_view(ui, top, approve, request.id);
     }
+}
+
+/// Scrolls the page, once when a request first shows, until its whole
+/// banner (from `top` down to where the layout is now) is in view, or, if
+/// the view is too short for the banner, until its buttons (`approve` is
+/// the one on the left of them) are. In a short window the page's title and
+/// its sentence fill the first screen, and the buttons of a banner that
+/// arrived were half cut at the bottom of the scroll area: the one thing
+/// there that wants an answer.
+fn bring_into_view(ui: &mut Ui, top: f32, approve: Option<egui::Rect>, request: u64) {
+    let seen = ui.scope_id().with(("pairing request shown", request));
+    if ui.data(|data| data.get_temp::<bool>(seen)).unwrap_or(false) {
+        return;
+    }
+    ui.data_mut(|data| data.insert_temp(seen, true));
+    let page = ui.min_rect();
+    let banner = egui::Rect::from_min_max(
+        egui::pos2(page.left(), top),
+        egui::pos2(page.right(), ui.cursor().min.y),
+    );
+    let wanted = match approve {
+        Some(button) if banner.height() > ui.clip_rect().height() => button.expand(theme::SPACE_XS),
+        Some(_) | None => banner,
+    };
+    ui.scroll_to_rect(wanted, None);
 }
 
 /// Now, in seconds since 1970.
