@@ -376,6 +376,62 @@ pub fn fragment(request: &Request<'_>) -> String {
     out
 }
 
+/// Every pass's fragment shader for a scene whose passes share one source,
+/// each byte for byte what [`fragment`] gives with [`PassIndex::Constant`]
+/// for that pass, built once. A scene's text is large (52 kB for an
+/// eleven-pass scene) and assembling it again for every pass cost the T480's
+/// frame thread 17 to 25 ms (D1123); the passes differ only in the
+/// `PASSINDEX` constant and, for the final pass, the line that makes its
+/// alpha opaque.
+pub fn fragments_per_pass(
+    scene: &SceneDef,
+    user_code: &str,
+    dialect: Dialect,
+    extra: &[(String, ExtraType)],
+) -> Vec<String> {
+    let last = scene.final_pass();
+    // A constant no pass has: the template holds neither its alpha line nor
+    // a pass's own number.
+    let template = fragment(&Request {
+        scene,
+        user_code,
+        dialect,
+        pass_index: PassIndex::Constant(last + 1),
+        extra,
+    });
+    let marker = format!("const int PASSINDEX = {};\n", last + 1);
+    let Some(at) = template.find(&marker) else {
+        return (0..scene.passes.len())
+            .map(|index| {
+                fragment(&Request {
+                    scene,
+                    user_code,
+                    dialect,
+                    pass_index: PassIndex::Constant(index),
+                    extra,
+                })
+            })
+            .collect();
+    };
+    (0..scene.passes.len())
+        .map(|index| {
+            let mut text = String::with_capacity(template.len() + 32);
+            text.push_str(&template[..at]);
+            let _ = writeln!(text, "const int PASSINDEX = {index};");
+            let rest = &template[at + marker.len()..];
+            if index == last {
+                // The template ends in the `}` that closes `main`.
+                let body = rest.strip_suffix("}\n").unwrap_or(rest);
+                text.push_str(body);
+                text.push_str("    strobe_FragColor.a = 1.0;\n}\n");
+            } else {
+                text.push_str(rest);
+            }
+            text
+        })
+        .collect()
+}
+
 /// The `#error` an ES program gets for each sampler `?:` that
 /// [`promote::rewrite`] could not move into a call. It holds no quotes, which
 /// some preprocessors read as an unterminated literal.
@@ -599,6 +655,38 @@ mod tests {
                  "IMAGES": [ {"NAME": "photo", "PATH": "images/a.png"} ] }"#,
             "s",
         )?)
+    }
+
+    /// The text built once for every pass is, for each, the very text
+    /// [`fragment`] builds for that pass alone (D1123), in both dialects.
+    #[test]
+    fn the_passes_text_built_once_is_byte_identical_to_each_built_alone() -> Result<()> {
+        let scene = SceneDef::parse(
+            r#"{ "PASSES": [ {"TARGET": "a"}, {"TARGET": "b", "DOUBLE_BUFFER": true}, {"TARGET": "c"}, {} ] }"#,
+            "s",
+        )?;
+        let user = "vec4 renderMain() { return vec4(1.0); }";
+        let extra = [("fromScript".to_string(), ExtraType::Vec2)];
+        for dialect in [Dialect::Glsl330, Dialect::Es300] {
+            for extras in [&[][..], &extra[..]] {
+                let once = fragments_per_pass(&scene, user, dialect, extras);
+                assert_eq!(once.len(), scene.passes.len(), "one text per pass");
+                for (index, text) in once.iter().enumerate() {
+                    let alone = fragment(&Request {
+                        scene: &scene,
+                        user_code: user,
+                        dialect,
+                        pass_index: PassIndex::Constant(index),
+                        extra: extras,
+                    });
+                    assert_eq!(
+                        text, &alone,
+                        "pass {index} in {dialect:?} is what it is alone"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

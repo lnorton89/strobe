@@ -3621,6 +3621,91 @@ fn a_build_in_steps_makes_the_same_player_one_unit_at_a_time() -> Result<()> {
 }
 
 #[test]
+fn a_deferred_hand_over_with_fragments_made_ahead_builds_the_same_player() -> Result<()> {
+    // D1123: the passes' text is made once (and may be made on a worker),
+    // each program is looked up and handed over a few a frame by `resolve`,
+    // and the scene that results draws what a whole build draws.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "a", "WIDTH": 8, "HEIGHT": 8},
+        {"TARGET": "b", "DOUBLE_BUFFER": true}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return vec4(0.25); }\n\
+                      if (PASSINDEX == 1) { return texture(b, _uv) + vec4(0.125); }\n\
+                      return vec4(texture(b, _uv).rgb + texture(a, _uv).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut whole = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let fragments = ScenePlayer::prepare_fragments(&scene, caps.dialect, &Options::default());
+        assert_eq!(
+            fragments.as_ref().map(Vec::len),
+            Some(3),
+            "{api:?}: one text per pass"
+        );
+        let mut pending = ScenePlayer::begin_with(
+            gl,
+            &caps,
+            &scene,
+            [32, 18],
+            Options::default(),
+            &[],
+            strobe_gfx::Handover {
+                fragments,
+                deferred: true,
+            },
+        )?;
+        assert!(
+            !pending.ready(gl),
+            "{api:?}: nothing is handed over until resolve says so"
+        );
+        let mut calls = 0;
+        while !pending.resolve(gl, Some(std::time::Duration::ZERO))? {
+            calls += 1;
+            anyhow::ensure!(calls < 10, "{api:?}: resolve never finished");
+        }
+        assert!(
+            calls >= 2,
+            "{api:?}: a zero budget hands over one program a call, got {calls}"
+        );
+        let mut resolved = pending.finish(gl, &caps)?;
+        for frame in 0..3 {
+            render_one(&mut whole, &controls, frame, false);
+            render_one(&mut resolved, &controls, frame, false);
+            assert_eq!(
+                whole.read_output(),
+                resolved.read_output(),
+                "{api:?}: frame {frame} of a deferred build is the whole build's"
+            );
+        }
+        // Never resolved, the build still finishes: `advance` hands the
+        // programs over together.
+        let mut unresolved = ScenePlayer::begin_with(
+            gl,
+            &caps,
+            &scene,
+            [32, 18],
+            Options::default(),
+            &[],
+            strobe_gfx::Handover {
+                fragments: None,
+                deferred: true,
+            },
+        )?
+        .finish(gl, &caps)?;
+        render_one(&mut unresolved, &controls, 0, false);
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_mipmapped_target_starts_with_every_level_zero_without_generating_them() -> Result<()> {
     // D1118: a new mip-mapped target gets zero levels allocated, not
     // generated from its cleared base (which cost 34 to 46 ms for 1920x1080

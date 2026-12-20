@@ -424,8 +424,37 @@ impl Pending {
 
     /// Gives the answer to everybody waiting for it.
     fn answer(self, answer: Answer) {
-        for reply in self.replies {
-            reply.send(answer);
+        let Self {
+            request, replies, ..
+        } = self;
+        let cache = request.cache.filter(|_| answer == Answer::Stored);
+        let Some(cache) = cache else {
+            for reply in replies {
+                reply.send(answer);
+            }
+            return;
+        };
+        // The binary the helper just wrote is read here, off the frame
+        // thread, and goes with the answer: a file opened for the first
+        // time can cost the frame 20 ms (an antivirus scan, T480, D1123).
+        // On a thread of its own, so the next job is not held for it.
+        let key = request.key;
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(replies)));
+        let theirs = std::sync::Arc::clone(&shared);
+        let reader = std::thread::Builder::new()
+            .name("link-binary".to_string())
+            .spawn(move || {
+                let replies = theirs.lock().ok().and_then(|mut slot| slot.take());
+                let binary = cache.load(&key);
+                for reply in replies.into_iter().flatten() {
+                    reply.send_with(Answer::Stored, binary.clone());
+                }
+            });
+        if reader.is_err() {
+            let replies = shared.lock().ok().and_then(|mut slot| slot.take());
+            for reply in replies.into_iter().flatten() {
+                reply.send(Answer::Stored);
+            }
         }
     }
 }
@@ -1288,6 +1317,7 @@ mod tests {
             vertex: "v".to_string(),
             fragment: "f".to_string(),
             background,
+            cache: None,
         }
     }
 
@@ -1344,6 +1374,47 @@ mod tests {
             "bytes that are no message are an error"
         );
         Ok(())
+    }
+
+    /// A stored answer brings the binary the helper wrote with it, read on
+    /// the host's thread, so the frame thread never opens the file just
+    /// written (D1123); a job with no cache answers as before.
+    #[test]
+    fn a_stored_answer_carries_the_binary_the_helper_wrote() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-binary-{}", std::process::id()));
+        let cache = strobe_gfx::progcache::ProgramCache::new(dir.clone(), "v", "r", "1", "core");
+        let binary = strobe_gfx::progcache::Binary {
+            format: 7,
+            bytes: vec![1, 2, 3, 4],
+        };
+        assert!(
+            cache.store("a", &binary),
+            "the stand-in helper's file is written"
+        );
+        let (connector, _rig) = rig(vec![Mode::Good]);
+        let host = Host::new(connector, ME.to_string());
+        let mut asked = request("a", false);
+        asked.cache = Some(cache);
+        let ticket = host.submit(asked);
+        let began = Instant::now();
+        while !ticket.is_ready() && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (answer, bytes) = ticket.wait_with_binary();
+        let plain = answer_of(host.submit(request("b", false)));
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(answer, Answer::Stored, "stored");
+        assert_eq!(bytes, Some(binary), "the bytes came with the answer");
+        assert_eq!(
+            plain,
+            Answer::Stored,
+            "a job with no cache is answered as before"
+        );
+        Ok(())
+    }
+
+    fn answer_of(ticket: Ticket) -> Answer {
+        answer(ticket)
     }
 
     #[test]

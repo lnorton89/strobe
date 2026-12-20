@@ -44,6 +44,10 @@ pub struct Request {
     /// A scene the library is being prepared with, not one somebody asked
     /// for: linked after every other request that is waiting.
     pub background: bool,
+    /// The cache the binary is stored in, so the host can read what the
+    /// helper just wrote on its own thread and hand the bytes back with the
+    /// answer (D1123). `None` leaves the frame thread to read the file.
+    pub cache: Option<crate::progcache::ProgramCache>,
 }
 
 /// What a load is told when the helper died on its program twice.
@@ -92,17 +96,20 @@ pub trait LinkHelper {
 /// The frame thread's end of one request.
 #[derive(Debug)]
 pub struct Ticket {
-    replies: Receiver<Answer>,
-    answered: RefCell<Option<Answer>>,
+    replies: Receiver<Reply2>,
+    answered: RefCell<Option<Reply2>>,
     cancelled: Arc<AtomicBool>,
 }
 
 /// The helper's end of one request.
 #[derive(Debug)]
 pub struct Reply {
-    sender: Sender<Answer>,
+    sender: Sender<Reply2>,
     cancelled: Arc<AtomicBool>,
 }
+
+/// An answer and the binary that came with it, when the host read it.
+type Reply2 = (Answer, Option<crate::progcache::Binary>);
 
 /// A ticket and its reply.
 pub fn ticket() -> (Ticket, Reply) {
@@ -127,8 +134,14 @@ impl Reply {
 
     /// Answers the request.
     pub fn send(self, answer: Answer) {
+        self.send_with(answer, None);
+    }
+
+    /// Answers [`Answer::Stored`] with the stored binary's bytes, which the
+    /// host read so the frame thread need not (D1123).
+    pub fn send_with(self, answer: Answer, binary: Option<crate::progcache::Binary>) {
         // A ticket dropped meanwhile means nobody is waiting.
-        let _ = self.sender.send(answer);
+        let _ = self.sender.send((answer, binary));
     }
 }
 
@@ -155,7 +168,7 @@ impl Ticket {
             *answered = match self.replies.try_recv() {
                 Ok(answer) => Some(answer),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Answer::Failed),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((Answer::Failed, None)),
             };
         }
         answered.is_some()
@@ -163,6 +176,11 @@ impl Ticket {
 
     /// The answer, waiting for it at most [`WAIT_LIMIT`].
     pub fn wait(self) -> Answer {
+        self.wait_with_binary().0
+    }
+
+    /// [`Self::wait`], and the stored binary when the host read it for us.
+    pub fn wait_with_binary(self) -> (Answer, Option<crate::progcache::Binary>) {
         if let Some(answer) = self.answered.take() {
             return answer;
         }
@@ -173,9 +191,9 @@ impl Ticket {
                     "link helper: no answer in {} s; building on this thread instead",
                     WAIT_LIMIT.as_secs()
                 );
-                Answer::Failed
+                (Answer::Failed, None)
             }
-            Err(RecvTimeoutError::Disconnected) => Answer::Failed,
+            Err(RecvTimeoutError::Disconnected) => (Answer::Failed, None),
         }
     }
 }
