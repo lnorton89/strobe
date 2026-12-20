@@ -8,8 +8,9 @@
 
 //! Failure dialogs.
 //!
-//! The release build is a Windows GUI application with no console, so a
-//! failure that only reaches stderr is invisible. Every message a person
+//! The release build is a Windows GUI application with no console of its own
+//! (a mode run from a shell joins the shell's, D1055), so a failure that only
+//! reaches stderr is invisible when started any other way. Every message a person
 //! must see goes through [`show_error`]: the startup-failure path, and the
 //! notifier that `strobe-diag` calls after a panic or a native crash.
 //!
@@ -105,15 +106,33 @@ pub fn show_notice(text: &str) {
 #[cfg(windows)]
 pub fn stdout_is_read() -> bool {
     use std::os::windows::io::AsRawHandle as _;
-    let handle = std::io::stdout().as_raw_handle();
-    // `GetStdHandle` gives null when there is none, and
-    // `INVALID_HANDLE_VALUE` (-1) when it failed.
+    handle_is_set(std::io::stdout().as_raw_handle())
+}
+
+/// [`stdout_is_read`] for standard error, which an argument error and a
+/// failed `--make-remote-trust` print to.
+#[cfg(windows)]
+pub fn stderr_is_read() -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+    handle_is_set(std::io::stderr().as_raw_handle())
+}
+
+/// `GetStdHandle` gives null when there is none, and `INVALID_HANDLE_VALUE`
+/// (-1) when it failed.
+#[cfg(windows)]
+fn handle_is_set(handle: std::os::windows::io::RawHandle) -> bool {
     !handle.is_null() && handle as isize != -1
 }
 
 /// Off Windows there is always a terminal or a pipe to print to.
 #[cfg(not(windows))]
 pub fn stdout_is_read() -> bool {
+    true
+}
+
+/// Off Windows there is always a terminal or a pipe to print to.
+#[cfg(not(windows))]
+pub fn stderr_is_read() -> bool {
     true
 }
 

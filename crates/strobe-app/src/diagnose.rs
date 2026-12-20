@@ -31,8 +31,10 @@
 //! call that hangs or kills the process leaves a file whose last row names
 //! the probe that did not finish.
 //!
-//! The release build has no console on Windows, so the report is also saved
-//! as `diagnose.txt` beside the logs and its location is shown in a dialog.
+//! The release build has no console of its own on Windows. Started from a
+//! shell it prints on that shell's console (D1055); double-clicked, the report
+//! is shown only through `diagnose.txt` beside the logs, whose location is
+//! shown in a dialog.
 //! The report before it is kept as `diagnose.previous.txt`, so two runs can
 //! be compared and a second run never loses the first (R-09).
 

@@ -104,8 +104,48 @@ prerender, see G-15); worst gap after the start 49.4 ms; working set 216 to 216 
 private bytes 120 MiB flat, handles 682 to 672; zero runtime compiles. **Read it
 for what it is:** that playlist ran one scene per 30-minute cue, so only two scenes
 played in the whole run. It shows no leak and no hitch over half an hour, not 22
-scenes' worth of transitions. A second run watched from LIGHTNING with
-`--watch-perf` waits on a desktop-control host.
+scenes' worth of transitions. The two runs below cycle all 22.
+
+**The same soak with 22 scenes cycling, watched and unwatched (backlog L-10, T480,
+UHD 620, build ff24c30e `release-fast`, 2026-12-19).** Host command `g08-60s.toml`:
+22 scenes, 60 s cues, about 1.4 loops in 30 minutes, mains, High performance,
+default windows. One run per arm, no repeat. The watcher (`--watch-perf` with
+`--perf-csv`) ran **on the T480 itself**, a second process on the same 4-core CPU
+and iGPU, not from another computer. Minutes 2 to 30, 103,764 frames watched and
+103,942 unwatched:
+
+| Arm | Late frames | Missed refreshes |
+|---|---:|---:|
+| Watched | 618 | 651 |
+| Unwatched | 458 | 473 |
+
+- Every light-scene minute was 0 late and 0 missed in both arms. All of the
+  difference falls in minutes 9 to 13 and 19 to 23, the heavy scenes, where
+  adaptive resolution was already at its lowest steps (scale 0.30 to 0.75). Worst
+  gap in minute 10: 85.6 ms watched, 58.7 ms unwatched; minute 19: 47.3 against
+  34.4. Minute 1: 290.2 against 256.3 (start-up).
+- Memory, working set and private bytes: watched 214/116 to 224/128 MiB, unwatched
+  213/116 to 224/127 MiB: up about 11 MiB over the half hour in both arms, with
+  199 to 246 MiB in between depending on the scene and no steady climb.
+- The CSV agreed with the host's `perf:` line for minute 10 (late 158, missed 185,
+  worst 85.6 ms) and had 1784 rows with no gap, to 1799.3 s.
+- Ctrl+C sent to the watcher's console, under `cmd /c` with redirected output,
+  did not stop it; it ended on `--perf-seconds 1800`. That is fixed (D1055).
+
+**What this does not show.** L-10's acceptance is "no more late frames with a
+watcher than without". This does not meet it, and does not show it met: with a
+watcher on the same machine the saturated minutes had about 35% more late frames
+(+160) and 38% more missed (+178), one run each, so run-to-run noise is
+unmeasured. A watcher on another computer, the case L-10 is about, is not run
+(L-11 and a second pair of runs).
+
+### 2026-12-20: the cost of an imported scene's 32-bit feedback buffer (I-10, D935), T480
+
+See `hardware/T480.md`. UHD 620, native GL, `strobe-bench --context window --frames
+600 --warmup 120`, median of 4 alternating runs, glFinish: one feedback buffer at
+full against half precision costs +0.39 ms (+33%) at 720p and +0.77 ms (+37%) at
+1080p (`buffer_feedback`); the four-buffer chain, with one fed-back buffer, +0.65
+and +1.02 ms (23 to 29%). Memory is calculated: 1080p feedback 63.3 against 31.6 MiB.
 
 ### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
 
