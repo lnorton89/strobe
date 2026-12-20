@@ -4460,11 +4460,24 @@ impl Running {
         };
         match finished {
             Ok(mut session) => {
+                let finished_ms = began.elapsed().as_secs_f64() * 1000.0;
                 session.prime_background(&mut self.audio, self.start_time);
+                let primed_ms = began.elapsed().as_secs_f64() * 1000.0;
                 session.player.release_targets();
+                let released_ms = began.elapsed().as_secs_f64() * 1000.0;
+                // What the GPU still had to do for the prime, when asked.
+                let gpu = prerender::prime_finish().then(|| {
+                    let at = Instant::now();
+                    self.stack.gfx.gl().finish();
+                    at.elapsed().as_secs_f64() * 1000.0
+                });
                 log::debug!(
-                    "prerender: {name}: the driver was done; finishing took {:.0} ms",
-                    began.elapsed().as_secs_f64() * 1000.0
+                    "prerender: {name}: the driver was done; finishing took {finished_ms:.1} ms, prime {:.1} ms, release {:.1} ms{}",
+                    primed_ms - finished_ms,
+                    released_ms - primed_ms,
+                    gpu.map_or(String::new(), |ms| format!(
+                        ", then the GPU needed {ms:.1} ms"
+                    ))
                 );
                 if let Some(stamp) = stamp {
                     self.stack.prerendered.park(dir, session, stamp);

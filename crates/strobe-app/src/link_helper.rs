@@ -697,6 +697,16 @@ impl Manager {
                 if let Some(flight) = self.in_flight.take() {
                     let (current, pending) = (flight.id, flight.pending);
                     if current == job {
+                        log::debug!(
+                            "link helper: job {job} ({}) done in {:.0} ms, {}",
+                            if pending.request.background {
+                                "background"
+                            } else {
+                                "asked"
+                            },
+                            flight.since.elapsed().as_secs_f64() * 1000.0,
+                            if stored { "stored" } else { "not stored" }
+                        );
                         if !stored {
                             log::warn!("link helper: not stored ({note})");
                         }
@@ -828,6 +838,15 @@ impl Manager {
                 .is_some_and(|conn| conn.writer.send((id, bytes)).is_ok())
         });
         if written {
+            log::debug!(
+                "link helper: job {id} sent ({}), waited {:.0} ms in the queue",
+                if next.request.background {
+                    "background"
+                } else {
+                    "asked"
+                },
+                next.queued.elapsed().as_secs_f64() * 1000.0
+            );
             self.in_flight = Some(InFlight {
                 id,
                 pending: next,
