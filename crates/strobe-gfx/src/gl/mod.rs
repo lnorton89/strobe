@@ -704,6 +704,12 @@ impl Gl {
         self.background_links.set(background);
     }
 
+    /// Whether the programs submitted now are the library's preparation
+    /// ([`Self::link_in_background`]).
+    pub fn linking_in_background(&self) -> bool {
+        self.background_links.get()
+    }
+
     /// Queues a link for the helper: the program for `vertex` and `fragment`
     /// under cache key `key`. A ticket that is lost at once when there is no
     /// helper.
@@ -1020,6 +1026,18 @@ impl Gl {
             glow::CULL_FACE,
         ] {
             self.disable(cap);
+        }
+    }
+
+    /// Limits every draw from now on to the one pixel at the origin, until
+    /// [`Self::plain_state`] turns the scissor test off again. A program is
+    /// still specialised for its target but shades one pixel, so priming a
+    /// scene behind a show costs the driver its compile, not a frame (D1097).
+    pub fn scissor_to_one_pixel(&self) {
+        // SAFETY: current-context invariant; constant, valid arguments.
+        unsafe {
+            self.raw.enable(glow::SCISSOR_TEST);
+            self.raw.scissor(0, 0, 1, 1);
         }
     }
 

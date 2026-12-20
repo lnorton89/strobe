@@ -61,13 +61,41 @@ pub fn frames_in_step(budget: Duration, frame_cost: Duration, left: u32) -> u32 
     fit.clamp(1, FRAMES_PER_STEP).min(left)
 }
 
+/// Renders one step of the run-up: calls `draw` for a frame, then for as
+/// many more as fit in `budget` by `spent`, the time since the step began,
+/// asked again after every frame (D1096). The count from the first frame's
+/// cost ([`frames_in_step`]) is only the most it will try: a scene whose
+/// first frame is cheap and whose later ones are not would otherwise run all
+/// of them in one go. (This was thought to be the T480's 400 ms gap; it was
+/// not, that was the prime, D1097.) At least one frame is drawn, so a slow machine still gets there.
+/// Returns how many frames were drawn; it allocates nothing.
+pub fn run_step(
+    budget: Duration,
+    left: u32,
+    mut spent: impl FnMut() -> Duration,
+    mut draw: impl FnMut(),
+) -> u32 {
+    let mut drawn = 0;
+    let mut cap = left.min(1);
+    while drawn < cap {
+        draw();
+        drawn += 1;
+        if drawn == 1 {
+            cap = frames_in_step(budget, spent(), left);
+        } else if spent() >= budget {
+            break;
+        }
+    }
+    drawn
+}
+
 /// Whether the next scene may be loaded now. A load on a driver that links
 /// on the calling thread holds the output for its whole compile, so it waits
 /// until the output shows nothing: no scene playing or the window hidden. A
 /// driver that compiles in the background is handed the scene and polled
 /// (`Session::begin`), which never stalls, so it may load any time
-/// (`unthrottled`, also true when `prerender::gate_lifted`). A link helper
-/// does not lift the gate by itself (G-15, D996, see `prerender::may_step`).
+/// (`unthrottled`, also true while a link helper is working, and when
+/// `prerender::gate_lifted`; G-15, D1095, see `prerender::may_step`).
 pub fn may_load(unthrottled: bool, output_visible: bool, scene_playing: bool) -> bool {
     unthrottled || !output_visible || !scene_playing
 }
@@ -254,6 +282,82 @@ mod tests {
             "free"
         );
         assert_eq!(frames_in_step(ms(4), ms(1), 0), 0, "nothing left");
+        Ok(())
+    }
+
+    /// A clock that moves by what each frame costs.
+    fn stepped(costs: &[u64], budget_ms: u64, left: u32) -> (u32, u64, u64) {
+        use std::cell::Cell;
+        let (now, index, hash) = (Cell::new(0_u64), Cell::new(0_usize), Cell::new(0_u64));
+        let drawn = run_step(
+            Duration::from_millis(budget_ms),
+            left,
+            || Duration::from_millis(now.get()),
+            || {
+                let cost = costs.get(index.get()).copied().unwrap_or(1);
+                now.set(now.get() + cost);
+                // The picture: each frame folds in its own number.
+                hash.set(
+                    hash.get()
+                        .wrapping_mul(31)
+                        .wrapping_add(index.get() as u64 + 1),
+                );
+                index.set(index.get() + 1);
+            },
+        );
+        (drawn, now.get(), hash.get())
+    }
+
+    #[test]
+    fn a_step_stops_when_later_frames_cost_more_than_the_first() -> anyhow::Result<()> {
+        // A cheap first frame, then 40 ms ones: the first-frame estimate
+        // alone would run all fifteen (600 ms).
+        let mut costs = vec![1];
+        costs.extend(std::iter::repeat_n(40, 80));
+        let (drawn, spent, _) = stepped(&costs, 4, 90);
+        assert!(
+            drawn <= 2 && spent <= 41,
+            "at most the first and one slow frame, drew {drawn} in {spent} ms"
+        );
+        let (drawn, _, _) = stepped(&[100], 4, 90);
+        assert_eq!(drawn, 1, "a slow machine still draws one");
+        let (drawn, _, _) = stepped(&[], 4, 0);
+        assert_eq!(drawn, 0, "nothing left");
+        Ok(())
+    }
+
+    /// The whole run-up in steps of `budget_ms`: a hash of the frames drawn,
+    /// in order (what the picture is a function of), and how many steps.
+    fn whole_run_up(costs: &[u64], budget_ms: u64) -> anyhow::Result<(u64, u32)> {
+        let (mut left, mut index, mut steps, mut hash) = (frames(), 0_usize, 0, 0_u64);
+        while left > 0 {
+            let rest = costs.get(index..).unwrap_or_default();
+            let (drawn, _, _) = stepped(rest, budget_ms, left);
+            anyhow::ensure!(drawn > 0, "a step made no progress");
+            for i in 0..drawn as usize {
+                hash = hash.wrapping_mul(31).wrapping_add((index + i) as u64 + 1);
+            }
+            index += drawn as usize;
+            left -= drawn;
+            steps += 1;
+        }
+        Ok((hash, steps))
+    }
+
+    #[test]
+    fn the_run_up_in_steps_draws_the_same_frames_as_in_one_go() -> anyhow::Result<()> {
+        let costs: Vec<u64> = (0..90).map(|i| 1 + (i % 7) * 6).collect();
+        // A budget no step reaches: only the per-step frame cap splits it.
+        let (whole, few) = whole_run_up(&costs, 1_000_000)?;
+        let (stepped_hash, many) = whole_run_up(&costs, 4)?;
+        assert_eq!(
+            stepped_hash, whole,
+            "the same frames in the same order, so the same picture"
+        );
+        assert!(
+            many > few,
+            "the live budget took more steps, {many} against {few}"
+        );
         Ok(())
     }
 
