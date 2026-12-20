@@ -1,6 +1,6 @@
 # The README's moving hero
 
-`docs/images/hero-reel.webp` is five scenes from `scenes/`, rendered by
+`docs/images/hero-reel.webp` is six scenes from `scenes/`, rendered by
 `strobe-bench` and cut on the bar. Nothing in it is mocked up: the frames
 are the engine's own, a pure function of time against the bench's
 synthetic 120 BPM track.
@@ -11,12 +11,15 @@ crossfade uses. Windows has no headless EGL device, so these runs use `--context
 
 ```bash
 cargo build --profile release-fast -p strobe-bench
-for f in 03-kaleido 18-vr-neon 15-neon-ribbon 21-vr-laser 14-electric; do
+for f in 26-event 15-neon-ribbon 27-leviathan 28-paper 18-vr-neon; do
   target/release-fast/strobe-bench --context window --size 1280x720 --warmup 120 \
     --start 13.8667 --frames 128 --filter $f --sequence --out target/reel
 done
+# The ink needs time to spread, so it warms up for fifteen seconds to the same moment.
+target/release-fast/strobe-bench --context window --size 1280x720 --warmup 900 \
+  --start 0.8667 --frames 128 --filter 25-ink --sequence --out target/reel
 python -I tools/hero-reel/make_reel.py target/reel/sequence docs/images/hero-reel.webp 720 55 \
-  03-kaleido-tunnel 18-vr-neon-horizon 15-neon-ribbon-flow 21-vr-laser-hall 14-electric-bloom
+  26-event-horizon 15-neon-ribbon-flow 27-leviathan 28-paper-theatre 18-vr-neon-horizon 25-ink-bloom
 ```
 
 `make_reel.py` needs Pillow with WebP. It plays 24 frames a second (every

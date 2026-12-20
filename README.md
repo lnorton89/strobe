@@ -11,9 +11,9 @@
 
 [Docs](docs/README.md) · [Getting started](docs/GETTING_STARTED.md) · [User guide](docs/USER_GUIDE.md) · [Building](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
-<img src="docs/images/hero-reel.webp" width="720" alt="A ten-second loop of five Strobe scenes cutting on the bar to a 120 BPM beat: a pulsing green and yellow kaleidoscope tunnel, a neon grid horizon with dancing level bars, flowing rainbow ribbons, green and magenta laser beams in the dark, and a garden of glowing flowers.">
+<img src="docs/images/hero-reel.webp" width="720" alt="A twelve-second loop of six Strobe scenes cutting on the bar to a 120 BPM beat: a black hole with a glowing disc bent over its top, flowing rainbow ribbons, a glowing jellyfish, a paper-cut theatre that folds from night to day, a neon grid horizon with dancing level bars, and coloured ink curling through pale water.">
 
-<sub>Five of the library's 26 scenes, rendered by `strobe-bench --sequence` on an AMD RX 580 through native OpenGL 3.3 at 1280x720 and the bench's synthetic 120 BPM track, cut on the bar. [More scenes](docs/FEATURES.md#scene-library).</sub>
+<sub>Six of the library's 26 scenes, rendered by `strobe-bench --sequence` on an AMD RX 580 through native OpenGL 3.3 at 1280x720 and the bench's synthetic 120 BPM track, cut on the bar. [More scenes](docs/FEATURES.md#scene-library).</sub>
 
 </div>
 
