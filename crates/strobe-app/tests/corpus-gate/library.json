@@ -98,6 +98,10 @@
     "26-event-horizon": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "27-leviathan": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [
