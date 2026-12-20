@@ -74,6 +74,22 @@ pub const RESTARTS_ENV: &str = "STROBE_RESTARTS";
 /// The id of the process a replacement replaces, set on its environment.
 pub const REPLACES_ENV: &str = "STROBE_REPLACES_PID";
 
+/// The scenes the previous processes of a restart chain were playing when
+/// they froze, comma-separated. The replacement does not load them from
+/// the command line, the last session or a playlist cue (D983).
+pub const QUARANTINE_ENV: &str = "STROBE_QUARANTINE";
+
+/// Set to `1` on a replacement: the reset that ended its predecessor was
+/// confirmed, so a freeze soon after the start stands on that
+/// confirmation ([`STANDING_WINDOW`]).
+pub const PREV_RESET_ENV: &str = "STROBE_PREV_RESET";
+
+/// How long after its start a replacement's own freeze counts the earlier
+/// confirmed reset as still standing. Windows writes no second event 4101
+/// when the GPU is hung again so soon (measured on the RX 580, two runs);
+/// after this long a freeze needs a reset of its own.
+pub const STANDING_WINDOW: Duration = Duration::from_secs(120);
+
 /// How long a replacement waits for the frozen process to end.
 pub const PREDECESSOR_WAIT: Duration = Duration::from_secs(20);
 
@@ -99,7 +115,8 @@ pub fn assume_reset() {
 /// The facts [`decide`] works from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
-    /// Windows logged a display driver reset during the stall.
+    /// Windows logged a display driver reset during the stall, or the
+    /// reset that started this replacement still stands.
     pub reset_confirmed: bool,
     /// Replacements already started by the chain of restarts this process
     /// belongs to.
@@ -146,12 +163,20 @@ pub fn decide(facts: Facts) -> Action {
 pub trait World {
     /// Whether a display driver reset was logged in the last `within`.
     fn reset_logged(&self, within: Duration) -> bool;
+    /// Whether this is a replacement, soon after its start, of a process
+    /// that a confirmed reset froze ([`STANDING_WINDOW`]).
+    fn reset_standing(&self) -> bool;
+    /// The scene playing now, if one is.
+    fn scene(&self) -> Option<String>;
+    /// The scenes already quarantined by earlier restarts of this chain.
+    fn quarantined(&self) -> Vec<String>;
     /// How many replacements started before this process.
     fn restarts(&self) -> u32;
     /// Whether the command line says a launcher restarts Strobe.
     fn under_launcher(&self) -> bool;
-    /// Starts a replacement, which will be the `restarts`th.
-    fn start_replacement(&self, restarts: u32) -> std::io::Result<()>;
+    /// Starts a replacement, which will be the `restarts`th, that skips
+    /// the scenes in `quarantine`.
+    fn start_replacement(&self, restarts: u32, quarantine: &[String]) -> std::io::Result<()>;
     /// Tells the monitor and the log that the exit is on purpose.
     fn say_goodbye(&self);
     /// Ends this process; may return if Windows refuses.
@@ -175,7 +200,7 @@ pub enum Outcome {
 /// report, replace, end. Called from the watchdog thread only.
 pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
     let facts = Facts {
-        reset_confirmed: world.reset_logged(stalled + EVENT_MARGIN),
+        reset_confirmed: world.reset_logged(stalled + EVENT_MARGIN) || world.reset_standing(),
         restarts: world.restarts(),
         under_launcher: world.under_launcher(),
     };
@@ -201,7 +226,13 @@ pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
         }
         Action::Relaunch => {
             let number = facts.restarts + 1;
-            if let Err(error) = world.start_replacement(number) {
+            let mut quarantine = world.quarantined();
+            if let Some(scene) = world.scene()
+                && !quarantine.contains(&scene)
+            {
+                quarantine.push(scene);
+            }
+            if let Err(error) = world.start_replacement(number, &quarantine) {
                 let reason = format!("a replacement could not be started: {error}");
                 failure::report(
                     failure::Failure::new(failure::Subsystem::Context, "frame loop frozen")
@@ -223,16 +254,16 @@ fn report_restart(stalled: Duration, restarts: u32, next: &str) {
     failure::report(
         failure::Failure::new(failure::Subsystem::Context, "frame loop frozen")
             .message(format!(
-                "the graphics driver reset (Windows event 4101) and froze this Strobe for {} s: \
+                "the graphics driver reset and froze this Strobe for {} s: \
                  its graphics call never returned, and this driver does not report a reset to \
                  the app. Restart {} of {MAX_RESTARTS}",
                 stalled.as_secs(),
                 restarts + 1
             ))
             .action(format!(
-                "Strobe is ending itself and {next}; it reopens the last scene (unless the scene \
-                 itself was the reason it died) and resumes the playlist at its last cue. \
-                 Forcing --gl angle-d3d11 recovers a reset without a restart"
+                "Strobe is ending itself and {next}; the scene that was playing is skipped \
+                 (the show goes on with the next cue, or no scene) and a playlist resumes at \
+                 its next cue. Forcing --gl angle-d3d11 recovers a reset without a restart"
             )),
     );
 }
@@ -256,17 +287,38 @@ impl World for System {
         restarts()
     }
 
+    fn reset_standing(&self) -> bool {
+        restarts() > 0
+            && std::env::var(PREV_RESET_ENV).is_ok_and(|value| value == "1")
+            && uptime() <= STANDING_WINDOW
+    }
+
+    fn scene(&self) -> Option<String> {
+        let facts = crate::context::try_snapshot()?;
+        facts
+            .into_iter()
+            .find(|(key, _)| key == crate::context::SCENE)
+            .map(|(_, value)| value)
+            .filter(|value| !value.is_empty())
+    }
+
+    fn quarantined(&self) -> Vec<String> {
+        quarantined()
+    }
+
     fn under_launcher(&self) -> bool {
         std::env::args_os().any(|arg| arg == LAUNCHER_FLAG)
     }
 
-    fn start_replacement(&self, restarts: u32) -> std::io::Result<()> {
+    fn start_replacement(&self, restarts: u32, quarantine: &[String]) -> std::io::Result<()> {
         let exe = std::env::current_exe()?;
         let mut command = Command::new(exe);
         command
             .args(std::env::args_os().skip(1))
             .env(RESTARTS_ENV, restarts.to_string())
             .env(REPLACES_ENV, std::process::id().to_string())
+            .env(PREV_RESET_ENV, "1")
+            .env(QUARANTINE_ENV, quarantine.join(","))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -310,11 +362,44 @@ pub fn restarts() -> u32 {
         .unwrap_or(0)
 }
 
+/// When this process started, as far as this module knows: the first call.
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn uptime() -> Duration {
+    STARTED.get_or_init(std::time::Instant::now).elapsed()
+}
+
+/// The scene names a list in `text` holds: comma-separated, trimmed, empty
+/// items dropped.
+pub fn parse_scene_list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The scenes this process must not load because an earlier process of its
+/// restart chain froze while playing them (D983). Empty for an ordinary
+/// start.
+pub fn quarantined() -> Vec<String> {
+    std::env::var(QUARANTINE_ENV)
+        .map(|text| parse_scene_list(&text))
+        .unwrap_or_default()
+}
+
+/// Whether the scene called `name` is quarantined.
+pub fn is_quarantined(name: &str) -> bool {
+    quarantined().iter().any(|scene| scene == name)
+}
+
 /// For a replacement: waits until the process it replaces has ended, so the
 /// two never hold the windows and the network ports together, and says in
 /// the log that this start follows a driver reset. Call early in `main`,
 /// before any window or socket. Does nothing for an ordinary start.
 pub fn wait_for_predecessor() {
+    // Starts the uptime clock the standing-reset window counts from.
+    let _ = uptime();
     let Some(pid) = std::env::var(REPLACES_ENV)
         .ok()
         .and_then(|text| text.parse::<u32>().ok())
@@ -394,6 +479,9 @@ mod tests {
         restarts: u32,
         launcher: bool,
         fail_start: bool,
+        standing: bool,
+        scene: Option<String>,
+        earlier: Vec<String>,
         calls: RefCell<Vec<String>>,
     }
 
@@ -407,11 +495,23 @@ mod tests {
         fn restarts(&self) -> u32 {
             self.restarts
         }
+        fn reset_standing(&self) -> bool {
+            self.standing
+        }
+        fn scene(&self) -> Option<String> {
+            self.scene.clone()
+        }
+        fn quarantined(&self) -> Vec<String> {
+            self.earlier.clone()
+        }
         fn under_launcher(&self) -> bool {
             self.launcher
         }
-        fn start_replacement(&self, restarts: u32) -> std::io::Result<()> {
-            self.calls.borrow_mut().push(format!("start {restarts}"));
+        fn start_replacement(&self, restarts: u32, quarantine: &[String]) -> std::io::Result<()> {
+            self.calls.borrow_mut().push(format!(
+                "start {restarts} skipping [{}]",
+                quarantine.join(",")
+            ));
             if self.fail_start {
                 Err(std::io::Error::other("no exe"))
             } else {
@@ -456,7 +556,7 @@ mod tests {
         assert_eq!(outcome, Outcome::Relaunched, "relaunched");
         assert_eq!(
             calls(&fake),
-            vec!["reset_logged 25", "start 1", "goodbye", "end"],
+            vec!["reset_logged 25", "start 1 skipping []", "goodbye", "end"],
             "the replacement exists before this process goes, and the monitor is told"
         );
         Ok(())
@@ -471,7 +571,9 @@ mod tests {
         };
         on_stall(&second, Duration::from_secs(15));
         assert!(
-            calls(&second).contains(&"start 2".to_string()),
+            calls(&second)
+                .iter()
+                .any(|call| call.starts_with("start 2")),
             "the second restart is number 2: {:?}",
             calls(&second)
         );
@@ -530,6 +632,96 @@ mod tests {
             "a process that cannot be replaced is not ended: {:?}",
             calls(&fake)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_scene_that_was_playing_is_handed_to_the_replacement() -> Result<()> {
+        let fake = Fake {
+            reset: true,
+            scene: Some("tdr_long".to_string()),
+            ..Fake::default()
+        };
+        on_stall(&fake, Duration::from_secs(15));
+        assert!(
+            calls(&fake).contains(&"start 1 skipping [tdr_long]".to_string()),
+            "quarantined for the replacement: {:?}",
+            calls(&fake)
+        );
+        let again = Fake {
+            reset: true,
+            restarts: 1,
+            scene: Some("01-aurora-gradient".to_string()),
+            earlier: vec!["tdr_long".to_string()],
+            ..Fake::default()
+        };
+        on_stall(&again, Duration::from_secs(15));
+        assert!(
+            calls(&again).contains(&"start 2 skipping [tdr_long,01-aurora-gradient]".to_string()),
+            "earlier scenes stay quarantined and the new one joins: {:?}",
+            calls(&again)
+        );
+        let same = Fake {
+            reset: true,
+            restarts: 1,
+            scene: Some("tdr_long".to_string()),
+            earlier: vec!["tdr_long".to_string()],
+            ..Fake::default()
+        };
+        on_stall(&same, Duration::from_secs(15));
+        assert!(
+            calls(&same).contains(&"start 2 skipping [tdr_long]".to_string()),
+            "no duplicates: {:?}",
+            calls(&same)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_replacement_that_freezes_soon_stands_on_the_earlier_reset() -> Result<()> {
+        let soon = Fake {
+            reset: false,
+            standing: true,
+            restarts: 1,
+            ..Fake::default()
+        };
+        assert_eq!(
+            on_stall(&soon, Duration::from_secs(15)),
+            Outcome::Relaunched,
+            "restarted again with no new event"
+        );
+        let limit = Fake {
+            standing: true,
+            restarts: MAX_RESTARTS,
+            ..Fake::default()
+        };
+        assert!(
+            matches!(
+                on_stall(&limit, Duration::from_secs(15)),
+                Outcome::Stayed(_)
+            ),
+            "the limit of three still holds"
+        );
+        let late = Fake {
+            standing: false,
+            restarts: 1,
+            ..Fake::default()
+        };
+        assert!(
+            matches!(on_stall(&late, Duration::from_secs(15)), Outcome::Stayed(_)),
+            "a freeze long after the start needs a reset of its own"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_scene_list_is_trimmed_and_drops_empty_items() -> Result<()> {
+        assert_eq!(
+            parse_scene_list(" tdr_long, ,01-aurora-gradient,"),
+            vec!["tdr_long".to_string(), "01-aurora-gradient".to_string()],
+            "two names"
+        );
+        assert!(parse_scene_list("").is_empty(), "none");
         Ok(())
     }
 

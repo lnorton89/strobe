@@ -57,10 +57,12 @@ impl Previous {
         self.streak >= GIVE_UP_AFTER
     }
 
-    /// Whether `name` is the scene the last run died on.
+    /// Whether `name` is the scene the last run died on, or one an earlier
+    /// Strobe of a restart chain froze on after a driver reset (R-07, D983).
     #[must_use]
     pub fn died_on(&self, name: &str) -> bool {
-        self.streak > 0 && self.scene.as_deref() == Some(name)
+        (self.streak > 0 && self.scene.as_deref() == Some(name))
+            || strobe_diag::restart::is_quarantined(name)
     }
 }
 

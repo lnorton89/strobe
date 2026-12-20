@@ -717,3 +717,24 @@ goodbye (no `unexplained` report).
 Not verified: a reset in a playlist show (the resume point is the same file
 P-12 tested, not exercised through a real TDR), the T480, and a freeze that
 is not a TDR. Windows 10 only.
+
+### The replacement skips the scene that froze (2026-12-19, later the same day, D983 amendment)
+
+The first restart reloaded the scene that caused the reset (it was on the
+command line) and froze again. The frozen Strobe now hands the scene that was
+playing to its replacement (`STROBE_QUARANTINE`), which does not load it from
+`--scene`, the last session or a playlist cue, and says so. A replacement
+that freezes within two minutes of its start counts the earlier confirmed
+reset as standing, so it can restart again inside the limit of three.
+Real resets, the same machine and driver, `release-fast` of this branch:
+
+| Run | Result |
+|---|---|
+| `--scene tdr_long` (native) | TDR at 5 s, restart at 20.3 s. The replacement logged `restart 1 ...`, `tdr_long hung the GPU and was skipped; the show goes on with another scene`, and loaded `01-aurora-gradient` at 0.37 s. It kept playing. |
+| `--playlist` with `tdr_long`, then `01-aurora-gradient`, 30 s cues | TDR in cue 1, restart at 20.2 s. The replacement failed the cue's scene (`tdr_long hung the GPU and was skipped; the show goes on with the next cue`), skipped cue 1 and started cue 2 (`01-aurora-gradient`) 0.38 s after launch. It looped (cue 1 skipped again) at 30 s and 60 s. |
+| Playlist `tdr_long`, `tdr_long2` (a copy), `01-aurora-gradient` | TDR in `tdr_long`, restart 1, the replacement started cue 2 (`tdr_long2`), which reset the GPU again; Windows logged a second event this time, restart 2 (limit 3) skipped both and played cue 3, `01-aurora-gradient`, through two loops. |
+
+The "standing reset" rule (no event for the second freeze) was not reached
+in these runs, since the second reset was logged; it is covered by the unit
+tests with the fake world, and the earlier two runs (above) are the case it
+is for.

@@ -421,6 +421,15 @@ impl Show {
                 Some(scene) => resolve::scene_dir(library, &self.base, scene),
                 None => Err("no scene".to_string()),
             })
+            .map(|resolved| match resolved {
+                // A scene an earlier Strobe froze on is skipped, so the show
+                // goes on with the next cue (R-07, D983).
+                Ok(found) if strobe_diag::restart::is_quarantined(&found.name) => Err(format!(
+                    "{} hung the GPU and was skipped; the show goes on with the next cue",
+                    found.name
+                )),
+                other => other,
+            })
             .collect();
         // A scene that cannot be found is failed now, without a compile.
         for slot in 0..cache.len() {
