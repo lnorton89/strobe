@@ -57,6 +57,12 @@ pub struct Want {
     pub texture: bool,
     /// UYVY pixels for a sender that sends frames (NDI).
     pub pixels: bool,
+    /// What the caller wants back with the frame this call starts to read:
+    /// the read arrives a few calls later ([`RING`]), and
+    /// [`ShareStage::take_tagged`] says which call's tag it belongs to. A
+    /// host with several NDI senders on one source uses it as the set of
+    /// senders that are due this frame.
+    pub tag: u32,
 }
 
 /// A program and the one location its draw sets.
@@ -79,6 +85,8 @@ struct Target {
 struct Slot {
     buffer: Buffer,
     pending: Option<Fence>,
+    /// The caller's [`Want::tag`] for the read in this buffer.
+    tag: u32,
 }
 
 /// The packed target, its ring, and the newest frame that arrived.
@@ -106,6 +114,11 @@ pub struct ShareStage {
     frame_size: Option<[u32; 2]>,
     /// Whether `frame` is new since the last [`Self::take_pixels`].
     fresh: bool,
+    /// The [`Want::tag`] of the call whose read `frame` holds.
+    frame_tag: u32,
+    /// Pack-and-read passes made: one per frame that asked for pixels, however
+    /// many senders take the frame.
+    captures: u64,
     /// Reads abandoned because the GPU had not finished them in time.
     dropped: u64,
 }
@@ -130,6 +143,8 @@ impl ShareStage {
             frame: Vec::new(),
             frame_size: None,
             fresh: false,
+            frame_tag: 0,
+            captures: 0,
             dropped: 0,
         })
     }
@@ -159,7 +174,7 @@ impl ShareStage {
             self.draw_staged(source, size, want.black)?;
         }
         if want.pixels {
-            self.capture(source, direct, size)?;
+            self.capture(source, direct, size, want.tag)?;
         } else {
             self.fresh = false;
         }
@@ -181,12 +196,24 @@ impl ShareStage {
     /// picture size (`width` even, `width * 2` bytes a row). `None` when no
     /// new read has arrived since the last call.
     pub fn take_pixels(&mut self) -> Option<(&[u8], [u32; 2])> {
+        self.take_tagged().map(|(data, size, _)| (data, size))
+    }
+
+    /// [`Self::take_pixels`], with the [`Want::tag`] the read was started
+    /// with.
+    pub fn take_tagged(&mut self) -> Option<(&[u8], [u32; 2], u32)> {
         if !self.fresh {
             return None;
         }
         self.fresh = false;
         let size = self.frame_size?;
-        Some((self.frame.as_slice(), size))
+        Some((self.frame.as_slice(), size, self.frame_tag))
+    }
+
+    /// Pack-and-read passes made so far. One per frame that wanted pixels,
+    /// whatever the number of senders sharing it.
+    pub fn captures(&self) -> u64 {
+        self.captures
     }
 
     /// Reads that were dropped because the GPU was late.
@@ -222,7 +249,14 @@ impl ShareStage {
     }
 
     /// Packs the picture to UYVY, starts its read, and collects the oldest.
-    fn capture(&mut self, source: &Texture, direct: bool, size: [i32; 2]) -> Result<(), String> {
+    fn capture(
+        &mut self,
+        source: &Texture,
+        direct: bool,
+        size: [i32; 2],
+        tag: u32,
+    ) -> Result<(), String> {
+        self.captures += 1;
         if self.packed.as_ref().is_none_or(|p| p.picture != size) {
             self.packed = Some(packed(&self.gl, size)?);
             self.fresh = false;
@@ -257,6 +291,7 @@ impl ShareStage {
             }
             gl.read_pixels_into(&packed.target.fbo, &slot.buffer, width, height)?;
             slot.pending = Some(gl.fence()?);
+            slot.tag = tag;
         }
 
         let oldest = packed.next;
@@ -277,6 +312,7 @@ impl ShareStage {
                 let bytes = (width.max(0) as usize) * (height.max(0) as usize) * 4;
                 self.frame.resize(bytes, 0);
                 if gl.read_buffer(&slot.buffer, &mut self.frame) {
+                    self.frame_tag = slot.tag;
                     self.frame_size = Some([
                         packed.picture[0].max(0) as u32,
                         packed.picture[1].max(0) as u32,
@@ -317,6 +353,7 @@ fn packed(gl: &Gl, picture: [i32; 2]) -> Result<Packed, String> {
         slots.push(Slot {
             buffer: gl.pack_buffer(bytes)?,
             pending: None,
+            tag: 0,
         });
     }
     Ok(Packed {

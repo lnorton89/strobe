@@ -28,7 +28,9 @@
 use crate::library::{Health, HealthFilter, Library, SortKey, matches};
 use crate::palette::{Catalog, Palette};
 use crate::prefs::{BrowserPref, Debounce, Prefs, Saver};
+use crate::senders::{MAX_SENDERS, SenderError, SenderKind, SenderSource};
 use crate::workspace::{Pane, Panes};
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -311,102 +313,199 @@ impl Default for SynesthesiaState {
 /// How many recent playlists are kept (D481).
 pub const RECENT_PLAYLISTS: usize = 5;
 
-/// Sharing the output through Spout and NDI (D570, D573).
+/// Sharing the output through Spout and NDI (D570, D573, D1075).
 ///
 /// `saved` is what Settings chose and what is written to the preferences;
 /// `live` is what this run shares, which is `saved` with `--spout`, `--ndi`
 /// and friends laid over it, so a launcher's flags never overwrite the
-/// operator's choice. A change in Settings sets both.
+/// operator's choice. A change in Settings sets both, for the sender it
+/// names: a sender only a flag made is in `live` alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SharingUi {
     /// What Settings chose: saved.
     pub saved: crate::prefs::SharingPref,
     /// What this run shares: `saved` and the command line.
     pub live: crate::prefs::SharingPref,
-    /// The Spout name as it is being typed, until Enter or a click away.
-    pub spout_draft: String,
-    /// The clean feed's name as it is being typed.
-    pub clean_draft: String,
-    /// The NDI name as it is being typed.
-    pub ndi_draft: String,
-    /// The NDI groups as they are being typed.
-    pub groups_draft: String,
-    /// What Spout said when it would not open, or stopped. Not saved.
-    pub spout_note: String,
-    /// What NDI said when it would not open, or stopped. Not saved.
-    pub ndi_note: String,
-    /// One line on what is being shared, refreshed by the app. Not saved.
-    pub status: String,
+    /// Each sender's name as it is being typed, until Enter or a click away.
+    pub name_drafts: BTreeMap<u32, String>,
+    /// Each NDI sender's groups as they are being typed.
+    pub groups_drafts: BTreeMap<u32, String>,
+    /// What each running sender says: a note when something is wrong, else
+    /// its status. Refreshed by the app. Not saved.
+    pub lines: Vec<crate::senders::SenderLine>,
+    /// Why the last edit was refused, and for which sender (`None` for the
+    /// list as a whole): shown until the next edit that is not.
+    pub refusal: Option<(Option<u32>, String)>,
 }
 
-/// One change Settings made to the sharing choice.
+/// One change Settings made to the list of senders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SharingEdit {
-    /// The Spout sender on or off.
-    Spout(bool),
-    /// The Spout sender's name.
-    SpoutName(String),
-    /// The clean feed on or off (D574).
-    Clean(bool),
-    /// The clean feed's name.
-    CleanName(String),
-    /// The NDI sender on or off.
-    Ndi(bool),
-    /// The NDI sender's name.
-    NdiName(String),
-    /// The NDI groups.
-    NdiGroups(String),
-    /// The NDI frame-rate cap; 0 for every frame.
-    NdiFps(u32),
+    /// Add a sender of this protocol and source, on, under a free name.
+    Add(SenderKind, SenderSource),
+    /// Take a sender out of the list.
+    Remove(u32),
+    /// A sender on or off.
+    Enable(u32, bool),
+    /// A sender's name.
+    Name(u32, String),
+    /// A sender's source.
+    Source(u32, SenderSource),
+    /// An NDI sender's groups.
+    NdiGroups(u32, String),
+    /// An NDI sender's frame-rate cap; 0 for every frame.
+    NdiFps(u32, u32),
     /// The shared size, or `None` for the picture's own.
     Size(Option<[u32; 2]>),
-}
-
-impl SharingEdit {
-    /// Sets this one field of `pref`.
-    pub fn apply(self, pref: &mut crate::prefs::SharingPref) {
-        match self {
-            Self::Spout(on) => pref.spout = on,
-            Self::SpoutName(name) => pref.spout_name = name,
-            Self::Clean(on) => pref.spout_clean = on,
-            Self::CleanName(name) => pref.spout_clean_name = name,
-            Self::Ndi(on) => pref.ndi = on,
-            Self::NdiName(name) => pref.ndi_name = name,
-            Self::NdiGroups(groups) => pref.ndi_groups = groups,
-            Self::NdiFps(fps) => pref.ndi_fps = fps,
-            Self::Size(size) => pref.size = size,
-        }
-    }
 }
 
 impl SharingUi {
     /// The state for `saved`, with the text fields showing it.
     pub fn from_saved(saved: crate::prefs::SharingPref) -> Self {
-        let mut state = Self {
+        Self {
             live: saved.clone(),
             saved,
             ..Self::default()
-        };
-        state.reset_drafts();
-        state
+        }
     }
 
-    /// Settings changed one field: it is saved, and shared from now on. Only
-    /// that field moves in what is shared, so a sender a command-line flag
-    /// turned on (and never saved, D573) stays on.
-    pub fn choose(&mut self, edit: SharingEdit) {
-        edit.clone().apply(&mut self.saved);
-        edit.apply(&mut self.live);
+    /// Settings changed the list: it is saved, and shared from now on. Only
+    /// the sender it names moves in what is shared, so a sender a
+    /// command-line flag turned on (and never saved, D573) stays on.
+    ///
+    /// # Errors
+    ///
+    /// The list is full, or a name is blank or another sender's of the same
+    /// protocol. Nothing changes, and the reason is kept in
+    /// [`Self::refusal`] for Settings to show.
+    pub fn choose(&mut self, edit: SharingEdit) -> Result<(), SenderError> {
+        let which = match &edit {
+            SharingEdit::Add(..) | SharingEdit::Size(_) => None,
+            SharingEdit::Remove(id)
+            | SharingEdit::Enable(id, _)
+            | SharingEdit::Name(id, _)
+            | SharingEdit::Source(id, _)
+            | SharingEdit::NdiGroups(id, _)
+            | SharingEdit::NdiFps(id, _) => Some(*id),
+        };
+        let done = self.apply_edit(edit);
+        self.refusal = done.as_ref().err().map(|why| (which, why.to_string()));
+        // The fields show what is live again, whatever happened.
         self.reset_drafts();
+        done
+    }
+
+    fn apply_edit(&mut self, edit: SharingEdit) -> Result<(), SenderError> {
+        let (live, saved) = (&mut self.live, &mut self.saved);
+        match edit {
+            SharingEdit::Add(kind, source) => {
+                let id = live.free_id(saved).ok_or(SenderError::Full)?;
+                live.add(id, kind, source)?;
+                // A name free in this run's list may be taken in the saved
+                // one (a flag renamed a sender): take one free in both.
+                let mut name = live.get(id).map(|s| s.name.clone()).unwrap_or_default();
+                let base = name.clone();
+                let mut n = 2;
+                while saved.name_taken(kind, &name, None) || live_taken(live, kind, &name, id) {
+                    name = format!("{base} {n}");
+                    n += 1;
+                }
+                live.rename(id, &name)?;
+                if saved.senders.len() < MAX_SENDERS
+                    && let Some(sender) = live.get(id)
+                {
+                    saved.senders.push(sender.clone());
+                }
+            }
+            SharingEdit::Remove(id) => {
+                let in_live = live.remove(id);
+                let in_saved = saved.remove(id);
+                if !(in_live || in_saved) {
+                    return Err(SenderError::Unknown);
+                }
+            }
+            SharingEdit::Enable(id, on) => each(live, saved, id, |s| s.enabled = on)?,
+            SharingEdit::Name(id, name) => {
+                live.rename(id, &name)?;
+                // The saved list may not have it, or may have another
+                // sender by the name a flag took away; that is its own.
+                let _ = saved.rename(id, &name);
+            }
+            SharingEdit::Source(id, source) => each(live, saved, id, |s| s.source = source)?,
+            SharingEdit::NdiGroups(id, groups) => {
+                each(live, saved, id, |s| groups.clone_into(&mut s.ndi_groups))?;
+            }
+            SharingEdit::NdiFps(id, fps) => each(live, saved, id, |s| s.ndi_fps = fps)?,
+            SharingEdit::Size(size) => {
+                live.size = size;
+                saved.size = size;
+            }
+        }
+        Ok(())
+    }
+
+    /// `--spout NAME`, `--spout-clean NAME` and `--ndi NAME` (D1077): the
+    /// list's first sender of this protocol and source is turned on under the
+    /// name for this run, or one is added if there is none. Only `live`
+    /// changes. A flag the full list has no room for is said in the log.
+    pub fn flag_sender(&mut self, kind: SenderKind, source: SenderSource, name: &str) {
+        if let Some(sender) = self
+            .live
+            .senders
+            .iter_mut()
+            .find(|sender| sender.kind == kind && sender.source == source)
+        {
+            sender.enabled = true;
+            name.clone_into(&mut sender.name);
+            return;
+        }
+        let Some(id) = self.live.free_id(&self.saved) else {
+            log::warn!(
+                "sharing: the list has no room for the sender the command line asks for, so remove one in Settings"
+            );
+            return;
+        };
+        if self.live.add(id, kind, source).is_err() {
+            log::warn!(
+                "sharing: the list has no room for the sender the command line asks for, so remove one in Settings"
+            );
+            return;
+        }
+        if let Some(sender) = self.live.get_mut(id) {
+            name.clone_into(&mut sender.name);
+        }
     }
 
     /// The text fields show what is live again.
     pub fn reset_drafts(&mut self) {
-        self.spout_draft.clone_from(&self.live.spout_name);
-        self.clean_draft.clone_from(&self.live.spout_clean_name);
-        self.ndi_draft.clone_from(&self.live.ndi_name);
-        self.groups_draft.clone_from(&self.live.ndi_groups);
+        self.name_drafts.clear();
+        self.groups_drafts.clear();
     }
+
+    /// What the running sender `id` says, if it is on.
+    #[must_use]
+    pub fn line(&self, id: u32) -> Option<&crate::senders::SenderLine> {
+        self.lines.iter().find(|line| line.id == id)
+    }
+}
+
+/// Whether another sender in `list` than `id` has `name` for `kind`.
+fn live_taken(list: &crate::prefs::SharingPref, kind: SenderKind, name: &str, id: u32) -> bool {
+    list.name_taken(kind, name, Some(id))
+}
+
+/// Applies `change` to sender `id` in both lists; it must be in `live`.
+fn each(
+    live: &mut crate::prefs::SharingPref,
+    saved: &mut crate::prefs::SharingPref,
+    id: u32,
+    change: impl Fn(&mut crate::senders::SenderPref),
+) -> Result<(), SenderError> {
+    change(live.get_mut(id).ok_or(SenderError::Unknown)?);
+    if let Some(sender) = saved.get_mut(id) {
+        change(sender);
+    }
+    Ok(())
 }
 
 /// Everything about the control window's presentation that is the
@@ -1046,6 +1145,7 @@ fn env_wants_reduced_motion() -> bool {
 mod tests {
     use super::*;
     use crate::library::Entry;
+    use anyhow::Result;
     use std::path::PathBuf;
 
     #[test]
@@ -1101,18 +1201,83 @@ mod tests {
     }
 
     #[test]
-    fn a_settings_change_keeps_a_sender_a_flag_turned_on() {
+    fn a_settings_change_keeps_a_sender_a_flag_turned_on() -> Result<()> {
         let mut sharing = SharingUi::from_saved(crate::prefs::SharingPref::default());
-        // `--spout Mix`: on for this run, never saved (D573).
-        sharing.live.spout = true;
-        "Mix".clone_into(&mut sharing.live.spout_name);
-        sharing.choose(SharingEdit::NdiFps(30));
-        assert!(sharing.live.spout, "the flag's Spout sender stays on");
-        assert_eq!(sharing.live.spout_name, "Mix", "under the flag's name");
-        assert_eq!(sharing.live.ndi_fps, 30, "the change is shared");
-        assert_eq!(sharing.saved.ndi_fps, 30, "and saved");
-        assert!(!sharing.saved.spout, "the flag is still not saved");
-        assert_eq!(sharing.spout_draft, "Mix", "the field shows what is live");
+        // `--spout Mix`: a sender for this run, never saved (D573, D1077).
+        sharing.flag_sender(SenderKind::Spout, SenderSource::Show, "Mix");
+        sharing.choose(SharingEdit::Add(SenderKind::Ndi, SenderSource::Clean))?;
+        assert_eq!(sharing.live.senders.len(), 2, "the flag's sender stays");
+        assert_eq!(
+            sharing.live.senders.first().map(|s| s.name.as_str()),
+            Some("Mix"),
+            "under the flag's name"
+        );
+        assert_eq!(
+            sharing.saved.senders.len(),
+            1,
+            "only the added one is saved"
+        );
+        let added = sharing
+            .saved
+            .senders
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("none"))?;
+        assert!(
+            added.kind == SenderKind::Ndi && added.id != 0,
+            "it has its own number, not the flag's: {added:?}"
+        );
+        sharing.choose(SharingEdit::NdiFps(added.id, 30))?;
+        assert_eq!(
+            sharing.saved.senders.first().map(|s| s.ndi_fps),
+            Some(30),
+            "an edit of a saved sender is saved"
+        );
+        sharing.choose(SharingEdit::Name(0, "Booth".to_owned()))?;
+        assert_eq!(
+            sharing.live.senders.first().map(|s| s.name.as_str()),
+            Some("Booth"),
+            "a flag's sender can be renamed for this run"
+        );
+        assert_eq!(sharing.saved.senders.len(), 1, "and is still not saved");
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_edit_changes_nothing_and_says_why() -> Result<()> {
+        let mut sharing = SharingUi::from_saved(crate::prefs::SharingPref::default());
+        sharing.choose(SharingEdit::Add(SenderKind::Spout, SenderSource::Show))?;
+        sharing.choose(SharingEdit::Add(SenderKind::Spout, SenderSource::Clean))?;
+        let before = sharing.clone();
+        let refused = sharing.choose(SharingEdit::Name(1, "strobe".to_owned()));
+        assert!(refused.is_err(), "a name another Spout sender has");
+        assert_eq!(sharing.live, before.live, "the list is as it was");
+        assert!(
+            sharing
+                .refusal
+                .as_ref()
+                .is_some_and(|(id, why)| *id == Some(1) && why.contains("already called")),
+            "the row says why: {:?}",
+            sharing.refusal
+        );
+        sharing.choose(SharingEdit::Name(1, "Other".to_owned()))?;
+        assert!(sharing.refusal.is_none(), "the next good edit clears it");
+        for _ in 0..MAX_SENDERS {
+            let _ = sharing.choose(SharingEdit::Add(SenderKind::Ndi, SenderSource::Show));
+        }
+        assert_eq!(
+            sharing.live.senders.len(),
+            MAX_SENDERS,
+            "stopped at the limit"
+        );
+        assert!(
+            sharing
+                .refusal
+                .as_ref()
+                .is_some_and(|(id, why)| id.is_none() && why.contains("Remove one")),
+            "the list says it is full: {:?}",
+            sharing.refusal
+        );
+        Ok(())
     }
 
     #[test]
