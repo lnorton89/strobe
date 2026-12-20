@@ -4073,6 +4073,11 @@ impl Running {
                 }
                 self.set_health(index, Health::Ready);
             }
+            Err(session::LoadError::Player(strobe_gfx::PlayerError::Deferred(why))) => {
+                // Only slow, or the helper was not there: not a broken scene.
+                // It is skipped this run and loads when somebody asks for it.
+                log::info!("prerender: {name} is skipped this run: {why}");
+            }
             Err(error) => {
                 log::info!("prerender: {name} does not load: {error}");
                 self.set_health(index, Health::Failed(summarize(&error.to_string())));
@@ -6057,7 +6062,14 @@ impl Running {
             budget,
             left,
             || began.elapsed(),
-            || session.advance(thumbnails::DT, &mut self.audio, Default::default(), [0.0; 4]),
+            || {
+                session.advance(
+                    thumbnails::DT,
+                    &mut self.audio,
+                    Default::default(),
+                    [0.0; 4],
+                )
+            },
         );
         let left = left - drawn;
         if left > 0 {

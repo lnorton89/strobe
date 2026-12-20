@@ -704,6 +704,12 @@ impl Gl {
         self.background_links.set(background);
     }
 
+    /// Whether the programs submitted now are the library's preparation
+    /// ([`Self::link_in_background`]).
+    pub fn linking_in_background(&self) -> bool {
+        self.background_links.get()
+    }
+
     /// Queues a link for the helper: the program for `vertex` and `fragment`
     /// under cache key `key`. A ticket that is lost at once when there is no
     /// helper.

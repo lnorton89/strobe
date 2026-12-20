@@ -239,7 +239,7 @@ impl Compositor {
                     CacheLookup::Hit(program) => Some(program),
                     CacheLookup::Miss(_) | CacheLookup::Off => None,
                 },
-                Answer::Failed => None,
+                Answer::Failed | Answer::Deferred => None,
                 Answer::Refused => {
                     return Err(CompositorError::Shader(crate::helper::REFUSED.to_string()));
                 }

@@ -75,6 +75,15 @@ pub fn scene_load(name: &str, dir: &Path, error: &LoadError, keeps_playing: bool
                 .message(without_preamble_warnings(message))
                 .action(action)
         }
+        // Only the library's preparation is ever deferred, and it is skipped,
+        // not reported; if one is shown anyway it says what it is.
+        LoadError::Player(PlayerError::Deferred(message)) => {
+            Failure::new(Subsystem::Context, "defer")
+                .scene(name)
+                .path(dir)
+                .message(message)
+                .action("skipped for now; it loads when asked for")
+        }
         LoadError::Player(PlayerError::Resource(message)) => {
             Failure::new(Subsystem::Context, "allocate")
                 .scene(name)

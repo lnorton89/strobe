@@ -64,6 +64,10 @@ pub const DIR_FLAG: &str = "--link-helper-dir";
 /// The most a helper may be replaced in one run.
 pub const MAX_DEATHS: u32 = 4;
 
+/// How many times a background link may be ended to let a scene somebody
+/// asked for through. The next time it is deferred for the run (D1095).
+pub const MAX_CUTS: u8 = 2;
+
 /// How long the app waits on the helper before it builds the scene itself.
 /// An asked scene is built here at most this long after the helper stopped
 /// answering, and the scene that was playing keeps playing meanwhile, the
@@ -403,6 +407,9 @@ struct Pending {
     reply: Reply,
     /// When it was asked for.
     queued: Instant,
+    /// How many times a background job was cut short to let an asked one
+    /// through (twice at most, then it is deferred).
+    cuts: u8,
     /// How many helpers have died while holding this job. The first death
     /// gives it to the next helper; the second refuses it.
     deaths: u8,
@@ -502,6 +509,39 @@ impl Manager {
             self.pump();
             return;
         }
+        // A background job (the library's preparation) in flight while a
+        // scene somebody asked for waits: the performer's pick comes first.
+        let in_the_way = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.pending.request.background);
+        let asked_waiting = self
+            .asked
+            .iter()
+            .any(|p| !p.reply.cancelled() && p.queued.elapsed() > self.limits.abandoned);
+        if in_the_way && asked_waiting {
+            log::info!(
+                "link helper: ending a background link so the scene somebody asked for goes next"
+            );
+            self.end_helper();
+            if let Some(mut flight) = self.in_flight.take() {
+                // The helper was working and nothing crashed: no death.
+                if flight.pending.cuts >= MAX_CUTS {
+                    log::info!(
+                        "link helper: {} was cut short {MAX_CUTS} times; too slow to prepare behind a show this run",
+                        flight.pending.request.key
+                    );
+                    flight.pending.reply.send(Answer::Deferred);
+                } else {
+                    flight.pending.cuts += 1;
+                    // Back of the background queue, behind what has not had
+                    // a turn.
+                    self.background.push_back(flight.pending);
+                }
+            }
+            self.pump();
+            return;
+        }
         let silent = self
             .conn
             .as_ref()
@@ -565,6 +605,7 @@ impl Manager {
             request,
             reply,
             queued: Instant::now(),
+            cuts: 0,
             deaths: 0,
         });
         self.pump();
@@ -1557,6 +1598,85 @@ mod tests {
         );
         // Releases the stand-in's wait so its thread ends.
         let _ = rig.gate.send(());
+        Ok(())
+    }
+
+    /// Waits until the stand-in helpers have seen `count` jobs.
+    fn until_seen(rig: &Rig, count: usize) -> anyhow::Result<()> {
+        let began = Instant::now();
+        while rig.seen.lock().map(|s| s.len()).unwrap_or(0) < count {
+            anyhow::ensure!(
+                began.elapsed() < Duration::from_secs(10),
+                "the helper never saw {count} jobs"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    fn eager() -> Limits {
+        Limits {
+            linking: Duration::from_secs(60),
+            abandoned: Duration::from_millis(200),
+            ..quick()
+        }
+    }
+
+    #[test]
+    fn a_scene_somebody_asked_for_goes_before_a_background_link_in_the_way() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), eager());
+        let background = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        let began = Instant::now();
+        assert_eq!(
+            answer(host.submit(request("asked", false))),
+            Answer::Stored,
+            "the performer's pick is linked next"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "it did not wait behind the background link"
+        );
+        assert!(host.available(), "no death was counted");
+        // The background job went back in the queue and gets its turn
+        // again: two tokens, one for the helper that was ended.
+        rig.gate.send(())?;
+        rig.gate.send(())?;
+        assert_eq!(
+            answer(background),
+            Answer::Stored,
+            "and is linked after all, once nobody is waiting"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_background_link_cut_short_twice_is_deferred_not_built_here() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::with_limits(connector, ME.to_string(), eager());
+        let background = host.submit(request("slow", true));
+        until_seen(&rig, 1)?;
+        for (n, key) in ["first", "second"].into_iter().enumerate() {
+            assert_eq!(
+                answer(host.submit(request(key, false))),
+                Answer::Stored,
+                "{key} goes through"
+            );
+            // The requeued background job starts again behind it.
+            until_seen(&rig, 3 + 2 * n)?;
+        }
+        assert_eq!(
+            answer(host.submit(request("third", false))),
+            Answer::Stored,
+            "the third goes through too"
+        );
+        assert_eq!(
+            answer(background),
+            Answer::Deferred,
+            "cut short twice already: too slow for this run, so the preparation skips it"
+        );
+        assert!(host.available(), "and no death was ever counted");
         Ok(())
     }
 
