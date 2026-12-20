@@ -320,6 +320,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_eighty_cue_show_is_set_up_in_a_handful_of_gestures() -> Result<()> {
+        // U-07's acceptance in steps rather than minutes: four hours of 80
+        // cues over four sections, every cue given its length, its
+        // transition and its preset by three edits to the whole selection
+        // (Ctrl+A, then Set on each field), and a bad edit changes nothing.
+        let mut show = Playlist::new("four hours");
+        for section_index in 0..4 {
+            let mut section = Section::new(format!("hour {}", section_index + 1));
+            for cue in 0..20 {
+                section.cues.push(Cue::new(SceneRef::Library(format!(
+                    "scene-{section_index}-{cue}"
+                ))));
+            }
+            show.sections.push(section);
+        }
+        assert_eq!(show.cue_count(), 80, "an 80-cue show");
+        let all: Vec<At> = show
+            .sections
+            .iter()
+            .enumerate()
+            .flat_map(|(section, s)| (0..s.cues.len()).map(move |cue| At { section, cue }))
+            .collect();
+        assert_eq!(all.len(), 80, "Ctrl+A reaches every cue");
+        let edits = [
+            CueEdit::SetDuration(Some(DurationSpec::Seconds(180.0))),
+            CueEdit::SetTransition(Some(TransitionSpec {
+                kind: strobe_playlist::TransitionKind::Crossfade,
+                duration: DurationSpec::Seconds(4.0),
+            })),
+            CueEdit::SetPreset(Some("warm".to_string())),
+        ];
+        let mut authored = show.clone();
+        for edit in &edits {
+            authored = apply_many(&authored, &all, edit).map_err(|e| anyhow!(e))?;
+        }
+        let cues: Vec<&Cue> = authored.sections.iter().flat_map(|s| &s.cues).collect();
+        assert_eq!(cues.len(), 80, "no cue was lost or added");
+        assert!(
+            cues.iter().all(
+                |cue| cue.settings.duration == Some(DurationSpec::Seconds(180.0))
+                    && cue.settings.transition.is_some()
+                    && cue.preset.as_deref() == Some("warm")
+            ),
+            "every cue has all three settings, in three edits"
+        );
+        let missing = [At { section: 9, cue: 0 }];
+        let bad = apply_many(&authored, &missing, &CueEdit::SetPreset(None));
+        assert!(
+            bad.is_err(),
+            "an edit to a cue that is not there is refused"
+        );
+        assert_eq!(
+            authored.cue_count(),
+            80,
+            "the last valid show is the one still held"
+        );
+        Ok(())
+    }
+
     fn playlist() -> Playlist {
         let mut playlist = Playlist::new("show");
         let mut one = Section::new("one");

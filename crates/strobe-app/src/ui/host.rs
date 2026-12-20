@@ -25,11 +25,26 @@
 use egui::{TextureId, ViewportId, ViewportOutput};
 use egui_glow::{Painter, glow};
 use egui_winit::winit::event::WindowEvent;
-use egui_winit::winit::event_loop::ActiveEventLoop;
+use egui_winit::winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use egui_winit::winit::window::Window;
 use egui_winit::{EventResponse, State};
 use std::collections::HashMap;
 use strobe_gfx::gl::Gl;
+
+/// What the platform's accessibility layer sends the event loop: UI
+/// Automation, VoiceOver or AT-SPI asking for the tree, acting on a node,
+/// or leaving (U-10, D999).
+#[derive(Debug)]
+pub enum UserEvent {
+    /// An AccessKit adapter event for a window.
+    Access(egui_winit::accesskit_winit::Event),
+}
+
+impl From<egui_winit::accesskit_winit::Event> for UserEvent {
+    fn from(event: egui_winit::accesskit_winit::Event) -> Self {
+        Self::Access(event)
+    }
+}
 
 /// egui, its winit input state, and its GL painter.
 pub struct UiHost {
@@ -58,6 +73,8 @@ impl UiHost {
     /// GL context (which must be current).
     pub fn new(
         event_loop: &ActiveEventLoop,
+        window: &Window,
+        proxy: EventLoopProxy<UserEvent>,
         gl: &Gl,
         palette: &crate::palette::Palette,
     ) -> Result<Self, String> {
@@ -66,7 +83,7 @@ impl UiHost {
         let ctx = egui::Context::default();
         super::fonts::install(&ctx);
         super::theme::apply(&ctx, palette, super::theme::Density::default());
-        let input = State::new(
+        let mut input = State::new(
             ctx.clone(),
             ViewportId::ROOT,
             event_loop,
@@ -74,6 +91,14 @@ impl UiHost {
             event_loop.system_theme(),
             Some(painter.max_texture_side()),
         );
+        // The adapter must exist before the window is first shown, or it
+        // panics, and the release build aborts on a panic: a window that is
+        // already up goes without a screen reader and says so.
+        if window.is_visible() == Some(true) {
+            log::warn!("accessibility: the control window was shown before the adapter");
+        } else {
+            input.init_accesskit(event_loop, window, proxy);
+        }
         Ok(Self {
             ctx,
             input,
@@ -94,6 +119,18 @@ impl UiHost {
     /// Feeds a window event to egui.
     pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> EventResponse {
         self.input.on_window_event(window, event)
+    }
+
+    /// Handles what the accessibility layer sent for the control window:
+    /// egui builds its tree only between a client asking for it and
+    /// leaving, so a frame with no screen reader running builds nothing.
+    pub fn on_access_event(&mut self, event: egui_winit::accesskit_winit::WindowEvent) {
+        use egui_winit::accesskit_winit::WindowEvent as Access;
+        match event {
+            Access::InitialTreeRequested => self.ctx.enable_accesskit(),
+            Access::ActionRequested(request) => self.input.on_accesskit_action_request(request),
+            Access::AccessibilityDeactivated => self.ctx.disable_accesskit(),
+        }
     }
 
     /// Re-derives egui's style from `palette` at `density`: called when

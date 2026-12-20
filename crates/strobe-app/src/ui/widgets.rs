@@ -193,6 +193,87 @@ pub fn describe_slider(response: &Response, enabled: bool, name: &str, value: f6
     response.widget_info(|| egui::WidgetInfo::slider(enabled, value, name));
 }
 
+/// Names `response` "`what` `card`" for a screen reader, so a library
+/// card's "More" and "Favourite" say which scene they act on (U-10, D999).
+/// The string is made only while AccessKit is on.
+pub fn name_by_card(ui: &Ui, response: &Response, what: &str, card: &str) {
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(format!("{what} {card}"));
+    });
+}
+
+/// What a screen reader asked of a value bar this frame: a value to set,
+/// or one step up or down (U-10, D999).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BarRequest {
+    /// `SetValue`: go to this value.
+    Set(f64),
+    /// `Increment`.
+    Up,
+    /// `Decrement`.
+    Down,
+}
+
+/// The last AccessKit request aimed at the value bar `id`, if any. Empty
+/// unless a screen reader is acting, so a frame without one only walks an
+/// empty event list.
+pub fn bar_request(ui: &Ui, id: egui::Id) -> Option<BarRequest> {
+    use egui::accesskit::{Action, ActionData};
+    ui.input(|input| {
+        input.events.iter().rev().find_map(|event| {
+            let egui::Event::AccessKitActionRequest(request) = event else {
+                return None;
+            };
+            if request.target_node != id.accesskit_id()
+                || request.target_tree != egui::accesskit::TreeId::ROOT
+            {
+                return None;
+            }
+            match request.action {
+                Action::SetValue => match request.data {
+                    Some(ActionData::NumericValue(value)) => Some(BarRequest::Set(value)),
+                    Some(_) | None => None,
+                },
+                Action::Increment => Some(BarRequest::Up),
+                Action::Decrement => Some(BarRequest::Down),
+                Action::Click
+                | Action::Focus
+                | Action::Blur
+                | Action::Collapse
+                | Action::Expand
+                | Action::CustomAction
+                | Action::HideTooltip
+                | Action::ShowTooltip
+                | Action::ReplaceSelectedText
+                | Action::ScrollDown
+                | Action::ScrollLeft
+                | Action::ScrollRight
+                | Action::ScrollUp
+                | Action::ScrollIntoView
+                | Action::ScrollToPoint
+                | Action::SetScrollOffset
+                | Action::SetTextSelection
+                | Action::SetSequentialFocusNavigationStartingPoint
+                | Action::ShowContextMenu => None,
+            }
+        })
+    })
+}
+
+/// Tells a screen reader a value bar's extent and what it may ask of it,
+/// so a client can set a value or step it. Runs only while one is on.
+pub fn declare_bar(ui: &Ui, id: egui::Id, (min, max): (f64, f64), step: f64) {
+    ui.ctx().accesskit_node_builder(id, |node| {
+        use egui::accesskit::Action;
+        node.set_min_numeric_value(min);
+        node.set_max_numeric_value(max);
+        node.set_numeric_value_step(step);
+        node.add_action(Action::SetValue);
+        node.add_action(Action::Increment);
+        node.add_action(Action::Decrement);
+    });
+}
+
 /// Scrolls `response` into view the frame it gains keyboard focus. egui
 /// moves focus on Tab but leaves the scroll where it was, so a stop below a
 /// scroll area's edge would hold the keyboard out of sight (U-10). Called

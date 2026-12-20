@@ -94,6 +94,22 @@
     "22-vr-aurora-fjord": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "25-ink-bloom": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
+    "26-event-horizon": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
+    "27-leviathan": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
+    "28-paper-theatre": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [

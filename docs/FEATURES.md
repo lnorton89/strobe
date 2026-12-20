@@ -20,9 +20,9 @@ is verified, and on which machine.
   `meta/` writes, `textureFinalPass`).
 
 Real-world results:
-- **65 owner-supplied scenes on NVIDIA:** 63 play with their scripts. The
-  other two have bugs of their own.
-- **A private 90-scene corpus:** 87 compile and render in both GL dialects.
+- **A set of scenes on NVIDIA:** 63 of 65 play with their scripts; the other two
+  have bugs of their own.
+- **A 90-scene corpus:** 87 compile and render in both GL dialects.
 
 **Imports Shadertoy shaders.** A "Send to Strobe" userscript
 ([`tools/userscript/`](../tools/userscript/)) posts a shader from its page to
@@ -79,9 +79,8 @@ worker process, so the show keeps playing.
   reconnect by itself.
 
 **Performance and failure.**
-- **The floor is OpenGL 3.3 core**, the level of a 2012 Intel HD 4000. The
-  slowest GPUs measured so far are an Intel UHD 620 and an AMD Vega 3; no
-  HD 4000 has been tested yet.
+- **It needs only OpenGL 3.3 core.** Measured from an RX 580 and a GTX 1080 Ti
+  down to integrated graphics: an Intel UHD 620 and an AMD Vega 3.
 - **The frame loop does not wait.** Audio, MIDI, OSC and the remote run on
   workers behind bounded queues, and per-frame paths neither allocate nor
   query the driver.
@@ -95,8 +94,10 @@ worker process, so the show keeps playing.
 - **Crashes leave evidence:** a report and a minidump that
   `cargo xtask symbolicate` turns into a stack with file and line.
 
-| | Synesthesia | Strobe |
-|---|---|---|
+How this compares with Synesthesia, with a source for each claim and where Synesthesia is
+ahead, is in the [README](../README.md#strobe-and-synesthesia).
+
+---|---|---|
 | Scene format | SSF | SSF, read as-is; Strobe's extensions are extra keys Synesthesia ignores |
 | Shadertoy | Ported by hand | Imported from the page, multipass, live audio |
 | Playlists | Each item carries its own settings | Inherited settings, a tag-based generator, beat-locked lengths, a wall-clock anchor |
@@ -107,7 +108,7 @@ worker process, so the show keeps playing.
 
 ## Scene library
 
-`scenes/` holds twenty-two original scenes, tagged:
+`scenes/` holds twenty-six original scenes, tagged:
 - **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
   through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
   a raymarched cathedral and volumetric clouds.
@@ -120,6 +121,19 @@ worker process, so the show keeps playing.
 - **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
   the headset modes described in [`VR.md`](VR.md) (they play on a
   flat screen too).
+- **Showpieces:** `26-event-horizon` (a black hole whose light is bent by a
+  per-pixel ray integration) and `27-leviathan` (a bioluminescent jellyfish
+  that swims on the kick).
+- **`25-ink-bloom`** is coloured ink in clear water shot like a macro photograph:
+  a vorticity simulation in buffer passes, pale or black grounds, and a drop that
+  sets off five plumes and turns the palette over.
+- **`28-paper-theatre`** is a toy theatre of layered cut card (soft shadows,
+  paper fibre, parallax); a drop folds the set flat and pops up forest, city,
+  sea or desert.
+
+![Twelve of Strobe's own scenes, rendered by strobe-bench](images/hero-scenes.jpg)
+
+*Twelve of the 26 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
 
 ![The scene library](images/contact-sheet.png)
 

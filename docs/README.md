@@ -26,7 +26,7 @@ Every top-level page starts with a link back here.
 | [FEATURES.md](FEATURES.md) | Everything Strobe does, in detail, and the scene library that ships with it. |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | The supported, degraded and unsupported matrix, each status with its evidence. |
 | [VR.md](VR.md) | Showing the output in a VR headset through OpenXR (experimental, built from source). |
-| [hardware/](hardware/README.md) | The test machines and what each one has verified: the T480, LIGHTNING, TORNADO and the venue mini-PC. |
+| [hardware/](hardware/README.md) | The test machines and what each one has verified: the ThinkPad T480, an RX 580 desktop, a GTX 1080 Ti desktop and a Ryzen 3 3200U mini PC. |
 | [REMOTE_CONTROL_PWA_RESEARCH.md](REMOTE_CONTROL_PWA_RESEARCH.md) | The LAN remote and its installable web app (the guide to using it is in USER_GUIDE.md). |
 
 ## Write scenes

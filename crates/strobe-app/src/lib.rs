@@ -121,6 +121,7 @@ pub mod stats;
 pub mod thumbnails;
 pub mod trusted;
 pub mod ui;
+pub mod update;
 pub mod venue;
 #[cfg(feature = "vr")]
 mod vr;

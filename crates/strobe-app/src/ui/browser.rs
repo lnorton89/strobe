@@ -527,6 +527,11 @@ fn search_field(
     }
     let shown = input.show(ui);
     let response = shown.response;
+    // The library's field has no name of its own; a screen reader read an
+    // empty edit box (U-10, D999). Built only while one is on.
+    ui.ctx().accesskit_node_builder(search_edit_id(), |node| {
+        node.set_label("Search the library");
+    });
     if shown.trailing_icon_clicked {
         model.ui.browser.query.clear();
     }
@@ -1225,6 +1230,7 @@ fn card(
         None,
         CornerRadius::same(u8::MAX),
     );
+    widgets::name_by_card(ui, &dots_response, "More for", &entry.name);
     let mut menu_choice = None;
     let mut menu = |ui: &mut Ui| {
         if playing {
@@ -1313,6 +1319,7 @@ fn card(
         Some(favourite),
         CornerRadius::same(u8::MAX),
     );
+    widgets::name_by_card(ui, &star_response, "Favourite", &entry.name);
     if star_response.clicked() {
         model.ui.browser.toggle_favourite(&entry.name);
     }

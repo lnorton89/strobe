@@ -659,6 +659,31 @@ impl PlaylistUi {
         self.cue.for_cue = None;
         self.scrolled_to = None;
     }
+
+    /// Shift-click: selects every cue from the selected one (the anchor,
+    /// which stays the card's cue) to `to`, either way round, so a run of
+    /// cues is edited together without a click on each (U-07). With no
+    /// anchor it selects `to` alone.
+    pub fn select_range(&mut self, to: usize) {
+        let Some(anchor) = self.selected else {
+            self.selected = Some(to);
+            self.also.clear();
+            return;
+        };
+        let (low, high) = (anchor.min(to), anchor.max(to));
+        self.also = (low..=high).filter(|index| *index != anchor).collect();
+    }
+
+    /// Ctrl+A over the cue list: every one of `total` cues. The card's cue
+    /// stays the one selected, or the first when none was.
+    pub fn select_all(&mut self, total: usize) {
+        if total == 0 {
+            return;
+        }
+        let anchor = self.selected.filter(|index| *index < total).unwrap_or(0);
+        self.selected = Some(anchor);
+        self.also = (0..total).filter(|index| *index != anchor).collect();
+    }
 }
 
 /// The cue card's fields, as typed. Refilled from the cue whenever another
@@ -996,6 +1021,67 @@ pub struct GeneratePanel<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shift_click_selects_the_run_between_the_anchor_and_the_click() {
+        let mut ui = PlaylistUi {
+            selected: Some(3),
+            also: vec![9],
+            ..PlaylistUi::default()
+        };
+        ui.select_range(6);
+        assert_eq!(ui.selected, Some(3), "the anchor stays the card's cue");
+        assert_eq!(
+            ui.also,
+            vec![4, 5, 6],
+            "the run after it, the old extra gone"
+        );
+        ui.select_range(1);
+        assert_eq!(
+            ui.also,
+            vec![1, 2],
+            "a click before the anchor reaches back"
+        );
+        ui.select_range(3);
+        assert!(
+            ui.also.is_empty(),
+            "a click on the anchor is the anchor alone"
+        );
+        let mut none = PlaylistUi::default();
+        none.select_range(5);
+        assert_eq!(
+            none.selected,
+            Some(5),
+            "with no anchor the click is one cue"
+        );
+        assert!(none.also.is_empty(), "and nothing more");
+    }
+
+    #[test]
+    fn select_all_reaches_every_cue_and_keeps_the_anchor() {
+        let mut ui = PlaylistUi {
+            selected: Some(7),
+            ..PlaylistUi::default()
+        };
+        ui.select_all(80);
+        assert_eq!(ui.selected, Some(7), "the card's cue is kept");
+        assert_eq!(ui.also.len(), 79, "the other 79 are with it");
+        assert!(!ui.also.contains(&7), "and the anchor is not listed twice");
+        let mut stale = PlaylistUi {
+            selected: Some(200),
+            ..PlaylistUi::default()
+        };
+        stale.select_all(3);
+        assert_eq!(
+            stale.selected,
+            Some(0),
+            "an anchor past the end starts at 0"
+        );
+        assert_eq!(stale.also, vec![1, 2], "the rest");
+        let mut empty = PlaylistUi::default();
+        empty.select_all(0);
+        assert_eq!(empty.selected, None, "no cues, nothing selected");
+    }
 
     #[test]
     fn a_replaced_playlist_leaves_no_cue_selected_for_the_next_edit() {

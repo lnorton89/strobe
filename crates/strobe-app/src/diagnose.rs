@@ -47,7 +47,7 @@ use strobe_gfx::{Api, Backend, GlChoice, Headless};
 /// The command-line flags that make a run a helper, not the show, and the
 /// name each gives its log (R-15). Helpers: they open no show, so their
 /// logs must not rotate the show's away.
-const HELPER_FLAGS: [(&str, &str); 9] = [
+const HELPER_FLAGS: [(&str, &str); 10] = [
     ("--screenshot", "screenshot"),
     ("--diagnose", "diagnose"),
     ("--diagnose-probe", "diagnose"),
@@ -57,6 +57,7 @@ const HELPER_FLAGS: [(&str, &str); 9] = [
     ("--list-ndi", "list"),
     ("--generate-controls", "generate"),
     ("--make-remote-trust", "trust"),
+    ("--check-for-updates", "update"),
 ];
 
 /// What a process with these arguments is: a helper run when one of
@@ -836,6 +837,11 @@ mod tests {
             helper(&["strobe", "--diagnose"]),
             Role::Helper("diagnose"),
             "diagnose"
+        );
+        assert_eq!(
+            helper(&["strobe", "--check-for-updates"]),
+            Role::Helper("update"),
+            "an update check is a helper run and rotates no show log"
         );
         assert_eq!(
             helper(&["strobe", "--generate-controls", "a.synScene"]),

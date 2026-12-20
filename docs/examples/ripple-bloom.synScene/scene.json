@@ -1,0 +1,12 @@
+{
+  "TITLE": "Ripple Bloom",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "Neon rings that fold into six petals and surge on the bass.",
+  "CONTROLS": [
+    { "NAME": "rings", "TYPE": "slider", "MIN": 2.0, "MAX": 20.0, "DEFAULT": 7.0, "UI_GROUP": "shape" },
+    { "NAME": "spin", "TYPE": "slider smooth", "MIN": -2.0, "MAX": 2.0, "DEFAULT": 0.3, "UI_GROUP": "motion" },
+    { "NAME": "kick", "TYPE": "knob smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.1, "UI_GROUP": "audio" },
+    { "NAME": "tint", "TYPE": "slider", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.55, "UI_GROUP": "colour" }
+  ],
+  "TAGS": ["2d", "colorful", "light"]
+}
