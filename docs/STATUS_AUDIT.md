@@ -1308,8 +1308,10 @@ here.
   a scene plays on a driver that links on the frame thread, measured on the
   RX 580 with parallel compile switched off, and the T480 re-run is owed
   (G-15, #310).
-- [ ] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
-  T480 against the "Half-float buffers" switch.
+- [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
+  T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
+  720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms
+  for the four-buffer chain (the memory figures are calculated).
 - [x] Picture upload (G-10, D961, #299): `strobe-bench --picture-load`, 1080p,
   4096-square picture behind a playing scene: RX 580 native 13.1 to 13.7 ms
   banded (40 ms in 8 MiB bands, about 250 ms whole), ANGLE 7.3 to 9.0 ms; T480

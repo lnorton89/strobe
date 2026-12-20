@@ -69,7 +69,7 @@ which backend proved a claim.
 - **Imports and `make` (backlog I-10, I-14, I-16; D935-D937).** An import's
   feedback buffers ask for Shadertoy's 32-bit floats and two targets, and
   other buffers for neither (a "Half-float buffers" switch in the import pane
-  keeps them half for a slow machine; the T480's cost is not recorded). An
+  keeps them half for a slow machine; on the T480 the 32-bit feedback buffer costs 0.4 to 1.0 ms, 23 to 37%). An
   import that reads `iMouse` gets Shadertoy's held position and click pulse
   and a Mouse pad and Click toggle that drive it. `strobe-forge make` retries a
   429, 5xx or 529 three times, prints and logs the tokens billed, stops at
@@ -108,7 +108,7 @@ which backend proved a claim.
   scene that froze it); on the T480's UHD 620 no event 4101 is logged, native
   recovers in place after 10 s and ANGLE rebuilds in about 550 ms, and the
   playlist hand-on to the next cue was not observed there. R-19 and G-10 are Done (#309 is merged; the real app on
-  the T480 ran 63 picture cue changes with no hitch). Needs code: C-13's lenient readers after the Synesthesia probe, and the features
+  the T480 ran 63 picture cue changes with no hitch). Needs code: the features
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide

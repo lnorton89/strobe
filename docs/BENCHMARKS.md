@@ -125,7 +125,8 @@ and iGPU, not from another computer. Minutes 2 to 30, 103,764 frames watched and
   gap in minute 10: 85.6 ms watched, 58.7 ms unwatched; minute 19: 47.3 against
   34.4. Minute 1: 290.2 against 256.3 (start-up).
 - Memory, working set and private bytes: watched 214/116 to 224/128 MiB, unwatched
-  213/116 to 224/127 MiB; 199 to 246 MiB in between with the scene, no growth.
+  213/116 to 224/127 MiB: up about 11 MiB over the half hour in both arms, with
+  199 to 246 MiB in between depending on the scene and no steady climb.
 - The CSV agreed with the host's `perf:` line for minute 10 (late 158, missed 185,
   worst 85.6 ms) and had 1784 rows with no gap, to 1799.3 s.
 - Ctrl+C sent to the watcher's console, under `cmd /c` with redirected output,
@@ -137,6 +138,14 @@ watcher on the same machine the saturated minutes had about 35% more late frames
 (+160) and 38% more missed (+178), one run each, so run-to-run noise is
 unmeasured. A watcher on another computer, the case L-10 is about, is not run
 (L-11 and a second pair of runs).
+
+### 2026-12-20: the cost of an imported scene's 32-bit feedback buffer (I-10, D935), T480
+
+See `hardware/T480.md`. UHD 620, native GL, `strobe-bench --context window --frames
+600 --warmup 120`, median of 4 alternating runs, glFinish: one feedback buffer at
+full against half precision costs +0.39 ms (+33%) at 720p and +0.77 ms (+37%) at
+1080p (`buffer_feedback`); the four-buffer chain, with one fed-back buffer, +0.65
+and +1.02 ms (23 to 29%). Memory is calculated: 1080p feedback 63.3 against 31.6 MiB.
 
 ### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
 
