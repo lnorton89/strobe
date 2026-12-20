@@ -442,6 +442,7 @@ impl ScenePlayer {
             pass_program,
             pictures: spawn_pictures(scene),
             staged: None,
+            trace: None,
         })
     }
 
@@ -450,7 +451,7 @@ impl ScenePlayer {
     fn assemble(mut pending: PendingPlayer, gl: &Gl, caps: &Caps) -> Result<Self, PlayerError> {
         let res = |e: String| PlayerError::Resource(e);
         // Whatever a host's per-frame staging has not uploaded goes up now.
-        pending.stage_pictures(gl, usize::MAX);
+        pending.stage(gl, usize::MAX, true);
         let PendingPlayer {
             scene,
             def,
@@ -464,6 +465,7 @@ impl ScenePlayer {
             pass_program,
             pictures: _,
             staged,
+            trace: _,
         } = pending;
         let staged = staged.unwrap_or_default();
         let extras = extras.as_slice();
@@ -1968,6 +1970,77 @@ pub struct PendingPlayer {
     /// The pictures once decoded, going up to the GPU in bands under
     /// [`PendingPlayer::stage_pictures`]'s budget.
     staged: Option<Staged>,
+    /// What each staging call did and how long it took, kept while a host
+    /// asked for it ([`PendingPlayer::trace_staging`]): for a bench to say
+    /// which step a long frame was.
+    trace: Option<Vec<StageEvent>>,
+}
+
+/// One step of [`PendingPlayer::stage_pictures`], for the trace.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageEvent {
+    /// `"join"` (taking the decoded pictures), `"alloc"` (the texture's
+    /// storage) or `"band"` (rows sent).
+    pub what: &'static str,
+    /// The mip level (0 for the others).
+    pub level: u32,
+    /// Rows sent (0 for the others).
+    pub rows: u32,
+    /// Bytes sent (0 for the others).
+    pub bytes: usize,
+    /// Wall time of the step's GL calls, in microseconds.
+    pub micros: u64,
+}
+
+/// Microseconds since `from`, or 0 when there was no clock to read: the
+/// staging trace reads the clock only while it is on, and a browser has none
+/// (the standard clock panics on wasm32).
+fn micros_since(from: Option<std::time::Instant>) -> u64 {
+    from.map_or(0, |at| at.elapsed().as_micros() as u64)
+}
+
+/// What [`next_band`] says to do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Band {
+    /// Send `rows` rows of `level` from row `first`.
+    Send { level: u32, first: u32, rows: u32 },
+    /// The budget is spent; the picture is not done.
+    OutOfBudget,
+    /// Every level is sent.
+    Done,
+}
+
+/// The next band of a picture whose levels are `dims(0)`, `dims(1)`, ...
+/// (`None` past the last), given the level and rows already sent and the
+/// bytes `left` this frame. Moves `level` on past a finished one. A band is
+/// as many whole rows as fit in `left`, and at least one, so a frame sends
+/// at most its budget plus less than one row (G-10).
+fn next_band(
+    level: &mut u32,
+    rows_done: &mut u32,
+    left: usize,
+    dims: impl Fn(u32) -> Option<(u32, u32)>,
+) -> Band {
+    loop {
+        let Some((width, height)) = dims(*level) else {
+            return Band::Done;
+        };
+        if *rows_done >= height {
+            *level += 1;
+            *rows_done = 0;
+            continue;
+        }
+        if left == 0 {
+            return Band::OutOfBudget;
+        }
+        let row_bytes = (width as usize * 4).max(1);
+        let rows = ((left / row_bytes).max(1) as u32).min(height - *rows_done);
+        return Band::Send {
+            level: *level,
+            first: *rows_done,
+            rows,
+        };
+    }
 }
 
 /// The scene's `IMAGES` and cube maps, decoded to plain pixels: plain data,
@@ -2128,7 +2201,49 @@ impl PendingPlayer {
     /// is in. [`Self::finish`] uploads anything left, so a host that never
     /// calls this behaves as before. Cube maps go up whole in `finish`.
     pub fn stage_pictures(&mut self, gl: &Gl, budget: usize) -> bool {
+        self.stage(gl, budget, false)
+    }
+
+    /// Records each staging step's time from now on, for
+    /// [`Self::take_staging_trace`].
+    pub fn trace_staging(&mut self) {
+        self.trace.get_or_insert_with(Vec::new);
+    }
+
+    /// The staging steps since the last call, oldest first; empty unless
+    /// [`Self::trace_staging`] was called.
+    pub fn take_staging_trace(&mut self) -> Vec<StageEvent> {
+        self.trace.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Whether pictures are still to go up: the decoder is not done, or a
+    /// picture has rows left. A [`Self::finish`] while this is true uploads
+    /// the rest in that one call.
+    pub fn pictures_pending(&self) -> bool {
+        match &self.staged {
+            None => self.pictures.is_some() || !self.def.images.is_empty(),
+            Some(staged) => staged
+                .images
+                .iter()
+                .any(|slot| matches!(slot, StagedImage::Uploading { .. })),
+        }
+    }
+
+    /// [`Self::stage_pictures`] with `force`: wait for the decoder rather
+    /// than return `false` while it works. Only `finish` forces, because a
+    /// host that polls [`Self::ready`] first (as the app does) never has to,
+    /// and a host that does not must not stall in a staging call.
+    fn stage(&mut self, gl: &Gl, budget: usize, force: bool) -> bool {
         if self.staged.is_none() {
+            let started = self.trace.is_some().then(crate::gl::prime::now).flatten();
+            if !force
+                && self
+                    .pictures
+                    .as_ref()
+                    .is_some_and(|handle| !handle.is_finished())
+            {
+                return false;
+            }
             let decoded = match self.pictures.take() {
                 Some(handle) => handle.join().unwrap_or_else(|_| Pictures {
                     images: self
@@ -2162,10 +2277,20 @@ impl PendingPlayer {
                     .collect(),
                 cubemaps: decoded.cubemaps,
             });
+            if let Some(trace) = self.trace.as_mut() {
+                trace.push(StageEvent {
+                    what: "join",
+                    level: 0,
+                    rows: 0,
+                    bytes: 0,
+                    micros: micros_since(started),
+                });
+            }
         }
         let Some(staged) = self.staged.as_mut() else {
             return true;
         };
+        let trace = &mut self.trace;
         let mut left = budget;
         for (slot, def) in staged.images.iter_mut().zip(&self.def.images) {
             let StagedImage::Uploading {
@@ -2187,11 +2312,21 @@ impl PendingPlayer {
                 None => {
                     // The whole chain's storage is made here, with no pixels:
                     // a driver defers the memory to the first band.
+                    let made_at = trace.is_some().then(crate::gl::prime::now).flatten();
                     let made = if pixels.mips.is_empty() {
                         gl.texture_2d(width as i32, height as i32, Format::Rgba8, sampling, None)
                     } else {
                         gl.texture_2d_mipped(width as i32, height as i32, Format::Rgba8, sampling)
                     };
+                    if let Some(trace) = trace.as_mut() {
+                        trace.push(StageEvent {
+                            what: "alloc",
+                            level: 0,
+                            rows: 0,
+                            bytes: 0,
+                            micros: micros_since(made_at),
+                        });
+                    }
                     match made {
                         Ok(made) => texture.insert(made),
                         Err(message) => {
@@ -2206,40 +2341,48 @@ impl PendingPlayer {
             // after the other: no call (and no `glGenerateMipmap`) is more
             // than a band's work.
             loop {
-                let current = match *level {
+                let band = next_band(level, rows_done, left, |n| match n {
+                    0 => Some(pixels.base.dimensions()),
+                    n => pixels.mips.get(n as usize - 1).map(|m| m.dimensions()),
+                });
+                let Band::Send {
+                    level: at,
+                    first,
+                    rows,
+                } = band
+                else {
+                    break;
+                };
+                let current = match at {
                     0 => Some(&pixels.base),
                     n => pixels.mips.get(n as usize - 1),
                 };
-                let Some(current) = current else {
-                    break;
-                };
-                let (level_width, level_height) = current.dimensions();
-                if *rows_done >= level_height {
-                    *level += 1;
-                    *rows_done = 0;
-                    continue;
-                }
-                if left == 0 {
-                    break;
-                }
-                let row_bytes = (level_width as usize * 4).max(1);
-                let rows = ((left / row_bytes).max(1) as u32).min(level_height - *rows_done);
-                let from = *rows_done as usize * row_bytes;
+                let row_bytes = current.map_or(1, |c| (c.width() as usize * 4).max(1));
+                let from = first as usize * row_bytes;
                 let to = from + rows as usize * row_bytes;
+                let sent_at = trace.is_some().then(crate::gl::prime::now).flatten();
                 let sent = current
-                    .as_raw()
-                    .get(from..to)
+                    .and_then(|c| c.as_raw().get(from..to))
                     .ok_or_else(|| "a picture's rows ran past its pixels".to_string())
                     .and_then(|band| {
-                        gl.upload_level_rows(target, *level, *rows_done as i32, rows as i32, band)
+                        gl.upload_level_rows(target, at, first as i32, rows as i32, band)
                     });
                 if let Err(message) = sent {
                     log::warn!("a scene picture would not upload: {message}");
                     failed = true;
                     break;
                 }
+                if let Some(trace) = trace.as_mut() {
+                    trace.push(StageEvent {
+                        what: "band",
+                        level: at,
+                        rows,
+                        bytes: to - from,
+                        micros: micros_since(sent_at),
+                    });
+                }
                 *rows_done += rows;
-                left = left.saturating_sub(rows as usize * row_bytes);
+                left = left.saturating_sub(to - from);
             }
             let finished = *level as usize > pixels.mips.len();
             if failed {
@@ -2684,4 +2827,122 @@ fn wall_clock_date() -> [f32; 4] {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64());
     strobe_scene::date::from_unix_seconds(seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The levels of a `width` x `height` picture, as the decoder cuts them.
+    fn levels(width: u32, height: u32) -> Vec<(u32, u32)> {
+        let mut all = vec![(width, height)];
+        while let Some(&(w, h)) = all.last() {
+            if w <= 1 && h <= 1 {
+                break;
+            }
+            all.push(((w / 2).max(1), (h / 2).max(1)));
+        }
+        all
+    }
+
+    /// Plays the host's frames against the staging state: the decoder is
+    /// done from frame `decoded_at` on (before it a staging call sends
+    /// nothing, as `stage_pictures` returns at once), and every frame calls
+    /// it with `budget`. Returns the bytes each frame sent and how often a
+    /// texel went up.
+    fn play(dims: &[(u32, u32)], budget: usize, decoded_at: usize) -> (Vec<usize>, Vec<Vec<u8>>) {
+        let mut seen: Vec<Vec<u8>> = dims
+            .iter()
+            .map(|&(w, h)| vec![0; w as usize * h as usize])
+            .collect();
+        let (mut level, mut rows_done) = (0_u32, 0_u32);
+        let mut per_frame = Vec::new();
+        for frame in 0..100_000 {
+            let mut sent = 0;
+            if frame >= decoded_at {
+                let mut left = budget;
+                loop {
+                    let band = next_band(&mut level, &mut rows_done, left, |n| {
+                        dims.get(n as usize).copied()
+                    });
+                    let Band::Send {
+                        level: at,
+                        first,
+                        rows,
+                    } = band
+                    else {
+                        break;
+                    };
+                    let (w, _) = dims.get(at as usize).copied().unwrap_or((1, 1));
+                    let bytes = rows as usize * w as usize * 4;
+                    for row in first..first + rows {
+                        if let Some(texels) = seen.get_mut(at as usize) {
+                            for x in 0..w {
+                                if let Some(count) = texels.get_mut((row * w + x) as usize) {
+                                    *count = count.saturating_add(1);
+                                }
+                            }
+                        }
+                    }
+                    rows_done += rows;
+                    left = left.saturating_sub(bytes);
+                    sent += bytes;
+                }
+            }
+            per_frame.push(sent);
+            if level as usize >= dims.len() {
+                break;
+            }
+        }
+        (per_frame, seen)
+    }
+
+    #[test]
+    fn the_player_reads_no_clock_directly_because_a_browser_has_none() {
+        // The standard clock panics on wasm32-unknown-unknown, and the player runs
+        // there (strobe-web): a timing goes through `gl::prime::now`, which
+        // returns None in a browser. The pattern is built in two halves so
+        // this test's own text does not match it.
+        let pattern = format!("{}::{}", "Instant", "now");
+        let source = include_str!("player.rs");
+        let hits = source.matches(pattern.as_str()).count();
+        assert_eq!(
+            hits, 0,
+            "player.rs reads the clock {hits} times; use crate::gl::prime::now"
+        );
+    }
+
+    #[test]
+    fn no_frame_sends_more_than_a_budget_whenever_the_decoder_finishes() {
+        // G-10: a frame sends at most its budget plus less than one row,
+        // each texel goes up exactly once, whatever the picture's shape, the
+        // budget, and the frame the decoder finishes on.
+        for (width, height) in [(4096, 4096), (300, 200), (7, 1), (1, 9), (64, 64)] {
+            let dims = levels(width, height);
+            let widest_row = width as usize * 4;
+            for budget in [1, 7, 4096, 65_536, 1 << 20, 1 << 22] {
+                if width * height > 1 << 20 && budget < 4096 {
+                    continue;
+                }
+                for decoded_at in [0, 1, 2, 5, 40] {
+                    let (per_frame, seen) = play(&dims, budget, decoded_at);
+                    for (frame, sent) in per_frame.iter().enumerate() {
+                        assert!(
+                            *sent < budget + widest_row,
+                            "{width}x{height}, budget {budget}, decoded at {decoded_at}: \\
+                             frame {frame} sent {sent}"
+                        );
+                        assert!(
+                            frame >= decoded_at || *sent == 0,
+                            "nothing goes up before the decoder is done"
+                        );
+                    }
+                    assert!(
+                        seen.iter().flatten().all(|count| *count == 1),
+                        "{width}x{height}, budget {budget}: every texel of every level once"
+                    );
+                }
+            }
+        }
+    }
 }
