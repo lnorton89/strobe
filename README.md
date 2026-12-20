@@ -2,7 +2,7 @@
 
 <img src="assets/brand/banner.png" alt="Strobe, shader visualizer: the ribbon mark beside the wordmark">
 
-**A VJ engine for audio-reactive GLSL scenes, in Rust. Native OpenGL 3.3, built to hold 60 fps on a 2012 laptop.**
+**A VJ engine for audio-reactive GLSL scenes, in Rust. Native OpenGL 3.3, designed for old laptops.**
 
 [![CI](https://github.com/lnorton89/strobe/actions/workflows/ci.yml/badge.svg)](https://github.com/lnorton89/strobe/actions/workflows/ci.yml)
 &nbsp;[Release v0.6.0](https://github.com/lnorton89/strobe/releases/latest)
@@ -11,9 +11,9 @@
 
 [Docs](docs/README.md) · [Getting started](docs/GETTING_STARTED.md) · [User guide](docs/USER_GUIDE.md) · [Building](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
-![Fifteen of Strobe's own scenes, rendered by strobe-bench](docs/images/hero-scenes.png)
+![Twelve of Strobe's own scenes, rendered by strobe-bench](docs/images/hero-scenes.jpg)
 
-<sub>Fifteen of the library's scenes, rendered by `strobe-bench` on an NVIDIA GTX 1080 Ti.</sub>
+<sub>Twelve of the library's 22 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.</sub>
 
 </div>
 
@@ -23,15 +23,9 @@ playlists on a projector or LED wall. It draws through native OpenGL 3.3
 core, with ANGLE on Direct3D 11 for machines whose GL driver fails.
 Source-available, Windows first, with Linux building and running too.
 
-> **Status: for testing, not yet for production.** Windows is the target and
-> has been checked on four real machines: a ThinkPad T480 (Intel UHD 620),
-> desktops with a GTX 1080 Ti and an RX 580, and a venue mini-PC (Ryzen 3
-> 3200U, Vega 3) driving a projector. Linux builds and runs on X11 and
-> Wayland (checked on Mesa's software renderer, not yet on a real Linux
-> GPU). macOS does not run yet. What is verified, and where, is in
-> [`STATUS_AUDIT.md`](docs/STATUS_AUDIT.md); what is not yet (MIDI hardware,
-> live Shadertoy import, phones, an HD 4000) is in
-> [`COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+> **Status: for testing, not yet for production.** Windows is the target; Linux builds and runs;
+> macOS does not. What is verified, and on which machine, is in [`STATUS_AUDIT.md`](docs/STATUS_AUDIT.md)
+> and [Compatibility](#compatibility).
 
 ## Why Strobe
 
@@ -50,7 +44,11 @@ Source-available, Windows first, with Linux building and running too.
   and the show resumes after a crash.
 - **Show safety.** BLACKOUT always in the same place, the last good scene keeps
   playing if an edit fails to compile, a lost GL context is rebuilt, a frame-loop
-  watchdog, and crashes leave a report and a minidump.
+  watchdog, and crashes leave a report and a minidump. After a GPU reset, ANGLE
+  rebuilds on a fresh display (falling over to native if it cannot), and a frozen
+  native show restarts without the scene that caused the reset
+  ([D983](docs/decisions/D983.md), [D984](docs/decisions/D984.md)); tested with real
+  resets on the RX 580 only.
 - **A deck, and remotes.** Stage a scene and mix it over the running show;
   drive it from MIDI and OSC, or from a phone or another Strobe over the LAN
   (opt-in, trusted networks only).
@@ -150,31 +148,44 @@ non-obvious choice is a file in [`docs/decisions/`](docs/decisions/).
 
 Performance is a feature: the per-frame path does not allocate or ask the
 driver anything, and adaptive resolution lowers the render scale when a scene
-goes over its budget. Measured with `strobe-bench` (frame time in ms, 60 fps
-needs under 16.7):
+goes over its budget. The design floor is an OpenGL 3.3 laptop; it has not yet
+been tested on a 2012 Intel HD 4000, and the heaviest scenes do not make 60 fps
+on the slowest GPU measured (a UHD 620). Mean frame time from `strobe-bench`,
+the newest measurement of each scene on each machine (60 fps needs under 16.7 ms):
 
-| Machine | Scene | Setting | Frame |
+| Machine | Scene | Size | Frame |
 |---|---|---|---:|
-| RX 580 (LIGHTNING) | 04-voronoi-glass | 1280x720, native GL | 0.35 ms |
-| RX 580 (LIGHTNING) | 09-sdf-cathedral | 1920x1080, native GL | 3.16 ms |
-| Ryzen 3 3200U, Vega 3 (venue mini-PC) | 05-domain-warp | 1920x1080, native GL | 9.96 ms |
-| Ryzen 3 3200U, Vega 3 (venue mini-PC) | 14-electric-bloom | 1920x1080, native GL | 18.74 ms |
-| ThinkPad T480, UHD 620 | 04-voronoi-glass | 1280x720, native GL | 7.65 ms |
-| ThinkPad T480, UHD 620 | 09-sdf-cathedral | 1280x720, native GL | 20.44 ms |
-| ThinkPad T480, UHD 620 | 10-volume-clouds | 1280x720, native GL | 193.26 ms |
+| RX 580 | 04-voronoi-glass | 1920x1080 | 0.65 ms |
+| RX 580 | 09-sdf-cathedral | 1920x1080 | 3.18 ms |
+| RX 580 | 10-volume-clouds | 1920x1080 | 12.87 ms |
+| Ryzen 3 3200U, Vega 3 (venue mini-PC) | 05-domain-warp | 1920x1080 | 9.96 ms |
+| Ryzen 3 3200U, Vega 3 (venue mini-PC) | 14-electric-bloom | 1920x1080 | 18.74 ms |
+| ThinkPad T480, UHD 620 | 19-vr-orbital-nebula | 1280x720 | 15.58 ms |
+| ThinkPad T480, UHD 620 | 09-sdf-cathedral | 1280x720 | 18.75 ms |
+| ThinkPad T480, UHD 620 | 10-volume-clouds | 1280x720 | 70.18 ms (33.6 ms at its cheapest settings) |
 
-The rows come from different dates and builds, so read each against its own
-section of [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md), which has the full
-tables, the render-scale sweeps and the ANGLE comparison. `10-volume-clouds`
-is the stress scene at the top of the load ladder and does not run at 60 fps
-on the UHD 620 at any scale. The T480 rows are an early run (2026-10-09, before
-the D310 scene optimisations); render
-scale and adaptive resolution are the lever on that class of GPU.
+`10-volume-clouds` is the stress scene at the top of the load ladder, and it
+stays under 30 fps on the UHD 620 even at its cheapest settings; render scale and
+adaptive resolution are the lever on that class of GPU.
+
+**Staying up.** A 30-minute soak on the T480 held 60.0 fps in every minute after
+the first, with flat memory (working set 216 MiB throughout) and no runtime
+compiles. Its playlist ran one scene per 30-minute cue, so only two scenes played:
+it shows no leak or hitch over half an hour, not 22 scenes' transitions.
+
+The dates, builds and the rest of the tables are in
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); the soak is in its
+[2026-12-19 section](docs/BENCHMARKS.md#2026-12-19-the-library-at-1080p-on-the-rx-580-and-the-t480s-newest-figures-and-30-minute-soak).
 
 ## Compatibility
 
-Windows is the supported target; Linux runs on Mesa; macOS is not built. The
-supported, degraded and unsupported matrix, each status with its evidence, is
+Windows is the target, and has been checked on four real machines: a ThinkPad
+T480 (Intel UHD 620), desktops with a GTX 1080 Ti and an RX 580, and a venue
+mini-PC (Ryzen 3 3200U, Vega 3) driving a projector. Linux builds and runs on X11
+and Wayland, checked on Mesa's software renderer and not yet on a real Linux GPU,
+with a Nix flake and package lists for Debian and Ubuntu. macOS does not run yet.
+Not yet verified: MIDI hardware, live Shadertoy import, phones, an HD 4000.
+The supported, degraded and unsupported matrix, each status with its evidence, is
 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
 
 ## Status and roadmap
