@@ -228,6 +228,11 @@ const ADD_SENDER: &str = "Add a sender";
 const NDI_OPTIONS: &str = "Groups and frame rate";
 const SENDER_PICTURE: &str = "Picture";
 const NDI_GROUPS: &str = "Groups";
+/// The Sound switch's label and its one sentence (D1100): what is sent, that
+/// it can be a microphone, and who can hear it.
+const NDI_SOUND: &str = "Sound";
+const NDI_SOUND_WORDS: &str =
+    "Sends what Strobe hears, which can be a microphone, to everyone who can see this stream.";
 const NDI_FPS: &str = "Frame rate";
 const NDI_ABOUT: &str = "About NDI";
 const SHARE_SIZE: &str = "Shared size";
@@ -1215,6 +1220,31 @@ fn sender_block(
         }
     }
     if sender.kind == SenderKind::Ndi {
+        // The switch and its name on one line, the sentence on its own lines
+        // under them, in line with the name, as a setting row does.
+        let mut sound = sender.sound;
+        let mut indent = 0.0;
+        ui.horizontal(|ui| {
+            let switch = form::toggle(ui, theme, &mut sound, &format!("{heading}: {NDI_SOUND}"));
+            if switch.changed() {
+                chosen = Some(SharingEdit::Sound(id, sound));
+            }
+            indent = switch.rect.width() + ui.spacing().item_spacing.x;
+            ui.label(NDI_SOUND);
+        });
+        ui.scope(|ui| {
+            ui.spacing_mut().indent = indent;
+            ui.indent(("sound-words", id), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(NDI_SOUND_WORDS)
+                            .font(theme::description_font())
+                            .color(theme::rgb(theme.text_muted)),
+                    )
+                    .wrap(),
+                );
+            });
+        });
         let set = !sender.ndi_groups.is_empty() || sender.ndi_fps != 0;
         let groups = state
             .groups_drafts

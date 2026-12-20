@@ -78,6 +78,7 @@ impl Frame {
             height: self.height,
             layout: Layout::Rgba,
             data: &self.rgba,
+            timecode: None,
         }
     }
 }
@@ -115,6 +116,9 @@ pub struct Pixels<'a> {
     pub layout: Layout,
     /// The rows, top first, with no padding between them.
     pub data: &'a [u8],
+    /// When the picture was drawn, as an NDI timecode ([`crate::timecode`]);
+    /// `None` leaves the stamp to the sender (D1101).
+    pub timecode: Option<i64>,
 }
 
 impl Pixels<'_> {
@@ -177,6 +181,7 @@ mod tests {
             height: 2,
             layout,
             data: &data,
+            timecode: None,
         };
         assert!(pixels(4, Layout::Uyvy).is_whole(), "4x2 UYVY is 16 bytes");
         assert!(pixels(2, Layout::Rgba).is_whole(), "2x2 RGBA is 16 bytes");

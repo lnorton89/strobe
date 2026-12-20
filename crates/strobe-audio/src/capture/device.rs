@@ -43,6 +43,7 @@ use cpal::{DeviceId, ErrorKind, FromSample, SampleFormat, SizedSample, StreamCon
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::CaptureError;
+use super::tap::{CallbackTap, DeviceTap, Gate, device_tap};
 
 /// Seconds of audio the ring holds. The analysis thread drains it every
 /// 10 ms, so a full second absorbs a scheduling stall of a hundred cycles.
@@ -240,6 +241,9 @@ pub(crate) struct Opened {
     /// delivers nothing at all while nothing plays, so the stall watchdog
     /// leaves it alone (D420).
     pub(crate) loopback: bool,
+    /// The device's samples for a sender that carries the sound (D1100);
+    /// `None` for the injected devices of the loss tests.
+    pub(crate) tap: Option<DeviceTap>,
 }
 
 /// Finds the device `choice` names.
@@ -282,6 +286,7 @@ fn build<T>(
     mut producer: Producer<f32>,
     health: Health,
     pick: Arc<AtomicU32>,
+    mut tap: CallbackTap,
 ) -> Result<cpal::Stream, CaptureError>
 where
     T: SizedSample,
@@ -292,6 +297,8 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _| {
+                // One atomic load when no sender wants the sound (D1100).
+                tap.push(data, |s| s.to_sample::<f32>());
                 let pick = ChannelPick::from_bits(pick.load(Ordering::Relaxed));
                 for frame in data.chunks(channels) {
                     let mono = mix_frame(frame, pick, |s| s.to_sample::<f32>());
@@ -341,6 +348,7 @@ fn open_sound_server(
     host: &cpal::Host,
     first: CaptureError,
     pick: &Arc<AtomicU32>,
+    gate: &Arc<Gate>,
 ) -> Result<Opened, CaptureError> {
     let Ok(inputs) = host.input_devices() else {
         return Err(first);
@@ -350,7 +358,7 @@ fn open_sound_server(
     let Some(device) = fallback_index(&names).and_then(|i| devices.get(i)) else {
         return Err(first);
     };
-    match open_device(device, pick) {
+    match open_device(device, pick, gate) {
         Ok(opened) => {
             log::info!(
                 "default input unavailable ({first}); using the {} device",
@@ -368,14 +376,19 @@ fn open_sound_server(
 /// Opens `choice` and starts it playing. On Linux a default input that will
 /// not open falls back to a `pulse` or `pipewire` device (see
 /// [`open_sound_server`]).
-pub(crate) fn open(choice: &DeviceChoice, pick: &Arc<AtomicU32>) -> Result<Opened, CaptureError> {
+pub(crate) fn open(
+    choice: &DeviceChoice,
+    pick: &Arc<AtomicU32>,
+    gate: &Arc<Gate>,
+) -> Result<Opened, CaptureError> {
     let host = cpal::default_host();
-    let first = match find_device(&host, choice).and_then(|device| open_device(&device, pick)) {
+    let first = match find_device(&host, choice).and_then(|device| open_device(&device, pick, gate))
+    {
         Ok(opened) => return Ok(opened),
         Err(error) => error,
     };
     if cfg!(target_os = "linux") && *choice == DeviceChoice::DefaultInput {
-        return open_sound_server(&host, first, pick);
+        return open_sound_server(&host, first, pick, gate);
     }
     Err(first)
 }
@@ -447,7 +460,11 @@ fn alternative_config(
 }
 
 /// Opens one device and starts it playing.
-fn open_device(device: &cpal::Device, pick: &Arc<AtomicU32>) -> Result<Opened, CaptureError> {
+fn open_device(
+    device: &cpal::Device,
+    pick: &Arc<AtomicU32>,
+    gate: &Arc<Gate>,
+) -> Result<Opened, CaptureError> {
     let name = display_name(device);
 
     // A render device has no input configs; its output config describes the
@@ -469,6 +486,7 @@ fn open_device(device: &cpal::Device, pick: &Arc<AtomicU32>) -> Result<Opened, C
     let sample_rate = config.sample_rate;
     let capacity = ((sample_rate as f32 * RING_SECONDS) as usize).max(1024);
     let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+    let (callback_tap, device_side) = device_tap(gate, config.channels, sample_rate);
     let health = Health {
         failed: Arc::new(AtomicBool::new(false)),
         glitches: Arc::new(AtomicU64::new(0)),
@@ -476,21 +494,77 @@ fn open_device(device: &cpal::Device, pick: &Arc<AtomicU32>) -> Result<Opened, C
 
     let format = supported.sample_format();
     let stream = if format == SampleFormat::F32 {
-        build::<f32>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<f32>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else if format == SampleFormat::F64 {
-        build::<f64>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<f64>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else if format == SampleFormat::I16 {
-        build::<i16>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<i16>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else if format == SampleFormat::I32 {
-        build::<i32>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<i32>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else if format == SampleFormat::U16 {
-        build::<u16>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<u16>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else if format == SampleFormat::I24 {
-        build::<cpal::I24>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<cpal::I24>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else if format == SampleFormat::I8 {
-        build::<i8>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<i8>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else if format == SampleFormat::U8 {
-        build::<u8>(device, config, producer, health.clone(), Arc::clone(pick))?
+        build::<u8>(
+            device,
+            config,
+            producer,
+            health.clone(),
+            Arc::clone(pick),
+            callback_tap,
+        )?
     } else {
         return Err(CaptureError::UnsupportedFormat(format!("{format:?}")));
     };
@@ -505,6 +579,7 @@ fn open_device(device: &cpal::Device, pick: &Arc<AtomicU32>) -> Result<Opened, C
         sample_rate,
         name,
         loopback,
+        tap: Some(device_side),
     })
 }
 

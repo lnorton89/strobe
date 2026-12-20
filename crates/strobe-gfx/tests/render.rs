@@ -83,6 +83,26 @@ fn render_center_flushing(
     fill: bool,
     flush: Option<bool>,
 ) -> Result<Option<[u8; 4]>> {
+    let Some(pixels) = render_output(api, options, json, shader, frames, fill, flush)? else {
+        return Ok(None);
+    };
+    let offset = (9 * 32 + 16) * 4;
+    let px = pixels
+        .get(offset..offset + 4)
+        .ok_or_else(|| anyhow!("readback too short"))?;
+    Ok(Some([px[0], px[1], px[2], px[3]]))
+}
+
+/// The whole 32x18 output of [`render_center_flushing`], RGBA, bottom row first.
+fn render_output(
+    api: Api,
+    options: Options,
+    json: &str,
+    shader: &str,
+    frames: u64,
+    fill: bool,
+    flush: Option<bool>,
+) -> Result<Option<Vec<u8>>> {
     let Some(headless) = context(api)? else {
         return Ok(None);
     };
@@ -115,12 +135,7 @@ fn render_center_flushing(
     if let Some(code) = gl.error() {
         return Err(anyhow!("GL error 0x{code:x}"));
     }
-    let pixels = player.read_output();
-    let offset = (9 * 32 + 16) * 4;
-    let px = pixels
-        .get(offset..offset + 4)
-        .ok_or_else(|| anyhow!("readback too short"))?;
-    Ok(Some([px[0], px[1], px[2], px[3]]))
+    Ok(Some(player.read_output()))
 }
 
 fn near(actual: u8, expected: u8) -> bool {
@@ -248,6 +263,48 @@ fn ssf_helpers_compute_what_synesthesias_engine_computes() -> Result<()> {
 /// `_correctImageCoords` (and so every media helper) follows Fit or Fill as
 /// `_ratioFix` does (R18, D578): on, the picture covers the frame; off, it
 /// fits inside, letterboxed. It always covered.
+#[test]
+fn value_noise_is_continuous_across_every_cell_edge() -> Result<()> {
+    // Each pixel checks 16 cells (arguments 100 to about 3700, as a scene's
+    // _fbm reaches): `_noise` a thousandth either side of a cell's right and
+    // top edges, and of the 1D form's, must not jump. A shared corner that two
+    // cells round differently makes a step there, which `_rand`'s x43758
+    // turns into a visible seam (D1088: Intel's GL and Vulkan drivers had one
+    // at about a third of the edges).
+    let shader = "vec4 renderMain() {\n\
+        float seams = 0.0;\n\
+        vec2 base = floor(_xy) * vec2(112.0, 7.0) + 100.0;\n\
+        for (int k = 0; k < 16; k++) {\n\
+            vec2 c = base + vec2(float(k) * 7.0, 0.0);\n\
+            vec2 dx = vec2(0.001, 0.0);\n\
+            vec2 dy = vec2(0.0, 0.001);\n\
+            vec2 ev = c + vec2(1.0, 0.5);\n\
+            vec2 eh = c + vec2(0.5, 1.0);\n\
+            if (abs(_noise(ev - dx) - _noise(ev + dx)) > 0.02) { seams += 1.0; }\n\
+            if (abs(_noise(eh - dy) - _noise(eh + dy)) > 0.02) { seams += 1.0; }\n\
+            if (abs(_noise(c.x + 0.999) - _noise(c.x + 1.001)) > 0.02) { seams += 1.0; }\n\
+        }\n\
+        return vec4(min(seams, 255.0) / 255.0, 0.0, 0.0, 1.0);\n\
+    }";
+    for api in BOTH {
+        let Some(pixels) = render_output(api, Options::default(), "{}", shader, 1, true, None)?
+        else {
+            continue;
+        };
+        let seams: u32 = pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| u32::from(px[0]))
+            .sum();
+        assert_eq!(
+            seams, 0,
+            "{api:?}: value noise jumps at {seams} cell edges of 27648 checked"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn image_coords_follow_fit_or_fill() -> Result<()> {
     // A 64x18 picture in the 32x18 frame, twice as wide in aspect. Covering
@@ -3102,6 +3159,7 @@ fn the_share_stage_packs_uyvy_top_row_first_and_blacks_out() -> Result<()> {
             texture: true,
             pixels: true,
             tag: 0,
+            stamp: 0,
         };
         let mut packed = None;
         for _ in 0..30 {

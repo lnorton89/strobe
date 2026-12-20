@@ -771,6 +771,16 @@ pub fn select_with_placeholder<T: PartialEq + Clone>(
     response
 }
 
+/// Whether a [`select`]'s list is open, as the library keeps it between
+/// frames: the id of the open select under a fixed key in the context's
+/// temporary data. Read before the frame draws, so an Esc that is about to
+/// close the list is seen to belong to it (D1090). The key is the library's
+/// (`egui_material3::open_select`), so a test pins it.
+pub fn select_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("egui_material3::open_select")))
+        .is_some()
+}
+
 /// One cell of a [`segmented`] switch: its icon, its label and its
 /// tooltip.
 pub type Segment<'a> = (Icon, &'a str, &'a str);

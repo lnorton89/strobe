@@ -35,7 +35,14 @@
 //!
 //! **Clock.** The show's frame is the clock (`clock_video(false)`): NDI sends
 //! when Strobe renders, never sleeping the render thread, and the host caps
-//! the rate when the operator asks for one.
+//! the rate when the operator asks for one. Audio is not paced either
+//! (`clock_audio(false)`): with the SDK's default a sound send waits for its
+//! samples' length, which on the frame thread would stall the picture.
+//!
+//! **Sound** (D1100). [`Sink::send_audio`] submits a planar float chunk
+//! as the SDK takes it, from the frame thread, borrowing the host's buffer:
+//! nothing is allocated or copied by us. Picture and sound carry timecodes
+//! Strobe made (D1101), so a receiver keeps them in step.
 
 use crate::frame::Pixels;
 use crate::sink::{Problem, Sink};
@@ -115,7 +122,9 @@ impl NdiSender {
             ));
         }
         let ndi = runtime("NDI output")?;
-        let mut sender_options = grafton_ndi::SenderOptions::new(name).clock_video(false);
+        let mut sender_options = grafton_ndi::SenderOptions::new(name)
+            .clock_video(false)
+            .clock_audio(false);
         let groups: Vec<&str> = options
             .groups
             .split(',')
@@ -157,16 +166,18 @@ impl Sink for NdiSender {
             crate::frame::Layout::Rgba => grafton_ndi::PixelFormat::Rgba,
             crate::frame::Layout::Uyvy => grafton_ndi::PixelFormat::Uyvy,
         };
-        let frame = grafton_ndi::BorrowedVideoFrame::builder(
+        let mut builder = grafton_ndi::BorrowedVideoFrame::builder(
             pixels.data,
             pixels.width,
             pixels.height,
             format,
         )
         .line_stride_bytes(pixels.layout.row_bytes(pixels.width))
-        .frame_rate(self.frame_rate)
-        .build()
-        .map_err(|rejected| {
+        .frame_rate(self.frame_rate);
+        if let Some(ticks) = pixels.timecode {
+            builder = builder.timecode(grafton_ndi::Timecode::from_ticks(ticks));
+        }
+        let frame = builder.build().map_err(|rejected| {
             Problem::new(format!(
                 "NDI refused a {}x{} frame: {rejected}",
                 pixels.width, pixels.height
@@ -181,6 +192,35 @@ impl Sink for NdiSender {
         Err(Problem::new(
             "an NDI sender sends frames; it cannot share the renderer's texture",
         ))
+    }
+
+    fn send_audio(&mut self, chunk: crate::audio::AudioChunk<'_>) -> Result<(), Problem> {
+        if !chunk.is_whole() {
+            return Err(Problem::new("the sound is not a whole chunk"));
+        }
+        let channels = u32::from(chunk.channels);
+        let Ok(frames) = u32::try_from(chunk.frames) else {
+            return Err(Problem::new("the sound chunk is too large"));
+        };
+        let mut builder = grafton_ndi::BorrowedAudioFrame::builder(
+            chunk.planar,
+            chunk.sample_rate,
+            channels,
+            frames,
+        );
+        if let Some(began) = chunk.began {
+            builder = builder.timecode(grafton_ndi::Timecode::from_ticks(crate::audio::timecode(
+                began,
+            )));
+        }
+        let frame = builder.build().map_err(|rejected| {
+            Problem::new(format!(
+                "NDI refused {} channels at {} Hz: {rejected}",
+                chunk.channels, chunk.sample_rate
+            ))
+        })?;
+        self.sender.send_audio(&frame);
+        Ok(())
     }
 
     fn receivers(&self) -> Option<u32> {

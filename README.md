@@ -257,7 +257,9 @@ settings, and a failed Spout or NDI sender is reopened rather than ending the sh
 - **Spout** (Windows) and **NDI** share the finished picture with Resolume, OBS,
   TouchDesigner or MadMapper, at the size you choose, and Strobe can take their
   senders back in as a scene's `syn_Media`. A **clean feed** (before the look and
-  mirrors, never blacked out) can go out beside it. NDI needs the NDI 6 runtime.
+  mirrors, never blacked out) can go out beside it. An NDI stream can carry the sound
+  Strobe hears too, from a switch that is off until you turn it on. NDI needs the NDI 6
+  runtime.
 - **VR.** `--vr screen|dome|sphere|immersive` through OpenXR: the picture on a curved
   screen, over you as a dome, all round you, or, for the five scenes written for
   it, drawn per eye from where each eye is. It is experimental, built from source
@@ -725,6 +727,7 @@ cargo xtask bench -- --size 1280x720                                # render and
 | `--render-scale <0.25..1>`, `--no-adaptive` | Render at a fraction of the output size, and keep it there |
 | `--audio auto\|synthetic\|ambient` | Live capture, a fixed 120 BPM pattern, or a slow swell with no beat |
 | `--spout <name>`, `--ndi <name>`, `--spout-clean <name>` | Share the output; the clean feed beside it |
+| `--ndi-audio` | Send the sound Strobe hears in every NDI stream, for this run |
 | `--osc`, `--osc-port <n>`, `--no-midi` | OSC in on loopback, its port, MIDI off |
 | `--listen` | Accept shaders from the "Send to Strobe" userscript |
 | `--screenshot <prefix>` with `--frames`, `--window-size`, `--open-pane` | Render and write PNGs without a window to look at |
@@ -740,7 +743,7 @@ cargo xtask bench -- --size 1280x720                                # render and
 | E, R | Extend the cue 30 s, restart it | **F11** | Output fullscreen |
 | Shift+Right | Skip the section | **Ctrl+T** | The test card |
 | Ctrl+K | The command palette | Ctrl+L | Library and Controls |
-| Ctrl+F | Search the library | Esc | Close the top pane |
+| Ctrl+F | Search the library | Esc | Leave a field or control that has the keyboard, else close the top pane |
 
 Settings > Shortcuts rebinds any of them. Settings, mappings, logs, crash reports and
 editor backups live in `%LOCALAPPDATA%\strobe` on Windows and `~/.local/share/strobe`
