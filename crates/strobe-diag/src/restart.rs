@@ -25,7 +25,7 @@
 //!    shader compile and a deadlock freeze the loop too, and restarting a
 //!    show that would have come back is worse than waiting. The check is
 //!    Windows' own record: a System-log event 4101 (a display driver
-//!    timeout and reset) newer than the stall's start ([`reset_logged`]).
+//!    timeout and reset) newer than the stall's start ([`World::reset_logged`]).
 //!    `STROBE_FAULT=freeze@N` stands in for it in tests ([`assume_reset`]).
 //! 2. **decides** ([`decide`], a pure function of the facts): a launcher
 //!    that restarts Strobe on exit (`--fullscreen`, D450) is left to it, so
