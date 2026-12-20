@@ -3100,7 +3100,16 @@ fn new_target(
     sampling: Sampling,
 ) -> Result<Target, String> {
     let began = Watch::start();
-    let texture = gl.texture_2d(size[0], size[1], format, sampling, None)?;
+    // A chain generated from a target just cleared to zero is all zero, so
+    // it is allocated as zeros instead: the generate call cost 34 to 46 ms
+    // on the T480 for a 1920x1080 target, and the player makes the real
+    // chain after each frame's draw (D1118).
+    let mips = sampling.min == glow::LINEAR_MIPMAP_LINEAR;
+    let texture = if mips {
+        gl.texture_2d_zero_mipped(size[0], size[1], format, sampling)?
+    } else {
+        gl.texture_2d(size[0], size[1], format, sampling, None)?
+    };
     let fbo = gl.framebuffer(&texture)?;
     let allocated = began.ms();
     // Passes start at vec4(0): GL leaves new storage undefined.
@@ -3109,18 +3118,17 @@ fn new_target(
     gl.clear([0.0; 4]);
     gl.bind_framebuffer(None);
     let cleared = began.ms();
-    let mips = sampling.min == glow::LINEAR_MIPMAP_LINEAR;
-    if mips {
-        gl.generate_mipmaps(&texture);
-    }
     log::debug!(
-        "target {}x{} {format:?}: allocate {:.1} ms, clear {:.1} ms, mips {:.1} ms{}",
+        "target {}x{} {format:?}: allocate {:.1} ms{}, clear {:.1} ms",
         size[0],
         size[1],
         allocated,
+        if mips {
+            " (with its zero mip levels)"
+        } else {
+            ""
+        },
         cleared - allocated,
-        began.ms() - cleared,
-        if mips { "" } else { " (none)" }
     );
     Ok(Target { texture, fbo })
 }

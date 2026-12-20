@@ -3619,3 +3619,28 @@ fn a_build_in_steps_makes_the_same_player_one_unit_at_a_time() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_mipmapped_target_starts_with_every_level_zero_without_generating_them() -> Result<()> {
+    // D1118: a new mip-mapped target gets zero levels allocated, not
+    // generated from its cleared base (which cost 34 to 46 ms for 1920x1080
+    // on the T480). The first frame reads its own previous level 3, so any
+    // level that was not zero shows in the picture: 0 + 0.25 is 64 of 255.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "m", "WIDTH": 64, "HEIGHT": 64, "FILTER": "mipmap", "DOUBLE_BUFFER": true}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return textureLod(m, _uv, 3.0) + vec4(0.25); }\n\
+                      return vec4(texture(m, _uv).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(px) = render_center(api, Options::default(), json, shader, 1)? else {
+            continue;
+        };
+        assert!(
+            near(px[0], 64) && near(px[1], 64) && near(px[2], 64),
+            "{api:?}: the first frame reads zero from every level, got {px:?}"
+        );
+    }
+    Ok(())
+}
