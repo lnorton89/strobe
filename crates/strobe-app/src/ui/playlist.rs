@@ -922,6 +922,19 @@ fn summary(
     ui.add_space(SPACE_SM);
 }
 
+/// What a skipped cue's row says about it, by why its scene cannot play: a
+/// scene the context was lost around compiled, and one an earlier run froze
+/// on is not a compile error either.
+fn skip_detail(reason: &str) -> &'static str {
+    match crate::show::run::SkipKind::of(reason) {
+        crate::show::run::SkipKind::Compile => "skipped: its scene failed to compile",
+        crate::show::run::SkipKind::LostContext => {
+            "skipped for this run: set aside after a lost graphics context"
+        }
+        crate::show::run::SkipKind::Hung => "skipped: it hung the GPU in an earlier run",
+    }
+}
+
 /// The precompile's progress bar, in words and a meter.
 fn compiling(ui: &mut Ui, show: &Show, theme: &Palette) {
     let progress = show.progress();
@@ -937,10 +950,20 @@ fn compiling(ui: &mut Ui, show: &Show, theme: &Palette) {
                 "Compiling {} of {}{}",
                 progress.done,
                 progress.total,
-                if progress.failed > 0 {
-                    format!(" ({} failed)", progress.failed)
-                } else {
-                    String::new()
+                {
+                    let tally = show.tally();
+                    let mut note = Vec::new();
+                    if tally.failed > 0 {
+                        note.push(format!("{} failed", tally.failed));
+                    }
+                    if tally.lost_context + tally.hung > 0 {
+                        note.push(format!("{} set aside", tally.lost_context + tally.hung));
+                    }
+                    if note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", note.join(", "))
+                    }
                 }
             ))
             .small(),
@@ -1455,14 +1478,7 @@ fn cue_row(
         );
     }
     let detail = match failure {
-        Some(reason) if crate::show::run::is_left_out_reason(reason) => format!(
-            "skipped for this run: the driver reset while it was prepared   {}",
-            row.section_name
-        ),
-        Some(_) => format!(
-            "skipped: its scene failed to compile   {}",
-            row.section_name
-        ),
+        Some(reason) => format!("{}   {}", skip_detail(reason), row.section_name),
         None => format!("{} \u{b7} {}", row.transition_label, row.section_name),
     };
     let galley = widgets::truncated(
@@ -1582,6 +1598,27 @@ mod tests {
     use super::*;
     use crate::ui::testing;
     use anyhow::Result;
+
+    #[test]
+    fn a_skipped_row_says_why_without_calling_a_set_aside_scene_a_compile_failure() {
+        let aside = "03-kaleido-tunnel was set aside after the graphics context was lost while it was being prepared; the show goes on with the next cue";
+        let hung = "04-x hung the GPU in an earlier run and was skipped; the show goes on with the next cue";
+        assert!(
+            skip_detail(aside).contains("lost graphics context")
+                && !skip_detail(aside).contains("compile"),
+            "set aside: {}",
+            skip_detail(aside)
+        );
+        assert!(
+            skip_detail(hung).contains("earlier run") && !skip_detail(hung).contains("compile"),
+            "hung: {}",
+            skip_detail(hung)
+        );
+        assert!(
+            skip_detail("main.glsl:3: unknown identifier").contains("failed to compile"),
+            "a compile error keeps its words"
+        );
+    }
 
     #[test]
     fn a_paste_goes_to_the_list_unless_a_text_field_has_the_focus() -> Result<()> {

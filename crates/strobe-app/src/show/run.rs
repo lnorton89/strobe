@@ -233,17 +233,141 @@ fn skipped_notice(index: usize, scene: Option<&str>, why: &str) -> Notice {
     }
 }
 
-/// Every scene of the playlist failed to compile, so nothing can play
-/// (U-24, D968); `None` when anything can.
-fn unplayable_notice(name: &str, total: usize, failed: usize) -> Option<Notice> {
-    (total > 0 && failed >= total).then(|| Notice {
+/// How the scenes of a playlist came out of the precompile, which is not
+/// only "compiled" and "failed": a scene the graphics context was lost around
+/// compiled, and is set aside, which is another thing to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tally {
+    /// Scenes in the playlist.
+    pub total: usize,
+    /// Scenes whose shader did not compile.
+    pub failed: usize,
+    /// Scenes set aside after the graphics context was lost while they were
+    /// prepared (D1113, D1060).
+    pub lost_context: usize,
+    /// Scenes an earlier Strobe froze on (R-07).
+    pub hung: usize,
+}
+
+impl Tally {
+    /// Scenes that can play.
+    pub fn compiled(self) -> usize {
+        self.total
+            .saturating_sub(self.failed + self.lost_context + self.hung)
+    }
+
+    /// Scenes that cannot play, for whatever reason.
+    fn unplayable(self) -> usize {
+        self.failed + self.lost_context + self.hung
+    }
+
+    /// What the scenes that cannot play have in common, in words: each
+    /// reason with its own count, none of it mislabelled as a compile error.
+    pub fn unplayable_words(self) -> String {
+        let mut parts = Vec::new();
+        if self.failed > 0 {
+            parts.push(format!("{} failed to compile", self.failed));
+        }
+        if self.lost_context > 0 {
+            parts.push(format!(
+                "{} set aside after a lost graphics context",
+                self.lost_context
+            ));
+        }
+        if self.hung > 0 {
+            parts.push(format!("{} hung the GPU in an earlier run", self.hung));
+        }
+        parts.join(", ")
+    }
+
+    /// The precompile's one log line.
+    pub fn summary(self, name: &str, compiles: u64) -> String {
+        let mut line = format!(
+            "playlist \"{name}\": {} scene(s) compiled, {} failed to compile",
+            self.compiled(),
+            self.failed
+        );
+        if self.lost_context > 0 {
+            line.push_str(&format!(
+                ", {} set aside after a lost context",
+                self.lost_context
+            ));
+        }
+        if self.hung > 0 {
+            line.push_str(&format!(
+                ", {} skipped for hanging the GPU in an earlier run",
+                self.hung
+            ));
+        }
+        line.push_str(&format!(
+            "; shader compiles from here on are counted ({compiles} so far)"
+        ));
+        line
+    }
+}
+
+/// No scene of the playlist can play (U-24, D968); `None` when anything can.
+fn unplayable_notice(name: &str, tally: Tally) -> Option<Notice> {
+    (tally.total > 0 && tally.unplayable() >= tally.total).then(|| Notice {
         warning: true,
-        text: format!(
-            "Nothing in \"{name}\" can play: all {total} scene(s) failed to compile. \
-             Check the library for the reasons."
-        ),
+        text: if tally.lost_context == 0 && tally.hung == 0 {
+            format!(
+                "Nothing in \"{name}\" can play: all {} scene(s) failed to compile. \
+                 Check the library for the reasons.",
+                tally.total
+            )
+        } else {
+            format!(
+                "Nothing in \"{name}\" can play: {}. Check the library for the reasons.",
+                tally.unplayable_words()
+            )
+        },
     })
 }
+
+/// Why a cue was skipped, from the failure text of its scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipKind {
+    /// The scene's shader did not compile.
+    Compile,
+    /// The graphics context was lost while the scene was prepared; it
+    /// compiled, and is set aside for the run.
+    LostContext,
+    /// An earlier Strobe froze on the scene.
+    Hung,
+}
+
+impl SkipKind {
+    /// Classifies a cue's failure text (`Show::cue_failure`).
+    pub fn of(reason: &str) -> Self {
+        if reason.ends_with(LEFT_OUT_WHY) || reason.ends_with(SET_ASIDE_WHY) {
+            Self::LostContext
+        } else if reason.ends_with(HUNG_WHY) {
+            Self::Hung
+        } else {
+            Self::Compile
+        }
+    }
+
+    /// The sentence a skipped cue's notice and log carry after the colon.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Compile => "its scene failed to compile",
+            Self::LostContext => {
+                "its scene was set aside after the graphics context was lost while it was \
+                 being prepared"
+            }
+            Self::Hung => "its scene hung the GPU in an earlier run",
+        }
+    }
+}
+
+/// What a set-aside scene's cue says, after the scene's name (D1060).
+const SET_ASIDE_WHY: &str = "set aside after the graphics context was lost while it was being prepared; the show goes on with the next cue";
+
+/// What a scene an earlier Strobe froze on says, after its name (R-07).
+const HUNG_WHY: &str =
+    "hung the GPU in an earlier run and was skipped; the show goes on with the next cue";
 
 /// Why a cue is skipped when its scene was left out for the run (D1113). It
 /// says what the driver said and does not say that the scene is at fault or
@@ -259,6 +383,12 @@ const LEFT_OUT_WHY: &str = "the graphics context was lost twice while it was bei
 /// left out for the run (D1113) and not of a scene that failed.
 pub fn is_left_out_reason(reason: &str) -> bool {
     reason.ends_with(LEFT_OUT_WHY)
+}
+
+/// Whether a cue's failure text is a compile failure and nothing else: a
+/// set-aside, left-out or hung scene is not one.
+pub fn is_compile_failure(reason: &str) -> bool {
+    SkipKind::of(reason) == SkipKind::Compile
 }
 
 /// The session being warmed.
@@ -468,10 +598,14 @@ impl Show {
             .map(|resolved| match resolved {
                 // A scene an earlier Strobe froze on is skipped, so the show
                 // goes on with the next cue (R-07, D983).
-                Ok(found) if strobe_diag::restart::is_quarantined(&found.name) => Err(format!(
-                    "{} hung the GPU and was skipped; the show goes on with the next cue",
-                    found.name
-                )),
+                // After a lost context while it was prepared (D1060) it did not
+                // hang anything, so it does not say it did.
+                Ok(found) if strobe_diag::restart::is_set_aside(&found.name) => {
+                    Err(format!("{} was {SET_ASIDE_WHY}", found.name))
+                }
+                Ok(found) if strobe_diag::restart::is_quarantined(&found.name) => {
+                    Err(format!("{} {HUNG_WHY}", found.name))
+                }
                 // A scene the context was lost around twice, with the driver
                 // saying another program caused it (D1113): nobody's fault,
                 // so the wording blames neither the scene nor its compile.
@@ -587,6 +721,30 @@ impl Show {
             total: self.total_steps,
             failed: scenes.failed,
         }
+    }
+
+    /// How the playlist's scenes came out: compiled, failed to compile, set
+    /// aside after a lost context, or skipped for an earlier hang.
+    pub fn tally(&self) -> Tally {
+        let mut tally = Tally {
+            total: self.cache.len(),
+            ..Tally::default()
+        };
+        for slot in 0..self.cache.len() {
+            let Some(reason) = self
+                .cache
+                .scene(slot)
+                .and_then(|scene| self.cache.failure(scene))
+            else {
+                continue;
+            };
+            match SkipKind::of(reason) {
+                SkipKind::Compile => tally.failed += 1,
+                SkipKind::LostContext => tally.lost_context += 1,
+                SkipKind::Hung => tally.hung += 1,
+            }
+        }
+        tally
     }
 
     /// Why cue `index` cannot play, if its scene failed.
@@ -1041,14 +1199,11 @@ impl Show {
         if let Err(error) = env.compositor.resize(env.full_size) {
             log::warn!("playlist: could not size the compositor: {error}");
         }
-        let progress = self.cache.progress();
-        self.notice = unplayable_notice(&self.playlist.name, progress.total, progress.failed);
+        let tally = self.tally();
+        self.notice = unplayable_notice(&self.playlist.name, tally);
         log::info!(
-            "playlist \"{}\": {} scene(s) compiled, {} failed; shader compiles from here on are counted ({} so far)",
-            self.playlist.name,
-            progress.total - progress.failed,
-            progress.failed,
-            self.compiles_baseline
+            "{}",
+            tally.summary(&self.playlist.name, self.compiles_baseline)
         );
         let resume = self.resume_in.take();
         let outcome = start::plan(
@@ -1392,13 +1547,10 @@ impl Show {
             ClockEvent::WarmUp { index } => self.warm_up(index, env),
             ClockEvent::CueSkipped { index, reason } => {
                 let why = match reason {
-                    SkipReason::SceneFailed
-                        if self.cue_failure(index).is_some_and(is_left_out_reason) =>
-                    {
-                        "the graphics context was lost twice while its scene was being prepared, \
-                         so the scene is left out for this run, without blame"
-                    }
-                    SkipReason::SceneFailed => "its scene failed to compile",
+                    SkipReason::SceneFailed => self
+                        .cue_failure(index)
+                        .map_or(SkipKind::Compile, SkipKind::of)
+                        .why(),
                 };
                 log::warn!(
                     "playlist: cue {} ({}) skipped: {why}",
@@ -1418,16 +1570,15 @@ impl Show {
                     // The file stays a few seconds, so Previous after a
                     // stray Next can take it back (P-14).
                     self.end_grace.arm();
-                    let progress = self.cache.progress();
+                    let tally = self.tally();
                     report.notice = Some(
-                        unplayable_notice(&self.playlist.name, progress.total, progress.failed)
-                            .unwrap_or_else(|| Notice {
-                                warning: false,
-                                text: format!(
-                                    "\"{}\" has ended. The last scene stays up.",
-                                    self.playlist.name
-                                ),
-                            }),
+                        unplayable_notice(&self.playlist.name, tally).unwrap_or_else(|| Notice {
+                            warning: false,
+                            text: format!(
+                                "\"{}\" has ended. The last scene stays up.",
+                                self.playlist.name
+                            ),
+                        }),
                     );
                 }
             }
@@ -1997,17 +2148,98 @@ mod tests {
             skipped.text
         );
         assert!(
-            unplayable_notice("tonight", 3, 2).is_none(),
+            unplayable_notice("tonight", tally(3, 2, 0, 0)).is_none(),
             "one good scene is a show"
         );
         assert!(
-            unplayable_notice("tonight", 0, 0).is_none(),
+            unplayable_notice("tonight", tally(0, 0, 0, 0)).is_none(),
             "an empty playlist is not a failure"
         );
-        let none = unplayable_notice("tonight", 3, 3);
+        let none = unplayable_notice("tonight", tally(3, 3, 0, 0));
         assert!(
             none.is_some_and(|n| n.warning && n.text.contains("Nothing in")),
             "every scene failed"
+        );
+    }
+
+    fn tally(total: usize, failed: usize, lost_context: usize, hung: usize) -> Tally {
+        Tally {
+            total,
+            failed,
+            lost_context,
+            hung,
+        }
+    }
+
+    #[test]
+    fn a_scene_set_aside_after_a_lost_context_says_it_compiled_and_is_counted_apart() {
+        const ASIDE: &str = "show-set-aside-unit-test-a";
+        const HUNG: &str = "show-set-aside-unit-test-b";
+        const OTHER: &str = "show-set-aside-unit-test-c";
+        strobe_diag::restart::quarantine_after_lost_context(ASIDE);
+        strobe_diag::restart::quarantine(HUNG);
+        let show = show_of(&[ASIDE, HUNG, OTHER]);
+        let aside = show.cue_failure(0).unwrap_or_default();
+        assert!(
+            aside.contains(ASIDE) && aside.contains("set aside") && aside.contains("lost"),
+            "the set-aside cue says what happened: {aside}"
+        );
+        assert!(
+            !aside.contains("hung") && !aside.contains("failed to compile"),
+            "and neither blames a hang nor a compile: {aside}"
+        );
+        assert_eq!(SkipKind::of(aside), SkipKind::LostContext, "classified");
+        assert!(!is_compile_failure(aside), "not a compile failure");
+        let hung = show.cue_failure(1).unwrap_or_default();
+        assert!(
+            hung.contains("hung the GPU in an earlier run"),
+            "a real hang from an earlier run keeps its wording: {hung}"
+        );
+        assert_eq!(SkipKind::of(hung), SkipKind::Hung, "classified");
+        assert_eq!(
+            SkipKind::of("main.glsl:3: unknown identifier"),
+            SkipKind::Compile,
+            "a compile error stays one"
+        );
+        assert!(
+            SkipKind::LostContext.why().contains("set aside")
+                && !SkipKind::LostContext.why().contains("compile"),
+            "the cue notice: {}",
+            SkipKind::LostContext.why()
+        );
+        let counted = show.tally();
+        assert_eq!(
+            (counted.lost_context, counted.hung, counted.failed),
+            (1, 1, 0),
+            "each reason is counted on its own"
+        );
+        assert_eq!(counted.compiled(), 1, "the other scene compiled and plays");
+    }
+
+    #[test]
+    fn the_summary_counts_a_set_aside_scene_apart_from_a_failed_one() {
+        let line = tally(4, 0, 1, 0).summary("tonight", 7);
+        assert!(
+            line.contains("3 scene(s) compiled")
+                && line.contains("0 failed to compile")
+                && line.contains("1 set aside after a lost context"),
+            "the log line: {line}"
+        );
+        let all = unplayable_notice("tonight", tally(2, 0, 2, 0)).map(|n| n.text);
+        assert!(
+            all.as_deref().is_some_and(
+                |text| text.contains("set aside") && !text.contains("failed to compile")
+            ),
+            "every scene set aside is not a compile failure: {all:?}"
+        );
+        let mixed = unplayable_notice("tonight", tally(3, 1, 1, 1)).map(|n| n.text);
+        assert!(
+            mixed
+                .as_deref()
+                .is_some_and(|text| text.contains("1 failed to compile")
+                    && text.contains("set aside")
+                    && text.contains("hung")),
+            "each reason has its count: {mixed:?}"
         );
     }
 

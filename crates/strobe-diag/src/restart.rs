@@ -79,6 +79,12 @@ pub const REPLACES_ENV: &str = "STROBE_REPLACES_PID";
 /// the command line, the last session or a playlist cue (D983).
 pub const QUARANTINE_ENV: &str = "STROBE_QUARANTINE";
 
+/// Of the quarantined scenes, the ones set aside after a lost graphics
+/// context while they were prepared (D1060), comma-separated. The others
+/// were frozen on, which is a hang. A replacement is told which is which, so
+/// its words stay true.
+pub const SET_ASIDE_ENV: &str = "STROBE_SET_ASIDE";
+
 /// Set to `1` on a replacement: the reset that ended its predecessor was
 /// confirmed, so a freeze soon after the start stands on that
 /// confirmation ([`STANDING_WINDOW`]).
@@ -328,6 +334,7 @@ impl World for System {
             .env(REPLACES_ENV, std::process::id().to_string())
             .env(PREV_RESET_ENV, "1")
             .env(QUARANTINE_ENV, quarantine.join(","))
+            .env(SET_ASIDE_ENV, set_aside().join(","))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -404,6 +411,45 @@ pub fn quarantine(name: &str) {
     if !blamed.iter().any(|scene| scene == name) {
         blamed.push(name.to_string());
     }
+}
+
+/// Scenes this process set aside after a lost context while it prepared them.
+static SET_ASIDE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Quarantines `name` ([`quarantine`]) because the graphics context was lost
+/// while it was being prepared: it did not hang the GPU, so
+/// the words about it say so ([`is_set_aside`]).
+pub fn quarantine_after_lost_context(name: &str) {
+    quarantine(name);
+    let mut aside = SET_ASIDE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !aside.iter().any(|scene| scene == name) {
+        aside.push(name.to_string());
+    }
+}
+
+/// The quarantined scenes that were set aside after a lost context, from
+/// this process and from the ones before it.
+pub fn set_aside() -> Vec<String> {
+    let mut scenes: Vec<String> = std::env::var(SET_ASIDE_ENV)
+        .map(|text| parse_scene_list(&text))
+        .unwrap_or_default();
+    let aside = SET_ASIDE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for scene in aside.iter() {
+        if !scenes.contains(scene) {
+            scenes.push(scene.clone());
+        }
+    }
+    scenes
+}
+
+/// Whether `name` is quarantined after a lost context and not for a hang:
+/// "hung the GPU" is true only of a quarantined scene this is not.
+pub fn is_set_aside(name: &str) -> bool {
+    is_quarantined(name) && set_aside().iter().any(|scene| scene == name)
 }
 
 /// The scenes this process must not prepare or put in a show: those an
@@ -616,6 +662,21 @@ mod tests {
             1,
             "named once, so the replacement's list has it once"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_quarantined_after_a_lost_context_is_not_taken_for_a_hang() -> Result<()> {
+        const ASIDE: &str = "restart-unit-test-set-aside";
+        const HUNG: &str = "restart-unit-test-hung";
+        quarantine_after_lost_context(ASIDE);
+        quarantine(HUNG);
+        assert!(
+            is_quarantined(ASIDE) && is_quarantined(HUNG),
+            "both quarantined"
+        );
+        assert!(is_set_aside(ASIDE), "set aside after a lost context");
+        assert!(!is_set_aside(HUNG), "a scene frozen on is a hang, not that");
         Ok(())
     }
 
