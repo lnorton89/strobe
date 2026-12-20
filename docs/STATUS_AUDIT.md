@@ -1277,8 +1277,12 @@ here.
   matching; the 22-scene playlist run and the 30-minute soak logs carry the
   `system:`, `hitch:` and memory fields (working set 216 MiB, private 120 MiB
   flat, handles 682 to 672).
-- [ ] Cue keys after a click (U-13): a real mouse on a real window; the
-  headless test passes with and without the fix.
+- [x] Cue keys after a click (U-13, D1090, 2026-12-20, LIGHTNING): a real window
+  driven by window messages to its own handle (the physical mouse was not
+  moved): a click on a button, a tap or drag on a value bar and a click on a
+  card left Right, Left and Space with the cue commands, with and without
+  `surrender_pointer_focus`; Tab then Right kept the key and showed the hint;
+  Esc gave the keys back without closing the view. Not shown: the deck fader.
 - [x] Diagnose probes (R-14, D955, #285): master's Windows `package` step
   reported `strobe --diagnose` still running after 60 s on the runs for #277
   and #280 (50443089488, 50444101500): a probe's leftover process held its

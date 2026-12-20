@@ -5324,6 +5324,155 @@ fn the_arrows_in_a_text_field_show_no_hint() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn space_and_letters_typed_into_the_search_show_no_hint() -> Result<()> {
+    // D1090: typing is not a swallowed show key.
+    let frames = vec![
+        vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+        Vec::new(),
+        vec![press(egui::Key::Space, egui::Modifiers::NONE)],
+        vec![press(egui::Key::A, egui::Modifiers::NONE)],
+        vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+        Vec::new(),
+    ];
+    let drawn = draw_events(BASE, (1440.0, 900.0), frames)?;
+    assert!(
+        texts(&drawn)
+            .iter()
+            .all(|(_, line, _)| !line.contains(KEY_HINT)),
+        "no hint for a space or a letter in the search: {:?}",
+        texts(&drawn)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_hint_ends_with_esc_and_never_moves_blackout() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let tab = || vec![press(egui::Key::Tab, egui::Modifiers::NONE)];
+    let right = || vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)];
+    let quiet = draw_events(BASE, size, vec![Vec::new(), Vec::new(), tab(), Vec::new()])?;
+    let said = draw_events(
+        BASE,
+        size,
+        vec![
+            Vec::new(),
+            Vec::new(),
+            tab(),
+            Vec::new(),
+            right(),
+            Vec::new(),
+        ],
+    )?;
+    assert!(
+        texts(&said).iter().any(|(_, l, _)| l.contains(KEY_HINT)),
+        "set up: the hint is up after Tab and Right"
+    );
+    let blackout = |drawn: &Drawn| {
+        texts(drawn)
+            .into_iter()
+            .find(|(_, line, _)| line == "BLACKOUT")
+            .map(|(_, _, rect)| rect)
+    };
+    assert_eq!(
+        blackout(&said),
+        blackout(&quiet),
+        "BLACKOUT is where it was while the hint is up"
+    );
+    // Right again, then Esc: the focus goes and so does the hint.
+    let mut frames = vec![
+        Vec::new(),
+        Vec::new(),
+        tab(),
+        Vec::new(),
+        right(),
+        Vec::new(),
+    ];
+    frames.push(right());
+    frames.push(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
+    frames.push(Vec::new());
+    frames.push(Vec::new());
+    let ended = draw_events(BASE, size, frames)?;
+    assert!(
+        texts(&ended).iter().all(|(_, l, _)| !l.contains(KEY_HINT)),
+        "Esc gives the keys back and the hint with them: {:?}",
+        texts(&ended)
+    );
+    assert!(
+        !said.all_actions.contains(&Action::NextScene)
+            && !ended.all_actions.contains(&Action::NextScene),
+        "a kept key ran nothing"
+    );
+    Ok(())
+}
+
+#[test]
+fn esc_that_takes_a_widgets_focus_does_not_also_close_the_view() -> Result<()> {
+    // D1090: Esc is the way the hint names to get the show's keys back, so it
+    // must only do that. With nothing focused it still goes back.
+    let scenario = Scenario {
+        panes: CONTROLS,
+        ..BASE
+    };
+    let size = (1440.0, 900.0);
+    let esc = || vec![press(egui::Key::Escape, egui::Modifiers::NONE)];
+    let tab = || vec![press(egui::Key::Tab, egui::Modifiers::NONE)];
+    let plain = draw_events(
+        scenario,
+        size,
+        vec![Vec::new(), Vec::new(), esc(), Vec::new()],
+    )?;
+    assert_ne!(
+        plain.main,
+        Some(Pane::Controls),
+        "set up: Esc with nothing focused closes the Controls view"
+    );
+    let focused = draw_events(
+        scenario,
+        size,
+        vec![
+            Vec::new(),
+            Vec::new(),
+            tab(),
+            Vec::new(),
+            esc(),
+            Vec::new(),
+            Vec::new(),
+        ],
+    )?;
+    assert_eq!(
+        focused.main,
+        Some(Pane::Controls),
+        "Esc that let go of a focused widget leaves the view alone"
+    );
+    let again = draw_events(
+        scenario,
+        size,
+        vec![
+            Vec::new(),
+            Vec::new(),
+            tab(),
+            Vec::new(),
+            esc(),
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            esc(),
+            Vec::new(),
+        ],
+    )?;
+    assert_ne!(
+        again.main,
+        Some(Pane::Controls),
+        "a second Esc, with nothing focused, goes back"
+    );
+    Ok(())
+}
+
 /// Whether any line of text drawn in the last frame reads `line`.
 fn says(drawn: &Drawn, line: &str) -> bool {
     texts(drawn).iter().any(|(_, text, _)| text == line)
@@ -5921,6 +6070,30 @@ fn layout_pictures_when_asked() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// The swallowed-key hint as it is drawn, for the pull request (U-13,
+/// D1090): Tab onto a control, then Right. Writes `key-hint.png` to the
+/// folder `STROBE_UI_SHOTS` names; without the variable it does nothing.
+#[test]
+fn the_swallowed_key_hint_picture_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let size = (1366.0, 768.0);
+    let mut frames = vec![Vec::new(); 3];
+    frames.push(vec![press(egui::Key::Tab, egui::Modifiers::NONE)]);
+    frames.push(Vec::new());
+    frames.push(vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)]);
+    frames.extend(vec![Vec::new(); 12]);
+    let scenario = Scenario {
+        panes: CONTROLS,
+        long_scene: true,
+        ..BASE
+    };
+    let mut drawn = draw_events(scenario, size, frames)?;
+    shoot(&mut drawn, size, &PathBuf::from(dir).join("key-hint.png"))?;
     Ok(())
 }
 
