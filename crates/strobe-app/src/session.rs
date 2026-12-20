@@ -213,6 +213,39 @@ fn transition_seed() -> u64 {
         })
 }
 
+/// A scene's presets by name, and a line for each file that could not be read.
+type ReadPresets = (Vec<(String, Preset)>, Vec<String>);
+
+/// A scene's files read from disk and parsed, with its presets: everything
+/// [`Session::begin`] needs from the disk, so a prerender can read it on a
+/// worker while the frame thread keeps drawing (G-15, D1122). The frame
+/// thread then calls [`Session::begin_read`], which touches no file.
+#[derive(Debug)]
+pub struct SceneRead {
+    scene: SceneFolder,
+    /// The scene's presets and what could not be read of them, when they
+    /// were read with the files; `None` leaves [`Session::assemble`] to
+    /// read them.
+    presets: Option<ReadPresets>,
+    /// What the read took, in milliseconds, for the load's log line.
+    took_ms: f64,
+}
+
+impl SceneRead {
+    /// Reads and validates the scene in `dir`, and with `presets` its
+    /// presets too. Reads files and nothing else: any thread may call it.
+    pub fn read(dir: &Path, presets: bool) -> Result<Self, LoadError> {
+        let t0 = std::time::Instant::now();
+        let scene = SceneFolder::load(dir)?;
+        let presets = presets.then(|| preset::load_all(dir));
+        Ok(Self {
+            scene,
+            presets,
+            took_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+}
+
 /// A scene being loaded, its shaders still with the driver (D555), from
 /// [`Session::begin`]. Its script has started and run its first frame.
 #[derive(Debug)]
@@ -226,6 +259,8 @@ pub struct PendingSession {
     script: Option<ScriptRun>,
     start: f32,
     player: PendingPlayer,
+    /// Presets read ahead of the finish ([`SceneRead`]).
+    presets: Option<ReadPresets>,
 }
 
 impl PendingSession {
@@ -378,19 +413,44 @@ impl Session {
         start: f32,
         audio: &mut AudioInput,
     ) -> Result<PendingSession, LoadError> {
+        let read = SceneRead::read(dir, false)?;
+        Self::begin_read(gl, caps, read, dir, name, render_size, start, audio)
+    }
+
+    /// [`Self::begin`] for a scene already read ([`SceneRead::read`], on
+    /// any thread): this does no file read of its own, so a frame that
+    /// calls it pays for the script and the hand-over to the driver and
+    /// not for the disk (G-15, D1122).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "begin's arguments and the scene it already read"
+    )]
+    pub fn begin_read(
+        gl: &Gl,
+        caps: &Caps,
+        read: SceneRead,
+        dir: &Path,
+        name: &str,
+        render_size: [i32; 2],
+        start: f32,
+        audio: &mut AudioInput,
+    ) -> Result<PendingSession, LoadError> {
         let t0 = std::time::Instant::now();
-        let scene = SceneFolder::load(dir)?;
+        let SceneRead {
+            scene,
+            presets,
+            took_ms: read_ms,
+        } = read;
         let mut controls = ControlBank::new(scene.def.controls.clone())?;
         let mut meta = strobe_scene::meta::bank()?;
         let transitions = Transitions::new(&scene.def, transition_seed());
-        let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         let mut script = scene.script.as_deref().and_then(|source| {
             ScriptRun::start(source, name, &controls, &meta)
                 .map_err(|error| failure::report(failures::script_load(name, &error)))
                 .ok()
         });
-        let started_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let started_ms = t0.elapsed().as_secs_f64() * 1000.0 + read_ms;
         // The script's first frame comes before the player, so the uniforms
         // it creates are known when the shaders are compiled.
         if let Some(run) = script.as_mut() {
@@ -407,7 +467,7 @@ impl Session {
                 &mut meta,
             );
         }
-        let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0 + read_ms;
         let extras = script.as_ref().map_or_else(Vec::new, |run| {
             script::usable_extras(&scene.def, extras_of(run.uniforms()))
         });
@@ -420,7 +480,7 @@ impl Session {
             "{name}: begin: read {read_ms:.1} ms, script start {:.1} ms, script first frame {:.1} ms, shaders handed over {:.1} ms",
             started_ms - read_ms,
             first_frame_ms - started_ms,
-            t0.elapsed().as_secs_f64() * 1000.0 - first_frame_ms
+            t0.elapsed().as_secs_f64() * 1000.0 + read_ms - first_frame_ms
         );
         Ok(PendingSession {
             name: name.to_string(),
@@ -432,6 +492,7 @@ impl Session {
             script,
             start,
             player,
+            presets,
         })
     }
 
@@ -447,6 +508,7 @@ impl Session {
             mut script,
             start,
             player,
+            presets: read_presets,
         } = pending;
         let name = name.as_str();
         let dir = dir.as_path();
@@ -506,7 +568,7 @@ impl Session {
             });
         session.send_script_uniforms();
         let uniforms_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let (presets, problems) = preset::load_all(dir);
+        let (presets, problems) = read_presets.unwrap_or_else(|| preset::load_all(dir));
         for problem in problems {
             log::warn!("{name}: preset: {problem}");
         }
