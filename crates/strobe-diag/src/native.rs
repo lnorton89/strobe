@@ -2,7 +2,8 @@
 // Module:       strobe_diag::native
 // Description:  The only unsafe code in strobe-diag: leaf wrappers for the
 //               crash handler's callback object, Windows' power request and
-//               its animation setting, and the error mode of a helper.
+//               its animation setting, the priority of the calling thread,
+//               and the error mode of a helper.
 //
 // Dependencies: crash-handler; windows-sys (Windows)
 // ============================================================================
@@ -65,6 +66,27 @@ pub(crate) fn set_thread_execution_state(flags: u32) -> u32 {
     // a 0 return, which the caller checks. It changes only this thread's
     // power request, which the system drops when the thread exits.
     unsafe { windows_sys::Win32::System::Power::SetThreadExecutionState(flags) }
+}
+
+/// `GetCurrentThread()`: a pseudo-handle for the calling thread, valid only
+/// on it and needing no `CloseHandle`.
+#[cfg(windows)]
+fn current_thread() -> *mut core::ffi::c_void {
+    // SAFETY: the function takes no arguments and returns a pseudo-handle
+    // that always means the calling thread; it cannot fail.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThread() }
+}
+
+/// `SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)`:
+/// whether Windows accepted the change for the calling thread.
+#[cfg(windows)]
+pub(crate) fn lower_current_thread_priority() -> bool {
+    use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+    let thread = current_thread();
+    // SAFETY: `thread` is the calling thread's pseudo-handle, which has the
+    // access `SetThreadPriority` needs; the priority is a documented constant.
+    // A refusal is a 0 return, which the caller reads.
+    unsafe { SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL) != 0 }
 }
 
 /// `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`: whether Windows'

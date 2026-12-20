@@ -1488,6 +1488,71 @@ once. On the RX 580 (native, 1920x1080) ten banded runs had no frame over
 frame (260 to 405 ms, `pictures pending at finish: true`, in `finish`), as
 expected. The T480's spike is not reproduced here; its trace is owed.
 
+### Where the T480's frame-0 stall is not (G-10)
+
+The T480's trace (10 native runs) put the 505 ms in `glFinish` on frame 0 of
+two banded runs, before any staging call (the line says `stage -`), which is
+why those lines have no join, alloc or band entries: staging had not run, and
+the trace is not broken. The third spike was in the all-in-`finish` path
+(`finish` 27 ms, `glFinish` 490 ms), which is its upload draining as on the
+RX 580 (250 to 400 ms there) and expected. So the frame-0 stall is something
+queued before the loop: `--picture-load` now times, with a `glFinish` after each,
+`ScenePlayer::begin` for a scene with no picture (the program link alone) and
+for the picture scene, and prints them as the "set-up" line of each run. If
+the stall moves into a set-up figure, it is the driver's link or storage; if
+it stays on frame 0 with set-up near zero, it is not ours to queue (a clock
+state change: the spikes came with the 1.33 ms steady median, the slower GPU
+clock). RX 580: set-up is 0.6 to 15 ms with `glFinish` after it 0.0 ms.
+
+### Is the decode the 500 ms? (G-10)
+
+The T480 still stalled on frame 0 (478 to 516 ms in `glFinish`, nothing
+staged, set-up clean) in 6 of 20 native load passes and never on ANGLE. The
+lead hypothesis is that the decoder, started right after `begin`, starves the
+driver's worker thread on a 4-core laptop. Checked: nothing here is
+multi-threaded (`Cargo.lock` has no `rayon`; the `image` crate's JPEG and PNG
+decoders and the mip cut run on the one decoder thread). Two switches test it:
+`--decode-low-priority` runs the decoder at below-normal Windows thread
+priority (`strobe_diag::threads::lower_current_priority`, one unsafe leaf in
+`native.rs`; the app now does this for every scene's decoder), and
+`--decode-delay N` makes the decoder wait N frames before it starts. If the
+frame-0 stall moves with the delay, the decode causes it; if low priority
+removes it, the cause is CPU contention; if neither changes it, it is not the
+decoder and the stall is the driver's own.
+
+### Frame 0 on the swap, and a warm-up (G-10)
+
+T480 results on the decoder switches (10 native runs each): plain 3 of 10
+spiked, `--decode-low-priority` 5 of 10, `--decode-delay 30` 6 of 10 with the
+stall still on frame 0. So it is neither CPU contention nor the decode start: it
+is the Intel native driver's deferred first-use work, about 480 to 530 ms, all in
+`glFinish`, never on ANGLE. A second instance in the all-in-`finish` path: the
+frame after the whole upload (the new texture's first use) sometimes waits
+about 500 ms after a 27 to 29 ms `finish`. The low-priority decoder stays: it
+shows no benefit and no harm in these counts (5 against 3 of 10 is inside the
+spread of 10 runs), it only gives the cores to the frame loop and the driver, and
+nothing else changes.
+
+Two more switches for the T480 to run, `--picture-load --context window`:
+
+- `--present` ends each frame with the window's swap and no `glFinish`
+  (`offscreen::run_window_presenting`), the app's real frame path, timed
+  frame to frame; `--picture-load` also draws the new scene for 30 frames after
+  the load, so the first use of the picture is a frame of its own ("The new
+  scene's first 30 frames after the load: longest ...").
+- `--warm-up` draws a 1x1 scene after `begin` and reads a pixel back, and draws one
+  frame of the new scene right after `finish`, each timed apart in the set-up
+  line, to see whether the driver's deferred work moves there. If it does, the
+  stall cannot be kept off the render thread (the driver does it on the
+  context's own thread); it can only be moved to a moment that costs less,
+  such as the load's first frame behind the playing scene.
+
+RX 580 (native, 1920x1080): `--present` ends the same runs with no band frame
+over 8 ms (a frame is 0.07 to 0.20 ms with no drain); the banded run once showed
+a 109 ms frame on the new scene's second frame (the first use of the new scene,
+not seen in the other two); `--warm-up` moves the new scene's first-use cost into
+a "warm frame" of 17.8 ms. The T480 figures are owed.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and
