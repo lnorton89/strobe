@@ -131,8 +131,11 @@ vec4 clockPass() {
 
 // ----------------------------------------------------------------- the field
 
-vec4 gB[NB];        // body centre and radius
-vec4 gD[ND];        // droplet centre and radius
+// The ten spheres as plain variables, not arrays: Intel's GL compiler puts a
+// global array in scratch memory, and filling and reading these two cost the
+// UHD 620 about 40 ms a frame before a single step was marched (D1085).
+vec4 gB0, gB1, gB2, gB3;                 // body centre and radius
+vec4 gD0, gD1, gD2, gD3, gD4, gD5;       // droplet centre and radius
 int gNd;            // droplets in play
 float gSph;         // 0 loose blobs, 1 one perfect sphere
 float gRh;          // radius of that sphere
@@ -156,12 +159,17 @@ float smin(float a, float b, float k) {
 }
 
 float map(vec3 p) {
-    float d = length(p - gB[0].xyz) - gB[0].w;
-    for (int j = 1; j < NB; j++) {
-        d = smin(d, length(p - gB[j].xyz) - gB[j].w, 0.34);
-    }
-    for (int j = 0; j < ND; j++) {
-        if (j < gNd) { d = smin(d, length(p - gD[j].xyz) - gD[j].w, 0.11); }
+    float d = length(p - gB0.xyz) - gB0.w;
+    d = smin(d, length(p - gB1.xyz) - gB1.w, 0.34);
+    d = smin(d, length(p - gB2.xyz) - gB2.w, 0.34);
+    d = smin(d, length(p - gB3.xyz) - gB3.w, 0.34);
+    d = smin(d, length(p - gD0.xyz) - gD0.w, 0.11);
+    d = smin(d, length(p - gD1.xyz) - gD1.w, 0.11);
+    if (gNd > 2) {
+        d = smin(d, length(p - gD2.xyz) - gD2.w, 0.11);
+        d = smin(d, length(p - gD3.xyz) - gD3.w, 0.11);
+        d = smin(d, length(p - gD4.xyz) - gD4.w, 0.11);
+        d = smin(d, length(p - gD5.xyz) - gD5.w, 0.11);
     }
     d = mix(d, length(p) - gRh, gSph);
     if (quality < 0.3) { return d; }
@@ -183,10 +191,20 @@ float lbox(vec2 ae, vec2 c, vec2 hb, float ang, float rad, float w) {
     return m * (0.30 + 0.70 * smoothstep(0.0, 0.32, -sd));
 }
 
+// A loop start the compiler cannot see is zero, so it keeps the loop rolled
+// and inlines map() once per loop instead of once per tap (D1086).
+int zeroLoop() {
+    return int(min(TIME, 0.0));
+}
+
+// The tetrahedral normal: taps (1,-1,-1), (-1,-1,1), (-1,1,-1), (1,1,1).
 vec3 surfNormal(vec3 p, float e) {
-    vec2 k = vec2(1.0, -1.0);
-    return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e)
-                   + k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
+    vec3 n = vec3(0.0);
+    for (int i = zeroLoop(); i < 4; i++) {
+        vec3 k = 2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0;
+        n += k * map(p + k * e);
+    }
+    return normalize(n);
 }
 
 vec3 studio(vec3 d, float w) {
@@ -252,6 +270,29 @@ void palettes(float sel, float hold) {
     gFill *= k;
 }
 
+// Widens [tIn, tOut] to the ray's span through sphere s4 inflated by reach.
+void bound(vec4 s4, float reach, vec3 ro, vec3 rd, inout float tIn, inout float tOut) {
+    float rad = s4.w + reach + gAmp * 2.0;
+    vec3 oc = s4.xyz - ro;
+    float bb = dot(oc, rd);
+    float dd = bb * bb - dot(oc, oc) + rad * rad;
+    if (dd > 0.0 && s4.w > 0.001) {
+        float sq = sqrt(dd);
+        tIn = min(tIn, bb - sq);
+        tOut = max(tOut, bb + sq);
+    }
+}
+
+// 1 when the ray, past the hit at ts, still passes through sphere s4 (a body
+// behind this rim), else 0.
+float behind(vec4 s4, vec3 ro, vec3 rd, vec3 p, float ts) {
+    vec3 oc = s4.xyz - ro;
+    float bb = dot(oc, rd);
+    float rr = s4.w + 0.03;
+    float dd = bb * bb - dot(oc, oc) + rr * rr;
+    return (s4.w > 0.001 && dd > 0.0 && bb + sqrt(dd) > ts + 0.02 && length(p - s4.xyz) > rr + 0.01) ? 1.0 : 0.0;
+}
+
 vec4 panel() {
     vec4 c0 = texelFetch(clock, ivec2(0, 0), 0);
     vec4 c2 = texelFetch(clock, ivec2(2, 0), 0);
@@ -276,8 +317,16 @@ vec4 panel() {
     gW1 = normalize(vec3(0.8, 0.35, 0.5));
     gW2 = normalize(vec3(-0.4, 0.2, 0.9));
     gNd = quality > 0.5 ? ND : 2;
-    for (int j = 0; j < NB; j++) { gB[j] = texelFetch(clock, ivec2(3 + j, 0), 0); }
-    for (int j = 0; j < ND; j++) { gD[j] = texelFetch(clock, ivec2(3 + NB + j, 0), 0); }
+    gB0 = texelFetch(clock, ivec2(3, 0), 0);
+    gB1 = texelFetch(clock, ivec2(4, 0), 0);
+    gB2 = texelFetch(clock, ivec2(5, 0), 0);
+    gB3 = texelFetch(clock, ivec2(6, 0), 0);
+    gD0 = texelFetch(clock, ivec2(7, 0), 0);
+    gD1 = texelFetch(clock, ivec2(8, 0), 0);
+    gD2 = texelFetch(clock, ivec2(9, 0), 0);
+    gD3 = texelFetch(clock, ivec2(10, 0), 0);
+    gD4 = texelFetch(clock, ivec2(11, 0), 0);
+    gD5 = texelFetch(clock, ivec2(12, 0), 0);
 
     vec2 p0 = _uvc;
     float pxAng = 0.56 / RENDERSIZE.y;
@@ -295,19 +344,17 @@ vec4 panel() {
     // body and droplet bound the march, so empty pixels cost nothing.
     float tIn = 1e3;
     float tOut = 0.0;
-    for (int j = 0; j < NB + ND; j++) {
-        if (j >= NB && j - NB >= gNd) { continue; }
-        vec4 s4 = j < NB ? gB[j] : gD[j - NB];
-        float reach = j < NB ? 0.36 : 0.14;
-        float rad = s4.w + reach + gAmp * 2.0;
-        vec3 oc = s4.xyz - ro;
-        float bb = dot(oc, rd);
-        float dd = bb * bb - dot(oc, oc) + rad * rad;
-        if (dd > 0.0 && s4.w > 0.001) {
-            float sq = sqrt(dd);
-            tIn = min(tIn, bb - sq);
-            tOut = max(tOut, bb + sq);
-        }
+    bound(gB0, 0.36, ro, rd, tIn, tOut);
+    bound(gB1, 0.36, ro, rd, tIn, tOut);
+    bound(gB2, 0.36, ro, rd, tIn, tOut);
+    bound(gB3, 0.36, ro, rd, tIn, tOut);
+    bound(gD0, 0.14, ro, rd, tIn, tOut);
+    bound(gD1, 0.14, ro, rd, tIn, tOut);
+    if (gNd > 2) {
+        bound(gD2, 0.14, ro, rd, tIn, tOut);
+        bound(gD3, 0.14, ro, rd, tIn, tOut);
+        bound(gD4, 0.14, ro, rd, tIn, tOut);
+        bound(gD5, 0.14, ro, rd, tIn, tOut);
     }
     if (gSph > 0.5) {
         float bb = dot(-ro, rd);
@@ -373,7 +420,7 @@ vec4 panel() {
             if (quality > 0.3) {
                 float occ = 0.0;
                 float sc = 1.0;
-                for (int q = 0; q < 2; q++) {
+                for (int q = zeroLoop(); q < 2; q++) {
                     float hq = 0.06 + 0.12 * float(q);
                     occ += (hq - map(p + n * hq)) * sc;
                     sc *= 0.6;
@@ -397,14 +444,17 @@ vec4 panel() {
                 // The rim of a body in front of another body is not an edge
                 // against the backdrop: if the ray goes on to pass through
                 // other metal, the pixel is fully covered.
-                for (int j = 0; j < NB + ND; j++) {
-                    if (j >= NB && j - NB >= gNd) { continue; }
-                    vec4 s4 = j < NB ? gB[j] : gD[j - NB];
-                    vec3 oc = s4.xyz - ro;
-                    float bb = dot(oc, rd);
-                    float rr = s4.w + 0.03;
-                    float dd = bb * bb - dot(oc, oc) + rr * rr;
-                    if (s4.w > 0.001 && dd > 0.0 && bb + sqrt(dd) > ts + 0.02 && length(p - s4.xyz) > rr + 0.01) { cv = 1.0; }
+                cv = max(cv, behind(gB0, ro, rd, p, ts));
+                cv = max(cv, behind(gB1, ro, rd, p, ts));
+                cv = max(cv, behind(gB2, ro, rd, p, ts));
+                cv = max(cv, behind(gB3, ro, rd, p, ts));
+                cv = max(cv, behind(gD0, ro, rd, p, ts));
+                cv = max(cv, behind(gD1, ro, rd, p, ts));
+                if (gNd > 2) {
+                    cv = max(cv, behind(gD2, ro, rd, p, ts));
+                    cv = max(cv, behind(gD3, ro, rd, p, ts));
+                    cv = max(cv, behind(gD4, ro, rd, p, ts));
+                    cv = max(cv, behind(gD5, ro, rd, p, ts));
                 }
             }
             col = mix(bg, shaded, cv);
