@@ -2651,6 +2651,12 @@ fn finish_program(
                         message: crate::helper::REFUSED.to_string(),
                     });
                 }
+                Answer::TimedOut => {
+                    return Err(PlayerError::Program {
+                        pass,
+                        message: crate::helper::TIMED_OUT.to_string(),
+                    });
+                }
             };
             match from_helper {
                 Some(program) => program,

@@ -25,10 +25,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
-/// The longest [`Ticket::wait`] blocks. A link takes up to tens of seconds on
-/// a slow driver; a helper that has not answered in this long is stuck, and
-/// the wait gives up (as [`Answer::Failed`]) rather than freeze the show.
-const WAIT_LIMIT: Duration = Duration::from_secs(60);
+/// The longest [`Ticket::wait`] blocks. It is a last resort for a host that
+/// has stopped answering altogether, set well past anything the host itself
+/// allows a job (start-up, delivery and a two-minute link, twice over, D1056),
+/// so the host decides how a slow link ends and the waiter never cuts a
+/// link short and builds the program itself.
+pub const WAIT_LIMIT: Duration = Duration::from_secs(400);
 
 /// One program to link.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +49,10 @@ pub struct Request {
 /// What a load is told when the helper died on its program twice.
 pub const REFUSED: &str = "the graphics driver crashed twice compiling it";
 
+/// What a load is told when the helper was still linking its program after
+/// [`Answer::TimedOut`]'s limit (two minutes) and was ended.
+pub const TIMED_OUT: &str = "it was still compiling after two minutes";
+
 /// How a request went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -59,6 +65,11 @@ pub enum Answer {
     /// the driver): the caller must not build it itself, which would crash
     /// the app, and fails the load instead.
     Refused,
+    /// The helper had the request and was still linking after the host's
+    /// limit (two minutes) and was ended. Nothing crashed, so it is not
+    /// tried again; and it is not built on the frame thread either, which
+    /// would freeze the show for as long. The load fails.
+    TimedOut,
 }
 
 /// A host's link helper.

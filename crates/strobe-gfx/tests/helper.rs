@@ -467,3 +467,33 @@ fn a_program_the_helper_refused_is_not_built_here_and_fails_the_load() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_link_that_never_ended_is_not_built_here_and_fails_the_load() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("timed-out")?;
+        let Some(headless) =
+            main_context(api, &scratch.0, std::rc::Rc::new(Fixed(Answer::TimedOut)))?
+        else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (compiles, links) = (gl.shader_compiles(), gl.program_links());
+        let error = build_and_render(gl, &caps, &folder(GOOD)?)
+            .err()
+            .ok_or_else(|| anyhow!("{api:?}: a timed-out program must not load"))?;
+        assert!(
+            error
+                .to_string()
+                .contains("still compiling after two minutes"),
+            "{api:?}: the load says why, got {error}"
+        );
+        assert_eq!(
+            (gl.shader_compiles(), gl.program_links()),
+            (compiles, links),
+            "{api:?}: nothing was compiled or linked on the frame thread"
+        );
+    }
+    Ok(())
+}
