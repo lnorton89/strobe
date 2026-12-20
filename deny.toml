@@ -18,6 +18,15 @@ ignore = [
     # its own in strobe.exe, and there is no newer release to move to.
     # Cleared when a nokhwa release drops it, or capture moves off nokhwa.
     { id = "RUSTSEC-2024-0436", reason = "paste is a build-time proc-macro of nokhwa's; unmaintained, not vulnerable (D530)" },
+    # zbus_names, zvariant and zvariant_derive, unmaintained as crates of their
+    # own: zbus 6 took them in as modules. Pulled in by accesskit_unix 0.24
+    # (through atspi 0.29), the Linux half of the screen-reader adapter egui-winit
+    # turns on (D999); strobe.exe on Windows has none of them. The newest
+    # accesskit_unix (0.24.2) still asks for atspi 0.29, so there is no update to take.
+    # Cleared when egui-winit takes an accesskit_unix built on zbus 6.
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; Linux-only, through AccessKit; unmaintained, not vulnerable (D999)" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; Linux-only, through AccessKit; unmaintained, not vulnerable (D999)" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; Linux-only, through AccessKit; unmaintained, not vulnerable (D999)" },
 ]
 
 [licenses]
