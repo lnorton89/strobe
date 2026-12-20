@@ -758,14 +758,20 @@ struct Finished {
     scene: String,
     frame: u64,
     at: Instant,
+    /// A fence was queued after its work: it stays a suspect until the GPU
+    /// has finished that work and a healthy status was read after (D1116).
+    fenced: bool,
+    /// The GPU finished the work before its fence.
+    work_done: bool,
 }
 
 /// Which scene the app was preparing, so a lost context is blamed on the work
 /// that was under way and not on the scene that happens to be playing (D1060).
 ///
-/// **The rule (D1115).** When the context is lost the suspects are every scene
-/// prepared since the driver's reset status was last read healthy: normally
-/// one, because the app reads it after each preparation where it can, and
+/// **The rule (D1115, D1116).** When the context is lost the suspects are every
+/// scene prepared since the GPU finished its work and the driver's reset
+/// status was read healthy: normally one, because the app fences each
+/// preparation and reads the status where it can, and
 /// several only when the loss is seen late. One suspect is blamed as below;
 /// several blame nobody ([`Culprits::blame_among`]). The older rule, for one:
 ///
@@ -791,10 +797,6 @@ pub struct Preparing {
     finished: Vec<Finished>,
     /// What the session context says now, so it is written on change only.
     published: Option<String>,
-    /// The driver's reset status can be read after each preparation, so what
-    /// is not read healthy is still a suspect however long ago it ended, and
-    /// the frame and time window does not apply (D1115).
-    readable: bool,
 }
 
 impl Preparing {
@@ -816,21 +818,47 @@ impl Preparing {
             scene: scene.to_string(),
             frame,
             at: now,
+            fenced: false,
+            work_done: false,
         });
     }
 
-    /// The driver's reset status was read after a preparation and said the
-    /// context is fine: what finished before it cannot have caused a loss
-    /// since, so it stops being a suspect. What is still under way stays.
-    pub fn healthy(&mut self) {
-        self.finished.clear();
+    /// A fence was queued after `scene`'s finished work: the scene is a
+    /// suspect until the GPU is done with that work and the status is read
+    /// healthy ([`Self::work_done`], [`Self::healthy`]), however long that
+    /// takes and however few frames go by (D1116). Without one the window of
+    /// [`IN_FLIGHT_FRAMES`] and [`IN_FLIGHT_TIME`] is the bound.
+    pub fn fenced(&mut self, scene: &str) {
+        if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
+            f.fenced = true;
+        }
     }
 
-    /// Says whether the driver's reset status can be read after each
-    /// preparation ([`Self::healthy`]): if so the window of
-    /// [`IN_FLIGHT_FRAMES`] and [`IN_FLIGHT_TIME`] does not forget a scene.
-    pub fn set_readable(&mut self, readable: bool) {
-        self.readable = readable;
+    /// The fence after `scene`'s work signalled: the GPU has finished it.
+    pub fn work_done(&mut self, scene: &str) {
+        if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
+            f.work_done = true;
+        }
+    }
+
+    /// The fence could not say (a lost context): back to the window.
+    pub fn unfence(&mut self, scene: &str) {
+        if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
+            f.fenced = false;
+        }
+    }
+
+    /// The driver's reset status was read and said the context is fine: the
+    /// scenes whose work the GPU has finished stop being suspects. Those
+    /// whose work is still pending stay, and so does what is under way.
+    pub fn healthy(&mut self) {
+        self.finished.retain(|f| !f.work_done);
+    }
+
+    /// Whether any finished scene still waits for its fence.
+    #[must_use]
+    pub fn awaiting_gpu(&self) -> bool {
+        self.finished.iter().any(|f| f.fenced && !f.work_done)
     }
 
     /// Whether `scene`'s preparation for `job` is under way.
@@ -913,7 +941,7 @@ impl Preparing {
             .finished
             .iter()
             .filter(|f| {
-                self.readable
+                f.fenced
                     || (frame.saturating_sub(f.frame) <= IN_FLIGHT_FRAMES
                         && now.saturating_duration_since(f.at) <= IN_FLIGHT_TIME)
             })
@@ -1977,7 +2005,44 @@ mod tests {
     }
 
     #[test]
-    fn where_the_status_can_be_read_no_window_forgets_a_suspect() {
+    fn a_healthy_read_with_the_gpu_still_at_work_keeps_the_suspect_past_the_window() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "03");
+        preparing.end(Job::Playlist, "03", 1, at(0, base));
+        preparing.fenced("03");
+        // The status reads "no error" while the fence is still pending.
+        preparing.healthy();
+        let later = at(0, base) + IN_FLIGHT_TIME * 3;
+        assert_eq!(
+            names(&preparing.suspects(1 + IN_FLIGHT_FRAMES + 50, later)),
+            ["03"],
+            "a hung GPU draws no frames and a healthy read proves nothing yet"
+        );
+    }
+
+    #[test]
+    fn a_scene_is_cleared_when_the_gpu_finished_its_work_and_the_read_is_healthy() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "03");
+        preparing.end(Job::Playlist, "03", 1, at(0, base));
+        preparing.fenced("03");
+        preparing.work_done("03");
+        assert_eq!(
+            names(&preparing.suspects(1, at(1, base))),
+            ["03"],
+            "work done is not yet a healthy read"
+        );
+        preparing.healthy();
+        assert!(
+            preparing.suspects(1, at(1, base)).is_empty(),
+            "done and healthy: cleared"
+        );
+    }
+
+    #[test]
+    fn a_scene_without_a_fence_is_let_go_by_the_old_window() {
         let base = Instant::now();
         let mut preparing = Preparing::default();
         preparing.begin(Job::Playlist, "03");
@@ -1987,13 +2052,36 @@ mod tests {
             preparing
                 .suspects(1 + IN_FLIGHT_FRAMES + 5, later)
                 .is_empty(),
-            "where it cannot be read, an old scene is let go"
+            "where fences or the status are missing the window is the bound"
         );
-        preparing.set_readable(true);
         assert_eq!(
-            names(&preparing.suspects(1 + IN_FLIGHT_FRAMES + 5, later)),
+            names(&preparing.suspects(1, at(5, base))),
             ["03"],
-            "where it can, only a healthy read clears it"
+            "and holds inside it"
+        );
+    }
+
+    #[test]
+    fn the_playing_scene_is_not_blamed_for_a_prepared_scenes_late_reset() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "03");
+        preparing.end(Job::Playlist, "03", 1, at(0, base));
+        preparing.fenced("03");
+        preparing.healthy();
+        // The reset arrives seconds later, with no frames in between.
+        let later = at(0, base) + IN_FLIGHT_TIME * 2;
+        let suspects: Vec<(Job, &str)> = preparing.suspects(1, later);
+        let mut culprits = Culprits::default();
+        let blame =
+            culprits.blame_among(&suspects, Some("aurora"), true, Some(ResetStatus::Guilty));
+        assert!(
+            matches!(&blame, Blame::Prepared { scene, quarantined: true, .. } if scene == "03"),
+            "the prepared scene takes it, not the one playing: {blame:?}"
+        );
+        assert!(
+            !culprits.quarantined("aurora"),
+            "the scene being watched is untouched"
         );
     }
 
@@ -2004,6 +2092,8 @@ mod tests {
         for scene in ["03", "05"] {
             preparing.begin(Job::Playlist, scene);
             preparing.end(Job::Playlist, scene, 10, at(0, base));
+            preparing.fenced(scene);
+            preparing.work_done(scene);
             preparing.healthy();
         }
         preparing.begin(Job::Playlist, "06");
@@ -2014,6 +2104,8 @@ mod tests {
             "what was read healthy is not a suspect any more"
         );
         preparing.begin(Job::Playlist, "07");
+        preparing.fenced("06");
+        preparing.work_done("06");
         preparing.healthy();
         assert_eq!(
             names(&preparing.suspects(10, at(5, base))),

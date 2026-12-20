@@ -774,6 +774,12 @@ struct PendingLoss {
     steps: u32,
 }
 
+/// An injected GPU hang (`STROBE_FAULT` `after<ms>`, D1116).
+struct HungGpu {
+    until: Instant,
+    status: Option<strobe_gfx::gl::ResetStatus>,
+}
+
 /// The scene that was playing when the context was lost.
 struct Resume {
     /// Its index in the library.
@@ -1033,6 +1039,12 @@ struct Running {
     /// A fault injected by `STROBE_FAULT` to land on the next frame, so the
     /// loss is noticed after the scene's preparation call returned.
     pending_loss: Option<PendingLoss>,
+    /// A fence per finished preparation, polled until the GPU is done with
+    /// its work (D1116). Dropped with the context.
+    prep_fences: Vec<(String, strobe_gfx::gl::Fence)>,
+    /// An injected GPU hang: no fence signals until then, and the loss is
+    /// reported when it ends (`after<ms>`, D1116).
+    hung_gpu: Option<HungGpu>,
     /// Where the library's prerender carries on after a recovery: the folder
     /// of the scene that was blamed, whose followers go first (D1060).
     prerender_resume: Option<PathBuf>,
@@ -1488,6 +1500,8 @@ impl Running {
             culprits: crate::recovery::Culprits::default(),
             preparing: Preparing::default(),
             pending_loss: None,
+            prep_fences: Vec::new(),
+            hung_gpu: None,
             prerender_resume: None,
             pending_load: None,
             awake: crate::awake::KeepAwake::default(),
@@ -2020,18 +2034,28 @@ impl Running {
     /// `STROBE_FAULT`: what happens because `scene` begins to be prepared.
     fn preparing_faults(&mut self, scene: &str) {
         if self.pending_loss.is_none()
+            && self.hung_gpu.is_none()
             && let Some(status) = self.faults.lose_while_preparing(scene)
         {
-            // Read right after this scene's preparation, as a driver does
-            // when its status is read after each one; later when several
-            // are prepared before the next read (`late<N>`), which is what
-            // serial preparation removes (D1115).
-            let steps = if self.culprits.one_at_a_time() {
-                1
+            if let Some(after) = self.faults.lose_hang(scene) {
+                // The GPU hangs: nothing signals, and the driver reports the
+                // reset only after `after`, with no frames needed (D1116).
+                self.hung_gpu = Some(HungGpu {
+                    until: Instant::now() + after,
+                    status,
+                });
             } else {
-                self.faults.lose_after(scene)
-            };
-            self.pending_loss = Some(PendingLoss { status, steps });
+                // Read right after this scene's preparation, as a driver
+                // does when its status is read after each one; later when
+                // several are prepared before the next read (`late<N>`),
+                // which is what serial preparation removes (D1115).
+                let steps = if self.culprits.one_at_a_time() {
+                    1
+                } else {
+                    self.faults.lose_after(scene)
+                };
+                self.pending_loss = Some(PendingLoss { status, steps });
+            }
         }
         if strobe_diag::restart::restarts() == 0 && self.faults.freeze_while_preparing(scene) {
             log::error!(
@@ -2048,55 +2072,127 @@ impl Running {
         self.preparing
             .end(job, scene, self.output_frames, Instant::now());
         self.publish_preparing();
-        self.read_reset_status();
+        self.read_reset_status(scene);
     }
 
-    /// Reads the driver's reset status after a scene's preparation, where it
-    /// can be read (a robust context with the function), so that a loss is
-    /// seen at the scene that caused it and, when the context is fine,
-    /// everything prepared so far stops being a suspect (D1115). Not in the
-    /// playing frame path: this runs only where a scene was just prepared.
-    fn read_reset_status(&mut self) {
+    /// After a scene's preparation: queues a fence behind its GPU work and
+    /// reads the driver's reset status, where it can be read (a robust
+    /// context with the function), so that a loss is seen at the scene that
+    /// caused it (D1115). A scene stops being a suspect only when the GPU has
+    /// finished its work and a healthy read followed (D1116), see
+    /// [`Self::poll_preparation`]. Not in the playing frame path: this runs
+    /// only where a scene was just prepared.
+    fn read_reset_status(&mut self, scene: &str) {
         if self.rebuild.is_some() || self.context_dead || self.stack.gfx.gl().is_lost() {
             return;
         }
+        // Behind the scene's work first, so a loss read late still has it
+        // among the suspects, however many frames go by.
+        let fenced = if self.status_readable() {
+            self.stack.gfx.gl().fence().ok()
+        } else {
+            None
+        };
+        if let Some(fence) = fenced {
+            self.preparing.fenced(scene);
+            self.prep_fences.push((scene.to_string(), fence));
+        }
         if let Some(pending) = self.pending_loss.as_mut() {
-            self.preparing.set_readable(true);
             // An injected loss the driver has not reported yet: nothing is
             // cleared meanwhile.
             pending.steps = pending.steps.saturating_sub(1);
             if pending.steps > 0 {
                 return;
             }
-            let status = pending
-                .status
-                .unwrap_or(strobe_gfx::gl::ResetStatus::Unknown);
+            let status = pending.status;
             self.pending_loss = None;
             log::warn!(
                 "{}: injected context loss read after a preparation ({} output frames)",
                 fault::ENV,
                 self.output_frames
             );
-            self.act_on_reset(Instant::now(), Surface::Output, status);
+            self.realize_injected(status);
+            return;
+        }
+        self.poll_preparation();
+    }
+
+    /// Whether the driver's reset status can be asked, or a fault stands in
+    /// for a driver that can be.
+    fn status_readable(&self) -> bool {
+        (self.stack.gfx.robust() && self.stack.gfx.gl().has_reset_status())
+            || self.faults.has_preparing_loss()
+    }
+
+    /// Ends the suspicion of prepared scenes the GPU has finished with:
+    /// polls their fences (zero timeout, never a wait), and once some are
+    /// done reads the status; a healthy one clears them (D1116). Called after
+    /// each preparation and once a control frame, and does nothing when no
+    /// preparation is waiting, so a playing scene asks the driver nothing.
+    fn poll_preparation(&mut self) {
+        if self.rebuild.is_some() || self.context_dead || self.stack.gfx.gl().is_lost() {
+            return;
+        }
+        if self.pending_loss.is_some() {
+            // An injected loss is still to be read: nothing is cleared.
+            return;
+        }
+        let mut hung = false;
+        if let Some(hang) = self.hung_gpu.as_ref() {
+            if Instant::now() >= hang.until {
+                let status = hang.status;
+                self.hung_gpu = None;
+                log::warn!(
+                    "{}: the injected GPU hang ends in a reset ({} output frames)",
+                    fault::ENV,
+                    self.output_frames
+                );
+                self.realize_injected(status);
+                return;
+            }
+            hung = true;
+        }
+        if self.prep_fences.is_empty() || !self.make_current(Surface::Output) {
+            return;
+        }
+        let mut finished = false;
+        if !hung {
+            let gl = self.stack.gfx.gl().clone();
+            let fences = std::mem::take(&mut self.prep_fences);
+            for (scene, fence) in fences {
+                match gl.fence_status(&fence) {
+                    strobe_gfx::gl::FenceStatus::Pending => self.prep_fences.push((scene, fence)),
+                    strobe_gfx::gl::FenceStatus::Signaled => {
+                        self.preparing.work_done(&scene);
+                        finished = true;
+                    }
+                    strobe_gfx::gl::FenceStatus::Failed => self.preparing.unfence(&scene),
+                }
+            }
+        }
+        if !finished {
             return;
         }
         let gl = self.stack.gfx.gl();
-        let readable = self.stack.gfx.robust() && gl.has_reset_status();
-        // With a `lose-context-preparing` fault in force the driver answers
-        // like one that can be asked: healthy until the fault says otherwise.
-        self.preparing
-            .set_readable(readable || self.faults.has_preparing_loss());
-        if !readable {
-            if self.faults.has_preparing_loss() {
-                self.preparing.healthy();
+        if self.stack.gfx.robust() && gl.has_reset_status() {
+            let status = gl.reset_status();
+            if status.is_reset() {
+                self.act_on_reset(Instant::now(), Surface::Output, status);
+                return;
             }
-            return;
         }
-        let status = gl.reset_status();
-        if status.is_reset() {
-            self.act_on_reset(Instant::now(), Surface::Output, status);
-        } else {
-            self.preparing.healthy();
+        self.preparing.healthy();
+    }
+
+    /// An injected loss is read: with a status the policy gets it as a
+    /// driver's answer; with none the context just dies, as a hang that the
+    /// driver gives no word on does (the status stays absent, D1061).
+    fn realize_injected(&mut self, status: Option<strobe_gfx::gl::ResetStatus>) {
+        match status {
+            Some(status) => {
+                self.act_on_reset(Instant::now(), Surface::Output, status);
+            }
+            None => self.inject_loss(None),
         }
     }
 
@@ -2232,6 +2328,9 @@ impl Running {
         });
         // What was being prepared died with the context.
         self.preparing.clear();
+        self.prep_fences.clear();
+        self.hung_gpu = None;
+        self.pending_loss = None;
         self.publish_preparing();
         let carried = Carried {
             layout: Layout::capture(
@@ -2878,6 +2977,7 @@ impl Running {
         // A scene clicked just before the console was minimised or covered
         // finishes here, not when the window is next painted (D555).
         self.poll_loading();
+        self.poll_preparation();
         // Fullscreen can change with the console unseen (F11 on the output,
         // a controller, a monitor arriving), and the request follows it.
         let fullscreen = self.stack.output.window().fullscreen().is_some();
@@ -9484,6 +9584,7 @@ impl Running {
             self.apply(&mut actions);
             // A load the driver was compiling may be ready now (D555).
             self.poll_loading();
+            self.poll_preparation();
             // Now that "preparing" has been on screen, start the load. Where
             // the driver compiles in the background it finishes in a later
             // frame; elsewhere it is done here.

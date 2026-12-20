@@ -21,7 +21,7 @@
 //! | `lose-context@60` | After 60 output frames have been presented, the context dies: from then on every `make_current`, on either window, fails with an injected error and the `Gl` is marked lost, as if the driver had reset. A rebuild gives the app a new, working context. |
 //! | `lose-context@60,200` | Two losses, after 60 and after 200 output frames. A bare number after a `lose-context` item adds another frame. |
 //! | `lose-context-guilty@60` | As `lose-context@60`, but the driver says the scene's own work caused the reset (`GL_GUILTY_CONTEXT_RESET`), so the playing scene is quarantined at once and not reloaded into the new context (R-11). Run it twice under one `STROBE_DIAG_DIR` to see the second start not reopen the scene. |
-//! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass, a playlist's precompile, or a scene loaded to play: by hand, at start-up, for a cue or staged, D1113), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Options follow the name after `=`, joined with `+`: `guilty` or `innocent` is what the driver says about the reset (default: it says nothing), and `once` fires only the first time, and `late<N>` (`innocent+late3`) has the driver report the loss only after N scenes have been prepared since this one began, when several are prepared before its status is read, as a real reset is seen late (D1115); without it the loss is read right after this scene's own preparation. Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is left alone by background preparation after the first loss and quarantined after the second (D1061). With `=innocent` nobody is blamed, and at the second loss `glow` is left out for the run, whatever is preparing or loading it (D1113). |
+//! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass, a playlist's precompile, or a scene loaded to play: by hand, at start-up, for a cue or staged, D1113), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Options follow the name after `=`, joined with `+`: `guilty`, `innocent` or `unknown` is what the driver says about the reset (default: it says nothing at all, as the RX 580's native driver does; `unknown` is a driver that answers "unknown context reset", as every real hang on the T480 did, D1116), and `once` fires only the first time, and `late<N>` (`innocent+late3`) has the driver report the loss only after N scenes have been prepared since this one began, when several are prepared before its status is read, as a real reset is seen late (D1115); without it the loss is read right after this scene's own preparation. `after<ms>` (`innocent+after2500`) has the GPU hang instead: the scene's fence does not signal and the loss is reported that many milliseconds after its preparation ended, with no frames needed, as Windows reports a hang after about two seconds (D1116). Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is left alone by background preparation after the first loss and quarantined after the second (D1061). With `=innocent` nobody is blamed, and at the second loss `glow` is left out for the run, whatever is preparing or loading it (D1113). |
 //! | `freeze-preparing:glow` | The frame loop blocks for good, as `freeze@N` does and a reset is taken as confirmed, when `glow` begins to be prepared, so the stall watchdog's restart can be seen naming `glow` and not the scene playing (D1064). First process of a restart chain only. |
 //! | `thumbnails@30` | After 30 output frames the thumbnail pass is queued for every scene without a picture, as the library's "Make thumbnails" button does. Fires once. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
@@ -61,6 +61,10 @@ struct PreparingLoss {
     /// How many preparations later the loss is read, when several scenes are
     /// prepared before the driver's status is (`late<N>`, D1115).
     late: u32,
+    /// How long the GPU "hangs" after the scene's preparation before the
+    /// loss is reported (`after<ms>`, D1116): its fence does not signal
+    /// meanwhile, frames or not.
+    after: Option<std::time::Duration>,
 }
 
 /// The faults in force.
@@ -203,6 +207,16 @@ impl Faults {
             .find(|loss| loss.scene == name && !(loss.once && loss.fired))?;
         loss.fired = true;
         Some(loss.status)
+    }
+
+    /// How long after `name`'s preparation the injected loss is reported,
+    /// the GPU hanging meanwhile, when `after<ms>` is given (D1116).
+    #[must_use]
+    pub fn lose_hang(&self, name: &str) -> Option<std::time::Duration> {
+        self.lose_preparing
+            .iter()
+            .find(|loss| loss.scene == name)
+            .and_then(|loss| loss.after)
     }
 
     /// Whether any `lose-context-preparing:` item is in force, so the app
@@ -378,12 +392,21 @@ fn preparing_loss(text: &str, item: &str) -> Result<PreparingLoss, String> {
         once: false,
         fired: false,
         late: 1,
+        after: None,
     };
     for option in options.split('+').map(str::trim).filter(|o| !o.is_empty()) {
         match option {
             "guilty" => loss.status = Some(ResetStatus::Guilty),
             "innocent" => loss.status = Some(ResetStatus::Innocent),
+            "unknown" => loss.status = Some(ResetStatus::Unknown),
             "once" => loss.once = true,
+            after if after.starts_with("after") => {
+                let millis: u64 = after
+                    .trim_start_matches("after")
+                    .parse()
+                    .map_err(|_| format!("`{item}`: `{after}` is not after<ms>, ms a number"))?;
+                loss.after = Some(std::time::Duration::from_millis(millis));
+            }
             late if late.starts_with("late") => {
                 loss.late = late
                     .trim_start_matches("late")
@@ -392,7 +415,7 @@ fn preparing_loss(text: &str, item: &str) -> Result<PreparingLoss, String> {
             }
             _ => {
                 return Err(format!(
-                    "`{item}`: `{option}` is not guilty, innocent, once or late<N>"
+                    "`{item}`: `{option}` is not guilty, innocent, unknown, once, late<N> or after<ms>"
                 ));
             }
         }
@@ -585,6 +608,40 @@ mod tests {
         assert_eq!(faults.lose_after("b"), 1, "at once by default");
         assert!(
             Faults::parse("lose-context-preparing:a=lateX").is_err(),
+            "a number is needed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_is_a_status_and_no_status_is_none() -> Result<()> {
+        let mut faults = Faults::parse("lose-context-preparing:a=unknown,lose-context-preparing:b")
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            faults.lose_while_preparing("a"),
+            Some(Some(ResetStatus::Unknown)),
+            "a driver that answers unknown"
+        );
+        assert_eq!(
+            faults.lose_while_preparing("b"),
+            Some(None),
+            "a driver that gives no status stays none"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_preparing_loss_can_hang_the_gpu_first() -> Result<()> {
+        let faults = Faults::parse("lose-context-preparing:a=guilty+after2500")
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            faults.lose_hang("a"),
+            Some(std::time::Duration::from_millis(2500)),
+            "after2500"
+        );
+        assert_eq!(faults.lose_hang("b"), None, "not another");
+        assert!(
+            Faults::parse("lose-context-preparing:a=afterX").is_err(),
             "a number is needed"
         );
         Ok(())

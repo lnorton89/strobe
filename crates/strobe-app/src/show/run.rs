@@ -253,7 +253,7 @@ fn left_out_reason(scene: &str) -> String {
 }
 
 /// What a left-out scene's cue says, after the scene's name.
-const LEFT_OUT_WHY: &str = "the graphics driver said another program caused the resets that happened while it was being prepared";
+const LEFT_OUT_WHY: &str = "the graphics context was lost twice while it was being prepared, with nothing proving it was this scene, so it is left out without blame";
 
 /// Whether a cue's failure text (`Show::cue_failure`) is the one of a scene
 /// left out for the run (D1113) and not of a scene that failed.
@@ -1395,8 +1395,8 @@ impl Show {
                     SkipReason::SceneFailed
                         if self.cue_failure(index).is_some_and(is_left_out_reason) =>
                     {
-                        "the graphics driver said another program caused the resets while it was \
-                         being prepared, so its scene is left out for this run"
+                        "the graphics context was lost twice while its scene was being prepared, \
+                         so the scene is left out for this run, without blame"
                     }
                     SkipReason::SceneFailed => "its scene failed to compile",
                 };
@@ -2056,7 +2056,7 @@ mod tests {
         let show = show_of(&[OUT, OTHER]);
         let reason = show.cue_failure(0).unwrap_or_default();
         assert!(
-            reason.contains(OUT) && reason.contains("another program"),
+            reason.contains(OUT) && reason.contains("without blame"),
             "the cue says why: {reason}"
         );
         assert!(
