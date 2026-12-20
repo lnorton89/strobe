@@ -155,7 +155,7 @@ fn library_scenes() -> Result<Vec<PathBuf>> {
 /// minutes on llvmpipe. The test is about which controls are found, not
 /// the picture, so its copy of the scene simulates on a coarser grid.
 fn shrink_fixed_passes(scene: &mut serde_json::Map<String, serde_json::Value>) {
-    const WIDEST: u64 = 256;
+    const WIDEST: u64 = 128;
     let Some(passes) = scene.get_mut("PASSES").and_then(|p| p.as_array_mut()) else {
         return;
     };
@@ -494,7 +494,12 @@ fn every_shadertoy_fixture_gets_controls_in_both_dialects_or_a_documented_reason
 /// How many tests share the library: one test held every scene, ran for
 /// about three minutes on CI's llvmpipe and set the Linux job's length on
 /// its own (D854). Shards run in parallel under nextest.
-const LIBRARY_SHARDS: usize = 8;
+const LIBRARY_SHARDS: usize = 14;
+
+/// The most library scenes one shard may hold. Three or four of the heavy
+/// ones together run into nextest's five minute limit on CI, which reads as
+/// a hang, so a library that outgrows its shards says so instead (D854).
+const SCENES_PER_SHARD: usize = 2;
 
 #[test]
 fn library_scenes_shard_0_get_controls_in_both_dialects() -> Result<()> {
@@ -534,6 +539,47 @@ fn library_scenes_shard_6_get_controls_in_both_dialects() -> Result<()> {
 #[test]
 fn library_scenes_shard_7_get_controls_in_both_dialects() -> Result<()> {
     library_shard(7)
+}
+
+#[test]
+fn library_scenes_shard_8_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(8)
+}
+
+#[test]
+fn library_scenes_shard_9_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(9)
+}
+
+#[test]
+fn library_scenes_shard_10_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(10)
+}
+
+#[test]
+fn library_scenes_shard_11_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(11)
+}
+
+#[test]
+fn library_scenes_shard_12_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(12)
+}
+
+#[test]
+fn library_scenes_shard_13_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(13)
+}
+
+#[test]
+fn the_library_fits_its_shards() -> Result<()> {
+    let scenes = library_scenes()?.len();
+    assert!(
+        scenes <= LIBRARY_SHARDS * SCENES_PER_SHARD,
+        "{scenes} library scenes are more than {LIBRARY_SHARDS} shards of {SCENES_PER_SHARD}: \
+         raise LIBRARY_SHARDS and add a `library_scenes_shard_N` test for each new one"
+    );
+    Ok(())
 }
 
 /// Every `LIBRARY_SHARDS`th library scene from `shard`, with its controls

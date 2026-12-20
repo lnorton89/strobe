@@ -990,8 +990,8 @@ pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement
             let room = ui.available_height();
             let fit = rail_fit(room, ui.spacing().item_spacing.y, arrangement.rail_labels);
             let labels = fit.labels;
-            let gap = fit.gap;
-            let upper_room = (room - rail_item_height(labels) - gap).max(0.0);
+            let item = fit.height;
+            let upper_room = rail_viewport(room, fit);
             egui::ScrollArea::vertical()
                 .max_height(upper_room)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -1002,7 +1002,7 @@ pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement
                             continue;
                         }
                         rail_entry(
-                            ui, model, theme, *icon, label, *pane, tooltip, labels, &shown,
+                            ui, model, theme, *icon, label, *pane, tooltip, labels, item, &shown,
                         );
                         if fit.space > 0.0 {
                             ui.add_space(SPACE_XS);
@@ -1012,7 +1012,7 @@ pub fn nav_rail(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, arrangement
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 if let Some((icon, label, pane, tooltip)) = RAIL.get(last) {
                     rail_entry(
-                        ui, model, theme, *icon, label, *pane, tooltip, labels, &shown,
+                        ui, model, theme, *icon, label, *pane, tooltip, labels, item, &shown,
                     );
                 }
             });
@@ -1030,20 +1030,23 @@ struct RailFit {
     item_spacing: f32,
     /// The whole step from one entry to the next.
     gap: f32,
+    /// The height of one entry.
+    height: f32,
 }
 
 /// Picks the richest layout whose `RAIL.len()` entries fit in `room`:
 /// words and the usual gap, icons and the usual gap, then icons packed with
-/// no gap. If even that does not fit, the last is returned and the upper
-/// entries scroll. `labels_wanted` is false in a narrow window.
+/// no gap, then icons at the pill's height. If even that does not fit, the
+/// last is returned and the upper entries scroll. `labels_wanted` is false in a narrow window.
 fn rail_fit(room: f32, item_spacing: f32, labels_wanted: bool) -> RailFit {
     let step = |labels: bool, space: f32, item_spacing: f32| RailFit {
         labels,
         space,
         item_spacing,
         gap: space + item_spacing,
+        height: rail_item_height(labels),
     };
-    let fits = |fit: RailFit| RAIL.len() as f32 * (rail_item_height(fit.labels) + fit.gap) <= room;
+    let fits = |fit: RailFit| RAIL.len() as f32 * (fit.height + fit.gap) <= room;
     let usual = step(true, SPACE_XS, item_spacing);
     if labels_wanted && fits(usual) {
         return usual;
@@ -1052,7 +1055,30 @@ fn rail_fit(room: f32, item_spacing: f32, labels_wanted: bool) -> RailFit {
     if fits(icons) {
         return icons;
     }
-    step(false, 0.0, 0.0)
+    let packed = step(false, 0.0, 0.0);
+    if fits(packed) {
+        return packed;
+    }
+    // A short window at a large interface size: the entries shrink to the
+    // indicator's own height before any of them scrolls out of reach.
+    RailFit {
+        height: widgets::NAV_ITEM_COMPACT,
+        ..packed
+    }
+}
+
+/// The height of the scrolling part of the rail (everything above the
+/// last entry): what is left of `room`, in whole entries when they do not
+/// all fit, so that none is cut across its icon at the edge.
+fn rail_viewport(room: f32, fit: RailFit) -> f32 {
+    let step = (fit.height + fit.gap).max(1.0);
+    let upper = (room - step).max(0.0);
+    let all = (RAIL.len() - 1) as f32 * step;
+    if upper >= all {
+        upper
+    } else {
+        (upper / step).floor() * step
+    }
 }
 
 /// The height of one rail entry, as `widgets::nav_item` draws it.
@@ -1073,13 +1099,14 @@ fn rail_entry(
     pane: Option<Pane>,
     tooltip: &str,
     labels: bool,
+    height: f32,
     shown: &dyn Fn(Pane) -> bool,
 ) {
     // A destination not built yet has no pane, and is told apart by its
     // tooltip.
     let built = pane.is_some();
     let active = pane.is_some_and(shown);
-    let response = widgets::nav_item(ui, theme, icon, label, active, built, labels);
+    let response = widgets::nav_item_sized(ui, theme, icon, label, active, built, labels, height);
     let response = super::help::hovered(response, tooltip);
     // A click shows the view; clicking the one shown leaves it there. It
     // used to close it, back to the large preview the rail's PLAY named,
@@ -1101,10 +1128,11 @@ mod tests {
         let mut room = 700.0;
         while room >= 100.0 {
             let fit = rail_fit(room, 4.0, true);
-            let height = RAIL.len() as f32 * (rail_item_height(fit.labels) + fit.gap);
+            let height = RAIL.len() as f32 * (fit.height + fit.gap);
             // What does not fit even packed scrolls; everything else fits.
             assert!(
-                height <= room || (!fit.labels && fit.gap == 0.0),
+                height <= room
+                    || (!fit.labels && fit.gap == 0.0 && fit.height == widgets::NAV_ITEM_COMPACT),
                 "room {room}: {fit:?} needs {height}"
             );
             // Shrinking the room only takes things away.
@@ -1119,6 +1147,26 @@ mod tests {
             !rail_fit(700.0, 4.0, false).labels,
             "a narrow window never shows words"
         );
+    }
+
+    #[test]
+    fn a_rail_that_scrolls_shows_whole_entries() {
+        for tenth in 600..7000 {
+            let room = tenth as f32 / 10.0;
+            let fit = rail_fit(room, 4.0, true);
+            let step = fit.height + fit.gap;
+            let viewport = rail_viewport(room, fit);
+            let entries = viewport / step;
+            assert!(
+                viewport + step <= room + 0.01 || viewport == 0.0,
+                "room {room}: the viewport {viewport} and the last entry do not fit"
+            );
+            let all = (RAIL.len() - 1) as f32;
+            assert!(
+                entries >= all - 0.001 || (entries - entries.round()).abs() < 0.001,
+                "room {room}: {entries} entries show, and one is cut"
+            );
+        }
     }
 
     #[test]
