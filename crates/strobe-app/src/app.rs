@@ -172,6 +172,11 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
+/// The longest the first frame of a scene waits for the GPU to finish what
+/// was prepared before it, so that a hang in its draw is not blamed on those
+/// (D1125). A GPU that is not done by then is really still at work.
+const SETTLE_LIMIT: Duration = Duration::from_millis(4);
+
 /// Minimum time between output frames: a 144 Hz cap.
 const OUTPUT_PERIOD: Duration = Duration::from_micros(6_944);
 /// Time between control-window repaints: 30 Hz.
@@ -2091,6 +2096,14 @@ impl Running {
             .end(job, scene, self.output_frames, Instant::now());
         self.publish_preparing();
         self.read_reset_status(scene);
+        if job == Job::Load {
+            // A scene loaded to play draws at full size next: what was
+            // prepared before it is settled first (D1125).
+            self.settle_preparation(Surface::Output, true);
+            if self.stack.show.is_none() {
+                self.playing_faults(scene);
+            }
+        }
     }
 
     /// After a scene's preparation: queues a fence behind its GPU work and
@@ -2213,6 +2226,52 @@ impl Running {
         }
     }
 
+    /// Before a scene draws at full size: polls the fences of what was
+    /// prepared before it and reads the status, so that the scenes whose GPU
+    /// work is done stop being suspects and a hang in this scene's first
+    /// draw is its own (D1125). With `wait` the first frame of a show or a
+    /// hand load gives the GPU up to [`SETTLE_LIMIT`] to finish; a fence
+    /// that is still pending after that is really in flight and stays a
+    /// suspect. Never a `glFinish`, and nothing at all when no preparation
+    /// left a fence, so a playing scene asks the driver nothing (D497).
+    fn settle_preparation(&mut self, surface: Surface, wait: bool) {
+        if self.prep_fences.is_empty() {
+            return;
+        }
+        self.poll_preparation();
+        if wait {
+            let until = Instant::now() + SETTLE_LIMIT;
+            while !self.prep_fences.is_empty()
+                && self.pending_loss.is_none()
+                && self.hung_gpu.is_none()
+                && self.rebuild.is_none()
+                && !self.context_dead
+                && Instant::now() < until
+            {
+                std::thread::sleep(Duration::from_millis(1));
+                self.poll_preparation();
+            }
+        }
+        // The poll made the output's context current: this frame's own.
+        self.make_current(surface);
+    }
+
+    /// `STROBE_FAULT=lose-context-playing:<scene>`: the context dies at the
+    /// first full-size frame of `scene`, as a hang of the playing scene does
+    /// right after a precompile (D1125).
+    fn playing_faults(&mut self, scene: &str) {
+        if self.pending_loss.is_none()
+            && self.hung_gpu.is_none()
+            && let Some(status) = self.faults.lose_while_playing(scene)
+        {
+            log::warn!(
+                "{}: the context is lost at the first frame of {scene} playing",
+                fault::ENV
+            );
+            self.inject_loss(status);
+        }
+    }
+
     /// An injected loss is read: with a status the policy gets it as a
     /// driver's answer; with none the context just dies, as a hang that the
     /// driver gives no word on does (the status stays absent, D1061).
@@ -2321,10 +2380,23 @@ impl Running {
         let blame = self.culprits.blame_among(
             &suspect_refs,
             scene.as_deref(),
-            reload.is_none(),
+            // A playlist's live cue is the playing scene too: a loss with
+            // nothing prepared before it is its own, and counts (D1125).
+            true,
             first.cause.reset_status(),
         );
         let culprit = matches!(blame, Blame::Playing { quarantined: true });
+        if culprit
+            && reload_running
+            && let Some(name) = scene.as_deref()
+        {
+            // The show is loaded again below: the cue that took the context
+            // down is passed over, with words that say it was playing.
+            log::warn!(
+                "{name} was playing when the context was lost, twice or by the driver's word: it is set aside and its cue is passed over"
+            );
+            strobe_diag::restart::quarantine_while_playing(name);
+        }
         if let Blame::Prepared {
             scene: name,
             quarantined,
@@ -2391,7 +2463,9 @@ impl Running {
         // is ended once the old context and windows are gone, so the new
         // context gets a fresh device (R-07, D984).
         let retired = old.gfx.retired_display();
+        let before_release = started.elapsed();
         old.release();
+        let released = started.elapsed();
         if let Some(display) = retired.filter(|_| before == Backend::Angle) {
             display.terminate();
         }
@@ -2466,6 +2540,7 @@ impl Running {
             }
         };
 
+        let opened_at = started.elapsed();
         let now = Instant::now();
         let mut running = Self {
             proxy: self.proxy,
@@ -2555,6 +2630,15 @@ impl Running {
             None
         };
         let elapsed = started.elapsed();
+        log::info!(
+            "recovery took {} ms: {} ms before the old context was dropped, {} ms dropping it, \
+             {} ms opening the new one, {} ms putting the show back",
+            elapsed.as_millis(),
+            before_release.as_millis(),
+            released.saturating_sub(before_release).as_millis(),
+            opened_at.saturating_sub(released).as_millis(),
+            elapsed.saturating_sub(opened_at).as_millis()
+        );
         failure::report(failures::context_rebuilt(
             &done,
             before,
@@ -5192,6 +5276,15 @@ impl Running {
         let Some(live) = cue else {
             return;
         };
+        if let Some(scene) = self
+            .stack
+            .show
+            .as_ref()
+            .and_then(|show| show.cue_scene(live))
+            .map(str::to_string)
+        {
+            self.playing_faults(&scene);
+        }
         // The death of a playlist is not any scene's fault, but the next
         // start can say which cue it was (D956).
         if let Some(scene) = self
@@ -8576,7 +8669,13 @@ impl Running {
             .as_ref()
             .is_some_and(|show| show.phase() == Phase::Ready);
         if show_ready && self.ready_frames.is_none() {
+            // The first cue is about to draw at full size: what was prepared
+            // just before it is settled first, so a hang in this draw is
+            // not shared out among scenes that were done long ago (D1125).
+            self.settle_preparation(surface, true);
             self.ready_frames = Some(self.output_frames);
+        } else if !self.prep_fences.is_empty() {
+            self.settle_preparation(surface, false);
         }
         let begun = show_ready || self.stack.session.is_some();
         if begun {

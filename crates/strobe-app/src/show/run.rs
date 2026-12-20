@@ -333,6 +333,8 @@ pub enum SkipKind {
     /// The graphics context was lost while the scene was prepared; it
     /// compiled, and is set aside for the run.
     LostContext,
+    /// The graphics context was lost while the scene was playing (D1125).
+    LostWhilePlaying,
     /// An earlier Strobe froze on the scene.
     Hung,
 }
@@ -340,7 +342,9 @@ pub enum SkipKind {
 impl SkipKind {
     /// Classifies a cue's failure text (`Show::cue_failure`).
     pub fn of(reason: &str) -> Self {
-        if reason.ends_with(LEFT_OUT_WHY) || reason.ends_with(SET_ASIDE_WHY) {
+        if reason.ends_with(SET_ASIDE_PLAYING_WHY) {
+            Self::LostWhilePlaying
+        } else if reason.ends_with(LEFT_OUT_WHY) || reason.ends_with(SET_ASIDE_WHY) {
             Self::LostContext
         } else if reason.ends_with(HUNG_WHY) {
             Self::Hung
@@ -357,6 +361,10 @@ impl SkipKind {
                 "its scene was set aside after the graphics context was lost while it was \
                  being prepared"
             }
+            Self::LostWhilePlaying => {
+                "its scene was set aside after the graphics context was lost while it was \
+                 playing"
+            }
             Self::Hung => "its scene hung the GPU in an earlier run",
         }
     }
@@ -364,6 +372,10 @@ impl SkipKind {
 
 /// What a set-aside scene's cue says, after the scene's name (D1060).
 const SET_ASIDE_WHY: &str = "set aside after the graphics context was lost while it was being prepared; the show goes on with the next cue";
+
+/// What a scene set aside after the context was lost while it was playing
+/// says, after its name (D1125).
+const SET_ASIDE_PLAYING_WHY: &str = "set aside after the graphics context was lost while it was playing; the show goes on with the next cue";
 
 /// What a scene an earlier Strobe froze on says, after its name (R-07).
 const HUNG_WHY: &str =
@@ -600,6 +612,9 @@ impl Show {
                 // goes on with the next cue (R-07, D983).
                 // After a lost context while it was prepared (D1060) it did not
                 // hang anything, so it does not say it did.
+                Ok(found) if strobe_diag::restart::is_set_aside_while_playing(&found.name) => {
+                    Err(format!("{} was {SET_ASIDE_PLAYING_WHY}", found.name))
+                }
                 Ok(found) if strobe_diag::restart::is_set_aside(&found.name) => {
                     Err(format!("{} was {SET_ASIDE_WHY}", found.name))
                 }
@@ -740,7 +755,7 @@ impl Show {
             };
             match SkipKind::of(reason) {
                 SkipKind::Compile => tally.failed += 1,
-                SkipKind::LostContext => tally.lost_context += 1,
+                SkipKind::LostContext | SkipKind::LostWhilePlaying => tally.lost_context += 1,
                 SkipKind::Hung => tally.hung += 1,
             }
         }
@@ -2214,6 +2229,36 @@ mod tests {
             "each reason is counted on its own"
         );
         assert_eq!(counted.compiled(), 1, "the other scene compiled and plays");
+    }
+
+    #[test]
+    fn a_scene_set_aside_while_it_played_says_it_played_and_not_that_it_was_prepared() {
+        const PLAYED: &str = "show-set-aside-playing-unit-test";
+        strobe_diag::restart::quarantine_while_playing(PLAYED);
+        let show = show_of(&[PLAYED]);
+        let reason = show.cue_failure(0).unwrap_or_default();
+        assert!(
+            reason.contains("while it was playing") && !reason.contains("prepared"),
+            "the cue says it was playing: {reason}"
+        );
+        assert_eq!(
+            SkipKind::of(reason),
+            SkipKind::LostWhilePlaying,
+            "classified"
+        );
+        assert!(
+            SkipKind::LostWhilePlaying
+                .why()
+                .contains("while it was playing")
+                && !SkipKind::LostWhilePlaying.why().contains("prepared"),
+            "and the notice: {}",
+            SkipKind::LostWhilePlaying.why()
+        );
+        assert_eq!(
+            show.tally().lost_context,
+            1,
+            "it is counted as set aside after a lost context"
+        );
     }
 
     #[test]

@@ -2023,6 +2023,72 @@ mod tests {
     }
 
     #[test]
+    fn a_hang_in_the_playing_scene_after_a_settled_precompile_is_its_own() {
+        // The T480: three scenes were prepared, then cue 1 began to play and
+        // hung at full size. Unsettled, the three were suspects and nobody
+        // was blamed, so the scene was loaded again to hang again (D1125).
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["04", "01", "05"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 1, at(0, base));
+            preparing.fenced(scene);
+        }
+        let mut unsettled = Culprits::default();
+        let before = preparing.suspects(2, at(5, base));
+        assert_eq!(before.len(), 3, "the precompile is still suspect");
+        assert!(
+            matches!(
+                unsettled.blame_among(&before, Some("04"), true, Some(ResetStatus::Unknown)),
+                Blame::Several { .. }
+            ),
+            "unsettled it blames nobody"
+        );
+        // Settled before the first full-size draw: the GPU finished their
+        // work and a healthy read followed.
+        for scene in ["04", "01", "05"] {
+            preparing.work_done(scene);
+        }
+        assert_eq!(preparing.healthy().len(), 3, "all three cleared");
+        let mut culprits = Culprits::default();
+        let after = preparing.suspects(2, at(5, base));
+        assert!(after.is_empty(), "nothing in flight: {after:?}");
+        assert_eq!(
+            culprits.blame_among(&after, Some("04"), true, Some(ResetStatus::Unknown)),
+            Blame::Playing { quarantined: false },
+            "the playing scene has the loss"
+        );
+        assert_eq!(
+            culprits.blame_among(&after, Some("04"), true, Some(ResetStatus::Unknown)),
+            Blame::Playing { quarantined: true },
+            "and the second one quarantines it, so it is not loaded again"
+        );
+    }
+
+    #[test]
+    fn a_scene_still_in_flight_stays_a_suspect_with_the_playing_one() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["04", "05"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 1, at(0, base));
+            preparing.fenced(scene);
+        }
+        preparing.work_done("04");
+        preparing.healthy();
+        let left: Vec<&str> = preparing
+            .suspects(1 + IN_FLIGHT_FRAMES + 20, at(0, base) + IN_FLIGHT_TIME * 3)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        assert_eq!(
+            left,
+            ["05"],
+            "a fence that has not signalled is really in flight"
+        );
+    }
+
+    #[test]
     fn a_healthy_read_names_the_scenes_it_clears_and_what_their_fences_took() {
         let base = Instant::now();
         let mut preparing = Preparing::default();

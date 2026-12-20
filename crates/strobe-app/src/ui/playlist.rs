@@ -931,6 +931,9 @@ fn skip_detail(reason: &str) -> &'static str {
         crate::show::run::SkipKind::LostContext => {
             "skipped for this run: set aside after a lost graphics context"
         }
+        crate::show::run::SkipKind::LostWhilePlaying => {
+            "skipped for this run: set aside after a lost graphics context while it played"
+        }
         crate::show::run::SkipKind::Hung => "skipped: it hung the GPU in an earlier run",
     }
 }
