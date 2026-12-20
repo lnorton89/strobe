@@ -122,6 +122,10 @@ fn main() -> ExitCode {
         diagnose::run();
         return ExitCode::SUCCESS;
     }
+    if cli.check_for_updates {
+        strobe_app::update::run();
+        return ExitCode::SUCCESS;
+    }
     if let Some(kind) = cli.list_live() {
         return list_live(kind);
     }

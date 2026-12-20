@@ -35,6 +35,8 @@
 //! pass, so a UI thread can call them freely.
 
 mod device;
+#[cfg(test)]
+mod loss;
 mod watchdog;
 mod worker;
 
@@ -235,6 +237,18 @@ impl Capture {
 
     /// Builds the shared state and the worker thread.
     fn spawn(config: CaptureConfig, strict: bool) -> Result<Self, CaptureError> {
+        Self::spawn_with(config, strict, device::open)
+    }
+
+    /// [`Self::spawn`] with the way a device is opened supplied, so the
+    /// loss tests can inject a device that goes away and comes back.
+    fn spawn_with(
+        config: CaptureConfig,
+        strict: bool,
+        open: impl FnMut(&DeviceChoice, &Arc<AtomicU32>) -> Result<device::Opened, CaptureError>
+        + Send
+        + 'static,
+    ) -> Result<Self, CaptureError> {
         let layout = config.layout.clamped();
         let shared = Arc::new(Shared {
             latest: ArcSwap::from_pointee(AudioFrame::silent(layout)),
@@ -249,7 +263,7 @@ impl Capture {
         let device = config.device;
         let thread = std::thread::Builder::new()
             .name("strobe-audio".to_owned())
-            .spawn(move || worker::run(&for_thread, device, layout, strict, sender))
+            .spawn(move || worker::run(&for_thread, open, device, layout, strict, sender))
             .map_err(|e| CaptureError::Thread(e.to_string()))?;
         let capture = Self {
             shared,

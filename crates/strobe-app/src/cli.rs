@@ -218,6 +218,10 @@ pub struct Cli {
     /// next to the logs, and exit. Attach it to bug reports.
     #[arg(long)]
     pub diagnose: bool,
+    /// Ask GitHub once whether a newer release exists, print one line and
+    /// exit. Strobe never checks by itself: this is the only way (D1001).
+    #[arg(long)]
+    pub check_for_updates: bool,
     /// One `--diagnose` probe, run in this process and its rows printed.
     /// `--diagnose` starts these itself so a probe that hangs in a driver
     /// can be ended at a deadline (D955); not for people.
@@ -704,6 +708,19 @@ mod tests {
         assert!(
             Cli::try_parse_from(["strobe", "--no-adaptive"])?.no_adaptive,
             "off on request"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_update_check_is_off_unless_a_person_types_the_flag() -> Result<()> {
+        assert!(
+            !Cli::try_parse_from(["strobe"])?.check_for_updates,
+            "a launch checks nothing"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe", "--check-for-updates"])?.check_for_updates,
+            "the flag asks once"
         );
         Ok(())
     }

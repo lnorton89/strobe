@@ -222,8 +222,9 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
 
 /// An open, playing capture stream and the consumer end of its ring.
 pub(crate) struct Opened {
-    /// The stream; dropping it stops capture.
-    pub(crate) _stream: cpal::Stream,
+    /// The stream; dropping it stops capture. `None` for the injected
+    /// devices of the loss tests (`capture::loss`).
+    pub(crate) _stream: Option<cpal::Stream>,
     /// Mono samples from the audio callback.
     pub(crate) consumer: Consumer<f32>,
     /// Set by the stream's error callback when the device fails.
@@ -497,7 +498,7 @@ fn open_device(device: &cpal::Device, pick: &Arc<AtomicU32>) -> Result<Opened, C
         .play()
         .map_err(|e| CaptureError::Stream(e.to_string()))?;
     Ok(Opened {
-        _stream: stream,
+        _stream: Some(stream),
         consumer,
         failed: health.failed,
         glitches: health.glitches,

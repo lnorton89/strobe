@@ -1298,9 +1298,17 @@ here.
   screenshot pair at 1.0 and 1.5 scale.
 - [ ] The sandbox governor (W-10, D953): a weak GPU, and a slowed-clock browser
   test.
-- [ ] The ANGLE pin (R-19, D934): the tag ruleset is applied (repository
-  ruleset 29959192); the weekly pin check stays red until #283 and #284
-  replace the Electron source.
+- [x] Audio device loss and return (R-01, D1001): `strobe-audio`
+  `capture::loss` plugs and unplugs an injected device into the real worker:
+  removal with an error, a silent stall, a device that fails on every open,
+  a switch while none is open, and a blocking open. Not yet: a real USB input
+  pulled mid-show (the injected card cannot say what a driver reports).
+- [x] The ANGLE pin and release tags (R-19, D934, D973): the tag ruleset is
+  applied (repository ruleset 29959192) and the weekly check compares
+  Chromium milestones since #283 and #284.
+- [x] The update notice (R-19, D1001): `strobe --check-for-updates`, one
+  request a person starts; `strobe-app` `update` tests the parse, the
+  comparison and the line printed.
 - [ ] The T480's floor (G-16, D933): `strobe-bench --floor`, the five missing
   scenes, and `cargo xtask perfrun` at the desk.
 

@@ -885,7 +885,10 @@ Strobe tries the GPU's OpenGL driver first and falls back to ANGLE
   its other backends. If ANGLE cannot start on the one asked for, Strobe
   says so and does not quietly use another;
 - `strobe.exe --diagnose` writes a report of the machine, GPU, driver and
-  audio devices, and names the ANGLE it loaded, for a bug report.
+  audio devices, and names the ANGLE it loaded, for a bug report;
+- `strobe.exe --check-for-updates` asks GitHub once whether a newer release
+  exists and prints one line. Strobe never checks by itself: nothing at
+  launch, nothing in the background.
 
 To run with a flag, make a shortcut to `strobe.exe` and add the flag at
 the end of its *Target*.
