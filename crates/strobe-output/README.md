@@ -96,8 +96,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (backlog M-06).
 - The app keeps a list of senders, up to eight, each Spout or NDI with its
   own name and picture, full or clean (D1075); an NDI stream can be clean.
-  One `Output` is still one sender, so each fails alone (D1078). NDI audio
-  and alpha are later work (backlog M-06).
+  One `Output` is still one sender, so each fails alone (D1078). An NDI
+  sender can carry the sound the app hears (`Sink::send_audio`, `AudioChunk`,
+  D1100) with picture and sound stamped from one clock (D1101); alpha is later
+  work (backlog M-06).
 - Spout input is verified end to end on the development machine (Strobe to
   Strobe, upright and exact, lost and back), and so is NDI input with NDI 6
   Tools installed, and from OBS (DistroAV) as a third-party NDI sender; no

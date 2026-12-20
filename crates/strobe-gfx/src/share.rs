@@ -63,6 +63,12 @@ pub struct Want {
     /// host with several NDI senders on one source uses it as the set of
     /// senders that are due this frame.
     pub tag: u32,
+    /// When this call's picture was drawn, in whatever unit the caller keeps
+    /// time (the app uses nanoseconds on its run clock): carried with the
+    /// read like [`Self::tag`] and given back by [`ShareStage::frame_stamp`],
+    /// so a frame that arrives two calls later still says when its picture
+    /// was drawn (D1101).
+    pub stamp: u64,
 }
 
 /// A program and the one location its draw sets.
@@ -87,6 +93,8 @@ struct Slot {
     pending: Option<Fence>,
     /// The caller's [`Want::tag`] for the read in this buffer.
     tag: u32,
+    /// The caller's [`Want::stamp`] for it.
+    stamp: u64,
 }
 
 /// The packed target, its ring, and the newest frame that arrived.
@@ -116,6 +124,8 @@ pub struct ShareStage {
     fresh: bool,
     /// The [`Want::tag`] of the call whose read `frame` holds.
     frame_tag: u32,
+    /// The [`Want::stamp`] of the same call.
+    frame_stamp: u64,
     /// Pack-and-read passes made: one per frame that asked for pixels, however
     /// many senders take the frame.
     captures: u64,
@@ -144,6 +154,7 @@ impl ShareStage {
             frame_size: None,
             fresh: false,
             frame_tag: 0,
+            frame_stamp: 0,
             captures: 0,
             dropped: 0,
         })
@@ -174,7 +185,7 @@ impl ShareStage {
             self.draw_staged(source, size, want.black)?;
         }
         if want.pixels {
-            self.capture(source, direct, size, want.tag)?;
+            self.capture(source, direct, size, (want.tag, want.stamp))?;
         } else {
             self.fresh = false;
         }
@@ -208,6 +219,11 @@ impl ShareStage {
         self.fresh = false;
         let size = self.frame_size?;
         Some((self.frame.as_slice(), size, self.frame_tag))
+    }
+
+    /// The [`Want::stamp`] of the frame [`Self::take_tagged`] last returned.
+    pub fn frame_stamp(&self) -> u64 {
+        self.frame_stamp
     }
 
     /// Pack-and-read passes made so far. One per frame that wanted pixels,
@@ -254,7 +270,7 @@ impl ShareStage {
         source: &Texture,
         direct: bool,
         size: [i32; 2],
-        tag: u32,
+        (tag, stamp): (u32, u64),
     ) -> Result<(), String> {
         self.captures += 1;
         if self.packed.as_ref().is_none_or(|p| p.picture != size) {
@@ -292,6 +308,7 @@ impl ShareStage {
             gl.read_pixels_into(&packed.target.fbo, &slot.buffer, width, height)?;
             slot.pending = Some(gl.fence()?);
             slot.tag = tag;
+            slot.stamp = stamp;
         }
 
         let oldest = packed.next;
@@ -313,6 +330,7 @@ impl ShareStage {
                 self.frame.resize(bytes, 0);
                 if gl.read_buffer(&slot.buffer, &mut self.frame) {
                     self.frame_tag = slot.tag;
+                    self.frame_stamp = slot.stamp;
                     self.frame_size = Some([
                         packed.picture[0].max(0) as u32,
                         packed.picture[1].max(0) as u32,
@@ -354,6 +372,7 @@ fn packed(gl: &Gl, picture: [i32; 2]) -> Result<Packed, String> {
             buffer: gl.pack_buffer(bytes)?,
             pending: None,
             tag: 0,
+            stamp: 0,
         });
     }
     Ok(Packed {

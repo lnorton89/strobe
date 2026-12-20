@@ -37,6 +37,7 @@
 mod device;
 #[cfg(test)]
 mod loss;
+mod tap;
 mod watchdog;
 mod worker;
 
@@ -48,6 +49,9 @@ use std::time::{Duration, Instant};
 use arc_swap::ArcSwap;
 
 pub use device::{ChannelPick, DeviceChoice, DeviceInfo, DeviceKind, list_devices};
+pub use tap::{
+    AudioTap, MAX_CHANNELS, MAX_CHUNK_FRAMES, TapChunk, TapFeed, pair as audio_tap_pair,
+};
 
 use crate::analyzer::Analyzer;
 use crate::frame::{AudioFrame, Layout};
@@ -245,11 +249,16 @@ impl Capture {
     fn spawn_with(
         config: CaptureConfig,
         strict: bool,
-        open: impl FnMut(&DeviceChoice, &Arc<AtomicU32>) -> Result<device::Opened, CaptureError>
+        open: impl FnMut(
+            &DeviceChoice,
+            &Arc<AtomicU32>,
+            &Arc<tap::Gate>,
+        ) -> Result<device::Opened, CaptureError>
         + Send
         + 'static,
     ) -> Result<Self, CaptureError> {
         let layout = config.layout.clamped();
+        let (audio_tap, writer, gate) = tap::queue();
         let shared = Arc::new(Shared {
             latest: ArcSwap::from_pointee(AudioFrame::silent(layout)),
             stop: AtomicBool::new(false),
@@ -257,13 +266,24 @@ impl Capture {
             controls: Controls::new(),
             pending_choice: Mutex::new(None),
             status: Mutex::new(CaptureStatus::default()),
+            tap: audio_tap,
         });
         let (sender, receiver) = std::sync::mpsc::channel();
         let for_thread = Arc::clone(&shared);
         let device = config.device;
         let thread = std::thread::Builder::new()
             .name("strobe-audio".to_owned())
-            .spawn(move || worker::run(&for_thread, open, device, layout, strict, sender))
+            .spawn(move || {
+                worker::run(
+                    &for_thread,
+                    open,
+                    device,
+                    layout,
+                    strict,
+                    (writer, gate),
+                    sender,
+                )
+            })
             .map_err(|e| CaptureError::Thread(e.to_string()))?;
         let capture = Self {
             shared,
@@ -286,6 +306,12 @@ impl Capture {
     /// right size.
     pub fn snapshot_into(&self, destination: &mut AudioFrame) {
         destination.clone_from(&self.shared.latest.load());
+    }
+
+    /// The tap that hands what the device hears, every channel at its own
+    /// rate, to a sender (D1100). Switched off until a host asks.
+    pub fn audio_tap(&self) -> AudioTap {
+        self.shared.tap.clone()
     }
 
     /// The pipeline state, without taking a lock.

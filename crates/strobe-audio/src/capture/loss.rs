@@ -102,10 +102,15 @@ impl Bus {
     /// The opener the worker calls instead of the real one.
     fn opener(
         &self,
-    ) -> impl FnMut(&DeviceChoice, &Arc<AtomicU32>) -> Result<Opened, CaptureError> + Send + 'static
-    {
+    ) -> impl FnMut(
+        &DeviceChoice,
+        &Arc<AtomicU32>,
+        &Arc<super::tap::Gate>,
+    ) -> Result<Opened, CaptureError>
+    + Send
+    + 'static {
         let card = Arc::clone(&self.card);
-        move |choice, _pick| {
+        move |choice, _pick, _gate| {
             let takes = {
                 let mut card = card.lock().unwrap_or_else(PoisonError::into_inner);
                 card.attempts += 1;
@@ -138,6 +143,7 @@ impl Bus {
                 sample_rate: 48_000,
                 name: "Pretend USB input".to_owned(),
                 loopback: false,
+                tap: None,
             })
         }
     }

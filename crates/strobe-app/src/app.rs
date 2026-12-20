@@ -1320,6 +1320,9 @@ impl Running {
         };
         // Sharing the output (D573): flags lay this run's choice over the
         // saved one, and are never written back.
+        if let Some(percent) = cli.interface_size {
+            ui_state.set_interface_size(percent);
+        }
         crate::output::apply_flags(cli, &mut ui_state.sharing);
         // The same for VR (M-08): `--vr` and its options win for this run.
         ui_state
@@ -8327,6 +8330,11 @@ impl Running {
     /// screenshot makes, and black while the show is blacked out. The clean
     /// feed gets the picture before the post stage (D574).
     fn share_picture(&mut self, composited: bool) {
+        // The sound for the NDI senders that carry it goes first: with none
+        // that does, this is one loop over the senders and the tap is off.
+        if self.share.sound(self.audio.hearing()) {
+            self.copy_sharing_lines();
+        }
         let stack = &mut self.stack;
         if !self.share.active() {
             return;
@@ -8527,10 +8535,15 @@ impl Running {
     /// Opens or closes senders after Settings or a flag changed one, and
     /// copies what they said to the Settings row. Allocates only on a change.
     fn apply_sharing(&mut self) {
-        if self
-            .share
-            .apply(&self.ui_state.sharing.live, &mut self.stack.share)
-        {
+        // A screenshot run shows the list and publishes nothing.
+        let changed = if self.screenshot.is_some() {
+            self.share
+                .apply_idle(&self.ui_state.sharing.live, &mut self.stack.share)
+        } else {
+            self.share
+                .apply(&self.ui_state.sharing.live, &mut self.stack.share)
+        };
+        if changed {
             self.copy_sharing_lines();
         }
     }

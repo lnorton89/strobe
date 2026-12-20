@@ -32,6 +32,7 @@ live capture from an audio device.
 | `events::EventDetector`, `song::SongDetector` | Breakdown and drop events from the frame's raw bass and total energies (D226), and a song change from a gap or a held new tempo (D237). Pure, stepped by the app once a frame. |
 | `offline::run` | Drives an `Analyzer` over a finished buffer at a fixed frame rate, calling back per frame. Used by tests and the tuning example. |
 | `capture::Capture` | (feature `capture`) `start` fails if no device opens; `start_resilient` always returns a handle, serves silence and retries every 2 s. `latest()` is one wait-free load; `state()`, `status()`, `select_device`, `tap`, `nudge_bpm`, `set_reactivity` and `set_audio_speed` are safe to call from a UI thread. |
+| `capture::AudioTap`, `TapChunk`, `TapFeed` | (feature `capture`) What the device hears, every channel (up to 16) at its own rate, for a sender that carries the sound (D1100). `Capture::audio_tap()` gives it, switched off: the audio callback does one atomic load until `set_wanted(true)`. Lock-free, pre-allocated queues that drop and count (`dropped()`) when full; `next_chunk` never waits. |
 | `capture::list_devices`, `DeviceChoice`, `DeviceInfo` | Device listing and selection. Windows output devices are listed as `DeviceKind::Loopback`. |
 | `CaptureState` | `Running`, `Recovering` or `SilentFallback`. |
 

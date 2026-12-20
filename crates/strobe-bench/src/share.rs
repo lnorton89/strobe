@@ -87,6 +87,7 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result
         texture: true,
         pixels: false,
         tag: 0,
+        stamp: 0,
     };
     let mut rows: Vec<(String, Timing)> = Vec::new();
     let time = |label: String, want: Want, stage: &mut ShareStage| -> Result<Timing> {
@@ -154,6 +155,7 @@ pub(crate) fn run(gl: &Gl, caps: &Caps, context: &str, size: [i32; 2]) -> Result
         texture: false,
         pixels: true,
         tag: 0,
+        stamp: 0,
         ..base
     };
     rows.push((

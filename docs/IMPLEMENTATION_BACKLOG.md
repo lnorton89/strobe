@@ -865,7 +865,7 @@
     - A status line shows names, size, NDI receivers and rate. Each sender's failure is said once on its own row.
     - NDI's licence lines and links are beside the choice and in About.
     - A clean feed: a second Spout sender with the picture before the post stage, never blacked out, under its own name (D574, `--spout-clean`).
-    - **A list of senders** (D1075 to D1079, 2026-12-20), replacing the three fixed ones: up to eight, each Spout or NDI with its own name, picture (the full output or the clean picture, so an NDI stream can be clean), and for NDI its groups and frame-rate cap, added, renamed, switched and removed while the show runs and saved. Names are unique per protocol; old settings load as the same senders; `--spout`, `--spout-clean`, `--ndi`, `--ndi-groups` and `--ndi-fps` keep their meaning for the run (D1077). One stage per source, so senders of one picture share one scaled draw and one readback, whatever their number (D1076); each fails alone and says so by name (D1078). Not built, by decision: NDI audio, alpha, per-sender size.
+    - **A list of senders** (D1075 to D1079, 2026-12-20), replacing the three fixed ones: up to eight, each Spout or NDI with its own name, picture (the full output or the clean picture, so an NDI stream can be clean), and for NDI its groups and frame-rate cap, added, renamed, switched and removed while the show runs and saved. Names are unique per protocol; old settings load as the same senders; `--spout`, `--spout-clean`, `--ndi`, `--ndi-groups` and `--ndi-fps` keep their meaning for the run (D1077). One stage per source, so senders of one picture share one scaled draw and one readback, whatever their number (D1076); each fails alone and says so by name (D1078). Not built, by decision: alpha, per-sender size (NDI audio is built: D1100 to D1102, below).
     - Spout's library ships in the release zip (D576, v0.5.1): `SpoutLibrary.dll` 2.007.018 pinned in `scripts/native-deps.json` like ANGLE, packaged with its licence, and checked by the package lane through `--diagnose`, so Spout needs nothing installed.
     - `strobe-bench --share` times every path. On the RX 580 at 1080p the NDI path costs the frame 0.54 ms of CPU, against the first cut's 5.8 ms (45 ms worst), and is paced without a drop.
   - **Verified:**
@@ -886,6 +886,9 @@
     - Eight senders at once, four Spout and four NDI, both pictures, each read by its own receiver process, 300 s at 1280x720: every receiver delivered 58.9 fps (17,671 to 17,676 frames), the show's own rate. Strobe's process used 135% of one core (machine load 21 to 32%), its working set was 317 MB at the start and 318 MB at the end, its private bytes 857 and 858 MB.
     - The list edited in a real window, input sent as messages to Strobe's own window (add, rename, a refused duplicate name, change the picture, turn off, remove, quit, start again): the saved file after each step, and the list that came back after the restart, matched what the window showed. A refused rename leaves the name unchanged and says why on the row.
     - A refused sender opens once its twin is turned off, renamed or removed; a new picture or frame-rate cap is applied to the running sender and only a new kind, name or group reopens it (`output::tests`).
+  - **NDI audio (D1100 to D1102, 2026-12-20):** each NDI sender has a Sound switch, off by default and off for older settings (`--ndi-audio` for a run). It sends the audio input Strobe analyses, every channel (up to 16) at the device's own rate as float planar, through three pre-allocated lock-free stages that drop and count when full (the audio callback does one atomic load while no sender wants it; no receiver, no capture); a changed or lost input never stops the video. Picture and sound are stamped from one clock by Strobe (D1101), not by the SDK. Synthetic audio makes no sound and the row says so (D1102). Our own NDI receiver still ignores audio (M-07).
+    - **Verified (LIGHTNING, NDI Tools 6.4, a probe with `strobe-output`'s real `NdiSender` and a `grafton-ndi` receiver in one process, 1280x720 at 60 fps):** flash timecode minus click timecode +0.0 ms with Strobe's stamps against +30.0 ms (+16 to +40) with the SDK's; a mid-stream change from 48 kHz stereo to 44.1 kHz six channels left the picture's longest gap at 17.6 ms; a sound send costs 40 us at the median (p99 62 us); unit tests for the queues (full, empty, a device changing format), the plan and the saved list, and the headless-GL test that the stamp comes back with the frame (Mesa, both dialects).
+    - **Not verified:** a real input device through the whole path (a microphone, the loopback of the speakers) into a receiver by ear; the input device's own latency, which is not added to the stamp; OBS, vMix or Resolume playing the sound with the picture; the cost on the T480.
   - **Still not verified:**
     - Resolume, TouchDesigner or MadMapper as receivers (OBS is checked).
     - NDI to a second machine over the network, and for 30 minutes; the cap on a display faster than 60 Hz (LIGHTNING's is 60 Hz).
@@ -893,7 +896,6 @@
     - The frame cost on the T480 (`strobe-bench --share` there).
   - **Left, in demand order:**
     - Spout and NDI input as a media source: its own item, M-07 (D575).
-    - NDI audio.
     - Alpha (D248).
     - 16-bit output.
     - NDI delay, failover and tally.
