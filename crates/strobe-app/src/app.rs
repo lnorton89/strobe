@@ -2396,7 +2396,7 @@ impl Running {
 
     /// Says once, in the log and for the operator's notice, that preparing
     /// in the background stops: when the loss just counted reached a limit
-    /// ([`Culprits::prepare_stopped`], D1062).
+    /// ([`crate::recovery::Culprits::prepare_stopped`], D1062).
     fn prepare_limit_note(&self, was_stopped: bool) -> Option<String> {
         if was_stopped || !self.culprits.prepare_stopped() {
             return None;
