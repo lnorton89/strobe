@@ -128,7 +128,6 @@ use crate::localtime::LocalDate;
 use crate::mouse::{Button, MouseTracker};
 use crate::perf::{self, Performance};
 use crate::prerender::{self, Prerender, Stamp};
-use crate::recovery::PREPARE_LOSS_LIMIT;
 use crate::recovery::{Blame, Decision, Event, Job, Preparing, Rebuild, Recovery, Surface};
 use crate::remote::{Overrides, Remote};
 use crate::screenshot::{Screenshot, Target};
@@ -2070,6 +2069,7 @@ impl Running {
             .preparing
             .suspect(self.output_frames, started)
             .map(|(job, name)| (job, name.to_string()));
+        let was_stopped = self.culprits.prepare_stopped();
         let blame = self.culprits.blame(
             suspect.as_ref().map(|(job, name)| (*job, name.as_str())),
             scene.as_deref(),
@@ -2252,7 +2252,7 @@ impl Running {
         }
         running.stack.perf.resume_scale(carried.scale);
         running.refresh_monitors(event_loop);
-        let prepared_note = running.blame_preparation(&blame);
+        let prepared_note = running.blame_preparation(&blame, was_stopped);
         if let Some((source, playlist, point)) = reload {
             // The show's scenes died with the context: compile them again
             // and carry on from the cue that was playing.
@@ -2336,7 +2336,10 @@ impl Running {
     /// The scene is already in `strobe_diag::restart`'s quarantine, which is
     /// what keeps the prerender, the thumbnail pass and a playlist's
     /// precompile off it; a load by hand is not refused.
-    fn blame_preparation(&mut self, blame: &Blame) -> Option<String> {
+    ///
+    /// `was_stopped` is whether background preparation had already stopped
+    /// before this loss, so that it is said once.
+    fn blame_preparation(&mut self, blame: &Blame, was_stopped: bool) -> Option<String> {
         let (scene, job, losses, driver, quarantined) = match blame {
             Blame::Prepared {
                 scene,
@@ -2345,15 +2348,17 @@ impl Running {
                 driver,
                 quarantined,
             } => (scene, job, losses, driver, *quarantined),
-            Blame::Innocent => {
+            Blame::Innocent { preparing } => {
                 log::info!(
                     "the driver says another context caused the reset: no scene is blamed, \
                      and none is counted against"
                 );
-                return Some(
-                    " The driver said another program caused it, so no scene is blamed."
-                        .to_string(),
-                );
+                let mut note = " The driver said another program caused it, so no scene is blamed."
+                    .to_string();
+                if *preparing {
+                    note.push_str(&self.prepare_limit_note(was_stopped).unwrap_or_default());
+                }
+                return Some(note);
             }
             Blame::Playing { .. } | Blame::Nobody => return None,
         };
@@ -2398,16 +2403,25 @@ impl Running {
                 job.doing()
             )
         };
-        if self.culprits.prepare_losses() == PREPARE_LOSS_LIMIT {
-            log::warn!(
-                "prepare: {PREPARE_LOSS_LIMIT} graphics resets were caused by scenes being prepared; \
-                 preparing in the background stops for this run (a scene still compiles when it is loaded)"
-            );
-            note.push_str(&format!(
-                " Preparing scenes ahead caused {PREPARE_LOSS_LIMIT} graphics resets, so Strobe stops doing it for this run; each scene compiles when you load it."
-            ));
-        }
+        note.push_str(&self.prepare_limit_note(was_stopped).unwrap_or_default());
         Some(note)
+    }
+
+    /// Says once, in the log and for the operator's notice, that preparing
+    /// in the background stops: when the loss just counted reached a limit
+    /// ([`crate::recovery::Culprits::prepare_stopped`], D1062).
+    fn prepare_limit_note(&self, was_stopped: bool) -> Option<String> {
+        if was_stopped || !self.culprits.prepare_stopped() {
+            return None;
+        }
+        log::warn!(
+            "prepare: the graphics driver keeps resetting while scenes are being prepared; \
+             preparing in the background stops for this run (a scene still compiles when it is loaded)"
+        );
+        Some(
+            " The graphics driver keeps resetting while scenes are prepared ahead, so Strobe stops doing it for this run; each scene compiles when you load it."
+                .to_string(),
+        )
     }
 
     // ----------------------------------------------------------- scheduling

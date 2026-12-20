@@ -67,6 +67,27 @@ GPUs.
 
 ## Results
 
+### 2026-12-20: 23-liquid-chrome on the ThinkPad T480 (UHD 620), before and after D1085 and D1086
+
+Native GL, `strobe-bench --context window --gl native --filter <scene>`, median
+of 3 rotated runs [range]; full table and the in-app runs in
+[`hardware/T480.md`](hardware/T480.md).
+
+| Scene | 1280x720 | 1920x1080 | Compile |
+|---|---|---|---|
+| 23-liquid-chrome, before | 132.21 ms [129.57-183.31] | 288.00 [273.35-392.28] | 1705-1789 ms |
+| 23-liquid-chrome, after | 14.19 [14.04-14.20] | 30.47 [30.45-30.99] | 441-531 ms |
+| 24-midnight-rain | 9.14 [9.01-9.89] | 18.35 [18.12-18.81] | 1387-1462 ms |
+| 27-leviathan | 9.05 [8.77-9.41] | 18.40 [18.21-18.42] | 337-388 ms |
+| 09-sdf-cathedral | 20.43 [20.16-23.45] | 45.93 [43.70-48.69] | 338-413 ms |
+| 12-silicon-atlas | 20.48 [20.44-21.20] | 43.31 [43.21-45.76] | 349-412 ms |
+
+In the app at 1440x810: before, 52 to 56 fps at the lowest render scale (0.25),
+8% of refreshes missed; after, 59.4 and 59.8 fps in the second minute at 0.80 to
+0.85, 1.0% and 0.3% missed. The cause was two global arrays that Intel's GL
+compiler keeps in scratch memory (D1085), not the amount of work; ANGLE on
+D3D11 was already 16.2 ms at 720p before the change and 15.7 after.
+
 ### 2026-12-20: ANGLE's three backends on the RX 580 (LIGHTNING), the corpus, a 30-minute Vulkan soak, the NDI cap, and a verdict on Vulkan as a fallback (G-05, C-02, M-06)
 
 Machine: LIGHTNING (Windows 10, Radeon RX 580, driver 31.0.21925.1001).

@@ -494,6 +494,9 @@ pub struct Culprits {
     lost: Vec<(String, u32)>,
     /// Recoveries blamed on scenes being prepared (D1060).
     prepare_losses: u32,
+    /// Resets the driver called innocent that landed while a scene was being
+    /// prepared (D1062).
+    innocent_preparing: u32,
 }
 
 impl Culprits {
@@ -546,7 +549,9 @@ impl Culprits {
     }
 
     /// Decides whom a lost context is blamed on. An innocent reset blames
-    /// nobody and counts nothing. Otherwise the `suspect` being prepared if
+    /// nobody, and counts only towards stopping the background preparation,
+    /// so a driver that calls every reset innocent cannot make it loop
+    /// (D1062). Otherwise the `suspect` being prepared if
     /// there is one ([`Preparing`]), which shields `playing`; else
     /// `playing`, by the R-11 rule (not counted while a playlist reloads,
     /// `playing_counts` false). A prepared scene is quarantined by a guilty
@@ -559,7 +564,9 @@ impl Culprits {
         status: Option<ResetStatus>,
     ) -> Blame {
         if status == Some(ResetStatus::Innocent) {
-            return Blame::Innocent;
+            let preparing = suspect.is_some();
+            self.innocent_preparing += u32::from(preparing);
+            return Blame::Innocent { preparing };
         }
         if let Some((job, scene)) = suspect {
             let losses = self.lost_while_preparing(scene, status);
@@ -580,11 +587,12 @@ impl Culprits {
         }
     }
 
-    /// Whether preparing scenes in the background has caused
-    /// [`PREPARE_LOSS_LIMIT`] recoveries and so stops for the run.
+    /// Whether preparing scenes in the background stops for the run: it has
+    /// caused [`PREPARE_LOSS_LIMIT`] recoveries, or [`INNOCENT_LIMIT`]
+    /// innocent resets landed during it.
     #[must_use]
     pub fn prepare_stopped(&self) -> bool {
-        self.prepare_losses >= PREPARE_LOSS_LIMIT
+        self.prepare_losses >= PREPARE_LOSS_LIMIT || self.innocent_preparing >= INNOCENT_LIMIT
     }
 
     /// Recoveries blamed on preparation so far.
@@ -637,6 +645,13 @@ pub const IN_FLIGHT_TIME: Duration = Duration::from_secs(3);
 
 /// Prepare-caused recoveries after which preparing stops for the run.
 pub const PREPARE_LOSS_LIMIT: u32 = 3;
+
+/// Innocent resets during preparation after which it stops for the run. No
+/// scene is skipped for one, so the same scene can meet the next; and two
+/// losses already move the output to the other backend, where one or two more
+/// within a minute end the output for good. The second is the last that can
+/// be afforded (D1062).
+pub const INNOCENT_LIMIT: u32 = 2;
 
 /// A scene that finished its preparation work.
 #[derive(Debug, Clone)]
@@ -780,7 +795,11 @@ pub enum Blame {
     /// The driver said another context caused the reset: nobody is blamed,
     /// neither the scene being prepared nor the one playing, and nothing is
     /// counted against either (D1061).
-    Innocent,
+    Innocent {
+        /// Whether a scene was being prepared, which counts towards
+        /// [`INNOCENT_LIMIT`] and nothing else.
+        preparing: bool,
+    },
     /// The scene playing; `quarantined` is the R-11 verdict.
     Playing {
         /// Whether it is not loaded into the new context.
@@ -1488,18 +1507,18 @@ mod tests {
     }
 
     #[test]
-    fn an_innocent_reset_blames_nobody_and_counts_nothing() {
+    fn an_innocent_reset_blames_nobody_but_preparing_still_stops_in_the_end() {
         let mut culprits = Culprits::default();
         let suspect = Some((Job::Prerender, "glow"));
         for _ in 0..3 {
             assert_eq!(
                 culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent)),
-                Blame::Innocent,
+                Blame::Innocent { preparing: true },
                 "another context caused it"
             );
             assert_eq!(
                 culprits.blame(None, Some("aurora"), true, Some(ResetStatus::Innocent)),
-                Blame::Innocent,
+                Blame::Innocent { preparing: false },
                 "playing or preparing alike"
             );
         }
@@ -1507,7 +1526,11 @@ mod tests {
             !culprits.quarantined("glow") && !culprits.quarantined("aurora"),
             "nobody is quarantined however often it happens"
         );
-        assert_eq!(culprits.prepare_losses(), 0, "and preparing is not stopped");
+        assert_eq!(culprits.prepare_losses(), 0, "none is a scene's doing");
+        assert!(
+            culprits.prepare_stopped(),
+            "a driver that calls every reset innocent cannot make it loop"
+        );
         assert_eq!(
             culprits.blame(suspect, None, true, None),
             Blame::Prepared {
@@ -1519,6 +1542,21 @@ mod tests {
             },
             "the count started from nothing"
         );
+    }
+
+    #[test]
+    fn the_second_innocent_reset_during_preparation_stops_it_and_one_while_playing_does_not() {
+        let suspect = Some((Job::Prerender, "glow"));
+        let innocent = Some(ResetStatus::Innocent);
+        let mut culprits = Culprits::default();
+        for _ in 0..4 {
+            culprits.blame(None, Some("aurora"), true, innocent);
+        }
+        assert!(!culprits.prepare_stopped(), "nothing was being prepared");
+        culprits.blame(suspect, Some("aurora"), true, innocent);
+        assert!(!culprits.prepare_stopped(), "one may be a coincidence");
+        culprits.blame(suspect, Some("aurora"), true, innocent);
+        assert!(culprits.prepare_stopped(), "two are not risked again");
     }
 
     #[test]
