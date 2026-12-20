@@ -178,6 +178,7 @@ pub fn prepare_blamed(
     job: Job,
     losses: u32,
     driver_guilty: bool,
+    quarantined: bool,
     stopped: bool,
 ) -> Failure {
     Failure::new(Subsystem::Context, "blame")
@@ -189,12 +190,20 @@ pub fn prepare_blamed(
             "the graphics context was lost while {scene} was being {}, not while a scene was playing",
             job.doing()
         ))
-        .action(if stopped {
-            format!(
-                "{scene} is skipped for the rest of this run, and preparing scenes ahead stops for this run"
-            )
-        } else {
-            format!("{scene} is skipped for the rest of this run; the prerender carries on after it")
+        .detail("quarantined", quarantined)
+        .action(match (quarantined, stopped) {
+            (true, true) => format!(
+                "{scene} is quarantined (a playlist passes it over), and preparing scenes ahead stops for this run"
+            ),
+            (true, false) => format!(
+                "{scene} is quarantined (a playlist passes it over); the prerender carries on after it"
+            ),
+            (false, true) => format!(
+                "{scene} is skipped when preparing ahead, and preparing scenes ahead stops for this run"
+            ),
+            (false, false) => format!(
+                "{scene} is skipped when preparing ahead, and still plays when asked for; the prerender carries on after it"
+            ),
         })
 }
 
@@ -503,16 +512,16 @@ mod tests {
 
     #[test]
     fn a_loss_while_preparing_names_the_scene_and_says_so() -> Result<()> {
-        let text = prepare_blamed("glow", Job::Prerender, 1, false, false).to_string();
+        let text = prepare_blamed("glow", Job::Prerender, 1, false, false, false).to_string();
         for needle in [
             "glow",
             "was being prepared in the background",
-            "skipped for the rest of this run",
+            "skipped when preparing ahead",
             "the prerender carries on after it",
         ] {
             assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
         }
-        let stopped = prepare_blamed("glow", Job::Thumbnail, 3, true, true).to_string();
+        let stopped = prepare_blamed("glow", Job::Thumbnail, 3, true, true, true).to_string();
         assert!(
             stopped.contains("preparing scenes ahead stops for this run")
                 && stopped.contains("rendered for its thumbnail"),

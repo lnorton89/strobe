@@ -94,6 +94,18 @@ pub const PARKED: [i32; 2] = [1, 1];
 static NEXT_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// A row revision no show has used.
+/// Which pending slot the precompile takes next, from `(slot, deferred)`
+/// pairs in order: the first not deferred; a deferred one (blamed once while
+/// being prepared, D1061) only when none else is pending and nothing else is
+/// `in_flight`, so a loss while it compiles can name nothing else.
+fn pick_slot(candidates: &[(usize, bool)], others_in_flight: bool) -> Option<usize> {
+    candidates
+        .iter()
+        .find(|(_, deferred)| !deferred)
+        .or_else(|| candidates.first().filter(|_| !others_in_flight))
+        .map(|(slot, _)| *slot)
+}
+
 fn fresh_rev() -> u64 {
     NEXT_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -612,7 +624,7 @@ impl Show {
             if let Some(step) = self.step_in_flight(env) {
                 return step;
             }
-        } else if let Some(slot) = self.cache.next_pending() {
+        } else if let Some(slot) = self.next_to_compile(false) {
             return Step::Finished(self.compile_scene(slot, env));
         }
         if let Some(position) = self.customs.iter().position(|c| !c.done) {
@@ -701,16 +713,37 @@ impl Show {
         ))
     }
 
+    /// The next scene to compile: the first pending one, except that a
+    /// scene background preparation leaves alone (the GPU context was lost
+    /// once while it was being prepared, D1061) goes last, and where the
+    /// driver compiles in the background, only when nothing else is in
+    /// flight, so a loss names it alone. It is still compiled before the
+    /// show starts, and so still plays when its cue comes.
+    fn next_to_compile(&self, skip_in_flight: bool) -> Option<usize> {
+        let candidates: Vec<(usize, bool)> = (0..self.cache.len())
+            .filter(|slot| {
+                self.cache.is_pending(*slot)
+                    && !(skip_in_flight
+                        && self
+                            .in_flight
+                            .iter()
+                            .any(|f| self.cache.slot_of(&f.scene) == Some(*slot)))
+            })
+            .map(|slot| {
+                let deferred = matches!(
+                    self.resolved.get(slot),
+                    Some(Ok(found)) if strobe_diag::restart::is_deferred_preparing(&found.name)
+                );
+                (slot, deferred)
+            })
+            .collect();
+        pick_slot(&candidates, !self.in_flight.is_empty() && skip_in_flight)
+    }
+
     /// Hands the next pending scene that is not in flight to the driver.
     /// `Some` only when that failed outright, which settles the scene.
     fn begin_next(&mut self, env: &mut Env<'_>) -> Option<Step> {
-        let slot = (0..self.cache.len()).find(|slot| {
-            self.cache.is_pending(*slot)
-                && !self
-                    .in_flight
-                    .iter()
-                    .any(|f| self.cache.slot_of(&f.scene) == Some(*slot))
-        })?;
+        let slot = self.next_to_compile(true)?;
         let scene = self.cache.scene(slot).cloned()?;
         let Some(Ok(found)) = self.resolved.get(slot).cloned() else {
             return Some(Step::Finished(StepReport {
@@ -1736,6 +1769,33 @@ impl Show {
             .filter_map(|slot| self.cache.scene(slot))
             .filter(|scene| self.cache.is_parked(scene))
             .count()
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::pick_slot;
+
+    #[test]
+    fn a_scene_blamed_once_compiles_last_but_still_compiles() {
+        let pending = [(0, false), (1, true), (2, false)];
+        assert_eq!(pick_slot(&pending, false), Some(0), "in order");
+        assert_eq!(
+            pick_slot(&[(1, true), (2, false)], false),
+            Some(2),
+            "the deferred one waits for the others"
+        );
+        assert_eq!(
+            pick_slot(&[(1, true)], false),
+            Some(1),
+            "alone, it is compiled: the show needs it for its cue"
+        );
+        assert_eq!(
+            pick_slot(&[(1, true)], true),
+            None,
+            "but not while another scene is with the driver"
+        );
+        assert_eq!(pick_slot(&[], false), None, "nothing pending");
     }
 }
 

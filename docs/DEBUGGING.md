@@ -138,7 +138,9 @@ reported.
 | `lose-context@60,120` | Two losses, at frames 60 and 120. |
 | `fail-rebuild:native` / `fail-rebuild:angle` | Rebuilding on that backend fails. |
 | `lose-context-guilty@60` | As `lose-context@60`, but the driver blames the playing scene (a guilty reset): it is quarantined and not reloaded into the new context (D954). |
-| `lose-context-preparing:glow` | The context is lost on the frame after the scene named `glow` begins to be prepared (the prerender, the thumbnail pass or a playlist's precompile), every time. The log blames `glow`, saying it happened while it was being prepared, and the scene is skipped for the run (D1060 to D1063). |
+| `lose-context-preparing:glow` | The context is lost on the frame after the scene named `glow` begins to be prepared (the prerender, the thumbnail pass or a playlist's precompile), every time. `=guilty` or `=innocent` sets what the driver says, `=once` fires only the first time (`glow=guilty+once`). The log blames `glow` and says it happened while it was being prepared; an unknown first loss defers it, a guilty or second one quarantines it, an innocent one blames nobody (D1060, D1061). |
+| `freeze-preparing:glow` | The frame loop blocks for good when `glow` begins to be prepared: the watchdog's restart should name `glow`, not the scene playing (D1064). |
+| `thumbnails@30` | After 30 output frames the thumbnail pass is queued, as the library's button does. |
 | `hang@120` | After 120 output frames the frame loop freezes for 15 s (once): the drill for the stall watchdog. Expect the `stalled` line at about 3 s, `stall-*.txt` and `stall-*.dmp` at about 10 s, and the `recovered` line at 15 s. |
 | `freeze@200` | After 200 output frames the frame loop blocks for good, as the main thread does after an AMD driver reset on a native context, and a reset is taken as confirmed. After 15 s the watchdog starts a replacement and ends this process (D983). Only the first process of a restart chain freezes. |
 | `crash@300` | After 300 output frames the app overflows its stack on purpose: the crash drill for the **real app**, packaged or not. It writes `crash-*.dmp` and `.txt` like `crash_demo overflow`. |

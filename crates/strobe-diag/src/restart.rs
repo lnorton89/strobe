@@ -429,6 +429,38 @@ pub fn is_quarantined(name: &str) -> bool {
     quarantined().iter().any(|scene| scene == name)
 }
 
+/// Scenes blamed once, by an unknown reset, while being prepared (D1061).
+static DEFERRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that a context was lost once while `name` was being prepared and
+/// nothing proves it guilty: background preparation (the prerender, the
+/// thumbnail pass) leaves it alone for the run and a playlist's precompile
+/// does it last, but a cue that names it still plays and a hand load works.
+/// A second loss is [`quarantine`].
+pub fn defer_preparing(name: &str) {
+    let mut deferred = DEFERRED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !deferred.iter().any(|scene| scene == name) {
+        deferred.push(name.to_string());
+    }
+}
+
+/// Whether `name` was blamed once while being prepared ([`defer_preparing`]).
+pub fn is_deferred_preparing(name: &str) -> bool {
+    DEFERRED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|scene| scene == name)
+}
+
+/// Whether background preparation leaves `name` alone: quarantined, or
+/// blamed once while being prepared.
+pub fn skipped_when_preparing(name: &str) -> bool {
+    is_quarantined(name) || is_deferred_preparing(name)
+}
+
 /// For a replacement: waits until the process it replaces has ended, so the
 /// two never hold the windows and the network ports together, and says in
 /// the log that this start follows a driver reset. Call early in `main`,
@@ -556,6 +588,20 @@ mod tests {
             quarantined().iter().filter(|scene| *scene == NAME).count(),
             1,
             "named once, so the replacement's list has it once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_blamed_once_is_deferred_and_not_quarantined() -> Result<()> {
+        const NAME: &str = "deferred-in-process-unit-test";
+        assert!(!skipped_when_preparing(NAME), "not yet");
+        defer_preparing(NAME);
+        assert!(is_deferred_preparing(NAME), "deferred");
+        assert!(skipped_when_preparing(NAME), "so preparing leaves it alone");
+        assert!(
+            !is_quarantined(NAME) && !quarantined().iter().any(|s| s == NAME),
+            "but a cue may still play it and a replacement may prepare it"
         );
         Ok(())
     }

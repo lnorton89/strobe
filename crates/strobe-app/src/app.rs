@@ -930,7 +930,7 @@ struct Running {
     /// Looks for the dead run's report to name in the start-up notice.
     report_watch: Option<crate::runmarker::ReportWatch>,
     /// The injected loss reports a guilty reset (`lose-context-guilty`).
-    injected_guilty: bool,
+    injected_status: Option<strobe_gfx::gl::ResetStatus>,
     /// A rebuild the policy decided on, for [`App::settle`] to carry out.
     rebuild: Option<Rebuild>,
 
@@ -1019,7 +1019,7 @@ struct Running {
     preparing: Preparing,
     /// A fault injected by `STROBE_FAULT` to land on the next frame, so the
     /// loss is noticed after the scene's preparation call returned.
-    inject_next_frame: bool,
+    inject_next_frame: Option<Option<strobe_gfx::gl::ResetStatus>>,
     /// Where the library's prerender carries on after a recovery: the folder
     /// of the scene that was blamed, whose followers go first (D1060).
     prerender_resume: Option<PathBuf>,
@@ -1448,7 +1448,7 @@ impl Running {
             swap_pacer: crate::pacing::SwapPacer::default(),
             culprits: crate::recovery::Culprits::default(),
             preparing: Preparing::default(),
-            inject_next_frame: false,
+            inject_next_frame: None,
             prerender_resume: None,
             pending_load: None,
             awake: crate::awake::KeepAwake::default(),
@@ -1593,7 +1593,7 @@ impl Running {
             faults: Faults::from_env(),
             context_dead: false,
             report_watch: None,
-            injected_guilty: false,
+            injected_status: None,
             rebuild: None,
             import,
             imports_dir,
@@ -1844,8 +1844,7 @@ impl Running {
             Err(error) => {
                 // An injected guilty loss stands in for the driver's own
                 // answer, which a real one gives only when asked.
-                let reset = (self.context_dead && self.injected_guilty)
-                    .then_some(strobe_gfx::gl::ResetStatus::Guilty);
+                let reset = self.injected_status.filter(|_| self.context_dead);
                 self.context_failed(surface, &error, reset);
                 false
             }
@@ -1983,8 +1982,20 @@ impl Running {
     fn prep_begin(&mut self, job: Job, scene: &str) {
         self.preparing.begin(job, scene);
         self.publish_preparing();
-        if self.faults.lose_while_preparing(scene) {
-            self.inject_next_frame = true;
+        self.preparing_faults(scene);
+    }
+
+    /// `STROBE_FAULT`: what happens because `scene` begins to be prepared.
+    fn preparing_faults(&mut self, scene: &str) {
+        if let Some(status) = self.faults.lose_while_preparing(scene) {
+            self.inject_next_frame = Some(status);
+        }
+        if strobe_diag::restart::restarts() == 0 && self.faults.freeze_while_preparing(scene) {
+            log::error!(
+                "{}: freezing the frame loop for good while {scene} is being prepared",
+                fault::ENV
+            );
+            fault::freeze();
         }
     }
 
@@ -2014,7 +2025,7 @@ impl Running {
     }
 
     /// `STROBE_FAULT`: the context dies as if the driver had reset it.
-    fn inject_loss(&mut self) {
+    fn inject_loss(&mut self, status: Option<strobe_gfx::gl::ResetStatus>) {
         log::warn!(
             "{}: injected context loss after {} output frames",
             fault::ENV,
@@ -2022,7 +2033,7 @@ impl Running {
         );
         self.stack.gfx.gl().mark_lost();
         self.context_dead = true;
-        self.injected_guilty = self.faults.loss_is_guilty();
+        self.injected_status = status;
     }
 
     /// Replaces the lost context: drops everything bound to it, builds a
@@ -2053,9 +2064,20 @@ impl Running {
             first.cause.reset_status(),
         );
         let culprit = matches!(blame, Blame::Playing { quarantined: true });
-        if let Blame::Prepared { scene: name, .. } = &blame {
-            // Before anything is prepared again, and for a replacement too.
-            strobe_diag::restart::quarantine(name);
+        if let Blame::Prepared {
+            scene: name,
+            quarantined,
+            ..
+        } = &blame
+        {
+            // Before anything is prepared again. A second loss or a guilty
+            // one quarantines (a replacement inherits it, a cue is passed
+            // over); the first only defers it (D1061).
+            if *quarantined {
+                strobe_diag::restart::quarantine(name);
+            } else {
+                strobe_diag::restart::defer_preparing(name);
+            }
         }
         // What was being prepared died with the context.
         self.preparing.clear();
@@ -2172,7 +2194,7 @@ impl Running {
             stack,
             context_dead: false,
             report_watch: None,
-            injected_guilty: false,
+            injected_status: None,
             rebuild: None,
             pending_resize: None,
             resize_now: false,
@@ -2302,14 +2324,25 @@ impl Running {
     /// what keeps the prerender, the thumbnail pass and a playlist's
     /// precompile off it; a load by hand is not refused.
     fn blame_preparation(&mut self, blame: &Blame) -> Option<String> {
-        let Blame::Prepared {
-            scene,
-            job,
-            losses,
-            driver,
-        } = blame
-        else {
-            return None;
+        let (scene, job, losses, driver, quarantined) = match blame {
+            Blame::Prepared {
+                scene,
+                job,
+                losses,
+                driver,
+                quarantined,
+            } => (scene, job, losses, driver, *quarantined),
+            Blame::Innocent => {
+                log::info!(
+                    "the driver says another context caused the reset: no scene is blamed, \
+                     and none is counted against"
+                );
+                return Some(
+                    " The driver said another program caused it, so no scene is blamed."
+                        .to_string(),
+                );
+            }
+            Blame::Playing { .. } | Blame::Nobody => return None,
         };
         let entry = self
             .library
@@ -2319,22 +2352,39 @@ impl Running {
         if let Some(index) = entry {
             let dir = self.library.entries.get(index).map(|e| e.dir.clone());
             self.prerender_resume = dir;
-            self.set_health(
-                index,
+            let health = if quarantined {
                 Health::Failed(format!(
-                    "it made the GPU context fail while it was being {}, so it is skipped for the rest of this run",
+                    "it made the GPU context fail while it was being {}, twice or by the driver's word, so it is not prepared again; load it by hand if you must",
                     job.doing()
-                )),
-            );
+                ))
+            } else {
+                Health::Skipped(format!(
+                    "the GPU context was lost while it was being {}; it is skipped when preparing ahead for the rest of this run, and plays when it is asked for",
+                    job.doing()
+                ))
+            };
+            self.set_health(index, health);
         }
         let stopped = self.culprits.prepare_stopped();
         failure::report(failures::prepare_blamed(
-            scene, *job, *losses, *driver, stopped,
+            scene,
+            *job,
+            *losses,
+            *driver,
+            quarantined,
+            stopped,
         ));
-        let mut note = format!(
-            " It happened while {scene} was being {}: {scene} is skipped for the rest of this run (you can still load it by hand).",
-            job.doing()
-        );
+        let mut note = if quarantined {
+            format!(
+                " It happened while {scene} was being {}, for the second time or by the driver's word: {scene} is not prepared again, and a playlist passes it over (you can still load it by hand).",
+                job.doing()
+            )
+        } else {
+            format!(
+                " It happened while {scene} was being {}: {scene} is skipped when preparing ahead for the rest of this run, and still plays when it is asked for.",
+                job.doing()
+            )
+        };
         if self.culprits.prepare_losses() == PREPARE_LOSS_LIMIT {
             log::warn!(
                 "prepare: {PREPARE_LOSS_LIMIT} graphics resets were caused by scenes being prepared; \
@@ -3748,7 +3798,7 @@ impl Running {
             .library
             .entries
             .iter()
-            .filter(|entry| strobe_diag::restart::is_quarantined(&entry.name))
+            .filter(|entry| strobe_diag::restart::skipped_when_preparing(&entry.name))
             .map(|entry| entry.dir.clone())
             .collect();
         dirs.retain(|dir| !skipped.contains(dir));
@@ -4917,6 +4967,9 @@ impl Running {
         let Some((step, in_flight)) = step else {
             return;
         };
+        for name in &in_flight {
+            self.preparing_faults(name);
+        }
         let names: Vec<&str> = in_flight.iter().map(String::as_str).collect();
         self.preparing
             .sync(Job::Playlist, &names, self.output_frames, Instant::now());
@@ -4924,6 +4977,7 @@ impl Running {
             self.publish_preparing();
             return;
         };
+        self.preparing_faults(&step.scene);
         self.prep_end(Job::Playlist, &step.scene);
         if let Some(index) = step.library_index {
             let health = match step.failure {
@@ -6002,7 +6056,7 @@ impl Running {
             self.thumbnails.finish();
             return;
         };
-        if strobe_diag::restart::is_quarantined(&name) {
+        if strobe_diag::restart::skipped_when_preparing(&name) {
             log::info!("thumbnail: {name} is skipped: it made the GPU context fail (D1060)");
             self.thumbnails.finish();
             return;
@@ -7834,10 +7888,17 @@ impl Running {
             }
             return;
         }
-        if self.faults.lose_context_due(self.output_frames)
-            || std::mem::take(&mut self.inject_next_frame)
-        {
-            self.inject_loss();
+        if self.faults.lose_context_due(self.output_frames) {
+            self.inject_loss(
+                self.faults
+                    .loss_is_guilty()
+                    .then_some(strobe_gfx::gl::ResetStatus::Guilty),
+            );
+        } else if let Some(status) = self.inject_next_frame.take() {
+            self.inject_loss(status);
+        }
+        if self.faults.thumbnails_due(self.output_frames) {
+            self.make_thumbnails();
         }
         self.publish_preparing();
         if self.faults.hang_due(self.output_frames) {

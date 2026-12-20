@@ -545,10 +545,12 @@ impl Culprits {
         *count
     }
 
-    /// Decides whom a lost context is blamed on: the `suspect` being
-    /// prepared if there is one ([`Preparing`]), which shields `playing`;
-    /// else `playing`, by the R-11 rule (not counted while a playlist
-    /// reloads, `playing_counts` false).
+    /// Decides whom a lost context is blamed on. An innocent reset blames
+    /// nobody and counts nothing. Otherwise the `suspect` being prepared if
+    /// there is one ([`Preparing`]), which shields `playing`; else
+    /// `playing`, by the R-11 rule (not counted while a playlist reloads,
+    /// `playing_counts` false). A prepared scene is quarantined by a guilty
+    /// reset or a second loss and is otherwise only deferred.
     pub fn blame(
         &mut self,
         suspect: Option<(Job, &str)>,
@@ -556,6 +558,9 @@ impl Culprits {
         playing_counts: bool,
         status: Option<ResetStatus>,
     ) -> Blame {
+        if status == Some(ResetStatus::Innocent) {
+            return Blame::Innocent;
+        }
         if let Some((job, scene)) = suspect {
             let losses = self.lost_while_preparing(scene, status);
             return Blame::Prepared {
@@ -563,6 +568,7 @@ impl Culprits {
                 job,
                 losses,
                 driver: status == Some(ResetStatus::Guilty),
+                quarantined: losses >= Self::LOSSES_BEFORE_QUARANTINE,
             };
         }
         match playing {
@@ -766,7 +772,15 @@ pub enum Blame {
         losses: u32,
         /// The driver answered "guilty".
         driver: bool,
+        /// Whether it is now quarantined (guilty, or a second loss,
+        /// playing and preparing counted together); if not it is only
+        /// deferred, left alone by background preparation (D1061).
+        quarantined: bool,
     },
+    /// The driver said another context caused the reset: nobody is blamed,
+    /// neither the scene being prepared nor the one playing, and nothing is
+    /// counted against either (D1061).
+    Innocent,
     /// The scene playing; `quarantined` is the R-11 verdict.
     Playing {
         /// Whether it is not loaded into the new context.
@@ -1348,7 +1362,8 @@ mod tests {
                 scene: "glow".into(),
                 job: Job::Prerender,
                 losses: 2,
-                driver: true
+                driver: true,
+                quarantined: true
             },
             "the prepared scene takes the loss, guilty or not"
         );
@@ -1448,21 +1463,95 @@ mod tests {
     fn two_losses_with_the_same_scene_being_prepared_name_it_twice() {
         let mut culprits = Culprits::default();
         let suspect = Some((Job::Prerender, "glow"));
-        let first = culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent));
-        let second = culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent));
+        let first = culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Unknown));
+        let second = culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Unknown));
         assert!(
-            matches!(first, Blame::Prepared { losses: 1, .. }),
-            "first: {first:?}"
+            matches!(
+                first,
+                Blame::Prepared {
+                    losses: 1,
+                    quarantined: false,
+                    ..
+                }
+            ),
+            "the first loss with an unknown status only defers: {first:?}"
         );
         assert!(
             matches!(
                 &second,
-                Blame::Prepared { scene, losses: 2, .. } if scene == "glow"
+                Blame::Prepared { scene, losses: 2, quarantined: true, .. } if scene == "glow"
             ),
             "second names glow again: {second:?}"
         );
         assert!(culprits.quarantined("glow"), "now by the usual rule too");
         assert!(!culprits.quarantined("aurora"), "aurora never counted");
+    }
+
+    #[test]
+    fn an_innocent_reset_blames_nobody_and_counts_nothing() {
+        let mut culprits = Culprits::default();
+        let suspect = Some((Job::Prerender, "glow"));
+        for _ in 0..3 {
+            assert_eq!(
+                culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent)),
+                Blame::Innocent,
+                "another context caused it"
+            );
+            assert_eq!(
+                culprits.blame(None, Some("aurora"), true, Some(ResetStatus::Innocent)),
+                Blame::Innocent,
+                "playing or preparing alike"
+            );
+        }
+        assert!(
+            !culprits.quarantined("glow") && !culprits.quarantined("aurora"),
+            "nobody is quarantined however often it happens"
+        );
+        assert_eq!(culprits.prepare_losses(), 0, "and preparing is not stopped");
+        assert_eq!(
+            culprits.blame(suspect, None, true, None),
+            Blame::Prepared {
+                scene: "glow".into(),
+                job: Job::Prerender,
+                losses: 1,
+                driver: false,
+                quarantined: false
+            },
+            "the count started from nothing"
+        );
+    }
+
+    #[test]
+    fn a_guilty_reset_quarantines_a_prepared_scene_at_once_and_an_unknown_one_defers() {
+        let mut culprits = Culprits::default();
+        let guilty = culprits.blame(
+            Some((Job::Thumbnail, "glow")),
+            Some("aurora"),
+            true,
+            Some(ResetStatus::Guilty),
+        );
+        assert!(
+            matches!(
+                guilty,
+                Blame::Prepared {
+                    quarantined: true,
+                    driver: true,
+                    ..
+                }
+            ),
+            "{guilty:?}"
+        );
+        let unknown = culprits.blame(Some((Job::Playlist, "dusk")), None, true, None);
+        assert!(
+            matches!(
+                unknown,
+                Blame::Prepared {
+                    quarantined: false,
+                    ..
+                }
+            ),
+            "{unknown:?}"
+        );
     }
 
     #[test]
