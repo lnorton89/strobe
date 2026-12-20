@@ -3402,3 +3402,106 @@ fn a_blocking_driver_does_its_link_inside_begin_and_renders_the_same() -> Result
     }
     Ok(())
 }
+
+/// One frame through `render` or `render_probe`.
+fn render_one(player: &mut ScenePlayer, controls: &ControlBank, frame: u64, probe: bool) {
+    let audio = vec![0.0; SCALARS.len()];
+    let inputs = FrameInputs {
+        time: frame as f32 / 60.0,
+        frame,
+        mouse: Mouse::default(),
+        audio: &audio,
+        controls,
+        transitions: &[],
+    };
+    if probe {
+        player.render_probe(&inputs);
+    } else {
+        player.render(&inputs);
+    }
+}
+
+#[test]
+fn a_probe_frame_shades_one_pixel_and_leaves_the_scissor_off() -> Result<()> {
+    // D1097: a scene primed behind a show draws one pixel per pass, whatever
+    // the size of its passes, and the next draw is not clipped.
+    let json = r#"{ "PASSES": [ {"TARGET": "big", "WIDTH": 64, "HEIGHT": 64, "FLOAT": true} ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return vec4(1.0); }\n\
+                      return vec4(texture(big, _uv).rgb * 0.0 + 1.0, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let lit = |pixels: &[u8]| {
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px.iter().take(3).any(|c| *c != 0))
+                .count()
+        };
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        render_one(&mut player, &controls, 0, true);
+        assert_eq!(
+            lit(&player.read_output()),
+            1,
+            "{api:?}: a probe frame shades the one pixel"
+        );
+        assert!(
+            !gl.scissor_enabled(),
+            "{api:?}: the scissor test is off again"
+        );
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        render_one(&mut player, &controls, 0, false);
+        assert_eq!(
+            lit(&player.read_output()),
+            32 * 18,
+            "{api:?}: an ordinary frame shades every pixel"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scene_primed_with_a_probe_frame_then_released_starts_like_a_fresh_one() -> Result<()> {
+    // D1097: the parked session is released after its prime, and its buffers
+    // are rebuilt black when it is shown. A fixed-size, double-buffered pass
+    // that accumulates must then match a fresh load frame for frame.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "acc", "WIDTH": 4, "HEIGHT": 4, "FLOAT": true, "DOUBLE_BUFFER": true}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return texture(acc, _uv) + vec4(0.125); }\n\
+                      return vec4(texture(acc, _uv).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut fresh = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let mut primed = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        render_one(&mut primed, &controls, 0, true);
+        primed.release_targets();
+        primed.restart()?;
+        for frame in 0..3 {
+            render_one(&mut fresh, &controls, frame, false);
+            render_one(&mut primed, &controls, frame, false);
+            assert_eq!(
+                fresh.read_output(),
+                primed.read_output(),
+                "{api:?}: frame {frame} of a primed scene is a fresh scene's"
+            );
+        }
+    }
+    Ok(())
+}

@@ -1029,6 +1029,18 @@ impl Gl {
         }
     }
 
+    /// Limits every draw from now on to the one pixel at the origin, until
+    /// [`Self::plain_state`] turns the scissor test off again. A program is
+    /// still specialised for its target but shades one pixel, so priming a
+    /// scene behind a show costs the driver its compile, not a frame (D1097).
+    pub fn scissor_to_one_pixel(&self) {
+        // SAFETY: current-context invariant; constant, valid arguments.
+        unsafe {
+            self.raw.enable(glow::SCISSOR_TEST);
+            self.raw.scissor(0, 0, 1, 1);
+        }
+    }
+
     fn disable(&self, cap: u32) {
         // SAFETY: current-context invariant.
         unsafe { self.raw.disable(cap) }

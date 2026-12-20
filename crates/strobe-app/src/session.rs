@@ -707,6 +707,14 @@ impl Session {
         self.restart_clock(start);
     }
 
+    /// [`Self::prime`] for a scene prepared behind a show: one pixel per
+    /// pass (D1097). Its buffers are not a picture afterwards, so the caller
+    /// releases them (`player.release_targets()`) as every prerender does.
+    pub fn prime_background(&mut self, audio: &mut AudioInput, start: f32) {
+        self.advance_frame(FIRST_FRAME_DT, audio, Mouse::default(), [0.0; 4], true);
+        self.restart_clock(start);
+    }
+
     /// Whether the scene runs a script, whose state a skipped run-up would
     /// leave unbuilt.
     pub fn is_scripted(&self) -> bool {
@@ -841,6 +849,17 @@ impl Session {
     /// The script's `FRAMECOUNT` runs one ahead of the shader's, because
     /// its first frame already ran at load.
     pub fn advance(&mut self, dt: f32, audio: &mut AudioInput, mouse: Mouse, date: [f32; 4]) {
+        self.advance_frame(dt, audio, mouse, date, false);
+    }
+
+    fn advance_frame(
+        &mut self,
+        dt: f32,
+        audio: &mut AudioInput,
+        mouse: Mouse,
+        date: [f32; 4],
+        probe: bool,
+    ) {
         let mouse = self.import_pointer(mouse);
         self.time.advance(dt);
         let time = self.time.seconds();
@@ -899,14 +918,19 @@ impl Session {
             level_trail: &audio.level_trail,
             shadertoy: Some(&audio.shadertoy),
         });
-        self.player.render(&FrameInputs {
+        let inputs = FrameInputs {
             time,
             frame: self.frame,
             mouse,
             audio: &audio.scalars,
             controls: &self.controls,
             transitions: self.transitions.values(),
-        });
+        };
+        if probe {
+            self.player.render_probe(&inputs);
+        } else {
+            self.player.render(&inputs);
+        }
         self.frame += 1;
         self.report_asset_problems();
     }

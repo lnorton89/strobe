@@ -4062,7 +4062,7 @@ impl Running {
         let began = Instant::now();
         match pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps()) {
             Ok(mut session) => {
-                session.prime(&mut self.audio, self.start_time);
+                session.prime_background(&mut self.audio, self.start_time);
                 session.player.release_targets();
                 log::debug!(
                     "prerender: {name}: the driver was done; finishing took {:.0} ms",
@@ -4109,7 +4109,7 @@ impl Running {
         );
         match loaded {
             Ok(mut session) => {
-                session.prime(&mut self.audio, self.start_time);
+                session.prime_background(&mut self.audio, self.start_time);
                 // Drawn once; its buffers start from black when it plays,
                 // so none is kept while it waits.
                 session.player.release_targets();

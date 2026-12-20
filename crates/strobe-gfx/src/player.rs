@@ -1596,9 +1596,28 @@ impl ScenePlayer {
 
     /// Renders every pass for one frame.
     pub fn render(&mut self, inputs: &FrameInputs<'_>) {
+        self.draw(inputs, false);
+    }
+
+    /// A frame that shades one pixel per pass whatever the pass's size, and
+    /// builds no mip levels: for priming a scene behind a show (D1097). The
+    /// driver still specialises each program for its target, which is what
+    /// a prime is for, but a pass with a literal 1920x1080 size costs a
+    /// pixel, not a frame of GPU time the playing scene's next frame would
+    /// wait for. What the targets hold afterwards is not a picture: the
+    /// caller releases them ([`Self::release_targets`]) before the scene
+    /// is shown.
+    pub fn render_probe(&mut self, inputs: &FrameInputs<'_>) {
+        self.draw(inputs, true);
+    }
+
+    fn draw(&mut self, inputs: &FrameInputs<'_>, probe: bool) {
         self.poll_media();
         let gl = self.gl.clone();
         gl.plain_state();
+        if probe {
+            gl.scissor_to_one_pixel();
+        }
         gl.bind_vertex_array(&self.vao);
         let last = self.passes.len().saturating_sub(1);
         let flush = self.caps.flush_between_passes;
@@ -1654,6 +1673,7 @@ impl ScenePlayer {
                     pass.current = 1 - pass.current;
                 }
                 if pass.mipmap
+                    && !probe
                     && let Some(target) = pass.targets.get(pass.current)
                 {
                     gl.generate_mipmaps(&target.texture);
@@ -1661,6 +1681,9 @@ impl ScenePlayer {
             }
         }
         tell_pass(None);
+        if probe {
+            gl.plain_state();
+        }
         gl.bind_framebuffer(None);
         if let Some(readback) = self.readback.as_mut() {
             readback.capture(&self.finals[self.final_current].fbo);

@@ -65,9 +65,9 @@ pub fn frames_in_step(budget: Duration, frame_cost: Duration, left: u32) -> u32 
 /// many more as fit in `budget` by `spent`, the time since the step began,
 /// asked again after every frame (D1096). The count from the first frame's
 /// cost ([`frames_in_step`]) is only the most it will try: a scene whose
-/// first frame is cheap and whose later ones are not (a feedback scene that
-/// fills its buffers) used to run all of them, 400 ms in one go on the
-/// T480. At least one frame is drawn, so a slow machine still gets there.
+/// first frame is cheap and whose later ones are not would otherwise run all
+/// of them in one go. (This was thought to be the T480's 400 ms gap; it was
+/// not, that was the prime, D1097.) At least one frame is drawn, so a slow machine still gets there.
 /// Returns how many frames were drawn; it allocates nothing.
 pub fn run_step(
     budget: Duration,
