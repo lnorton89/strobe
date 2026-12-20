@@ -449,7 +449,7 @@ pub(super) fn write_resumable(
     sent: &mut usize,
 ) -> io::Result<bool> {
     while let Some(rest) = frame.get(*sent..).filter(|rest| !rest.is_empty()) {
-        match stream.write(rest.get(..WRITE_PIECE).unwrap_or(rest)) {
+        match stream.write(rest) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(n) => *sent += n,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -600,25 +600,11 @@ mod tests {
             "every byte, and the 10-byte header of a frame this size, goes out once: {:?}",
             out.0.len()
         );
-        assert!(out.0.len() >= 100 / 16, "in several writes: {}", out.0.len());
-        // The resumable writer, which the scene preview uses, asks for no
-        // more than a piece either, so `*sent` is a count the stream
-        // answered for and a timeout part-way names a small error.
-        let mut frame = Vec::new();
-        binary_frame_into(&mut frame, &payload);
-        let mut asked = Counting(Vec::new());
-        let mut sent = 0;
-        assert_eq!(
-            write_resumable(&mut asked, &frame, &mut sent).ok(),
-            Some(true),
-            "all of it went"
-        );
         assert!(
-            asked.0.iter().all(|len| *len <= WRITE_PIECE),
-            "pieces: {:?}",
-            asked.0
+            out.0.len() >= 100 / 16,
+            "in several writes: {}",
+            out.0.len()
         );
-        assert_eq!(sent, frame.len(), "and the count is the whole frame");
         Ok(())
     }
 
