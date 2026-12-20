@@ -25,7 +25,8 @@ pub(super) struct Pass {
     pub(super) accesskit: Option<egui::accesskit::TreeUpdate>,
 }
 
-/// An input for a screen of `size` with the window focused. The modifiers
+/// An input for a screen of `size` with the window focused (unless an event
+/// says it was lost). The modifiers
 /// held are the last the events carry (a key or a click with Shift or Ctrl
 /// on it), as a real window reports them beside the event: a
 /// `ModifiersChanged` first, which every frame sets again, so nothing stays
@@ -45,10 +46,15 @@ pub(super) fn input(size: Vec2, mut events: Vec<egui::Event>) -> RawInput {
         })
         .unwrap_or_default();
     events.insert(0, egui::Event::ModifiersChanged(modifiers));
+    // A frame that carries the window losing focus is one the window does
+    // not have focus in, as the platform layer reports it.
+    let focused = !events
+        .iter()
+        .any(|event| matches!(event, egui::Event::WindowFocused(false)));
     RawInput {
         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
         events,
-        focused: true,
+        focused,
         ..Default::default()
     }
 }

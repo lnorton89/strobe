@@ -162,7 +162,8 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
     // view.
     let esc_taken = std::mem::replace(&mut model.ui.widget_had_focus, focus.widget)
         && !focus.widget
-        || egui::Popup::is_any_open(ctx);
+        || egui::Popup::is_any_open(ctx)
+        || super::widgets::select_open(ctx);
     let mut commands: [Option<CommandId>; MAX_PER_FRAME] = [None; MAX_PER_FRAME];
     let mut count = 0;
     // Presses of keys that are no command, for the macros (D228). Their

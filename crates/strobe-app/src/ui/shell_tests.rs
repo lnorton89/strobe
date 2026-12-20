@@ -5518,6 +5518,10 @@ fn esc_out_of_a_number_entry_cancels_it_and_keeps_the_view() -> Result<()> {
         "set up: the number entry is open and keeps Right: {:?}",
         open.all_actions
     );
+    assert!(
+        open.ctx.text_edit_focused(),
+        "and the entry itself still has the keyboard after Right"
+    );
     frames.extend(esc_frames());
     frames.extend(vec![Vec::new(); 3]);
     let after = draw_events(scenario, size, frames.clone())?;
@@ -6295,5 +6299,268 @@ fn a_pairing_banner_that_arrives_is_whole_in_its_scroll_area() -> Result<()> {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// A secondary (right) click: the pointer moves, then a press and a release.
+fn right_click_at(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+    let event = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    vec![
+        vec![egui::Event::PointerMoved(at)],
+        vec![event(true)],
+        vec![event(false)],
+    ]
+}
+
+/// The pane in front after `frames`, whether any egui popup is still open,
+/// and how many lines of text are drawn (a select's list adds its options).
+fn after_esc(
+    scenario: Scenario,
+    size: (f32, f32),
+    mut frames: Vec<Vec<egui::Event>>,
+    escapes: usize,
+) -> Result<(Option<Pane>, bool, usize)> {
+    frames.extend(vec![Vec::new(); 4]);
+    for _ in 0..escapes {
+        frames.extend(esc_frames());
+        frames.extend(vec![Vec::new(); 2]);
+    }
+    let drawn = draw_events(scenario, size, frames)?;
+    let lines = texts(&drawn).len();
+    Ok((drawn.main, egui::Popup::is_any_open(&drawn.ctx), lines))
+}
+
+#[test]
+fn esc_closes_an_open_select_list_and_keeps_the_view_then_a_second_esc_goes_back() -> Result<()> {
+    // D1090: the popup's Esc is the innermost, whatever order the shell and
+    // the popup read the key in.
+    use crate::ui::settings::SettingsPage;
+    let scenario = Scenario {
+        settings_page: Some(SettingsPage::Audio),
+        audio_capture: true,
+        panes: &[Pane::Browser, Pane::Settings],
+        ..BASE
+    };
+    let size = (1440.0, 1000.0);
+    let drawn = draw(scenario, size, 6)?;
+    let Some(select) = texts(&drawn)
+        .into_iter()
+        .find(|(_, line, rect)| line == "Default input" && rect.left() > 600.0)
+        .map(|(_, _, rect)| rect.center())
+    else {
+        return Err(anyhow::anyhow!(
+            "no audio input select: {:?}",
+            texts(&drawn)
+        ));
+    };
+    let open = click_at(select);
+    let (_, _, closed_lines) = after_esc(scenario, size, Vec::new(), 0)?;
+    let (main, _, lines) = after_esc(scenario, size, open.clone(), 0)?;
+    assert!(
+        lines > closed_lines,
+        "set up: the click opened the select list ({lines} lines, {closed_lines} closed)"
+    );
+    assert_eq!(main, Some(Pane::Settings), "set up: Settings is in front");
+    let (main, _, lines) = after_esc(scenario, size, open.clone(), 1)?;
+    assert_eq!(lines, closed_lines, "Esc closes the list");
+    assert_eq!(main, Some(Pane::Settings), "and the view stays");
+    let (main, _, _) = after_esc(scenario, size, open, 2)?;
+    assert_ne!(main, Some(Pane::Settings), "the second Esc goes back");
+    Ok(())
+}
+
+#[test]
+fn esc_closes_a_context_menu_and_keeps_the_view_then_a_second_esc_goes_back() -> Result<()> {
+    let scenario = Scenario {
+        panes: &[Pane::Controls, Pane::Browser],
+        ..BASE
+    };
+    let size = (1440.0, 900.0);
+    let at = text_at(scenario, size, "03-scene-2")?;
+    let open = right_click_at(at);
+    let (main, popup, _) = after_esc(scenario, size, open.clone(), 0)?;
+    assert!(popup, "set up: the right click opened the card's menu");
+    assert_eq!(main, Some(Pane::Browser), "set up: the library is in front");
+    let (main, popup, _) = after_esc(scenario, size, open.clone(), 1)?;
+    assert!(!popup, "Esc closes the menu");
+    assert_eq!(main, Some(Pane::Browser), "and the view stays");
+    let (main, _, _) = after_esc(scenario, size, open, 2)?;
+    assert_ne!(main, Some(Pane::Browser), "the second Esc goes back");
+    Ok(())
+}
+
+#[test]
+fn a_tooltip_on_screen_does_not_swallow_esc_and_a_modal_keeps_its_own() -> Result<()> {
+    let scenario = Scenario {
+        panes: &[Pane::Controls, Pane::Browser],
+        ..BASE
+    };
+    let size = (1440.0, 900.0);
+    // Hover a card long enough for its tooltip, then Esc.
+    let at = text_at(scenario, size, "03-scene-2")?;
+    let mut frames = vec![vec![egui::Event::PointerMoved(at)]];
+    frames.extend(vec![Vec::new(); 90]);
+    let (main, _, _) = after_esc(scenario, size, frames, 1)?;
+    assert_ne!(
+        main,
+        Some(Pane::Browser),
+        "a tooltip is not an Esc to swallow"
+    );
+    // The question a card click asks while a show plays is a modal: Esc
+    // answers it and the view stays.
+    let show = Scenario {
+        playlist: true,
+        ..scenario
+    };
+    let at = text_at(show, size, "03-scene-2")?;
+    let (main, _, _) = after_esc(show, size, click_at(at), 1)?;
+    assert_eq!(
+        main,
+        Some(Pane::Browser),
+        "Esc answers the modal, not the view"
+    );
+    Ok(())
+}
+
+/// A key press and its release, a frame each.
+fn tap(key: egui::Key) -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![press(key, egui::Modifiers::NONE)],
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    ]
+}
+
+/// What [`number_entry_open`] gives: the scenario, its size and the frames.
+type OpenEntry = (Scenario, (f32, f32), Vec<Vec<egui::Event>>);
+
+/// Frames that open the number entry of the Blur bar in the Controls view
+/// (a click, then past the double-click window), and the size they are for.
+fn number_entry_open() -> Result<OpenEntry> {
+    let scenario = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let size = (1920.0, 1080.0);
+    let drawn = draw(scenario, size, 3)?;
+    let Some(label) = texts(&drawn)
+        .into_iter()
+        .find(|(_, line, _)| line == "Blur")
+        .map(|(_, _, rect)| rect)
+    else {
+        return Err(anyhow::anyhow!("no Blur row in the Controls view"));
+    };
+    let at = egui::pos2(label.right() + 120.0, label.center().y);
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(at));
+    frames.extend(vec![Vec::new(); 40]);
+    Ok((scenario, size, frames))
+}
+
+#[test]
+fn the_arrows_in_a_number_entry_move_its_cursor_and_the_entry_stays_open() -> Result<()> {
+    let (scenario, size, mut frames) = number_entry_open()?;
+    let open = draw_events(scenario, size, frames.clone())?;
+    assert!(
+        open.ctx.text_edit_focused(),
+        "set up: the entry has the keyboard"
+    );
+    // Right first, with the cursor at the end of the text: the one the real
+    // window moved to the next control.
+    let mut first = frames.clone();
+    first.extend(tap(egui::Key::ArrowRight));
+    first.push(Vec::new());
+    let drawn = draw_events_with(scenario, size, first, true)?;
+    assert!(
+        drawn.ctx.text_edit_focused(),
+        "Right at the end of the text keeps the entry"
+    );
+    frames.push(vec![press(egui::Key::A, egui::Modifiers::COMMAND)]);
+    frames.push(vec![typed("12")]);
+    frames.extend(tap(egui::Key::ArrowLeft));
+    frames.push(vec![typed("3")]);
+    frames.extend(vec![Vec::new(); 2]);
+    let drawn = draw_events(scenario, size, frames.clone())?;
+    assert!(
+        drawn.ctx.text_edit_focused(),
+        "Left inside the entry moves the cursor and keeps the entry"
+    );
+    assert!(
+        says(&drawn, "132"),
+        "12, Left, 3 reads 132: {:?}",
+        texts(&drawn)
+    );
+    for key in [
+        egui::Key::ArrowRight,
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+        egui::Key::Home,
+        egui::Key::End,
+        egui::Key::ArrowLeft,
+    ] {
+        frames.extend(tap(key));
+        frames.push(Vec::new());
+        let drawn = draw_events(scenario, size, frames.clone())?;
+        assert!(
+            drawn.ctx.text_edit_focused(),
+            "{key:?} inside the entry leaves it open and focused"
+        );
+        assert!(
+            !drawn.all_actions.contains(&Action::NextScene)
+                && !drawn.all_actions.contains(&Action::PrevScene),
+            "{key:?} runs no cue: {:?}",
+            drawn.all_actions
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_arrows_in_a_number_entry_stay_in_it_when_the_window_has_lost_the_os_focus() -> Result<()> {
+    // The reported fault: Right, Up and Down in an open entry moved the
+    // focus to the neighbouring control. The entry asked for the keyboard
+    // on every frame its response did not report focus, and that response
+    // also needs the window itself focused; the request wiped the text
+    // field's own arrow-key filter each frame, so egui's focus navigation
+    // took the arrows (D1091).
+    let (scenario, size, open) = number_entry_open()?;
+    for key in [
+        egui::Key::ArrowRight,
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+        egui::Key::ArrowLeft,
+        egui::Key::Home,
+        egui::Key::End,
+    ] {
+        let mut frames = open.clone();
+        frames.extend(tap(key));
+        frames.push(Vec::new());
+        // Every frame is one the window is not focused in.
+        for frame in &mut frames {
+            frame.push(egui::Event::WindowFocused(false));
+        }
+        let drawn = draw_events(scenario, size, frames)?;
+        assert!(
+            drawn.ctx.text_edit_focused(),
+            "{key:?} in the open entry keeps the entry, window unfocused"
+        );
+        assert!(
+            !drawn.all_actions.contains(&Action::NextScene)
+                && !drawn.all_actions.contains(&Action::PrevScene),
+            "{key:?} runs no cue: {:?}",
+            drawn.all_actions
+        );
+    }
     Ok(())
 }
