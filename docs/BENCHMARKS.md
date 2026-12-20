@@ -1992,3 +1992,23 @@ No difference outside the noise. Five senders from a saved list at once
 delivered 58.6, 58.6, 30.0, 59.0 and 59.0 fps to their receivers. Taken on a
 loaded machine: repeat on a quiet one and on the T480 before quoting a number.
 
+
+## 2026-12-20: sound in an NDI stream (D1100 to D1102, M-06)
+
+On an RX 580 desktop, with no rustc running, `strobe-bench --share --size 1920x1080`
+built from `origin/master` against the branch, two runs each:
+
+| Path | before CPU mean (ms) | after CPU mean (ms) |
+|---|---:|---:|
+| NDI: UYVY pack + asynchronous readback | 0.377 | 0.385 |
+| Spout, fixed 1280x720 | 0.002 | 0.002 |
+| Blackout | 0.001 | 0.001 |
+
+The only change on the picture's path is one `u64` the readback ring carries
+with each picture (the timecode, D1101), so a send with sound off costs what it
+did. The sound's own cost, measured with a real `NdiSender` and receiver in one
+process at 1280x720 and 60 fps: `send_audio` 40 us at the median, 62 us at
+the 99th percentile, 86 us at the worst of about 480 sends, on the frame
+thread; while no receiver is connected or the switch is off, the audio callback
+does one atomic load and nothing else. Not measured: the ThinkPad T480, and a
+real input device's callback.
