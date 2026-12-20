@@ -23,24 +23,55 @@ import { readPageContent } from "@/lib/page-content";
 import { readScenes } from "@/lib/scenes";
 import { BADGES, DEFAULT_BRANCH, RELEASE_STAGE, REPO_URL } from "@/lib/site";
 
-/** README.md's comparison table, row for row. */
+/**
+ * README.md's comparison table, trimmed to the rows that fit. Every row
+ * has its source there, checked 2026-12-19; so does where Synesthesia is ahead.
+ */
 const COMPARISON = [
   [
-    "Scene format",
+    "Scene files",
     "SSF",
-    "SSF, read as-is; Strobe's extensions are extra keys Synesthesia ignores",
+    "The same .synScene folders, read as they are",
   ],
-  ["Shadertoy", "Ported by hand", "Imported from the page, multipass, live audio"],
+  [
+    "Platforms",
+    "macOS and Windows",
+    "Windows is the target; Linux builds; macOS not yet",
+  ],
+  [
+    "Price",
+    "Free with a watermark; Standard $199, Pro $399, one-time",
+    "Free source-available; run it for pay, do not sell it",
+  ],
+  [
+    "OSC",
+    "Pro only",
+    "In the one build",
+  ],
+  [
+    "MIDI",
+    "Mappable, with feedback and pickup mode; no mapping export in 1.25.4",
+    "Mappable, with feedback and soft takeover; plain JSON mappings",
+  ],
+  [
+    "Spout, Syphon, NDI",
+    "Spout and Syphon output in Standard; NDI in Pro",
+    "Spout and NDI, in and out, in the one build",
+  ],
+  [
+    "Shadertoy",
+    "Imports a pasted URL",
+    "Imports from the shader's page, with live audio",
+  ],
   [
     "Playlists",
-    "Each item carries its own settings",
-    "Inherited settings, a tag-based generator, beat-locked lengths, a wall-clock anchor",
+    "A countdown per entry",
+    "Inherited settings, a tag generator, bar lengths, a time-of-day anchor",
   ],
-  ["Broken GL driver", "Does not start", "Falls back to ANGLE"],
   [
-    "A while(true){} in a script",
-    "Hangs",
-    "Interrupted; the scene keeps rendering",
+    "Scene changes",
+    "Crossfade or fade to black",
+    "Cut, crossfade, fade through black, custom GLSL, a staged fader",
   ],
 ] as const;
 

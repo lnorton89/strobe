@@ -36,7 +36,7 @@ cargo run --release -p strobe-bench -- --size 1280x720   # renders scenes/ headl
 re-optimises every dependency after any edit, about five minutes on a
 fast desktop and longer on a laptop. `release-fast` (D487) has the same
 optimisation level, `panic = "abort"` and symbols without the LTO, and
-rebuilds in seconds. Measured on TORNADO (GTX 1080 Ti desktop) after a
+rebuilds in seconds. Measured on a GTX 1080 Ti desktop after a
 one-character edit in `strobe-app`, up to a linked binary: `--release`
 290 s, `release-fast` 9 s, debug 5 s; a clean `release-fast` build is
 about two minutes. It is not the shipped binary, so benchmark and release
@@ -130,6 +130,15 @@ Lints and `crates/strobe-conventions` fail the build for:
 - a CI workflow whose Rust version disagrees with `rust-toolchain.toml`,
   an action not pinned to a full commit SHA with a version comment, or a
   workflow with no top-level `permissions:`.
+
+## Writing docs
+
+Reader-facing pages (the README, `docs/FEATURES.md`, `docs/GETTING_STARTED.md`,
+`docs/USER_GUIDE.md`, `docs/COMPATIBILITY.md`, `docs/DEBUGGING.md`, this file and
+anything the website shows) name the hardware, never the machine: "an RX 580
+desktop", not its hostname, and no internal run labels. Hostnames belong in
+`docs/hardware/`, the benchmarks, the backlog and the decisions, which are
+engineering records.
 
 ## Scenes
 
