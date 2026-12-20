@@ -4359,7 +4359,10 @@ impl Running {
         );
         self.stack.gfx.gl().link_in_background(false);
         match begun {
-            Ok(pending) => {
+            Ok(mut pending) => {
+                if prerender::probe_sizes(self.output_visible && self.stack.session.is_some()) {
+                    pending.probe_sizes();
+                }
                 log::debug!(
                     "prerender: {name}: shaders handed to the driver in {:.0} ms",
                     began.elapsed().as_secs_f64() * 1000.0
@@ -4408,6 +4411,21 @@ impl Running {
         {
             return;
         }
+        // The build goes on a few milliseconds a frame while a scene plays:
+        // a 1080p target or a float one can cost a frame by itself (D1117).
+        let budget = if self.output_visible && self.stack.session.is_some() {
+            thumbnails::LIVE_STEP_BUDGET
+        } else {
+            thumbnails::IDLE_STEP_BUDGET
+        };
+        let early = match self.stack.prerendering.as_mut() {
+            Some(work) => match work.pending.advance(gl, self.stack.gfx.caps(), budget) {
+                Ok(true) => None,
+                Ok(false) => return,
+                Err(error) => Some(session::LoadError::from(error)),
+            },
+            None => return,
+        };
         let Some(Prerendering {
             index,
             dir,
@@ -4436,7 +4454,11 @@ impl Running {
             .map(|entry| entry.name.clone())
             .unwrap_or_default();
         let began = Instant::now();
-        match pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps()) {
+        let finished = match early {
+            Some(error) => Err(error),
+            None => pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps()),
+        };
+        match finished {
             Ok(mut session) => {
                 session.prime_background(&mut self.audio, self.start_time);
                 session.player.release_targets();

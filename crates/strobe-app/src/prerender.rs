@@ -195,6 +195,15 @@ pub fn may_step(unthrottled: bool, scene_playing: bool) -> bool {
     unthrottled || !scene_playing
 }
 
+/// Whether a scene prepared now gets one-texel targets (D1119): while a
+/// scene plays on a visible output, where a big allocation waits for the
+/// show's GPU work. Its real targets are built when it is shown, as an
+/// unprepared scene's are at load. With nothing playing nothing waits, so
+/// they are built whole.
+pub fn probe_sizes(scene_playing_visible: bool) -> bool {
+    scene_playing_visible
+}
+
 /// The variable that lifts the gate on preparing the library behind a
 /// playing scene whatever the driver and the helper, for measurements.
 pub const BACKGROUND_LINKS_ENV: &str = "STROBE_BACKGROUND_LINKS";
@@ -405,6 +414,16 @@ mod tests {
             stamp(&scratch.0.join("missing")),
             None,
             "a folder that is not there has no stamp"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn one_texel_targets_only_while_a_scene_plays_on_a_visible_output() -> Result<()> {
+        assert!(probe_sizes(true), "behind a show the targets wait small");
+        assert!(
+            !probe_sizes(false),
+            "with nothing playing they are built whole"
         );
         Ok(())
     }

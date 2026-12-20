@@ -458,42 +458,49 @@ impl ScenePlayer {
             pictures: spawn_pictures(scene),
             staged: None,
             trace: None,
+            assembly: Assembly::default(),
+            probe_sizes: false,
         })
     }
 
     /// The rest of a build once its programs are linked (or waited for):
-    /// locations, textures, media and targets.
+    /// locations, textures, media and targets, all in this one call. A host
+    /// that must not stall a frame calls [`PendingPlayer::advance`] with a
+    /// budget first, so this has nothing left to do (D1117).
     fn assemble(mut pending: PendingPlayer, gl: &Gl, caps: &Caps) -> Result<Self, PlayerError> {
+        pending.advance(gl, caps, None)?;
+        pending.take_built()
+    }
+
+    /// Every pass program's `Compiled`, in pass order, from those finished.
+    /// Then everything that is not a pass target: the pictures, cube maps,
+    /// media, final targets and samplers. One step of a build (D1117).
+    fn build_core(
+        pending: &mut PendingPlayer,
+        gl: &Gl,
+        caps: &Caps,
+        lap: &mut Lap,
+    ) -> Result<(Self, Vec<Rc<Compiled>>), PlayerError> {
         let res = |e: String| PlayerError::Resource(e);
         // Whatever a host's per-frame staging has not uploaded goes up now.
         pending.stage(gl, usize::MAX, true);
-        let PendingPlayer {
-            scene,
-            def,
-            requested,
-            pinned,
-            render_size,
-            options,
-            extras,
-            vertex,
-            started,
-            pass_program,
-            pictures: _,
-            staged,
-            trace: _,
-        } = pending;
-        let staged = staged.unwrap_or_default();
-        let extras = extras.as_slice();
-        let finished = started
-            .into_iter()
-            .map(|program| {
-                finish_program(gl, caps, &def, extras, vertex.as_ref(), program).map(Rc::new)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let programs = pass_program
+        lap.mark("staged uploads");
+        let staged = pending.staged.take().unwrap_or_default();
+        let (render_size, requested, pinned, options) = (
+            pending.render_size,
+            pending.requested,
+            pending.pinned,
+            pending.options,
+        );
+        let def = pending.def.clone();
+        let extras = pending.extras.as_slice();
+        let programs = pending
+            .pass_program
             .iter()
             .map(|&i| {
-                finished
+                pending
+                    .assembly
+                    .finished
                     .get(i)
                     .map(Rc::clone)
                     .ok_or_else(|| PlayerError::Program {
@@ -502,7 +509,7 @@ impl ScenePlayer {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let scene = &scene;
+        let scene = &pending.scene;
 
         let black = gl
             .texture_2d(
@@ -534,6 +541,7 @@ impl ScenePlayer {
         // reads it. Until the first upload it holds silence: a dark
         // spectrum row and a waveform row at its centre.
         let shadertoy_audio = shadertoy_audio_texture(gl, audio.wanted[2]).map_err(res)?;
+        lap.mark("audio and black textures");
         // A picture or cube map that will not load leaves its sampler black
         // and the scene running; the problem is handed to the host to
         // report. Real scenes name files that are not there (TORNADO T6: a
@@ -570,6 +578,7 @@ impl ScenePlayer {
             images: Vec::new(),
             cubemaps: staged.cubemaps,
         };
+        lap.mark("images");
 
         let black_face = [0_u8, 0, 0, 255];
         let black_cube = gl.texture_cube(1, [&black_face; 6], false).map_err(res)?;
@@ -599,6 +608,7 @@ impl ScenePlayer {
                 }
             })
             .collect::<Vec<_>>();
+        lap.mark("cube maps");
         let scene_media = def
             .media
             .as_ref()
@@ -618,11 +628,13 @@ impl ScenePlayer {
             (None, _) | (_, None) => Media::none(),
         };
 
+        lap.mark("media start");
         let finals = [
             new_target(gl, render_size, Format::Rgba8, Sampling::LINEAR_CLAMP).map_err(res)?,
             new_target(gl, render_size, Format::Rgba8, Sampling::LINEAR_CLAMP).map_err(res)?,
         ];
         let vao = gl.vertex_array().map_err(res)?;
+        lap.mark("final targets");
 
         // One sampler object per alias, made here with the rest of the
         // load; a frame only binds them (I-15).
@@ -646,7 +658,8 @@ impl ScenePlayer {
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(res)?;
-        let mut player = Self {
+        lap.mark("alias samplers");
+        let player = Self {
             gl: gl.clone(),
             caps: caps.clone(),
             options,
@@ -681,12 +694,15 @@ impl ScenePlayer {
             readback: None,
             alias_samplers,
         };
-        player.passes = player.allocate_passes(programs, render_size, &[], &[])?;
-        // A FLOAT pass on a context that cannot render floats is 8-bit and a
-        // feedback simulation saturates: said once, with the scene's problems
-        // (G-09).
+        Ok((player, programs))
+    }
+
+    /// What the finished build says once, with the scene's problems: a FLOAT
+    /// pass on a context that cannot render floats is 8-bit and a feedback
+    /// simulation saturates (G-09).
+    fn note_float_passes(&mut self, caps: &Caps) {
         if !caps.float_render {
-            let floats: Vec<String> = player
+            let floats: Vec<String> = self
                 .def
                 .passes
                 .iter()
@@ -694,7 +710,7 @@ impl ScenePlayer {
                 .map(|pass| pass.target.clone().unwrap_or_else(|| "output".to_string()))
                 .collect();
             if !floats.is_empty() {
-                player.problems.push(AssetProblem {
+                self.problems.push(AssetProblem {
                     asset: floats.join(", "),
                     path: String::new(),
                     message: "this graphics driver cannot render floating-point targets, so FLOAT \
@@ -704,7 +720,6 @@ impl ScenePlayer {
                 });
             }
         }
-        Ok(player)
     }
 
     /// The scene being played.
@@ -719,6 +734,19 @@ impl ScenePlayer {
         self.passes
             .get(pass)
             .is_some_and(|state| state.targets.len() == 2)
+    }
+
+    /// The size of each buffer pass's first target in pixels, read from the
+    /// texture (`None` for the final pass and a released pass). For tests.
+    pub fn target_sizes(&self) -> Vec<Option<[i32; 2]>> {
+        self.passes
+            .iter()
+            .map(|pass| {
+                pass.targets
+                    .first()
+                    .map(|target| [target.texture.width(), target.texture.height()])
+            })
+            .collect()
     }
 
     /// Hands over the assets that did not load since this was last called
@@ -1512,86 +1540,118 @@ impl ScenePlayer {
         previous: &[PassState],
         restart: &[bool],
     ) -> Result<Vec<PassState>, PlayerError> {
-        let last = self.def.final_pass();
         let mut passes = Vec::with_capacity(programs.len());
-        for (index, (pass, program)) in self.def.passes.iter().zip(programs).enumerate() {
-            if index == last {
-                passes.push(PassState {
-                    program,
-                    targets: Vec::new(),
-                    current: 0,
-                    size: render_size,
-                    mipmap: false,
-                    awaiting_adoption: false,
-                });
-                continue;
-            }
-            let size = pass_size(pass, render_size, texture_limit(&self.caps));
-            // A pass the resize leaves at the same size keeps its texture,
-            // framebuffer and contents (D287): a one-texel clock pass or a
-            // literal-size data pass must not restart on every probe. Unless
-            // `restart` says it must, because a restarted pass reads it.
-            if !restart.get(index).copied().unwrap_or(false)
-                && previous
-                    .get(index)
-                    .is_some_and(|old| old.size == size && !old.targets.is_empty())
-            {
-                passes.push(PassState {
-                    program,
-                    targets: Vec::new(),
-                    current: 0,
-                    size,
-                    mipmap: pass.filter == Filter::Mipmap,
-                    awaiting_adoption: true,
-                });
-                continue;
-            }
-            let precision = if pass.full_precision {
-                FloatPrecision::Full
-            } else {
-                self.options.float_precision
-            };
-            let format =
-                self.caps
-                    .pass_format(pass.float, precision, pass.filter == Filter::Nearest);
-            let sampling = sampling_for(pass.wrap, pass.filter);
-            // A pass whose program samples its own target reads what it is
-            // writing, which GL leaves undefined: NVIDIA returns the previous
-            // frame, D3D11 under ANGLE returns zeros (TORNADO T7). Double
-            // buffering gives every driver NVIDIA's answer, which is also
-            // what DOUBLE_BUFFER means (D203). The sampler list is the
-            // linked program's active samplers, so a pass that only names
-            // its target on a branch the driver removed is not affected.
-            let reads_itself = program
-                .samplers
-                .iter()
-                .any(|(source, _)| *source == Source::Pass(index));
-            if reads_itself && !pass.double_buffer {
-                log::info!(
-                    "pass {} samples its own output; double-buffered so it reads the previous \
-                     frame on every driver (D203)",
-                    pass.target.as_deref().unwrap_or("?")
-                );
-            }
-            let count = if pass.double_buffer || reads_itself {
-                2
-            } else {
-                1
-            };
-            let targets = (0..count)
-                .map(|_| new_target(&self.gl, size, format, sampling))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(PlayerError::Resource)?;
-            passes.push(PassState {
+        for (index, program) in programs.into_iter().enumerate().take(self.def.passes.len()) {
+            passes.push(self.allocate_pass(
+                index,
                 program,
-                targets,
+                render_size,
+                previous,
+                restart,
+                false,
+            )?);
+        }
+        Ok(passes)
+    }
+
+    /// One pass's state: its targets allocated and cleared, or adopted from
+    /// `previous` at a resize. The unit a build in steps takes (D1117).
+    fn allocate_pass(
+        &self,
+        index: usize,
+        program: Rc<Compiled>,
+        render_size: [i32; 2],
+        previous: &[PassState],
+        restart: &[bool],
+        probe: bool,
+    ) -> Result<PassState, PlayerError> {
+        let last = self.def.final_pass();
+        let Some(pass) = self.def.passes.get(index) else {
+            return Err(PlayerError::Resource(format!(
+                "the scene has no pass {index}"
+            )));
+        };
+        if index == last {
+            return Ok(PassState {
+                program,
+                targets: Vec::new(),
                 current: 0,
-                size,
-                mipmap: pass.filter == Filter::Mipmap,
+                size: render_size,
+                mipmap: false,
                 awaiting_adoption: false,
             });
         }
-        Ok(passes)
+        // A probe build (D1119) makes every target one texel: the format,
+        // filter and buffering are what the driver specialises a program for,
+        // and the targets are rebuilt at their real size before the scene is
+        // shown (`reallocate`).
+        let size = if probe {
+            [1, 1]
+        } else {
+            pass_size(pass, render_size, texture_limit(&self.caps))
+        };
+        // A pass the resize leaves at the same size keeps its texture,
+        // framebuffer and contents (D287): a one-texel clock pass or a
+        // literal-size data pass must not restart on every probe. Unless
+        // `restart` says it must, because a restarted pass reads it.
+        if !restart.get(index).copied().unwrap_or(false)
+            && previous
+                .get(index)
+                .is_some_and(|old| old.size == size && !old.targets.is_empty())
+        {
+            return Ok(PassState {
+                program,
+                targets: Vec::new(),
+                current: 0,
+                size,
+                mipmap: pass.filter == Filter::Mipmap,
+                awaiting_adoption: true,
+            });
+        }
+        let precision = if pass.full_precision {
+            FloatPrecision::Full
+        } else {
+            self.options.float_precision
+        };
+        let format = self
+            .caps
+            .pass_format(pass.float, precision, pass.filter == Filter::Nearest);
+        let sampling = sampling_for(pass.wrap, pass.filter);
+        // A pass whose program samples its own target reads what it is
+        // writing, which GL leaves undefined: NVIDIA returns the previous
+        // frame, D3D11 under ANGLE returns zeros (TORNADO T7). Double
+        // buffering gives every driver NVIDIA's answer, which is also
+        // what DOUBLE_BUFFER means (D203). The sampler list is the
+        // linked program's active samplers, so a pass that only names
+        // its target on a branch the driver removed is not affected.
+        let reads_itself = program
+            .samplers
+            .iter()
+            .any(|(source, _)| *source == Source::Pass(index));
+        if reads_itself && !pass.double_buffer {
+            log::info!(
+                "pass {} samples its own output; double-buffered so it reads the previous \
+                 frame on every driver (D203)",
+                pass.target.as_deref().unwrap_or("?")
+            );
+        }
+        let count = if pass.double_buffer || reads_itself {
+            2
+        } else {
+            1
+        };
+        let targets = (0..count)
+            .map(|_| new_target(&self.gl, size, format, sampling))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(PlayerError::Resource)?;
+        Ok(PassState {
+            program,
+            targets,
+            current: 0,
+            size,
+            mipmap: pass.filter == Filter::Mipmap,
+            awaiting_adoption: false,
+        })
     }
 
     /// Renders every pass for one frame.
@@ -2020,6 +2080,24 @@ pub struct PendingPlayer {
     /// asked for it ([`PendingPlayer::trace_staging`]): for a bench to say
     /// which step a long frame was.
     trace: Option<Vec<StageEvent>>,
+    /// What [`PendingPlayer::advance`] has built so far.
+    assembly: Assembly,
+    /// Build every pass target one texel in size ([`Self::probe_sizes`]).
+    probe_sizes: bool,
+}
+
+/// A build in steps, between calls (D1117). Dropped with the pending
+/// player, it frees everything it made.
+#[derive(Default)]
+struct Assembly {
+    /// The programs finished so far, in the order of `started`.
+    finished: Vec<Rc<Compiled>>,
+    /// The player without its pass targets, then growing them one pass at
+    /// a time.
+    player: Option<Box<ScenePlayer>>,
+    /// Each pass's program, once the player is made.
+    programs: Vec<Rc<Compiled>>,
+    lap: Option<Lap>,
 }
 
 /// One step of [`PendingPlayer::stage_pictures`], for the trace.
@@ -2492,6 +2570,121 @@ impl PendingPlayer {
     pub fn finish(self, gl: &Gl, caps: &Caps) -> Result<ScenePlayer, PlayerError> {
         ScenePlayer::assemble(self, gl, caps)
     }
+
+    /// Does the work [`Self::finish`] would, a step at a time: each program
+    /// finished (its binary loaded, its locations looked up), then the
+    /// textures, media and final targets, then each pass's targets
+    /// allocated and cleared, one pass per step. Steps run until `budget` is
+    /// spent (at least one runs), and `true` says the build is complete so
+    /// [`Self::finish`] only hands it over. `None` runs every step. A host
+    /// behind a playing scene gives a budget so no frame waits for the
+    /// whole build (D1117). Dropped half-way, the pending player frees what
+    /// it made. A step's error is the build's.
+    pub fn advance(
+        &mut self,
+        gl: &Gl,
+        caps: &Caps,
+        budget: Option<std::time::Duration>,
+    ) -> Result<bool, PlayerError> {
+        let watch = Watch::start();
+        loop {
+            if self.step(gl, caps)? {
+                return Ok(true);
+            }
+            if let Some(budget) = budget
+                && watch.ms() >= budget.as_secs_f64() * 1000.0
+            {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// One unit of [`Self::advance`]; `true` when none is left.
+    fn step(&mut self, gl: &Gl, caps: &Caps) -> Result<bool, PlayerError> {
+        let mut lap = self.assembly.lap.take().unwrap_or_else(Lap::start);
+        lap.resume();
+        let done = self.step_with(gl, caps, &mut lap);
+        let finished = matches!(done, Ok(true));
+        if finished {
+            if let Some(player) = self.assembly.player.as_ref() {
+                lap.report(&player.def.title);
+            }
+        } else {
+            self.assembly.lap = Some(lap);
+        }
+        done
+    }
+
+    fn step_with(&mut self, gl: &Gl, caps: &Caps, lap: &mut Lap) -> Result<bool, PlayerError> {
+        if !self.started.is_empty() {
+            let program = self.started.remove(0);
+            let compiled = finish_program(
+                gl,
+                caps,
+                &self.def,
+                &self.extras,
+                self.vertex.as_ref(),
+                program,
+            )?;
+            self.assembly.finished.push(Rc::new(compiled));
+            lap.mark("programs");
+            return Ok(false);
+        }
+        if self.assembly.player.is_none() {
+            let (player, programs) = ScenePlayer::build_core(self, gl, caps, lap)?;
+            self.assembly.player = Some(Box::new(player));
+            self.assembly.programs = programs;
+            return Ok(false);
+        }
+        let Some(player) = self.assembly.player.as_mut() else {
+            return Ok(true);
+        };
+        let index = player.passes.len();
+        if index < player.def.passes.len() {
+            let Some(program) = self.assembly.programs.get(index).cloned() else {
+                return Err(PlayerError::Program {
+                    pass: index,
+                    message: "link: a pass has no program".to_string(),
+                });
+            };
+            let state = player.allocate_pass(
+                index,
+                program,
+                player.render_size,
+                &[],
+                &[],
+                self.probe_sizes,
+            )?;
+            player.passes.push(state);
+            lap.mark("pass targets");
+            if player.passes.len() == player.def.passes.len() {
+                player.note_float_passes(caps);
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Makes every pass target one texel, in its real format, filter and
+    /// buffering, for a scene prepared behind a show and parked (D1119): the
+    /// driver specialises a program by those, a big allocation behind a
+    /// playing scene waits for the show's GPU work (55 to 97 ms on the T480),
+    /// and the targets are rebuilt at their real size (a literal or
+    /// `FIXED_SIZE` pass at that size) by [`ScenePlayer::reallocate`] before
+    /// the scene is shown. Call before the first [`Self::advance`].
+    pub fn probe_sizes(&mut self) {
+        self.probe_sizes = true;
+    }
+
+    /// The built player, after [`Self::advance`] returned `true`.
+    fn take_built(&mut self) -> Result<ScenePlayer, PlayerError> {
+        self.assembly
+            .player
+            .take()
+            .map(|player| *player)
+            .ok_or_else(|| PlayerError::Resource("the player was not fully built".to_string()))
+    }
 }
 
 /// One pass program handed to the driver, and what its errors are told in
@@ -2648,6 +2841,12 @@ fn finish_program(
             message: format!("link: {log}"),
         },
     };
+    let began = Watch::start();
+    let how = match &build {
+        Build::Cached(_) => "from the cache",
+        Build::Driver { .. } => "linked here",
+        Build::Helper { .. } => "from the helper",
+    };
     let program = match build {
         // From the program cache: already linked.
         Build::Cached(program) => program,
@@ -2725,7 +2924,12 @@ fn finish_program(
             }
         }
     };
-    let loc = |name: &str| gl.uniform_location(&program, name);
+    let obtained = began.ms();
+    let lookups = std::cell::Cell::new(0_u32);
+    let loc = |name: &str| {
+        lookups.set(lookups.get() + 1);
+        gl.uniform_location(&program, name)
+    };
 
     gl.use_program(&program);
     // Only the samplers the linked program uses take a unit, numbered from
@@ -2749,6 +2953,10 @@ fn finish_program(
             return Some(unit - 1);
         }
         None
+    };
+    let mut assign = |name: &str, source: Source| -> Option<u32> {
+        lookups.set(lookups.get() + 1);
+        assign(name, source)
     };
     assign("syn_FinalPass", Source::FinalPass);
     assign("syn_Media", Source::Media);
@@ -2785,7 +2993,8 @@ fn finish_program(
         });
     }
 
-    Ok(Compiled {
+    let sampler_lookups_done = began.ms();
+    let compiled = Compiled {
         rendersize: loc("RENDERSIZE"),
         time: loc("TIME"),
         framecount: loc("FRAMECOUNT"),
@@ -2812,7 +3021,77 @@ fn finish_program(
         samplers,
         alias_units,
         program,
-    })
+    };
+    log::debug!(
+        "pass {pass}: program {how} in {:.1} ms, samplers {:.1} ms, uniform lookups {:.1} ms ({} lookups)",
+        obtained,
+        sampler_lookups_done - obtained,
+        began.ms() - sampler_lookups_done,
+        lookups.get()
+    );
+    Ok(compiled)
+}
+
+/// A stopwatch for the debug timings and the step budget of a build. It
+/// reads nothing in a browser, which has no clock: there every time is zero
+/// (the player reads the clock only through `gl::prime::now`).
+#[derive(Clone, Copy)]
+struct Watch(Option<std::time::Instant>);
+
+impl Watch {
+    fn start() -> Self {
+        Self(crate::gl::prime::now())
+    }
+
+    /// Milliseconds since it started.
+    fn ms(&self) -> f64 {
+        self.0.map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0)
+    }
+}
+
+/// Times the steps of building a player, for one debug line (G-15, D1117).
+struct Lap {
+    watch: Watch,
+    last: f64,
+    steps: Vec<(&'static str, f64)>,
+}
+
+impl Lap {
+    fn start() -> Self {
+        Self {
+            watch: Watch::start(),
+            last: 0.0,
+            steps: Vec::new(),
+        }
+    }
+
+    /// A step starts now: what it took is what [`Self::mark`] finds since.
+    fn resume(&mut self) {
+        self.last = self.watch.ms();
+    }
+
+    /// Adds the time since the last mark to `step`'s total.
+    fn mark(&mut self, step: &'static str) {
+        let now = self.watch.ms();
+        let took = now - self.last;
+        self.last = now;
+        match self.steps.iter_mut().find(|(name, _)| *name == step) {
+            Some((_, total)) => *total += took,
+            None => self.steps.push((step, took)),
+        }
+    }
+
+    fn report(&self, title: &str) {
+        if self.steps.is_empty() || !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let parts: Vec<String> = self
+            .steps
+            .iter()
+            .map(|(step, ms)| format!("{step} {ms:.1}"))
+            .collect();
+        log::debug!("{title}: player assembled (ms): {}", parts.join(", "));
+    }
 }
 
 /// A driver log with user-code locations rewritten as `file:N`, `file`
@@ -2870,16 +3149,37 @@ fn new_target(
     format: Format,
     sampling: Sampling,
 ) -> Result<Target, String> {
-    let texture = gl.texture_2d(size[0], size[1], format, sampling, None)?;
+    let began = Watch::start();
+    // A chain generated from a target just cleared to zero is all zero, so
+    // it is allocated as zeros instead: the generate call cost 34 to 46 ms
+    // on the T480 for a 1920x1080 target, and the player makes the real
+    // chain after each frame's draw (D1118).
+    let mips = sampling.min == glow::LINEAR_MIPMAP_LINEAR;
+    let texture = if mips {
+        gl.texture_2d_zero_mipped(size[0], size[1], format, sampling)?
+    } else {
+        gl.texture_2d(size[0], size[1], format, sampling, None)?
+    };
     let fbo = gl.framebuffer(&texture)?;
+    let allocated = began.ms();
     // Passes start at vec4(0): GL leaves new storage undefined.
     gl.bind_framebuffer(Some(&fbo));
     gl.viewport(size[0], size[1]);
     gl.clear([0.0; 4]);
     gl.bind_framebuffer(None);
-    if sampling.min == glow::LINEAR_MIPMAP_LINEAR {
-        gl.generate_mipmaps(&texture);
-    }
+    let cleared = began.ms();
+    log::debug!(
+        "target {}x{} {format:?}: allocate {:.1} ms{}, clear {:.1} ms",
+        size[0],
+        size[1],
+        allocated,
+        if mips {
+            " (with its zero mip levels)"
+        } else {
+            ""
+        },
+        cleared - allocated,
+    );
     Ok(Target { texture, fbo })
 }
 

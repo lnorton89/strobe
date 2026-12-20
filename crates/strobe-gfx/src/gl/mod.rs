@@ -1793,6 +1793,40 @@ impl Gl {
         Ok(texture)
     }
 
+    /// A render target with a mip chain that is all zero, made without
+    /// `glGenerateMipmap`: every level is allocated and sent zeros, which is
+    /// what generating the chain of a target just cleared to zero would
+    /// make. The generate call cost 34 to 46 ms for an empty 1920x1080
+    /// target on the T480 (UHD 620), on the frame thread (D1118). The caller
+    /// clears level 0 as for any target.
+    pub fn texture_2d_zero_mipped(
+        &self,
+        width: i32,
+        height: i32,
+        format: Format,
+        sampling: Sampling,
+    ) -> Result<Texture, String> {
+        let texture = self.texture_2d(width, height, format, sampling, None)?;
+        let (internal, fmt, ty) = format.raw();
+        self.bind_texture(glow::TEXTURE_2D, Some(texture.raw));
+        self.unpack_tightly();
+        let largest = byte_len(
+            (width >> 1).max(1),
+            (height >> 1).max(1),
+            format.bytes_per_texel(),
+        )
+        .ok_or_else(|| "a mip level is too large to address".to_string())?;
+        // Zeroed pages the allocator hands out lazily, sliced for each level.
+        let zeros = vec![0_u8; largest];
+        for level in 1..Self::mip_level_count(width, height) {
+            let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+            let len = byte_len(w, h, format.bytes_per_texel())
+                .ok_or_else(|| "a mip level is too large to address".to_string())?;
+            self.tex_image_2d(level as i32, [w, h], (internal, fmt, ty), zeros.get(..len));
+        }
+        Ok(texture)
+    }
+
     /// Sends `rows` rows of mip `level` of a texture made by
     /// [`Self::texture_2d_mipped`], from row `first`.
     pub fn upload_level_rows(
