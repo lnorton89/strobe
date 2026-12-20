@@ -7,7 +7,7 @@
   "PASSES": [
     {
       "TARGET": "clock",
-      "WIDTH": 2,
+      "WIDTH": 3,
       "HEIGHT": 1,
       "FLOAT": true,
       "DOUBLE_BUFFER": true,
@@ -76,12 +76,12 @@
       "UI_GROUP": "drop"
     },
     {
-      "NAME": "change_every",
+      "NAME": "change_bars",
       "TYPE": "slider",
       "MIN": 0.0,
-      "MAX": 300.0,
-      "DEFAULT": 75.0,
-      "DESCRIPTION": "Seconds between automatic drops. At zero only the fold button and the music change the world.",
+      "MAX": 32.0,
+      "DEFAULT": 8.0,
+      "DESCRIPTION": "Bars of music (four beats each) between automatic drops, so the world changes on the bar line. At zero only the fold button and the music's own drops change it.",
       "UI_GROUP": "drop"
     },
     {

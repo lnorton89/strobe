@@ -42,6 +42,7 @@ const float FOLD_DOWN = 0.5;
 const float FOLD_UP = 0.95;
 
 // Texel 0: x scene time, y flow time, z groove phase, w star spin.
+// Texel 2: x the bar block (change_bars bars each) last frame, so a new block is a drop.
 // Texel 1: x slow loudness, y epoch (drops so far), z TIME of the last drop,
 //          w the bang's whole-number step last frame.
 vec4 clockPass() {
@@ -61,12 +62,15 @@ vec4 clockPass() {
                     mod(prev0.z + dt * speed * (1.0 + 5.0 * kick), 1000.0 * TAU),
                     mod(prev0.w + dt * speed * (0.5 + 4.0 * high), 1000.0 * TAU));
     }
-    if (fresh) { return vec4(loud, 0.0, TIME - 20.0, step_now); }
+    float bars = max(change_bars, 1.0);
+    float block = floor(syn_BeatTime / (bars * 4.0));
+    if (_xy.x > 1.5) { return vec4(block, 0.0, 0.0, 0.0); }
+    if (fresh) { return vec4(loud, change_bars > 0.5 ? block : 0.0, TIME - 20.0, step_now); }
     float since = TIME - prev1.z;
     float slow = prev1.x + (loud - prev1.x) * (1.0 - exp(-dt / 8.0));
     bool pressed = step_now != prev1.w;
     bool jump = loud > slow * 1.7 + 0.25 && since > 14.0;
-    bool timer = change_every > 0.5 && since > change_every;
+    bool timer = change_bars > 0.5 && block != texelFetch(clock, ivec2(2, 0), 0).x;
     bool go = (pressed || jump || timer) && since > 1.6;
     float epoch = prev1.y + (go ? 1.0 : 0.0);
     return vec4(slow, epoch, go ? TIME : prev1.z, step_now);
@@ -122,6 +126,7 @@ vec3 pick4(float w, vec3 a, vec3 b, vec3 c, vec3 d) {
 // 6 star, 7 near, 8 curtain. Worlds: 0 forest dusk, 1 city day, 2 sea sunset,
 // 3 desert noon.
 vec3 pal(float w, int s) {
+    if (s == 9) { return pick4(w, vec3(0.16, 0.46, 0.32), vec3(0.20, 0.10, 0.42), vec3(0.04, 0.18, 0.42), vec3(0.34, 0.09, 0.30)); }
     if (s == 0) { return pick4(w, vec3(0.13, 0.17, 0.42), vec3(0.30, 0.68, 0.96), vec3(1.0, 0.70, 0.46), vec3(1.0, 0.58, 0.26)); }
     if (s == 1) { return pick4(w, vec3(0.42, 0.45, 0.78), vec3(0.80, 0.94, 1.0), vec3(1.0, 0.92, 0.76), vec3(1.0, 0.84, 0.52)); }
     if (s == 2) { return pick4(w, vec3(1.0, 0.93, 0.62), vec3(1.0, 0.86, 0.30), vec3(1.0, 0.33, 0.28), vec3(1.0, 0.96, 0.74)); }
@@ -156,9 +161,18 @@ float gHigh;
 float gFold;
 float gDetail;
 float gWinHash;
+float gWin;
 
 const vec2 LIGHT = vec2(-0.6, 0.8);
 const vec2 CAST = vec2(0.016, -0.022);
+
+// Small things standing on a ridge's edge: a fence on the forest's ground hill.
+float fence(int i, float kind, float x, float s) {
+    if (i != 1 || kind > 0.5) { return 0.0; }
+    float seg = smoothstep(0.55, 0.65, sin(x * 0.45 + s));
+    float post = step(fract(x * 17.0), 0.26);
+    return seg * (0.035 * post + 0.012);
+}
 
 // A ridge's height profile in 0..1 for one of six kinds.
 float profile(float kind, float x, float f, float s) {
@@ -169,8 +183,8 @@ float profile(float kind, float x, float f, float s) {
     if (kind < 1.5) {
         float hh = _hash12(vec2(floor(u), s));
         float t = tri(u);
-        float tooth = t * (0.3 + 0.7 * hh * hh);
-        return 0.30 + 0.06 * sin(x * 0.7 + s) + 0.70 * (tooth - 0.05 * tri(tooth * 4.0 + 0.5));
+        float tooth = t * (0.3 + 0.7 * hh * hh) * step(0.38, _hash12(vec2(floor(u), s + 21.0)));
+        return 0.22 + 0.06 * sin(x * 0.7 + s) + 0.70 * (tooth - 0.05 * tri(tooth * 4.0 + 0.5));
     }
     if (kind < 2.5) {
         float hh = _hash12(vec2(floor(u), s + 3.0));
@@ -199,17 +213,26 @@ float windows(float kind, vec2 p, float f, float edge) {
     vec2 half_w = kind < 3.5 ? vec2(0.011, 0.015) : vec2(0.024, 0.030);
     vec2 cell = floor(p / pitch);
     vec2 q = p - (cell + 0.5) * pitch;
-    float lit = step(0.42, _hash12(cell + gSeed));
+    float hw = _hash12(cell + gSeed);
     float hole = sdBox(q, half_w);
     float cx = abs(fract(p.x * f) - 0.5) / f;
     float keepOut = max(cx - (0.5 / f - 0.014), 0.03 + edge);
-    return lit > 0.5 ? max(hole, keepOut) : 1.0;
+    float inside = max(hole, keepOut);
+    // A lit window stays paper but glows, pulsing with the mids.
+    if (hw > 0.22 && hw < 0.42) {
+        float ph = hw * 91.0;
+        gWin = (1.0 - smoothstep(-0.0015, 0.0015, inside)) * (0.5 + 0.5 * sin(gGroove * 0.9 + ph)) ;
+        gWin = max(gWin, 0.0) + (1.0 - smoothstep(-0.0015, 0.0015, inside)) * 0.35;
+        return 1.0;
+    }
+    return hw >= 0.42 ? inside : 1.0;
 }
 
 // One of seven layers, front (0) to back (6): x the signed distance
 // (negative is paper), yz the outward edge normal. `p` is the screen point
 // before the layer's own parallax.
 vec3 layerD(int i, vec2 p, float cam, float bobAmp) {
+    gWin = 0.0;
     float fi = float(i);
     float pf = pow(0.6, fi);
     float fl = gFold > 0.0 ? clamp(gFold * 1.35 - 0.05 * fi, 0.0, 1.0) : max(gFold, -0.12);
@@ -229,7 +252,7 @@ vec3 layerD(int i, vec2 p, float cam, float bobAmp) {
         g = side < val ? vec2(-sign(q.x), 0.0) : vec2(0.0, -1.0);
         return vec3(d, g);
     }
-    if (i == 2) {
+    if (i == 3) {
         // Stars on strings, one lane each.
         q.y -= gFold * 0.9;
         const float LW = 0.34;
@@ -252,7 +275,7 @@ vec3 layerD(int i, vec2 p, float cam, float bobAmp) {
     }
     // Squash toward the stage floor as the set folds.
     q.y = -0.5 + (q.y + 0.5) / max(1.0 - fl, 0.03);
-    if (i == 6) {
+    if (i == 7) {
         float sx = 0.5 * sin(gT * 0.02 + gSeed);
         vec2 c = vec2(sx, 0.20 + 0.10 * sin(gT * 0.013 + gSeed * 1.3));
         vec2 r = q - c;
@@ -274,7 +297,7 @@ vec3 layerD(int i, vec2 p, float cam, float bobAmp) {
         g = r / max(len, 1e-4);
         return vec3(d, g);
     }
-    if (i == 4) {
+    if (i == 5) {
         const float PD = 0.85;
         float xs = q.x + gT * 0.012 * (1.0 + 0.5 * pf) + gSeed;
         float cc = floor(xs / PD + 0.5);
@@ -296,26 +319,28 @@ vec3 layerD(int i, vec2 p, float cam, float bobAmp) {
         return vec3(d, gb);
     }
     // Ridges: near (1), middle (3), far (5).
-    float code = i == 1 ? 4321.0 : (i == 3 ? 4325.0 : 4020.0);
+    // Ridges: ground (1), trees (2), middle (4), far (6).
+    float code = i == 1 ? 3020.0 : (i == 2 ? 4321.0 : (i == 4 ? 4325.0 : 4020.0));
     float kind = floor(mod(code / pow(10.0, gWorld), 10.0));
-    float base = i == 1 ? -0.50 : (i == 3 ? -0.26 : -0.08);
-    float amp = i == 1 ? 0.62 : (i == 3 ? 0.30 : 0.34);
-    if (i == 1 && kind > 1.5) { base = -0.40; amp = 0.30; }
+    float base = i == 1 ? -0.52 : (i == 2 ? -0.50 : (i == 4 ? -0.26 : -0.08));
+    float amp = i == 1 ? 0.24 : (i == 2 ? 0.62 : (i == 4 ? 0.30 : 0.34));
+    if (i == 2 && kind > 1.5) { base = -0.40; amp = 0.30; }
     float f = 1.0;
-    if (i == 1) { f = kind < 1.5 ? 4.2 : (kind < 2.5 ? 3.0 : (kind < 3.5 ? 4.5 : 1.7)); }
-    if (i == 3) { f = kind > 4.5 ? 3.9 : (kind < 2.5 ? 4.0 : (kind < 3.5 ? 6.0 : 2.1)); }
-    if (i == 5) { f = kind < 0.5 ? 0.9 : (kind < 2.5 ? 6.5 : 1.2); }
+    if (i == 1) { f = kind < 0.5 ? 0.8 : (kind < 2.5 ? 3.0 : 3.2); }
+    if (i == 2) { f = kind < 1.5 ? 4.2 : (kind < 2.5 ? 3.0 : (kind < 3.5 ? 4.5 : 1.7)); }
+    if (i == 4) { f = kind > 4.5 ? 3.9 : (kind < 2.5 ? 4.0 : (kind < 3.5 ? 6.0 : 2.1)); }
+    if (i == 6) { f = kind < 0.5 ? 0.9 : (kind < 2.5 ? 6.5 : 1.2); }
     float s = gSeed * 2.7 + fi * 5.1;
     float xx = q.x + 2.0 * fi;
-    float h0 = base + amp * profile(kind, xx, f, s);
+    float h0 = base + amp * profile(kind, xx, f, s) + fence(i, kind, xx, s);
     float e = 0.004;
-    float h1 = base + amp * profile(kind, xx + e, f, s);
+    float h1 = base + amp * profile(kind, xx + e, f, s) + fence(i, kind, xx + e, s);
     float sl = clamp((h1 - h0) / e, -7.0, 7.0);
     float nr = 1.0 / sqrt(1.0 + sl * sl);
     float dv = q.y - h0;
     d = dv * mix(nr, 1.0, smoothstep(0.012, 0.03, abs(dv)));
     g = vec2(-sl, 1.0) * nr;
-    if (gDetail > 0.5 && (kind == 2.0 || kind > 4.5) && i != 5 && d < -0.03) {
+    if (gDetail > 0.5 && (kind == 2.0 || kind > 4.5) && i != 6 && d < -0.03) {
         float wd = windows(kind, vec2(xx, q.y), f, d);
         d = max(d, -wd);
     }
@@ -361,18 +386,19 @@ vec4 panel() {
     vec3 shade = vec3(0.0);
     float aa = gPx * 1.2;
     const vec3 SHADOW_TINT = vec3(0.46, 0.50, 0.66);
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 8; i++) {
         vec3 L = layerD(i, p0, cam, bobAmp);
         float d = L.x;
         vec2 nrm = L.yz;
         if (d < 0.06) {
             float cut = d;
+            float gWinSave = gWin;
             if (gDetail > 0.5 && abs(d) < 0.02) {
                 cut += (vnoise(vec2(p0.x * 55.0 + float(i) * 13.0, p0.y * 55.0)) - 0.5) * 0.0028;
             }
             float cov = 1.0 - smoothstep(-aa, aa, cut);
             if (cov > 0.002) {
-                vec3 base = pal(gWorld, 8 - i);
+                vec3 base = pal(gWorld, i == 0 ? 8 : (i == 1 ? 9 : 9 - i));
                 // Paper: fibre grain that travels with the layer, a lit lip
                 // on edges that face the lamp, a darker lip on the others.
                 vec2 pl = p0 + vec2(float(i) * 3.7, float(i) * 1.3);
@@ -388,16 +414,18 @@ vec4 panel() {
                     col *= 0.9 + 0.1 * sin(p0.x * 75.0 + sin(p0.y * 3.0 + gT * 0.2) * 1.5);
                 }
                 col *= 1.0 - (1.0 - SHADOW_TINT) * clamp(shade, 0.0, 1.0);
+                float mids = clamp(syn_MidLevel, 0.0, 1.0) * reactivity;
+                col = mix(col, vec3(1.0, 0.84, 0.42) * (0.75 + 0.9 * mids), clamp(gWinSave * (0.55 + 0.7 * mids), 0.0, 1.0));
                 acc += tr * cov * col;
                 tr *= 1.0 - cov;
             }
             if (tr < 0.01) { break; }
         }
         // This layer's soft shadow on the card behind it.
-        if (d < 0.14 && i < 6) {
+        if (d < 0.14 && i < 7) {
             float dsh = d - dot(nrm, CAST);
-            float sw = i == 2 ? 0.022 : 0.05;
-            float sh = (1.0 - smoothstep(-0.004, sw, dsh)) * (i == 2 ? 0.4 : 0.62) * shadow_depth;
+            float sw = i == 3 ? 0.022 : 0.05;
+            float sh = (1.0 - smoothstep(-0.004, sw, dsh)) * (i == 3 ? 0.4 : 0.62) * shadow_depth;
             shade = 1.0 - (1.0 - shade) * (1.0 - vec3(sh));
         }
     }
