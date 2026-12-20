@@ -193,20 +193,22 @@ fn lenient_flag<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<bool>, D::Error> {
     use serde::de::Error as _;
-    Ok(match Option::<serde_json::Value>::deserialize(deserializer)? {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::Bool(flag)) => Some(flag),
-        Some(serde_json::Value::Number(number)) => {
-            let on = number.as_f64().is_some_and(|n| n != 0.0);
-            log::warn!("a pass flag given as the number {number} is read as {on}");
-            Some(on)
-        }
-        Some(other) => {
-            return Err(D::Error::custom(format!(
-                "a pass flag: expected true or false, found {other}"
-            )));
-        }
-    })
+    Ok(
+        match Option::<serde_json::Value>::deserialize(deserializer)? {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Bool(flag)) => Some(flag),
+            Some(serde_json::Value::Number(number)) => {
+                let on = number.as_f64().is_some_and(|n| n != 0.0);
+                log::warn!("a pass flag given as the number {number} is read as {on}");
+                Some(on)
+            }
+            Some(other) => {
+                return Err(D::Error::custom(format!(
+                    "a pass flag: expected true or false, found {other}"
+                )));
+            }
+        },
+    )
 }
 
 /// A pass dimension: pixels as a number, or a string such as `"$WIDTH/2"`.

@@ -1145,7 +1145,8 @@ mod tests {
     }
 
     #[test]
-    fn the_forms_synesthesia_accepts_load_with_a_warning_and_a_bad_string_still_fails() -> Result<()> {
+    fn the_forms_synesthesia_accepts_load_with_a_warning_and_a_bad_string_still_fails() -> Result<()>
+    {
         // C-13, D1021, Q35 and S15: measured in Synesthesia 1.25.4's GUI with
         // the probe scenes in tools/syn-probes (the fixtures here).
         let load = |text: &str| SceneDef::parse(text, "s");
@@ -1191,7 +1192,8 @@ mod tests {
             "FLOAT: 0 is false"
         );
         // Still an error, naming the control: a string that is no number.
-        let bad = load(r#"{ "CONTROLS": [ { "NAME": "glow", "TYPE": "slider", "DEFAULT": "x" } ] }"#);
+        let bad =
+            load(r#"{ "CONTROLS": [ { "NAME": "glow", "TYPE": "slider", "DEFAULT": "x" } ] }"#);
         let message = bad.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(
             message.contains("`glow`") && message.contains("`DEFAULT`"),
