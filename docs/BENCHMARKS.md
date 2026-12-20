@@ -450,6 +450,18 @@ full against half precision costs +0.39 ms (+33%) at 720p and +0.77 ms (+37%) at
 1080p (`buffer_feedback`); the four-buffer chain, with one fed-back buffer, +0.65
 and +1.02 ms (23 to 29%). Memory is calculated: 1080p feedback 63.3 against 31.6 MiB.
 
+### 2026-12-20: the library prepared behind a show, in steps and one texel (D1117 to D1122, G-15), T480
+
+See `hardware/T480.md`. ThinkPad T480 (UHD 620), native GL, `release-fast`, 27-leviathan playing at 1440x810 with all 115 scenes prepared behind it, 64 s after the load; worst frame gap, cold cache then warm:
+
+| Change | Worst gap, cold | Warm |
+|---|---|---|
+| one-texel targets (D1119, bad10cc8) | 229.9 ms | 59.4 ms |
+| finals one texel, the prime timed (D1121, d9e94fe7) | 81.0 ms | 59.5 ms |
+| files read on a worker (D1122, #353) | 63.3 ms | 44.8 ms |
+
+The finish in steps (D1117) and zero mip levels (D1118) took the 1080p five-pass scene's `player finish` from 46 to 57 ms to 0.0 ms behind the show; the first try at steps alone was worse (243 and 263 ms gaps, single allocates of 97 and 55 ms that wait for the show's queued GPU work), which is why D1119 builds nothing big behind a show. Showing a prepared scene by hand (12 to 23 ms for its real targets) is quicker than an unprepared load. Two cold gaps of about 50 ms remain, under investigation in #354 (open). The 81.0 and 63.3 ms rows differ by one cold disk read (`begin: read 51.0 ms`).
+
 ### 2026-12-20: scene programs linked in a helper process; the thread that came first, and what the T480 showed (D996, D1056 to D1059, G-15)
 
 **Thread, tried and removed (D996).** A second context sharing objects with the
