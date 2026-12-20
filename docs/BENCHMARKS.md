@@ -121,6 +121,15 @@ nothing compiling at all (the D994 gate waiting) saw worst gaps from 64 to 201 m
 so a gap near 100 ms here is not a verdict on the worker. The four rows of
 each pair were taken in turn, not interleaved.
 
+**Later in the same change (D996): the default is now gated.** The "after" rows
+with a scene playing below were taken with the library prepared behind it. That
+is `STROBE_BACKGROUND_LINKS=1` now: by default the prerender and the thumbnail
+pass still wait for no scene playing, with the worker doing the linking when
+they run, because lifting it cost 100 to 185 ms hitches in 9 of 10 runs
+under CPU load, against 0 of 10 gated (4 of 10 with no worker; the load
+alone), and showed the only multi-second hitches (D996, "The gate"). Shared
+machine, ten runs a setting.
+
 Launch prerender, the library of 110 scenes (22 ours and Synesthesia's 88):
 
 | Run | Prerender | Worst gap | Control redraw worst | Late frames |
@@ -148,14 +157,12 @@ The warm-up's own effect (the T480's first-use stall) is not measured here: it
 shows in 0 of 10 runs with real swaps on the T480 and a 1x1 draw absorbs it
 there (owner's T480 session), so the app may rarely see it.
 
-What the remaining ~100 ms is: with `STROBE_LOG=strobe_app=debug` a prerender
-step costs the frame thread at most 9 ms to hand a scene over and 1 ms to
-finish it (programs adopted, one draw), and the worker's builds are 6 to 26 ms
-each. The 110 ms gap that returns at 6.7 s into every run is the hand-over of
-`neuron_proximitors` (a scripted scene): 86 ms between the previous scene's
-finish and the "handed over" line, before any GL is touched (the scene and
-its script are read and compiled on the frame thread). That is `Session::begin`'s
-own CPU work, not a link; moving it off the thread is a follow-up.
+What the remaining ~100 ms is: not `Session::begin`. Timed per phase over the
+whole library (debug lines `begin:` and `assemble:`, 114 scenes, idle output):
+read 0.4 to 2 ms (one 20 ms cold read), script start under 0.5 ms, shader
+hand-over 0.4 to 8.7 ms, finish and first draw 1 ms. The 86 ms seen earlier for
+`neuron_proximitors` did not reproduce, and the 100 to 135 ms hitches that
+remain fall between steps; their cause is not found (D996).
 
 Thumbnail pass (`strobe-app --make-thumbnails`, a library of ours with the
 thumbnails deleted, 12 scenes written, `--no-prerender`, `--scene 04` playing):

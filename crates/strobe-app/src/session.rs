@@ -431,7 +431,9 @@ impl Session {
         } = pending;
         let name = name.as_str();
         let dir = dir.as_path();
+        let t0 = std::time::Instant::now();
         let mut player = player.finish(gl, caps)?;
+        let player_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // `textureFinalPass` costs a few blits and a fence a frame, so only
         // a script that names it pays for the readback (D162).
         if scene
@@ -484,6 +486,7 @@ impl Session {
                 state: crate::mouse::ShadertoyMouse::default(),
             });
         session.send_script_uniforms();
+        let uniforms_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let (presets, problems) = preset::load_all(dir);
         for problem in problems {
             log::warn!("{name}: preset: {problem}");
@@ -492,8 +495,15 @@ impl Session {
             session.preset_names.push(preset_name);
             session.presets.push(loaded);
         }
+        let presets_ms = t0.elapsed().as_secs_f64() * 1000.0;
         session.apply_startup_preset();
         session.report_asset_problems();
+        log::debug!(
+            "{name}: assemble: player finish {player_ms:.1} ms, script uniforms {:.1} ms, presets read {:.1} ms, startup preset {:.1} ms",
+            uniforms_ms - player_ms,
+            presets_ms - uniforms_ms,
+            t0.elapsed().as_secs_f64() * 1000.0 - presets_ms
+        );
         Ok(session)
     }
 
