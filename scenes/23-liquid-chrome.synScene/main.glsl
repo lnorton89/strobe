@@ -148,8 +148,11 @@ vec3 gTubeB;
 vec3 gMetal;
 
 float smin(float a, float b, float k) {
-    float h = max(k - abs(a - b), 0.0) / k;
-    return min(a, b) - h * h * k * 0.25;
+    // Cubic: the surface is curvature-continuous where two bodies blend, so
+    // a reflected line bends smoothly across the join instead of kinking.
+    float kk = k * 1.4;
+    float h = max(kk - abs(a - b), 0.0) / kk;
+    return min(a, b) - h * h * h * kk * (1.0 / 6.0);
 }
 
 float map(vec3 p) {
@@ -178,6 +181,12 @@ float lbox(vec2 ae, vec2 c, vec2 hb, float ang, float rad, float w) {
     float sd = rbox(rot(ang) * (ae - c), hb, rad);
     float m = 1.0 - smoothstep(-w, w, sd);
     return m * (0.30 + 0.70 * smoothstep(0.0, 0.32, -sd));
+}
+
+vec3 surfNormal(vec3 p, float e) {
+    vec2 k = vec2(1.0, -1.0);
+    return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e)
+                   + k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
 }
 
 vec3 studio(vec3 d, float w) {
@@ -324,31 +333,39 @@ vec4 panel() {
             lastD = d;
             float r = d / t;
             if (r < rMin) { rMin = r; tMin = t; }
-            if (d < mix(0.0022, 0.0008, quality) * t) { hit = true; break; }
-            t += d * mix(1.0, 0.85, quality);
+            if (d < pxAng * mix(2.8, 0.5, quality) * t) { hit = true; break; }
+            // Short steps near the silhouette, so the closest approach is found.
+            t += d * (d < 3.0 * pxAng * t ? mix(0.9, 0.7, quality) : mix(1.0, 0.85, quality));
             if (t > tEnd) { break; }
         }
         // A ray that ran out of steps close to the metal is a hit, so a slow
         // setting never slices a body at a grazing edge.
-        if (!hit && t <= tEnd && lastD < 0.06) { hit = true; }
+        if (!hit && quality < 0.3 && t <= tEnd && lastD < 0.06) { hit = true; lastD = 0.0; }
         float f0 = 0.0;
         if (hit) { f0 = map(ro + rd * t); t += f0; }
-        float cov = hit ? 1.0 : 1.0 - smoothstep(0.0, pxAng * 1.1, rMin);
+        // Pixel coverage from the distance field: half at the silhouette, falling
+        // to nothing one pixel outside it. A hit is refined below.
+        float cov = hit ? 1.0 - 0.5 * min(lastD / (t * pxAng), 1.0) : clamp(0.5 - rMin / pxAng, 0.0, 1.0);
         if (cov > 0.002) {
             float ts = hit ? t : tMin;
             vec3 p = ro + rd * ts;
             float e = clamp(ts * pxAng * 1.2, 0.003, 0.016);
-            vec2 k = vec2(1.0, -1.0);
-            float f1 = map(p + k.xyy * e);
-            float f2 = map(p + k.yyx * e);
-            float f3 = map(p + k.yxy * e);
-            float f4 = map(p + k.xxx * e);
-            vec3 n = normalize(k.xyy * f1 + k.yyx * f2 + k.yxy * f3 + k.xxx * f4);
-            float lap = quality > 0.3 ? 2.0 * (0.25 * (f1 + f2 + f3 + f4) - f0) / (e * e) : 6.0;
-            float kappa = clamp(abs(lap) * 0.5, 0.0, 40.0);
-            float w = 0.004 + 1.1 * kappa * ts * pxAng;
+            vec3 n = surfNormal(p, e);
+            vec3 vr = reflect(rd, n);
+            // How fast the reflected direction turns across one pixel, from
+            // the normals one pixel to the right and above. It is the true
+            // filter width at a saddle or a pinched neck as well as on a
+            // dome, which a mean-curvature estimate is not.
+            float turn = 3.0 * ts * pxAng;
+            if (quality > 0.3) {
+                float dp = ts * pxAng;
+                vec3 nx = surfNormal(p + vec3(dp, 0.0, 0.0), e);
+                vec3 ny = surfNormal(p + vec3(0.0, dp, 0.0), e);
+                turn = 0.5 * (length(reflect(rd, nx) - vr) + length(reflect(rd, ny) - vr));
+            }
             float nv = clamp(dot(n, -rd), 0.0, 1.0);
-            vec3 r = reflect(rd, n);
+            float w = 0.004 + 1.6 * turn / max(nv, 0.35);
+            vec3 r = vr;
             vec3 env = studio(r, min(w, 0.6));
             env = mix(env, vec3(0.34, 0.35, 0.38), (1.0 - smoothstep(0.0, 0.22, nv)) * 0.55);
             // Crevices see other metal, not the studio.
@@ -370,7 +387,27 @@ vec4 panel() {
             F = mix(F, F * filmc * 1.7, clamp(film * 0.6, 0.0, 1.0));
             F = mix(F, filmc * 1.3, clamp(film * gr, 0.0, 1.0));
             vec3 shaded = env * F * ao;
-            col = mix(bg, shaded, cov);
+            // Coverage of a ray that hit, from the surface itself: how far
+            // inside the silhouette it is, in pixels, for a sphere of the
+            // local radius.
+            float rc = min(ts * pxAng / max(turn * 0.5, 0.0005), 2.0);
+            float inside = rc * (1.0 - sqrt(max(1.0 - nv * nv, 0.0))) / (ts * pxAng);
+            float cv = hit ? clamp(0.5 + inside, 0.0, 1.0) : cov;
+            if (hit && cv < 1.0) {
+                // The rim of a body in front of another body is not an edge
+                // against the backdrop: if the ray goes on to pass through
+                // other metal, the pixel is fully covered.
+                for (int j = 0; j < NB + ND; j++) {
+                    if (j >= NB && j - NB >= gNd) { continue; }
+                    vec4 s4 = j < NB ? gB[j] : gD[j - NB];
+                    vec3 oc = s4.xyz - ro;
+                    float bb = dot(oc, rd);
+                    float rr = s4.w + 0.03;
+                    float dd = bb * bb - dot(oc, oc) + rr * rr;
+                    if (s4.w > 0.001 && dd > 0.0 && bb + sqrt(dd) > ts + 0.02 && length(p - s4.xyz) > rr + 0.01) { cv = 1.0; }
+                }
+            }
+            col = mix(bg, shaded, cv);
         }
     }
     col *= brightness;
