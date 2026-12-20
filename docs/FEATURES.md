@@ -79,9 +79,8 @@ worker process, so the show keeps playing.
   reconnect by itself.
 
 **Performance and failure.**
-- **The floor is OpenGL 3.3 core**, the level of a 2012 Intel HD 4000. The
-  slowest GPUs measured so far are an Intel UHD 620 and an AMD Vega 3; no
-  HD 4000 has been tested yet.
+- **It needs only OpenGL 3.3 core.** Measured from an RX 580 and a GTX 1080 Ti
+  down to integrated graphics: an Intel UHD 620 and an AMD Vega 3.
 - **The frame loop does not wait.** Audio, MIDI, OSC and the remote run on
   workers behind bounded queues, and per-frame paths neither allocate nor
   query the driver.

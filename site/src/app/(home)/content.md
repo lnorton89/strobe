@@ -1,6 +1,6 @@
 <!-- @tagline -->
 
-A VJ engine for audio-reactive GLSL scenes.
+A fast VJ engine for audio-reactive GLSL scenes.
 
 <!-- @hero-why -->
 
@@ -64,9 +64,9 @@ itself.
 
 <!-- @performance -->
 
-Strobe's floor is OpenGL 3.3 core, the level of a 2012 Intel HD 4000. The slowest
-GPUs it has been measured on are an Intel UHD 620 and an AMD Vega 3; no HD 4000
-has been tested yet.
+Strobe is built for speed: shaders compile before they play, and the frame loop
+never allocates or queries the driver. It needs only OpenGL 3.3 core, and has been
+measured from an RX 580 down to an Intel UHD 620 and an AMD Vega 3.
 
 <!-- @performance-items -->
 
@@ -135,7 +135,7 @@ software renderer. macOS does not run yet.
 
 <!-- @status-unverified -->
 
-Not verified yet: MIDI hardware, a live Shadertoy import, phones, and an HD 4000.
+Not verified yet: MIDI hardware, a live Shadertoy import, phones, and a GPU slower than a UHD 620.
 
 <!-- @licence -->
 

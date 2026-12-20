@@ -34,8 +34,8 @@ you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and 
 3. Double-click `strobe.exe`. Windows SmartScreen may warn about an
    unrecognised app the first time: choose *More info*, then *Run anyway*.
 
-**What the machine needs:** a GPU with OpenGL 3.3 (a 2012 Intel HD 4000 or
-newer) or, failing that, Direct3D 11. Strobe picks one by itself; see
+**What the machine needs:** a GPU with OpenGL 3.3 or, failing that,
+Direct3D 11. Strobe picks one by itself; see
 *Graphics* below.
 
 ## First run

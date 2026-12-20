@@ -2,7 +2,7 @@
 
 <img src="assets/brand/banner.png" alt="Strobe, shader visualizer: the ribbon mark beside the wordmark">
 
-**A VJ engine for audio-reactive GLSL scenes, in Rust. Native OpenGL 3.3, designed for old laptops.**
+**A fast VJ engine for audio-reactive GLSL scenes, in Rust on native OpenGL. The frame loop never allocates and never queries the driver.**
 
 [![CI](https://github.com/lnorton89/strobe/actions/workflows/ci.yml/badge.svg)](https://github.com/lnorton89/strobe/actions/workflows/ci.yml)
 &nbsp;[Release v0.6.0](https://github.com/lnorton89/strobe/releases/latest)
@@ -33,9 +33,11 @@ Source-available, Windows first, with Linux building and running too.
 
 - **Native GL, not wgpu.** Scenes are GLSL handed straight to the driver's
   compiler, because naga's frontend rejects too much real Shadertoy and SSF
-  code ([D1](docs/decisions/D1.md)). The floor is OpenGL 3.3 core, roughly a
-  2012 Intel HD 4000 (not yet tested on one; the slowest GPUs measured are an
-  Intel UHD 620 and an AMD Vega 3).
+  code ([D1](docs/decisions/D1.md)). It needs only OpenGL 3.3 core.
+- **Fast by design.** Shaders compile before they play, per-frame paths neither
+  allocate nor query the driver, audio and control input run on their own threads,
+  and adaptive resolution holds the frame rate when a scene is heavy. A raymarched
+  1080p scene takes 3.2 ms on an RX 580 ([numbers](#performance)).
 - **`.synScene` with its JS API.** Multi-pass scenes, every control type,
   images, cube maps, media, transitions and `script.js` (QuickJS, with an
   interrupt budget so a `while(true){}` cannot hang the show).
@@ -485,9 +487,9 @@ a decision with its reasons, and most have a test behind them.
 
 Performance is a feature: the per-frame path does not allocate or ask the
 driver anything, and adaptive resolution lowers the render scale when a scene
-goes over its budget. The design floor is an OpenGL 3.3 laptop; it has not yet
-been tested on a 2012 Intel HD 4000, and the heaviest scenes do not make 60 fps
-on the slowest GPU measured (a UHD 620). Mean frame time from `strobe-bench`,
+goes over its budget. That leaves headroom on a desktop GPU and makes integrated
+graphics usable: the slowest GPU measured is a UHD 620, where the heaviest scenes
+do not make 60 fps. Mean frame time from `strobe-bench`,
 the newest measurement of each scene on each machine (60 fps needs under 16.7 ms):
 
 | Machine | Scene | Size | Frame |
@@ -776,9 +778,10 @@ hides them. Strobe never writes into its install; editing one offers *Copy to my
 library*. A scene that uses `#include` of lygia or hg_sdf needs Synesthesia's `lib`
 folder, since Strobe does not ship them.
 
-**Will it run on my old laptop?** It is built for that, with a 3.3 floor, adaptive
-resolution and a render-scale lever. The lightest scenes run far under budget on a
-UHD 620 and the heaviest do not, so check [BENCHMARKS.md](docs/BENCHMARKS.md).
+**What hardware do I need?** Any GPU with OpenGL 3.3. An RX 580 runs the whole
+library; on integrated graphics the lighter scenes run far under budget on a UHD 620
+and the heaviest do not, with adaptive resolution and a render-scale control to help.
+See [BENCHMARKS.md](docs/BENCHMARKS.md).
 
 **The window will not open, or the picture is black.** Run `strobe --diagnose`; try
 `--gl angle` (or `angle-vulkan`); on Linux check the run-time libraries in
@@ -807,7 +810,7 @@ T480 (Intel UHD 620), desktops with a GTX 1080 Ti and an RX 580, and a venue
 mini-PC (Ryzen 3 3200U, Vega 3) driving a projector. Linux builds and runs on X11
 and Wayland, checked on Mesa's software renderer and not yet on a real Linux GPU,
 with a Nix flake and package lists for Debian and Ubuntu. macOS does not run yet.
-Not yet verified: MIDI hardware, live Shadertoy import, phones, an HD 4000.
+Not yet verified: MIDI hardware, live Shadertoy import, phones, a GPU slower than a UHD 620.
 The supported, degraded and unsupported matrix, each status with its evidence, is
 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md). Synesthesia 1.25.4's own installed
 scenes (88 at the T480, 90 on llvmpipe) compile and render in both GL dialects.
