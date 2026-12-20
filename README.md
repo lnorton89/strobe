@@ -139,7 +139,7 @@ screen, and `resume.toml` puts a closed show back where it was (`--no-resume`
 starts from the top). The anchor holds the show until a time of day, so a lobby
 loop starts itself at 09:00.
 
-> **In Synesthesia:** playlists have a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)),
+> **In Synesthesia:** playlists launch scene and preset pairs with a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)),
 > and OSC steps them ([OSC manual](https://app.synesthesia.live/docs/manual/osc.html), checked 2026-12-19).
 > **In Strobe:** the playlist is a text file whose settings inherit down playlist,
 > section and cue, durations can be bar counts, a generator builds sections from
@@ -175,10 +175,10 @@ bytes, and learn is checked through OSC only.
 
 > **In Synesthesia:** MIDI is mappable with output to LED rings and a pickup mode
 > ([MIDI & OSC FAQ](https://app.synesthesia.live/docs/faq/midi_osc.html), checked 2026-12-19), and OSC needs the Pro licence ([licence FAQ](https://app.synesthesia.live/docs/faq/license.html)).
-> Its 1.25.4 mappings are internal identifiers with no export
-> ([COMPATIBILITY.md](docs/COMPATIBILITY.md), [R23](docs/OPEN_QUESTIONS.md)). **In
-> Strobe:** the same feedback and soft takeover, OSC in the one build, and mappings
-> that are plain JSON in `show-control.json`, so they copy to another machine.
+> Settings move between machines as a whole showfile backup ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)).
+> **In Strobe:** the same feedback and soft takeover, OSC in the one build, and
+> mappings in one plain JSON file, `show-control.json`, that you can read, edit, diff
+> and copy on its own.
 
 ### Generated controls
 
@@ -646,10 +646,10 @@ the authority.
 | Hardware | OpenGL 3.3 or later and a dedicated graphics card, with a GTX 1060 as the baseline it names ([FAQ](https://app.synesthesia.live/docs/faq/)) | OpenGL 3.3 floor, with ANGLE for a broken driver; measured on a UHD 620 laptop and a Ryzen 3 3200U mini PC, which run the lighter scenes and not the heaviest ([BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | Price | Free with a watermark and no time limit; Standard $199 and Pro $399, one-time, 30-day online sync ([pricing](https://synesthesia.live/pricing), [licence FAQ](https://app.synesthesia.live/docs/faq/license.html)) | Free source-available (MIT with the Commons Clause): run it for pay, do not sell it ([LICENSE](LICENSE)) |
 | OSC | Pro only, input and output ([MIDI & OSC FAQ](https://app.synesthesia.live/docs/faq/midi_osc.html)); off on the free install ([RX 580 desktop log](docs/hardware/AMD.md)) | In the one build, off until you switch it on |
-| MIDI | Mappable, with LED feedback and pickup mode ([MIDI & OSC FAQ](https://app.synesthesia.live/docs/faq/midi_osc.html)); 1.25.4 mappings have no export ([COMPATIBILITY.md](docs/COMPATIBILITY.md), R23) | Mappable, with feedback and soft takeover; mappings are plain JSON you can copy |
+| MIDI | Mappable, with LED feedback and pickup mode ([MIDI & OSC FAQ](https://app.synesthesia.live/docs/faq/midi_osc.html)); settings are backed up as a whole showfile ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)) | Mappable, with feedback and soft takeover; mappings are one plain JSON file you can read, edit and copy |
 | Spout, Syphon, NDI | Spout and Syphon output in Standard; NDI in Pro ([licence FAQ](https://app.synesthesia.live/docs/faq/license.html)) | Spout and NDI, in and out, in the one build (NDI needs its runtime) |
 | Shadertoy | Imports a pasted URL, with audio inputs approximated since 1.24 ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)) | Imports from the shader's page, buffers A to D as passes, live audio |
-| Playlists | Yes, with a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)) | Inherited settings, a tag generator, bar-length cues and a time-of-day anchor |
+| Playlists | Scene and preset pairs, with a countdown per entry ([1.16 changelog](https://www.synesthesia.live/public-release/changelog/1.16.3.3.html)) | Inherited settings, a tag generator, bar-length cues and a time-of-day anchor |
 | Scene changes | Crossfade or fade to black ([FAQ](https://app.synesthesia.live/docs/faq/)) | Cut, crossfade, fade through black, custom GLSL, and a staged fader |
 | An interface crash | The 1.24 interface-only crashes try to relaunch themselves ([changelog](https://www.synesthesia.live/public-release/windows/changelog/1.24.0.142.html)) | A lost GL context or GPU reset is rebuilt; a frozen show restarts without the scene that caused it |
 | A show with no audio input | 1.25.4 has no mute and no "none" device ([T480.md](docs/hardware/T480.md), 2026-12-02) | `--audio synthetic` or `ambient`, and an automatic synthetic fallback |
