@@ -153,9 +153,9 @@ pub fn run(gl: &Gl) -> Result<Primed, String> {
     })
 }
 
-/// The clock the prime is timed by. `wasm32-unknown-unknown` has none
+/// The clock the prime and the picture staging trace are timed by. `wasm32-unknown-unknown` has none
 /// (`Instant::now` panics there), so in a browser the prime reports zero.
-fn now() -> Option<Instant> {
+pub(crate) fn now() -> Option<Instant> {
     if cfg!(target_arch = "wasm32") {
         None
     } else {
