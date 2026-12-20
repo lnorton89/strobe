@@ -161,6 +161,16 @@ struct Cli {
     /// the decode (G-10).
     #[arg(long, value_name = "FRAMES", default_value_t = 0)]
     decode_delay: u32,
+    /// With `--picture-load` and `--context window`: end each frame with the
+    /// window's swap and no `glFinish`, as the app does, to see whether its
+    /// real frame path shows a stall (G-10).
+    #[arg(long)]
+    present: bool,
+    /// With `--picture-load`: draw a 1x1 scene after `begin` and one frame of
+    /// the new scene after `finish`, timed apart, to see whether the driver's
+    /// first-use work moves there (G-10).
+    #[arg(long)]
+    warm_up: bool,
     /// With `--picture-load`: run the picture decoder at below-normal thread
     /// priority (Windows), as the app can (G-10).
     #[arg(long)]
@@ -335,10 +345,23 @@ fn main() -> Result<()> {
         tiny: cli.show_window,
         window_size,
     };
+    if cli.present {
+        if !cli.picture_load || cli.context.mode() != offscreen::ContextMode::Window {
+            return Err(anyhow!(
+                "--present needs --picture-load and --context window"
+            ));
+        }
+        return offscreen::run_window_presenting(
+            request.gl,
+            request.tiny,
+            request.window_size,
+            |gl, caps, context, present| run(gl, caps, context, size, &scales, &cli, Some(present)),
+        )?;
+    }
     offscreen::run(
         &request,
         |why| println!("{why}"),
-        |gl, caps, context| run(gl, caps, context, size, &scales, &cli),
+        |gl, caps, context| run(gl, caps, context, size, &scales, &cli, None),
     )?
 }
 
@@ -351,6 +374,7 @@ fn run(
     size: [i32; 2],
     scales: &[f32],
     cli: &Cli,
+    present: Option<strobe_gfx::offscreen::Present<'_>>,
 ) -> Result<()> {
     let options = Options {
         specialise_passes: !cli.shared,
@@ -456,7 +480,17 @@ fn run(
                 let _ = strobe_diag::threads::lower_current_priority();
             });
         }
-        let (report, passed) = picture::run(gl, caps, context, size, &cli.out)?;
+        let (report, passed) = picture::run(
+            gl,
+            caps,
+            context,
+            size,
+            &cli.out,
+            picture::Mode {
+                present,
+                warm: cli.warm_up,
+            },
+        )?;
         println!("{report}");
         std::fs::write(cli.out.join("picture-load.md"), &report)?;
         return if passed {

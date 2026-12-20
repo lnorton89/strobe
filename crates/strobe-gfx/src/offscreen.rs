@@ -285,6 +285,31 @@ pub fn run_window_sized<T, F>(
 where
     F: FnOnce(&Gl, &Caps, &str) -> T,
 {
+    run_window_presenting(choice, tiny, window_size, |gl, caps, context, _| {
+        job(gl, caps, context)
+    })
+}
+
+/// What a presenting job calls to swap the window's buffers.
+pub type Present<'a> = &'a dyn Fn() -> Result<(), String>;
+
+/// [`run_window_sized`] whose job is also given a function that swaps the
+/// window's buffers, for a tool that times the app's real frame path (with
+/// no `glFinish`, through `SwapBuffers`) rather than the GPU's drain (G-10).
+/// The vsync is off, as in every offscreen run.
+///
+/// # Errors
+///
+/// As [`run_window`].
+pub fn run_window_presenting<T, F>(
+    choice: GlChoice,
+    tiny: bool,
+    window_size: Option<[u32; 2]>,
+    job: F,
+) -> Result<T, OffscreenError>
+where
+    F: FnOnce(&Gl, &Caps, &str, Present<'_>) -> T,
+{
     let event_loop = EventLoop::new()
         .map_err(|e| OffscreenError::Window(format!("could not start the window system: {e}")))?;
     let mut host = Host {
@@ -315,7 +340,7 @@ struct Host<F, T> {
 
 impl<F, T> ApplicationHandler for Host<F, T>
 where
-    F: FnOnce(&Gl, &Caps, &str) -> T,
+    F: FnOnce(&Gl, &Caps, &str, Present<'_>) -> T,
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(job) = self.job.take() {
@@ -357,7 +382,7 @@ fn open_and_run<T, F>(
     job: F,
 ) -> Result<T, OffscreenError>
 where
-    F: FnOnce(&Gl, &Caps, &str) -> T,
+    F: FnOnce(&Gl, &Caps, &str, Present<'_>) -> T,
 {
     let mut problems = Vec::new();
     let mut opened = None;
@@ -400,7 +425,8 @@ where
         log::warn!("offscreen window: could not turn vsync off: {error}");
         context.push_str(&format!(" (vsync left on: {error})"));
     }
-    let value = job(gfx.gl(), gfx.caps(), &context);
+    let present = || gfx.swap_buffers(&swap);
+    let value = job(gfx.gl(), gfx.caps(), &context, &present);
 
     // The surface goes before the context and display it came from.
     drop(swap);

@@ -23,6 +23,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use strobe_gfx::gl::Gl;
+use strobe_gfx::offscreen::Present;
 use strobe_gfx::{Caps, FrameInputs, Mouse, Options, PICTURE_UPLOAD_BUDGET, ScenePlayer};
 use strobe_scene::SceneFolder;
 use strobe_scene::control::ControlBank;
@@ -35,6 +36,9 @@ const SIDE: u32 = 4096;
 /// frames drawn with the load going (a cap: a load that has not finished by
 /// then fails the run).
 const STEADY_FRAMES: u32 = 120;
+
+/// Frames of the new scene drawn after the load, for its first use.
+const AFTER_FRAMES: u32 = 30;
 const LOAD_FRAMES: u32 = 1200;
 
 /// A frame this many times the steady median is a long one.
@@ -62,6 +66,21 @@ struct Run {
     slow: Vec<String>,
     /// What starting the load cost before any frame of it: see [`measure`].
     setup: String,
+    /// The new scene drawn for [`AFTER_FRAMES`] frames once loaded: the
+    /// longest frame, in ms (its first use of the texture).
+    after_longest: f64,
+}
+
+/// How the frames end and whether the driver is warmed up.
+#[derive(Clone, Copy)]
+pub(crate) struct Mode<'a> {
+    /// `Some`: end each frame with the window's swap and no `glFinish`, as
+    /// the app does; `None`: `glFinish`.
+    pub(crate) present: Option<Present<'a>>,
+    /// Draw a 1x1 scene after `begin` and one frame of the new scene after
+    /// `finish`, timed apart, to see whether the driver's first-use work
+    /// moves there.
+    pub(crate) warm: bool,
 }
 
 /// A scene folder from its JSON and shader, in `dir`.
@@ -101,7 +120,24 @@ fn median(values: &mut [f64]) -> f64 {
 
 /// Plays a scene, begins the picture scene behind it and steps the load
 /// each frame, `banded` or whole, until it is finished.
-fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Result<Run> {
+fn measure(
+    gl: &Gl,
+    caps: &Caps,
+    dir: &Path,
+    size: [i32; 2],
+    banded: bool,
+    mode: Mode<'_>,
+) -> Result<Run> {
+    // How a frame ends: the window's swap if there is one, else a drain.
+    let end_frame = || -> Result<()> {
+        match mode.present {
+            Some(present) => present().map_err(|e| anyhow!(e)),
+            None => {
+                gl.finish();
+                Ok(())
+            }
+        }
+    };
     let controls = ControlBank::new(Vec::new())?;
     let playing_scene = scene(dir, "{}", PLAYING)?;
     let mut playing = ScenePlayer::new(gl, caps, &playing_scene, size, Options::default())
@@ -128,7 +164,7 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
     for _ in 0..STEADY_FRAMES {
         let start = Instant::now();
         draw(&mut playing);
-        gl.finish();
+        end_frame()?;
         steady.push(start.elapsed().as_secs_f64() * 1000.0);
         pace(start);
     }
@@ -157,10 +193,25 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
     let at = Instant::now();
     gl.finish();
     let begin_drain = ms_since(at);
+    let warm_ms = if mode.warm {
+        let at = Instant::now();
+        let tiny = scene(dir, "{}", LOADING_NO_PICTURE)?;
+        let mut small = ScenePlayer::new(gl, caps, &tiny, [1, 1], Options::default())
+            .map_err(|e| anyhow!("warm-up scene: {e}"))?;
+        draw(&mut small);
+        // The pixels are not wanted: reading one back is what makes the driver finish the draw.
+        let _ = small.read_output();
+        Some(ms_since(at))
+    } else {
+        None
+    };
     let setup = format!(
         "begin with no picture {plain_begin:.1} ms, glFinish after it {plain_drain:.1} ms, \
          dropped {plain_drop:.1} ms; begin with the picture {begin_ms:.1} ms, glFinish after it \
-         {begin_drain:.1} ms"
+         {begin_drain:.1} ms{}",
+        warm_ms.map_or_else(String::new, |w| format!(
+            "; warm-up draw and read of a 1x1 scene {w:.1} ms"
+        ))
     );
     let mut pending = Some(begun);
     if let Some(work) = pending.as_mut() {
@@ -170,6 +221,7 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
     let mut times = Vec::new();
     let mut slow = Vec::new();
     let mut finished = false;
+    let mut shown: Option<ScenePlayer> = None;
     for number in 0..LOAD_FRAMES {
         let start = Instant::now();
         draw(&mut playing);
@@ -198,11 +250,12 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
                         return Err(anyhow!("the picture did not load"));
                     }
                     finished = true;
+                    shown = Some(player);
                 }
             }
         }
         let before_finish_gl = Instant::now();
-        gl.finish();
+        end_frame()?;
         let drain = ms(before_finish_gl);
         let total = ms(start);
         if total > SLOW_FRAME_MS {
@@ -243,6 +296,35 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
             "the picture was not finished in {LOAD_FRAMES} frames"
         ));
     }
+    // The new scene is on screen now: its first frames use the picture.
+    let mut after_longest = 0.0_f64;
+    let mut warm_frame = None;
+    if let Some(player) = shown.as_mut() {
+        if mode.warm {
+            let at = Instant::now();
+            draw(player);
+            end_frame()?;
+            warm_frame = Some(ms_since(at));
+            pace(at);
+        }
+        for number in 0..AFTER_FRAMES {
+            let start = Instant::now();
+            draw(player);
+            end_frame()?;
+            let total = ms(start);
+            after_longest = after_longest.max(total);
+            if total > SLOW_FRAME_MS {
+                slow.push(format!(
+                    "after the load, frame {number} of the new scene: {total:.1} ms (its first use of the picture)"
+                ));
+            }
+            pace(start);
+        }
+    }
+    let setup = match warm_frame {
+        Some(w) => format!("{setup}; warm frame of the new scene {w:.1} ms"),
+        None => setup,
+    };
     let longest = times.iter().copied().fold(0.0, f64::max);
     let limit = steady_median * LONG_FACTOR;
     let long_frames = u32::try_from(times.iter().filter(|t| **t > limit).count())?;
@@ -258,6 +340,7 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
         frames,
         slow,
         setup,
+        after_longest,
     })
 }
 
@@ -285,6 +368,7 @@ pub(crate) fn run(
     context: &str,
     size: [i32; 2],
     out: &Path,
+    mode: Mode<'_>,
 ) -> Result<(String, bool)> {
     gl.clear_errors();
     let dir: PathBuf = out.join("picture-load");
@@ -292,8 +376,8 @@ pub(crate) fn run(
     let started = Instant::now();
     write_picture(&dir.join("big.jpg"))?;
     let written = started.elapsed();
-    let banded = measure(gl, caps, &dir, size, true)?;
-    let whole = measure(gl, caps, &dir, size, false)?;
+    let banded = measure(gl, caps, &dir, size, true, mode)?;
+    let whole = measure(gl, caps, &dir, size, false, mode)?;
 
     let [width, height] = size;
     let mut report = String::new();
@@ -310,9 +394,14 @@ pub(crate) fn run(
         report,
         "A cheap scene plays at 60 Hz ({STEADY_FRAMES} frames), then a scene naming a {SIDE}x{SIDE} \
          JPEG (mipmapped; written in {:.1} s) is begun behind it. Ms a frame, each frame the \
-         playing scene's draw, the load's step and a `glFinish`. A long frame is over \
+         playing scene's draw, the load's step and {}. A long frame is over \
          {LONG_FACTOR}x the steady median.\n",
-        written.as_secs_f64()
+        written.as_secs_f64(),
+        if mode.present.is_some() {
+            "the window's swap (no `glFinish`)"
+        } else {
+            "a `glFinish`"
+        }
     )?;
     writeln!(
         report,
@@ -335,7 +424,12 @@ pub(crate) fn run(
         )?;
     }
     for (label, run) in [("In bands", &banded), ("All in `finish`", &whole)] {
-        writeln!(report, "\n{label}, set-up: {}.", run.setup)?;
+        writeln!(
+            report,
+            "\n{label}, set-up: {}. The new scene's first {AFTER_FRAMES} frames after the load: \
+             longest {:.1} ms.",
+            run.setup, run.after_longest
+        )?;
         if !run.slow.is_empty() {
             writeln!(report, "\n{label}, frames over {SLOW_FRAME_MS} ms:\n")?;
             for line in &run.slow {
