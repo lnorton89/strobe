@@ -47,6 +47,7 @@ const SLOW_FRAME_MS: f64 = 50.0;
 const FRAME: Duration = Duration::from_micros(16_667);
 
 const PLAYING: &str = "vec4 renderMain() { return vec4(0.5 + 0.5 * sin(TIME), 0.25, 0.5, 1.0); }";
+const LOADING_NO_PICTURE: &str = "vec4 renderMain() { return vec4(_uv, 0.5, 1.0); }";
 const LOADING: &str = "vec4 renderMain() { return vec4(texture(pic, _uv).rgb, 1.0); }";
 
 /// One run's figures, in ms.
@@ -59,6 +60,8 @@ struct Run {
     frames: u32,
     /// One line for each frame over [`SLOW_FRAME_MS`]: what it did.
     slow: Vec<String>,
+    /// What starting the load cost before any frame of it: see [`measure`].
+    setup: String,
 }
 
 /// A scene folder from its JSON and shader, in `dir`.
@@ -131,10 +134,35 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
     }
     let steady_median = median(&mut steady);
 
-    let mut pending = Some(
-        ScenePlayer::begin(gl, caps, &loading_scene, size, Options::default(), &[])
-            .map_err(|e| anyhow!("begin: {e}"))?,
+    // What starting the load costs before its first frame, each with a
+    // `glFinish` after it so work the driver queued shows as time here and
+    // not in frame 0 (the T480's 500 ms): a scene with no picture (the
+    // program link alone), then the picture scene's `begin`.
+    let plain_scene = scene(dir, "{}", LOADING_NO_PICTURE)?;
+    let at = Instant::now();
+    let plain = ScenePlayer::begin(gl, caps, &plain_scene, size, Options::default(), &[])
+        .map_err(|e| anyhow!("begin (no picture): {e}"))?;
+    let plain_begin = ms_since(at);
+    let at = Instant::now();
+    gl.finish();
+    let plain_drain = ms_since(at);
+    let at = Instant::now();
+    drop(plain);
+    gl.finish();
+    let plain_drop = ms_since(at);
+    let at = Instant::now();
+    let begun = ScenePlayer::begin(gl, caps, &loading_scene, size, Options::default(), &[])
+        .map_err(|e| anyhow!("begin: {e}"))?;
+    let begin_ms = ms_since(at);
+    let at = Instant::now();
+    gl.finish();
+    let begin_drain = ms_since(at);
+    let setup = format!(
+        "begin with no picture {plain_begin:.1} ms, glFinish after it {plain_drain:.1} ms, \
+         dropped {plain_drop:.1} ms; begin with the picture {begin_ms:.1} ms, glFinish after it \
+         {begin_drain:.1} ms"
     );
+    let mut pending = Some(begun);
     if let Some(work) = pending.as_mut() {
         work.trace_staging();
     }
@@ -188,6 +216,9 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
             if let Some(left) = left_at_finish {
                 let _ = write!(line, ", pictures pending at finish: {left}");
             }
+            if stage_ms.is_none() {
+                line.push_str(" (no staging call this frame, so no staging steps)");
+            }
             for event in &events {
                 let _ = write!(
                     line,
@@ -226,7 +257,13 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
         missed,
         frames,
         slow,
+        setup,
     })
+}
+
+/// Milliseconds since `from`.
+fn ms_since(from: Instant) -> f64 {
+    from.elapsed().as_secs_f64() * 1000.0
 }
 
 /// A step's time for a line, or a dash when it did not run this frame.
@@ -298,6 +335,7 @@ pub(crate) fn run(
         )?;
     }
     for (label, run) in [("In bands", &banded), ("All in `finish`", &whole)] {
+        writeln!(report, "\n{label}, set-up: {}.", run.setup)?;
         if !run.slow.is_empty() {
             writeln!(report, "\n{label}, frames over {SLOW_FRAME_MS} ms:\n")?;
             for line in &run.slow {
