@@ -35,7 +35,7 @@ senders. Its licence is in `LICENSE.spout.txt`.
 
 ### scenes\
 
-The twenty-four original scenes that ship with Strobe.
+The twenty-six original scenes that ship with Strobe.
 
 ### README.md, LICENSE
 

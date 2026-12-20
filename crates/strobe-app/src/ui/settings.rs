@@ -1615,6 +1615,35 @@ fn keyboard(
                 // The control column, whose left edge the key chip's slot
                 // starts at: every chip starts at the same x.
                 let column = ui.max_rect();
+                let label = if capturing {
+                    "press a key".to_owned()
+                } else {
+                    bindings
+                        .chord(command)
+                        .map_or_else(|| "none".to_owned(), Chord::label)
+                };
+                let colour = if capturing {
+                    theme.warning
+                } else if custom {
+                    theme.info
+                } else {
+                    theme.accent
+                };
+                // A narrow row stacks its control under the words and lays
+                // it out left to right: the chip comes first, in the flow,
+                // with the buttons after it. A wide one lays the buttons out
+                // from the right, and the chip sits in the column's left end
+                // (U-05: at 1280 px wide the chip was drawn over Change).
+                let stacked = ui.layout().main_dir() == egui::Direction::LeftToRight;
+                if stacked {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(KEY_SLOT, widgets::BUTTON_HEIGHT),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            widgets::keycap(ui, theme, &label, colour);
+                        },
+                    );
+                }
                 if capturing {
                     if widgets::button(ui, theme, None, "Cancel").clicked() {
                         editor.capturing = None;
@@ -1649,33 +1678,21 @@ fn keyboard(
                         actions.push(Action::ResetHotkey(command));
                     }
                 }
-                let label = if capturing {
-                    "press a key".to_owned()
-                } else {
-                    bindings
-                        .chord(command)
-                        .map_or_else(|| "none".to_owned(), Chord::label)
-                };
-                let colour = if capturing {
-                    theme.warning
-                } else if custom {
-                    theme.info
-                } else {
-                    theme.accent
-                };
-                // Centred on the buttons beside it, whatever their number.
-                let slot = Rect::from_center_size(
-                    egui::pos2(column.left() + KEY_SLOT / 2.0, ui.min_rect().center().y),
-                    Vec2::new(KEY_SLOT, widgets::BUTTON_HEIGHT),
-                );
-                ui.scope_builder(
-                    UiBuilder::new()
-                        .max_rect(slot)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    |ui| {
-                        widgets::keycap(ui, theme, &label, colour);
-                    },
-                );
+                if !stacked {
+                    // Centred on the buttons beside it, whatever their number.
+                    let slot = Rect::from_center_size(
+                        egui::pos2(column.left() + KEY_SLOT / 2.0, ui.min_rect().center().y),
+                        Vec2::new(KEY_SLOT, widgets::BUTTON_HEIGHT),
+                    );
+                    ui.scope_builder(
+                        UiBuilder::new()
+                            .max_rect(slot)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            widgets::keycap(ui, theme, &label, colour);
+                        },
+                    );
+                }
             });
             if let Some((_, chord, holder)) = clash {
                 let mut done = false;

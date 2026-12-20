@@ -24,7 +24,7 @@ you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and 
    | `libEGL.dll`, `libGLESv2.dll`, `d3dcompiler_47.dll` | ANGLE: OpenGL ES on Direct3D 11, for machines whose OpenGL driver is broken. These are built from Google's ANGLE source at a pinned commit, are checked against pinned hashes when the release is built, and are covered by `LICENSE.angle.txt` beside them. Keep them next to `strobe.exe`. |
    | `vulkan-1.dll` | The Vulkan loader built with the same ANGLE, for `--gl angle-vulkan`. |
    | `SpoutLibrary.dll` | Spout's library, for sharing the picture with other programs and showing their senders (see *The output*), with its licence in `LICENSE.spout.txt`. |
-   | `scenes\` | The twenty-four scenes that ship with Strobe (five of them made for VR, see *The output*). |
+   | `scenes\` | The twenty-six scenes that ship with Strobe (five of them made for VR, see *The output*). |
    | `README.md`, `LICENSE` | The project and its licence: MIT with the Commons Clause, which lets you run Strobe for pay but not sell Strobe itself. |
    | `THIRD_PARTY.md`, `THIRD-PARTY-NOTICES.txt` | The contributors and every crate in `strobe.exe` with its licence, and those licences' full texts. |
 
@@ -366,8 +366,9 @@ repository) shows the format.
   card says where each setting comes from: *Overridden* on the cue,
   *Inherited* (from the section or the playlist), or *Mixed* when the
   selected cues differ. *Inherit* hands a field back to what it inherits.
-  Ctrl-click several cues to change them together; a mixed field writes
-  only what you type. Drag a scene from Library onto a cue to add it after.
+  Ctrl-click several cues to change them together, Shift-click to take
+  the run from the selected cue to the one you click, or press Ctrl+A
+  over the list for every cue; a mixed field writes only what you type. Drag a scene from Library onto a cue to add it after.
 - **Paste a Shadertoy link** (Ctrl+V with the pointer over the cue list)
   to import that shader as a new cue after the selected one.
 - A cue can also end on the music: `advance = "audio-drop"`,

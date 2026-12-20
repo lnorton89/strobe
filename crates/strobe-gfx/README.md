@@ -212,8 +212,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   `09-sdf-cathedral` at full render scale. Adaptive resolution avoids it and
   context recovery (D66) is built. T480 Task 8 ran it on real WGL with
   injected losses: a native rebuild, the ANGLE fail-over and the give-up.
-  A real driver reset has not been seen yet, and the cause was never
-  confirmed (backlog R-07).
+  A real driver reset has now been seen: the RX 580 recovers on both backends and restarts a frozen native show (D983, D984); the T480 recovers in place on native and rebuilds on ANGLE, and a playlist hand-on there was not observed (backlog R-07). The cause of the first T480 failure was never confirmed.
 - Cube maps load (D185) and `syn_Media` shows a still or an image sequence
   (D186), verified on llvmpipe in both dialects and, for media per cue and
   by hand, on the T480 (Tasks 26 and 27). A webcam shows through `live`
@@ -228,8 +227,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - Compiled programs are kept on disk (D938, 5% of a cold load on the RX 580
   on native and ANGLE); the T480's figure is not recorded (backlog G-16).
   Pictures upload in bands (D961) and the 1D audio textures update in place
-  (D963); the frame gap while a 4096-square picture loads and the ANGLE
-  figures for `reallocate` are not measured (backlog G-10, G-12).
+  (D963); the frame gap while a 4096-square picture loads is measured (13 ms banded on the RX 580, under 10 ms on the T480; the real app showed no hitch at 63 cue changes), and `reallocate` is a recovery path with no frame figure (backlog G-10, G-12, done). The T480's compiled-program figure is not recorded (backlog G-16).
 - VR output (`gl::xr`, the `xr` feature, D760, D761), immersive mode included, is experimental. It has been run on the owner's Vive Pro under SteamVR (owner report, 2026-12-19); its frame-rate and per-mode measurements are not yet taken (backlog M-08).
 - macOS is not built yet: glutin compiles its EGL backend out on Apple
   targets and there is no CGL headless provider (D55; backlog G-07).

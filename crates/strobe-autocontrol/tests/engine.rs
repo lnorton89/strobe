@@ -148,6 +148,34 @@ fn library_scenes() -> Result<Vec<PathBuf>> {
     Ok(strobe_scene::load::scan(&manifest().join("../../scenes"))?)
 }
 
+/// Halves a `FIXED_SIZE` pass until it is no wider than `WIDEST`.
+///
+/// Such a pass ignores the small frames the engine scores with, so one
+/// fluid simulation at its full 1024x576 ran a shard past nextest's five
+/// minutes on llvmpipe. The test is about which controls are found, not
+/// the picture, so its copy of the scene simulates on a coarser grid.
+fn shrink_fixed_passes(scene: &mut serde_json::Map<String, serde_json::Value>) {
+    const WIDEST: u64 = 256;
+    let Some(passes) = scene.get_mut("PASSES").and_then(|p| p.as_array_mut()) else {
+        return;
+    };
+    for pass in passes.iter_mut().filter_map(|p| p.as_object_mut()) {
+        if pass.get("FIXED_SIZE").and_then(serde_json::Value::as_bool) != Some(true) {
+            continue;
+        }
+        let size = |key: &str| pass.get(key).and_then(serde_json::Value::as_u64);
+        let (Some(mut width), Some(mut height)) = (size("WIDTH"), size("HEIGHT")) else {
+            continue;
+        };
+        while width > WIDEST {
+            width /= 2;
+            height = (height / 2).max(1);
+        }
+        pass.insert("WIDTH".to_string(), width.into());
+        pass.insert("HEIGHT".to_string(), height.into());
+    }
+}
+
 /// A copy of a library scene with its CONTROLS stripped.
 ///
 /// A scene with no `CONTROLS` still references their names in its GLSL
@@ -183,6 +211,7 @@ fn strip_controls(source: &Path, name: &str) -> Result<SceneFolder> {
     let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json_path)?)?;
     if let Some(object) = json.as_object_mut() {
         object.remove("CONTROLS");
+        shrink_fixed_passes(object);
     }
     std::fs::write(&json_path, serde_json::to_string_pretty(&json)?)?;
     let files: Vec<String> = original
@@ -465,7 +494,7 @@ fn every_shadertoy_fixture_gets_controls_in_both_dialects_or_a_documented_reason
 /// How many tests share the library: one test held every scene, ran for
 /// about three minutes on CI's llvmpipe and set the Linux job's length on
 /// its own (D854). Shards run in parallel under nextest.
-const LIBRARY_SHARDS: usize = 4;
+const LIBRARY_SHARDS: usize = 8;
 
 #[test]
 fn library_scenes_shard_0_get_controls_in_both_dialects() -> Result<()> {
@@ -485,6 +514,26 @@ fn library_scenes_shard_2_get_controls_in_both_dialects() -> Result<()> {
 #[test]
 fn library_scenes_shard_3_get_controls_in_both_dialects() -> Result<()> {
     library_shard(3)
+}
+
+#[test]
+fn library_scenes_shard_4_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(4)
+}
+
+#[test]
+fn library_scenes_shard_5_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(5)
+}
+
+#[test]
+fn library_scenes_shard_6_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(6)
+}
+
+#[test]
+fn library_scenes_shard_7_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(7)
 }
 
 /// Every `LIBRARY_SHARDS`th library scene from `shard`, with its controls

@@ -105,7 +105,7 @@ pub mod thumbs;
 pub mod transport;
 pub mod widgets;
 
-pub use host::UiHost;
+pub use host::{UiHost, UserEvent};
 pub use model::{
     Action, AddForm, AddKind, AudioPanel, CueTransport, DeckPanel, EditorPanel, FailurePanel,
     GeneratePanel, ImportPanel, LanPanel, ListenerPanel, MapUi, MediaFrom, MediaPanel, Model,
