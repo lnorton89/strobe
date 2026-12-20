@@ -3652,15 +3652,15 @@ fn a_probe_built_scene_holds_one_texel_targets_and_is_a_fresh_scene_once_realloc
     // the programs, and lets them go; showing the scene rebuilds them at
     // their real sizes (a literal-size pass at its own) and from black.
     let json = r#"{ "PASSES": [
-        {"TARGET": "fixed", "WIDTH": 64, "HEIGHT": 48, "FLOAT": true, "DOUBLE_BUFFER": true},
+        {"TARGET": "grid", "WIDTH": 64, "HEIGHT": 48, "FLOAT": true, "DOUBLE_BUFFER": true},
         {"TARGET": "mips", "FILTER": "mipmap"},
         {"TARGET": "plain"}
     ] }"#;
     let shader = "vec4 renderMain() {\n\
-                      if (PASSINDEX == 0) { return texture(fixed, _uv) + vec4(0.125); }\n\
+                      if (PASSINDEX == 0) { return texture(grid, _uv) + vec4(0.125); }\n\
                       if (PASSINDEX == 1) { return vec4(0.25); }\n\
                       if (PASSINDEX == 2) { return vec4(0.5); }\n\
-                      return vec4(texture(fixed, _uv).r, texture(mips, _uv).r, texture(plain, _uv).r, 1.0);\n\
+                      return vec4(texture(grid, _uv).r, texture(mips, _uv).r, texture(plain, _uv).r, 1.0);\n\
                   }\n";
     for api in BOTH {
         let Some(headless) = context(api)? else {
