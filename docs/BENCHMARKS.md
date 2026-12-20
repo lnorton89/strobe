@@ -498,8 +498,11 @@ folder went to 98 files (the old entries are retired now, D1058); run 2 is all
 hits at 5 to 43 ms. With `STROBE_BACKGROUND_LINKS=1`, 27 playing, 115 scenes
 prepared in 45.2 and 47.8 s (the helper off: not finished by 152 s), 5 and 3
 hitches, worst gap 403 and 397 ms (1780 and 1863 without), and in the second
-minute no late frame, worst 22 to 24 ms; the 400 ms is neon_city's run-up of
-history frames on the frame thread, 100 to 165 ms for others. ANGLE on D3D11
+minute no late frame, worst 22 to 24 ms. The 400 ms was the prerender's
+priming draw, not a run-up: a scene with three 1920x1080 raymarch passes drew
+them at full size behind the show (386.5 ms of GPU, measured with a `glFinish`
+after the prime), and 100 to 165 ms for others with large literal passes. The
+one-pixel prime (D1097) removed it: [hardware/T480.md](hardware/T480.md#the-library-prepared-behind-a-playing-scene-with-the-priming-fix-2026-12-20-c78c5ec8-d1095-to-d1097). ANGLE on D3D11
 with parallel compile forced off, ten hand loads: 3 hitches, worst 372 ms, with
 the helper (12-silicon-atlas took 5039 ms without a stall) against 5 hitches
 and stalls of 3028 and 1310 ms. Working set of the helper: 65 MiB (33 private)
