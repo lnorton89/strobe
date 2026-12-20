@@ -34,11 +34,14 @@ pub(super) fn input(size: Vec2, mut events: Vec<egui::Event>) -> RawInput {
     let modifiers = events
         .iter()
         .rev()
-        .find_map(|event| match event {
-            egui::Event::Key { modifiers, .. } | egui::Event::PointerButton { modifiers, .. } => {
+        .find_map(|event| {
+            if let egui::Event::Key { modifiers, .. }
+            | egui::Event::PointerButton { modifiers, .. } = event
+            {
                 Some(*modifiers)
+            } else {
+                None
             }
-            _ => None,
         })
         .unwrap_or_default();
     events.insert(0, egui::Event::ModifiersChanged(modifiers));
