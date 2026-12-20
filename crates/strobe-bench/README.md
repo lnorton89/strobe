@@ -151,4 +151,4 @@ IDs given here; a gap with no ID is by design, with its decision named.
   synthetic track, not a microphone, so frames stay a pure function of time.
 - Not built for macOS yet: `strobe-gfx` has no CGL provider (D55; backlog
   G-07).
-- The T480's floor (`--floor`), the five library scenes its sweep lacks and a smaller default for scene 07 on it still need a session on that laptop (backlog G-16).
+- The T480's floor (`--floor`), and the five library scenes its sweep lacks still need a session on that laptop (backlog G-16); scene 07 has `sim_steps` and costs 2.3 ms there.

@@ -107,9 +107,8 @@ which backend proved a claim.
   ANGLE rebuilds in about 400 ms, native restarts the frozen show without the
   scene that froze it); on the T480's UHD 620 no event 4101 is logged, native
   recovers in place after 10 s and ANGLE rebuilds in about 550 ms, and the
-  playlist hand-on to the next cue was not observed there. R-19 waits only for
-  #309. Needs code: G-10 only if the real app shows the T480's first-use
-  stall, C-13's lenient readers after the Synesthesia probe, and the features
+  playlist hand-on to the next cue was not observed there. R-19 and G-10 are Done (#309 is merged; the real app on
+  the T480 ran 63 picture cue changes with no hitch). Needs code: C-13's lenient readers after the Synesthesia probe, and the features
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
@@ -118,7 +117,7 @@ which backend proved a claim.
   indexes every document; the weekly job fails when the ANGLE pin is more than
   six Chromium milestones behind (the pin is ANGLE built from Google's source at
   M159 since #283 and #284, D972, D973) and the `v*` tag ruleset is applied
-  (ruleset 29959192, listed by `gh api`; the update notice is #309, open);
+  (ruleset 29959192, listed by `gh api`; the update notice is `strobe --check-for-updates`, #309);
   `strobe-bench --floor` and `cargo xtask perfrun` measure where a slow
   machine's time goes (R-19, G-16, D-08 to D-11).
 - **Playlist, MIDI and audio, the rest (2026-12-18, D941 to D943, D957 to
@@ -142,7 +141,7 @@ which backend proved a claim.
   its old targets before it allocates, the import clock steps by `dt`, and the
   test card has a key (G-10, G-12, C-16, I-13, M-11). The frame-gap figure
   is measured (G-10, #299: 13 ms banded against 40 ms on the RX 580; the T480
-  still has a first-use stall in native only); `reallocate`'s test is in CI
+  has a first-use stall in the bench only, none in the real app); `reallocate`'s test is in CI
   (G-12 is Done). Left: the card on a real projector.
 - **App-level leftovers (2026-12-18, D928 to D931).** Esc and a scene change
   end an armed learn, Next and Previous follow the browser, "Play next" queues

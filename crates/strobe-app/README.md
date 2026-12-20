@@ -289,8 +289,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   scale) no longer reproduces under adaptive resolution, nor at a forced
   scale of 1.0 (Task 8). Context recovery (D66) is verified under Xvfb and
   on real WGL with injected losses: native rebuild, ANGLE fail-over and
-  give-up (T480 Task 8). A real driver reset has not been seen, and native
-  WGL on the RX 580 gives no robust context to report one (backlog R-07).
+  give-up (T480 Task 8). A real driver reset has been seen and is recovered (backlog R-07): on the RX 580 both backends, with a native restart of the frozen show (#301, D983, D984); on the T480's UHD 620 no event 4101 is logged, native recovers in place after about 10 s and ANGLE rebuilds in about 550 ms, and a playlist's hand-on to the next cue was not observed there (backlog R-07).
 - Playlists are built (stage 2, D150-D158), verified on llvmpipe and on the
   T480 (the transition demo, Task 14; media per cue, Task 26). Audio-event
   advance is built (drops and breakdowns, D226; song changes, D237) and so
@@ -314,17 +313,14 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D180); its cost on an HD 4000 is unmeasured (backlog P-03). Meta values
   carry over a scene change (D207). `textureFinalPass` is a two-frame-late
   asynchronous readback (D162).
-- Built after the 2026-12-18 review (D881-D974) and checked by tests and
-  screenshots here, not yet on the machines they are for: the native GL row
-  and the `system:`, `hitch:` and memory fields of a T480 log (backlog
-  R-14, R-16), the test card on a real projector (backlog M-11), the cue keys
+- Built after the 2026-12-18 review (D881-D977) and checked by tests and
+  screenshots here, not yet on the machines they are for: the test card on a real projector (backlog M-11), the cue keys
   after a click in a real window (backlog U-13), the thumbnail pass on the
   T480 (backlog G-15), and the open-while-playing changeover's own test
-  (backlog U-17). The second live slot (D974) mixes into the output but
-  not over a running playlist, and its controls are the live scene's
-  (backlog U-33, U-34); its GPU cost is unmeasured (backlog U-32). Master's
-  Windows package step twice saw `strobe --diagnose` run past 60 s after
-  the diagnose probes became child processes; #285 fixes it (backlog R-14).
+  (backlog U-17). The second live slot (D974 to D977) mixes over a running playlist and has
+  its own controls; its cost is measured on the RX 580 and the T480 and not
+  on an HD 4000 (backlog P-03). `--diagnose` on the T480 names the native GL
+  3.3 context, and its logs carry the `system:`, `hitch:` and memory fields.
 - VR output (the `vr` feature, D760-D762, D860) is experimental. It has been run
   on the owner's Vive Pro under SteamVR (owner report, 2026-12-19); the
   acceptance figures (frame rate without reprojection, each mode's
