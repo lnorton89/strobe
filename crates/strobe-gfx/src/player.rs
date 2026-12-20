@@ -1992,6 +1992,13 @@ pub struct StageEvent {
     pub micros: u64,
 }
 
+/// Microseconds since `from`, or 0 when there was no clock to read: the
+/// staging trace reads the clock only while it is on, and a browser has none
+/// (the standard clock panics on wasm32).
+fn micros_since(from: Option<std::time::Instant>) -> u64 {
+    from.map_or(0, |at| at.elapsed().as_micros() as u64)
+}
+
 /// What [`next_band`] says to do next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Band {
@@ -2228,7 +2235,7 @@ impl PendingPlayer {
     /// and a host that does not must not stall in a staging call.
     fn stage(&mut self, gl: &Gl, budget: usize, force: bool) -> bool {
         if self.staged.is_none() {
-            let started = std::time::Instant::now();
+            let started = self.trace.is_some().then(crate::gl::prime::now).flatten();
             if !force
                 && self
                     .pictures
@@ -2276,7 +2283,7 @@ impl PendingPlayer {
                     level: 0,
                     rows: 0,
                     bytes: 0,
-                    micros: started.elapsed().as_micros() as u64,
+                    micros: micros_since(started),
                 });
             }
         }
@@ -2305,7 +2312,7 @@ impl PendingPlayer {
                 None => {
                     // The whole chain's storage is made here, with no pixels:
                     // a driver defers the memory to the first band.
-                    let made_at = std::time::Instant::now();
+                    let made_at = trace.is_some().then(crate::gl::prime::now).flatten();
                     let made = if pixels.mips.is_empty() {
                         gl.texture_2d(width as i32, height as i32, Format::Rgba8, sampling, None)
                     } else {
@@ -2317,7 +2324,7 @@ impl PendingPlayer {
                             level: 0,
                             rows: 0,
                             bytes: 0,
-                            micros: made_at.elapsed().as_micros() as u64,
+                            micros: micros_since(made_at),
                         });
                     }
                     match made {
@@ -2353,7 +2360,7 @@ impl PendingPlayer {
                 let row_bytes = current.map_or(1, |c| (c.width() as usize * 4).max(1));
                 let from = first as usize * row_bytes;
                 let to = from + rows as usize * row_bytes;
-                let sent_at = std::time::Instant::now();
+                let sent_at = trace.is_some().then(crate::gl::prime::now).flatten();
                 let sent = current
                     .and_then(|c| c.as_raw().get(from..to))
                     .ok_or_else(|| "a picture's rows ran past its pixels".to_string())
@@ -2371,7 +2378,7 @@ impl PendingPlayer {
                         level: at,
                         rows,
                         bytes: to - from,
-                        micros: sent_at.elapsed().as_micros() as u64,
+                        micros: micros_since(sent_at),
                     });
                 }
                 *rows_done += rows;
@@ -2888,6 +2895,21 @@ mod tests {
             }
         }
         (per_frame, seen)
+    }
+
+    #[test]
+    fn the_player_reads_no_clock_directly_because_a_browser_has_none() {
+        // The standard clock panics on wasm32-unknown-unknown, and the player runs
+        // there (strobe-web): a timing goes through `gl::prime::now`, which
+        // returns None in a browser. The pattern is built in two halves so
+        // this test's own text does not match it.
+        let pattern = format!("{}::{}", "Instant", "now");
+        let source = include_str!("player.rs");
+        let hits = source.matches(pattern.as_str()).count();
+        assert_eq!(
+            hits, 0,
+            "player.rs reads the clock {hits} times; use crate::gl::prime::now"
+        );
     }
 
     #[test]
