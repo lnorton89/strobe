@@ -3635,13 +3635,13 @@ impl Running {
         // window's too, so the library waits until no scene is playing
         // (G-15, D994).
         if !prerender::may_step(
-            self.stack.gfx.gl().links_off_thread(),
+            self.stack.gfx.gl().compiles_in_parallel() || prerender::gate_lifted(),
             self.stack.session.is_some(),
         ) {
             if !self.prerender_waiting {
                 self.prerender_waiting = true;
                 log::info!(
-                    "prerender: waiting until no scene is playing (this driver compiles on the frame thread, G-15)"
+                    "prerender: waiting until no scene is playing (this driver links on the frame thread or serialises links, G-15, D996)"
                 );
             }
             return;
@@ -5723,14 +5723,14 @@ impl Running {
                 return;
             }
             if !thumbnails::may_load(
-                self.stack.gfx.gl().links_off_thread(),
+                self.stack.gfx.gl().compiles_in_parallel() || prerender::gate_lifted(),
                 self.output_visible,
                 self.stack.session.is_some(),
             ) {
                 if !self.thumbnail_waiting {
                     self.thumbnail_waiting = true;
                     log::info!(
-                        "thumbnail: waiting for the output to be hidden or idle (this driver compiles on the frame thread, G-15)"
+                        "thumbnail: waiting for the output to be hidden or idle (this driver links on the frame thread or serialises links, G-15, D996)"
                     );
                 }
                 return;

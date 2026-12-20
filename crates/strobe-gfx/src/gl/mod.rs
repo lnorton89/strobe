@@ -257,6 +257,25 @@ fn framebuffer_name(_fbo: glow::Framebuffer) -> u32 {
     1
 }
 
+/// The address of the driver's `glGetGraphicsResetStatus`, when it has one.
+#[cfg(feature = "native")]
+fn find_reset_address(
+    raw: &glow::Context,
+    loader: &mut impl FnMut(&CStr) -> *const c_void,
+) -> Option<ResetAddress> {
+    let version = raw.version();
+    let extensions = raw.supported_extensions();
+    let names = reset_status_names(
+        (version.major, version.minor, version.is_embedded),
+        |name| extensions.contains(name),
+    );
+    names.iter().find_map(|name| {
+        let name = CString::new(*name).ok()?;
+        let address = loader(&name);
+        (!address.is_null()).then_some(ResetAddress(address))
+    })
+}
+
 /// Calls the driver's reset-status function.
 fn call_reset_status(address: ResetAddress) -> u32 {
     // SAFETY: `address` was returned by the display's proc loader for an
@@ -499,16 +518,7 @@ impl Gl {
     fn from_loader(mut loader: impl FnMut(&CStr) -> *const c_void) -> Self {
         let raw = context::glow_from_loader(&mut loader);
         let version = raw.version();
-        let extensions = raw.supported_extensions();
-        let names = reset_status_names(
-            (version.major, version.minor, version.is_embedded),
-            |name| extensions.contains(name),
-        );
-        let reset = names.iter().find_map(|name| {
-            let name = CString::new(*name).ok()?;
-            let address = loader(&name);
-            (!address.is_null()).then_some(ResetAddress(address))
-        });
+        let reset = find_reset_address(&raw, &mut loader);
         let sub_image_1d = (!version.is_embedded)
             .then(|| {
                 let address = loader(c"glTexSubImage1D");
@@ -524,7 +534,10 @@ impl Gl {
     #[cfg(feature = "native")]
     fn from_loader_for_worker(mut loader: impl FnMut(&CStr) -> *const c_void) -> Self {
         let raw = context::glow_from_loader(&mut loader);
-        let mut gl = Self::from_glow(raw, None, None, false);
+        // Its own reset status, so a failure on a reset context is not taken
+        // for the scene's fault (R-07).
+        let reset = find_reset_address(&raw, &mut loader);
+        let mut gl = Self::from_glow(raw, reset, None, false);
         gl.force_blocking_compile();
         gl
     }

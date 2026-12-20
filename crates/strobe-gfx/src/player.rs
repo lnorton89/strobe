@@ -2627,9 +2627,11 @@ fn finish_program(
                 gl.adopt_program(program)
             }
             Some(Outcome::Failed(failure)) => return Err(failed(failure)),
-            None => {
-                // The worker stopped before it answered: build it here.
-                log::warn!("link worker stopped; building pass {pass} on the frame thread");
+            // Stopped, lost to a reset, or stuck: nothing is known about
+            // the scene, so it is built here, and only a failure here is
+            // its own.
+            Some(Outcome::Lost) | None => {
+                log::warn!("link worker gave no program; building pass {pass} on the frame thread");
                 let vertex = gl
                     .compile(Stage::Vertex, &vertex_source)
                     .map_err(|log| failed(LinkFailure::Vertex(log)))?;

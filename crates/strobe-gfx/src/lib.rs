@@ -51,7 +51,7 @@ pub mod vr_label;
 
 pub use assets::{AssetProblem, MediaRequest};
 pub use caps::{Caps, FloatPrecision};
-pub use compositor::{Blend, Compositor, CompositorError};
+pub use compositor::{Blend, Compositor, CompositorError, PendingCustom};
 #[cfg(feature = "native")]
 pub use gl::context::{Api, Headless};
 #[cfg(feature = "native")]

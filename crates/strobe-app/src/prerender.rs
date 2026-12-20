@@ -182,16 +182,27 @@ pub const MIN_GAP: Duration = Duration::from_millis(50);
 /// output at 7 fps for the minute the library took.
 pub const DRAW_PER_STEP: u32 = 4;
 
-/// Whether the next scene may be compiled now (G-15, D994, D996). A driver
-/// that compiles in the background, or a link worker on a shared context, is
-/// handed the scene and polled, which never holds the frame, so it may go
-/// any time. One that links on the calling
-/// thread holds the frame loop for the whole compile, and a hidden output
-/// does not help: the control window draws on the same thread and stalled
-/// just as much (a 941 ms redraw on the RX 580 forced onto the blocking
-/// path). So it waits until no scene is playing.
-pub fn may_step(links_off_thread: bool, scene_playing: bool) -> bool {
-    links_off_thread || !scene_playing
+/// Whether the next scene may be compiled now (G-15, D994, D996).
+/// `unthrottled` is true for a driver that compiles in the background
+/// itself, or when [`gate_lifted`]. Otherwise the library waits until no
+/// scene is playing, even with a link worker: the frame thread does not
+/// link, but a driver may still serialise a heavy link against the playing
+/// scene's draws (one 3.8 s stall was seen while a ten-pass scene was
+/// prepared behind a playing one, D996), and a hidden output does not help:
+/// the control window draws on the same thread. Scenes somebody asks for
+/// and a playlist's precompile use the worker whenever they like.
+pub fn may_step(unthrottled: bool, scene_playing: bool) -> bool {
+    unthrottled || !scene_playing
+}
+
+/// The variable that lifts the gate on preparing the library behind a
+/// playing scene when a link worker does the linking, for measurements.
+pub const BACKGROUND_LINKS_ENV: &str = "STROBE_BACKGROUND_LINKS";
+
+/// Whether [`BACKGROUND_LINKS_ENV`] is set to `1`.
+pub fn gate_lifted() -> bool {
+    static LIFTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LIFTED.get_or_init(|| std::env::var(BACKGROUND_LINKS_ENV).is_ok_and(|value| value == "1"))
 }
 
 /// When the step after one that ran from `began` to `ended` may start:

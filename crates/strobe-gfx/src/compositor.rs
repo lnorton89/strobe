@@ -52,7 +52,10 @@
 //! exactly as they would a scene's.
 
 use crate::caps::Caps;
-use crate::gl::{Format, Framebuffer, Gl, Program, Sampling, Stage, Texture, VertexArray};
+use crate::gl::worker::{Outcome, Ticket};
+use crate::gl::{
+    Format, Framebuffer, Gl, LinkFailure, Program, Sampling, Stage, Texture, VertexArray,
+};
 use strobe_scene::assemble::{self, Dialect};
 
 /// How the two frames are mixed.
@@ -103,6 +106,20 @@ pub enum CompositorError {
     /// GL refused to allocate a resource.
     #[error("GL resource: {0}")]
     Resource(String),
+}
+
+/// A custom transition on the link worker, not yet in the compositor.
+#[derive(Debug)]
+pub struct PendingCustom {
+    ticket: Ticket,
+    source: String,
+}
+
+impl PendingCustom {
+    /// Whether [`Compositor::finish_custom`] will not wait.
+    pub fn ready(&self) -> bool {
+        self.ticket.is_ready()
+    }
 }
 
 /// A program and the locations a draw sets.
@@ -165,6 +182,41 @@ impl Compositor {
         )?;
         self.custom.push(mixer);
         Ok(self.custom.len() - 1)
+    }
+
+    /// Hands a custom transition to the link worker (G-15, D996) so the
+    /// frame thread does not link it. `None` without a worker, or if it has
+    /// stopped: call [`Self::add_custom`] instead.
+    pub fn start_custom(&self, source: &str) -> Option<PendingCustom> {
+        let fragment = custom_fragment(self.dialect, source);
+        let ticket = self
+            .gl
+            .submit_link(&assemble::vertex(self.dialect), &fragment, false)?;
+        Some(PendingCustom {
+            ticket,
+            source: source.to_string(),
+        })
+    }
+
+    /// Takes the program the worker built for `pending` and returns the
+    /// handle for [`Blend::Custom`]. Call it when [`PendingCustom::ready`]
+    /// says yes. A worker that gave no program (stopped, or its context
+    /// lost to a reset) means the transition is built here instead.
+    pub fn finish_custom(&mut self, pending: PendingCustom) -> Result<usize, CompositorError> {
+        let PendingCustom { ticket, source } = pending;
+        match ticket.wait() {
+            Some(Outcome::Linked { program, .. }) => {
+                let program = self.gl.adopt_program(program);
+                self.custom.push(mixer_of(&self.gl, program));
+                Ok(self.custom.len() - 1)
+            }
+            Some(Outcome::Failed(failure)) => Err(CompositorError::Shader(match failure {
+                LinkFailure::Vertex(log) => format!("vertex: {log}"),
+                LinkFailure::Fragment(log) => log.trim().to_string(),
+                LinkFailure::Link(log) => format!("link: {log}"),
+            })),
+            Some(Outcome::Lost) | None => self.add_custom(&source),
+        }
     }
 
     /// The size of the mixed frame.
@@ -327,6 +379,11 @@ fn build(gl: &Gl, dialect: Dialect, fragment: &str) -> Result<Mixer, CompositorE
     let program = gl
         .link(&vertex, &fragment)
         .map_err(|log| shader(format!("link: {log}")))?;
+    Ok(mixer_of(gl, program))
+}
+
+/// A linked mixing program with its locations resolved.
+fn mixer_of(gl: &Gl, program: Program) -> Mixer {
     gl.use_program(&program);
     // The two frames always sit on units 0 and 1, so these are set once.
     if let Some(loc) = gl.uniform_location(&program, "u_from") {
@@ -335,13 +392,13 @@ fn build(gl: &Gl, dialect: Dialect, fragment: &str) -> Result<Mixer, CompositorE
     if let Some(loc) = gl.uniform_location(&program, "u_to") {
         gl.uniform_i32(&loc, 1);
     }
-    Ok(Mixer {
+    Mixer {
         size: gl.uniform_location(&program, "u_size"),
         weights: gl.uniform_location(&program, "u_weights"),
         progress: gl.uniform_location(&program, "progress"),
         ratio: gl.uniform_location(&program, "ratio"),
         program,
-    })
+    }
 }
 
 /// The fragment shader for the built-in blends.

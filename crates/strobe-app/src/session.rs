@@ -359,16 +359,19 @@ impl Session {
         start: f32,
         audio: &mut AudioInput,
     ) -> Result<PendingSession, LoadError> {
+        let t0 = std::time::Instant::now();
         let scene = SceneFolder::load(dir)?;
         let mut controls = ControlBank::new(scene.def.controls.clone())?;
         let mut meta = strobe_scene::meta::bank()?;
         let transitions = Transitions::new(&scene.def, transition_seed());
+        let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         let mut script = scene.script.as_deref().and_then(|source| {
             ScriptRun::start(source, name, &controls, &meta)
                 .map_err(|error| failure::report(failures::script_load(name, &error)))
                 .ok()
         });
+        let started_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // The script's first frame comes before the player, so the uniforms
         // it creates are known when the shaders are compiled.
         if let Some(run) = script.as_mut() {
@@ -385,6 +388,7 @@ impl Session {
                 &mut meta,
             );
         }
+        let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let extras = script.as_ref().map_or_else(Vec::new, |run| {
             script::usable_extras(&scene.def, extras_of(run.uniforms()))
         });
@@ -393,6 +397,12 @@ impl Session {
         }
         let player =
             ScenePlayer::begin(gl, caps, &scene, render_size, Options::default(), &extras)?;
+        log::debug!(
+            "{name}: begin: read {read_ms:.1} ms, script start {:.1} ms, script first frame {:.1} ms, shaders handed over {:.1} ms",
+            started_ms - read_ms,
+            first_frame_ms - started_ms,
+            t0.elapsed().as_secs_f64() * 1000.0 - first_frame_ms
+        );
         Ok(PendingSession {
             name: name.to_string(),
             dir: dir.to_path_buf(),

@@ -99,6 +99,30 @@ pub enum Outcome {
     },
     /// The stage at fault, with the driver's log.
     Failed(LinkFailure),
+    /// The worker's context was reset or lost, so the build says nothing
+    /// about the scene: the caller builds it again, here (R-07). Never a
+    /// compile error, which would mark a good scene as broken.
+    Lost,
+}
+
+/// How long a stopping worker is given to leave a driver call before it is
+/// let go (its thread ends, and frees its context, if the driver ever
+/// returns).
+const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The longest [`Ticket::wait`] blocks for an answer. A link takes up to
+/// tens of seconds on a slow driver; a driver that has not answered in
+/// this long is stuck, and the wait gives up rather than freeze the show.
+const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether a failed build says nothing about the scene: the context was
+/// reset, or the driver failed without a word (no log, which a real
+/// compile or link error always has).
+pub(super) fn is_lost_build(reset: bool, failure: &LinkFailure) -> bool {
+    let log = match failure {
+        LinkFailure::Vertex(log) | LinkFailure::Fragment(log) | LinkFailure::Link(log) => log,
+    };
+    reset || log.trim().is_empty()
 }
 
 /// A linked program that belongs to the worker's context until the frame
@@ -188,7 +212,17 @@ impl Ticket {
         match state {
             Poll::Done(outcome) => Some(outcome),
             Poll::Lost => None,
-            Poll::Waiting => self.replies.recv().ok(),
+            Poll::Waiting => match self.replies.recv_timeout(WAIT_LIMIT) {
+                Ok(outcome) => Some(outcome),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    log::error!(
+                        "link worker: no answer in {} s; the driver looks stuck, building on this thread instead",
+                        WAIT_LIMIT.as_secs()
+                    );
+                    Some(Outcome::Lost)
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+            },
         }
     }
 }
@@ -213,6 +247,9 @@ pub struct LinkWorker {
     commands: Sender<Command>,
     thread: Option<JoinHandle<()>>,
     counts: Arc<Counts>,
+    /// Set by the thread as its last act, so a stop can wait for it for a
+    /// bounded time instead of joining a thread stuck in the driver.
+    exited: Arc<AtomicBool>,
 }
 
 /// What a context provider hands the worker thread: a context made current
@@ -229,6 +266,8 @@ impl LinkWorker {
         let (started, hello) = channel::<Result<(), String>>();
         let counts = Arc::new(Counts::default());
         let seen = Arc::clone(&counts);
+        let exited = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&exited);
         let thread = std::thread::Builder::new()
             .name("gl-link".to_string())
             .spawn(move || {
@@ -246,6 +285,7 @@ impl LinkWorker {
                 // The objects go before the context that owns them.
                 drop(gl);
                 drop(guard);
+                done.store(true, Ordering::Release);
             })
             .map_err(|e| format!("link worker thread: {e}"))?;
         match hello.recv() {
@@ -253,6 +293,7 @@ impl LinkWorker {
                 commands,
                 thread: Some(thread),
                 counts,
+                exited,
             }),
             Ok(Err(why)) => {
                 // The thread already reported its failure and is leaving;
@@ -321,9 +362,24 @@ impl Drop for LinkWorker {
     fn drop(&mut self) {
         // A worker that already stopped has nothing to be told.
         let _ = self.commands.send(Command::Stop);
-        if let Some(thread) = self.thread.take() {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // A link can run for tens of seconds on a slow driver, and quitting
+        // must not wait for it: after a few seconds the thread is let go,
+        // and it frees its context if the driver ever returns.
+        let limit = std::time::Instant::now() + STOP_PATIENCE;
+        while !self.exited.load(Ordering::Acquire) && std::time::Instant::now() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if self.exited.load(Ordering::Acquire) {
             // Only the exit matters here; there is nothing to do with a panic.
             let _ = thread.join();
+        } else {
+            log::warn!(
+                "link worker: still inside a driver call after {} s; leaving it behind",
+                STOP_PATIENCE.as_secs()
+            );
         }
     }
 }
@@ -385,16 +441,10 @@ fn build(gl: &Gl, job: Job, seen: &Counts) {
         return;
     }
     let began = std::time::Instant::now();
-    let outcome = match gl.build_program(&vertex, &fragment, keep_binary) {
-        Ok((program, binary)) => Outcome::Linked {
-            program: RemoteProgram {
-                raw: program.into_raw(),
-                adopted: false,
-                deleter,
-            },
-            binary,
-        },
-        Err(failure) => Outcome::Failed(failure),
+    let outcome = if gl.is_lost() {
+        Outcome::Lost
+    } else {
+        built(gl, &vertex, &fragment, keep_binary, deleter)
     };
     log::debug!(
         "link worker: built in {:.0} ms",
@@ -405,4 +455,62 @@ fn build(gl: &Gl, job: Job, seen: &Counts) {
     // A ticket dropped while the build ran: the program deletes itself
     // through the queue.
     let _ = reply.send(outcome);
+}
+
+/// One build's outcome, with a failure on a reset context told apart from
+/// a scene's own error.
+fn built(
+    gl: &Gl,
+    vertex: &str,
+    fragment: &str,
+    keep_binary: bool,
+    deleter: Sender<Command>,
+) -> Outcome {
+    match gl.build_program(vertex, fragment, keep_binary) {
+        Ok((program, binary)) => Outcome::Linked {
+            program: RemoteProgram {
+                raw: program.into_raw(),
+                adopted: false,
+                deleter,
+            },
+            binary,
+        },
+        Err(failure) => {
+            let reset = gl.reset_status().is_reset();
+            if is_lost_build(reset, &failure) {
+                log::warn!(
+                    "link worker: its context looks lost; the build is retried on the frame thread"
+                );
+                if reset {
+                    gl.mark_lost();
+                }
+                Outcome::Lost
+            } else {
+                Outcome::Failed(failure)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_on_a_reset_context_or_with_no_log_is_not_the_scenes_fault() -> anyhow::Result<()> {
+        let error = LinkFailure::Fragment("0:3: 'x' : undeclared identifier".to_string());
+        assert!(
+            !is_lost_build(false, &error),
+            "a real compile error with a log is the scene's"
+        );
+        assert!(
+            is_lost_build(true, &error),
+            "the same error on a context the driver reset says nothing about the scene"
+        );
+        assert!(
+            is_lost_build(false, &LinkFailure::Link("  \n".to_string())),
+            "a failure with no words from the driver is a lost context, not a compile error"
+        );
+        Ok(())
+    }
 }
