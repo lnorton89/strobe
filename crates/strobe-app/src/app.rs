@@ -4348,8 +4348,9 @@ impl Running {
                 // Read on a worker, then handed over, not waited for: the
                 // scene is parked by `poll_prerendering` when the driver
                 // is done.
-                self.reading = Some(prerender::Reading::spawn(index, dir, |dir| {
-                    session::SceneRead::read(dir, true)
+                let dialect = self.stack.gfx.caps().dialect;
+                self.reading = Some(prerender::Reading::spawn(index, dir, move |dir| {
+                    session::SceneRead::read(dir, true, Some(dialect))
                 }));
                 return;
             }
@@ -4418,7 +4419,7 @@ impl Running {
         self.prep_begin(Job::Prerender, &name);
         // Built after any scene somebody asks for meanwhile (G-15).
         self.stack.gfx.gl().link_in_background(true);
-        let begun = read.and_then(|read| {
+        let begun = read.map(session::SceneRead::deferring).and_then(|read| {
             Session::begin_read(
                 self.stack.gfx.gl(),
                 self.stack.gfx.caps(),
@@ -4468,22 +4469,6 @@ impl Running {
             return;
         }
         let gl = self.stack.gfx.gl();
-        if !self
-            .stack
-            .prerendering
-            .as_ref()
-            .is_some_and(|work| work.pending.ready(gl))
-        {
-            return;
-        }
-        if self
-            .stack
-            .prerendering
-            .as_mut()
-            .is_some_and(|work| !work.pending.stage_pictures(gl))
-        {
-            return;
-        }
         // The build goes on a few milliseconds a frame while a scene plays:
         // a 1080p target or a float one can cost a frame by itself (D1117).
         let budget = if self.output_visible && self.stack.session.is_some() {
@@ -4491,14 +4476,46 @@ impl Running {
         } else {
             thumbnails::IDLE_STEP_BUDGET
         };
-        let early = match self.stack.prerendering.as_mut() {
-            Some(work) => match work.pending.advance(gl, self.stack.gfx.caps(), budget) {
-                Ok(true) => None,
-                Ok(false) => return,
-                Err(error) => Some(session::LoadError::from(error)),
-            },
-            None => return,
+        // The programs are looked up and handed to the helper a few at a
+        // time, as background jobs like the rest of the preparation (D1123).
+        gl.link_in_background(true);
+        let resolved = match self.stack.prerendering.as_mut() {
+            Some(work) => work.pending.resolve(gl, budget),
+            None => Ok(true),
         };
+        gl.link_in_background(false);
+        let mut early = None;
+        match resolved {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => early = Some(error),
+        }
+        if early.is_none() {
+            if !self
+                .stack
+                .prerendering
+                .as_ref()
+                .is_some_and(|work| work.pending.ready(gl))
+            {
+                return;
+            }
+            if self
+                .stack
+                .prerendering
+                .as_mut()
+                .is_some_and(|work| !work.pending.stage_pictures(gl))
+            {
+                return;
+            }
+            early = match self.stack.prerendering.as_mut() {
+                Some(work) => match work.pending.advance(gl, self.stack.gfx.caps(), budget) {
+                    Ok(true) => None,
+                    Ok(false) => return,
+                    Err(error) => Some(session::LoadError::from(error)),
+                },
+                None => return,
+            };
+        }
         let Some(Prerendering {
             index,
             dir,

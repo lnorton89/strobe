@@ -721,6 +721,7 @@ impl Gl {
                 vertex: vertex.to_string(),
                 fragment: fragment.to_string(),
                 background: self.background_links.get(),
+                cache: self.cache.borrow().clone(),
             }),
             None => Ticket::lost(),
         }
@@ -1219,6 +1220,18 @@ impl Gl {
     /// a miss: the file is deleted and the caller compiles from source, then
     /// hands the program to [`Self::store_program`] under the returned key.
     pub fn cached_program(&self, vertex: &str, fragment: &str) -> CacheLookup {
+        self.cached_program_with(vertex, fragment, None)
+    }
+
+    /// [`Self::cached_program`] with the binary already in hand (the link
+    /// helper's host read it when the helper stored it, D1123): the file is
+    /// not read here.
+    pub fn cached_program_with(
+        &self,
+        vertex: &str,
+        fragment: &str,
+        supplied: Option<crate::progcache::Binary>,
+    ) -> CacheLookup {
         let watch = prime::now();
         let ms = |since: Option<std::time::Instant>| {
             since.map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0)
@@ -1232,7 +1245,7 @@ impl Gl {
             let retire_ms = ms(watch);
             let key = cache.key(vertex, fragment);
             let hash_ms = ms(watch) - retire_ms;
-            let binary = cache.load(&key);
+            let binary = supplied.or_else(|| cache.load(&key));
             (key, binary, retire_ms, hash_ms)
         };
         let read_ms = ms(watch) - retire_ms - hash_ms;

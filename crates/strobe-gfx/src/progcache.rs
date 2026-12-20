@@ -30,6 +30,7 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Opens every cache file.
 const MAGIC: [u8; 4] = *b"SPB1";
@@ -44,7 +45,7 @@ const EXTENSION: &str = "spb";
 pub const DEFAULT_CAP_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A cache folder.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramCache {
     dir: PathBuf,
     cap_bytes: u64,
@@ -55,7 +56,25 @@ pub struct ProgramCache {
     /// is the helper's tagged one: the keys the presenting context's binaries
     /// were stored under before the tag (D1058).
     legacy_driver: Option<String>,
+    /// The folder's file names, listed once on a thread of its own when the
+    /// cache is tagged (D1123): [`Self::retire_legacy`] then asks the list
+    /// and not the disk, which costs 0.2 to 0.4 ms a program for a file that
+    /// is not there (T480).
+    listing: Listing,
 }
+
+/// The names in the cache folder, once listed. Equal whatever it holds: it
+/// is a memo of the disk, not part of what a cache is.
+#[derive(Debug, Clone, Default)]
+struct Listing(std::sync::Arc<std::sync::Mutex<Option<std::collections::HashSet<String>>>>);
+
+impl PartialEq for Listing {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Listing {}
 
 /// A program's binary as the driver gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +114,7 @@ impl ProgramCache {
             cap_bytes: DEFAULT_CAP_BYTES,
             driver: format!("{vendor}\u{1f}{renderer}\u{1f}{version}\u{1f}{dialect}"),
             legacy_driver: None,
+            listing: Listing::default(),
         }
     }
 
@@ -105,6 +125,25 @@ impl ProgramCache {
     #[must_use]
     pub fn retiring(mut self, plain: &ProgramCache) -> Self {
         self.legacy_driver = Some(plain.driver.clone());
+        let listing = Arc::clone(&self.listing.0);
+        let dir = self.dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cache-listing".to_string())
+            .spawn(move || {
+                let names: std::collections::HashSet<String> = fs::read_dir(&dir)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .collect();
+                if let Ok(mut slot) = listing.lock() {
+                    *slot = Some(names);
+                }
+            });
+        if spawned.is_err() {
+            // Nothing is retired without a list; the size cap prunes them.
+            log::debug!("program cache: no thread to list the folder on");
+        }
         self
     }
 
@@ -117,9 +156,26 @@ impl ProgramCache {
             return;
         };
         let (a, b) = hash_parts(&[driver, vertex, fragment]);
-        // A file that is not there, or will not delete, is left as it is;
-        // the size cap prunes it in the end.
-        let _ = fs::remove_file(self.path(&format!("{a:016x}{b:016x}")));
+        let key = format!("{a:016x}{b:016x}");
+        // Only a file the listing saw is deleted; before the listing is in
+        // (or when it could not be made) nothing is, which loses nothing:
+        // the tagged key is a different file, and the size cap prunes the
+        // old one in the end.
+        let listed = self
+            .listing
+            .0
+            .try_lock()
+            .ok()
+            .and_then(|mut names| {
+                names
+                    .as_mut()
+                    .map(|names| names.remove(&format!("{key}.{EXTENSION}")))
+            })
+            .unwrap_or(false);
+        if listed {
+            // A file that will not delete is left as it is.
+            let _ = fs::remove_file(self.path(&key));
+        }
     }
 
     /// Replaces the size cap.
@@ -326,18 +382,26 @@ mod tests {
         let plain = make("gpu", "Core33");
         let other = make("other gpu", "Core33+helper");
         let other_plain = make("other gpu", "Core33");
-        let tagged = make("gpu", "Core33+helper").retiring(&plain);
+        let untagged = make("gpu", "Core33+helper");
         let (old, theirs, ours) = (
             plain.key("v", "f"),
             other_plain.key("v", "f"),
-            tagged.key("v", "f"),
+            untagged.key("v", "f"),
         );
         assert!(plain.store(&old, &binary), "old entry stored");
         assert!(
             other_plain.store(&theirs, &binary),
             "another driver's stored"
         );
-        assert!(tagged.store(&ours, &binary), "the tagged entry stored");
+        assert!(untagged.store(&ours, &binary), "the tagged entry stored");
+        // The folder is listed when the cache is tagged, once (D1123).
+        let tagged = untagged.retiring(&plain);
+        let began = std::time::Instant::now();
+        while tagged.listing.0.lock().is_ok_and(|names| names.is_none())
+            && began.elapsed() < std::time::Duration::from_secs(10)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         assert!(
             other.load(&other.key("v", "f")).is_none(),
             "nothing for other"
