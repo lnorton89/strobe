@@ -65,6 +65,7 @@ use crate::commands::{Bindings, Chord, CommandId};
 use crate::icon::Icon;
 use crate::palette::Palette;
 use crate::prefs::{VrChoice, VrPref};
+use crate::senders::{SenderKind, SenderSource};
 use crate::session::RENDER_SCALE;
 use crate::vr_settings::{
     Tone, VrEdit, VrUi, headset_words, held_words, loader_words, showing_words,
@@ -200,9 +201,12 @@ const PICKER_MIN: f32 = 140.0;
 /// The widest a dropdown in a settings row grows.
 const SELECT_WIDTH: f32 = 220.0;
 
-/// The width of a text field in a settings row: the dropdowns' width, so a
-/// page of rows has one shape of control to the right.
-const FIELD_WIDTH: f32 = SELECT_WIDTH;
+/// A sender's name and groups field, and its picture and rate selects: sized
+/// so a switch, kind, name, picture and Remove fit one row of the card.
+const SENDER_FIELD_WIDTH: f32 = 150.0;
+const SENDER_SELECT_WIDTH: f32 = 164.0;
+/// The kind's label, one width, so the names of senders line up.
+const SENDER_KIND_WIDTH: f32 = 44.0;
 
 /// The width of the slot a shortcut's key chip sits in, left-aligned, so the
 /// chips of the Shortcuts page start at one x.
@@ -219,14 +223,12 @@ const ADAPTIVE: &str = "Adaptive resolution";
 const SCALE: &str = "Render scale";
 /// The label of the switch that prerenders the library's scenes (D542).
 pub const PRERENDER: &str = "Prerender scenes";
-const SPOUT: &str = "Spout";
-const SPOUT_NAME: &str = "Spout name";
-const SPOUT_CLEAN: &str = "Clean feed";
-const SPOUT_CLEAN_NAME: &str = "Clean feed name";
-const NDI: &str = "NDI";
-const NDI_NAME: &str = "NDI name";
-const NDI_GROUPS: &str = "NDI groups";
-const NDI_FPS: &str = "NDI frame rate";
+const SHARING: &str = "Sharing";
+const ADD_SENDER: &str = "Add a sender";
+const NDI_OPTIONS: &str = "Groups and frame rate";
+const SENDER_PICTURE: &str = "Picture";
+const NDI_GROUPS: &str = "Groups";
+const NDI_FPS: &str = "Frame rate";
 const NDI_ABOUT: &str = "About NDI";
 const SHARE_SIZE: &str = "Shared size";
 const THEME: &str = "Theme";
@@ -268,7 +270,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 54] = [
+const INDEX: [Entry; 48] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -301,43 +303,15 @@ const INDEX: [Entry; 54] = [
     },
     Entry {
         page: SettingsPage::Output,
-        title: SPOUT,
-        words: "share sharing texture resolume obs touchdesigner madmapper notch syphon output send",
+        title: SHARING,
+        words: "spout ndi senders list share sharing network stream texture resolume obs \
+                vmix touchdesigner madmapper notch syphon output send clean feed raw name \
+                rename source picture remove group groups fps frame rate cap limit bandwidth",
     },
     Entry {
         page: SettingsPage::Output,
-        title: SPOUT_NAME,
-        words: "sender spout name rename",
-    },
-    Entry {
-        page: SettingsPage::Output,
-        title: SPOUT_CLEAN,
-        words: "spout second sender raw pre post unprocessed clean feed blackout",
-    },
-    Entry {
-        page: SettingsPage::Output,
-        title: SPOUT_CLEAN_NAME,
-        words: "spout clean feed sender name rename raw",
-    },
-    Entry {
-        page: SettingsPage::Output,
-        title: NDI,
-        words: "share sharing network stream send output obs vmix studio monitor",
-    },
-    Entry {
-        page: SettingsPage::Output,
-        title: NDI_NAME,
-        words: "sender ndi name rename source",
-    },
-    Entry {
-        page: SettingsPage::Output,
-        title: NDI_GROUPS,
-        words: "ndi group groups network",
-    },
-    Entry {
-        page: SettingsPage::Output,
-        title: NDI_FPS,
-        words: "ndi fps frame rate cap limit bandwidth",
+        title: ADD_SENDER,
+        words: "spout ndi sender add new second clean feed raw unprocessed stream",
     },
     Entry {
         page: SettingsPage::Output,
@@ -905,7 +879,8 @@ fn changes(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette) {
         group.row(
             Row::new(BLACKOUT_FADE).description(
                 "How long the output takes to go dark, and to come back. 0 is a cut, as \
-                 before. The preview and the shared feeds still show the scene.",
+                 before. Full-output senders fade with it and stay black; the preview \
+                 and clean-picture senders keep the scene.",
             ),
             |ui| {
                 let slider = form::slider(
@@ -1018,135 +993,74 @@ const SHARE_SIZES: [[u32; 2]; 4] = [[1280, 720], [1920, 1080], [2560, 1440], [38
 /// The NDI frame-rate caps offered; 0 sends every frame.
 const NDI_RATES: [u32; 5] = [0, 60, 50, 30, 25];
 
-/// The Sharing group (D573): Spout and NDI, each with its name, then NDI's
-/// options, the shared size, the link NDI's licence asks for beside the
-/// choice, and the app's line on what is going out. Every change is one
-/// [`Action::SetSharing`] naming the one field changed, applied at once to
-/// what is shared and saved, so a sender a flag turned on stays on.
+/// The Sharing group (D573, D1075): the list of senders, each one a card
+/// with its switch, name, picture and, for NDI, its groups and rate cap,
+/// then the one shared size, the button that adds a sender, and the link
+/// NDI's licence asks for beside the choice. Every change is one
+/// [`Action::SetSharing`] naming the sender and the one field changed,
+/// applied at once to what is shared and saved, so a sender a flag turned on
+/// stays on.
 fn sharing(
     ui: &mut Ui,
     theme: &Palette,
     state: &mut super::state::SharingUi,
     actions: &mut Vec<Action>,
 ) {
-    form::group(ui, theme, "Sharing", |group| {
+    form::group(ui, theme, SHARING, |group| {
         let mut chosen: Option<SharingEdit> = None;
-        let mut spout = state.live.spout;
-        let mut row = Row::new(SPOUT).description(
-            "Publishes the picture to Spout, so Resolume, OBS, TouchDesigner, MadMapper or Notch \
-             on this computer can take it as a source. The GPU texture itself is shared: nothing \
-             is read back. Windows only. Spout's library ships with Strobe, so nothing needs \
-             installing; if a receiver shows nothing on an Intel GPU, turn on CPU sharing in \
-             SpoutSettings.",
-        );
-        if !state.spout_note.is_empty() {
-            row = row.note(&state.spout_note, theme.warning);
-        } else if !state.status.is_empty() {
-            row = row.note(&state.status, theme.text_muted);
+        let ids: Vec<u32> = state.live.senders.iter().map(|sender| sender.id).collect();
+        for id in ids {
+            // One block a sender: the group's own hairline is the only
+            // separation between two.
+            group.block(|ui| {
+                ui.push_id(("sender", id), |ui| {
+                    if let Some(edit) = sender_block(ui, theme, state, id) {
+                        chosen = Some(edit);
+                    }
+                });
+            });
         }
-        if group.toggle(row, &mut spout).changed() {
-            chosen = Some(SharingEdit::Spout(spout));
+        let count = state.live.senders.len();
+        let full = count >= crate::senders::MAX_SENDERS;
+        let description = format!(
+            "{count} of {} senders. Spout shares with programs on this computer; NDI goes \
+             over the network and needs the NDI 6 runtime from NDI Tools.",
+            crate::senders::MAX_SENDERS
+        );
+        let mut row = Row::new(ADD_SENDER).description(&description);
+        let refusal = match &state.refusal {
+            Some((None, why)) => Some(why.as_str()),
+            Some((Some(_), _)) | None => None,
+        };
+        if let Some(why) = refusal {
+            row = row.note(why, theme.danger);
         }
-        group.row(
-            Row::new(SPOUT_NAME).description("What a Spout receiver lists. Enter applies it."),
-            |ui| {
-                let field = form::field(ui, theme, &mut state.spout_draft, "Strobe", FIELD_WIDTH);
-                if form::escaped(ui, &field) {
-                    state.spout_draft.clone_from(&state.live.spout_name);
-                } else if field.lost_focus() && commit(&state.spout_draft, &state.live.spout_name) {
-                    chosen = Some(SharingEdit::SpoutName(state.spout_draft.trim().to_owned()));
+        group.row(row, |ui| {
+            for kind in SenderKind::ALL.into_iter().rev() {
+                let label = format!("Add {}", kind.label());
+                let added = ui
+                    .add_enabled_ui(!full, |ui| {
+                        widgets::button(ui, theme, Some(Icon::Plus), &label).on_hover_text(
+                            if full {
+                                "The list is full: remove a sender first"
+                            } else if kind == SenderKind::Spout {
+                                "Adds a Spout sender that is on, carrying the full output. If a \
+                                 receiver shows nothing on an Intel GPU, turn on CPU sharing in \
+                                 SpoutSettings"
+                            } else {
+                                "Adds an NDI sender that is on, carrying the full output"
+                            },
+                        )
+                    })
+                    .inner;
+                if added.clicked() {
+                    chosen = Some(SharingEdit::Add(kind, SenderSource::Show));
                 }
-            },
-        );
-        let mut clean = state.live.spout_clean;
-        let clean_row = Row::new(SPOUT_CLEAN).description(
-            "A second Spout sender with the scene before the output's look and mirrors, which \
-             blackout leaves alone: for a mixer that wants the raw picture beside the show.",
-        );
-        if group.toggle(clean_row, &mut clean).changed() {
-            chosen = Some(SharingEdit::Clean(clean));
-        }
-        group.row(
-            Row::new(SPOUT_CLEAN_NAME)
-                .description("What a receiver lists for the clean feed. Enter applies it."),
-            |ui| {
-                let field = form::field(
-                    ui,
-                    theme,
-                    &mut state.clean_draft,
-                    "Strobe Clean",
-                    FIELD_WIDTH,
-                );
-                if form::escaped(ui, &field) {
-                    state.clean_draft.clone_from(&state.live.spout_clean_name);
-                } else if field.lost_focus()
-                    && commit(&state.clean_draft, &state.live.spout_clean_name)
-                {
-                    chosen = Some(SharingEdit::CleanName(state.clean_draft.trim().to_owned()));
-                }
-            },
-        );
-        let mut ndi = state.live.ndi;
-        let mut row = Row::new(NDI).description(
-            "Sends the picture over the network as NDI, so OBS, vMix, Resolume or NDI Studio \
-             Monitor on any computer on the network can take it. Packed to UYVY on the GPU and \
-             read back only while a receiver is connected. Needs the NDI 6 runtime, which NDI \
-             Tools installs; at 1080p60 it wants a gigabit link.",
-        );
-        if !state.ndi_note.is_empty() {
-            row = row.note(&state.ndi_note, theme.warning);
-        }
-        if group.toggle(row, &mut ndi).changed() {
-            chosen = Some(SharingEdit::Ndi(ndi));
-        }
-        group.row(
-            Row::new(NDI_NAME).description(
-                "What an NDI receiver lists, after this computer's name. Enter applies it.",
-            ),
-            |ui| {
-                let field = form::field(ui, theme, &mut state.ndi_draft, "Strobe", FIELD_WIDTH);
-                if form::escaped(ui, &field) {
-                    state.ndi_draft.clone_from(&state.live.ndi_name);
-                } else if field.lost_focus() && commit(&state.ndi_draft, &state.live.ndi_name) {
-                    chosen = Some(SharingEdit::NdiName(state.ndi_draft.trim().to_owned()));
-                }
-            },
-        );
-        group.row(
-            Row::new(NDI_GROUPS).description(
-                "Comma-separated; only receivers in a group see the stream. Empty sends to \
-                 everyone.",
-            ),
-            |ui| {
-                let field = form::field(ui, theme, &mut state.groups_draft, "Public", FIELD_WIDTH);
-                if form::escaped(ui, &field) {
-                    state.groups_draft.clone_from(&state.live.ndi_groups);
-                } else if field.lost_focus() && state.groups_draft.trim() != state.live.ndi_groups {
-                    chosen = Some(SharingEdit::NdiGroups(state.groups_draft.trim().to_owned()));
-                }
-            },
-        );
-        group.row(
-            Row::new(NDI_FPS).description(
-                "The most frames a second NDI sends: a lower rate halves the network and the \
-                 readback.",
-            ),
-            |ui| {
-                let labels = NDI_RATES.map(rate_label);
-                let options: Vec<(u32, &str)> = NDI_RATES
-                    .into_iter()
-                    .zip(labels.iter().map(String::as_str))
-                    .collect();
-                let mut rate = state.live.ndi_fps;
-                let width = ui.available_width().min(SELECT_WIDTH);
-                if widgets::select(ui, "ndi-fps", NDI_FPS, &mut rate, &options, width).changed() {
-                    chosen = Some(SharingEdit::NdiFps(rate));
-                }
-            },
-        );
+            }
+        });
         group.row(
             Row::new(SHARE_SIZE).description(
-                "The size Spout and NDI share the picture at: the picture's own, which follows \
+                "The size every sender shares the picture at: the picture's own, which follows \
                  the render scale, or a fixed size that stays put whatever the scene renders at.",
             ),
             |ui| {
@@ -1178,6 +1092,179 @@ fn sharing(
             actions.push(Action::SetSharing(next));
         }
     });
+}
+
+/// One sender, in a row or two: its switch, its kind, its name, its picture
+/// and Remove together, then what it says about itself in a line under (its
+/// status, a note, or "Set by the command line"). An NDI sender's groups and
+/// frame-rate cap are folded away until they are set or opened, so a list of
+/// eight stays about two screens. Returns the one change made this frame.
+fn sender_block(
+    ui: &mut Ui,
+    theme: &Palette,
+    state: &mut super::state::SharingUi,
+    id: u32,
+) -> Option<SharingEdit> {
+    let sender = state.live.get(id)?.clone();
+    let mut chosen: Option<SharingEdit> = None;
+    let heading = format!("{} sender {}", sender.kind.label(), sender.name.trim());
+    let this_run = state.saved.get(id).is_none_or(|saved| *saved != sender);
+    let refusal = match &state.refusal {
+        Some((Some(refused), why)) if *refused == id => Some(why.clone()),
+        Some(_) | None => None,
+    };
+    // What the sender says: a short status goes on the row itself, after
+    // Remove; a refusal or a failure, which is longer and wants reading, has
+    // a line under it.
+    let (status, text, colour) = match (&refusal, state.line(id)) {
+        (Some(why), _) => (String::new(), why.clone(), theme.danger),
+        (None, Some(line)) if !line.note.is_empty() => {
+            (String::new(), line.note.clone(), theme.warning)
+        }
+        (None, Some(line)) => (line.status.clone(), String::new(), theme.text_muted),
+        (None, None) => (String::new(), String::new(), theme.text_muted),
+    };
+    let draft = state
+        .name_drafts
+        .entry(id)
+        .or_insert_with(|| sender.name.clone());
+    let mut under: Option<String> = None;
+    ui.horizontal_wrapped(|ui| {
+        let mut enabled = sender.enabled;
+        if form::toggle(ui, theme, &mut enabled, &heading).changed() {
+            chosen = Some(SharingEdit::Enable(id, enabled));
+        }
+        ui.add_sized(
+            [SENDER_KIND_WIDTH, ui.spacing().interact_size.y],
+            egui::Label::new(
+                egui::RichText::new(sender.kind.label()).color(theme::rgb(theme.text_muted)),
+            ),
+        );
+        let field = form::field(ui, theme, draft, "Strobe", SENDER_FIELD_WIDTH);
+        if form::escaped(ui, &field) {
+            draft.clone_from(&sender.name);
+        } else if field.lost_focus() && commit(draft, &sender.name) {
+            chosen = Some(SharingEdit::Name(id, draft.trim().to_owned()));
+        }
+        let options: Vec<(SenderSource, &str)> = SenderSource::ALL
+            .into_iter()
+            .map(|source| (source, source.label()))
+            .collect();
+        let mut source = sender.source;
+        if widgets::select(
+            ui,
+            ("source", id),
+            SENDER_PICTURE,
+            &mut source,
+            &options,
+            SENDER_SELECT_WIDTH,
+        )
+        .on_hover_text(
+            "The full output is what the projector shows, black while blacked out. The \
+             clean picture is the scene before the output's look and mirrors, which \
+             blackout leaves alone.",
+        )
+        .changed()
+        {
+            chosen = Some(SharingEdit::Source(id, source));
+        }
+        if widgets::icon_button(
+            ui,
+            theme,
+            Icon::Close,
+            "Remove this sender: it stops and leaves the list",
+        )
+        .clicked()
+        {
+            chosen = Some(SharingEdit::Remove(id));
+        }
+        if !status.is_empty() {
+            // On the row when it fits whole, else under it: a status that
+            // wrapped inside what is left of the row read as a stray word.
+            let galley = ui.painter().layout_no_wrap(
+                status.clone(),
+                theme::description_font(),
+                theme::rgb(theme.text_muted),
+            );
+            if galley.size().x <= ui.available_width() {
+                ui.add(egui::Label::new(galley));
+            } else {
+                under = Some(status.clone());
+            }
+        }
+    });
+    let said = if this_run {
+        Some("Set by the command line for this run: not saved.")
+    } else {
+        None
+    };
+    for (words, tint) in [
+        (said, theme.text_muted),
+        (under.as_deref(), theme.text_muted),
+        (Some(text.as_str()), colour),
+    ] {
+        if let Some(words) = words.filter(|words| !words.is_empty()) {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(words)
+                        .font(theme::description_font())
+                        .color(theme::rgb(tint)),
+                )
+                .wrap(),
+            );
+        }
+    }
+    if sender.kind == SenderKind::Ndi {
+        let set = !sender.ndi_groups.is_empty() || sender.ndi_fps != 0;
+        let groups = state
+            .groups_drafts
+            .entry(id)
+            .or_insert_with(|| sender.ndi_groups.clone());
+        egui::CollapsingHeader::new(
+            egui::RichText::new(NDI_OPTIONS).color(theme::rgb(theme.text_muted)),
+        )
+        .id_salt(("ndi-options", id))
+        .default_open(set)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(NDI_GROUPS);
+                let field = form::field(ui, theme, groups, "Public", SENDER_FIELD_WIDTH)
+                    .on_hover_text(
+                        "Comma-separated; only receivers in a group see the stream. Empty \
+                         sends to everyone.",
+                    );
+                if form::escaped(ui, &field) {
+                    groups.clone_from(&sender.ndi_groups);
+                } else if field.lost_focus() && groups.trim() != sender.ndi_groups {
+                    chosen = Some(SharingEdit::NdiGroups(id, groups.trim().to_owned()));
+                }
+                ui.label(NDI_FPS);
+                let labels = NDI_RATES.map(rate_label);
+                let options: Vec<(u32, &str)> = NDI_RATES
+                    .into_iter()
+                    .zip(labels.iter().map(String::as_str))
+                    .collect();
+                let mut rate = sender.ndi_fps;
+                if widgets::select(
+                    ui,
+                    ("ndi-fps", id),
+                    NDI_FPS,
+                    &mut rate,
+                    &options,
+                    SENDER_SELECT_WIDTH,
+                )
+                .on_hover_text(
+                    "The most frames a second this stream sends: a lower rate halves the \
+                     network and the readback.",
+                )
+                .changed()
+                {
+                    chosen = Some(SharingEdit::NdiFps(id, rate));
+                }
+            });
+        });
+    }
+    chosen
 }
 
 /// The VR page (M-08): the headset's state, what it is sent, and where the

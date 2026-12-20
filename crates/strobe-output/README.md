@@ -94,9 +94,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
   readback) is measured on the RX 580 (`strobe-bench --share`) and not on
   the T480, which is the number backlog M-06's acceptance test wants
   (backlog M-06).
-- Two Spout senders at most, the picture and a clean feed before the post
-  stage (D574); more senders, or a clean NDI stream, are later work
-  (backlog M-06).
+- The app keeps a list of senders, up to eight, each Spout or NDI with its
+  own name and picture, full or clean (D1075); an NDI stream can be clean.
+  One `Output` is still one sender, so each fails alone (D1078). NDI audio
+  and alpha are later work (backlog M-06).
 - Spout input is verified end to end on the development machine (Strobe to
   Strobe, upright and exact, lost and back), and so is NDI input with NDI 6
   Tools installed, and from OBS (DistroAV) as a third-party NDI sender; no

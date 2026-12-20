@@ -88,6 +88,17 @@ In the app at 1440x810: before, 52 to 56 fps at the lowest render scale (0.25),
 compiler keeps in scratch memory (D1085), not the amount of work; ANGLE on
 D3D11 was already 16.2 ms at 720p before the change and 15.7 after.
 
+### 2026-12-20: eight senders at once, five minutes (M-06, D1079)
+
+`release-fast`, 1280x720 shared size, scene 09, synthetic audio, the control window minimised, a list of eight senders (four Spout, four NDI; two of each carrying the full output and two the clean picture), each read by its own receiver process for 300 s. LIGHTNING, a shared machine: other sessions started builds during the run (up to five compiler or linker processes were seen), so the CPU figure is high; the rates and the memory are not affected.
+
+| | Result |
+|---|---|
+| Delivered by each of the eight receivers | 58.9 fps (17,671 to 17,676 frames) |
+| Strobe's CPU | 135% of one core (machine load 21 to 32%) |
+| Working set, start and end | 317 and 318 MB |
+| Private bytes, start and end | 857 and 858 MB |
+
 ### 2026-12-20: ANGLE's three backends on the RX 580 (LIGHTNING), the corpus, a 30-minute Vulkan soak, the NDI cap, and a verdict on Vulkan as a fallback (G-05, C-02, M-06)
 
 Machine: LIGHTNING (Windows 10, Radeon RX 580, driver 31.0.21925.1001).
@@ -2042,3 +2053,23 @@ T480 or any other OS.
 - [x] The same sweep on the T480 (2026-10-27, above): every scene pays for
   its pixels there, 22% to 73% saved at half scale.
 - [ ] The same sweep on llvmpipe.
+
+## 2026-12-20: the list of senders against the fixed ones (D1079, M-06)
+
+On LIGHTNING, a shared machine (load 1 to 100% from other work), `release-fast`
+of `dae97385` against this branch, `--scene 09`, synthetic audio, 1280x720
+shared size, one receiver process per sender. Strobe's CPU time over 15 s, as a
+percent of one core, three runs in order:
+
+| Senders (flags) | before | after |
+|---|---|---|
+| none | 91.9, 35.5, 47.1 | 30.8, 38.8, 35.4 |
+| NDI | 31.6, 61.2, 46.5 | 41.9, 42.2, 40.5 |
+| Spout + NDI | 57.4, 81.2, 80.5 | 66.8, 76.4, 67.1 |
+| Spout + clean Spout + NDI | 72.5, 77.4, 81.0 | 83.4, 73.2, 61.0 |
+
+No difference outside the noise. Five senders from a saved list at once
+(Spout full and clean, NDI full capped at 30, NDI clean, a second NDI full)
+delivered 58.6, 58.6, 30.0, 59.0 and 59.0 fps to their receivers. Taken on a
+loaded machine: repeat on a quiet one and on the T480 before quoting a number.
+

@@ -255,6 +255,11 @@ pub struct Cli {
     /// alone decides.
     #[arg(long, value_name = "PANE", value_delimiter = ',')]
     pub open_pane: Vec<String>,
+    /// Scroll Settings to the row or group with this title and light it, as
+    /// a search result does (`--reveal-setting Sharing`): for screenshots of
+    /// a page's lower groups.
+    #[arg(long, value_name = "TITLE")]
+    pub reveal_setting: Option<String>,
     /// Close every pane at launch (for a screenshot of the bare surface).
     /// Applied before `--open-pane`.
     #[arg(long)]
