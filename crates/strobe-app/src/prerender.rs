@@ -182,6 +182,17 @@ pub const MIN_GAP: Duration = Duration::from_millis(50);
 /// output at 7 fps for the minute the library took.
 pub const DRAW_PER_STEP: u32 = 4;
 
+/// Whether the next scene may be compiled now (G-15, D994). A driver that
+/// compiles in the background is handed the scene and polled, which never
+/// holds the frame, so it may go any time. One that links on the calling
+/// thread holds the frame loop for the whole compile, and a hidden output
+/// does not help: the control window draws on the same thread and stalled
+/// just as much (a 941 ms redraw on the RX 580 forced onto the blocking
+/// path). So it waits until no scene is playing.
+pub fn may_step(compiles_in_parallel: bool, scene_playing: bool) -> bool {
+    compiles_in_parallel || !scene_playing
+}
+
 /// When the step after one that ran from `began` to `ended` may start:
 /// [`DRAW_PER_STEP`] times its cost later, and never sooner than
 /// [`MIN_GAP`].
@@ -195,6 +206,45 @@ pub fn next_step(began: Instant, ended: Instant) -> Instant {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    /// A blocking driver's prerender never compiles while a show is live:
+    /// a fake compile costing 700 ms (12-silicon-atlas on the T480) is run
+    /// by the same step rule the app uses, and no step starts while the
+    /// output is visible and playing; once idle the library drains.
+    #[test]
+    fn a_blocking_driver_never_compiles_under_a_live_output() -> Result<()> {
+        const COMPILE: Duration = Duration::from_millis(700);
+        let start = Instant::now();
+        let mut queue: Prerender<u32> = Prerender::default();
+        let dirs: Vec<PathBuf> = (0..5).map(|n| PathBuf::from(format!("scene{n}"))).collect();
+        queue.plan(&dirs, None);
+        // 60 s of 60 Hz frames, a scene playing: nothing steps.
+        let mut next = start;
+        let mut stalled = Duration::ZERO;
+        for frame in 0..3600u32 {
+            let now = start + Duration::from_millis(u64::from(frame) * 16);
+            if now >= next && may_step(false, true) && queue.next_queued().is_some() {
+                stalled = stalled.max(COMPILE);
+                next = next_step(now, now + COMPILE);
+            }
+        }
+        assert_eq!(stalled, Duration::ZERO, "no frame held by a compile");
+        assert_eq!(queue.remaining(), 5, "the library waits");
+        // Nothing plays: each step is spaced four costs apart.
+        let mut now = start;
+        let mut steps = 0;
+        let mut earliest = now;
+        while queue.remaining() > 0 {
+            if now >= earliest && may_step(false, false) && queue.next_queued().is_some() {
+                steps += 1;
+                earliest = next_step(now, now + COMPILE);
+            }
+            now += Duration::from_millis(16);
+        }
+        assert_eq!(steps, 5, "idle, every scene is compiled");
+        assert!(may_step(true, true), "a background compile may go");
+        Ok(())
+    }
 
     /// A scratch folder removed on drop.
     struct Scratch(PathBuf);

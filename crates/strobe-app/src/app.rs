@@ -792,6 +792,9 @@ struct Running {
     thumbnail_waiting: bool,
     /// When the prerender in progress began, for its log line.
     prerender_began: Option<Instant>,
+    /// The prerender is holding its next scene back until the output is
+    /// idle, and has said so in the log (G-15, D994).
+    prerender_waiting: bool,
     /// `--no-prerender`: off this run, whatever Settings says (D542).
     prerender_off_this_run: bool,
     /// Scenes waiting for a rendered thumbnail (D547).
@@ -1452,6 +1455,7 @@ impl Running {
             thumbnail_next: Instant::now(),
             thumbnail_waiting: false,
             prerender_began: None,
+            prerender_waiting: false,
             prerender_off_this_run: cli.no_prerender,
             thumbnails: thumbnails::Queue::default(),
             gl_summary,
@@ -3459,9 +3463,26 @@ impl Running {
             self.poll_prerendering();
             return;
         }
-        if now < self.prerender_next {
+        if now < self.prerender_next || self.stack.prerendered.remaining() == 0 {
             return;
         }
+        // A driver that links on this thread holds the frame loop for the
+        // whole compile (761 ms for one scene on the T480), the control
+        // window's too, so the library waits until no scene is playing
+        // (G-15, D994).
+        if !prerender::may_step(
+            self.stack.gfx.gl().compiles_in_parallel(),
+            self.stack.session.is_some(),
+        ) {
+            if !self.prerender_waiting {
+                self.prerender_waiting = true;
+                log::info!(
+                    "prerender: waiting until no scene is playing (this driver compiles on the frame thread, G-15)"
+                );
+            }
+            return;
+        }
+        self.prerender_waiting = false;
         let Some(dir) = self.stack.prerendered.next_queued() else {
             return;
         };
