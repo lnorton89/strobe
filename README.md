@@ -516,8 +516,10 @@ adaptive resolution are the lever on that class of GPU.
 
 **Staying up.** A 30-minute soak on the T480 held 60.0 fps in every minute after
 the first, with flat memory (working set 216 MiB throughout) and no runtime
-compiles. Its playlist ran one scene per 30-minute cue, so only two scenes played:
-it shows no leak or hitch over half an hour, not 22 scenes' transitions.
+compiles. That run played only two scenes. Two more runs cycled all 22 scenes at
+60 s cues for 30 minutes: no growth in memory, and every light-scene minute had no
+late frame and no missed refresh; the heavy scenes dropped frames while adaptive
+resolution sat at its lowest steps (about 460 late frames in 29 minutes).
 
 **The rules behind the numbers.** Uniform locations and sampler units are resolved
 at link time, capabilities once. No `glGet*` runs in the frame loop, which a test
