@@ -500,6 +500,10 @@ pub struct Culprits {
     /// Every loss at which a scene was the one in preparation, whatever the
     /// driver said about it (D1113).
     in_preparation: Vec<(String, u32)>,
+    /// The scenes of each loss that had several suspects (D1115): nobody was
+    /// blamed for it, but a scene that is alone at a later loss was in
+    /// preparation at that one too.
+    several: Vec<Vec<String>>,
 }
 
 impl Culprits {
@@ -594,15 +598,65 @@ impl Culprits {
         }
     }
 
-    /// Counts one more loss at which `scene` was in preparation.
+    /// [`Self::blame`] with every scene that may have caused the loss
+    /// ([`Preparing::suspects`]). One is the suspect as before; none leaves
+    /// the playing scene as the suspect. With several nobody is blamed,
+    /// quarantined or left out for this loss, the loss still counts towards
+    /// the totals of D1062, and preparation goes one scene at a time for the
+    /// rest of the run ([`Self::one_at_a_time`]), so that the next loss names
+    /// one scene (D1115).
+    pub fn blame_among(
+        &mut self,
+        suspects: &[(Job, &str)],
+        playing: Option<&str>,
+        playing_counts: bool,
+        status: Option<ResetStatus>,
+    ) -> Blame {
+        match suspects {
+            [] => self.blame(None, playing, playing_counts, status),
+            [one] => self.blame(Some(*one), playing, playing_counts, status),
+            several => {
+                if status == Some(ResetStatus::Innocent) {
+                    self.innocent_preparing += 1;
+                } else {
+                    self.prepare_losses += 1;
+                }
+                self.several
+                    .push(several.iter().map(|(_, scene)| scene.to_string()).collect());
+                Blame::Several {
+                    scenes: several
+                        .iter()
+                        .map(|(job, scene)| (*job, scene.to_string()))
+                        .collect(),
+                }
+            }
+        }
+    }
+
+    /// Whether a loss had several suspects, so preparation goes one scene at
+    /// a time for the rest of the run (D1115).
+    #[must_use]
+    pub fn one_at_a_time(&self) -> bool {
+        !self.several.is_empty()
+    }
+
+    /// Counts one more loss at which `scene` was in preparation, and one for
+    /// each earlier loss with several suspects that it was among.
     fn note_in_preparation(&mut self, scene: &str) {
+        let among = u32::try_from(
+            self.several
+                .iter()
+                .filter(|set| set.iter().any(|name| name == scene))
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         match self
             .in_preparation
             .iter_mut()
             .find(|(name, _)| name == scene)
         {
-            Some((_, count)) => *count += 1,
-            None => self.in_preparation.push((scene.to_string(), 1)),
+            Some((_, count)) => *count += 1 + among,
+            None => self.in_preparation.push((scene.to_string(), 1 + among)),
         }
     }
 
@@ -704,12 +758,22 @@ struct Finished {
     scene: String,
     frame: u64,
     at: Instant,
+    /// A fence was queued after its work: it stays a suspect until the GPU
+    /// has finished that work and a healthy status was read after (D1116).
+    fenced: bool,
+    /// The GPU finished the work before its fence.
+    work_done: bool,
 }
 
 /// Which scene the app was preparing, so a lost context is blamed on the work
 /// that was under way and not on the scene that happens to be playing (D1060).
 ///
-/// **The rule.** When the context is lost the suspect is, in this order:
+/// **The rule (D1115, D1116).** When the context is lost the suspects are every
+/// scene prepared since the GPU finished its work and the driver's reset
+/// status was read healthy: normally one, because the app fences each
+/// preparation and reads the status where it can, and
+/// several only when the loss is seen late. One suspect is blamed as below;
+/// several blame nobody ([`Culprits::blame_among`]). The older rule, for one:
 ///
 /// 1. the scene whose preparation is under way (being linked, finished,
 ///    primed, drawn for the first time, or rendered for its thumbnail); with
@@ -728,8 +792,9 @@ struct Finished {
 pub struct Preparing {
     /// Preparations under way, in the order they began.
     under_way: Vec<(Job, String)>,
-    /// The last to end.
-    last: Option<Finished>,
+    /// Every one that ended since the context was last read healthy
+    /// ([`Self::healthy`]), oldest first (D1115).
+    finished: Vec<Finished>,
     /// What the session context says now, so it is written on change only.
     published: Option<String>,
 }
@@ -747,12 +812,72 @@ impl Preparing {
     /// compile is one call).
     pub fn end(&mut self, job: Job, scene: &str, frame: u64, now: Instant) {
         self.under_way.retain(|(j, s)| !(*j == job && s == scene));
-        self.last = Some(Finished {
+        self.finished.retain(|f| f.scene != scene);
+        self.finished.push(Finished {
             job,
             scene: scene.to_string(),
             frame,
             at: now,
+            fenced: false,
+            work_done: false,
         });
+    }
+
+    /// A fence was queued after `scene`'s finished work: the scene is a
+    /// suspect until the GPU is done with that work and the status is read
+    /// healthy ([`Self::work_done`], [`Self::healthy`]), however long that
+    /// takes and however few frames go by (D1116). Without one the window of
+    /// [`IN_FLIGHT_FRAMES`] and [`IN_FLIGHT_TIME`] is the bound.
+    pub fn fenced(&mut self, scene: &str) {
+        if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
+            f.fenced = true;
+        }
+    }
+
+    /// The fence after `scene`'s work signalled: the GPU has finished it.
+    pub fn work_done(&mut self, scene: &str) {
+        if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
+            f.work_done = true;
+        }
+    }
+
+    /// The fence could not say (a lost context): back to the window.
+    pub fn unfence(&mut self, scene: &str) {
+        if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
+            f.fenced = false;
+        }
+    }
+
+    /// The driver's reset status was read and said the context is fine: the
+    /// scenes whose work the GPU has finished stop being suspects. Those
+    /// whose work is still pending stay, and so does what is under way.
+    pub fn healthy(&mut self) {
+        self.finished.retain(|f| !f.work_done);
+    }
+
+    /// Whether any finished scene still waits for its fence.
+    #[must_use]
+    pub fn awaiting_gpu(&self) -> bool {
+        self.finished.iter().any(|f| f.fenced && !f.work_done)
+    }
+
+    /// Whether `scene`'s preparation for `job` is under way.
+    #[must_use]
+    pub fn is_under_way(&self, job: Job, scene: &str) -> bool {
+        self.under_way.iter().any(|(j, s)| *j == job && s == scene)
+    }
+
+    /// Whether any preparation is under way or still a suspect: the next one
+    /// waits for this to clear when preparing goes one scene at a time.
+    #[must_use]
+    pub fn busy(&self, frame: u64, now: Instant) -> bool {
+        !self.suspects(frame, now).is_empty()
+    }
+
+    /// Whether a preparation of another job than `job` is under way.
+    #[must_use]
+    pub fn busy_besides(&self, job: Job) -> bool {
+        self.under_way.iter().any(|(j, _)| *j != job)
     }
 
     /// Ends whatever `job` has under way.
@@ -788,19 +913,46 @@ impl Preparing {
     /// Forgets everything: the context and what was bound to it are gone.
     pub fn clear(&mut self) {
         self.under_way.clear();
-        self.last = None;
+        self.finished.clear();
     }
 
     /// The scene a context lost now is blamed on, and the job it was in.
     #[must_use]
+    ///
+    /// The first of [`Self::suspects`] (what is under way, else the latest
+    /// finished): enough to name a scene in the session context and the log.
+    /// The blame uses all of them.
     pub fn suspect(&self, frame: u64, now: Instant) -> Option<(Job, &str)> {
-        if let Some((job, scene)) = self.under_way.first() {
-            return Some((*job, scene));
+        let suspects = self.suspects(frame, now);
+        suspects
+            .iter()
+            .find(|(job, scene)| self.is_under_way(*job, scene))
+            .or_else(|| suspects.last())
+            .copied()
+    }
+
+    /// Every scene a loss now may be blamed on: those under way, and those
+    /// that ended since the context was last read healthy, within
+    /// [`IN_FLIGHT_FRAMES`] and [`IN_FLIGHT_TIME`] of now (D1115). Where the
+    /// reset status is read after each preparation this is normally one.
+    #[must_use]
+    pub fn suspects(&self, frame: u64, now: Instant) -> Vec<(Job, &str)> {
+        let mut found: Vec<(Job, &str)> = self
+            .finished
+            .iter()
+            .filter(|f| {
+                f.fenced
+                    || (frame.saturating_sub(f.frame) <= IN_FLIGHT_FRAMES
+                        && now.saturating_duration_since(f.at) <= IN_FLIGHT_TIME)
+            })
+            .map(|f| (f.job, f.scene.as_str()))
+            .collect();
+        for (job, scene) in &self.under_way {
+            if !found.iter().any(|(_, name)| name == scene) {
+                found.push((*job, scene.as_str()));
+            }
         }
-        let last = self.last.as_ref()?;
-        let recent = frame.saturating_sub(last.frame) <= IN_FLIGHT_FRAMES
-            && now.saturating_duration_since(last.at) <= IN_FLIGHT_TIME;
-        recent.then_some((last.job, last.scene.as_str()))
+        found
     }
 
     /// The suspect's name when it differs from what the session context
@@ -844,6 +996,12 @@ pub enum Blame {
         /// was doing. It counts towards [`INNOCENT_LIMIT`] and
         /// [`SCENE_PREPARATION_LIMIT`] and nothing else.
         preparing: Option<(Job, String)>,
+    },
+    /// Several scenes were prepared since the context was last known to be
+    /// healthy, so the loss cannot name one: nobody is blamed (D1115).
+    Several {
+        /// Every one of them, in the order they were prepared.
+        scenes: Vec<(Job, String)>,
     },
     /// The scene playing; `quarantined` is the R-11 verdict.
     Playing {
@@ -1817,5 +1975,216 @@ mod tests {
             Some("aurora"),
             "only the earlier scene's own state counts"
         );
+    }
+
+    fn names(suspects: &[(Job, &str)]) -> Vec<String> {
+        suspects
+            .iter()
+            .map(|(_, scene)| scene.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn every_scene_prepared_since_the_context_was_healthy_is_a_suspect() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["03", "05", "06"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 10, at(0, base));
+        }
+        assert_eq!(
+            names(&preparing.suspects(10, at(5, base))),
+            ["03", "05", "06"],
+            "a loss seen late cannot say which; the old rule named only the last"
+        );
+        assert_eq!(
+            preparing.suspect(10, at(5, base)),
+            Some((Job::Playlist, "06")),
+            "the single-name view is the latest, as it was"
+        );
+    }
+
+    #[test]
+    fn a_healthy_read_with_the_gpu_still_at_work_keeps_the_suspect_past_the_window() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "03");
+        preparing.end(Job::Playlist, "03", 1, at(0, base));
+        preparing.fenced("03");
+        // The status reads "no error" while the fence is still pending.
+        preparing.healthy();
+        let later = at(0, base) + IN_FLIGHT_TIME * 3;
+        assert_eq!(
+            names(&preparing.suspects(1 + IN_FLIGHT_FRAMES + 50, later)),
+            ["03"],
+            "a hung GPU draws no frames and a healthy read proves nothing yet"
+        );
+    }
+
+    #[test]
+    fn a_scene_is_cleared_when_the_gpu_finished_its_work_and_the_read_is_healthy() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "03");
+        preparing.end(Job::Playlist, "03", 1, at(0, base));
+        preparing.fenced("03");
+        preparing.work_done("03");
+        assert_eq!(
+            names(&preparing.suspects(1, at(1, base))),
+            ["03"],
+            "work done is not yet a healthy read"
+        );
+        preparing.healthy();
+        assert!(
+            preparing.suspects(1, at(1, base)).is_empty(),
+            "done and healthy: cleared"
+        );
+    }
+
+    #[test]
+    fn a_scene_without_a_fence_is_let_go_by_the_old_window() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "03");
+        preparing.end(Job::Playlist, "03", 1, at(0, base));
+        let later = at(0, base) + IN_FLIGHT_TIME * 2;
+        assert!(
+            preparing
+                .suspects(1 + IN_FLIGHT_FRAMES + 5, later)
+                .is_empty(),
+            "where fences or the status are missing the window is the bound"
+        );
+        assert_eq!(
+            names(&preparing.suspects(1, at(5, base))),
+            ["03"],
+            "and holds inside it"
+        );
+    }
+
+    #[test]
+    fn the_playing_scene_is_not_blamed_for_a_prepared_scenes_late_reset() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "03");
+        preparing.end(Job::Playlist, "03", 1, at(0, base));
+        preparing.fenced("03");
+        preparing.healthy();
+        // The reset arrives seconds later, with no frames in between.
+        let later = at(0, base) + IN_FLIGHT_TIME * 2;
+        let suspects: Vec<(Job, &str)> = preparing.suspects(1, later);
+        let mut culprits = Culprits::default();
+        let blame =
+            culprits.blame_among(&suspects, Some("aurora"), true, Some(ResetStatus::Guilty));
+        assert!(
+            matches!(&blame, Blame::Prepared { scene, quarantined: true, .. } if scene == "03"),
+            "the prepared scene takes it, not the one playing: {blame:?}"
+        );
+        assert!(
+            !culprits.quarantined("aurora"),
+            "the scene being watched is untouched"
+        );
+    }
+
+    #[test]
+    fn a_health_check_after_each_scene_leaves_one_suspect() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["03", "05"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 10, at(0, base));
+            preparing.fenced(scene);
+            preparing.work_done(scene);
+            preparing.healthy();
+        }
+        preparing.begin(Job::Playlist, "06");
+        preparing.end(Job::Playlist, "06", 10, at(0, base));
+        assert_eq!(
+            names(&preparing.suspects(10, at(5, base))),
+            ["06"],
+            "what was read healthy is not a suspect any more"
+        );
+        preparing.begin(Job::Playlist, "07");
+        preparing.fenced("06");
+        preparing.work_done("06");
+        preparing.healthy();
+        assert_eq!(
+            names(&preparing.suspects(10, at(5, base))),
+            ["07"],
+            "and one still under way is never forgotten"
+        );
+    }
+
+    #[test]
+    fn several_suspects_blame_nobody_and_count_towards_the_totals() {
+        let mut culprits = Culprits::default();
+        let several = [
+            (Job::Playlist, "03"),
+            (Job::Playlist, "05"),
+            (Job::Playlist, "06"),
+        ];
+        let blame = culprits.blame_among(&several, None, true, Some(ResetStatus::Innocent));
+        assert!(
+            matches!(&blame, Blame::Several { scenes, .. } if scenes.len() == 3),
+            "nobody is named: {blame:?}"
+        );
+        assert!(
+            !culprits.quarantined("03") && !culprits.left_out("03") && !culprits.left_out("06"),
+            "none is quarantined or left out for it"
+        );
+        assert!(culprits.one_at_a_time(), "preparation goes one at a time");
+        assert!(!culprits.prepare_stopped(), "one innocent reset is not two");
+        culprits.blame_among(&several, None, true, Some(ResetStatus::Innocent));
+        assert!(
+            culprits.prepare_stopped(),
+            "the loss still counts towards D1062's innocent total"
+        );
+        let mut other = Culprits::default();
+        for _ in 0..PREPARE_LOSS_LIMIT {
+            other.blame_among(&several, None, true, None);
+        }
+        assert!(other.prepare_stopped(), "and towards the prepare total");
+    }
+
+    #[test]
+    fn a_scene_alone_after_being_among_several_is_left_out_at_once() {
+        let mut culprits = Culprits::default();
+        let several = [(Job::Playlist, "03"), (Job::Playlist, "06")];
+        culprits.blame_among(&several, None, true, Some(ResetStatus::Innocent));
+        let alone = [(Job::Playlist, "03")];
+        let blame = culprits.blame_among(&alone, None, true, Some(ResetStatus::Innocent));
+        assert_eq!(
+            blame,
+            Blame::Innocent {
+                preparing: Some((Job::Playlist, "03".into()))
+            },
+            "one suspect is blamed as before"
+        );
+        assert!(
+            culprits.left_out("03"),
+            "it was in preparation at two losses, so the cue's turn costs nothing"
+        );
+        assert!(!culprits.left_out("06"), "the other was cleared by it");
+    }
+
+    #[test]
+    fn one_suspect_or_none_blames_as_before() {
+        let mut culprits = Culprits::default();
+        let one = [(Job::Prerender, "glow")];
+        assert!(
+            matches!(
+                culprits.blame_among(&one, Some("aurora"), true, Some(ResetStatus::Guilty)),
+                Blame::Prepared {
+                    quarantined: true,
+                    ..
+                }
+            ),
+            "one suspect is the culprit, a guilty status quarantines it"
+        );
+        assert_eq!(
+            culprits.blame_among(&[], Some("aurora"), true, None),
+            Blame::Playing { quarantined: false },
+            "none leaves the playing scene as the suspect"
+        );
+        assert!(!culprits.one_at_a_time(), "and nothing goes one at a time");
     }
 }

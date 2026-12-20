@@ -216,6 +216,18 @@ pub fn prepare_blamed(
         })
 }
 
+/// The failure record for a loss several scenes could have caused: nobody
+/// is blamed, and preparing goes one scene at a time from here (D1115).
+pub fn prepare_unclear(scenes: &str) -> Failure {
+    Failure::new(Subsystem::Context, "blame")
+        .detail("while", "several scenes were prepared")
+        .detail("suspects", scenes)
+        .message(format!(
+            "the graphics context was lost with several scenes prepared since it was last known to be healthy ({scenes})"
+        ))
+        .action("nobody is blamed; scenes are prepared one at a time for the rest of this run")
+}
+
 /// The failure record for a rebuild that worked. It is a record, not an
 /// error: the point is that the next person to read the log sees that the
 /// output went away, for how long, and on which backend it came back.
@@ -226,6 +238,7 @@ pub fn context_rebuilt(
     scene: Option<&str>,
     reloaded: bool,
     back: Option<&str>,
+    playlist: Option<&str>,
 ) -> Failure {
     let mut failure = Failure::new(Subsystem::Context, "rebuild");
     if let Some(scene) = scene {
@@ -239,6 +252,10 @@ pub fn context_rebuilt(
         .message(&rebuild.cause)
         .action(match (scene, reloaded) {
             (Some(name), true) => format!("output recovered; {name} reloaded"),
+            (Some(_), false) if playlist.is_some() => format!(
+                "output recovered; playlist \"{}\" is loaded again from where it was",
+                playlist.unwrap_or_default()
+            ),
             (Some(name), false) if back.is_some() => format!(
                 "output recovered; {name} not loaded again, {} (the scene before it) is on the output instead",
                 back.unwrap_or_default()
@@ -497,6 +514,7 @@ mod tests {
             Some("09-sdf"),
             true,
             None,
+            None,
         )
         .to_string();
         for needle in [
@@ -515,19 +533,52 @@ mod tests {
     #[test]
     fn a_recovery_without_a_scene_or_with_a_failed_reload_says_so() -> Result<()> {
         let rebuild = lost_after_three_frames(false);
-        let none = context_rebuilt(&rebuild, Backend::Native, 5, None, false, None).to_string();
+        let none =
+            context_rebuilt(&rebuild, Backend::Native, 5, None, false, None, None).to_string();
         assert!(none.contains("no scene was playing"), "no scene:\n{none}");
         let failed =
-            context_rebuilt(&rebuild, Backend::Native, 5, Some("x"), false, None).to_string();
+            context_rebuilt(&rebuild, Backend::Native, 5, Some("x"), false, None, None).to_string();
         assert!(
             failed.contains("could not be reloaded"),
             "failed:\n{failed}"
         );
-        let back =
-            context_rebuilt(&rebuild, Backend::Native, 5, Some("x"), false, Some("w")).to_string();
+        let back = context_rebuilt(
+            &rebuild,
+            Backend::Native,
+            5,
+            Some("x"),
+            false,
+            Some("w"),
+            None,
+        )
+        .to_string();
         assert!(
             back.contains("w (the scene before it) is on the output instead"),
             "back:\n{back}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_recovery_with_a_playlist_says_the_playlist_comes_back() -> Result<()> {
+        let rebuild = lost_after_three_frames(false);
+        let text = context_rebuilt(
+            &rebuild,
+            Backend::Native,
+            5,
+            Some("01-aurora"),
+            false,
+            None,
+            Some("nightly"),
+        )
+        .to_string();
+        assert!(
+            text.contains("playlist \"nightly\" is loaded again from where it was"),
+            "the playlist, not black:\n{text}"
+        );
+        assert!(
+            !text.contains("showing black"),
+            "a playlist brings its cue back:\n{text}"
         );
         Ok(())
     }
