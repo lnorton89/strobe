@@ -73,8 +73,9 @@ GPUs.
 --frames 5 --warmup 500`, a `--release` build of master `ff24c30e`, native GL 3.3
 (`Radeon RX 580 Series 3.3.0 Core Profile Context 26.5.2.260413`), all 22 scenes,
 mean ms a frame. Five timed frames a scene, one run: the order of scenes is
-trustworthy, the third digit is not. The frames of this run are the README's hero
-image (`docs/images/hero-scenes.jpg`).
+trustworthy, the third digit is not. The frames of this run are the still grid
+(`docs/images/hero-scenes.jpg`) in `docs/FEATURES.md`; the README's moving hero is cut from `--sequence`
+frames (`tools/hero-reel/`).
 
 | Scene | 1920x1080 ms |
 |---|---:|

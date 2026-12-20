@@ -11,9 +11,9 @@
 
 [Docs](docs/README.md) · [Getting started](docs/GETTING_STARTED.md) · [User guide](docs/USER_GUIDE.md) · [Building](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
-![Twelve of Strobe's own scenes, rendered by strobe-bench](docs/images/hero-scenes.jpg)
+<img src="docs/images/hero-reel.webp" width="720" alt="A ten-second loop of five Strobe scenes cutting on the bar to a 120 BPM beat: a pulsing green and yellow kaleidoscope tunnel, a neon grid horizon with dancing level bars, flowing rainbow ribbons, green and magenta laser beams in the dark, and a garden of glowing flowers.">
 
-<sub>Twelve of the library's 22 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.</sub>
+<sub>Five of the library's 22 scenes, rendered by `strobe-bench --sequence` on an AMD RX 580 through native OpenGL 3.3 at 1280x720 and the bench's synthetic 120 BPM track, cut on the bar. [More scenes](docs/FEATURES.md#scene-library).</sub>
 
 </div>
 
