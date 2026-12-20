@@ -1220,20 +1220,30 @@ fn sender_block(
         }
     }
     if sender.kind == SenderKind::Ndi {
-        ui.horizontal_wrapped(|ui| {
-            let mut sound = sender.sound;
-            if form::toggle(ui, theme, &mut sound, &format!("{heading}: {NDI_SOUND}")).changed() {
+        // The switch and its name on one line, the sentence on its own lines
+        // under them, in line with the name, as a setting row does.
+        let mut sound = sender.sound;
+        let mut indent = 0.0;
+        ui.horizontal(|ui| {
+            let switch = form::toggle(ui, theme, &mut sound, &format!("{heading}: {NDI_SOUND}"));
+            if switch.changed() {
                 chosen = Some(SharingEdit::Sound(id, sound));
             }
+            indent = switch.rect.width() + ui.spacing().item_spacing.x;
             ui.label(NDI_SOUND);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(NDI_SOUND_WORDS)
-                        .font(theme::description_font())
-                        .color(theme::rgb(theme.text_muted)),
-                )
-                .wrap(),
-            );
+        });
+        ui.scope(|ui| {
+            ui.spacing_mut().indent = indent;
+            ui.indent(("sound-words", id), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(NDI_SOUND_WORDS)
+                            .font(theme::description_font())
+                            .color(theme::rgb(theme.text_muted)),
+                    )
+                    .wrap(),
+                );
+            });
         });
         let set = !sender.ndi_groups.is_empty() || sender.ndi_fps != 0;
         let groups = state

@@ -174,6 +174,10 @@ pub struct TapChunk {
 struct Reader {
     headers: Consumer<TapChunk>,
     samples: Consumer<f32>,
+    /// When the tap was last switched on: a chunk that ended before it is
+    /// older than the switch and is never handed on, whichever side of the
+    /// flush its writer was on.
+    since: Option<Instant>,
 }
 
 /// The worker's end: what it pushes chunks into.
@@ -267,6 +271,7 @@ pub(crate) fn queue() -> (AudioTap, Writer, Arc<Gate>) {
         reader: Mutex::new(Reader {
             headers: header_rx,
             samples: sample_rx,
+            since: None,
         }),
         dropped: AtomicU64::new(0),
         queued: AtomicU64::new(0),
@@ -308,47 +313,67 @@ impl AudioTap {
         self.shared.gate.wanted()
     }
 
-    /// Forgets every queued chunk.
+    /// Forgets every queued chunk, by its header: each header popped skips
+    /// exactly the samples it names, never "whatever is waiting", because the
+    /// worker writes a chunk's samples before its header and may be between
+    /// the two. Samples whose header has not arrived stay and pair with it
+    /// when it does; a chunk that ended before now is dropped by its stamp
+    /// when it is read.
     fn flush(&self) {
         let Ok(mut reader) = self.shared.reader.lock() else {
             return;
         };
-        while reader.headers.pop().is_ok() {}
-        let waiting = reader.samples.slots();
-        if waiting > 0
-            && let Ok(chunk) = reader.samples.read_chunk(waiting)
-        {
+        reader.since = Some(Instant::now());
+        while let Ok(header) = reader.headers.peek().copied() {
+            let count = header.frames * usize::from(header.channels);
+            let Ok(chunk) = reader.samples.read_chunk(count) else {
+                break;
+            };
             chunk.commit_all();
+            // The header was peeked a line ago and only this lock pops: it is there.
+            let _ = reader.headers.pop();
         }
     }
 
     /// Takes the oldest chunk's samples, interleaved, into `out`, which must
     /// hold [`MAX_CHUNK_FRAMES`] times [`MAX_CHANNELS`] samples. `None` when
     /// no chunk is waiting, or another reader holds the queue this instant.
-    /// Never waits and never allocates.
+    /// Never waits and never allocates. A header leaves the queue only after
+    /// its samples have been read, so a short read leaves it in step.
     pub fn next_chunk(&self, out: &mut [f32]) -> Option<TapChunk> {
         let mut reader = match self.shared.reader.try_lock() {
             Ok(reader) => reader,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return None,
         };
-        let header = reader.headers.pop().ok()?;
-        let count = header.frames * usize::from(header.channels);
-        let Some(target) = out.get_mut(..count) else {
-            // A buffer too small for any chunk: the samples are skipped so
-            // the queue stays in step.
-            if let Ok(chunk) = reader.samples.read_chunk(count) {
-                chunk.commit_all();
+        loop {
+            let header = reader.headers.peek().copied().ok()?;
+            let count = header.frames * usize::from(header.channels);
+            let ended = header.began
+                + Duration::from_secs_f64(
+                    header.frames as f64 / f64::from(header.sample_rate.max(1)),
+                );
+            let stale = reader.since.is_some_and(|since| ended < since);
+            let chunk = reader.samples.read_chunk(count).ok()?;
+            let target = out.get_mut(..count).filter(|_| !stale);
+            let fits = target.is_some();
+            if let Some(target) = target {
+                let (head, tail) = chunk.as_slices();
+                let (first, second) = target.split_at_mut(head.len());
+                first.copy_from_slice(head);
+                second.copy_from_slice(tail);
             }
-            return None;
-        };
-        let chunk = reader.samples.read_chunk(count).ok()?;
-        let (head, tail) = chunk.as_slices();
-        let (first, second) = target.split_at_mut(head.len());
-        first.copy_from_slice(head);
-        second.copy_from_slice(tail);
-        chunk.commit_all();
-        Some(header)
+            chunk.commit_all();
+            // The header was peeked a line ago and only this lock pops: it is there.
+            let _ = reader.headers.pop();
+            if fits {
+                return Some(header);
+            }
+            if !stale {
+                // A buffer too small for any chunk: skipped, in step.
+                return None;
+            }
+        }
     }
 
     /// Frames lost to a full queue or a full device ring since capture
@@ -419,17 +444,32 @@ impl Writer {
     /// Queues one chunk made of `count` samples starting `offset` into the
     /// two slices, or counts its frames as dropped when the queue is full.
     fn push(&mut self, chunk: TapChunk, head: &[f32], tail: &[f32], offset: usize, count: usize) {
+        if self.write_samples(&chunk, head, tail, offset, count) {
+            self.publish(chunk);
+        }
+    }
+
+    /// The first half of a push: the samples, counted as dropped when the
+    /// queue has no room. False when nothing was written.
+    fn write_samples(
+        &mut self,
+        chunk: &TapChunk,
+        head: &[f32],
+        tail: &[f32],
+        offset: usize,
+        count: usize,
+    ) -> bool {
         if self.headers.slots() == 0 || self.samples.slots() < count {
             self.shared
                 .dropped
                 .fetch_add(chunk.frames as u64, Ordering::Relaxed);
-            return;
+            return false;
         }
         let Ok(mut write) = self.samples.write_chunk(count) else {
             self.shared
                 .dropped
                 .fetch_add(chunk.frames as u64, Ordering::Relaxed);
-            return;
+            return false;
         };
         let (first, second) = write.as_mut_slices();
         for (at, slot) in (offset..).zip(first.iter_mut().chain(second.iter_mut())) {
@@ -441,7 +481,12 @@ impl Writer {
             *slot = value.copied().unwrap_or(0.0);
         }
         write.commit_all();
-        // Header last: a reader that sees it finds its samples.
+        true
+    }
+
+    /// The second half: the header, last, so a reader that sees it finds its
+    /// samples.
+    fn publish(&mut self, chunk: TapChunk) {
         if self.headers.push(chunk).is_ok() {
             self.shared.queued.fetch_add(1, Ordering::Relaxed);
         }
@@ -621,6 +666,119 @@ mod tests {
             .ok_or_else(|| anyhow!("a chunk was queued"))?;
         assert_eq!(chunk.channels, 16, "sixteen channels of twenty");
         assert_eq!(out.get(15), Some(&15.0), "the first sixteen, in order");
+        Ok(())
+    }
+
+    fn chunk_of(frames: usize, began: Instant) -> TapChunk {
+        TapChunk {
+            sample_rate: 48_000,
+            channels: 2,
+            frames,
+            began,
+        }
+    }
+
+    #[test]
+    fn a_flush_between_a_chunks_samples_and_its_header_keeps_the_queue_in_step() -> Result<()> {
+        let (tap, mut writer, _gate) = queue();
+        tap.set_wanted(true);
+        // The worker has written one chunk's samples and not yet its header.
+        let old: Vec<f32> = (0..4).map(|n| n as f32).collect();
+        let old_chunk = chunk_of(2, Instant::now());
+        assert!(
+            writer.write_samples(&old_chunk, &old, &[], 0, 4),
+            "room for the samples"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        // The sender is switched off and on in that gap.
+        tap.set_wanted(false);
+        tap.set_wanted(true);
+        writer.publish(old_chunk);
+        std::thread::sleep(Duration::from_millis(2));
+        let fresh: Vec<f32> = (100..108).map(|n| n as f32).collect();
+        writer.push(chunk_of(4, Instant::now()), &fresh, &[], 0, 8);
+        let mut out = buffer();
+        let got = tap
+            .next_chunk(&mut out)
+            .ok_or_else(|| anyhow!("the fresh chunk is queued"))?;
+        assert_eq!(got.frames, 4, "the fresh chunk's own header");
+        assert_eq!(
+            out.get(..8),
+            Some(fresh.as_slice()),
+            "its own samples, and the chunk older than the switch never sent"
+        );
+        assert!(tap.next_chunk(&mut out).is_none(), "and nothing else");
+        Ok(())
+    }
+
+    #[test]
+    fn a_header_whose_samples_are_short_stays_queued() -> Result<()> {
+        let (tap, mut writer, _gate) = queue();
+        tap.set_wanted(true);
+        std::thread::sleep(Duration::from_millis(2));
+        writer.publish(chunk_of(4, Instant::now()));
+        let mut out = buffer();
+        assert!(tap.next_chunk(&mut out).is_none(), "no samples yet");
+        let samples = [1.0_f32; 8];
+        assert!(
+            writer.write_samples(&chunk_of(4, Instant::now()), &samples, &[], 0, 8),
+            "the samples arrive"
+        );
+        let got = tap
+            .next_chunk(&mut out)
+            .ok_or_else(|| anyhow!("the header was still there"))?;
+        assert_eq!(got.frames, 4, "read whole once its samples came");
+        Ok(())
+    }
+
+    #[test]
+    fn every_chunk_read_while_the_switch_toggles_is_whole_and_in_order() -> Result<()> {
+        const FRAMES: usize = 64;
+        let (tap, mut feed) = pair();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let writer = std::thread::spawn(move || {
+            let mut next = 0_u32;
+            while !flag.load(Ordering::Relaxed) {
+                // One number a sample, so a chunk is whole when they run on.
+                let samples: Vec<f32> = (0..FRAMES * 2).map(|n| (next + n as u32) as f32).collect();
+                feed.push(&samples, 2, 48_000, Instant::now());
+                next += (FRAMES * 2) as u32;
+                if next > 8_000_000 {
+                    // f32 counts exactly to 16 million: stop short of it.
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(50));
+            }
+        });
+        let mut out = buffer();
+        let (mut last, mut read) = (-1.0_f32, 0_u32);
+        let started = Instant::now();
+        let mut flips = 0_u32;
+        while started.elapsed() < Duration::from_millis(400) {
+            flips += 1;
+            tap.set_wanted(!flips.is_multiple_of(7));
+            last = if flips.is_multiple_of(7) { -1.0 } else { last };
+            for _ in 0..16 {
+                if let Some(chunk) = tap.next_chunk(&mut out) {
+                    let count = chunk.frames * usize::from(chunk.channels);
+                    let first = *out.first().ok_or_else(|| anyhow!("a sample"))?;
+                    for (at, sample) in out.iter().take(count).enumerate() {
+                        assert_eq!(*sample, first + at as f32, "chunk samples run on");
+                    }
+                    assert_eq!(count, FRAMES * 2, "a whole chunk");
+                    assert!(first > last, "in order");
+                    last = first;
+                    read += 1;
+                }
+            }
+            std::thread::yield_now();
+        }
+        stop.store(true, Ordering::Relaxed);
+        writer
+            .join()
+            .map_err(|_| anyhow!("the writer thread ended"))?;
+        assert!(read > 0, "some chunks were read ({flips} switches)");
         Ok(())
     }
 }
