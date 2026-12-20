@@ -80,7 +80,8 @@ use std::path::{Path, PathBuf};
 use strobe_diag::failure;
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{
-    AudioTextures, Caps, FrameInputs, Mouse, Options, PendingPlayer, PlayerError, ScenePlayer,
+    AudioTextures, Caps, FrameInputs, Handover, Mouse, Options, PendingPlayer, PlayerError,
+    ScenePlayer,
 };
 use strobe_scene::assemble::ExtraType;
 use strobe_scene::control::def::Values;
@@ -229,20 +230,43 @@ pub struct SceneRead {
     presets: Option<ReadPresets>,
     /// What the read took, in milliseconds, for the load's log line.
     took_ms: f64,
+    /// Every pass's fragment text, assembled on the worker too (D1123).
+    fragments: Option<Vec<String>>,
+    /// Leave the programs' cache lookups to [`PendingSession::resolve`].
+    deferred: bool,
 }
 
 impl SceneRead {
     /// Reads and validates the scene in `dir`, and with `presets` its
-    /// presets too. Reads files and nothing else: any thread may call it.
-    pub fn read(dir: &Path, presets: bool) -> Result<Self, LoadError> {
+    /// presets too. With a `dialect`, the fragment text of every pass is
+    /// assembled here as well (D1123). Reads files and builds text, and
+    /// nothing else: any thread may call it.
+    pub fn read(
+        dir: &Path,
+        presets: bool,
+        dialect: Option<strobe_scene::assemble::Dialect>,
+    ) -> Result<Self, LoadError> {
         let t0 = std::time::Instant::now();
         let scene = SceneFolder::load(dir)?;
         let presets = presets.then(|| preset::load_all(dir));
+        let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let fragments =
+            dialect.and_then(|d| ScenePlayer::prepare_fragments(&scene, d, &Options::default()));
         Ok(Self {
             scene,
             presets,
-            took_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            took_ms: read_ms,
+            fragments,
+            deferred: false,
         })
+    }
+
+    /// Leaves each program's cache lookup to [`PendingSession::resolve`], a
+    /// few a frame, for a scene prepared behind a show (D1123).
+    #[must_use]
+    pub fn deferring(mut self) -> Self {
+        self.deferred = true;
+        self
     }
 }
 
@@ -268,6 +292,13 @@ impl PendingSession {
     /// [`Self::finish`] will not wait. Cheap enough for once a frame.
     pub fn ready(&self, gl: &Gl) -> bool {
         self.player.ready(gl)
+    }
+
+    /// Looks up and hands over the programs of a deferred begin
+    /// ([`SceneRead::deferring`]), as many as fit `budget`; `true` when none
+    /// is left (D1123).
+    pub fn resolve(&mut self, gl: &Gl, budget: std::time::Duration) -> Result<bool, LoadError> {
+        Ok(self.player.resolve(gl, Some(budget))?)
     }
 
     /// Sends the scene's pictures to the GPU, one frame's budget at a
@@ -413,7 +444,7 @@ impl Session {
         start: f32,
         audio: &mut AudioInput,
     ) -> Result<PendingSession, LoadError> {
-        let read = SceneRead::read(dir, false)?;
+        let read = SceneRead::read(dir, false, None)?;
         Self::begin_read(gl, caps, read, dir, name, render_size, start, audio)
     }
 
@@ -440,6 +471,8 @@ impl Session {
             scene,
             presets,
             took_ms: read_ms,
+            fragments,
+            deferred,
         } = read;
         let mut controls = ControlBank::new(scene.def.controls.clone())?;
         let mut meta = strobe_scene::meta::bank()?;
@@ -474,8 +507,18 @@ impl Session {
         if !extras.is_empty() {
             log::info!("script uniforms compiled in at load: {}", names_of(&extras));
         }
-        let player =
-            ScenePlayer::begin(gl, caps, &scene, render_size, Options::default(), &extras)?;
+        let player = ScenePlayer::begin_with(
+            gl,
+            caps,
+            &scene,
+            render_size,
+            Options::default(),
+            &extras,
+            Handover {
+                fragments,
+                deferred,
+            },
+        )?;
         log::debug!(
             "{name}: begin: read {read_ms:.1} ms, script start {:.1} ms, script first frame {:.1} ms, shaders handed over {:.1} ms",
             started_ms - read_ms,

@@ -721,6 +721,7 @@ impl Gl {
                 vertex: vertex.to_string(),
                 fragment: fragment.to_string(),
                 background: self.background_links.get(),
+                cache: self.cache.borrow().clone(),
             }),
             None => Ticket::lost(),
         }
@@ -1219,25 +1220,50 @@ impl Gl {
     /// a miss: the file is deleted and the caller compiles from source, then
     /// hands the program to [`Self::store_program`] under the returned key.
     pub fn cached_program(&self, vertex: &str, fragment: &str) -> CacheLookup {
-        let (key, binary) = {
+        self.cached_program_with(vertex, fragment, None)
+    }
+
+    /// [`Self::cached_program`] with the binary already in hand (the link
+    /// helper's host read it when the helper stored it, D1123): the file is
+    /// not read here.
+    pub fn cached_program_with(
+        &self,
+        vertex: &str,
+        fragment: &str,
+        supplied: Option<crate::progcache::Binary>,
+    ) -> CacheLookup {
+        let watch = prime::now();
+        let ms = |since: Option<std::time::Instant>| {
+            since.map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0)
+        };
+        let (key, binary, retire_ms, hash_ms) = {
             let guard = self.cache.borrow();
             let Some(cache) = guard.as_ref() else {
                 return CacheLookup::Off;
             };
             cache.retire_legacy(vertex, fragment);
+            let retire_ms = ms(watch);
             let key = cache.key(vertex, fragment);
-            let binary = cache.load(&key);
-            (key, binary)
+            let hash_ms = ms(watch) - retire_ms;
+            let binary = supplied.or_else(|| cache.load(&key));
+            (key, binary, retire_ms, hash_ms)
         };
+        let read_ms = ms(watch) - retire_ms - hash_ms;
         let Some(binary) = binary else {
             self.count_cache(1);
+            log::debug!(
+                "program cache {key}: miss in {:.1} ms (retire legacy {retire_ms:.1}, hash {hash_ms:.1}, read {read_ms:.1})",
+                ms(watch)
+            );
             return CacheLookup::Miss(key);
         };
+        let bytes = binary.bytes.len();
         if let Ok(raw) = self.create_program() {
             let program = Program {
                 gl: self.clone(),
                 raw,
             };
+            let before_driver = ms(watch);
             self.give_program_binary(
                 raw,
                 &glow::ProgramBinary {
@@ -1245,8 +1271,13 @@ impl Gl {
                     format: binary.format,
                 },
             );
+            let driver_ms = ms(watch) - before_driver;
             if self.program_linked(raw) {
                 self.count_cache(0);
+                log::debug!(
+                    "program cache {key}: hit, {bytes} bytes, in {:.1} ms (file read {read_ms:.1}, the driver took the binary {driver_ms:.1})",
+                    ms(watch)
+                );
                 return CacheLookup::Hit(program);
             }
         }
