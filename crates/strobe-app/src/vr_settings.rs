@@ -134,6 +134,10 @@ impl Held {
     }
 }
 
+/// Making the session on the render thread holds the picture still; at or
+/// over this many milliseconds the page says so.
+pub const SLOW_OPEN_MS: u32 = 500;
+
 /// Whether the headset code is in this build.
 pub const BUILT: bool = cfg!(feature = "vr");
 
@@ -180,6 +184,9 @@ pub enum VrState {
         /// The runtime has started the session: the headset is on and the
         /// headset paces the show.
         running: bool,
+        /// How long making the session took on the render thread, in
+        /// milliseconds: the picture paused that long.
+        took_ms: u32,
     },
     /// The runtime ended the session (SteamVR closed, the headset lost).
     Ended,
@@ -395,19 +402,35 @@ pub fn headset_words(ui: &VrUi) -> Words {
                 reason(ui, error)
             ),
         },
-        (VrState::Open { headset, running }, _) => Words {
+        (
+            VrState::Open {
+                headset,
+                running,
+                took_ms,
+            },
+            _,
+        ) => Words {
             chip: Some(if *running {
                 (Tone::Good, "In use")
             } else {
                 (Tone::Muted, "Connected")
             }),
-            text: if *running {
-                format!("{headset}. The headset sets the frame rate while it is on.")
-            } else {
-                format!(
-                    "{headset}. The runtime has not started the session yet: put the headset on \
-                     or wake it."
-                )
+            text: {
+                let mut text = if *running {
+                    format!("{headset}. The headset sets the frame rate while it is on.")
+                } else {
+                    format!(
+                        "{headset}. The runtime has not started the session yet: put the headset \
+                         on or wake it."
+                    )
+                };
+                if *took_ms >= SLOW_OPEN_MS {
+                    text.push_str(&format!(
+                        " Opening it paused the picture for {:.1} s.",
+                        f64::from(*took_ms) / 1000.0
+                    ));
+                }
+                text
             },
         },
         (VrState::Ended, _) => said(
@@ -435,6 +458,15 @@ fn reason(ui: &VrUi, error: &str) -> String {
     }
 }
 
+/// `text` as a sentence: its first letter capital.
+fn sentence(text: &str) -> String {
+    let mut chars = text.trim().chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// What the loader row says.
 pub fn loader_words(ui: &VrUi) -> Words {
     if !ui.built {
@@ -456,7 +488,7 @@ pub fn loader_words(ui: &VrUi) -> Words {
         },
         Loader::Missing(why) => Words {
             chip: Some((Tone::Warn, "Missing")),
-            text: why.clone(),
+            text: sentence(why),
         },
     }
 }
@@ -706,6 +738,7 @@ mod tests {
             state: VrState::Open {
                 headset: "Vive through SteamVR 2.0, 2016x2240 per eye".to_string(),
                 running: false,
+                took_ms: 40,
             },
             showing: Showing::Nothing,
         };
@@ -715,7 +748,15 @@ mod tests {
         ui.status.state = VrState::Open {
             headset: "Vive".to_string(),
             running: true,
+            took_ms: 2300,
         };
+        assert!(
+            headset_words(&ui)
+                .text
+                .contains("paused the picture for 2.3 s"),
+            "a slow open says so: {}",
+            headset_words(&ui).text
+        );
         assert_eq!(
             headset_words(&ui).chip,
             Some((Tone::Good, "In use")),

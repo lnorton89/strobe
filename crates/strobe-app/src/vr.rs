@@ -33,17 +33,27 @@
 //!   background compile, finishing them waits as it always did. The eyes
 //!   show the media the output shows ([`ScenePlayer::follow_media`]).
 //!
-//! - **Opening** happens on the render thread with the context current,
-//!   after the program is compiled. A headset that is not there yet (SteamVR
-//!   not started, the headset asleep) is tried again after [`RETRY`], then
-//!   twice as long each time up to [`RETRY_CAP`], so starting SteamVR after
-//!   Strobe works. An open blocks the render thread (`xrCreateInstance` can
-//!   take seconds with SteamVR installed and no headset), so after
+//! - **Opening** is two steps (D1073). Asking the runtime for an instance
+//!   and a headset (`xrCreateInstance` can take seconds, and starts SteamVR
+//!   if it is not running) needs no GL, so it runs on a thread of its own
+//!   ([`Pending`], `xr::prepare`) and the frame loop polls for the answer;
+//!   the picture does not wait. The session and the eyes' swapchains are made
+//!   on the render thread, with the context current, as soon as the answer
+//!   is in; that step is timed, logged, and said on the page when it is
+//!   slow. A headset that is not there yet (SteamVR not started, the headset
+//!   asleep) is tried again after [`RETRY`], then twice as long each time up
+//!   to [`RETRY_CAP`], so starting SteamVR after Strobe works. After
 //!   [`MAX_FAILURES`] failures in a row it is not tried again until the
-//!   context is rebuilt or Strobe restarted (D857). The first failure of an
-//!   outage is reported and the rest only logged. Once the runtime ends a session
-//!   (SteamVR closed, the headset lost), VR stays off: opening again would
-//!   start SteamVR again behind the operator's back.
+//!   context is rebuilt, Strobe restarted or the operator asks (D857; the
+//!   limit stays although an attempt no longer blocks the show, because each
+//!   attempt can start SteamVR behind the operator's back). Only one attempt
+//!   is ever out ([`OPENING`]): turning VR off, a rebuilt context or quitting
+//!   abandons it, its late answer is dropped on its own thread, and a new
+//!   attempt waits until it is done. Quitting never waits for it. The first
+//!   failure of an outage is reported and the rest only logged. Once the
+//!   runtime ends a session (SteamVR closed, the headset lost), VR stays
+//!   off: opening again would start SteamVR again behind the operator's
+//!   back.
 //! - **The output's look.** Immersive eyes go through a post stage each, so
 //!   master, colour and mirrors reach the headset as they reach every other
 //!   output. A minimised output window still gets headset frames, the scene
@@ -63,12 +73,13 @@ use crate::audio::AudioInput;
 use crate::prefs::VrPref;
 use crate::session::{PendingSession, Session};
 use crate::vr_remote::Remote;
-use crate::vr_settings::{Loader, Showing, VrState, VrStatus};
-use std::sync::atomic::{AtomicU64, Ordering};
+use crate::vr_settings::{Loader, SLOW_OPEN_MS, Showing, VrState, VrStatus};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::caps::Caps;
-use strobe_gfx::gl::xr::{Frame, Step, XrOutput};
+use strobe_gfx::gl::xr::{self, Frame, Prepared, Step, XrOutput};
 use strobe_gfx::gl::{Gl, Texture};
 use strobe_gfx::vr::{Mode, Origin, Overlay, Placement, Shape, Surround};
 use strobe_gfx::vr_label::Label;
@@ -99,6 +110,65 @@ fn retry_after(failures: u32) -> Duration {
 /// How far ahead the controllers' label hangs, and how wide it is, in metres.
 const LABEL_DISTANCE: f32 = 1.3;
 const LABEL_WIDTH: f32 = 0.62;
+
+/// Whether an opening thread is running: one attempt is ever out, even after
+/// the [`Vr`] that began it was dropped, so a new one never starts a second
+/// instance beside it.
+static OPENING: AtomicBool = AtomicBool::new(false);
+
+/// The answer of work running on a thread of its own, polled by the frame
+/// loop. Dropping it abandons the work: the answer, when it comes, is
+/// dropped on the work's own thread.
+struct Pending<T> {
+    answer: Receiver<Result<T, String>>,
+}
+
+/// What polling a [`Pending`] found.
+enum Poll<T> {
+    /// Not finished.
+    Waiting,
+    /// Finished.
+    Ready(Result<T, String>),
+    /// The thread ended without an answer.
+    Lost,
+}
+
+impl<T: Send + 'static> Pending<T> {
+    /// Starts `work` on a new thread, unless `running` says one already is
+    /// (then `None`). `running` is set until the work and the dropping of an
+    /// unwanted answer are done.
+    fn start(
+        running: &'static AtomicBool,
+        work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Option<Self> {
+        if running.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let (sender, answer) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("strobe-vr-open".to_string())
+            .spawn(move || {
+                // A send to a dropped receiver gives the answer back, and
+                // it is dropped here, not on the frame thread.
+                let _ = sender.send(work());
+                running.store(false, Ordering::Release);
+            });
+        if let Err(error) = spawned {
+            log::warn!("VR: the opening thread would not start: {error}");
+            running.store(false, Ordering::Release);
+        }
+        Some(Self { answer })
+    }
+
+    /// The answer, if it is in.
+    fn poll(&self) -> Poll<T> {
+        match self.answer.try_recv() {
+            Ok(result) => Poll::Ready(result),
+            Err(TryRecvError::Empty) => Poll::Waiting,
+            Err(TryRecvError::Disconnected) => Poll::Lost,
+        }
+    }
+}
 
 /// Immersive mode's per-eye copies of the live scene.
 struct Eyes {
@@ -201,6 +271,8 @@ pub(crate) struct Vr {
     /// Which change of [`Self::status`] this is: a number nothing else has
     /// held, so the app copies the status only when it moved.
     revision: u64,
+    /// The runtime's answer, on its way from the opening thread.
+    pending: Option<Pending<Prepared>>,
     /// Settings turned VR off: the next frame ends the session on the
     /// render thread, with the context current, and [`Self::stopped`] says
     /// when it is done.
@@ -265,6 +337,7 @@ impl Vr {
                 showing: Showing::Nothing,
             },
             revision: REVISIONS.fetch_add(1, Ordering::Relaxed),
+            pending: None,
             stopping: false,
             stopped: false,
         })
@@ -277,6 +350,8 @@ impl Vr {
     pub(crate) fn apply(&mut self, live: &VrPref) {
         let Some(mode) = live.mode.mode() else {
             self.stopping = true;
+            // Abandon an attempt still out.
+            self.pending = None;
             return;
         };
         self.stopping = false;
@@ -320,6 +395,21 @@ impl Vr {
     /// drops this and says nothing more.
     pub(crate) fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Whether to begin asking the runtime for a headset now: none is open
+    /// or being asked for (here, or by an attempt this `Vr` abandoned), the
+    /// runtime has not ended a session, the failures are under the limit and
+    /// the wait since the last one is over.
+    fn attempt_due(&self, has_output: bool, now: Instant) -> bool {
+        !has_output
+            && self.pending.is_none()
+            && !OPENING.load(Ordering::Acquire)
+            && !self.ended
+            && self.failures < MAX_FAILURES
+            && self
+                .failed_at
+                .is_none_or(|at| now.duration_since(at) >= retry_after(self.failures))
     }
 
     /// Records a new connection state, if it is one.
@@ -402,6 +492,9 @@ impl Vr {
 
     /// The context was rebuilt: open VR again on the new one at once.
     pub(crate) fn context_changed(&mut self) {
+        // An attempt for the old context is abandoned; the new one waits
+        // until it is done.
+        self.pending = None;
         self.failed_at = None;
         self.failures = 0;
         self.pacing = false;
@@ -442,27 +535,39 @@ impl Vr {
             log::info!("VR: turned off in Settings; the session is closed");
             return before;
         }
-        if gpu.output.is_none()
-            && !self.ended
-            && self.failures < MAX_FAILURES
-            && self
-                .failed_at
-                .is_none_or(|at| now.duration_since(at) >= retry_after(self.failures))
-        {
-            match open(gpu, gl, caps) {
-                Ok(()) => {
-                    self.failed_at = None;
-                    self.failures = 0;
-                    // A new outage is said again.
-                    self.reported = false;
-                    if let Some(output) = gpu.output.as_ref() {
-                        self.set_state(VrState::Open {
-                            headset: output.summary().to_string(),
-                            running: false,
-                        });
-                    }
+        if self.attempt_due(gpu.output.is_some(), now) {
+            match start(gpu, gl, caps) {
+                Ok(pending) => {
+                    self.pending = Some(pending);
+                    self.set_state(VrState::Looking);
                 }
                 Err(error) => self.failed(&error, now),
+            }
+        }
+        if let Some(pending) = self.pending.as_ref() {
+            let answer = match pending.poll() {
+                Poll::Waiting => None,
+                Poll::Ready(result) => Some(result),
+                Poll::Lost => Some(Err("the thread opening the headset ended".to_string())),
+            };
+            if let Some(result) = answer {
+                self.pending = None;
+                match result.and_then(|prepared| finish(gpu, gl, prepared)) {
+                    Ok(took) => {
+                        self.failed_at = None;
+                        self.failures = 0;
+                        // A new outage is said again.
+                        self.reported = false;
+                        if let Some(output) = gpu.output.as_ref() {
+                            self.set_state(VrState::Open {
+                                headset: output.summary().to_string(),
+                                running: false,
+                                took_ms: u32::try_from(took.as_millis()).unwrap_or(u32::MAX),
+                            });
+                        }
+                    }
+                    Err(error) => self.failed(&error, now),
+                }
             }
         }
         let live = picture.live.filter(|_| self.immersive());
@@ -545,17 +650,22 @@ impl Vr {
             }
         }
         self.pacing = output.as_ref().is_some_and(XrOutput::running);
-        let rerun = if let VrState::Open { headset, running } = &self.status.state
+        let rerun = if let VrState::Open {
+            headset,
+            running,
+            took_ms,
+        } = &self.status.state
             && *running != self.pacing
         {
-            Some(headset.clone())
+            Some((headset.clone(), *took_ms))
         } else {
             None
         };
-        if let Some(headset) = rerun {
+        if let Some((headset, took_ms)) = rerun {
             self.set_state(VrState::Open {
                 headset,
                 running: self.pacing,
+                took_ms,
             });
         }
         let showing = self.showing_now(gpu, &picture, live.map(Session::id));
@@ -783,18 +893,38 @@ fn flat(live: &Session) -> Eyes {
     }
 }
 
-/// Compiles the eye program if this context has none yet, then opens a
-/// session on the current context.
-fn open(gpu: &mut VrGpu, gl: &Gl, caps: &Caps) -> Result<(), String> {
+/// Compiles the eye program if this context has none yet, then starts
+/// asking the runtime for a headset on a thread of its own. Only the checks
+/// that need the context are made here; nothing blocks.
+fn start(gpu: &mut VrGpu, gl: &Gl, caps: &Caps) -> Result<Pending<Prepared>, String> {
+    xr::context_check(gl)?;
     // The program first, once per context: it is ours and testable, and a
     // failure here says so without the runtime in the way.
     if gpu.surround.is_none() {
         gpu.surround = Some(Surround::new(gl, caps)?);
     }
-    let output = XrOutput::open(gl)?;
-    log::info!("VR: opened {}", output.summary());
+    Pending::start(&OPENING, xr::prepare)
+        .ok_or_else(|| "an earlier try at the headset is still running".to_string())
+}
+
+/// Makes the session and the eyes' swapchains from what the runtime said,
+/// on the render thread with the context current. Timed: it is the part
+/// that still holds the picture still, and it is logged and shown when slow.
+fn finish(gpu: &mut VrGpu, gl: &Gl, prepared: Prepared) -> Result<Duration, String> {
+    let began = Instant::now();
+    let output = XrOutput::open(gl, prepared)?;
+    let took = began.elapsed();
+    if took.as_millis() >= u128::from(SLOW_OPEN_MS) {
+        log::warn!(
+            "VR: opened {} in {} ms on the render thread; the picture paused that long",
+            output.summary(),
+            took.as_millis()
+        );
+    } else {
+        log::info!("VR: opened {} in {} ms", output.summary(), took.as_millis());
+    }
     gpu.output = Some(output);
-    Ok(())
+    Ok(took)
 }
 
 #[cfg(test)]
@@ -802,6 +932,190 @@ mod tests {
     use super::*;
 
     use crate::prefs::VrChoice;
+
+    use std::sync::atomic::AtomicUsize;
+    use std::thread::ThreadId;
+
+    /// Waits up to two seconds for `flag` to clear.
+    fn cleared(flag: &AtomicBool) -> bool {
+        let until = Instant::now() + Duration::from_secs(2);
+        while flag.load(Ordering::Acquire) {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    #[test]
+    fn a_slow_open_never_holds_the_frame_loop_and_then_answers() -> Result<(), String> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let pending = Pending::start(&RUNNING, || {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(7_u32)
+        })
+        .ok_or("the first start is refused")?;
+        let began = Instant::now();
+        let mut frames = 0_u32;
+        let answer = loop {
+            let frame = Instant::now();
+            match pending.poll() {
+                Poll::Waiting => frames += 1,
+                Poll::Ready(result) => break result,
+                Poll::Lost => return Err("the thread was lost".to_string()),
+            }
+            if frame.elapsed() > Duration::from_millis(50) {
+                return Err("a poll held the frame".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            if began.elapsed() > Duration::from_secs(5) {
+                return Err("no answer in 5 s".to_string());
+            }
+        };
+        assert!(frames >= 10, "frames kept going while it ran: {frames}");
+        assert_eq!(answer, Ok(7), "then the answer came");
+        assert!(cleared(&RUNNING), "and the attempt is no longer out");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_open_answers_with_its_reason_and_one_attempt_is_out_at_a_time() -> Result<(), String>
+    {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let pending = Pending::<u32>::start(&RUNNING, || {
+            std::thread::sleep(Duration::from_millis(150));
+            Err("no headset found".to_string())
+        })
+        .ok_or("the first start is refused")?;
+        assert!(
+            Pending::<u32>::start(&RUNNING, || Ok(1)).is_none(),
+            "a second attempt is refused while one is out"
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            match pending.poll() {
+                Poll::Waiting if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Poll::Waiting => return Err("no answer".to_string()),
+                Poll::Ready(result) => break result,
+                Poll::Lost => return Err("lost".to_string()),
+            }
+        };
+        assert_eq!(result, Err("no headset found".to_string()), "the reason");
+        assert!(cleared(&RUNNING), "free again");
+        Ok(())
+    }
+
+    /// An answer that notes the thread it is dropped on.
+    struct Noting {
+        dropped_on: &'static std::sync::Mutex<Option<ThreadId>>,
+        drops: &'static AtomicUsize,
+    }
+
+    impl Drop for Noting {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+            if let Ok(mut slot) = self.dropped_on.lock() {
+                *slot = Some(std::thread::current().id());
+            }
+        }
+    }
+
+    #[test]
+    fn an_abandoned_attempt_is_dropped_off_the_frame_thread_and_blocks_a_new_one()
+    -> Result<(), String> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        static DROPPED_ON: std::sync::Mutex<Option<ThreadId>> = std::sync::Mutex::new(None);
+        static DROPS: AtomicUsize = AtomicUsize::new(0);
+        let pending = Pending::start(&RUNNING, || {
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(Noting {
+                dropped_on: &DROPPED_ON,
+                drops: &DROPS,
+            })
+        })
+        .ok_or("the first start is refused")?;
+        // Turned off (or the context rebuilt, or Strobe quit) meanwhile.
+        drop(pending);
+        assert!(
+            Pending::<u32>::start(&RUNNING, || Ok(1)).is_none(),
+            "no second attempt while the abandoned one is out"
+        );
+        assert!(
+            cleared(&RUNNING),
+            "the abandoned attempt finishes by itself"
+        );
+        assert_eq!(DROPS.load(Ordering::SeqCst), 1, "its answer was dropped");
+        let on = DROPPED_ON.lock().map_err(|e| e.to_string())?;
+        assert!(
+            on.is_some_and(|id| id != std::thread::current().id()),
+            "and not on the thread that abandoned it: {on:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn turning_off_or_a_rebuilt_context_abandons_the_attempt_and_one_out_blocks_another()
+    -> Result<(), String> {
+        static OUT_A: AtomicBool = AtomicBool::new(false);
+        static OUT_B: AtomicBool = AtomicBool::new(false);
+        let slow = |flag: &'static AtomicBool| {
+            Pending::<Prepared>::start(flag, || {
+                std::thread::sleep(Duration::from_millis(100));
+                Err("no headset".to_string())
+            })
+        };
+        let mut vr = on(VrChoice::Screen)?;
+        let now = Instant::now();
+        assert!(vr.attempt_due(false, now), "a fresh Vr is due to try");
+        assert!(!vr.attempt_due(true, now), "not with a session open");
+        vr.pending = slow(&OUT_A);
+        assert!(vr.pending.is_some(), "an attempt is out");
+        assert!(!vr.attempt_due(false, now), "none starts while one is out");
+        vr.apply(&VrPref::default());
+        assert!(vr.pending.is_none(), "off abandons it");
+        assert!(vr.stopping, "and stops");
+        let mut vr = on(VrChoice::Screen)?;
+        vr.pending = slow(&OUT_B);
+        vr.context_changed();
+        assert!(vr.pending.is_none(), "a rebuilt context abandons it");
+        assert!(cleared(&OUT_A) && cleared(&OUT_B), "both finish alone");
+        Ok(())
+    }
+
+    #[test]
+    fn looking_while_an_attempt_runs_and_the_retry_rules_still_hold() -> Result<(), String> {
+        let mut vr = on(VrChoice::Screen)?;
+        let now = Instant::now();
+        vr.failed("no headset found", now);
+        assert!(
+            !vr.attempt_due(false, now + Duration::from_secs(5)),
+            "not before the wait is over"
+        );
+        assert!(vr.attempt_due(false, now + RETRY), "after the first wait");
+        for _ in 0..4 {
+            vr.failed("no headset found", now);
+        }
+        assert!(
+            !vr.attempt_due(false, now + RETRY_CAP * 2),
+            "never after the limit"
+        );
+        vr.ended = true;
+        vr.failures = 0;
+        assert!(
+            !vr.attempt_due(false, now + RETRY_CAP),
+            "never after an end"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_opening_state_crosses_threads() {
+        fn is_send<T: Send>() {}
+        is_send::<Pending<Prepared>>();
+    }
 
     fn on(mode: VrChoice) -> Result<Vr, String> {
         Vr::from_live(&VrPref {

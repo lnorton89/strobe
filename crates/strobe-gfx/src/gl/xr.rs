@@ -311,84 +311,149 @@ fn said(what: &str, error: xr::sys::Result) -> String {
     format!("OpenXR {what}: {error}")
 }
 
-impl XrOutput {
-    /// Loads the OpenXR runtime and opens a session on `gl`'s context, which
-    /// must be native (WGL) OpenGL, current on this thread.
-    pub fn open(gl: &Gl) -> Result<Self, String> {
-        if gl.is_embedded() {
-            return Err(
-                "VR needs native OpenGL: ANGLE's GLES has no OpenXR binding. \
-                        Start with --gl native."
-                    .to_string(),
-            );
-        }
-        let entry = load_entry()?;
-        let available = entry
-            .enumerate_extensions()
-            .map_err(|e| said("listing the runtime's extensions", e))?;
-        if !available.khr_opengl_enable {
-            return Err(
-                "the OpenXR runtime has no OpenGL support (XR_KHR_opengl_enable); \
-                        SteamVR has it"
-                    .to_string(),
-            );
-        }
-        let mut wanted = xr::ExtensionSet::default();
-        wanted.khr_opengl_enable = true;
-        let instance = entry
-            .create_instance(
-                &xr::ApplicationInfo {
-                    application_name: "Strobe",
-                    application_version: 0,
-                    engine_name: "Strobe",
-                    engine_version: 0,
-                    api_version: xr::Version::new(1, 0, 0),
-                },
-                &wanted,
-                &[],
-                &(),
-            )
-            .map_err(|e| said("starting", e))?;
-        let runtime = instance
-            .properties()
-            .map(|p| format!("{} {}", p.runtime_name, p.runtime_version))
-            .unwrap_or_else(|_| "an unnamed runtime".to_string());
-        let system = instance
-            .system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)
-            .map_err(|e| {
-                format!(
-                    "no headset found through {runtime} ({e}): is it connected, and is \
-                     SteamVR running?"
-                )
-            })?;
-        let headset = instance
-            .system_properties(system)
-            .map(|p| p.system_name)
-            .unwrap_or_else(|_| "a headset".to_string());
-        // The binding requires this call before a session is made.
-        let requirements = instance
-            .graphics_requirements::<xr::OpenGL>(system)
-            .map_err(|e| said("asking the OpenGL requirements", e))?;
-        log::info!(
-            "VR: {runtime}, {headset}; it takes OpenGL {} to {}",
-            requirements.min_api_version_supported,
-            requirements.max_api_version_supported
+/// Everything about opening a headset that needs no GL context: the loader,
+/// the runtime's instance, the headset's system and its views. Made by
+/// [`prepare`], which can take seconds (`xrCreateInstance` starts SteamVR when
+/// it is not running), on a thread of its own; [`XrOutput::open`] then makes
+/// the session on the render thread, where the context is current.
+///
+/// What the OpenXR specification says about threads (section 2.8,
+/// "Multi-Threading"): every OpenXR function may be called from any thread,
+/// and the runtime must cope, except that a handle passed as an
+/// *externally synchronized* parameter (a handle being destroyed, the
+/// instance in `xrPollEvent`, a session in `xrBeginSession`) must not be
+/// used by two threads at once. Nothing here is shared: this value is built
+/// on one thread, moved whole to the render thread, and used by it alone. The
+/// `openxr` crate's `Entry` (a loaded library), `Instance` (a reference-
+/// counted handle) and the view descriptions are `Send`, which
+/// `prepared_can_cross_threads` checks at compile time.
+pub struct Prepared {
+    entry: xr::Entry,
+    instance: xr::Instance,
+    system: xr::SystemId,
+    runtime: String,
+    headset: String,
+    views: Vec<xr::ViewConfigurationView>,
+    blend: xr::EnvironmentBlendMode,
+}
+
+/// Compile-time proof that [`Prepared`] may move between threads.
+#[cfg(test)]
+#[test]
+fn prepared_can_cross_threads() {
+    fn is_send<T: Send>() {}
+    is_send::<Prepared>();
+}
+
+/// Whether `gl` is a context a headset can use, which only the thread that
+/// owns it can answer: native OpenGL, not ANGLE's GLES.
+pub fn context_check(gl: &Gl) -> Result<(), String> {
+    if gl.is_embedded() {
+        return Err(
+            "VR needs native OpenGL: ANGLE's GLES has no OpenXR binding. \
+                    Start with --gl native."
+                .to_string(),
         );
-        let views = instance
-            .enumerate_view_configuration_views(system, STEREO)
-            .map_err(|e| said("listing the eyes", e))?;
-        if views.len() != 2 {
-            return Err(format!(
-                "{headset} reports {} views; Strobe draws two eyes",
-                views.len()
-            ));
-        }
-        let blend = instance
-            .enumerate_environment_blend_modes(system, STEREO)
-            .map_err(|e| said("listing blend modes", e))?
-            .into_iter()
-            .min_by_key(|mode| u8::from(*mode != xr::EnvironmentBlendMode::OPAQUE))
-            .unwrap_or(xr::EnvironmentBlendMode::OPAQUE);
+    }
+    Ok(())
+}
+
+/// Loads the OpenXR loader and asks the runtime for an instance and a
+/// headset. Blocks, possibly for seconds, and uses no GL: call it from a
+/// thread that is not the render thread.
+pub fn prepare() -> Result<Prepared, String> {
+    let entry = load_entry()?;
+    let available = entry
+        .enumerate_extensions()
+        .map_err(|e| said("listing the runtime's extensions", e))?;
+    if !available.khr_opengl_enable {
+        return Err(
+            "the OpenXR runtime has no OpenGL support (XR_KHR_opengl_enable); \
+                    SteamVR has it"
+                .to_string(),
+        );
+    }
+    let mut wanted = xr::ExtensionSet::default();
+    wanted.khr_opengl_enable = true;
+    let instance = entry
+        .create_instance(
+            &xr::ApplicationInfo {
+                application_name: "Strobe",
+                application_version: 0,
+                engine_name: "Strobe",
+                engine_version: 0,
+                api_version: xr::Version::new(1, 0, 0),
+            },
+            &wanted,
+            &[],
+            &(),
+        )
+        .map_err(|e| said("starting", e))?;
+    let runtime = instance
+        .properties()
+        .map(|p| format!("{} {}", p.runtime_name, p.runtime_version))
+        .unwrap_or_else(|_| "an unnamed runtime".to_string());
+    let system = instance
+        .system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)
+        .map_err(|e| {
+            format!(
+                "no headset found through {runtime} ({e}): is it connected, and is \
+                 SteamVR running?"
+            )
+        })?;
+    let headset = instance
+        .system_properties(system)
+        .map(|p| p.system_name)
+        .unwrap_or_else(|_| "a headset".to_string());
+    // The binding requires this call before a session is made.
+    let requirements = instance
+        .graphics_requirements::<xr::OpenGL>(system)
+        .map_err(|e| said("asking the OpenGL requirements", e))?;
+    log::info!(
+        "VR: {runtime}, {headset}; it takes OpenGL {} to {}",
+        requirements.min_api_version_supported,
+        requirements.max_api_version_supported
+    );
+    let views = instance
+        .enumerate_view_configuration_views(system, STEREO)
+        .map_err(|e| said("listing the eyes", e))?;
+    if views.len() != 2 {
+        return Err(format!(
+            "{headset} reports {} views; Strobe draws two eyes",
+            views.len()
+        ));
+    }
+    let blend = instance
+        .enumerate_environment_blend_modes(system, STEREO)
+        .map_err(|e| said("listing blend modes", e))?
+        .into_iter()
+        .min_by_key(|mode| u8::from(*mode != xr::EnvironmentBlendMode::OPAQUE))
+        .unwrap_or(xr::EnvironmentBlendMode::OPAQUE);
+    Ok(Prepared {
+        entry,
+        instance,
+        system,
+        runtime,
+        headset,
+        views,
+        blend,
+    })
+}
+
+impl XrOutput {
+    /// Opens a session on `gl`'s context, which must be native (WGL) OpenGL,
+    /// current on this thread, with what [`prepare`] found.
+    pub fn open(gl: &Gl, prepared: Prepared) -> Result<Self, String> {
+        context_check(gl)?;
+        let Prepared {
+            entry,
+            instance,
+            system,
+            runtime,
+            headset,
+            views,
+            blend,
+        } = prepared;
         let (dc, glrc) = (current_dc(), current_glrc());
         if dc.is_null() || glrc.is_null() {
             return Err("no WGL context is current, so OpenXR has none to use".to_string());
