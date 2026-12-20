@@ -32,7 +32,7 @@ crates/
 ├── strobe-capture      Webcams for syn_Media: listing, a capture thread with a watchdog and reconnect by name, RGBA conversion (no GL)
 ├── strobe-output       Sharing the finished picture (NDI, Spout): the output frame, BGRA and UYVY packing, the sender seam and its failure policy (no GL)
 ├── strobe-web          The website's /play sandbox: the scene player on a WebGL2 canvas and the audio DSP, as wasm
-└── xtask               `cargo xtask`: CI lanes, changelog, bench, corpus, symbolicate, brand, credits, decisions, rc (a dev tool, not shipped)
+└── xtask               `cargo xtask`: CI lanes, changelog, release-notes, bench, corpus, symbolicate, brand, credits, decisions, rc (a dev tool, not shipped)
 ```
 
 (`vendor/` holds third-party crates carried with a fix of ours, wired in by

@@ -173,7 +173,20 @@ jobs:
             echo "Release $TAG is an unpublished draft; resuming it."
             exit 0
           fi
-          # The notes are this release's section of CHANGELOG.md, which
+          # The body is the finished notes file, docs/release-notes/<tag>.md
+          # (D997): written from .github/release-notes-template.md, checked
+          # by `cargo xtask release-notes --check` in CI before the tag
+          # existed, with the changelog section inside "Every change". A
+          # tag cut without it falls back to the changelog section below,
+          # with a warning.
+          notes_file="docs/release-notes/${TAG}.md"
+          if [ -s "$notes_file" ] && grep -q '<!-- STROBE-CHECKSUMS -->' "$notes_file" \
+             && ! grep -q '{{WRITE}}' "$notes_file"; then
+            gh release create "$TAG" --draft --title "strobe $TAG" --notes-file "$notes_file"
+            exit 0
+          fi
+          echo "::warning::No finished $notes_file; using the changelog section as the body."
+          # The fallback is this release's section of CHANGELOG.md, which
           # `cargo xtask changelog --release` wrote before the tag existed,
           # so the page says exactly what the changelog in the tagged tree
           # says. GitHub's generated notes are the fallback for a tag cut
@@ -447,6 +460,22 @@ jobs:
           # splitting of the list, SC2046).
           mapfile -t files < <(find . -type f)
           gh release upload "$TAG" "${files[@]}" --clobber
+          cd ..
+          # The notes carry a marker where the file hashes go: fill it from
+          # the .sha256 files just uploaded (D997). A body without the
+          # marker (the changelog fallback) is left as it is.
+          gh release view "$TAG" --json body --jq .body > body.md
+          if grep -q '<!-- STROBE-CHECKSUMS -->' body.md; then
+            {
+              echo '```'
+              cat dist/*.sha256
+              echo '```'
+            } > sums.md
+            awk 'FNR == NR { sums = sums $0 "\n"; next }
+                 $0 == "<!-- STROBE-CHECKSUMS -->" { printf "%s", sums; next }
+                 { print }' sums.md body.md > body-final.md
+            gh release edit "$TAG" --notes-file body-final.md
+          fi
           {
             echo "### $TAG is staged as a draft"
             echo
