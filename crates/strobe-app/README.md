@@ -150,6 +150,7 @@ Flags (from the clap `Cli`):
 | `--listen`, `--listen-port <n>` | off, `47811` | Accept shaders from the "Send to Strobe" userscript on 127.0.0.1 (the Import panel's switch does the same; the panel shows the token). |
 | `--no-texture-download` | off | Do not download textures on import; they read black and are listed in `images/pending-assets.json`. |
 | `--diagnose` | off | Print a machine/build/GL/audio report, save it beside the logs, exit. On Windows it also checks the ANGLE DLLs against the pin and names the ANGLE that loads (D544). |
+| `--check-for-updates` | off | Ask GitHub once whether a newer release exists, print one line, exit. Strobe never checks by itself, at launch or in the background (D934, D1001).
 | `--list-cameras`, `--list-spout`, `--list-ndi` | off | Print the cameras, Spout senders or NDI sources this machine finds, by the names `--media "camera:<name>"`, `"spout:<name>"` or `"ndi:<name>"` takes; then exit (D528, D575). |
 | `--open-pane <list>` | saved layout | Open panes at launch, comma separated: `browser`, `controls`, `import`, `playlist`, `editor`, `map`, `inspector` (the side panel), `diagnostics`, `settings`, or `settings:<page>`. |
 | `--no-panes` | off | Close every pane first: the main view is then the large preview. |

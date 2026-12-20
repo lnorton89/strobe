@@ -47,14 +47,14 @@
 //! being published. The render loop never learns the difference except
 //! through [`super::Capture::status`].
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
-use super::device::{self, DeviceChoice, Opened};
+use super::device::{DeviceChoice, Opened};
 use super::watchdog::{STALL_AFTER, Watch, Watchdog};
 use super::{CaptureError, CaptureState, CaptureStatus, Controls};
 use crate::analyzer::Analyzer;
@@ -146,6 +146,7 @@ impl Shared {
 /// set the worker exits after a failed first attempt.
 pub(crate) fn run(
     shared: &Arc<Shared>,
+    mut open: impl FnMut(&DeviceChoice, &Arc<AtomicU32>) -> Result<Opened, CaptureError>,
     mut choice: DeviceChoice,
     layout: Layout,
     strict: bool,
@@ -234,9 +235,8 @@ pub(crate) fn run(
             // defeating the quick-failure backoff. The rest of the pass
             // (the watchdog, the retry timer, the analyser's step) runs
             // from that instant too, never from before the stream existed.
-            let (outcome, returned) = timed(Instant::now, || {
-                device::open(&choice, &shared.controls.channels)
-            });
+            let (outcome, returned) =
+                timed(Instant::now, || open(&choice, &shared.controls.channels));
             now = returned;
             match outcome {
                 Ok(opened) => {

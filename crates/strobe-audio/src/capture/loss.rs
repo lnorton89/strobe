@@ -1,0 +1,380 @@
+// ============================================================================
+// Module:       strobe_audio::capture::loss
+// Description:  A capture device that goes away and comes back, injected
+//               into the real worker: removal with an error, a silent
+//               stall, a device that fails the moment it opens, a switch
+//               while nothing is open, and an open that blocks.
+//
+// Dependencies: rtrb, anyhow; crate::capture
+// ============================================================================
+
+//! Device loss and return, proved without touching a real audio device
+//! (backlog R-01).
+//!
+//! The worker is the real one, with the real state machine, backoff and
+//! stall watchdog. Only the way a device is opened is replaced: [`Bus`] is
+//! a pretend sound card the test plugs in and pulls out, and a feeder
+//! thread plays the audio callback, pushing a 60 Hz tone into the ring
+//! while the card delivers. What stays unproved here is a real driver's
+//! behaviour when a USB device is removed; that needs one (`hardware/`).
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use rtrb::{Producer, RingBuffer};
+
+use super::device::Opened;
+use super::{Capture, CaptureConfig, CaptureError, CaptureState, DeviceChoice};
+
+/// Samples per feeder tick: 10 ms at 48 kHz.
+const TICK_SAMPLES: usize = 480;
+
+/// The pretend sound card.
+#[derive(Default)]
+struct Card {
+    /// Whether the device is plugged in: an open succeeds only then.
+    present: bool,
+    /// Whether the callback delivers buffers.
+    delivering: bool,
+    /// Whether every open hands back a stream that is already failed.
+    fails_on_open: bool,
+    /// How long an open blocks.
+    open_takes: Duration,
+    /// The only device id that exists, when set; any other is not found.
+    only: Option<String>,
+    /// The open stream's ring and its failure flag.
+    producer: Option<Producer<f32>>,
+    failed: Option<Arc<AtomicBool>>,
+    /// Opens attempted, successful or not.
+    attempts: u32,
+    /// Opens that succeeded.
+    opened: u32,
+}
+
+/// A pretend sound card and the thread that plays its callback.
+struct Bus {
+    card: Arc<Mutex<Card>>,
+    stop: Arc<AtomicBool>,
+    feeder: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Bus {
+    fn new(card: Card) -> Self {
+        let card = Arc::new(Mutex::new(card));
+        let stop = Arc::new(AtomicBool::new(false));
+        let feeder = {
+            let card = Arc::clone(&card);
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut n: u64 = 0;
+                while !stop.load(Ordering::Acquire) {
+                    {
+                        let mut card = card.lock().unwrap_or_else(PoisonError::into_inner);
+                        let delivering = card.delivering;
+                        if let (true, Some(producer)) = (delivering, card.producer.as_mut()) {
+                            for _ in 0..TICK_SAMPLES {
+                                let phase = (n % 48_000) as f32 / 48_000.0;
+                                n += 1;
+                                let sample = 0.5 * (std::f32::consts::TAU * 60.0 * phase).sin();
+                                if producer.push(sample).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        Self {
+            card,
+            stop,
+            feeder: Some(feeder),
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Card) -> T) -> T {
+        f(&mut self.card.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The opener the worker calls instead of the real one.
+    fn opener(
+        &self,
+    ) -> impl FnMut(&DeviceChoice, &Arc<AtomicU32>) -> Result<Opened, CaptureError> + Send + 'static
+    {
+        let card = Arc::clone(&self.card);
+        move |choice, _pick| {
+            let takes = {
+                let mut card = card.lock().unwrap_or_else(PoisonError::into_inner);
+                card.attempts += 1;
+                card.open_takes
+            };
+            std::thread::sleep(takes);
+            let mut card = card.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(only) = card.only.as_ref() {
+                let wanted = match choice {
+                    DeviceChoice::ById(id) => id.as_str(),
+                    DeviceChoice::DefaultInput | DeviceChoice::DefaultLoopback => "",
+                };
+                if only != wanted {
+                    return Err(CaptureError::DeviceNotFound(wanted.to_owned()));
+                }
+            }
+            if !card.present {
+                return Err(CaptureError::NoDevice);
+            }
+            let (producer, consumer) = RingBuffer::<f32>::new(48_000);
+            let failed = Arc::new(AtomicBool::new(card.fails_on_open));
+            card.producer = Some(producer);
+            card.failed = Some(Arc::clone(&failed));
+            card.opened += 1;
+            Ok(Opened {
+                _stream: None,
+                consumer,
+                failed,
+                glitches: Arc::new(AtomicU64::new(0)),
+                sample_rate: 48_000,
+                name: "Pretend USB input".to_owned(),
+                loopback: false,
+            })
+        }
+    }
+
+    /// Pulls the device out with an error, as a stream that reports it.
+    fn unplug_with_error(&self) {
+        self.with(|card| {
+            card.present = false;
+            card.delivering = false;
+            if let Some(failed) = card.failed.take() {
+                failed.store(true, Ordering::Release);
+            }
+            card.producer = None;
+        });
+    }
+
+    /// Pulls the device out with no error and no more callbacks (WASAPI's
+    /// unplugged USB microphone).
+    fn unplug_silently(&self) {
+        self.with(|card| card.delivering = false);
+    }
+
+    fn plug_in(&self) {
+        self.with(|card| {
+            card.present = true;
+            card.delivering = true;
+        });
+    }
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(feeder) = self.feeder.take() {
+            // A panicked feeder has nothing left to clean up, and the test already failed.
+            let _ = feeder.join();
+        }
+    }
+}
+
+fn start(bus: &Bus) -> Result<Capture> {
+    Capture::spawn_with(CaptureConfig::default(), false, bus.opener())
+        .map_err(|e| anyhow!("capture did not start: {e}"))
+}
+
+fn plugged() -> Card {
+    Card {
+        present: true,
+        delivering: true,
+        ..Card::default()
+    }
+}
+
+fn wait_until(limit: Duration, what: &str, mut ready: impl FnMut() -> bool) -> Result<Duration> {
+    let begun = Instant::now();
+    while begun.elapsed() < limit {
+        if ready() {
+            return Ok(begun.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(anyhow!("after {limit:?}, still not: {what}"))
+}
+
+fn bass(capture: &Capture) -> f32 {
+    capture.latest().scalar("syn_BassLevel").unwrap_or(0.0)
+}
+
+/// Whether the worker publishes a new frame every pass: holding each one
+/// stops its allocation being reused, so a new pointer is a new frame.
+fn frames_keep_coming(capture: &Capture) -> bool {
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        held.push(capture.latest());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    held.windows(2)
+        .filter(|pair| !Arc::ptr_eq(&pair[0], &pair[1]))
+        .count()
+        >= 6
+}
+
+#[test]
+fn a_device_unplugged_with_an_error_recovers_when_it_returns() -> Result<()> {
+    let bus = Bus::new(plugged());
+    let capture = start(&bus)?;
+    wait_until(Duration::from_secs(3), "live and hearing the tone", || {
+        capture.state() == CaptureState::Running && bass(&capture) > 0.3
+    })?;
+    let heard = bass(&capture);
+
+    bus.unplug_with_error();
+    wait_until(Duration::from_secs(2), "no longer Running", || {
+        capture.state() != CaptureState::Running
+    })?;
+    let attempts_at_removal = bus.with(|card| card.attempts);
+    // Four seconds with the device gone: the retry is the 2 s period, never
+    // a loop, the frames keep coming, and the levels fall away.
+    std::thread::sleep(Duration::from_secs(4));
+    let retries = bus.with(|card| card.attempts) - attempts_at_removal;
+    assert!(
+        (1..=4).contains(&retries),
+        "a missing device is retried every two seconds, not in a loop: {retries} opens in 4 s"
+    );
+    assert_eq!(
+        capture.state(),
+        CaptureState::SilentFallback,
+        "the app is told there is no input"
+    );
+    let status = capture.status();
+    assert!(
+        status.device.is_none() && status.last_error.is_some(),
+        "the status says why: {status:?}"
+    );
+    assert!(
+        frames_keep_coming(&capture),
+        "frames kept being published while nothing was open"
+    );
+    assert!(
+        bass(&capture) < heard * 0.5,
+        "levels decayed to silence: {} from {heard}",
+        bass(&capture)
+    );
+
+    bus.plug_in();
+    let back = wait_until(
+        Duration::from_secs(4),
+        "Running again and hearing it",
+        || capture.state() == CaptureState::Running && bass(&capture) > 0.3,
+    )?;
+    assert!(
+        back <= Duration::from_millis(3_200),
+        "the next retry found it: {back:?}"
+    );
+    let status = capture.status();
+    assert!(
+        status.device.as_deref() == Some("Pretend USB input") && status.last_error.is_none(),
+        "the status names the device again: {status:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_device_that_stops_without_an_error_is_noticed_and_reopened() -> Result<()> {
+    let bus = Bus::new(plugged());
+    let capture = start(&bus)?;
+    wait_until(Duration::from_secs(3), "live", || {
+        capture.state() == CaptureState::Running && bass(&capture) > 0.3
+    })?;
+
+    bus.unplug_silently();
+    wait_until(
+        Duration::from_secs(7),
+        "the watchdog calls it a stall",
+        || capture.state() == CaptureState::SilentFallback,
+    )?;
+    wait_until(Duration::from_secs(3), "it is reopened", || {
+        bus.with(|card| card.opened) >= 2
+    })?;
+    assert_eq!(
+        capture.state(),
+        CaptureState::SilentFallback,
+        "a reopened stream that stays mute does not read as live"
+    );
+
+    bus.plug_in();
+    wait_until(
+        Duration::from_secs(8),
+        "delivering again, so Running",
+        || capture.state() == CaptureState::Running && bass(&capture) > 0.3,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_device_that_fails_the_moment_it_opens_is_not_a_reopen_loop() -> Result<()> {
+    let bus = Bus::new(Card {
+        fails_on_open: true,
+        ..plugged()
+    });
+    let capture = start(&bus)?;
+    std::thread::sleep(Duration::from_secs(4));
+    let opened = bus.with(|card| card.opened);
+    // At once, then 100, 200, 400, 800 and 1600 ms: about six in four
+    // seconds. The loop D266 fixed made seventy a second.
+    assert!(
+        (2..=8).contains(&opened),
+        "{opened} reopens in 4 s: it backs off"
+    );
+    assert!(
+        frames_keep_coming(&capture),
+        "frames are published all the while"
+    );
+    Ok(())
+}
+
+#[test]
+fn choosing_another_device_while_none_is_open_opens_it_without_a_restart() -> Result<()> {
+    let bus = Bus::new(Card {
+        only: Some("usb-2".to_owned()),
+        ..plugged()
+    });
+    let capture = start(&bus)?;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        capture.state(),
+        CaptureState::SilentFallback,
+        "the default is not the device that exists"
+    );
+    capture.select_device(DeviceChoice::ById("usb-2".to_owned()));
+    wait_until(Duration::from_secs(2), "the chosen device is live", || {
+        capture.state() == CaptureState::Running && bass(&capture) > 0.3
+    })?;
+    Ok(())
+}
+
+#[test]
+fn an_open_that_blocks_never_blocks_the_render_thread() -> Result<()> {
+    let bus = Bus::new(Card {
+        open_takes: Duration::from_millis(600),
+        ..plugged()
+    });
+    let capture = start(&bus)?;
+    bus.unplug_with_error();
+    bus.plug_in();
+    let mut worst = Duration::ZERO;
+    let begun = Instant::now();
+    while begun.elapsed() < Duration::from_millis(1_500) {
+        let before = Instant::now();
+        let frame = capture.latest();
+        std::hint::black_box((capture.state(), frame.scalar("syn_Time")));
+        worst = worst.max(before.elapsed());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        worst < Duration::from_millis(20),
+        "reading the frame took {worst:?} while a device open blocked"
+    );
+    Ok(())
+}
