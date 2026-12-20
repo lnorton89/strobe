@@ -1504,6 +1504,22 @@ it stays on frame 0 with set-up near zero, it is not ours to queue (a clock
 state change: the spikes came with the 1.33 ms steady median, the slower GPU
 clock). RX 580: set-up is 0.6 to 15 ms with `glFinish` after it 0.0 ms.
 
+### Is the decode the 500 ms? (G-10)
+
+The T480 still stalled on frame 0 (478 to 516 ms in `glFinish`, nothing
+staged, set-up clean) in 6 of 20 native load passes and never on ANGLE. The
+lead hypothesis is that the decoder, started right after `begin`, starves the
+driver's worker thread on a 4-core laptop. Checked: nothing here is
+multi-threaded (`Cargo.lock` has no `rayon`; the `image` crate's JPEG and PNG
+decoders and the mip cut run on the one decoder thread). Two switches test it:
+`--decode-low-priority` runs the decoder at below-normal Windows thread
+priority (`strobe_diag::threads::lower_current_priority`, one unsafe leaf in
+`native.rs`; the app now does this for every scene's decoder), and
+`--decode-delay N` makes the decoder wait N frames before it starts. If the
+frame-0 stall moves with the delay, the decode causes it; if low priority
+removes it, the cause is CPU contention; if neither changes it, it is not the
+decoder and the stall is the driver's own.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

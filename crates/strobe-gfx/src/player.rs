@@ -2149,6 +2149,29 @@ fn decode_pictures(dir: &Path, def: &SceneDef) -> Pictures {
     }
 }
 
+/// What the picture-decoding thread does first (G-10): how long to wait and
+/// a function to run on it, both set by a host before it begins a scene.
+/// Process-wide, because the thread is started inside `begin`.
+static DECODE_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DECODE_HOOK: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Makes each scene's picture decoder wait `delay` before it starts, so a
+/// bench can see whether a stall moves with the decode (G-10). Zero by default.
+pub fn set_picture_decode_delay(delay: std::time::Duration) {
+    DECODE_DELAY_MS.store(
+        u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Runs `hook` first thing on each picture-decoding thread, once per thread
+/// (the host passes `strobe_diag::threads::lower_current_priority`, which this
+/// crate may not call itself). The first call sets it; later ones are ignored.
+pub fn set_picture_decode_hook(hook: fn()) {
+    // A second call finds it set; the first hook stands.
+    let _ = DECODE_HOOK.set(hook);
+}
+
 /// Starts [`decode_pictures`] on its own thread when the scene has any
 /// pictures and the platform gives a thread.
 fn spawn_pictures(scene: &SceneFolder) -> Option<std::thread::JoinHandle<Pictures>> {
@@ -2165,7 +2188,16 @@ fn spawn_pictures(scene: &SceneFolder) -> Option<std::thread::JoinHandle<Picture
         let def = scene.def.clone();
         std::thread::Builder::new()
             .name("scene-pictures".to_string())
-            .spawn(move || decode_pictures(&dir, &def))
+            .spawn(move || {
+                if let Some(hook) = DECODE_HOOK.get() {
+                    hook();
+                }
+                let delay = DECODE_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+                if delay > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                decode_pictures(&dir, &def)
+            })
             .ok()
     }
 }

@@ -156,6 +156,15 @@ struct Cli {
     /// comparing a scene's look with Synesthesia's (S9).
     #[arg(long)]
     meta: Option<String>,
+    /// With `--picture-load`: make each scene's picture decoder wait this many
+    /// frames (at 60 Hz) before it starts, to see whether a stall moves with
+    /// the decode (G-10).
+    #[arg(long, value_name = "FRAMES", default_value_t = 0)]
+    decode_delay: u32,
+    /// With `--picture-load`: run the picture decoder at below-normal thread
+    /// priority (Windows), as the app can (G-10).
+    #[arg(long)]
+    decode_low_priority: bool,
     /// Override a scene control for the run, as `name=value` in the
     /// control's own units (a dropdown takes its option index, a colour three
     /// values joined by `:`). Repeatable: `--set steps=0 --set light_taps=0`
@@ -438,6 +447,15 @@ fn run(
         };
     }
     if cli.picture_load {
+        strobe_gfx::set_picture_decode_delay(std::time::Duration::from_micros(
+            u64::from(cli.decode_delay) * 16_667,
+        ));
+        if cli.decode_low_priority {
+            strobe_gfx::set_picture_decode_hook(|| {
+                // Nothing to do if Windows refuses: the decoder just runs at normal priority.
+                let _ = strobe_diag::threads::lower_current_priority();
+            });
+        }
         let (report, passed) = picture::run(gl, caps, context, size, &cli.out)?;
         println!("{report}");
         std::fs::write(cli.out.join("picture-load.md"), &report)?;

@@ -64,7 +64,7 @@ mod fixed;
 pub mod logger;
 #[expect(
     unsafe_code,
-    reason = "the crash handler's unsafe entry point and Windows' power request, each a leaf \
+    reason = "the crash handler's unsafe entry point Windows' power request and a thread's priority, each a leaf \
               (D41, D541, D556)"
 )]
 mod native;
@@ -78,6 +78,7 @@ pub mod restart;
 mod rotate;
 pub mod stall;
 pub mod system;
+pub mod threads;
 mod unexplained;
 
 pub use panic_hook::install_panic_hook;

@@ -164,6 +164,13 @@ fn main() -> ExitCode {
     }
     // 5. Held until `main` returns; dropping it detaches the handler.
     let _crash_capture = strobe_diag::crash::start_monitor();
+    // A scene's pictures are decoded on a thread of their own: below normal
+    // priority, so on an old laptop the decode yields to the frame loop and
+    // the driver's worker threads (G-10).
+    strobe_gfx::set_picture_decode_hook(|| {
+        // Nothing to do if Windows refuses: the decoder just runs at normal priority.
+        let _ = strobe_diag::threads::lower_current_priority();
+    });
     // The renderer says which pass it is drawing, so a crash report has a
     // `pass` line (D811). One relaxed store per pass, nothing allocated.
     strobe_gfx::player::observe_passes(|pass| match pass {

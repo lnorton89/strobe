@@ -61,7 +61,7 @@ pub use gl::window::{
 pub use media::MEDIA_TYPE_IMAGE;
 pub use player::{
     AudioTextures, FrameInputs, Mouse, Options, PICTURE_UPLOAD_BUDGET, PendingPlayer, PlayerError,
-    ScenePlayer, StageEvent,
+    ScenePlayer, StageEvent, set_picture_decode_delay, set_picture_decode_hook,
 };
 pub use post::{Post, PostError};
 pub use testcard::{TestCard, TestCardError};
