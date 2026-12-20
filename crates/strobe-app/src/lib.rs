@@ -127,6 +127,7 @@ pub mod venue;
 mod vr;
 #[cfg(feature = "vr")]
 mod vr_remote;
+pub mod vr_settings;
 pub mod warnings;
 pub mod watch;
 pub mod workspace;

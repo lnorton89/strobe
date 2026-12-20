@@ -15,7 +15,7 @@
 //! from the event loop, so each shape is a unit test rather than something
 //! only a broken scene on a projector would show.
 
-use crate::recovery::{Decision, Rebuild};
+use crate::recovery::{Decision, Job, Rebuild};
 use crate::session::LoadError;
 use std::path::Path;
 use strobe_diag::failure::{Failure, Subsystem};
@@ -167,6 +167,44 @@ pub fn context_lost(rebuild: &Rebuild, before: Backend, scene: Option<&str>) -> 
         .detail("backend", backend_label(before))
         .message(&rebuild.cause)
         .action(rebuild_action(rebuild))
+}
+
+/// The failure record for a context that was lost while a scene was being
+/// prepared (D1060): it names the scene, says what was being done to it and
+/// what follows, so the log reads as the cause and not as the playing
+/// scene's fault.
+pub fn prepare_blamed(
+    scene: &str,
+    job: Job,
+    losses: u32,
+    driver_guilty: bool,
+    quarantined: bool,
+    stopped: bool,
+) -> Failure {
+    Failure::new(Subsystem::Context, "blame")
+        .scene(scene)
+        .detail("while", job.doing())
+        .detail("losses", losses)
+        .detail("driver_blames_it", driver_guilty)
+        .message(format!(
+            "the graphics context was lost while {scene} was being {}, not while a scene was playing",
+            job.doing()
+        ))
+        .detail("quarantined", quarantined)
+        .action(match (quarantined, stopped) {
+            (true, true) => format!(
+                "{scene} is quarantined (a playlist passes it over), and preparing scenes ahead stops for this run"
+            ),
+            (true, false) => format!(
+                "{scene} is quarantined (a playlist passes it over); the prerender carries on after it"
+            ),
+            (false, true) => format!(
+                "{scene} is skipped when preparing ahead, and preparing scenes ahead stops for this run"
+            ),
+            (false, false) => format!(
+                "{scene} is skipped when preparing ahead, and still plays when asked for; the prerender carries on after it"
+            ),
+        })
 }
 
 /// The failure record for a rebuild that worked. It is a record, not an
@@ -468,6 +506,26 @@ mod tests {
         assert!(
             failed.contains("could not be reloaded"),
             "failed:\n{failed}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_loss_while_preparing_names_the_scene_and_says_so() -> Result<()> {
+        let text = prepare_blamed("glow", Job::Prerender, 1, false, false, false).to_string();
+        for needle in [
+            "glow",
+            "was being prepared in the background",
+            "skipped when preparing ahead",
+            "the prerender carries on after it",
+        ] {
+            assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
+        }
+        let stopped = prepare_blamed("glow", Job::Thumbnail, 3, true, true, true).to_string();
+        assert!(
+            stopped.contains("preparing scenes ahead stops for this run")
+                && stopped.contains("rendered for its thumbnail"),
+            "stopped:\n{stopped}"
         );
         Ok(())
     }

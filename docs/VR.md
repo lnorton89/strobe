@@ -159,6 +159,18 @@ Strobe can start before SteamVR: it tries the headset again after
 10 seconds, then waits twice as long each time up to 5 minutes. After five
 failures in a row it stops trying until Strobe is restarted (D857).
 
+### Settings > VR
+
+The same choices are in **Settings > VR**: the mode, the eye resolution, the
+distance, the screen's width and height and the dome's tilt. They apply at
+once, with the headset on, and are saved. The page also says whether
+`openxr_loader.dll` loads, whether a headset was found (and what the runtime
+said when it was not), whether it is in use, and what it is being sent;
+**Try again** opens it again after a failure, a give-up or a closed SteamVR
+without restarting Strobe. A flag below wins for the run it is given in and
+is never saved; the page names the choices a flag holds, and changing one
+there lets go of its flag.
+
 ### Options
 
 | Flag | Default | What it changes |
