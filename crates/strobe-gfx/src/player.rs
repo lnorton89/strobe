@@ -41,8 +41,8 @@ use crate::caps::{Caps, FloatPrecision};
 use crate::gl::{
     CacheLookup, Format, Framebuffer, Gl, LinkFailure, Program, Sampling, Stage, Texture,
     VertexArray,
-    worker::{Outcome, Ticket},
 };
+use crate::helper::{Answer, Ticket};
 use crate::media::Media;
 use crate::readback::FinalPassReader;
 use std::path::Path;
@@ -373,9 +373,9 @@ impl ScenePlayer {
         check_absolute_sizes(&def, texture_limit(caps))?;
 
         let vertex_src = assemble::vertex(caps.dialect);
-        // With a link worker (G-15) the vertex stage is compiled there, with
-        // each program; this thread compiles nothing.
-        let vertex = if gl.has_link_worker() {
+        // With a link helper (G-15) a cache miss is linked in the helper,
+        // vertex stage and all; this thread compiles nothing then.
+        let vertex = if gl.has_link_helper() {
             None
         } else {
             Some(
@@ -2484,10 +2484,11 @@ enum Build {
         program: crate::gl::Program,
         fragment: crate::gl::Shader,
     },
-    /// Handed to the link worker (G-15), with what it takes to build the
-    /// program here instead if the worker stops before it answers.
-    Worker {
+    /// Handed to the link helper (G-15), with what it takes to load the
+    /// binary it stores, or to build the program here if it fails.
+    Helper {
         ticket: Ticket,
+        key: String,
         vertex_source: Rc<str>,
     },
 }
@@ -2498,7 +2499,7 @@ impl Build {
         match self {
             Self::Cached(_) => true,
             Self::Driver { program, .. } => gl.link_finished(program),
-            Self::Worker { ticket, .. } => ticket.is_ready(),
+            Self::Helper { ticket, .. } => ticket.is_ready(),
         }
     }
 }
@@ -2542,13 +2543,20 @@ fn start_program(
             let program = gl.start_link(vertex, &fragment).map_err(refused)?;
             Build::Driver { program, fragment }
         }
-        // A worker that has stopped answers with a ticket that is lost at
-        // once, and the program is built on this thread in `finish`.
-        None => Build::Worker {
-            ticket: gl
-                .submit_link(vertex_source, &source, store_key.is_some())
-                .unwrap_or_else(Ticket::lost),
-            vertex_source: Rc::from(vertex_source),
+        // A helper that is gone answers with a ticket that is lost at once,
+        // and the program is built on this thread in `finish`. Without a
+        // cache key there is nowhere for the helper to put the binary.
+        None => match &store_key {
+            Some(key) => Build::Helper {
+                ticket: gl.submit_link(key, vertex_source, &source),
+                key: key.clone(),
+                vertex_source: Rc::from(vertex_source),
+            },
+            None => {
+                return Err(refused(
+                    "the vertex stage was not built and there is no cache key".to_string(),
+                ));
+            }
         },
     };
     Ok(Started {
@@ -2616,37 +2624,42 @@ fn finish_program(
             }
             program
         }
-        Build::Worker {
+        Build::Helper {
             ticket,
+            key,
             vertex_source,
-        } => match ticket.wait() {
-            Some(Outcome::Linked { program, binary }) => {
-                if let (Some(key), Some(binary)) = (&store_key, &binary) {
-                    gl.store_binary(key, binary);
+        } => {
+            // The helper stored its binary under `key`: loaded here as any
+            // cache hit. Anything else (no answer, a refused binary) is the
+            // helper's trouble, never the scene's: build it here, and only a
+            // failure here is the scene's own.
+            let from_helper = match ticket.wait() {
+                Answer::Stored => match gl.cached_program(&vertex_source, &source) {
+                    CacheLookup::Hit(program) => Some(program),
+                    CacheLookup::Miss(_) | CacheLookup::Off => None,
+                },
+                Answer::Failed => None,
+            };
+            match from_helper {
+                Some(program) => program,
+                None => {
+                    log::warn!(
+                        "link helper gave no program for pass {pass} ({key}); building it on the frame thread"
+                    );
+                    let vertex = gl
+                        .compile(Stage::Vertex, &vertex_source)
+                        .map_err(|log| failed(LinkFailure::Vertex(log)))?;
+                    let fragment = gl
+                        .compile(Stage::Fragment, &source)
+                        .map_err(|log| failed(LinkFailure::Fragment(log)))?;
+                    let program = gl
+                        .link(&vertex, &fragment)
+                        .map_err(|log| failed(LinkFailure::Link(log)))?;
+                    gl.store_program(&key, &program);
+                    program
                 }
-                gl.adopt_program(program)
             }
-            Some(Outcome::Failed(failure)) => return Err(failed(failure)),
-            // Stopped, lost to a reset, or stuck: nothing is known about
-            // the scene, so it is built here, and only a failure here is
-            // its own.
-            Some(Outcome::Lost) | None => {
-                log::warn!("link worker gave no program; building pass {pass} on the frame thread");
-                let vertex = gl
-                    .compile(Stage::Vertex, &vertex_source)
-                    .map_err(|log| failed(LinkFailure::Vertex(log)))?;
-                let fragment = gl
-                    .compile(Stage::Fragment, &source)
-                    .map_err(|log| failed(LinkFailure::Fragment(log)))?;
-                let program = gl
-                    .link(&vertex, &fragment)
-                    .map_err(|log| failed(LinkFailure::Link(log)))?;
-                if let Some(key) = &store_key {
-                    gl.store_program(key, &program);
-                }
-                program
-            }
-        },
+        }
     };
     let loc = |name: &str| gl.uniform_location(&program, name);
 

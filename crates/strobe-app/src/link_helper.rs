@@ -1,0 +1,1096 @@
+// ============================================================================
+// Module:       strobe_app::link_helper
+// Description:  The link helper (G-15, D996): a long-lived child process of
+//               this executable that links scene programs on a context of
+//               its own and stores their binaries in the program cache, so
+//               the show's GL calls never wait behind a driver's link lock.
+//               The framing, the host the app talks to, and the helper's
+//               serve loop.
+//
+// Dependencies: strobe-gfx (the helper trait and ticket, offscreen window
+//               context); serde, postcard; std::process
+// ============================================================================
+
+//! The link helper, both ends (backlog G-15, D996).
+//!
+//! On a driver without `KHR_parallel_shader_compile` the show's own link
+//! stalls every GL call (761 ms for one scene on the T480), and so does a
+//! link on a second thread of the same process: the driver holds a lock
+//! through `glLinkProgram` (measured, D996). A link in **another process**
+//! does not stall the show. So on a program-cache miss the player hands the
+//! sources to [`Host`], which sends them down a pipe to a child of this
+//! executable (`--link-helper`); the child links on its own hidden window's
+//! context, never draws with the program and never presents, and stores the
+//! binary in the cache folder; the frame thread then loads it as an
+//! ordinary cache hit.
+//!
+//! - **Transport:** length-prefixed [`postcard`] frames on the child's
+//!   stdin and stdout. No sockets, so no firewall surface. The frame thread
+//!   only ever touches a channel: a manager thread writes the jobs and a
+//!   reader thread reads the answers.
+//! - **Order:** one job at a time, jobs somebody asked for before the ones
+//!   that only prepare the library, a job whose ticket was dropped skipped.
+//! - **Lifetime:** started on the first job, one at a time, below normal
+//!   priority on Windows. It leaves when its stdin closes (the app quitting
+//!   or dying, crash included), and a reader thread there ends the process at
+//!   once even if the main thread is inside a driver call. The host kills it
+//!   on drop and never waits for it.
+//! - **Failure:** anything but a stored binary (a crash, a hang past
+//!   [`HANG_LIMIT`], a refused link, a different driver) answers
+//!   [`Answer::Failed`] and the scene is built on the frame thread, never
+//!   blamed for the helper. A helper that dies is replaced at most
+//!   [`MAX_RESTARTS`] times in a run, then it is off.
+//! - **Identity:** the helper's first message names its driver, backend and
+//!   dialect; anything but the app's own identity turns the helper off.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use strobe_gfx::helper::{Answer, LinkHelper, Reply, Request, Ticket};
+
+/// The flag that makes the executable a link helper.
+pub const FLAG: &str = "--link-helper";
+
+/// The helper's cache folder argument.
+pub const DIR_FLAG: &str = "--link-helper-dir";
+
+/// The most a helper may be replaced in one run.
+pub const MAX_RESTARTS: u32 = 2;
+
+/// A job in flight this long means a hung driver: the helper is killed and
+/// replaced.
+const HANG_LIMIT: Duration = Duration::from_secs(120);
+
+/// The biggest frame either end accepts, so a damaged length is refused
+/// rather than allocated.
+const MAX_FRAME: usize = 64 * 1024 * 1024;
+
+/// What the app tells the helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Down {
+    /// Link this program and store its binary under `key`.
+    Job {
+        /// Which job, echoed in the answer.
+        id: u64,
+        /// The cache key.
+        key: String,
+        /// The vertex source.
+        vertex: String,
+        /// The fragment source.
+        fragment: String,
+    },
+}
+
+/// What the helper tells the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Up {
+    /// First message: which driver the helper is on.
+    Hello {
+        /// [`identity`] of the helper's context.
+        identity: String,
+    },
+    /// A job is done.
+    Done {
+        /// The job's id.
+        id: u64,
+        /// Whether the binary is stored.
+        stored: bool,
+        /// Why not, for the log.
+        note: String,
+    },
+}
+
+/// The line the app and the helper compare: the driver (and whether it links
+/// on the calling thread) and the dialect. A helper on anything else would
+/// store binaries the app cannot use.
+pub fn identity(driver: &str, dialect: &str) -> String {
+    format!("{driver}|{dialect}")
+}
+
+/// Writes one frame: a little-endian `u32` length, then `message`.
+///
+/// # Errors
+///
+/// A failed write, or a message too big to frame.
+pub fn write_frame<W: Write, T: Serialize>(out: &mut W, message: &T) -> io::Result<()> {
+    let body = postcard::to_stdvec(message).map_err(io::Error::other)?;
+    if body.len() > MAX_FRAME {
+        return Err(io::Error::other("frame too big"));
+    }
+    let length = u32::try_from(body.len()).map_err(io::Error::other)?;
+    out.write_all(&length.to_le_bytes())?;
+    out.write_all(&body)?;
+    out.flush()
+}
+
+/// Reads one frame. `Ok(None)` is a clean end of input at a frame boundary.
+///
+/// # Errors
+///
+/// A truncated frame, a length past [`MAX_FRAME`], or bytes that are not a
+/// message.
+pub fn read_frame<R: Read, T: DeserializeOwned>(input: &mut R) -> io::Result<Option<T>> {
+    let mut length = [0_u8; 4];
+    let mut got = 0;
+    while got < length.len() {
+        let read = input.read(length.get_mut(got..).unwrap_or_default())?;
+        if read == 0 {
+            return if got == 0 {
+                Ok(None)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated frame length",
+                ))
+            };
+        }
+        got += read;
+    }
+    let length = u32::from_le_bytes(length) as usize;
+    if length > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame length past the limit",
+        ));
+    }
+    let mut body = vec![0_u8; length];
+    input.read_exact(&mut body)?;
+    postcard::from_bytes(&body)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+// ---------------------------------------------------------------- the host
+
+/// One connection to a helper: where to write jobs, where answers come
+/// from, and how to stop it.
+pub struct Transport {
+    /// The helper's stdin.
+    pub writer: Box<dyn Write + Send>,
+    /// The helper's stdout.
+    pub reader: Box<dyn Read + Send>,
+    /// Ends the helper at once.
+    pub kill: Box<dyn FnMut() + Send>,
+}
+
+/// Opens a connection to a new helper.
+pub type Connector = Box<dyn Fn() -> io::Result<Transport> + Send>;
+
+/// The connector that starts this executable as a helper for `backend`
+/// ("native" or "angle") with its cache in `dir`.
+pub fn process_connector(
+    exe: std::path::PathBuf,
+    backend: &str,
+    dir: std::path::PathBuf,
+) -> Connector {
+    let backend = backend.to_string();
+    Box::new(move || {
+        let mut command = Command::new(&exe);
+        command
+            .arg(FLAG)
+            .arg(&backend)
+            .arg(DIR_FLAG)
+            .arg(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // BELOW_NORMAL_PRIORITY_CLASS, so the show wins every contest for
+            // the CPU, and CREATE_NO_WINDOW.
+            command.creation_flags(0x0000_4000 | 0x0800_0000);
+        }
+        let mut child = command.spawn()?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            // The pipes were asked for; a child without them cannot be used.
+            let _ = child.kill();
+            return Err(io::Error::other("the helper has no pipes"));
+        };
+        let child = Arc::new(Mutex::new(child));
+        Ok(Transport {
+            writer: Box::new(stdin),
+            reader: Box::new(stdout),
+            kill: Box::new(move || kill_child(&child)),
+        })
+    })
+}
+
+/// Kills and reaps `child` without blocking the caller long: the reaping is
+/// left to a thread.
+fn kill_child(child: &Arc<Mutex<Child>>) {
+    let child = Arc::clone(child);
+    if let Ok(mut guard) = child.lock() {
+        // Already gone is the same as killed.
+        let _ = guard.kill();
+    }
+    // Reaping can wait for a driver; no caller waits for it.
+    let _ = std::thread::Builder::new()
+        .name("link-helper-reap".to_string())
+        .spawn(move || {
+            if let Ok(mut guard) = child.lock() {
+                // The exit status says nothing more.
+                let _ = guard.wait();
+            }
+        });
+}
+
+enum Event {
+    Submit(Request, Reply),
+    Msg(u64, Up),
+    Closed(u64),
+    Shutdown,
+}
+
+/// The app's end: a [`LinkHelper`] that talks to the helper process.
+pub struct Host {
+    events: Sender<Event>,
+    off: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Host {
+    /// A host that connects with `connect` on the first job and expects the
+    /// helper to report `expected` as its [`identity`].
+    pub fn new(connect: Connector, expected: String) -> Self {
+        let (events, inbox) = channel();
+        let off = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let manager = Manager {
+            inbox,
+            events: events.clone(),
+            connect,
+            expected,
+            conn: None,
+            generation: 0,
+            restarts: 0,
+            next_id: 0,
+            off: Arc::clone(&off),
+            asked: VecDeque::new(),
+            background: VecDeque::new(),
+            in_flight: None,
+        };
+        // Without its thread the host answers every job as failed.
+        if std::thread::Builder::new()
+            .name("link-helper".to_string())
+            .spawn(move || manager.run())
+            .is_err()
+        {
+            off.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Self { events, off }
+    }
+}
+
+impl LinkHelper for Host {
+    fn submit(&self, request: Request) -> Ticket {
+        let (ticket, reply) = strobe_gfx::helper::ticket();
+        if self.off.load(std::sync::atomic::Ordering::Relaxed) {
+            reply.send(Answer::Failed);
+            return ticket;
+        }
+        if let Err(lost) = self.events.send(Event::Submit(request, reply))
+            && let Event::Submit(_, reply) = lost.0
+        {
+            reply.send(Answer::Failed);
+        }
+        ticket
+    }
+
+    fn available(&self) -> bool {
+        !self.off.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // The manager kills the helper; nothing here waits for it.
+        let _ = self.events.send(Event::Shutdown);
+    }
+}
+
+struct Conn {
+    id: u64,
+    writer: Box<dyn Write + Send>,
+    kill: Box<dyn FnMut() + Send>,
+    ready: bool,
+}
+
+struct Pending {
+    request: Request,
+    reply: Reply,
+}
+
+struct Manager {
+    inbox: Receiver<Event>,
+    events: Sender<Event>,
+    connect: Connector,
+    expected: String,
+    conn: Option<Conn>,
+    generation: u64,
+    restarts: u32,
+    next_id: u64,
+    off: Arc<std::sync::atomic::AtomicBool>,
+    asked: VecDeque<Pending>,
+    background: VecDeque<Pending>,
+    in_flight: Option<(u64, Reply, Instant)>,
+}
+
+impl Manager {
+    fn run(mut self) {
+        loop {
+            match self.inbox.recv_timeout(Duration::from_secs(1)) {
+                Ok(Event::Submit(request, reply)) => self.submit(request, reply),
+                Ok(Event::Msg(id, message)) => self.message(id, message),
+                Ok(Event::Closed(id)) => self.closed(id),
+                Ok(Event::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                    self.stop();
+                    return;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let hung = self
+                .in_flight
+                .as_ref()
+                .is_some_and(|(_, _, since)| since.elapsed() > HANG_LIMIT);
+            if hung {
+                log::error!(
+                    "link helper: a job has run {} s; killing it",
+                    HANG_LIMIT.as_secs()
+                );
+                self.crashed();
+            }
+        }
+    }
+
+    fn off(&self) -> bool {
+        self.off.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn submit(&mut self, request: Request, reply: Reply) {
+        if self.off() {
+            reply.send(Answer::Failed);
+            return;
+        }
+        let queue = if request.background {
+            &mut self.background
+        } else {
+            &mut self.asked
+        };
+        queue.push_back(Pending { request, reply });
+        self.pump();
+    }
+
+    fn message(&mut self, id: u64, message: Up) {
+        if self.conn.as_ref().map(|c| c.id) != Some(id) {
+            return;
+        }
+        match message {
+            Up::Hello { identity } => {
+                if identity != self.expected {
+                    log::warn!(
+                        "link helper: it is on another driver ({identity} against {}); off",
+                        self.expected
+                    );
+                    self.turn_off();
+                    return;
+                }
+                if let Some(conn) = self.conn.as_mut() {
+                    conn.ready = true;
+                }
+                self.pump();
+            }
+            Up::Done {
+                id: job,
+                stored,
+                note,
+            } => {
+                if let Some((current, reply, _)) = self.in_flight.take() {
+                    if current == job {
+                        if !stored {
+                            log::warn!("link helper: not stored ({note})");
+                        }
+                        reply.send(if stored {
+                            Answer::Stored
+                        } else {
+                            Answer::Failed
+                        });
+                    } else {
+                        self.in_flight = Some((current, reply, Instant::now()));
+                    }
+                }
+                self.pump();
+            }
+        }
+    }
+
+    fn closed(&mut self, id: u64) {
+        if self.conn.as_ref().map(|c| c.id) == Some(id) {
+            self.crashed();
+        }
+    }
+
+    /// The helper died, hung or wrote nonsense: its job fails, and it is
+    /// replaced if it has not been too often.
+    fn crashed(&mut self) {
+        if let Some(mut conn) = self.conn.take() {
+            (conn.kill)();
+        }
+        if let Some((_, reply, _)) = self.in_flight.take() {
+            reply.send(Answer::Failed);
+        }
+        self.restarts += 1;
+        if self.restarts > MAX_RESTARTS {
+            log::warn!(
+                "link helper: gone {} times; off for this run",
+                self.restarts
+            );
+            self.turn_off();
+            return;
+        }
+        log::warn!("link helper: it ended; starting another");
+        self.pump();
+    }
+
+    fn turn_off(&mut self) {
+        self.off.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(mut conn) = self.conn.take() {
+            (conn.kill)();
+        }
+        if let Some((_, reply, _)) = self.in_flight.take() {
+            reply.send(Answer::Failed);
+        }
+        for pending in self.asked.drain(..).chain(self.background.drain(..)) {
+            pending.reply.send(Answer::Failed);
+        }
+    }
+
+    fn stop(&mut self) {
+        self.turn_off();
+    }
+
+    /// Connects if there is work and no helper, and sends the next job if
+    /// the helper is ready and idle.
+    fn pump(&mut self) {
+        if self.off() {
+            return;
+        }
+        let has_work = !self.asked.is_empty() || !self.background.is_empty();
+        if self.conn.is_none() && has_work && !self.connect() {
+            return;
+        }
+        let ready = self.conn.as_ref().is_some_and(|c| c.ready);
+        if !ready || self.in_flight.is_some() {
+            return;
+        }
+        let next = loop {
+            let Some(pending) = self
+                .asked
+                .pop_front()
+                .or_else(|| self.background.pop_front())
+            else {
+                return;
+            };
+            if pending.reply.cancelled() {
+                continue;
+            }
+            break pending;
+        };
+        self.next_id += 1;
+        let id = self.next_id;
+        let job = Down::Job {
+            id,
+            key: next.request.key,
+            vertex: next.request.vertex,
+            fragment: next.request.fragment,
+        };
+        let written = self
+            .conn
+            .as_mut()
+            .is_some_and(|conn| write_frame(&mut conn.writer, &job).is_ok());
+        if written {
+            self.in_flight = Some((id, next.reply, Instant::now()));
+        } else {
+            next.reply.send(Answer::Failed);
+            self.crashed();
+        }
+    }
+
+    fn connect(&mut self) -> bool {
+        match (self.connect)() {
+            Ok(transport) => {
+                self.generation += 1;
+                let id = self.generation;
+                let Transport {
+                    writer,
+                    mut reader,
+                    kill,
+                } = transport;
+                let events = self.events.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("link-helper-read".to_string())
+                    .spawn(move || {
+                        loop {
+                            match read_frame::<_, Up>(&mut reader) {
+                                Ok(Some(message)) => {
+                                    if events.send(Event::Msg(id, message)).is_err() {
+                                        return;
+                                    }
+                                }
+                                Ok(None) | Err(_) => {
+                                    // The manager may be gone already.
+                                    let _ = events.send(Event::Closed(id));
+                                    return;
+                                }
+                            }
+                        }
+                    })
+                    .is_ok();
+                let mut conn = Conn {
+                    id,
+                    writer,
+                    kill,
+                    ready: false,
+                };
+                if !spawned {
+                    (conn.kill)();
+                    self.turn_off();
+                    return false;
+                }
+                self.conn = Some(conn);
+                true
+            }
+            Err(error) => {
+                log::warn!("link helper: could not start ({error}); off for this run");
+                self.turn_off();
+                false
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------- the helper side
+
+/// The helper's loop: says hello, then links each job with `link` and
+/// answers it. `on_eof` runs on the reader thread when the app's end closes,
+/// so the process can end even while the main thread is inside a driver call.
+/// Returns when the input ends.
+///
+/// # Errors
+///
+/// A failed write to the app.
+pub fn serve<R, W, L, E>(
+    identity: &str,
+    input: R,
+    mut output: W,
+    mut link: L,
+    on_eof: E,
+) -> io::Result<()>
+where
+    R: Read + Send + 'static,
+    W: Write,
+    L: FnMut(&str, &str, &str) -> Result<(), String>,
+    E: FnOnce() + Send + 'static,
+{
+    write_frame(
+        &mut output,
+        &Up::Hello {
+            identity: identity.to_string(),
+        },
+    )?;
+    let (jobs, inbox) = channel::<Down>();
+    let reader = std::thread::Builder::new()
+        .name("link-helper-stdin".to_string())
+        .spawn(move || {
+            let mut input = input;
+            while let Ok(Some(job)) = read_frame::<_, Down>(&mut input) {
+                if jobs.send(job).is_err() {
+                    break;
+                }
+            }
+            // Dropping `jobs` ends the main loop; `on_eof` ends the process
+            // even if that loop is stuck in the driver.
+            drop(jobs);
+            on_eof();
+        })?;
+    for job in inbox {
+        let Down::Job {
+            id,
+            key,
+            vertex,
+            fragment,
+        } = job;
+        let answer = match link(&key, &vertex, &fragment) {
+            Ok(()) => Up::Done {
+                id,
+                stored: true,
+                note: String::new(),
+            },
+            Err(note) => Up::Done {
+                id,
+                stored: false,
+                note,
+            },
+        };
+        write_frame(&mut output, &answer)?;
+    }
+    // The reader has ended (its input closed); nothing more to wait for.
+    let _ = reader.join();
+    Ok(())
+}
+
+/// Runs this process as the link helper for `backend` ("native" or "angle"),
+/// storing into `dir`. Returns the exit status.
+pub fn run(backend: &str, dir: &std::path::Path) -> bool {
+    use strobe_gfx::{Backend, GlChoice};
+    let choice = match backend {
+        "native" => GlChoice::Only(Backend::Native),
+        "angle" => GlChoice::Only(Backend::Angle),
+        other => {
+            log::error!("link helper: no backend called {other:?}");
+            return false;
+        }
+    };
+    let dir = dir.to_path_buf();
+    let outcome = strobe_gfx::offscreen::run_window(choice, false, move |gl, caps, context| {
+        let dialect = format!("{:?}", caps.dialect);
+        if !gl.enable_program_cache(dir, &dialect) {
+            log::error!("link helper: this driver keeps no program binaries");
+            return false;
+        }
+        let mine = identity(&gl.driver_identity(), &dialect);
+        log::info!("link helper: ready on {context}");
+        let served = serve(
+            &mine,
+            std::io::stdin(),
+            std::io::stdout(),
+            |key, vertex, fragment| gl.link_for_cache(key, vertex, fragment),
+            || std::process::exit(0),
+        );
+        served.is_ok()
+    });
+    outcome.unwrap_or_else(|error| {
+        log::error!("link helper: no GL context: {error}");
+        false
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc::{Receiver, Sender};
+
+    /// A pipe end that reads what the other end sends; closed when the
+    /// sender goes.
+    struct ChanReader {
+        from: Receiver<Vec<u8>>,
+        held: Vec<u8>,
+    }
+
+    impl Read for ChanReader {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.held.is_empty() {
+                match self.from.recv() {
+                    Ok(bytes) => self.held = bytes,
+                    Err(_) => return Ok(0),
+                }
+            }
+            let n = out.len().min(self.held.len());
+            out[..n].copy_from_slice(&self.held[..n]);
+            self.held.drain(..n);
+            Ok(n)
+        }
+    }
+
+    struct ChanWriter(Sender<Vec<u8>>);
+
+    impl Write for ChanWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .send(bytes.to_vec())
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "closed"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn pipe() -> (ChanWriter, ChanReader) {
+        let (to, from) = channel();
+        (
+            ChanWriter(to),
+            ChanReader {
+                from,
+                held: Vec::new(),
+            },
+        )
+    }
+
+    const ME: &str = "driver|Core33";
+
+    /// What the fake helper does.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Good,
+        /// Reads one job and vanishes, as a crashed helper does.
+        Crash,
+        /// Reports another driver.
+        Elsewhere,
+        /// Links nothing: every job fails.
+        Refuse,
+    }
+
+    struct Rig {
+        connects: Arc<AtomicUsize>,
+        killed: Arc<AtomicBool>,
+        seen: Arc<Mutex<Vec<String>>>,
+        gate: Sender<()>,
+    }
+
+    /// A connector to a thread playing the helper. `modes` is the behaviour
+    /// of the first connection, the second, and so on (the last repeats). A
+    /// job whose key is `slow` waits for a token from the rig.
+    fn rig(modes: Vec<Mode>) -> (Connector, Rig) {
+        let connects = Arc::new(AtomicUsize::new(0));
+        let killed = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (gate, gated) = channel::<()>();
+        let gated = Arc::new(Mutex::new(gated));
+        let (c, k, s) = (
+            Arc::clone(&connects),
+            Arc::clone(&killed),
+            Arc::clone(&seen),
+        );
+        let connector: Connector = Box::new(move || {
+            let n = c.fetch_add(1, Ordering::SeqCst);
+            let mode = modes
+                .get(n)
+                .or_else(|| modes.last())
+                .copied()
+                .unwrap_or(Mode::Good);
+            let (app_writer, helper_reader) = pipe();
+            let (helper_writer, app_reader) = pipe();
+            let (seen, gated) = (Arc::clone(&s), Arc::clone(&gated));
+            std::thread::spawn(move || {
+                let identity = if mode == Mode::Elsewhere {
+                    "other|Core33"
+                } else {
+                    ME
+                };
+                if mode == Mode::Crash {
+                    let (mut out, mut input) = (helper_writer, helper_reader);
+                    // The app may be gone; this is only a stand-in.
+                    let _ = write_frame(
+                        &mut out,
+                        &Up::Hello {
+                            identity: identity.to_string(),
+                        },
+                    );
+                    let _ = read_frame::<_, Down>(&mut input);
+                    return;
+                }
+                // The app may be gone; this is only a stand-in.
+                let _ = serve(
+                    identity,
+                    helper_reader,
+                    helper_writer,
+                    |key, _, _| {
+                        if let Ok(mut seen) = seen.lock() {
+                            seen.push(key.to_string());
+                        }
+                        if key == "slow"
+                            && let Ok(gated) = gated.lock()
+                        {
+                            // Released by the test, or by the rig going.
+                            let _ = gated.recv();
+                        }
+                        if mode == Mode::Refuse {
+                            Err("refused".to_string())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    || {},
+                );
+            });
+            let killed = Arc::clone(&k);
+            Ok(Transport {
+                writer: Box::new(app_writer),
+                reader: Box::new(app_reader),
+                kill: Box::new(move || killed.store(true, Ordering::SeqCst)),
+            })
+        });
+        (
+            connector,
+            Rig {
+                connects,
+                killed,
+                seen,
+                gate,
+            },
+        )
+    }
+
+    fn request(key: &str, background: bool) -> Request {
+        Request {
+            key: key.to_string(),
+            vertex: "v".to_string(),
+            fragment: "f".to_string(),
+            background,
+        }
+    }
+
+    fn answer(ticket: Ticket) -> Answer {
+        let began = Instant::now();
+        while !ticket.is_ready() {
+            if began.elapsed() > Duration::from_secs(10) {
+                return Answer::Failed;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ticket.wait()
+    }
+
+    #[test]
+    fn frames_round_trip_and_damaged_ones_are_refused() -> anyhow::Result<()> {
+        let job = Down::Job {
+            id: 7,
+            key: "k".to_string(),
+            vertex: "v".to_string(),
+            fragment: "f".to_string(),
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &job)?;
+        assert_eq!(
+            read_frame::<_, Down>(&mut bytes.as_slice())?,
+            Some(job),
+            "a frame comes back as written"
+        );
+        assert_eq!(
+            read_frame::<_, Down>(&mut [].as_slice())?,
+            None,
+            "an empty input is a clean end"
+        );
+        let cut = bytes.get(..bytes.len() - 1).unwrap_or_default();
+        assert!(
+            read_frame::<_, Down>(&mut &cut[..]).is_err(),
+            "a frame cut short is an error"
+        );
+        let cut = bytes.get(..2).unwrap_or_default();
+        assert!(
+            read_frame::<_, Down>(&mut &cut[..]).is_err(),
+            "a cut length is an error"
+        );
+        let huge = u32::MAX.to_le_bytes();
+        assert!(
+            read_frame::<_, Down>(&mut huge.as_slice()).is_err(),
+            "a length past the limit is refused, not allocated"
+        );
+        let mut junk = 3_u32.to_le_bytes().to_vec();
+        junk.extend_from_slice(&[0xff, 0xff, 0xff]);
+        assert!(
+            read_frame::<_, Down>(&mut junk.as_slice()).is_err(),
+            "bytes that are no message are an error"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_is_linked_and_answered_stored() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::new(connector, ME.to_string());
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Stored,
+            "the helper stored it"
+        );
+        assert_eq!(
+            rig.seen.lock().map(|s| s.clone()).unwrap_or_default(),
+            vec!["a".to_string()],
+            "the helper saw the key"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_that_fails_answers_failed_and_the_helper_stays() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Refuse]);
+        let host = Host::new(connector, ME.to_string());
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Failed,
+            "refused"
+        );
+        assert_eq!(
+            answer(host.submit(request("b", false))),
+            Answer::Failed,
+            "again"
+        );
+        assert_eq!(
+            rig.connects.load(Ordering::SeqCst),
+            1,
+            "one helper throughout"
+        );
+        assert!(host.available(), "a refused link does not turn it off");
+        Ok(())
+    }
+
+    #[test]
+    fn a_crashed_helper_fails_its_job_and_is_replaced() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Crash, Mode::Good]);
+        let host = Host::new(connector, ME.to_string());
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Failed,
+            "the job the helper died on is built here"
+        );
+        assert_eq!(
+            answer(host.submit(request("b", false))),
+            Answer::Stored,
+            "the replacement links the next one"
+        );
+        assert_eq!(rig.connects.load(Ordering::SeqCst), 2, "started twice");
+        Ok(())
+    }
+
+    #[test]
+    fn a_helper_that_keeps_dying_is_given_up_on_after_two_replacements() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Crash]);
+        let host = Host::new(connector, ME.to_string());
+        for key in ["a", "b", "c"] {
+            assert_eq!(
+                answer(host.submit(request(key, false))),
+                Answer::Failed,
+                "{key} fails"
+            );
+        }
+        let began = Instant::now();
+        while host.available() && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!host.available(), "off after the third death");
+        assert_eq!(
+            rig.connects.load(Ordering::SeqCst),
+            3,
+            "the first and two more"
+        );
+        assert_eq!(
+            answer(host.submit(request("d", false))),
+            Answer::Failed,
+            "once off, jobs fail at once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_helper_on_another_driver_is_turned_off() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Elsewhere]);
+        let host = Host::new(connector, ME.to_string());
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Failed,
+            "no help"
+        );
+        assert!(!host.available(), "the identity differs: off");
+        assert!(rig.killed.load(Ordering::SeqCst), "and it is ended");
+        Ok(())
+    }
+
+    #[test]
+    fn asked_jobs_go_first_and_a_dropped_ticket_is_never_linked() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::new(connector, ME.to_string());
+        let slow = host.submit(request("slow", false));
+        // Let the helper take `slow` before the others queue behind it.
+        let began = Instant::now();
+        while rig.seen.lock().map(|s| s.is_empty()).unwrap_or(true) {
+            anyhow::ensure!(
+                began.elapsed() < Duration::from_secs(10),
+                "slow never started"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let background = host.submit(request("background", true));
+        let dropped = host.submit(request("dropped", false));
+        let asked = host.submit(request("asked", false));
+        drop(dropped);
+        rig.gate.send(())?;
+        assert_eq!(answer(slow), Answer::Stored, "slow done");
+        assert_eq!(answer(asked), Answer::Stored, "asked done");
+        assert_eq!(answer(background), Answer::Stored, "background done");
+        assert_eq!(
+            rig.seen.lock().map(|s| s.clone()).unwrap_or_default(),
+            vec![
+                "slow".to_string(),
+                "asked".to_string(),
+                "background".to_string()
+            ],
+            "asked before background, and the dropped one never ran"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dropping_the_host_ends_the_helper_without_waiting_for_it() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let host = Host::new(connector, ME.to_string());
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Stored,
+            "up"
+        );
+        let slow = host.submit(request("slow", false));
+        let began = Instant::now();
+        drop(host);
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "dropping the host does not wait for a job in the driver"
+        );
+        let began = Instant::now();
+        while !rig.killed.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(rig.killed.load(Ordering::SeqCst), "the helper is killed");
+        assert_eq!(answer(slow), Answer::Failed, "the job it was on fails");
+        // Releases the stand-in's wait so its thread ends.
+        let _ = rig.gate.send(());
+        Ok(())
+    }
+
+    #[test]
+    fn serve_ends_when_its_input_closes() -> anyhow::Result<()> {
+        let (to_helper, helper_reader) = pipe();
+        let (helper_writer, mut app_reader) = pipe();
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        let helper = std::thread::spawn(move || {
+            serve(
+                ME,
+                helper_reader,
+                helper_writer,
+                |_, _, _| Ok(()),
+                move || {
+                    flag.store(true, Ordering::SeqCst);
+                },
+            )
+        });
+        assert_eq!(
+            read_frame::<_, Up>(&mut app_reader)?,
+            Some(Up::Hello {
+                identity: ME.to_string()
+            }),
+            "it says hello first"
+        );
+        drop(to_helper);
+        helper
+            .join()
+            .map_err(|_| anyhow::anyhow!("the helper thread panicked"))??;
+        assert!(closed.load(Ordering::SeqCst), "the end-of-input hook ran");
+        Ok(())
+    }
+}

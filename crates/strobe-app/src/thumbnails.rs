@@ -66,7 +66,7 @@ pub fn frames_in_step(budget: Duration, frame_cost: Duration, left: u32) -> u32 
 /// until the output shows nothing: no scene playing or the window hidden. A
 /// driver that compiles in the background is handed the scene and polled
 /// (`Session::begin`), which never stalls, so it may load any time
-/// (`unthrottled`, also true when `prerender::gate_lifted`). A link worker
+/// (`unthrottled`, also true when `prerender::gate_lifted`). A link helper
 /// does not lift the gate by itself (G-15, D996, see `prerender::may_step`).
 pub fn may_load(unthrottled: bool, output_visible: bool, scene_playing: bool) -> bool {
     unthrottled || !output_visible || !scene_playing

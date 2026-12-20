@@ -90,6 +90,7 @@ pub mod lan_preview;
 pub mod lan_show;
 pub mod lan_thumbs;
 pub mod library;
+pub mod link_helper;
 pub mod live;
 pub mod localtime;
 pub mod motion;

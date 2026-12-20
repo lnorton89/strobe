@@ -62,10 +62,10 @@ pub mod prime;
 pub mod trace;
 #[cfg(feature = "native")]
 pub mod window;
-pub mod worker;
 #[cfg(feature = "xr")]
 pub mod xr;
 
+use crate::helper::{LinkHelper, Request, Ticket};
 use crate::progcache::{Binary, ProgramCache};
 use glow::HasContext;
 use std::cell::{Cell, RefCell};
@@ -129,18 +129,17 @@ pub struct Gl {
     cache: Rc<RefCell<Option<ProgramCache>>>,
     /// Cache hits, misses and stores so far; shared by every clone.
     cache_counts: Rc<Cell<[u64; 3]>>,
-    /// How many programs this context has been asked to link on its own
-    /// thread; shared by every clone. A plain counter, so a test can prove
-    /// that no link runs on the frame thread while the worker builds them
-    /// (G-15).
+    /// Programs linked on this context, ever; shared by every clone. A
+    /// plain counter, so a test can prove the frame thread linked nothing
+    /// while a helper did (G-15).
     links: Rc<Cell<u64>>,
-    /// The second context that compiles and links on a thread of its own,
-    /// when the host opened one ([`Self::attach_link_worker`]); shared by
-    /// every clone.
-    worker: Rc<RefCell<Option<worker::LinkWorker>>>,
-    /// Whether programs submitted now are for the library's preparation, not
-    /// for a scene somebody asked for ([`Self::link_in_background`]); shared
-    /// by every clone.
+    /// The link helper, when the host started one (G-15, D996).
+    helper: Rc<RefCell<Option<Rc<dyn LinkHelper>>>>,
+    /// Whether the helper decides where binaries come from on this driver:
+    /// a binary this presenting context made is not stored (D996).
+    helper_mode: Rc<Cell<bool>>,
+    /// Whether programs submitted from now on are the library's preparation
+    /// rather than a scene somebody asked for.
     background_links: Rc<Cell<bool>>,
     /// `!Send` and `!Sync`: the context is current on one thread only.
     _thread: PhantomData<*const ()>,
@@ -255,25 +254,6 @@ fn framebuffer_name(fbo: glow::Framebuffer) -> u32 {
 #[cfg(target_arch = "wasm32")]
 fn framebuffer_name(_fbo: glow::Framebuffer) -> u32 {
     1
-}
-
-/// The address of the driver's `glGetGraphicsResetStatus`, when it has one.
-#[cfg(feature = "native")]
-fn find_reset_address(
-    raw: &glow::Context,
-    loader: &mut impl FnMut(&CStr) -> *const c_void,
-) -> Option<ResetAddress> {
-    let version = raw.version();
-    let extensions = raw.supported_extensions();
-    let names = reset_status_names(
-        (version.major, version.minor, version.is_embedded),
-        |name| extensions.contains(name),
-    );
-    names.iter().find_map(|name| {
-        let name = CString::new(*name).ok()?;
-        let address = loader(&name);
-        (!address.is_null()).then_some(ResetAddress(address))
-    })
 }
 
 /// Calls the driver's reset-status function.
@@ -518,28 +498,23 @@ impl Gl {
     fn from_loader(mut loader: impl FnMut(&CStr) -> *const c_void) -> Self {
         let raw = context::glow_from_loader(&mut loader);
         let version = raw.version();
-        let reset = find_reset_address(&raw, &mut loader);
+        let extensions = raw.supported_extensions();
+        let names = reset_status_names(
+            (version.major, version.minor, version.is_embedded),
+            |name| extensions.contains(name),
+        );
+        let reset = names.iter().find_map(|name| {
+            let name = CString::new(*name).ok()?;
+            let address = loader(&name);
+            (!address.is_null()).then_some(ResetAddress(address))
+        });
         let sub_image_1d = (!version.is_embedded)
             .then(|| {
                 let address = loader(c"glTexSubImage1D");
                 (!address.is_null()).then_some(SubImage1dAddress(address))
             })
             .flatten();
-        Self::from_glow(raw, reset, sub_image_1d, true)
-    }
-
-    /// As [`Self::from_loader`] for the link worker's own context (G-15): no
-    /// prime (it draws, and this context never does), and a context that
-    /// always waits for its links, which is what the worker wants.
-    #[cfg(feature = "native")]
-    fn from_loader_for_worker(mut loader: impl FnMut(&CStr) -> *const c_void) -> Self {
-        let raw = context::glow_from_loader(&mut loader);
-        // Its own reset status, so a failure on a reset context is not taken
-        // for the scene's fault (R-07).
-        let reset = find_reset_address(&raw, &mut loader);
-        let mut gl = Self::from_glow(raw, reset, None, false);
-        gl.force_blocking_compile();
-        gl
+        Self::from_glow(raw, reset, sub_image_1d)
     }
 
     /// Wraps a browser canvas's WebGL2 context (D524). WebGL is GLSL ES 3.00,
@@ -550,12 +525,7 @@ impl Gl {
     /// is the invariant every leaf below relies on.
     #[cfg(target_arch = "wasm32")]
     pub fn from_webgl2(context: web_sys::WebGl2RenderingContext) -> Self {
-        Self::from_glow(
-            glow::Context::from_webgl2_context(context),
-            None,
-            None,
-            true,
-        )
+        Self::from_glow(glow::Context::from_webgl2_context(context), None, None)
     }
 
     /// The fields every constructor shares, then the prime (D311).
@@ -571,7 +541,6 @@ impl Gl {
         raw: glow::Context,
         reset: Option<ResetAddress>,
         sub_image_1d: Option<SubImage1dAddress>,
-        prime: bool,
     ) -> Self {
         // WebGL names its extensions without the `GL_` prefix, and glow
         // enables the extension as it wraps the context (D558).
@@ -597,7 +566,8 @@ impl Gl {
             cache: Rc::new(RefCell::new(None)),
             cache_counts: Rc::new(Cell::new([0; 3])),
             links: Rc::new(Cell::new(0)),
-            worker: Rc::new(RefCell::new(None)),
+            helper: Rc::new(RefCell::new(None)),
+            helper_mode: Rc::new(Cell::new(false)),
             background_links: Rc::new(Cell::new(false)),
             _thread: PhantomData,
         };
@@ -624,9 +594,7 @@ impl Gl {
             // is its own choice, and may be none.
             gl.max_shader_compiler_threads(u32::MAX);
         }
-        if prime {
-            prime::on_new_context(&gl);
-        }
+        prime::on_new_context(&gl);
         gl
     }
 
@@ -642,15 +610,6 @@ impl Gl {
     /// [`Self::link_finished`] says when it is.
     pub fn compiles_in_parallel(&self) -> bool {
         self.parallel
-    }
-
-    /// Whether a scene's programs are built off the frame thread: by the
-    /// driver's own compiler threads ([`Self::compiles_in_parallel`]) or by
-    /// the link worker on its shared context ([`Self::attach_link_worker`],
-    /// G-15). Either way the host hands a scene over and polls it, and a
-    /// frame never waits for the link.
-    pub fn links_off_thread(&self) -> bool {
-        self.parallel || self.worker.borrow().is_some()
     }
 
     /// Treats this context as one that links on the calling thread, as the
@@ -689,11 +648,115 @@ impl Gl {
         self.compiles.get()
     }
 
-    /// How many programs this context has been asked to link on this thread
-    /// (all clones together; [`Self::start_link`] and [`Self::link`]). A
-    /// scene built by the link worker adds nothing here (G-15).
+    /// How many programs this context has linked, ever (all clones
+    /// together). Stands still while a link helper does the linking.
     pub fn program_links(&self) -> u64 {
         self.links.get()
+    }
+
+    /// Whether a scene's programs are linked off this thread: the driver
+    /// compiles in the background (D555), or a link helper does (G-15).
+    pub fn links_off_thread(&self) -> bool {
+        self.parallel || self.has_link_helper()
+    }
+
+    /// Hands the context a link helper (G-15, D996).
+    pub fn attach_link_helper(&self, helper: Rc<dyn LinkHelper>) {
+        *self.helper.borrow_mut() = Some(helper);
+    }
+
+    /// Lets the helper go (the host does this before the context is
+    /// destroyed, and when the helper is off for good).
+    pub fn detach_link_helper(&self) {
+        self.helper.borrow_mut().take();
+    }
+
+    /// Whether a link helper is attached and the cache it stores into is on.
+    pub fn has_link_helper(&self) -> bool {
+        self.helper
+            .borrow()
+            .as_ref()
+            .is_some_and(|helper| helper.available())
+            && self.cache.borrow().is_some()
+    }
+
+    /// Marks this driver as one where the link helper decides where binaries
+    /// come from: a binary made by this presenting context is never stored,
+    /// so the next load asks the helper (D996). Set by the host when the
+    /// helper path applies, whether or not the helper is running.
+    pub fn set_helper_mode(&self, on: bool) {
+        self.helper_mode.set(on);
+    }
+
+    /// Marks the programs submitted from now on as the library's
+    /// preparation (the prerender, the thumbnails) rather than a scene
+    /// somebody asked for, so the helper links them after any that was
+    /// asked for. The host sets it around the `begin` of such a scene.
+    pub fn link_in_background(&self, background: bool) {
+        self.background_links.set(background);
+    }
+
+    /// Queues a link for the helper: the program for `vertex` and `fragment`
+    /// under cache key `key`. A ticket that is lost at once when there is no
+    /// helper.
+    pub fn submit_link(&self, key: &str, vertex: &str, fragment: &str) -> Ticket {
+        let helper = self.helper.borrow().clone();
+        match helper {
+            Some(helper) => helper.submit(Request {
+                key: key.to_string(),
+                vertex: vertex.to_string(),
+                fragment: fragment.to_string(),
+                background: self.background_links.get(),
+            }),
+            None => Ticket::lost(),
+        }
+    }
+
+    /// The driver's identity (vendor, renderer, version) and whether it
+    /// links on the calling thread, as one line: the helper reports it, and
+    /// the app uses the helper only if it equals its own.
+    pub fn driver_identity(&self) -> String {
+        format!(
+            "{}|{}|{}|parallel={}",
+            self.get_string(glow::VENDOR),
+            self.get_string(glow::RENDERER),
+            self.get_string(glow::VERSION),
+            self.parallel
+        )
+    }
+
+    /// The link helper's whole job on its own context: compiles and links
+    /// the program, fetches its binary and stores it under `key` in the
+    /// cache. Blocks until the driver is done. `Err` says why nothing was
+    /// stored (a compile or link error, no binary, no cache); the caller
+    /// answers the request as failed.
+    pub fn link_for_cache(&self, key: &str, vertex: &str, fragment: &str) -> Result<(), String> {
+        if self.cache.borrow().is_none() {
+            return Err("the program cache is off".to_string());
+        }
+        let vertex = self.compile(Stage::Vertex, vertex)?;
+        let fragment = self.compile(Stage::Fragment, fragment)?;
+        let program = self.start_link(&vertex, &fragment)?;
+        let program = self
+            .finish_link(program, &vertex, &fragment)
+            .map_err(|failure| format!("{failure:?}"))?;
+        let Some(binary) = self.fetch_program_binary(program.raw) else {
+            return Err("the driver gave no program binary".to_string());
+        };
+        let stored = self.cache.borrow().as_ref().is_some_and(|cache| {
+            cache.store(
+                key,
+                &Binary {
+                    format: binary.format,
+                    bytes: binary.buffer,
+                },
+            )
+        });
+        if stored {
+            Ok(())
+        } else {
+            Err("the cache would not take the binary".to_string())
+        }
     }
 
     /// How many driver state queries this context has made (all clones
@@ -1022,7 +1085,6 @@ impl Gl {
         let program = Program {
             gl: self.clone(),
             raw,
-            released: false,
         };
         if self.program_binary && self.cache.borrow().is_some() {
             // Must come before the link for the driver to keep a binary.
@@ -1044,12 +1106,21 @@ impl Gl {
         if !self.program_binary {
             return false;
         }
+        // A driver that links on the calling thread keeps its binaries apart
+        // from the ones an older Strobe stored: those were all made by the
+        // presenting context, which is the wrong origin there (D996). A
+        // driver with background compiles keeps its files.
+        let dialect = if self.parallel {
+            dialect.to_string()
+        } else {
+            format!("{dialect}+helper")
+        };
         let cache = ProgramCache::new(
             dir,
             &self.get_string(glow::VENDOR),
             &self.get_string(glow::RENDERER),
             &self.get_string(glow::VERSION),
-            dialect,
+            &dialect,
         );
         *self.cache.borrow_mut() = Some(cache);
         true
@@ -1112,7 +1183,6 @@ impl Gl {
             let program = Program {
                 gl: self.clone(),
                 raw,
-                released: false,
             };
             self.give_program_binary(
                 raw,
@@ -1139,6 +1209,13 @@ impl Gl {
     /// Keeps `program`'s binary under `key` from [`Self::cached_program`].
     /// Does nothing if the driver gives none; a failed write is ignored.
     pub fn store_program(&self, key: &str, program: &Program) {
+        // On a driver where the helper decides (D996), a binary made by this
+        // presenting context is the kind that stalls ~200 ms at its first
+        // draw on every later hit (seen on one GPU, cause unknown), so it
+        // is not kept; the next load asks the helper.
+        if self.helper_mode.get() {
+            return;
+        }
         let Some(binary) = self.fetch_program_binary(program.raw) else {
             return;
         };
@@ -1173,180 +1250,6 @@ impl Gl {
         // SAFETY: current-context invariant; glow passes the buffer's
         // pointer and exact length, and the bytes passed a checksum.
         unsafe { self.raw.program_binary(program, binary) }
-    }
-
-    // ------------------------------------------------------ link worker
-
-    /// Gives this context a worker that compiles and links on a shared
-    /// context of its own (G-15, D996): [`Self::submit_link`] then answers,
-    /// and [`Self::links_off_thread`] is true. Only for a driver that does
-    /// not compile in the background itself; the host asks
-    /// [`Self::compiles_in_parallel`] first.
-    pub fn attach_link_worker(&self, worker: worker::LinkWorker) {
-        *self.worker.borrow_mut() = Some(worker);
-    }
-
-    /// Stops and drops the link worker, if there is one: later scenes build
-    /// on this thread again.
-    pub fn detach_link_worker(&self) {
-        let worker = self.worker.borrow_mut().take();
-        if let Some(worker) = worker
-            && self.is_lost()
-        {
-            // Its thread may be inside a reset driver; do not wait.
-            worker.abandon();
-        }
-    }
-
-    /// Whether a link worker is attached.
-    pub fn has_link_worker(&self) -> bool {
-        self.worker.borrow().is_some()
-    }
-
-    /// What the link worker has done so far: shader stages compiled and
-    /// programs linked on its own thread. `None` without a worker. The
-    /// frame thread's own counters ([`Self::shader_compiles`],
-    /// [`Self::program_links`]) do not move for these.
-    pub fn link_worker_counts(&self) -> Option<(u64, u64)> {
-        self.worker
-            .borrow()
-            .as_ref()
-            .map(worker::LinkWorker::counts)
-    }
-
-    /// Marks the programs submitted from now on as the library's
-    /// preparation (the prerender, thumbnails) rather than a scene somebody
-    /// asked for, so the worker builds them after any that was asked for.
-    /// The host sets it around the `begin` of such a scene and clears it.
-    pub fn link_in_background(&self, background: bool) {
-        self.background_links.set(background);
-    }
-
-    /// Hands one program's two sources to the link worker, and returns the
-    /// ticket its result comes back on. `None` when there is no worker or it
-    /// has stopped; the caller then builds on this thread. `keep_binary`
-    /// asks for the driver's program binary too, to go to the program
-    /// cache ([`Self::store_binary`]).
-    pub fn submit_link(
-        &self,
-        vertex: &str,
-        fragment: &str,
-        keep_binary: bool,
-    ) -> Option<worker::Ticket> {
-        self.worker.borrow().as_ref().and_then(|worker| {
-            worker.submit(vertex, fragment, keep_binary, self.background_links.get())
-        })
-    }
-
-    /// Takes a program the link worker linked, making this context its
-    /// owner: dropped, it is deleted here. The worker finished the link and
-    /// the context share lists, so the program is usable at once.
-    pub fn adopt_program(&self, remote: worker::RemoteProgram) -> Program {
-        self.objects.set(self.objects.get() + 1);
-        Program {
-            gl: self.clone(),
-            raw: remote.into_raw(),
-            released: false,
-        }
-    }
-
-    /// Keeps a binary the link worker fetched, under `key` from
-    /// [`Self::cached_program`].
-    pub fn store_binary(&self, key: &str, binary: &Binary) {
-        let stored = self
-            .cache
-            .borrow()
-            .as_ref()
-            .is_some_and(|cache| cache.store(key, binary));
-        if stored {
-            self.count_cache(2);
-        }
-    }
-
-    /// The link worker's whole job, on its own context: compiles both
-    /// stages, links, reads the binary when asked, and waits for the driver
-    /// to finish all of it (`glFinish`), so the program is complete when the
-    /// frame thread's context first uses it. A program the driver refuses
-    /// comes back as the stage at fault with its log.
-    fn build_program(
-        &self,
-        vertex: &str,
-        fragment: &str,
-        keep_binary: bool,
-    ) -> Result<(Program, Option<Binary>), LinkFailure> {
-        let vertex = self
-            .compile(Stage::Vertex, vertex)
-            .map_err(LinkFailure::Vertex)?;
-        let fragment = self
-            .compile(Stage::Fragment, fragment)
-            .map_err(LinkFailure::Fragment)?;
-        self.links.set(self.links.get() + 1);
-        let raw = self.create_program().map_err(LinkFailure::Link)?;
-        let program = Program {
-            gl: self.clone(),
-            raw,
-            released: false,
-        };
-        let keep_binary = keep_binary && self.program_binary;
-        if keep_binary {
-            self.retrievable_hint(raw);
-        }
-        self.attach(raw, vertex.raw);
-        self.attach(raw, fragment.raw);
-        self.link_program(raw);
-        let linked = self.program_linked(raw);
-        self.detach(raw, vertex.raw);
-        self.detach(raw, fragment.raw);
-        if !linked {
-            return Err(LinkFailure::Link(self.program_log(raw)));
-        }
-        let binary = keep_binary
-            .then(|| self.fetch_program_binary(raw))
-            .flatten()
-            .map(|binary| Binary {
-                format: binary.format,
-                bytes: binary.buffer,
-            });
-        self.warm_up(&program);
-        self.finish();
-        Ok((program, binary))
-    }
-
-    /// One throwaway draw with `program` into a 1x1 target, and its pixel
-    /// read back, on the worker's context: some drivers (Intel's) finish a
-    /// program's deferred work on its first draw, which would otherwise land
-    /// on the frame thread. Any failure is ignored; the program is as good
-    /// as it was.
-    fn warm_up(&self, program: &Program) {
-        let Ok(target) = self.texture_2d(1, 1, Format::Rgba8, Sampling::LINEAR_CLAMP, None) else {
-            return;
-        };
-        let Ok(fbo) = self.framebuffer(&target) else {
-            return;
-        };
-        let Ok(vao) = self.vertex_array() else {
-            return;
-        };
-        self.bind_framebuffer(Some(&fbo));
-        self.viewport(1, 1);
-        self.bind_vertex_array(&vao);
-        self.use_program(program);
-        self.draw_fullscreen_triangle();
-        let _pixel = self.read_rgba8(&fbo, 1, 1);
-        self.bind_framebuffer(None);
-        self.use_raw_program(None);
-        // Draws with unset samplers may leave an error flag nobody reads.
-        self.clear_errors();
-    }
-
-    /// Deletes a program this context made and nobody adopted, by name.
-    fn delete_unadopted(&self, raw: glow::Program) {
-        self.objects.set(self.objects.get() + 1);
-        drop(Program {
-            gl: self.clone(),
-            raw,
-            released: false,
-        });
     }
 
     /// Whether the driver has finished `program`'s compile and link, so
@@ -1439,7 +1342,6 @@ impl Gl {
         let program = Program {
             gl: self.clone(),
             raw,
-            released: false,
         };
         self.attach(raw, vertex.raw);
         self.attach(raw, fragment.raw);
@@ -2672,26 +2574,11 @@ pub enum CacheLookup {
 pub struct Program {
     gl: Gl,
     raw: glow::Program,
-    /// Set by [`Program::into_raw`]: the handle now belongs to a
-    /// [`worker::RemoteProgram`], so this owner deletes nothing.
-    released: bool,
-}
-
-impl Program {
-    /// Gives up ownership of the driver's program and returns its handle,
-    /// without deleting it. Only the link worker calls this, to hand the
-    /// program to the frame thread's context (a [`worker::RemoteProgram`]
-    /// then owns the handle).
-    fn into_raw(mut self) -> glow::Program {
-        self.released = true;
-        self.gl.objects.set(self.gl.objects.get() - 1);
-        self.raw
-    }
 }
 
 impl Drop for Program {
     fn drop(&mut self) {
-        if !self.released && !self.gl.is_lost() {
+        if !self.gl.is_lost() {
             self.gl.delete_program(self.raw);
         }
     }

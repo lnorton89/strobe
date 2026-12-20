@@ -418,98 +418,63 @@ full against half precision costs +0.39 ms (+33%) at 720p and +0.77 ms (+37%) at
 1080p (`buffer_feedback`); the four-buffer chain, with one fed-back buffer, +0.65
 and +1.02 ms (23 to 29%). Memory is calculated: 1080p feedback 63.3 against 31.6 MiB.
 
-### 2026-12-20: the link worker, library prerender and thumbnail pass with the frame thread blocking (D996, G-15), RX 580 (LIGHTNING)
+### 2026-12-20: scene programs linked in a helper process; the thread that came first, and what the T480 showed (D996, D1056 to D1059, G-15)
 
-Machine: LIGHTNING (RX 580, native GL 3.3, driver 31.0.21925.1001), `release-fast`
-at this change, `--gl native --audio synthetic --show-output` (output shown
-unless a row says hidden), `STROBE_NO_PARALLEL_COMPILE=1` (the context reports no
-`KHR_parallel_shader_compile`, as on the T480) and `STROBE_NO_PROGRAM_CACHE=1`.
-"Before" is `STROBE_NO_LINK_WORKER=1`, which is D994's gate; "after" is the
-default (a link worker). Each run is one process with a fresh data folder,
-`--scene 04` playing where it says, and its first `perf:` line (60 s).
-**The machine was shared:** other sessions were building, and a run with
-nothing compiling at all (the D994 gate waiting) saw worst gaps from 64 to 201 ms,
-so a gap near 100 ms here is not a verdict on the worker. The four rows of
-each pair were taken in turn, not interleaved.
+**Thread, tried and removed (D996).** A second context sharing objects with the
+first, on a thread of the same process, linked scenes without the frame thread
+touching the driver. RX 580 (native, parallel compile forced off, program cache
+off, 110 scenes, a shared machine), with the library prepared behind scene 04:
+109 scenes in 9.2 to 9.5 s, worst gap 92 to 111 ms; nothing playing, 16.8 s
+falling to 9.4 s and the worst gap 313.9 to 96.3 ms; the thumbnail pass with the
+output hidden, worst gap 82.8 to 31.4 ms and late frames 65 to 2. The RX 580
+links in 6 to 26 ms, so those gaps say little about a slow driver. On the T480
+(UHD 620, native) the same thread did not help: the driver holds a lock through
+`glLinkProgram` (244 to 319 ms for four scenes), so any GL call on the frame
+thread waits through a link on any thread of the process, and the hitch ended
+1 to 2 ms after the worker's link. Five cold runs of 22 hand loads: hitches over
+100 ms 23, 25, 23, 25, 20 with the thread against 37, 39, 38, 36, 37 without it,
+worst gaps 365 to 479 ms against 375 to 493 ms, control-window redraws 266 to
+435 ms against 7 to 76 ms.
 
-**Later in the same change (D996): the default is now gated.** The "after" rows
-with a scene playing below were taken with the library prepared behind it. That
-is `STROBE_BACKGROUND_LINKS=1` now: by default the prerender and the thumbnail
-pass still wait for no scene playing, with the worker doing the linking when
-they run, because lifting it cost 100 to 185 ms hitches in 9 of 10 runs
-under CPU load, against 0 of 10 gated (4 of 10 with no worker; the load
-alone), and showed the only multi-second hitches (D996, "The gate"). Shared
-machine, ten runs a setting.
+**Another process does not stall the show (T480).** About 790 links of 355 to
+558 ms in a second process beside a playing scene, three runs of 120 s: no gap
+over 33 ms, 60.0 fps, worst 23.5 to 27.2 ms, the same as with nothing linking.
+That is the design (D1056).
 
-Launch prerender, the library of 110 scenes (22 ours and Synesthesia's 88):
+**Where a binary is made decides (T480, D1057).** A binary made by the presenting
+context stalls about 200 ms at its first draw, on every later cache hit
+(scenes 09, 12, 14 and three cache sources); one made by another context or
+process loads in 5 to 19 ms with no first-draw stall: 22 loads, three runs, no
+gap over 100 ms outside one scene's own adaptation, worst 38 to 42 ms. A warm-up
+draw on the frame thread only moved the stall into the load (gaps over 100 ms
+28, 25, 25 against 35, 36, 38). A warm-up draw in the helper with no uniforms
+set hung the GPU on one third-party scene and reset the context about every 22 s,
+so the helper never draws (D1059). Cause unknown; held on one GPU.
 
-| Run | Prerender | Worst gap | Control redraw worst | Late frames |
-|---|---|---|---|---|
-| Before, `--scene 04` playing | waits ("no scene is playing"), nothing compiled | 63.8 ms; 201.5 ms on a second run | 72.2; 92.2 ms | 1; 182 |
-| After, `--scene 04` playing | 109 scenes in 9.2 to 9.5 s | 91.6 to 110.7 ms (two runs) | 26.4 to 30.7 ms | 42; 57 |
-| Before, no scene playing | 110 scenes in 16.8 s on the frame thread | 313.9 ms | 48.8 ms | 90 |
-| After, no scene playing | 110 scenes in 9.4 s | 96.3 ms | 37.8 ms | 36 |
+**The helper, function check on the RX 580 (this PC; a shared machine; not a
+measurement of the gain, the T480 does that).** `STROBE_NO_PARALLEL_COMPILE=1`
+makes the context report no parallel compile, as on the T480, so the helper path
+runs here with the cache on and a fresh data folder:
 
-A first "after" run on a machine with four builds going saw 19.4 s and a worst
-gap of 1590.7 ms; it is left out of the range above and kept here because it
-says what the worker does not protect against: a starved CPU.
+| Run | Library ready | Hitches over 100 ms (worst) |
+|---|---|---|
+| helper, run 1 | 20.9 s | 1 (108 ms) |
+| `STROBE_NO_LINK_HELPER=1`, run 1 | 22.4 s | 3 (200 ms) |
+| helper, run 2 | 14.2 s | 0 |
+| `STROBE_NO_LINK_HELPER=1`, run 2 | 29.2 s | 4 (325 ms) |
 
-After the one-pixel warm-up draw was added to the worker (D996), three more
-runs on a busier machine (CPU 60% from other sessions) gave the library in 14.0
-to 17.0 s with a scene playing, worst gap 132.4 ms and worker builds up to 262
-ms (each now includes the draw and a `glFinish`); one run of the three, with a
-`STROBE_FAULT=lose-context@300` drill, saw the frame loop stall 3.8 s while a
-scene of ten passes was being prerendered, before the injected loss. It did not
-recur in the other two and its cause is not established: a heavy link on the
-worker holding the driver for the frame thread is the suspect, and the T480
-will say whether Intel's driver does it too. The drill itself recovered: the
-context was rebuilt in 1326 ms, the worker reopened and the prerender replanned.
-The warm-up's own effect (the T480's first-use stall) is not measured here: it
-shows in 0 of 10 runs with real swaps on the T480 and a 1x1 draw absorbs it
-there (owner's T480 session), so the app may rarely see it.
+An earlier helper run saw 339, 183, 293 and 608 ms hitches while other sessions
+were building; the runs above came later. No scene was playing (the gate holds
+the library while one plays, D1058). Lifecycle, each checked by process list:
+a quit through the control window, a kill of the app and a kill of the helper
+all leave no helper behind (the killed helper is replaced once, its job built on
+the frame thread, and the replacement ends with the app).
 
-What the remaining ~100 ms is: not `Session::begin`. Timed per phase over the
-whole library (debug lines `begin:` and `assemble:`, 114 scenes, idle output):
-read 0.4 to 2 ms (one 20 ms cold read), script start under 0.5 ms, shader
-hand-over 0.4 to 8.7 ms, finish and first draw 1 ms. The 86 ms seen earlier for
-`neuron_proximitors` did not reproduce, and the 100 to 135 ms hitches that
-remain fall between steps; their cause is not found (D996).
-
-Thumbnail pass (`strobe-app --make-thumbnails`, a library of ours with the
-thumbnails deleted, 12 scenes written, `--no-prerender`, `--scene 04` playing):
-
-| Run | Pass done in | Worst gap | Control redraw worst | Late frames |
-|---|---|---|---|---|
-| Before, output hidden (D994 lets the pass compile) | 1.7 s | 82.8 ms | 56.8 ms | 65 |
-| After, output hidden | 1.1 s | 31.4 ms | 30.6 ms | 2 |
-| Before, output shown | waits ("hidden or idle") | 32.2 ms | 33.0 ms | 2 |
-| After, output shown | 1.2 s | 44.8 ms | 28.9 ms | 8 |
-
-- The RX 580 links a program in 6 to 26 ms (the worker's own timing), so its
-  numbers are small beside the T480's 600 to 760 ms links, and the driver's own
-  shader cache hides source changes that leave codegen alone: appending a
-  comment or an unused constant to every shader changed no build time. The
-  T480 run (UHD 620, native, with the output shown and a scene playing)
-  decides whether Intel's driver lets a shared context link without holding the
-  frame thread; it is owed (backlog G-15).
-- The tests prove the other half: `the_frame_thread_compiles_and_links_nothing_while_the_worker_builds`
-  and `a_program_linked_on_the_worker_renders_the_same_as_one_linked_here`
-  (`strobe-gfx/tests/render.rs`) run in CI's Linux lane (no headless EGL on
-  Windows), the frame thread's `shader_compiles` and `program_links` counters
-  standing still while the worker's move.
-
-**17-blacklight-carpet on ANGLE D3D11.** D994 put a 98.3 ms frame on this scene
-during the T480-reference prerender. Checked on ANGLE D3D11 here (the 22
-scenes of ours, `--scene 04` playing, parallel compile as the driver has it):
-`strobe-bench --context window --gl angle-d3d11 --filter 17 --frames 120`
-reports compile 1364 ms of which the frame thread was blocked 6.3 ms, and the
-app's prerender log has the hand-over at 2 to 3 ms, the driver done after 0.6
-to 1.1 s and the finish (adopt, locations, one draw) at 1 ms; the 60 s window's
-worst gap was 46.9 ms with 35 late frames and no frame near 98 ms, in two runs.
-Not reproduced and not ours: nothing in the poll or the finish takes
-that long on this machine. The 98.3 ms was most likely the frame on which ANGLE's
-D3D11 translation reported done on a driver whose shader cache was cold and
-the machine busy; the T480 is the place it was seen and would show again.
+Parse the same: `begin:` and `assemble:` debug lines in `strobe_app::session`
+time `Session::begin` per phase (scene read 0.4 to 2 ms, script start under
+0.5 ms, hand-over up to 8.7 ms, the finish 1 ms; one 20 ms cold read). The 86 ms
+once seen for a scripted scene did not reproduce, and the 100 to 135 ms hitches
+that remain fall between prerender steps.
 
 ### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
 

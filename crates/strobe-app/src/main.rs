@@ -105,7 +105,7 @@ fn main() -> ExitCode {
     };
     // Nobody watches a screenshot run or a generate worker: a failure must
     // be logged and end the process, not wait on a box.
-    if cli.screenshot.is_some() || cli.generate_controls.is_some() {
+    if cli.screenshot.is_some() || cli.generate_controls.is_some() || cli.link_helper.is_some() {
         dialog::set_unattended();
     }
     // A screenshot is a pure function of time, a script's own randomness
@@ -177,6 +177,21 @@ fn main() -> ExitCode {
     // The live performance feed (D567): watch another Strobe, no windows.
     if let Some(host) = cli.watch_perf {
         return watch_perf(&cli, host);
+    }
+    // The link helper (G-15, D996): no windows of its own beyond one hidden
+    // one, no show; it ends when the app's end of its pipe closes.
+    if let Some(backend) = cli.link_helper.as_deref() {
+        let dir = cli
+            .link_helper_dir
+            .clone()
+            .unwrap_or_else(|| strobe_diag::paths::base_dir().join("shader-cache"));
+        let served = strobe_app::link_helper::run(backend, &dir);
+        strobe_diag::logger::flush(FLUSH_TIMEOUT);
+        return if served {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
     }
     if let Some(args) = generate_worker(&cli) {
         let wrote = generate::worker(&args);

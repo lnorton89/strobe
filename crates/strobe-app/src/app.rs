@@ -524,7 +524,7 @@ impl Stack {
         gldebug::enable(gfx.gl_mut());
         record_gl_facts(&gfx);
         enable_program_cache(&gfx);
-        open_link_worker(&gfx, event_loop);
+        start_link_helper(&gfx);
         let control = gfx
             .add_window(event_loop, layout.control.clone())
             .map_err(|e| format!("Could not open the control window: {e}"))?;
@@ -9107,30 +9107,49 @@ fn enable_program_cache(gfx: &WindowedContext) {
     }
 }
 
-/// Starts the link worker (G-15, D996) on a driver that links on the calling
-/// thread: a second, shared context on a thread of its own that compiles and
-/// links scene programs, so the output and the control window keep drawing
-/// while a scene builds. A driver with background compiles (D555) needs
-/// none, and a context that cannot be shared leaves the build on the frame
-/// thread, as before, with one log line. `STROBE_NO_LINK_WORKER=1` turns it
-/// off.
-fn open_link_worker(gfx: &WindowedContext, event_loop: &ActiveEventLoop) {
-    if gfx.gl().compiles_in_parallel() {
+/// Starts the link helper (G-15, D996) on a driver that links on the calling
+/// thread and keeps program binaries: a child process of this executable
+/// that links scene programs on a context of its own and stores their
+/// binaries in the program cache, so the output and the control window keep
+/// drawing while a scene builds. A driver with background compiles (D555)
+/// needs none, and a cache that is off leaves nowhere to put the binaries.
+/// The helper starts on its first job. `STROBE_NO_LINK_HELPER=1` turns it
+/// off, and the binaries this context makes are stored as before.
+fn start_link_helper(gfx: &WindowedContext) {
+    let gl = gfx.gl();
+    if gl.compiles_in_parallel() {
         return;
     }
-    if std::env::var_os("STROBE_NO_LINK_WORKER").is_some() {
-        log::info!("link worker: off (STROBE_NO_LINK_WORKER)");
+    let Some(dir) = gl.program_cache_dir() else {
+        return;
+    };
+    if std::env::var_os("STROBE_NO_LINK_HELPER").is_some() {
+        log::info!("link helper: off (STROBE_NO_LINK_HELPER)");
         return;
     }
-    match gfx.open_link_worker(event_loop) {
-        Ok(worker) => {
-            gfx.gl().attach_link_worker(worker);
-            log::info!("link worker: scene programs compile on a shared context (G-15)");
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            log::warn!(
+                "link helper: no executable to start ({error}); scenes link on the frame thread (G-15)"
+            );
+            return;
         }
-        Err(why) => log::warn!(
-            "link worker: unavailable ({why}); scenes compile on the frame thread (G-15)"
-        ),
-    }
+    };
+    let backend = match gfx.backend() {
+        Backend::Native => "native",
+        Backend::Angle => "angle",
+    };
+    let dialect = format!("{:?}", gfx.caps().dialect);
+    let host = crate::link_helper::Host::new(
+        crate::link_helper::process_connector(exe, backend, dir),
+        crate::link_helper::identity(&gl.driver_identity(), &dialect),
+    );
+    // A binary this presenting context made is not kept on such a driver
+    // (D996), whether or not the helper turns out to work.
+    gl.set_helper_mode(true);
+    gl.attach_link_helper(std::rc::Rc::new(host));
+    log::info!("link helper: scene programs link in a helper process (G-15)");
 }
 
 /// What became of `--playlist` at launch.

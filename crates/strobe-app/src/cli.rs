@@ -303,6 +303,13 @@ pub struct Cli {
     /// The worker adds to authored controls.
     #[arg(long, hide = true, requires = "generate_controls")]
     pub generate_merge: bool,
+    /// Run as the link helper (G-15, D996) for this backend, `native` or
+    /// `angle`: the app starts itself this way. Not for people.
+    #[arg(long, value_name = "BACKEND", hide = true)]
+    pub link_helper: Option<String>,
+    /// The link helper's program cache folder.
+    #[arg(long, value_name = "DIR", hide = true, requires = "link_helper")]
+    pub link_helper_dir: Option<PathBuf>,
     /// Search text to put in the scene browser at launch.
     #[arg(long, value_name = "TEXT")]
     pub browser_query: Option<String>,

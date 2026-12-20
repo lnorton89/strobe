@@ -33,6 +33,7 @@ pub mod compositor;
     reason = "the GL boundary: one safe leaf per unsafe glow call (D41, D541)"
 )]
 pub mod gl;
+pub mod helper;
 pub mod live;
 mod media;
 #[cfg(feature = "native")]

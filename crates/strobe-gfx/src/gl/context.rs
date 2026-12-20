@@ -56,22 +56,6 @@ impl Api {
         }
     }
 
-    /// This API's attributes, sharing objects with `share` (the link
-    /// worker's context, G-15).
-    fn shared_attributes(self, share: &impl glutin::context::AsRawContext) -> ContextAttributes {
-        match self {
-            Self::DesktopCore33 => ContextAttributesBuilder::new()
-                .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
-                .with_profile(GlProfile::Core)
-                .with_sharing(share)
-                .build(None),
-            Self::Gles30 => ContextAttributesBuilder::new()
-                .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
-                .with_sharing(share)
-                .build(None),
-        }
-    }
-
     fn config_api(self) -> glutin::config::Api {
         match self {
             Self::DesktopCore33 => glutin::config::Api::OPENGL,
@@ -84,11 +68,9 @@ impl Api {
 #[derive(Debug)]
 pub struct Headless {
     gl: Gl,
-    api: Api,
     // Field order is drop order: the context goes before its display.
-    context: PossiblyCurrentContext,
-    config: glutin::api::egl::config::Config,
-    display: Display,
+    _context: PossiblyCurrentContext,
+    _display: Display,
 }
 
 impl Headless {
@@ -110,22 +92,6 @@ impl Headless {
         &self.gl
     }
 
-    /// Opens a second context that shares this one's objects and starts a
-    /// thread that compiles and links on it (G-15, D996). Give the result to
-    /// [`Gl::attach_link_worker`].
-    pub fn open_link_worker(&self) -> Result<super::worker::LinkWorker, String> {
-        let attributes = self.api.shared_attributes(&self.context);
-        let not_current = create_context(&self.display, &self.config, &attributes)?;
-        let display = self.display.clone();
-        super::worker::LinkWorker::spawn(move || {
-            let current = not_current
-                .make_current_surfaceless()
-                .map_err(|e| format!("make current: {e}"))?;
-            let gl = Gl::from_loader_for_worker(|name| display.get_proc_address(name));
-            Ok((gl, Box::new(current) as Box<dyn std::any::Any>))
-        })
-    }
-
     /// The context's GL functions, mutably. Exists for one purpose:
     /// [`super::debug::enable_debug_output`] needs the unshared `Gl`, so
     /// call it right after [`Headless::new`], before cloning.
@@ -142,9 +108,6 @@ impl Drop for Headless {
     /// skip the delete instead of calling into a context that no longer
     /// exists, whose objects the driver frees with it.
     fn drop(&mut self) {
-        // The link worker's context shares this one's objects; it stops
-        // first, while the share group is whole (G-15).
-        self.gl.detach_link_worker();
         self.gl.mark_lost();
     }
 }
@@ -163,10 +126,8 @@ fn open_on_device(device: &Device, api: Api) -> Result<Headless, String> {
     let gl = load_gl(&display);
     Ok(Headless {
         gl,
-        api,
-        context,
-        config,
-        display,
+        _context: context,
+        _display: display,
     })
 }
 

@@ -267,7 +267,7 @@ struct Custom {
     path: PathBuf,
     handle: Option<usize>,
     done: bool,
-    /// With the link worker (G-15, D996), the transition while it builds.
+    /// With the link helper (G-15, D996), the transition while it builds.
     pending: Option<strobe_gfx::PendingCustom>,
 }
 
@@ -861,7 +861,7 @@ impl Show {
             None => match std::fs::read_to_string(&full) {
                 Err(e) => Err(format!("{}: {e}", full.display())),
                 Ok(source) => {
-                    let handed = if env.gl.has_link_worker() {
+                    let handed = if env.gl.has_link_helper() {
                         env.compositor.start_custom(&source)
                     } else {
                         None

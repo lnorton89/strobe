@@ -297,67 +297,6 @@ fn a_custom_transition_is_compiled_once_and_mixes_by_its_own_rule() -> Result<()
 }
 
 #[test]
-fn a_custom_transition_linked_on_the_worker_mixes_the_same_and_links_nothing_here() -> Result<()> {
-    const WIPE: &str = "vec4 transition(vec2 uv) {\n\
-        return uv.x < progress ? getToColor(uv) : getFromColor(uv);\n\
-    }";
-    for api in BOTH {
-        let Some(mut headless) = context(api)? else {
-            continue;
-        };
-        headless.gl_mut().force_blocking_compile();
-        match headless.open_link_worker() {
-            Ok(worker) => headless.gl().attach_link_worker(worker),
-            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
-                strobe_gfx::skip::note(format_args!("no {api:?} link worker ({error})"));
-                continue;
-            }
-            Err(error) => return Err(anyhow!("{api:?} link worker required: {error}")),
-        }
-        let gl = headless.gl();
-        let caps = Caps::from_info(gl.info());
-        let (red, blue) = (folder("{}", RED)?, folder("{}", BLUE)?);
-        let mut a = ScenePlayer::new(gl, &caps, &red, SIZE, Options::default())?;
-        let mut b = ScenePlayer::new(gl, &caps, &blue, SIZE, Options::default())?;
-        render(&mut a, &red, 1)?;
-        render(&mut b, &blue, 1)?;
-        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
-        let links = gl.program_links();
-        let pending = compositor
-            .start_custom(WIPE)
-            .ok_or_else(|| anyhow!("{api:?}: the worker should take the transition"))?;
-        let began = std::time::Instant::now();
-        while !pending.ready() {
-            anyhow::ensure!(
-                began.elapsed() < std::time::Duration::from_secs(60),
-                "the worker never finished the transition"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        let wipe = compositor.finish_custom(pending)?;
-        assert_eq!(
-            gl.program_links(),
-            links,
-            "{api:?}: the frame thread linked nothing"
-        );
-        compositor.render(
-            a.output_texture(),
-            b.output_texture(),
-            Blend::Custom(wipe),
-            0.5,
-        );
-        let pixels = compositor.read_output();
-        let left = pixel(&pixels, SIZE, 4, 9)?;
-        let right = pixel(&pixels, SIZE, 28, 9)?;
-        assert!(
-            near(left[2], 255) && near(right[0], 255),
-            "{api:?}: the wipe from the worker shows incoming left and outgoing right, got {left:?} {right:?}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn a_broken_custom_transition_is_an_error_not_a_panic() -> Result<()> {
     for api in BOTH {
         let Some(headless) = context(api)? else {
