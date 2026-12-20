@@ -624,6 +624,15 @@ impl Show {
         Step::Done
     }
 
+    /// The scenes the driver is compiling for this show now, oldest first
+    /// (D1060): what a lost context is blamed on while they are.
+    pub fn in_flight_names(&self) -> Vec<String> {
+        self.in_flight
+            .iter()
+            .map(|flight| flight.found.name.clone())
+            .collect()
+    }
+
     /// Makes this show compile everything and then wait, not start: it is
     /// staged behind another that keeps playing until it is ready (U-17,
     /// D968). [`Self::compiled`] says when, [`Self::start_now`] begins it.

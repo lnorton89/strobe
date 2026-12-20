@@ -21,6 +21,7 @@
 //! | `lose-context@60` | After 60 output frames have been presented, the context dies: from then on every `make_current`, on either window, fails with an injected error and the `Gl` is marked lost, as if the driver had reset. A rebuild gives the app a new, working context. |
 //! | `lose-context@60,200` | Two losses, after 60 and after 200 output frames. A bare number after a `lose-context` item adds another frame. |
 //! | `lose-context-guilty@60` | As `lose-context@60`, but the driver says the scene's own work caused the reset (`GL_GUILTY_CONTEXT_RESET`), so the playing scene is quarantined at once and not reloaded into the new context (R-11). Run it twice under one `STROBE_DIAG_DIR` to see the second start not reopen the scene. |
+//! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass or a playlist's precompile), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is skipped for the run after the first loss. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
 //! | `hang@120` | After 120 output frames the frame loop freezes for fifteen seconds (a sleep in the scene frame), so the stall watchdog's log line, its minidump and its recovery line can be checked without a broken driver (R-13). Fires once. |
@@ -53,6 +54,8 @@ pub struct Faults {
     lose_at: Vec<u64>,
     /// The injected loss is one the driver blames on the playing scene.
     guilty: bool,
+    /// Scenes whose preparation loses the context, each time it begins.
+    lose_preparing: Vec<String>,
     /// Backends whose rebuild fails.
     fail_rebuild: Vec<Backend>,
     /// The output-frame count at which the process aborts.
@@ -99,6 +102,12 @@ impl Faults {
             } else if let Some(frame) = item.strip_prefix("lose-context@") {
                 faults.lose_at.push(frame_number(frame, item)?);
                 after_lose = true;
+            } else if let Some(scene) = item.strip_prefix("lose-context-preparing:") {
+                if scene.trim().is_empty() {
+                    return Err(format!("`{item}`: name the scene to lose the context on"));
+                }
+                faults.lose_preparing.push(scene.trim().to_string());
+                after_lose = false;
             } else if let Some(backend) = item.strip_prefix("fail-rebuild:") {
                 faults.fail_rebuild.push(match backend {
                     "native" => Backend::Native,
@@ -121,7 +130,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -133,6 +142,7 @@ impl Faults {
     /// Whether no fault is configured.
     pub fn is_empty(&self) -> bool {
         self.lose_at.is_empty()
+            && self.lose_preparing.is_empty()
             && self.fail_rebuild.is_empty()
             && self.crash_at.is_none()
             && self.hang_at.is_none()
@@ -150,6 +160,13 @@ impl Faults {
         let due = self.lose_at.iter().take_while(|at| **at <= frames).count();
         self.lose_at.drain(..due);
         due > 0
+    }
+
+    /// Whether the context should die now because the scene called `name`
+    /// begins to be prepared (`lose-context-preparing:`). Fires every time,
+    /// so a recovery that prepares it again meets the fault again.
+    pub fn lose_while_preparing(&self, name: &str) -> bool {
+        self.lose_preparing.iter().any(|scene| scene == name)
     }
 
     /// Whether the process should abort now, with `frames` output frames
@@ -192,6 +209,11 @@ impl Faults {
                 "lose the context{} after output frame {}",
                 if self.guilty { " (guilty reset)" } else { "" },
                 frames.join(", ")
+            ));
+        }
+        for scene in &self.lose_preparing {
+            parts.push(format!(
+                "lose the context whenever {scene} is being prepared"
             ));
         }
         for backend in &self.fail_rebuild {
@@ -376,6 +398,26 @@ mod tests {
         assert!(faults.freeze_due(90), "at the frame");
         assert!(!faults.freeze_due(91), "only once");
         assert!(Faults::parse("freeze@later").is_err(), "a frame number");
+        Ok(())
+    }
+
+    #[test]
+    fn a_loss_while_a_named_scene_is_prepared_parses_and_fires_every_time() -> Result<()> {
+        let faults = Faults::parse("lose-context-preparing:glow, lose-context@60")
+            .map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "configured");
+        assert!(faults.lose_while_preparing("glow"), "the named scene");
+        assert!(faults.lose_while_preparing("glow"), "and again");
+        assert!(!faults.lose_while_preparing("aurora"), "not another");
+        assert!(
+            faults.describe().contains("glow is being prepared"),
+            "described: {}",
+            faults.describe()
+        );
+        assert!(
+            Faults::parse("lose-context-preparing:").is_err(),
+            "a scene is named"
+        );
         Ok(())
     }
 

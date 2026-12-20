@@ -492,6 +492,8 @@ fn backend_slot(backend: Backend) -> usize {
 pub struct Culprits {
     /// Scenes whose play ended in a lost context, with how many times.
     lost: Vec<(String, u32)>,
+    /// Recoveries blamed on scenes being prepared (D1060).
+    prepare_losses: u32,
 }
 
 impl Culprits {
@@ -520,6 +522,71 @@ impl Culprits {
         *count >= Self::LOSSES_BEFORE_QUARANTINE
     }
 
+    /// Notes that the context was lost while `scene` was being prepared
+    /// (D1060). The count is the one [`Self::lost_while_playing`] keeps, so
+    /// a scene that lost the context once playing and once preparing has lost
+    /// it twice. Returns the scene's losses so far.
+    pub fn lost_while_preparing(&mut self, scene: &str, status: Option<ResetStatus>) -> u32 {
+        self.prepare_losses += 1;
+        let at = match self.lost.iter().position(|(name, _)| name == scene) {
+            Some(at) => at,
+            None => {
+                self.lost.push((scene.to_string(), 0));
+                self.lost.len() - 1
+            }
+        };
+        let Some((_, count)) = self.lost.get_mut(at) else {
+            return 0;
+        };
+        *count += 1;
+        if status == Some(ResetStatus::Guilty) {
+            *count = (*count).max(Self::LOSSES_BEFORE_QUARANTINE);
+        }
+        *count
+    }
+
+    /// Decides whom a lost context is blamed on: the `suspect` being
+    /// prepared if there is one ([`Preparing`]), which shields `playing`;
+    /// else `playing`, by the R-11 rule (not counted while a playlist
+    /// reloads, `playing_counts` false).
+    pub fn blame(
+        &mut self,
+        suspect: Option<(Job, &str)>,
+        playing: Option<&str>,
+        playing_counts: bool,
+        status: Option<ResetStatus>,
+    ) -> Blame {
+        if let Some((job, scene)) = suspect {
+            let losses = self.lost_while_preparing(scene, status);
+            return Blame::Prepared {
+                scene: scene.to_string(),
+                job,
+                losses,
+                driver: status == Some(ResetStatus::Guilty),
+            };
+        }
+        match playing {
+            Some(scene) if playing_counts => Blame::Playing {
+                quarantined: self.lost_while_playing(scene, status),
+            },
+            Some(_) => Blame::Playing { quarantined: false },
+            None => Blame::Nobody,
+        }
+    }
+
+    /// Whether preparing scenes in the background has caused
+    /// [`PREPARE_LOSS_LIMIT`] recoveries and so stops for the run.
+    #[must_use]
+    pub fn prepare_stopped(&self) -> bool {
+        self.prepare_losses >= PREPARE_LOSS_LIMIT
+    }
+
+    /// Recoveries blamed on preparation so far.
+    #[must_use]
+    pub fn prepare_losses(&self) -> u32 {
+        self.prepare_losses
+    }
+
     /// Whether `scene` has lost the context enough times to stay unloaded.
     #[must_use]
     pub fn quarantined(&self, scene: &str) -> bool {
@@ -527,6 +594,186 @@ impl Culprits {
             .iter()
             .any(|(name, count)| name == scene && *count >= Self::LOSSES_BEFORE_QUARANTINE)
     }
+}
+
+/// The background jobs that put a scene on the GPU without playing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    /// The library prerender (D542).
+    Prerender,
+    /// The thumbnail pass (D547).
+    Thumbnail,
+    /// A playlist's precompile (D151).
+    Playlist,
+}
+
+impl Job {
+    /// What was being done, for "while it was being ...".
+    #[must_use]
+    pub fn doing(self) -> &'static str {
+        match self {
+            Self::Prerender => "prepared in the background",
+            Self::Thumbnail => "rendered for its thumbnail",
+            Self::Playlist => "compiled for a playlist",
+        }
+    }
+}
+
+/// Presented output frames after a scene's last preparation work during
+/// which it is still a suspect: a driver queues up to three frames ahead, so
+/// a draw that hangs or resets the GPU is often noticed by a call a few
+/// frames later (D1060).
+pub const IN_FLIGHT_FRAMES: u64 = 3;
+
+/// The same in time, for an output that presents nothing (hidden, or held
+/// by a blocked call): past this the suspicion is dropped.
+pub const IN_FLIGHT_TIME: Duration = Duration::from_secs(3);
+
+/// Prepare-caused recoveries after which preparing stops for the run.
+pub const PREPARE_LOSS_LIMIT: u32 = 3;
+
+/// A scene that finished its preparation work.
+#[derive(Debug, Clone)]
+struct Finished {
+    job: Job,
+    scene: String,
+    frame: u64,
+    at: Instant,
+}
+
+/// Which scene the app was preparing, so a lost context is blamed on the work
+/// that was under way and not on the scene that happens to be playing (D1060).
+///
+/// **The rule.** When the context is lost the suspect is, in this order:
+///
+/// 1. the scene whose preparation is under way (being linked, finished,
+///    primed, drawn for the first time, or rendered for its thumbnail); with
+///    several, the one that began first, which has held the driver longest;
+/// 2. else the scene whose preparation work ended within the last
+///    [`IN_FLIGHT_FRAMES`] presented frames and [`IN_FLIGHT_TIME`], because
+///    its GPU work may still have been in flight;
+/// 3. else nobody: the playing scene is blamed, as before (R-11).
+///
+/// A suspect shields the playing scene: with both plausible, work nobody
+/// was watching is the likelier cause, and quarantining the scene the
+/// audience is watching on a guess is the costlier mistake. If the playing
+/// scene was the cause after all, the loss repeats with nothing being
+/// prepared (the suspect is skipped from then on) and it is blamed then.
+#[derive(Debug, Default)]
+pub struct Preparing {
+    /// Preparations under way, in the order they began.
+    under_way: Vec<(Job, String)>,
+    /// The last to end.
+    last: Option<Finished>,
+    /// What the session context says now, so it is written on change only.
+    published: Option<String>,
+}
+
+impl Preparing {
+    /// `scene`'s preparation for `job` begins.
+    pub fn begin(&mut self, job: Job, scene: &str) {
+        if !self.under_way.iter().any(|(j, s)| *j == job && s == scene) {
+            self.under_way.push((job, scene.to_string()));
+        }
+    }
+
+    /// `scene`'s preparation for `job` ends, with its GPU work possibly
+    /// still in flight. Works for a scene that never began (a blocking
+    /// compile is one call).
+    pub fn end(&mut self, job: Job, scene: &str, frame: u64, now: Instant) {
+        self.under_way.retain(|(j, s)| !(*j == job && s == scene));
+        self.last = Some(Finished {
+            job,
+            scene: scene.to_string(),
+            frame,
+            at: now,
+        });
+    }
+
+    /// Ends whatever `job` has under way.
+    pub fn end_job(&mut self, job: Job, frame: u64, now: Instant) {
+        let ended: Vec<String> = self
+            .under_way
+            .iter()
+            .filter(|(j, _)| *j == job)
+            .map(|(_, scene)| scene.clone())
+            .collect();
+        for scene in ended {
+            self.end(job, &scene, frame, now);
+        }
+    }
+
+    /// Makes `job`'s preparations under way exactly `names` (a driver that
+    /// compiles in the background holds several): the others end.
+    pub fn sync(&mut self, job: Job, names: &[&str], frame: u64, now: Instant) {
+        let gone: Vec<String> = self
+            .under_way
+            .iter()
+            .filter(|(j, s)| *j == job && !names.contains(&s.as_str()))
+            .map(|(_, s)| s.clone())
+            .collect();
+        for scene in gone {
+            self.end(job, &scene, frame, now);
+        }
+        for name in names {
+            self.begin(job, name);
+        }
+    }
+
+    /// Forgets everything: the context and what was bound to it are gone.
+    pub fn clear(&mut self) {
+        self.under_way.clear();
+        self.last = None;
+    }
+
+    /// The scene a context lost now is blamed on, and the job it was in.
+    #[must_use]
+    pub fn suspect(&self, frame: u64, now: Instant) -> Option<(Job, &str)> {
+        if let Some((job, scene)) = self.under_way.first() {
+            return Some((*job, scene));
+        }
+        let last = self.last.as_ref()?;
+        let recent = frame.saturating_sub(last.frame) <= IN_FLIGHT_FRAMES
+            && now.saturating_duration_since(last.at) <= IN_FLIGHT_TIME;
+        recent.then_some((last.job, last.scene.as_str()))
+    }
+
+    /// The suspect's name when it differs from what the session context
+    /// last got, so the context is written when it changes and not every
+    /// frame: `Some(None)` clears it.
+    pub fn publish(&mut self, frame: u64, now: Instant) -> Option<Option<String>> {
+        let current = self.suspect(frame, now).map(|(_, scene)| scene);
+        if current == self.published.as_deref() {
+            return None;
+        }
+        self.published = current.map(str::to_string);
+        Some(self.published.clone())
+    }
+}
+
+/// Whom a lost context is blamed on (D1060).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Blame {
+    /// The scene being prepared (or just prepared, work possibly in
+    /// flight), which has now been blamed `losses` times; `driver` is set
+    /// when the driver itself said the work was the cause.
+    Prepared {
+        /// The scene.
+        scene: String,
+        /// What it was doing.
+        job: Job,
+        /// Losses blamed on it, this one included.
+        losses: u32,
+        /// The driver answered "guilty".
+        driver: bool,
+    },
+    /// The scene playing; `quarantined` is the R-11 verdict.
+    Playing {
+        /// Whether it is not loaded into the new context.
+        quarantined: bool,
+    },
+    /// Nothing was playing and nothing was being prepared.
+    Nobody,
 }
 
 #[cfg(test)]
@@ -1077,5 +1324,178 @@ mod tests {
             "the driver blamed this context's own work"
         );
         assert!(culprits.quarantined("aurora"), "so it is not reloaded");
+    }
+
+    fn at(offset_ms: u64, base: Instant) -> Instant {
+        base + Duration::from_millis(offset_ms)
+    }
+
+    #[test]
+    fn a_scene_being_prepared_is_blamed_and_the_playing_one_is_innocent() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Prerender, "glow");
+        let mut culprits = Culprits::default();
+        let blame = culprits.blame(
+            preparing.suspect(10, at(5, base)),
+            Some("aurora"),
+            true,
+            Some(ResetStatus::Guilty),
+        );
+        assert_eq!(
+            blame,
+            Blame::Prepared {
+                scene: "glow".into(),
+                job: Job::Prerender,
+                losses: 2,
+                driver: true
+            },
+            "the prepared scene takes the loss, guilty or not"
+        );
+        assert!(
+            !culprits.quarantined("aurora"),
+            "the playing scene is untouched, even by a guilty reset"
+        );
+    }
+
+    #[test]
+    fn with_nothing_prepared_the_playing_scene_is_blamed_as_before() {
+        let mut culprits = Culprits::default();
+        let first = culprits.blame(None, Some("aurora"), true, None);
+        assert_eq!(first, Blame::Playing { quarantined: false }, "one loss");
+        let second = culprits.blame(None, Some("aurora"), true, None);
+        assert_eq!(second, Blame::Playing { quarantined: true }, "two losses");
+        assert_eq!(culprits.blame(None, None, true, None), Blame::Nobody);
+        assert_eq!(
+            culprits.blame(None, Some("glow"), false, None),
+            Blame::Playing { quarantined: false },
+            "a playlist reloads, so the scene is not counted"
+        );
+        assert!(!culprits.quarantined("glow"), "and stays loadable");
+    }
+
+    #[test]
+    fn a_finished_scene_stays_a_suspect_while_its_work_may_be_in_flight() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Thumbnail, "glow");
+        preparing.end(Job::Thumbnail, "glow", 100, at(0, base));
+        assert_eq!(
+            preparing.suspect(100 + IN_FLIGHT_FRAMES, at(40, base)),
+            Some((Job::Thumbnail, "glow")),
+            "noticed a few frames after the draw that caused it"
+        );
+        assert_eq!(
+            preparing.suspect(100 + IN_FLIGHT_FRAMES + 1, at(40, base)),
+            None,
+            "past the queue depth the playing scene is the one"
+        );
+        assert_eq!(
+            preparing.suspect(101, at(0, base) + IN_FLIGHT_TIME * 2),
+            None,
+            "and an output that presented nothing does not keep it forever"
+        );
+    }
+
+    #[test]
+    fn the_scene_that_began_first_is_the_suspect_and_a_sync_ends_the_rest() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.sync(Job::Playlist, &["a", "b"], 1, base);
+        assert_eq!(
+            preparing.suspect(1, base),
+            Some((Job::Playlist, "a")),
+            "the one the driver has held longest"
+        );
+        preparing.sync(Job::Playlist, &["b"], 2, base);
+        assert_eq!(
+            preparing.suspect(2, base),
+            Some((Job::Playlist, "b")),
+            "a finished"
+        );
+        preparing.end_job(Job::Playlist, 3, base);
+        assert_eq!(
+            preparing.suspect(3, base),
+            Some((Job::Playlist, "b")),
+            "ended, but in flight"
+        );
+        preparing.clear();
+        assert_eq!(preparing.suspect(3, base), None, "a new context has none");
+    }
+
+    #[test]
+    fn the_context_fact_is_written_on_change_only() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        assert_eq!(preparing.publish(0, base), None, "nothing, nothing");
+        preparing.begin(Job::Prerender, "glow");
+        assert_eq!(
+            preparing.publish(0, base),
+            Some(Some("glow".to_string())),
+            "set"
+        );
+        assert_eq!(preparing.publish(1, base), None, "unchanged");
+        preparing.end(Job::Prerender, "glow", 1, base);
+        assert_eq!(preparing.publish(2, base), None, "still in flight");
+        assert_eq!(
+            preparing.publish(1 + IN_FLIGHT_FRAMES + 1, base),
+            Some(None),
+            "cleared once the work is surely done"
+        );
+    }
+
+    #[test]
+    fn two_losses_with_the_same_scene_being_prepared_name_it_twice() {
+        let mut culprits = Culprits::default();
+        let suspect = Some((Job::Prerender, "glow"));
+        let first = culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent));
+        let second = culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent));
+        assert!(
+            matches!(first, Blame::Prepared { losses: 1, .. }),
+            "first: {first:?}"
+        );
+        assert!(
+            matches!(
+                &second,
+                Blame::Prepared { scene, losses: 2, .. } if scene == "glow"
+            ),
+            "second names glow again: {second:?}"
+        );
+        assert!(culprits.quarantined("glow"), "now by the usual rule too");
+        assert!(!culprits.quarantined("aurora"), "aurora never counted");
+    }
+
+    #[test]
+    fn a_prepared_and_a_played_loss_add_up_for_one_scene() {
+        let mut culprits = Culprits::default();
+        assert!(!culprits.lost_while_playing("glow", None), "once playing");
+        assert_eq!(
+            culprits.lost_while_preparing("glow", None),
+            2,
+            "and once preparing is two"
+        );
+        assert!(culprits.quarantined("glow"), "so it is quarantined");
+    }
+
+    #[test]
+    fn preparing_stops_for_the_run_after_a_few_prepare_caused_recoveries() {
+        let mut culprits = Culprits::default();
+        for n in 0..PREPARE_LOSS_LIMIT {
+            assert!(!culprits.prepare_stopped(), "loss {n}: still preparing");
+            culprits.blame(
+                Some((Job::Prerender, &format!("scene{n}"))),
+                None,
+                true,
+                None,
+            );
+        }
+        assert!(culprits.prepare_stopped(), "the bound is reached");
+        assert_eq!(culprits.prepare_losses(), PREPARE_LOSS_LIMIT, "counted");
+        culprits.blame(None, Some("aurora"), true, None);
+        assert_eq!(
+            culprits.prepare_losses(),
+            PREPARE_LOSS_LIMIT,
+            "a playing loss is not a preparation's"
+        );
     }
 }
