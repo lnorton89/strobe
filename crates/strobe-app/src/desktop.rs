@@ -4226,14 +4226,7 @@ mod tests {
     fn an_approved_controller_whose_socket_is_cut_reconnects_with_its_pairing_and_no_approval()
     -> Result<()> {
         let (server, app, mut controller) = approved_pair()?;
-        app.desktop.publish([32, 32], a_frame()?);
-        within(PATIENCE, || {
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &a_frame()?)?;
         let session = |controller: &Controller| {
             controller
                 .view
@@ -4256,17 +4249,7 @@ mod tests {
             server.pairing_requests().is_empty(),
             "the saved pairing needed no approval from anyone"
         );
-        // The host's picture goes to whoever holds the lease now; publish
-        // until it shows rather than once, in case the first went to the
-        // session that was just released.
-        within(PATIENCE, || {
-            app.desktop.publish([32, 32], frame.clone());
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &frame)?;
         controller.disconnect();
         within(PATIENCE, || !app.desktop.active())?;
         server.stop();
@@ -4451,14 +4434,7 @@ mod tests {
             )?
             .jpeg,
         );
-        app.desktop.publish([32, 32], jpeg.clone());
-        eventually(|| {
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &jpeg)?;
         let image = controller
             .view
             .lock()
@@ -4552,14 +4528,7 @@ mod tests {
         eventually(|| !app.desktop.active())?;
         controller.connect();
         eventually(|| app.desktop.active())?;
-        app.desktop.publish([32, 32], jpeg);
-        eventually(|| {
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &jpeg)?;
         assert_eq!(
             clients.list().len(),
             1,
@@ -4663,6 +4632,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         anyhow::bail!("desktop test timed out after {limit:?}")
+    }
+
+    /// Publishes `jpeg` until the controller shows it, as a host that draws
+    /// all the time does. Once is not enough: the lease is held from
+    /// `desktop_open`, and the `desktop_paint_open` behind it drops a picture
+    /// still waiting (`Desktop::want_paint`), so a single one published
+    /// between the two is never sent.
+    fn show_picture(
+        app: &strobe_remote::bridge::AppEnd,
+        controller: &Controller,
+        jpeg: &str,
+    ) -> Result<()> {
+        within(PATIENCE, || {
+            app.desktop.publish([32, 32], jpeg.to_owned());
+            controller
+                .view
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ready
+        })
     }
 
     fn a_frame() -> Result<String> {
@@ -4980,14 +4969,7 @@ mod tests {
             server.pairing_requests().is_empty(),
             "nobody was asked to approve anything"
         );
-        app.desktop.publish([32, 32], a_frame()?);
-        within(PATIENCE, || {
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &a_frame()?)?;
         assert_eq!(stage_of(&controller), Stage::Live, "live");
         let listed = server.clients().list();
         assert!(
@@ -5118,14 +5100,7 @@ mod tests {
         let mut controller = trusted_controller(&file, address);
         controller.connect();
         within(PATIENCE, || app.desktop.active())?;
-        app.desktop.publish([32, 32], a_frame()?);
-        within(PATIENCE, || {
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &a_frame()?)?;
 
         // The host goes away: the show machine reboots.
         server.stop();
@@ -5161,14 +5136,7 @@ mod tests {
             server.pairing_requests().is_empty(),
             "no approval was asked of anyone"
         );
-        app.desktop.publish([32, 32], a_frame()?);
-        within(PATIENCE, || {
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &a_frame()?)?;
         controller.disconnect();
         within(PATIENCE, || !app.desktop.active())?;
         server.stop();
@@ -5250,14 +5218,7 @@ mod tests {
         let mut controller = trusted_controller(&file, server.addr());
         controller.connect();
         within(PATIENCE, || app.desktop.active())?;
-        app.desktop.publish([32, 32], a_frame()?);
-        within(PATIENCE, || {
-            controller
-                .view
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .ready
-        })?;
+        show_picture(&app, &controller, &a_frame()?)?;
         // What Lan::set_desktop(false) does at the host.
         app.desktop.enable(false);
         server.revoke_desktop();
