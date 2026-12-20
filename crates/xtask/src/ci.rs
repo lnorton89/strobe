@@ -29,7 +29,7 @@
 //! | `check` | clippy `-D warnings` over the workspace; on Linux also `strobe-io`, `strobe-audio`, `strobe-shadertoy`, `strobe-forge` and `strobe-output` each without its default feature, `strobe-web` and `strobe-gfx` for `wasm32-unknown-unknown` (D544, D552), rustdoc with `-D warnings`, and the Windows cross-check (D541); on macOS the portable crates only | each platform job |
 //! | `test` | `cargo test --workspace --all-features`; on macOS the portable crates | each platform job |
 //! | `deny` | `cargo deny --locked check` | `cargo-deny` |
-//! | `generated` | the changelog, icon and credits checks | `changelog` |
+//! | `generated` | the changelog, release-notes, icon and credits checks | `changelog` |
 //! | `render` | Linux: the app on Xvfb, auto-controls on a window context, the scene library in both GLSL dialects, the corpus gate (D534) | `linux` |
 //! | `build` | Windows: the `release-fast` binaries, and with `--shipping` the fat-LTO `release` ones | `windows` |
 //! | `package` | Windows: the release zip from that build, unpacked outside the checkout and checked (D537) | `windows` |
@@ -73,7 +73,7 @@
 //! firewall asks about it (D503). Under GitHub Actions the summary is also
 //! written to the job's step summary.
 
-use crate::{brand, changelog, credits};
+use crate::{brand, changelog, credits, release_notes};
 use anyhow::{Context as _, Result, bail};
 use clap::{Args as ClapArgs, ValueEnum};
 use std::collections::{BTreeMap, BTreeSet};
@@ -248,6 +248,8 @@ enum Action {
     },
     /// The in-process changelog check.
     Changelog,
+    /// The in-process release-notes check (D997).
+    ReleaseNotes,
     /// The in-process icon check.
     Brand,
     /// The in-process package and package check (D537).
@@ -501,6 +503,7 @@ fn plan(lanes: &[Lane], args: &Args, machine: &Machine, tree: Option<String>) ->
             )),
             Lane::Generated => {
                 steps.push(Step::new(*lane, "changelog", Action::Changelog));
+                steps.push(Step::new(*lane, "release notes", Action::ReleaseNotes));
                 steps.push(Step::new(*lane, "brand", Action::Brand));
                 steps.push(Step::new(*lane, "credits", Action::Credits));
             }
@@ -1268,6 +1271,7 @@ fn report_doctor(steps: &[Step], strict: bool) -> Result<()> {
             }
             Action::Run { .. }
             | Action::Changelog
+            | Action::ReleaseNotes
             | Action::Brand
             | Action::Credits
             | Action::Package
@@ -1297,6 +1301,7 @@ fn describe(action: &Action) -> String {
             format!("{vars}{program} {}", args.join(" "))
         }
         Action::Changelog => "cargo xtask changelog --check".to_owned(),
+        Action::ReleaseNotes => "cargo xtask release-notes --check".to_owned(),
         Action::Brand => "cargo xtask brand --check".to_owned(),
         Action::Credits => "cargo xtask credits --check".to_owned(),
         Action::Package => {
@@ -1325,6 +1330,7 @@ fn execute(action: &Action, timeout: Option<Duration>, strict: bool) -> Outcome 
         Action::Missing { why, fix } => Outcome::Missing(format!("{why} (`{fix}`)")),
         Action::Fail(why) => Outcome::Failed(why.clone()),
         Action::Changelog => checked(changelog::run(true, None)),
+        Action::ReleaseNotes => checked(release_notes::check_all(None)),
         Action::Brand => checked(brand::run(true)),
         Action::Credits => checked(credits::run(true, None)),
         Action::Package => checked(package_and_check()),

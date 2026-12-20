@@ -2,12 +2,12 @@
 // Module:       xtask (binary crate root)
 // Description:  The workspace's own tooling behind `cargo xtask`: the local
 //               CI runner, the changelog, credits and decisions generators,
-//               the bench and corpus shortcuts, the release zip and its
+//               the release-notes drafter, the bench and corpus shortcuts, the release zip and its
 //               checks, crash-dump symbolication, and the icon renderer.
 //
 // Dependencies: clap, anyhow; modules brand, changelog, ci, credits, bench,
 //               corpus, decisions, native, package, perfrun, process, rc,
-//               symbolicate
+//               release_notes, symbolicate
 // ============================================================================
 
 //! `cargo xtask`: the repository's tooling, written in the repository's
@@ -18,6 +18,8 @@
 //! cargo xtask changelog                       # regenerate CHANGELOG.md
 //! cargo xtask changelog --check               # what CI runs
 //! cargo xtask changelog --release v0.2.0      # write the section before tagging
+//! cargo xtask release-notes v0.7.0            # draft docs/release-notes/v0.7.0.md from the template
+//! cargo xtask release-notes --check           # what CI runs: no prose section left as a placeholder
 //! cargo xtask bench -- --size 1280x720        # strobe-bench, in release
 //! cargo xtask corpus -- --library scenes     # compatibility report over a scene folder
 //! cargo xtask perfrun                         # a minute of a fixed playlist in the app, perf: lines judged
@@ -59,6 +61,7 @@ mod package;
 mod perfrun;
 mod process;
 mod rc;
+mod release_notes;
 mod symbolicate;
 
 use anyhow::{Context as _, Result, anyhow};
@@ -99,6 +102,10 @@ enum Command {
         #[arg(long, value_name = "vX.Y.Z")]
         release: Option<String>,
     },
+    /// Draft a release's notes from `.github/release-notes-template.md`
+    /// into `docs/release-notes/vX.Y.Z.md`, filling what git knows, or with
+    /// `--check` fail while a prose section is still a placeholder (D997).
+    ReleaseNotes(release_notes::Args),
     /// Run strobe-bench in release mode. Arguments after `--` go to it
     /// unchanged, e.g. `cargo xtask bench -- --size 1280x720 --api gles`.
     Bench {
@@ -207,6 +214,7 @@ fn run() -> Result<()> {
     match cli.command {
         Command::Ci(args) => ci::run(&args),
         Command::Changelog { check, release } => changelog::run(check, release.as_deref()),
+        Command::ReleaseNotes(args) => release_notes::run(&args),
         Command::Bench { args } => bench::run(&args),
         Command::Corpus { profile, args } => corpus::run(&profile, &args),
         Command::Perfrun(args) => perfrun::run(&args),

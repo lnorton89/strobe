@@ -79,7 +79,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The generated file, relative to the workspace root.
-const CHANGELOG: &str = "CHANGELOG.md";
+pub(crate) const CHANGELOG: &str = "CHANGELOG.md";
 
 /// Heading for commits that have not shipped in a tagged release yet.
 const UNRELEASED: &str = "## [Unreleased]";
@@ -93,7 +93,7 @@ const SEP: char = '\u{1f}';
 ///
 /// Anything whose subject does not parse as a conventional commit falls to
 /// `Other`.
-const SECTIONS: &[(&str, &[&str])] = &[
+pub(crate) const SECTIONS: &[(&str, &[&str])] = &[
     ("Added", &["feat"]),
     ("Fixed", &["fix"]),
     ("Performance", &["perf"]),
@@ -105,27 +105,27 @@ const SECTIONS: &[(&str, &[&str])] = &[
 
 /// Heading for breaking changes, which lead a release regardless of the
 /// type they were committed under.
-const BREAKING: &str = "Breaking changes";
+pub(crate) const BREAKING: &str = "Breaking changes";
 
 /// Heading for subjects that are not conventional commits.
-const OTHER: &str = "Other";
+pub(crate) const OTHER: &str = "Other";
 
 /// One commit, already parsed into the pieces a changelog line needs.
-struct Commit {
-    hash: String,
-    short: String,
+pub(crate) struct Commit {
+    pub(crate) hash: String,
+    pub(crate) short: String,
     /// The heading this commit belongs under.
-    section: &'static str,
+    pub(crate) section: &'static str,
     /// The `(scope)` of a conventional commit, if it carried one.
-    scope: Option<String>,
+    pub(crate) scope: Option<String>,
     /// The subject with the `type(scope):` prefix stripped.
-    summary: String,
+    pub(crate) summary: String,
 }
 
 /// One tagged release and everything that landed since the previous tag.
-struct Release {
+pub(crate) struct Release {
     /// The tag as git spells it, e.g. `v0.2.0`.
-    tag: String,
+    pub(crate) tag: String,
     /// The tag without its leading `v`, e.g. `0.2.0`.
     version: String,
     /// Committer date of the tagged commit, `YYYY-MM-DD`.
@@ -217,7 +217,7 @@ pub(crate) fn run(check: bool, release: Option<&str>) -> Result<()> {
 
 /// Runs git and returns its stdout, turning a non-zero exit into an error
 /// rather than an empty string that would silently produce a blank section.
-fn git(args: &[&str]) -> Result<String> {
+pub(crate) fn git(args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args(args)
         .output()
@@ -270,7 +270,7 @@ fn strip_comment(value: &str) -> &str {
 
 /// The repository URL used for commit and compare links: the workspace
 /// manifest's `repository` field, with any trailing slash or `.git` cut.
-fn repository_url(manifest: &str) -> Result<String> {
+pub(crate) fn repository_url(manifest: &str) -> Result<String> {
     let url = workspace_package_value(manifest, "repository")
         .ok_or_else(|| anyhow!("Cargo.toml has no `repository` in [workspace.package]"))?;
     Ok(url
@@ -280,7 +280,7 @@ fn repository_url(manifest: &str) -> Result<String> {
 }
 
 /// Every version tag, newest release first.
-fn releases() -> Result<Vec<Release>> {
+pub(crate) fn releases() -> Result<Vec<Release>> {
     let mut tags: Vec<(String, (u64, u64, u64))> = Vec::new();
     for line in git(&["tag", "--list"])?.lines() {
         let tag = line.trim();
@@ -427,7 +427,7 @@ fn tag_date(tag: &str) -> Result<String> {
 /// check compares headings with the date stripped anyway, but a
 /// regeneration that flipped the date for no reason would show up as a
 /// diff in every release section at once.
-fn utc_date(time: std::time::SystemTime) -> String {
+pub(crate) fn utc_date(time: std::time::SystemTime) -> String {
     let Ok(elapsed) = time.duration_since(std::time::UNIX_EPOCH) else {
         // Before 1970. Not reachable from a git committer timestamp, and a
         // wrong date is better than a panic in a tool whose whole job is
@@ -523,7 +523,7 @@ fn pending_release(version: &str, releases: &[Release], manifest: &str) -> Resul
 /// generated), so such commits are defined out of every section instead,
 /// which keeps the generate and check paths in exact agreement. A commit
 /// that changes no file at all is kept: it has a subject worth listing.
-fn commits(range: &str) -> Result<Vec<Commit>> {
+pub(crate) fn commits(range: &str) -> Result<Vec<Commit>> {
     // No pathspec: one would switch on git's history simplification and,
     // with an exclusion, drop empty commits, which touch no path. The files
     // each commit changed are read instead, and judged by `skips`.
@@ -559,12 +559,26 @@ fn parse_log(log: &str) -> Vec<(String, String)> {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        if !files.is_empty() && files.iter().all(|file| *file == CHANGELOG) {
+        if !files.is_empty() && files.iter().all(|file| is_release_paperwork(file)) {
             continue;
         }
         out.push((hash.to_owned(), subject.to_owned()));
     }
     out
+}
+
+/// The folder of a release's notes (D997), written after the changelog and
+/// committed beside it.
+pub(crate) const RELEASE_NOTES_DIR: &str = "docs/release-notes";
+
+/// Whether a path is the changelog or a release's notes: the two files a
+/// release commit writes about the commits before it, which therefore
+/// cannot be listed in them (the notes embed the changelog section).
+pub(crate) fn is_release_paperwork(file: &str) -> bool {
+    file == CHANGELOG
+        || file
+            .strip_prefix(RELEASE_NOTES_DIR)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The file of corrected subjects, at the workspace root.
@@ -770,7 +784,7 @@ fn push_links(out: &mut String, releases: &[Release], repo: &str) {
 /// `None` when the newest section's tag exists (or there are no release
 /// sections at all). Only the newest section may be pending: an older
 /// section without a tag is plain drift and fails the comparison.
-fn pending_version(existing: &str, releases: &[Release]) -> Option<String> {
+pub(crate) fn pending_version(existing: &str, releases: &[Release]) -> Option<String> {
     for line in existing.lines() {
         let Some(rest) = line.strip_prefix("## [") else {
             continue;

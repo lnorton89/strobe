@@ -214,13 +214,25 @@ In this order:
    and commit it. The generator refuses a version that does not match
    `Cargo.toml`, already has a tag, or is not newer than the latest
    release.
-3. Open the pull request and let the checks pass. The changelog check
+3. Write the release notes (D997): `cargo xtask release-notes v0.2.0`
+   drafts `docs/release-notes/v0.2.0.md` from
+   [`.github/release-notes-template.md`](.github/release-notes-template.md),
+   filling the counts, dates, links and decisions range, and leaving
+   `{{WRITE}}` in every prose section. Write them for a VJ or an operator
+   (the guidance is in the file's comments; the drafting material at the top
+   lists the pull requests by type and the backlog codes), put the numbers
+   table's machine next to each number, delete the drafting-material comment,
+   and commit the file with the changelog. `cargo xtask release-notes --check`
+   fails while any prose is a placeholder, and CI runs it. The release body
+   is this file, with the changelog section inside a collapsed "Every
+   change".
+4. Open the pull request and let the checks pass. The changelog check
    recognises a leading section whose tag does not exist yet and
    validates it as the release being cut, rather than calling it drift.
-4. Merge (a merge commit, never a squash, since the changelog pins
+5. Merge (a merge commit, never a squash, since the changelog pins
    individual commit hashes), then tag the merge commit, annotated:
    `git tag -a v0.2.0 -m "strobe v0.2.0"`, and push the tag.
-5. Wait for the release workflow to stage the draft, run the
+6. Wait for the release workflow to stage the draft, run the
    release-candidate harness on the draft's own archives yourself (below;
    the workflow does not run it), and then approve the `publish` job on
    the run's page on GitHub. If the harness fails, reject it or leave it:
@@ -251,8 +263,8 @@ by hand.
 
 The tag push triggers `.github/workflows/release.yml`. It resolves the tag
 to one commit and works from that SHA throughout, checks the tag
-against `Cargo.toml`, runs all of `ci.yml` on that commit (D521), creates a **draft** release whose notes are the
-changelog section, builds `strobe.exe` on Windows, and packages
+against `Cargo.toml`, runs all of `ci.yml` on that commit (D521), creates a **draft** release whose body is the finished notes file (the
+changelog section is the fallback, with a warning), builds `strobe.exe` on Windows, and packages
 `strobe-<tag>-x86_64-pc-windows-msvc.zip` (the exe, the three ANGLE DLLs and the Vulkan loader for `--gl angle-vulkan`,
 and `LICENSE.angle.txt`, Spout's `SpoutLibrary.dll` and `LICENSE.spout.txt` (D576), `scenes/`, README, LICENSE, `THIRD_PARTY.md`, and
 `THIRD-PARTY-NOTICES.txt` with every crate's licence text, written by
@@ -261,8 +273,8 @@ go a separate `-symbols.zip` holding `strobe.pdb` (keep it: it is what
 symbolicates a crash minidump from that exact build), a CycloneDX SBOM,
 and SHA-256 checksums. Once the build and every CI job have passed,
 `stage` attests build provenance and the SBOM
-(`gh attestation verify <file> -R lnorton89/strobe`) and uploads every
-file to the draft, so a failed build or a red test leaves a draft and not
+(`gh attestation verify <file> -R lnorton89/strobe`), uploads every
+file to the draft and fills the notes' checksum marker with the `.sha256` files, so a failed build or a red test leaves a draft and not
 a half-populated or untested public release. `publish` then waits for the
 owner's approval in the `release` environment (D548), which only `v*`
 tags may use, and only undrafts the release. Re-running the workflow resumes a draft; it
