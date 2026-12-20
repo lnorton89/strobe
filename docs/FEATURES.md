@@ -120,6 +120,9 @@ worker process, so the show keeps playing.
 - **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
   the headset modes described in [`VR.md`](VR.md) (they play on a
   flat screen too).
+- **`28-paper-theatre`** is a toy theatre of layered cut card (soft shadows,
+  paper fibre, parallax); a drop folds the set flat and pops up forest, city,
+  sea or desert.
 
 ![The scene library](images/contact-sheet.png)
 
