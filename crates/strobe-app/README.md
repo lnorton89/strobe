@@ -194,8 +194,12 @@ The app also reads these environment variables (details in
 `STROBE_GL_DEBUG`, `STROBE_FAULT` (e.g. `lose-context@60`),
 `STROBE_NO_CRASH_MONITOR=1`, `STROBE_DIAG_DIR`, `STROBE_REDUCED_MOTION` and `STROBE_SHADERTOY_KEY`. Logs and crash reports go
 under `%LOCALAPPDATA%\strobe` (Windows) or `~/.local/share/strobe` (Linux).
-The Windows release build has no console (`windows_subsystem = "windows"`), so
-startup failures appear in a dialog and in the session log. ANGLE needs
+The Windows release build has no console of its own (`windows_subsystem =
+"windows"`), so startup failures appear in a dialog and in the session log. The
+modes that print and exit (`--help`, `--version`, `--diagnose`, the list flags,
+`--make-remote-trust`, an argument error) print on the console of the shell that
+started it, or to its redirect, with no dialog; double-clicked, the dialog stays
+(D1055). ANGLE needs
 `libEGL.dll` and `libGLESv2.dll` beside the executable, and
 `--gl angle-vulkan` also `vulkan-1.dll` (all fetched by
 `scripts/fetch-angle.ps1`, D12, D485).

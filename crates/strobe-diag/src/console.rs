@@ -15,7 +15,9 @@
 //! to the processes attached to the console they were typed in.
 //!
 //! [`prepare_for_interrupt`] is for a command-line mode that wants both
-//! (`--watch-perf`). It joins the console of the process that started this
+//! (`--watch-perf`); [`attach_for_output`] is the same without the handler,
+//! for the modes that print and exit (`--help`, `--diagnose`, the list
+//! flags). It joins the console of the process that started this
 //! one (`AttachConsole(ATTACH_PARENT_PROCESS)`), gives standard output and
 //! standard error that console when they were not redirected (a redirect
 //! to a file or pipe is kept as the shell set it), and installs a
@@ -67,10 +69,21 @@ pub(crate) fn control_event(kind: u32) -> bool {
     }
 }
 
-/// Joins the parent's console if there is one, points unredirected standard
-/// output and error at it, and installs the Ctrl+C handler.
+/// [`attach_for_output`] and the Ctrl+C handler, for a mode that runs on.
 #[cfg(windows)]
 pub fn prepare_for_interrupt() -> Prepared {
+    let prepared = attach_for_output();
+    // Harmless with no console, so installed in every case.
+    let _installed = crate::native::add_console_control_handler();
+    prepared
+}
+
+/// Joins the parent's console if there is one and points unredirected
+/// standard output and error at it, for a mode that prints text and exits
+/// (`--help`, `--diagnose`, the list flags). A redirect to a file or pipe is
+/// kept; with no parent console nothing changes.
+#[cfg(windows)]
+pub fn attach_for_output() -> Prepared {
     // A debug build is a console program and already has one; the release
     // build has none until it joins its parent's.
     let already = crate::native::has_console();
@@ -82,8 +95,6 @@ pub fn prepare_for_interrupt() -> Prepared {
         keep_or_open(true, output);
         keep_or_open(false, error);
     }
-    // Harmless with no console, so installed in every case.
-    let _installed = crate::native::add_console_control_handler();
     Prepared { console }
 }
 
@@ -120,6 +131,12 @@ fn keep_or_open(output: bool, before: Option<std::os::windows::io::RawHandle>) {
 /// Off Windows SIGINT's default ends the process, which loses nothing.
 #[cfg(not(windows))]
 pub fn prepare_for_interrupt() -> Prepared {
+    Prepared { console: true }
+}
+
+/// Off Windows a program always has its terminal.
+#[cfg(not(windows))]
+pub fn attach_for_output() -> Prepared {
     Prepared { console: true }
 }
 
