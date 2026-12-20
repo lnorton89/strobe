@@ -61,9 +61,29 @@ pub const DIR_FLAG: &str = "--link-helper-dir";
 /// The most a helper may be replaced in one run.
 pub const MAX_RESTARTS: u32 = 2;
 
-/// A job in flight this long means a hung driver: the helper is killed and
-/// replaced.
-const HANG_LIMIT: Duration = Duration::from_secs(120);
+/// How long the app waits on the helper before it builds the scene itself.
+/// An asked scene is built here at most this long after the helper stopped
+/// answering, and the scene that was playing keeps playing meanwhile, the
+/// load shown as pending (D1056).
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// From starting the helper to its first message. A helper that never
+    /// says hello fails the jobs waiting for it and is replaced.
+    pub startup: Duration,
+    /// A job in flight this long means a hung driver (or a helper that
+    /// cannot be written to): the helper is killed and replaced. A link on
+    /// the slowest driver measured takes about a second.
+    pub hang: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            startup: Duration::from_secs(20),
+            hang: Duration::from_secs(30),
+        }
+    }
+}
 
 /// The biggest frame either end accepts, so a damaged length is refused
 /// rather than allocated.
@@ -111,20 +131,41 @@ pub fn identity(driver: &str, dialect: &str) -> String {
     format!("{driver}|{dialect}")
 }
 
+/// Why a job stored nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// For the log.
+    pub note: String,
+    /// The helper's own context is lost: it ends rather than fail every job
+    /// after this one. An ordinary shader or link error is not fatal.
+    pub fatal: bool,
+}
+
 /// Writes one frame: a little-endian `u32` length, then `message`.
 ///
 /// # Errors
 ///
 /// A failed write, or a message too big to frame.
 pub fn write_frame<W: Write, T: Serialize>(out: &mut W, message: &T) -> io::Result<()> {
+    out.write_all(&encode_frame(message)?)?;
+    out.flush()
+}
+
+/// One frame's bytes: the length, then the message.
+///
+/// # Errors
+///
+/// A message too big to frame.
+fn encode_frame<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     let body = postcard::to_stdvec(message).map_err(io::Error::other)?;
     if body.len() > MAX_FRAME {
         return Err(io::Error::other("frame too big"));
     }
     let length = u32::try_from(body.len()).map_err(io::Error::other)?;
-    out.write_all(&length.to_le_bytes())?;
-    out.write_all(&body)?;
-    out.flush()
+    let mut bytes = Vec::with_capacity(body.len() + 4);
+    bytes.extend_from_slice(&length.to_le_bytes());
+    bytes.extend_from_slice(&body);
+    Ok(bytes)
 }
 
 /// Reads one frame. `Ok(None)` is a clean end of input at a frame boundary.
@@ -256,6 +297,11 @@ impl Host {
     /// A host that connects with `connect` on the first job and expects the
     /// helper to report `expected` as its [`identity`].
     pub fn new(connect: Connector, expected: String) -> Self {
+        Self::with_limits(connect, expected, Limits::default())
+    }
+
+    /// [`Self::new`] with other limits (the tests use short ones).
+    pub fn with_limits(connect: Connector, expected: String, limits: Limits) -> Self {
         let (events, inbox) = channel();
         let off = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let manager = Manager {
@@ -263,6 +309,7 @@ impl Host {
             events: events.clone(),
             connect,
             expected,
+            limits,
             conn: None,
             generation: 0,
             restarts: 0,
@@ -313,9 +360,13 @@ impl Drop for Host {
 
 struct Conn {
     id: u64,
-    writer: Box<dyn Write + Send>,
+    /// Frames for the writer thread, which is the only one that ever blocks
+    /// on the helper's stdin: a helper that stops reading cannot stop the
+    /// manager from reaching its time limits.
+    writer: Sender<Vec<u8>>,
     kill: Box<dyn FnMut() + Send>,
     ready: bool,
+    since: Instant,
 }
 
 struct Pending {
@@ -328,6 +379,7 @@ struct Manager {
     events: Sender<Event>,
     connect: Connector,
     expected: String,
+    limits: Limits,
     conn: Option<Conn>,
     generation: u64,
     restarts: u32,
@@ -341,7 +393,9 @@ struct Manager {
 impl Manager {
     fn run(mut self) {
         loop {
-            match self.inbox.recv_timeout(Duration::from_secs(1)) {
+            let tick = (self.limits.startup.min(self.limits.hang) / 4)
+                .clamp(Duration::from_millis(5), Duration::from_secs(1));
+            match self.inbox.recv_timeout(tick) {
                 Ok(Event::Submit(request, reply)) => self.submit(request, reply),
                 Ok(Event::Msg(id, message)) => self.message(id, message),
                 Ok(Event::Closed(id)) => self.closed(id),
@@ -354,12 +408,28 @@ impl Manager {
             let hung = self
                 .in_flight
                 .as_ref()
-                .is_some_and(|(_, _, since)| since.elapsed() > HANG_LIMIT);
+                .is_some_and(|(_, _, since)| since.elapsed() > self.limits.hang);
             if hung {
                 log::error!(
                     "link helper: a job has run {} s; killing it",
-                    HANG_LIMIT.as_secs()
+                    self.limits.hang.as_secs()
                 );
+                self.crashed();
+            }
+            let silent = self
+                .conn
+                .as_ref()
+                .is_some_and(|c| !c.ready && c.since.elapsed() > self.limits.startup);
+            if silent {
+                log::error!(
+                    "link helper: no word from it in {} s; killing it",
+                    self.limits.startup.as_secs()
+                );
+                // What waits for a helper that never came up is built on
+                // the frame thread now, not after the next attempts.
+                for pending in self.asked.drain(..).chain(self.background.drain(..)) {
+                    pending.reply.send(Answer::Failed);
+                }
                 self.crashed();
             }
         }
@@ -506,10 +576,11 @@ impl Manager {
             vertex: next.request.vertex,
             fragment: next.request.fragment,
         };
-        let written = self
-            .conn
-            .as_mut()
-            .is_some_and(|conn| write_frame(&mut conn.writer, &job).is_ok());
+        let written = encode_frame(&job).is_ok_and(|bytes| {
+            self.conn
+                .as_ref()
+                .is_some_and(|conn| conn.writer.send(bytes).is_ok())
+        });
         if written {
             self.in_flight = Some((id, next.reply, Instant::now()));
         } else {
@@ -548,13 +619,33 @@ impl Manager {
                         }
                     })
                     .is_ok();
+                let (frames, queued) = channel::<Vec<u8>>();
+                let events = self.events.clone();
+                let mut writer = writer;
+                let writing = std::thread::Builder::new()
+                    .name("link-helper-write".to_string())
+                    .spawn(move || {
+                        for bytes in queued {
+                            if writer
+                                .write_all(&bytes)
+                                .and_then(|()| writer.flush())
+                                .is_err()
+                            {
+                                // The manager may be gone already.
+                                let _ = events.send(Event::Closed(id));
+                                return;
+                            }
+                        }
+                    })
+                    .is_ok();
                 let mut conn = Conn {
                     id,
-                    writer,
+                    writer: frames,
                     kill,
                     ready: false,
+                    since: Instant::now(),
                 };
-                if !spawned {
+                if !spawned || !writing {
                     (conn.kill)();
                     self.turn_off();
                     return false;
@@ -576,7 +667,9 @@ impl Manager {
 /// The helper's loop: says hello, then links each job with `link` and
 /// answers it. `on_eof` runs on the reader thread when the app's end closes,
 /// so the process can end even while the main thread is inside a driver call.
-/// Returns when the input ends.
+/// Returns when the input ends, or after a job that failed fatally: the
+/// helper's own context is lost, so every later job would fail too. The app
+/// sees the pipe close and replaces it (D1056).
 ///
 /// # Errors
 ///
@@ -591,7 +684,7 @@ pub fn serve<R, W, L, E>(
 where
     R: Read + Send + 'static,
     W: Write,
-    L: FnMut(&str, &str, &str) -> Result<(), String>,
+    L: FnMut(&str, &str, &str) -> Result<(), Failure>,
     E: FnOnce() + Send + 'static,
 {
     write_frame(
@@ -622,19 +715,28 @@ where
             vertex,
             fragment,
         } = job;
-        let answer = match link(&key, &vertex, &fragment) {
-            Ok(()) => Up::Done {
-                id,
-                stored: true,
-                note: String::new(),
-            },
-            Err(note) => Up::Done {
-                id,
-                stored: false,
-                note,
-            },
+        let (answer, fatal) = match link(&key, &vertex, &fragment) {
+            Ok(()) => (
+                Up::Done {
+                    id,
+                    stored: true,
+                    note: String::new(),
+                },
+                false,
+            ),
+            Err(Failure { note, fatal }) => (
+                Up::Done {
+                    id,
+                    stored: false,
+                    note,
+                },
+                fatal,
+            ),
         };
         write_frame(&mut output, &answer)?;
+        if fatal {
+            return Ok(());
+        }
     }
     // The reader has ended (its input closed); nothing more to wait for.
     let _ = reader.join();
@@ -656,7 +758,7 @@ pub fn run(backend: &str, dir: &std::path::Path) -> bool {
     let dir = dir.to_path_buf();
     let outcome = strobe_gfx::offscreen::run_window(choice, false, move |gl, caps, context| {
         let dialect = format!("{:?}", caps.dialect);
-        if !gl.enable_program_cache(dir, &dialect) {
+        if !gl.enable_helper_program_cache(dir, &dialect) {
             log::error!("link helper: this driver keeps no program binaries");
             return false;
         }
@@ -666,7 +768,22 @@ pub fn run(backend: &str, dir: &std::path::Path) -> bool {
             &mine,
             std::io::stdin(),
             std::io::stdout(),
-            |key, vertex, fragment| gl.link_for_cache(key, vertex, fragment),
+            |key, vertex, fragment| {
+                gl.link_for_cache(key, vertex, fragment).map_err(|note| {
+                    // Asked once, after a failure only: a lost context is
+                    // reported once and then reads as fine again.
+                    let status = gl.reset_status();
+                    let fatal = !matches!(
+                        status,
+                        strobe_gfx::gl::ResetStatus::NoError
+                            | strobe_gfx::gl::ResetStatus::Unsupported
+                    );
+                    if fatal {
+                        log::error!("link helper: its context was reset ({status:?}); ending");
+                    }
+                    Failure { note, fatal }
+                })
+            },
             || std::process::exit(0),
         );
         served.is_ok()
@@ -743,6 +860,24 @@ mod tests {
         Elsewhere,
         /// Links nothing: every job fails.
         Refuse,
+        /// Starts and never says a word.
+        Silent,
+        /// Says hello and then stops reading: its pipe fills.
+        Deaf,
+    }
+
+    /// A pipe nobody reads: a write waits (a while, so a test ends).
+    struct Stuck;
+
+    impl Write for Stuck {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     struct Rig {
@@ -776,7 +911,28 @@ mod tests {
             let (app_writer, helper_reader) = pipe();
             let (helper_writer, app_reader) = pipe();
             let (seen, gated) = (Arc::clone(&s), Arc::clone(&gated));
+            let app_writer: Box<dyn Write + Send> = if mode == Mode::Deaf {
+                Box::new(Stuck)
+            } else {
+                Box::new(app_writer)
+            };
             std::thread::spawn(move || {
+                if mode == Mode::Silent {
+                    std::thread::sleep(Duration::from_secs(5));
+                    return;
+                }
+                if mode == Mode::Deaf {
+                    let mut out = helper_writer;
+                    // The app may be gone; this is only a stand-in.
+                    let _ = write_frame(
+                        &mut out,
+                        &Up::Hello {
+                            identity: ME.to_string(),
+                        },
+                    );
+                    std::thread::sleep(Duration::from_secs(5));
+                    return;
+                }
                 let identity = if mode == Mode::Elsewhere {
                     "other|Core33"
                 } else {
@@ -799,7 +955,7 @@ mod tests {
                     identity,
                     helper_reader,
                     helper_writer,
-                    |key, _, _| {
+                    |key, _, _| -> Result<(), Failure> {
                         if let Ok(mut seen) = seen.lock() {
                             seen.push(key.to_string());
                         }
@@ -810,7 +966,10 @@ mod tests {
                             let _ = gated.recv();
                         }
                         if mode == Mode::Refuse {
-                            Err("refused".to_string())
+                            Err(Failure {
+                                note: "refused".to_string(),
+                                fatal: false,
+                            })
                         } else {
                             Ok(())
                         }
@@ -820,7 +979,7 @@ mod tests {
             });
             let killed = Arc::clone(&k);
             Ok(Transport {
-                writer: Box::new(app_writer),
+                writer: app_writer,
                 reader: Box::new(app_reader),
                 kill: Box::new(move || killed.store(true, Ordering::SeqCst)),
             })
@@ -1059,6 +1218,95 @@ mod tests {
         assert_eq!(answer(slow), Answer::Failed, "the job it was on fails");
         // Releases the stand-in's wait so its thread ends.
         let _ = rig.gate.send(());
+        Ok(())
+    }
+
+    fn quick() -> Limits {
+        Limits {
+            startup: Duration::from_millis(200),
+            hang: Duration::from_millis(200),
+        }
+    }
+
+    #[test]
+    fn a_helper_that_never_says_hello_fails_what_waits_for_it() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Silent]);
+        let host = Host::with_limits(connector, ME.to_string(), quick());
+        let began = Instant::now();
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Failed,
+            "a scene waiting for a helper that never came up is built here"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(3),
+            "in bounded time, not the ticket's own limit"
+        );
+        assert!(
+            rig.killed.load(Ordering::SeqCst),
+            "the silent helper is ended"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_helper_that_stops_reading_is_given_up_on_in_bounded_time() -> anyhow::Result<()> {
+        let (connector, _rig) = rig(vec![Mode::Deaf]);
+        let host = Host::with_limits(connector, ME.to_string(), quick());
+        let began = Instant::now();
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Failed,
+            "the job a deaf helper holds fails"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(3),
+            "the manager is not stuck in the write"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_fatal_failure_answers_and_then_ends_the_helper() -> anyhow::Result<()> {
+        let (mut to_helper, helper_reader) = pipe();
+        let (helper_writer, mut app_reader) = pipe();
+        let helper = std::thread::spawn(move || {
+            serve(
+                ME,
+                helper_reader,
+                helper_writer,
+                |key, _, _| {
+                    Err(Failure {
+                        note: "lost".to_string(),
+                        fatal: key == "fatal",
+                    })
+                },
+                || {},
+            )
+        });
+        let _ = read_frame::<_, Up>(&mut app_reader)?;
+        for (id, key) in [(1, "plain"), (2, "fatal")] {
+            write_frame(
+                &mut to_helper,
+                &Down::Job {
+                    id,
+                    key: key.to_string(),
+                    vertex: String::new(),
+                    fragment: String::new(),
+                },
+            )?;
+            assert!(
+                matches!(
+                    read_frame::<_, Up>(&mut app_reader)?,
+                    Some(Up::Done { stored: false, .. })
+                ),
+                "{key}: answered as not stored"
+            );
+        }
+        // The input is still open: only a fatal failure ends the loop.
+        helper
+            .join()
+            .map_err(|_| anyhow::anyhow!("the helper thread panicked"))??;
         Ok(())
     }
 

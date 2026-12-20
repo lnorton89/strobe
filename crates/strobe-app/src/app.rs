@@ -9432,10 +9432,41 @@ fn enable_program_cache(gfx: &WindowedContext) {
     }
     let dir = strobe_diag::paths::base_dir().join("shader-cache");
     let dialect = format!("{:?}", gfx.caps().dialect);
-    if gfx.gl().enable_program_cache(dir.clone(), &dialect) {
+    // The `+helper` tag on the keys means the link helper is in use (D1058),
+    // so a run without it keeps the plain keys.
+    let on = if link_helper_exe(gfx).is_some() {
+        gfx.gl().enable_helper_program_cache(dir.clone(), &dialect)
+    } else {
+        gfx.gl().enable_program_cache(dir.clone(), &dialect)
+    };
+    if on {
         log::info!("program cache: {}", dir.display());
     } else {
         log::info!("program cache: this driver keeps no program binaries");
+    }
+}
+
+/// The executable to start as the link helper, when this run uses one: the
+/// driver links on the calling thread, `STROBE_NO_LINK_HELPER` is not set and
+/// this process knows its own path. It decides the program cache's keys too
+/// (D1058), so it must give the same answer when asked before the cache is
+/// opened and after.
+fn link_helper_exe(gfx: &WindowedContext) -> Option<PathBuf> {
+    if gfx.gl().compiles_in_parallel() {
+        return None;
+    }
+    if std::env::var_os("STROBE_NO_LINK_HELPER").is_some() {
+        log::info!("link helper: off (STROBE_NO_LINK_HELPER)");
+        return None;
+    }
+    match std::env::current_exe() {
+        Ok(exe) => Some(exe),
+        Err(error) => {
+            log::warn!(
+                "link helper: no executable to start ({error}); scenes link on the frame thread (G-15)"
+            );
+            None
+        }
     }
 }
 
@@ -9449,24 +9480,11 @@ fn enable_program_cache(gfx: &WindowedContext) {
 /// off, and the binaries this context makes are stored as before.
 fn start_link_helper(gfx: &WindowedContext) {
     let gl = gfx.gl();
-    if gl.compiles_in_parallel() {
-        return;
-    }
     let Some(dir) = gl.program_cache_dir() else {
         return;
     };
-    if std::env::var_os("STROBE_NO_LINK_HELPER").is_some() {
-        log::info!("link helper: off (STROBE_NO_LINK_HELPER)");
+    let Some(exe) = link_helper_exe(gfx) else {
         return;
-    }
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(error) => {
-            log::warn!(
-                "link helper: no executable to start ({error}); scenes link on the frame thread (G-15)"
-            );
-            return;
-        }
     };
     let backend = match gfx.backend() {
         Backend::Native => "native",

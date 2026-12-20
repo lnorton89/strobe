@@ -486,7 +486,7 @@ runs here with the cache on and a fresh data folder:
 
 An earlier helper run saw 339, 183, 293 and 608 ms hitches while other sessions
 were building; the runs above came later. No scene was playing (the gate holds
-the library while one plays, D1058). Lifecycle, each checked by process list:
+the library while one plays, D1059). Lifecycle, each checked by process list:
 a quit through the control window, a kill of the app and a kill of the helper
 all leave no helper behind (the killed helper is replaced once, its job built on
 the frame thread, and the replacement ends with the app).

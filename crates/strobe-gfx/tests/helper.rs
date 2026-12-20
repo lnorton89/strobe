@@ -80,6 +80,19 @@ impl LinkHelper for Fixed {
     }
 }
 
+/// A helper that has given up for the run.
+struct GivenUp;
+
+impl LinkHelper for GivenUp {
+    fn submit(&self, _request: Request) -> Ticket {
+        Ticket::lost()
+    }
+
+    fn available(&self) -> bool {
+        false
+    }
+}
+
 /// A helper that is a thread with a headless context of its own, linking
 /// into the same cache folder, as the helper process does.
 struct ThreadHelper {
@@ -370,6 +383,58 @@ fn a_custom_transition_the_helper_stored_mixes_like_one_built_here() -> Result<(
         assert!(
             near(left[2], 255) && near(right[0], 255),
             "{api:?}: the wipe shows incoming left and outgoing right, got {left:?} {right:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn once_the_helper_is_off_for_the_run_this_thread_keeps_what_it_builds() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("given-up")?;
+        let Some(headless) = main_context(api, &scratch.0, std::rc::Rc::new(GivenUp))? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        build_and_render(gl, &caps, &folder(GOOD)?)?;
+        assert!(
+            gl.program_cache_counts().2 > 0,
+            "{api:?}: with no helper left, a binary built here is stored (D1057)"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_helper_tag_keeps_its_binaries_apart_from_a_run_without_the_helper() -> Result<()> {
+    use strobe_gfx::gl::CacheLookup;
+    for api in BOTH {
+        let scratch = Scratch::new("tag")?;
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let key = |helper: bool| -> Result<Option<String>> {
+            let on = if helper {
+                gl.enable_helper_program_cache(scratch.0.clone(), DIALECT)
+            } else {
+                gl.enable_program_cache(scratch.0.clone(), DIALECT)
+            };
+            if !on {
+                return Ok(None);
+            }
+            match gl.cached_program("v", "f") {
+                CacheLookup::Miss(key) => Ok(Some(key)),
+                CacheLookup::Hit(_) | CacheLookup::Off => Err(anyhow!("nothing is stored yet")),
+            }
+        };
+        let (Some(plain), Some(tagged)) = (key(false)?, key(true)?) else {
+            continue;
+        };
+        assert_ne!(
+            plain, tagged,
+            "{api:?}: a run without the helper must not share the helper's entries (D1058)"
         );
     }
     Ok(())

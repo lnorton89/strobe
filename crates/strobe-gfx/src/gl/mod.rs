@@ -671,6 +671,14 @@ impl Gl {
         self.helper.borrow_mut().take();
     }
 
+    /// Whether an attached helper can still take work.
+    fn helper_available(&self) -> bool {
+        self.helper
+            .borrow()
+            .as_ref()
+            .is_some_and(|helper| helper.available())
+    }
+
     /// Whether a link helper is attached and the cache it stores into is on.
     pub fn has_link_helper(&self) -> bool {
         self.helper
@@ -1111,18 +1119,24 @@ impl Gl {
     /// the driver has no program binaries, which then compile from source
     /// as before.
     pub fn enable_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
+        self.open_program_cache(dir, dialect)
+    }
+
+    /// [`Self::enable_program_cache`] for a run that uses the link helper
+    /// (and for the helper itself): the keys carry `+helper`, so the
+    /// binaries the presenting context made before are never found, and the
+    /// helper rebuilds them (D1058). The tag means "the helper is in use":
+    /// the app and the helper both call this, and a run without the helper
+    /// calls the plain one, so it neither reads nor writes these entries.
+    pub fn enable_helper_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
+        self.open_program_cache(dir, &format!("{dialect}+helper"))
+    }
+
+    fn open_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
         if !self.program_binary {
             return false;
         }
-        // A driver that links on the calling thread keeps its binaries apart
-        // from the ones an older Strobe stored: those were all made by the
-        // presenting context, which is the wrong origin there (D996). A
-        // driver with background compiles keeps its files.
-        let dialect = if self.parallel {
-            dialect.to_string()
-        } else {
-            format!("{dialect}+helper")
-        };
+        let dialect = dialect.to_string();
         let cache = ProgramCache::new(
             dir,
             &self.get_string(glow::VENDOR),
@@ -1221,7 +1235,11 @@ impl Gl {
         // presenting context is the kind that stalls ~200 ms at its first
         // draw on every later hit (seen on one GPU, cause unknown), so it
         // is not kept; the next load asks the helper.
-        if self.helper_mode.get() {
+        // Once the helper is off for the run (it could not start, was on
+        // another driver, or was given up on) nothing else will make the
+        // binary, and a stall at the first draw beats a full build at every
+        // load (D1057).
+        if self.helper_mode.get() && self.helper_available() {
             return;
         }
         let Some(binary) = self.fetch_program_binary(program.raw) else {
