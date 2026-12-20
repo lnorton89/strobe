@@ -461,13 +461,13 @@ impl SharingUi {
         }
         let Some(id) = self.live.free_id(&self.saved) else {
             log::warn!(
-                "sharing: the list has no room for the sender the command line asks for;                  remove one in Settings"
+                "sharing: the list has no room for the sender the command line asks for, so remove one in Settings"
             );
             return;
         };
         if self.live.add(id, kind, source).is_err() {
             log::warn!(
-                "sharing: the list has no room for the sender the command line asks for;                  remove one in Settings"
+                "sharing: the list has no room for the sender the command line asks for, so remove one in Settings"
             );
             return;
         }
