@@ -94,6 +94,10 @@
     "22-vr-aurora-fjord": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "23-liquid-chrome": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [

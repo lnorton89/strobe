@@ -1,0 +1,24 @@
+{
+  "TITLE": "Liquid Chrome",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "Heavy blobs of liquid mercury drift in zero gravity, merge and split, and mirror a dark photographer's studio: big coloured softboxes, a hoop light and a few neon tubes against true black, with a hint of thin-film colour at grazing angles. Bass sends surface waves travelling across the metal, kicks fling small droplets out on springs and let them fall back, mids quicken the drift, highs shimmer the film. Hit slam and every body crashes together into one perfect mirror sphere, holds, then bursts. A small bounded distance field with an analytic environment, so it stays cheap.",
+  "PASSES": [
+    { "TARGET": "clock", "WIDTH": 16, "HEIGHT": 1, "FLOAT": true, "DOUBLE_BUFFER": true, "WRAP": "clamp", "FILTER": "nearest", "FULL_PRECISION": true }
+  ],
+  "CONTROLS": [
+    { "NAME": "speed", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Pace of the drift, the waves and the studio's slow turn. At zero everything holds still.", "UI_GROUP": "motion" },
+    { "NAME": "slam", "TYPE": "bang counter smooth", "PARAMS": 0.04, "DESCRIPTION": "The drop: every body crashes into one perfect mirror sphere, holds for a moment, then bursts.", "UI_GROUP": "motion" },
+    { "NAME": "massAmt", "TYPE": "slider smooth", "MIN": 0.7, "MAX": 1.3, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "How much metal there is. Lower gives smaller bodies that part more often; higher makes one heavy mass.", "UI_GROUP": "shape" },
+    { "NAME": "dropletAmt", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.5, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Size and reach of the small droplets the kicks fling out. At zero there are none.", "UI_GROUP": "shape" },
+    { "NAME": "waveAmt", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Height of the waves the bass sends across the metal. At zero the surface stays smooth.", "UI_GROUP": "shape" },
+    { "NAME": "palette", "TYPE": "dropdown", "LABELS": ["Gallery", "Neon noir", "Sodium", "Ice"], "VALUES": [0, 1, 2, 3], "DEFAULT": 0, "DESCRIPTION": "The studio's lights: warm key with cool fill and magenta and cyan tubes, all violets, amber with red and teal, or cold whites and blues.", "UI_GROUP": "color" },
+    { "NAME": "metal", "TYPE": "dropdown", "LABELS": ["Mercury", "Gold", "Copper", "Gunmetal"], "VALUES": [0, 1, 2, 3], "DEFAULT": 0, "DESCRIPTION": "The metal itself.", "UI_GROUP": "color" },
+    { "NAME": "film", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 0.55, "PARAMS": 0.03, "DESCRIPTION": "How much thin-film colour shows at grazing angles. At zero the metal is plain.", "UI_GROUP": "color" },
+    { "NAME": "brightness", "TYPE": "slider smooth", "MIN": 0.4, "MAX": 1.6, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Overall exposure of the studio lights.", "UI_GROUP": "color" },
+    { "NAME": "quality", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 1.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "Trades surface precision and crevice shading for speed on a slow GPU.", "UI_GROUP": "audio" },
+    { "NAME": "reactivity", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 2.0, "DEFAULT": 1.0, "PARAMS": 0.03, "DESCRIPTION": "How strongly the music moves everything. At zero the scene ignores it.", "UI_GROUP": "audio" }
+  ],
+  "TAGS": ["3d", "chrome", "liquid", "metal", "studio", "audio-reactive", "dark"]
+}
