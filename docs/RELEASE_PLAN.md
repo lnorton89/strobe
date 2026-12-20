@@ -1,5 +1,7 @@
 # Release plan: v0.1.0, the first tag
 
+[↑ Docs index](README.md)
+
 > **Historical.** This sequenced the first tag around checks the release
 > workflow had never run. Later releases follow the order in
 > [CONTRIBUTING.md](../CONTRIBUTING.md) ("Releasing"); the open steps here

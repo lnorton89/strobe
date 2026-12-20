@@ -1,5 +1,7 @@
 # Benchmarks
 
+[↑ Docs index](README.md)
+
 Measured with `strobe-bench`, which renders every scene in `scenes/` on
 a headless or window-owned context and times each frame with `glFinish`. Frames are
 deterministic: fixed `dt`, and synthetic 120 BPM audio from

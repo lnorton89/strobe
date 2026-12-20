@@ -1,5 +1,7 @@
 # The renderer seam
 
+[↑ Docs index](README.md)
+
 Backlog G-02. This page names the contract between the app and its renderer:
 what a second backend would have to provide, and where the GL path leaks
 past that line today. It defines the seam; it does not build one. No trait

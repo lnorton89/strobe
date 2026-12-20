@@ -1,5 +1,7 @@
 # Research: LAN remote control with an installable PWA
 
+[↑ Docs index](README.md)
+
 **Status:** LAN web remote v1 built (D250 to D254): `crates/strobe-remote` has the protocol, the app-thread bridge, pairing and paired clients, and an opt-in listener serving the controller page; the app drains it once a frame and shows "Remote on" with a Stop button. Not yet tested on real phones, the Windows firewall prompt or the T480; PWA installation still waits on HTTPS (L-07). The HTTPS route is decided (D258): the operator's own reverse proxy, which `--remote-proxy` lets in. It is untried on phones. Since then the phone page became a tabbed app with cues, scenes, presets, favourites, macros and meta faders (D763), a picker of the Strobes on the LAN (D764), the low-rate output thumbnail this note set apart as a separate measured feature (D765, not yet measured on the T480) and the performance feed (D766). A manifest, icons and a network-first service worker were added ahead of the device tests (D517); the worker runs only in a secure context, so over plain HTTP the pages install as home-screen shortcuts without it, and the Android and iOS install tests are still open (backlog L-07).  
 **Scope:** control a running Strobe show from a phone or tablet on the same local network, without cloud accounts, a hosted service, or opening router ports.
 

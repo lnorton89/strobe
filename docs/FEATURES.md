@@ -1,0 +1,136 @@
+# Features
+
+[↑ Docs index](README.md)
+
+What Strobe does, in detail, and the scene library that ships with it. The
+[README](../README.md) has the short version; the [user guide](USER_GUIDE.md)
+shows how to use each part, and [COMPATIBILITY.md](COMPATIBILITY.md) says what
+is verified, and on which machine.
+
+## What it does
+
+**Plays Synesthesia scenes as they are.** It reads `main.glsl`,
+`scene.json` and `script.js`, including:
+- scenes drawn in several passes, and SSF's library of shader helpers;
+- every control type, with smoothing, speed, bangs and counters;
+- images, cube maps, media (a picture, a folder of pictures or, on Windows,
+  a webcam, a Spout sender or an NDI source), and transitions that give a scene a new look
+  when a new song starts (or when you press **New song**);
+- the JavaScript API (`setup`, `update`, `setControl`, `setUniform`,
+  `meta/` writes, `textureFinalPass`).
+
+Real-world results:
+- **65 owner-supplied scenes on NVIDIA:** 63 play with their scripts. The
+  other two have bugs of their own.
+- **A private 90-scene corpus:** 87 compile and render in both GL dialects.
+
+**Imports Shadertoy shaders.** A "Send to Strobe" userscript
+([`tools/userscript/`](../tools/userscript/)) posts a shader from its page to
+the app's local listener. The app converts it into an ordinary scene folder
+that keeps the source and licence:
+- buffers A to D become passes;
+- the audio channel is your live sound;
+- a generated control group adds speed, audio-driven time, a bass flash,
+  zoom and hue.
+
+**Generates controls for scenes that have none.** It finds the numbers
+that shape a scene (colours, scales, speeds and loop counts) and turns them
+into sliders, keeping only those that measurably change the picture. You
+review them, keep the ones you like, and save them into the scene (the
+files they replace are backed up first) or into a copy. This runs in a
+worker process, so the show keeps playing.
+
+**Runs long shows from playlists.**
+- **Inheritance:** a cue that names only a scene is complete. Duration,
+  advance and transition come from its section and the playlist.
+- **Writing a show:** playlists are TOML you can write by hand
+  ([`playlists/`](../playlists/)), or the Generate card builds a section from
+  scene `TAGS` with a seed.
+- **During the show:** every scene is compiled before it starts, the next
+  scene warms up off screen, crossfades and custom transitions mix two live
+  scenes, and the show resumes after a crash.
+
+**Takes show control** from hardware and other software.
+- **MIDI and OSC in**, with learn, soft takeover and curves.
+- **OSC feedback out**, so TouchOSC or motorised faders follow the show.
+- **Performance Macros**, presets, and eight fav slots.
+- **Keyboard shortcuts**, which you can rebind in the app.
+- **Output-wide meta controls**: master, colour, mirrors and Limit Colors.
+  They carry from scene to scene.
+
+**Has a performer-first UI.**
+- **A rail of views:** Library, Controls, Import, Playlist, Editor, Mappings,
+  Diagnostics and Settings, beside a side panel that is always there: the
+  live preview, frame rate and audio, the eight fav slots, and the
+  playlist, controls, presets and scene tabs.
+- **The transport and BLACKOUT stay put** at the bottom, with the macro strip.
+- **A command palette** (Ctrl+K).
+- **A scene editor:** Save and reload, with the last good scene kept playing
+  if the edit fails to compile.
+- **Tag search, favourites and scene thumbnails** in the library, and native
+  file and folder pickers wherever a path is asked for.
+
+**Takes remote control over the LAN** (opt-in, trusted networks only).
+- **From a phone:** open the address Settings shows, give the phone a name,
+  and approve it on the laptop. No code to type.
+- **From another Strobe:** Strobes with remote control on find each other on
+  the network; a desktop asks, and the host approves or denies it.
+- **Venue mode:** a trust file lets a laptop drive the show machine and
+  reconnect by itself.
+
+**Performance and failure.**
+- **The floor is OpenGL 3.3 core**, the level of a 2012 Intel HD 4000. The
+  slowest GPUs measured so far are an Intel UHD 620 and an AMD Vega 3; no
+  HD 4000 has been tested yet.
+- **The frame loop does not wait.** Audio, MIDI, OSC and the remote run on
+  workers behind bounded queues, and per-frame paths neither allocate nor
+  query the driver.
+- **Adaptive resolution** lowers the render scale when a scene goes over its
+  frame budget, or when frames keep missing the display's refresh.
+- **ANGLE fallback:** when the native GL driver fails, Strobe uses ANGLE
+  (OpenGL ES on Direct3D 11). `--gl angle-vulkan` (or `angle-gl`) runs ANGLE
+  on another of its backends.
+- **Context recovery:** a lost GL context is rebuilt and the show carries on.
+- **Runaway scripts are stopped** within a per-frame budget.
+- **Crashes leave evidence:** a report and a minidump that
+  `cargo xtask symbolicate` turns into a stack with file and line.
+
+| | Synesthesia | Strobe |
+|---|---|---|
+| Scene format | SSF | SSF, read as-is; Strobe's extensions are extra keys Synesthesia ignores |
+| Shadertoy | Ported by hand | Imported from the page, multipass, live audio |
+| Playlists | Each item carries its own settings | Inherited settings, a tag-based generator, beat-locked lengths, a wall-clock anchor |
+| Broken GL driver | Does not start | Falls back to ANGLE |
+| A `while(true){}` in a script | Hangs | Interrupted; the scene keeps rendering |
+
+---
+
+## Scene library
+
+`scenes/` holds twenty-two original scenes, tagged:
+- **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
+  through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
+  a raymarched cathedral and volumetric clouds.
+- **`11-script-orbits`** is driven by a `script.js` physics loop.
+- **`12-silicon-atlas`** is an animated, fictional circuit board.
+- **Five show pieces:** `13-chromatic-rise` (feedback marbling),
+  `14-electric-bloom` (a glowing garden), `15-neon-ribbon-flow`,
+  `16-acid-mirror` (mirrored liquid paint) and `17-blacklight-carpet`
+  (confetti under a blacklight), all audio-reactive.
+- **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
+  the headset modes described in [`VR.md`](VR.md) (they play on a
+  flat screen too).
+
+![The scene library](images/contact-sheet.png)
+
+*Rendered by `strobe-bench`, here in a hidden window on the GTX 1080 Ti; on
+Linux it renders headless. Timings for llvmpipe, the T480, the GTX 1080 Ti
+and the RX 580 are in [`docs/BENCHMARKS.md`](BENCHMARKS.md).*
+
+## Licensing of imported shaders
+
+Every Shadertoy shader carries its author's licence, and most are
+non-commercial (CC BY-NC-SA 3.0 by default). Strobe records the source and
+author of every import; check the licence before showing an imported shader
+in a paid setting. Strobe ships only its own scenes. It reads scene folders
+you point it at, and Synesthesia's scenes are covered by Synesthesia's EULA.

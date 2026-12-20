@@ -1,5 +1,7 @@
 # Bug reporting and crash reporting research
 
+[↑ Docs index](README.md)
+
 **Status:** research and implementation proposal; no runtime behavior changes in this document-only change.
 
 ## Executive recommendation

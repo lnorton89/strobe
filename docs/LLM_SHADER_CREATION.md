@@ -1,5 +1,7 @@
 # LLM-assisted shader creation and iteration
 
+[↑ Docs index](README.md)
+
 **Status:** research and implementation plan, written before any code. Part of it exists since D562: the `strobe-forge` binary (`crates/strobe-forge`) renders and judges a scene with `check`, and `make` runs the picture-to-scene loop against a provider with repair and critique rounds. The in-app **Create with AI** panel, the conversation and the revision history below are **not built**; the proposal sections describe them as designed. [What exists today](#what-exists-today) says how the forge maps onto this plan.
 
 ## Executive summary

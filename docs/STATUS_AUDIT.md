@@ -1,5 +1,7 @@
 # Strobe status and gap audit
 
+[↑ Docs index](README.md)
+
 _Last reconciled: 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 

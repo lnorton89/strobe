@@ -1,5 +1,7 @@
 # Debugging Strobe
 
+[↑ Docs index](README.md)
+
 Strobe runs on a projector, often on a laptop nobody is sitting at, so
 when it hangs, crashes or misbehaves the evidence has to already be on
 disk. This page says where it is and how to ask for more. The mechanism
