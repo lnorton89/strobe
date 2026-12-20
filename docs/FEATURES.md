@@ -126,7 +126,8 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
   that swims on the kick).
 - **Two more showpieces:** `23-liquid-chrome` (mirror-metal blobs in a bright
   studio that slam into one chrome sphere on the drop) and `24-midnight-rain`
-  (a wet night street seen through a window of lens-like drops).
+  (a wet night street seen through a window of lens-like drops; the drop is a
+  rack focus from the glass to the sharp street and back).
 - **`25-ink-bloom`** is coloured ink in clear water shot like a macro photograph:
   a vorticity simulation in buffer passes, pale or black grounds, and a drop that
   sets off five plumes and turns the palette over.
