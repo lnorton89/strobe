@@ -459,7 +459,10 @@ fn event_logged(_within: Duration) -> bool {
 }
 
 /// The XPath filter for display driver timeouts newer than `within`.
-#[cfg_attr(not(windows), expect(dead_code, reason = "only Windows has the log"))]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only Windows has the log")
+)]
 fn event_query(within: Duration) -> String {
     format!(
         "*[System[(EventID=4101) and TimeCreated[timediff(@SystemTime) <= {}]]]",
