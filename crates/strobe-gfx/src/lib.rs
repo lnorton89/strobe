@@ -33,6 +33,7 @@ pub mod compositor;
     reason = "the GL boundary: one safe leaf per unsafe glow call (D41, D541)"
 )]
 pub mod gl;
+pub mod helper;
 pub mod live;
 mod media;
 #[cfg(feature = "native")]
@@ -51,7 +52,7 @@ pub mod vr_label;
 
 pub use assets::{AssetProblem, MediaRequest};
 pub use caps::{Caps, FloatPrecision};
-pub use compositor::{Blend, Compositor, CompositorError};
+pub use compositor::{Blend, Compositor, CompositorError, PendingCustom};
 #[cfg(feature = "native")]
 pub use gl::context::{Api, Headless};
 #[cfg(feature = "native")]

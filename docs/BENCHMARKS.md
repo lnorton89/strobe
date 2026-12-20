@@ -450,6 +450,87 @@ full against half precision costs +0.39 ms (+33%) at 720p and +0.77 ms (+37%) at
 1080p (`buffer_feedback`); the four-buffer chain, with one fed-back buffer, +0.65
 and +1.02 ms (23 to 29%). Memory is calculated: 1080p feedback 63.3 against 31.6 MiB.
 
+### 2026-12-20: scene programs linked in a helper process; the thread that came first, and what the T480 showed (D996, D1056 to D1059, G-15)
+
+**Thread, tried and removed (D996).** A second context sharing objects with the
+first, on a thread of the same process, linked scenes without the frame thread
+touching the driver. RX 580 (native, parallel compile forced off, program cache
+off, 110 scenes, a shared machine), with the library prepared behind scene 04:
+109 scenes in 9.2 to 9.5 s, worst gap 92 to 111 ms; nothing playing, 16.8 s
+falling to 9.4 s and the worst gap 313.9 to 96.3 ms; the thumbnail pass with the
+output hidden, worst gap 82.8 to 31.4 ms and late frames 65 to 2. The RX 580
+links in 6 to 26 ms, so those gaps say little about a slow driver. On the T480
+(UHD 620, native) the same thread did not help: the driver holds a lock through
+`glLinkProgram` (244 to 319 ms for four scenes), so any GL call on the frame
+thread waits through a link on any thread of the process, and the hitch ended
+1 to 2 ms after the worker's link. Five cold runs of 22 hand loads: hitches over
+100 ms 23, 25, 23, 25, 20 with the thread against 37, 39, 38, 36, 37 without it,
+worst gaps 365 to 479 ms against 375 to 493 ms, control-window redraws 266 to
+435 ms against 7 to 76 ms.
+
+**Another process does not stall the show (T480).** About 790 links of 355 to
+558 ms in a second process beside a playing scene, three runs of 120 s: no gap
+over 33 ms, 60.0 fps, worst 23.5 to 27.2 ms, the same as with nothing linking.
+That is the design (D1056).
+
+**Where a binary is made decides (T480, D1057).** A binary made by the presenting
+context stalls about 200 ms at its first draw, on every later cache hit
+(scenes 09, 12, 14 and three cache sources); one made by another context or
+process loads in 5 to 19 ms with no first-draw stall: 22 loads, three runs, no
+gap over 100 ms outside one scene's own adaptation, worst 38 to 42 ms. A warm-up
+draw on the frame thread only moved the stall into the load (gaps over 100 ms
+28, 25, 25 against 35, 36, 38). A warm-up draw in the helper with no uniforms
+set hung the GPU on one third-party scene and reset the context about every 22 s,
+so the helper never draws (D1059). Cause unknown; held on one GPU.
+
+**The helper on the T480 (UHD 620, native GL, build b6f65d33, a fresh data folder
+per run, D1056).** Cold, 22 hand loads (05 to 26) with 04 playing, three runs
+each: hitches over 100 ms 8, 8 and 9 with the helper against 49, 52 and 51 with
+`STROBE_NO_LINK_HELPER=1`; worst gap 248, 250 and 217 ms against 1256, 1369 and
+1415 ms; the control window's worst redraw 73 to 123 ms against 70 to 124. The
+hitches that remain are scenes' own frames (10-volume-clouds before adaptive
+resolution settles, 23-liquid-chrome before #332). Cost: a load arrives later,
+80 to 1000 ms after the frame-thread path (28-paper-theatre by hand: 654 and 720
+ms against 485 and 480), though the show no longer waits for it. A second run on
+the helper's cache is all hits, 4 to 22 ms, no first-draw stall. On a cache that
+master filled (49 files) run 1 misses everything and rebuilds, as cold, and the
+folder went to 98 files (the old entries are retired now, D1058); run 2 is all
+hits at 5 to 43 ms. With `STROBE_BACKGROUND_LINKS=1`, 27 playing, 115 scenes
+prepared in 45.2 and 47.8 s (the helper off: not finished by 152 s), 5 and 3
+hitches, worst gap 403 and 397 ms (1780 and 1863 without), and in the second
+minute no late frame, worst 22 to 24 ms; the 400 ms is neon_city's run-up of
+history frames on the frame thread, 100 to 165 ms for others. ANGLE on D3D11
+with parallel compile forced off, ten hand loads: 3 hitches, worst 372 ms, with
+the helper (12-silicon-atlas took 5039 ms without a stall) against 5 hitches
+and stalls of 3028 and 1310 ms. Working set of the helper: 65 MiB (33 private)
+and 87% of a core while linking, 73/35 MiB and 0% idle. No helper is left after
+a quit, a kill of the app, or a kill of the helper mid-link.
+
+**The helper, function check on the RX 580 (this PC; a shared machine; not a
+measurement of the gain, the T480 does that).** `STROBE_NO_PARALLEL_COMPILE=1`
+makes the context report no parallel compile, as on the T480, so the helper path
+runs here with the cache on and a fresh data folder:
+
+| Run | Library ready | Hitches over 100 ms (worst) |
+|---|---|---|
+| helper, run 1 | 20.9 s | 1 (108 ms) |
+| `STROBE_NO_LINK_HELPER=1`, run 1 | 22.4 s | 3 (200 ms) |
+| helper, run 2 | 14.2 s | 0 |
+| `STROBE_NO_LINK_HELPER=1`, run 2 | 29.2 s | 4 (325 ms) |
+
+An earlier helper run saw 339, 183, 293 and 608 ms hitches while other sessions
+were building; the runs above came later. No scene was playing (the gate holds
+the library while one plays, D1059). Lifecycle, each checked by process list:
+a quit through the control window, a kill of the app and a kill of the helper
+all leave no helper behind (the killed helper is replaced once, its job built on
+the frame thread, and the replacement ends with the app).
+
+Parse the same: `begin:` and `assemble:` debug lines in `strobe_app::session`
+time `Session::begin` per phase (scene read 0.4 to 2 ms, script start under
+0.5 ms, hand-over up to 8.7 ms, the finish 1 ms; one 20 ms cold read). The 86 ms
+once seen for a scripted scene did not reproduce, and the 100 to 135 ms hitches
+that remain fall between prerender steps.
+
 ### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
 
 Machine: LIGHTNING (RX 580, native GL 3.3), `release-fast`, `--gl native`
