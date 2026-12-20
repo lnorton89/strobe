@@ -863,6 +863,9 @@ struct Running {
     /// The prerender is holding its next scene back until the output is
     /// idle, and has said so in the log (G-15, D994).
     prerender_waiting: bool,
+    /// The scene whose files a worker is reading for the prerender, so the
+    /// frame thread does not wait for the disk (G-15, D1122).
+    reading: Option<prerender::Reading<Result<session::SceneRead, session::LoadError>>>,
     /// `--no-prerender`: off this run, whatever Settings says (D542).
     prerender_off_this_run: bool,
     /// `--make-thumbnails`: queue the thumbnail pass when the library is
@@ -1619,6 +1622,7 @@ impl Running {
             thumbnail_waiting: false,
             prerender_began: None,
             prerender_waiting: false,
+            reading: None,
             prerender_off_this_run: cli.no_prerender,
             make_thumbnails_at_start: cli.make_thumbnails,
             thumbnails: thumbnails::Queue::default(),
@@ -4263,6 +4267,7 @@ impl Running {
             return;
         }
         self.stack.prerendering = None;
+        self.reading = None;
         self.stack.prerendered.clear();
         self.prerender_began = None;
         self.note_prerender();
@@ -4288,6 +4293,12 @@ impl Running {
         // step's schedule: polling it costs nothing (D859).
         if self.stack.prerendering.is_some() {
             self.poll_prerendering();
+            return;
+        }
+        // Its files are being read on a worker: the session begins in the
+        // frame that finds them in, not before (G-15, D1122).
+        if self.reading.is_some() {
+            self.poll_reading();
             return;
         }
         if now < self.prerender_next || self.stack.prerendered.remaining() == 0 {
@@ -4334,9 +4345,12 @@ impl Running {
             && self.make_current(Surface::Output)
         {
             if self.stack.gfx.gl().links_off_thread() {
-                // Handed over, not waited for: the scene is parked by
-                // `poll_prerendering` when the driver is done.
-                self.begin_prerender(index, dir);
+                // Read on a worker, then handed over, not waited for: the
+                // scene is parked by `poll_prerendering` when the driver
+                // is done.
+                self.reading = Some(prerender::Reading::spawn(index, dir, |dir| {
+                    session::SceneRead::read(dir, true)
+                }));
                 return;
             }
             self.prerender_one(index, dir);
@@ -4361,27 +4375,61 @@ impl Running {
         self.note_prerender();
     }
 
-    /// Hands library scene `index` (in `dir`) to the driver to compile
-    /// without waiting (D859). The step that follows is
-    /// [`Self::poll_prerendering`].
-    fn begin_prerender(&mut self, index: usize, dir: PathBuf) {
-        let Some(name) = self.library.entries.get(index).map(|e| e.name.clone()) else {
+    /// Begins the prerender of the scene a worker has read, once the files
+    /// are in; until then it costs the frame a flag (G-15, D1122).
+    fn poll_reading(&mut self) {
+        if !self.reading.as_ref().is_some_and(|read| read.finished())
+            || !self.make_current(Surface::Output)
+        {
+            return;
+        }
+        let Some(reading) = self.reading.take() else {
             return;
         };
-        let stamp = prerender::stamp(&dir);
+        let dir = reading.dir.clone();
+        let Some((stamp, read)) = reading.take() else {
+            log::info!("prerender: {}: the reader stopped", dir.display());
+            return;
+        };
+        self.begin_prerender(dir, stamp, read);
+    }
+
+    /// Hands the library scene in `dir`, whose files are `read`, to
+    /// the driver to compile without waiting (D859). The step that follows
+    /// is [`Self::poll_prerendering`].
+    fn begin_prerender(
+        &mut self,
+        dir: PathBuf,
+        stamp: Option<Stamp>,
+        read: Result<session::SceneRead, session::LoadError>,
+    ) {
+        // Found by folder: a rescan while it was read may have moved the row.
+        let found = self
+            .library
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.dir == dir)
+            .map(|(at, entry)| (at, entry.name.clone()));
+        let Some((index, name)) = found else {
+            return;
+        };
         let began = Instant::now();
         self.prep_begin(Job::Prerender, &name);
         // Built after any scene somebody asks for meanwhile (G-15).
         self.stack.gfx.gl().link_in_background(true);
-        let begun = Session::begin(
-            self.stack.gfx.gl(),
-            self.stack.gfx.caps(),
-            &dir,
-            &name,
-            crate::show::run::PARKED,
-            self.start_time,
-            &mut self.audio,
-        );
+        let begun = read.and_then(|read| {
+            Session::begin_read(
+                self.stack.gfx.gl(),
+                self.stack.gfx.caps(),
+                read,
+                &dir,
+                &name,
+                crate::show::run::PARKED,
+                self.start_time,
+                &mut self.audio,
+            )
+        });
         self.stack.gfx.gl().link_in_background(false);
         match begun {
             Ok(mut pending) => {

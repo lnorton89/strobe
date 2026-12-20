@@ -4,7 +4,7 @@
 //               which are parked ready, and whether a parked one still
 //               matches its folder.
 //
-// Dependencies: std (collections, fs, time)
+// Dependencies: std (collections, fs, thread, time)
 // ============================================================================
 
 //! Prerendered library scenes (D542).
@@ -195,6 +195,76 @@ pub fn may_step(unthrottled: bool, scene_playing: bool) -> bool {
     unthrottled || !scene_playing
 }
 
+/// A scene's folder being read on a worker thread (G-15, D1122): the
+/// stamp and the files, taken in that order as D542 asks. A cold read costs
+/// up to 51 ms on the T480's disk, a frame thread's whole budget three
+/// times over, so the frame that begins a prerendered scene polls
+/// [`Reading::finished`] and takes the bytes when they are in.
+#[derive(Debug)]
+pub struct Reading<T> {
+    /// Its library row when the read began.
+    pub index: usize,
+    /// Its folder.
+    pub dir: PathBuf,
+    source: Source<T>,
+}
+
+#[derive(Debug)]
+enum Source<T> {
+    Running(std::thread::JoinHandle<Option<(Option<Stamp>, T)>>),
+    /// A platform or process that gave no thread: read on the caller's.
+    Done(Option<(Option<Stamp>, T)>),
+}
+
+impl<T: Send + 'static> Reading<T> {
+    /// Starts reading `dir` with `read` on a worker thread. When no thread
+    /// can be had, `read` runs here instead, so a scene is never lost for it.
+    pub fn spawn(
+        index: usize,
+        dir: PathBuf,
+        read: impl FnOnce(&Path) -> T + Send + 'static,
+    ) -> Self {
+        let work = {
+            let dir = dir.clone();
+            move || (stamp(&dir), read(&dir))
+        };
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(work)));
+        let theirs = std::sync::Arc::clone(&slot);
+        let spawned = std::thread::Builder::new()
+            .name("scene-read".to_string())
+            .spawn(move || {
+                let work = theirs.lock().ok().and_then(|mut slot| slot.take());
+                work.map(|work| work())
+            });
+        let source = match spawned {
+            Ok(handle) => Source::Running(handle),
+            Err(error) => {
+                log::warn!("prerender: no thread to read a scene on, reading here: {error}");
+                let work = slot.lock().ok().and_then(|mut slot| slot.take());
+                Source::Done(work.map(|work| work()))
+            }
+        };
+        Self { index, dir, source }
+    }
+
+    /// Whether the files are in, so [`Self::take`] will not wait.
+    pub fn finished(&self) -> bool {
+        match &self.source {
+            Source::Running(handle) => handle.is_finished(),
+            Source::Done(_) => true,
+        }
+    }
+
+    /// The folder's stamp and what the read made; `None` if the reader
+    /// died, which the caller treats as the scene not loading.
+    pub fn take(self) -> Option<(Option<Stamp>, T)> {
+        match self.source {
+            Source::Running(handle) => handle.join().ok().flatten(),
+            Source::Done(done) => done,
+        }
+    }
+}
+
 /// Whether a scene prepared now gets one-texel targets (D1119): while a
 /// scene plays on a visible output, where a big allocation waits for the
 /// show's GPU work. Its real targets are built when it is shown, as an
@@ -239,6 +309,63 @@ pub fn next_step(began: Instant, ended: Instant) -> Instant {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    /// A scene's files are read on the worker, never on the thread that
+    /// asked: the reader is slowed to a cold disk's 60 ms and the asking
+    /// thread is back at once, still free, with the read not yet done
+    /// (G-15, D1122).
+    #[test]
+    fn a_scene_is_read_on_a_worker_and_the_caller_is_not_held() -> Result<()> {
+        let caller = std::thread::current().id();
+        let began = Instant::now();
+        let reading = Reading::spawn(3, PathBuf::from("no-such-folder"), move |_| {
+            std::thread::sleep(Duration::from_millis(60));
+            std::thread::current().id()
+        });
+        assert!(
+            began.elapsed() < Duration::from_millis(30),
+            "starting the read must not wait for it, took {:?}",
+            began.elapsed()
+        );
+        assert!(
+            !reading.finished(),
+            "a 60 ms read cannot be done the moment it starts"
+        );
+        assert_eq!(reading.index, 3, "the library row travels with the read");
+        let mut polls = 0;
+        while !reading.finished() {
+            polls += 1;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(polls > 3, "the caller kept polling meanwhile ({polls})");
+        let (stamp, reader) = reading
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("reader died"))?;
+        assert_ne!(reader, caller, "the read ran on another thread");
+        assert!(stamp.is_none(), "a folder that does not exist has no stamp");
+        Ok(())
+    }
+
+    /// The stamp is taken before the files are read (D542): an edit between
+    /// the two shows as a changed folder, not a stale copy.
+    #[test]
+    fn the_stamp_is_taken_before_the_read() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("a.txt"), "one")?;
+        let reading = Reading::spawn(0, dir.clone(), |dir| {
+            std::fs::read_to_string(dir.join("a.txt")).unwrap_or_default()
+        });
+        let (before, text) = reading
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("reader died"))?;
+        let now = stamp(&dir);
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(text, "one", "the worker read the folder's file");
+        assert_eq!(before, now, "an untouched folder stamps the same after");
+        assert!(before.is_some(), "a folder that exists is stamped");
+        Ok(())
+    }
 
     /// A blocking driver's prerender never compiles while a show is live:
     /// a fake compile costing 700 ms (12-silicon-atlas on the T480) is run
