@@ -206,8 +206,16 @@ fn main() -> ExitCode {
 /// `--watch-perf HOST:PORT --remote-trust FILE`: print the host's samples
 /// until `--perf-seconds`, Ctrl+C or a refusal (D567).
 fn watch_perf(cli: &cli::Cli, host: std::net::SocketAddr) -> ExitCode {
-    use std::sync::atomic::AtomicBool;
     use strobe_app::perf_watch::{self, Ended, Watch};
+    // The release build has no console, so Windows would send it no Ctrl+C
+    // and show none of what it prints. Join the console it was started
+    // from, if any, and stop on Ctrl+C or Ctrl+Break (D1055).
+    let console = strobe_diag::console::prepare_for_interrupt();
+    if !console.console {
+        log::info!(
+            "watch-perf: no console to type Ctrl+C in; use --perf-seconds or end the process"
+        );
+    }
     let path = cli
         .remote_trust
         .as_ref()
@@ -223,7 +231,11 @@ fn watch_perf(cli: &cli::Cli, host: std::net::SocketAddr) -> ExitCode {
                 limit: cli.perf_seconds.map(Duration::from_secs),
             };
             log::info!("watch-perf: watching {host}");
-            perf_watch::run(&watch, &mut std::io::stdout(), &AtomicBool::new(false))
+            perf_watch::run(
+                &watch,
+                &mut std::io::stdout(),
+                strobe_diag::console::stop_flag(),
+            )
         }
         Err(why) => Ended::Refused(why),
     };

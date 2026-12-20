@@ -24,8 +24,9 @@
 //! connection is retried on the venue laptop's schedule (1 s, 2 s ... 15 s);
 //! a refusal ends the watch and says why.
 //!
-//! The Windows release build has no console: run it with its output
-//! redirected (`strobe --watch-perf ... > perf.txt`), or with `--perf-csv`.
+//! The Windows release build has no console of its own, so `main` joins the
+//! one it was started from and stops on Ctrl+C there (D1055); with no such
+//! console it runs to `--perf-seconds`. `--perf-csv` is the record to keep.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -417,6 +418,68 @@ mod tests {
             "nobody was asked to approve"
         );
         assert!(!app.desktop.active(), "the lease was never taken");
+        server.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn a_stop_ends_a_watch_with_no_limit_and_the_csv_is_whole_to_the_last_sample() -> Result<()> {
+        let scratch = Scratch::new("stop")?;
+        let file = scratch.0.join("venue.trust");
+        let secret = trust::create_file(&file)?;
+        let (server, app) = host(&secret)?;
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let publishing = publisher(app, std::sync::Arc::clone(&stop));
+        let csv = scratch.0.join("perf.csv");
+        let watch = Watch {
+            host: server.addr(),
+            plan: trusted::load_plan(&file.to_string_lossy(), "watch-1a2b3c4d")
+                .map_err(|why| anyhow::anyhow!(why))?,
+            csv: Some(csv.clone()),
+            // No limit: only the stop flag, as a Ctrl+C sets it, ends this.
+            limit: None,
+        };
+        let interrupt = std::sync::Arc::new(AtomicBool::new(false));
+        let ctrl_c = {
+            let interrupt = std::sync::Arc::clone(&interrupt);
+            let csv = csv.clone();
+            std::thread::spawn(move || {
+                // Wait for samples to land, then "press" Ctrl+C.
+                let began = Instant::now();
+                while began.elapsed() < Duration::from_secs(20) {
+                    let rows = std::fs::read_to_string(&csv).map_or(0, |text| text.lines().count());
+                    if rows >= 4 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                interrupt.store(true, Ordering::SeqCst);
+            })
+        };
+        let started = Instant::now();
+        let ended = run(&watch, &mut Vec::new(), &interrupt);
+        let waited = started.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        let _ = ctrl_c.join();
+        let _ = publishing.join();
+        let Ended::Done { samples } = ended else {
+            anyhow::bail!("the watch was refused: {ended:?}");
+        };
+        assert!(samples >= 3, "samples arrived before the stop: {samples}");
+        assert!(
+            waited < Duration::from_secs(20),
+            "the stop ended it promptly, took {waited:?}"
+        );
+        let text = std::fs::read_to_string(&csv)?;
+        assert_eq!(
+            text.lines().count() as u64,
+            samples + 1,
+            "a row per sample after the header, none cut short"
+        );
+        let columns = PerfSample::CSV_HEADER.split(',').count();
+        for row in text.lines() {
+            assert_eq!(row.split(',').count(), columns, "a whole row: {row}");
+        }
         server.stop();
         Ok(())
     }

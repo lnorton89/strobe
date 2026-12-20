@@ -404,8 +404,9 @@ pub struct Cli {
     /// line. The host needs `--remote --allow-desktop-control --remote-trust
     /// FILE`. The desktop lease and the picture of the host's window are
     /// never asked for, so watching costs the show one small message a
-    /// second. Reconnects by itself; Ctrl+C stops it. The Windows release
-    /// build has no console: redirect its output, or use `--perf-csv`.
+    /// second. Reconnects by itself; Ctrl+C stops it, in the console it was
+    /// started from (D1055). Started with no console (Explorer, a task) it
+    /// runs to `--perf-seconds`. Use `--perf-csv` for a file.
     #[arg(
         long,
         value_name = "HOST:PORT",

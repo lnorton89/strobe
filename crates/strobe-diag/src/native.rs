@@ -3,9 +3,10 @@
 // Description:  The only unsafe code in strobe-diag: leaf wrappers for the
 //               crash handler's callback object, Windows' power request and
 //               its animation setting, the priority of the calling thread,
-//               and the error mode of a helper.
+//               the error mode of a helper, and the console control handler
+//               of a console-less release build.
 //
-// Dependencies: crash-handler; windows-sys (Windows)
+// Dependencies: crash-handler; windows-sys (Windows); crate::console
 // ============================================================================
 
 //! The native unsafe leaves.
@@ -237,4 +238,71 @@ fn close_handle(handle: windows_sys::Win32::Foundation::HANDLE) {
     // SAFETY: `handle` was opened by `open_process_for_wait` and is closed
     // exactly once, from the owner's `Drop`; it is not used afterwards.
     let _closed = unsafe { CloseHandle(handle) };
+}
+
+/// `GetConsoleProcessList`: whether this process is attached to a console
+/// (a debug build is a console program; a release build normally is not).
+#[cfg(windows)]
+pub(crate) fn has_console() -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut ids = [0_u32; 1];
+    // SAFETY: the documented contract is a pointer to `count` writable
+    // `u32`s and that count; `ids` is a live, aligned array of exactly one on
+    // this stack frame, and the call is told so. It returns the number of
+    // processes on the console, or 0 when this process has none (or the
+    // buffer is too small to say, which still means it has one, so the
+    // caller treats any non-zero as attached); the array is never read.
+    unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 1) != 0 }
+}
+
+/// `AttachConsole(ATTACH_PARENT_PROCESS)`: joins the console of the process
+/// that started this one. `false` when there is none (started from
+/// Explorer, a service or a scheduler) or this process has a console
+/// already; the caller reads `std::io::Error::last_os_error()` to tell.
+#[cfg(windows)]
+pub(crate) fn attach_parent_console() -> bool {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: the call takes a process id (a documented constant here) and
+    // no pointers, so it has no memory-safety precondition. It only changes
+    // which console this process is attached to; a refusal is a 0 return.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) != 0 }
+}
+
+/// The routine Windows calls, on a thread of its own, for a console control
+/// event. It is safe code: it only hands the event to
+/// [`crate::console::control_event`], which sets a flag.
+#[cfg(windows)]
+extern "system" fn console_control(kind: u32) -> windows_sys::core::BOOL {
+    windows_sys::core::BOOL::from(crate::console::control_event(kind))
+}
+
+/// `SetConsoleCtrlHandler(console_control, TRUE)`: adds the routine to this
+/// process's handlers. `false` when Windows refused.
+#[cfg(windows)]
+pub(crate) fn add_console_control_handler() -> bool {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: `console_control` is a `'static` function with the signature
+    // the call documents (`PHANDLER_ROUTINE`), it takes only a plain `u32`
+    // and touches only an atomic, so it is sound to run on any thread for
+    // the life of the process. The second argument is a plain flag; a
+    // refusal is a 0 return, which the caller reads.
+    unsafe { SetConsoleCtrlHandler(Some(console_control), 1) != 0 }
+}
+
+/// `SetStdHandle(which, handle)`: makes `handle` this process's standard
+/// output (`true`) or standard error (`false`). `handle` must stay open for
+/// the life of the process, which the caller guarantees by leaking it.
+#[cfg(windows)]
+pub(crate) fn set_std_handle(output: bool, handle: std::os::windows::io::RawHandle) -> bool {
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    let which = if output {
+        STD_OUTPUT_HANDLE
+    } else {
+        STD_ERROR_HANDLE
+    };
+    // SAFETY: `which` is one of the two documented constants and `handle` is
+    // a live handle the caller opened and never closes (it was turned into a
+    // raw handle with `into_raw_handle`), so later writes through it stay
+    // valid. The call itself dereferences nothing; a refusal is a 0 return.
+    unsafe { SetStdHandle(which, handle) != 0 }
 }
