@@ -24,7 +24,7 @@ you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and 
    | `libEGL.dll`, `libGLESv2.dll`, `d3dcompiler_47.dll` | ANGLE: OpenGL ES on Direct3D 11, for machines whose OpenGL driver is broken. These are built from Google's ANGLE source at a pinned commit, are checked against pinned hashes when the release is built, and are covered by `LICENSE.angle.txt` beside them. Keep them next to `strobe.exe`. |
    | `vulkan-1.dll` | The Vulkan loader built with the same ANGLE, for `--gl angle-vulkan`. |
    | `SpoutLibrary.dll` | Spout's library, for sharing the picture with other programs and showing their senders (see *The output*), with its licence in `LICENSE.spout.txt`. |
-   | `scenes\` | The twenty-six scenes that ship with Strobe (five of them made for VR, see *The output*). |
+   | `scenes\` | The twenty-eight scenes that ship with Strobe (five of them made for VR, see *The output*). |
    | `README.md`, `LICENSE` | The project and its licence: MIT with the Commons Clause, which lets you run Strobe for pay but not sell Strobe itself. |
    | `THIRD_PARTY.md`, `THIRD-PARTY-NOTICES.txt` | The contributors and every crate in `strobe.exe` with its licence, and those licences' full texts. |
 

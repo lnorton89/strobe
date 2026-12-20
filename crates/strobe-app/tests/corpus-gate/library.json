@@ -95,6 +95,14 @@
       "desktop": "ok",
       "gles": "ok"
     },
+    "23-liquid-chrome": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
+    "24-midnight-rain": {
+      "desktop": "ok",
+      "gles": "ok"
+    },
     "25-ink-bloom": {
       "desktop": "ok",
       "gles": "ok"
