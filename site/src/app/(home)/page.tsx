@@ -23,24 +23,30 @@ import { readPageContent } from "@/lib/page-content";
 import { readScenes } from "@/lib/scenes";
 import { BADGES, DEFAULT_BRANCH, RELEASE_STAGE, REPO_URL } from "@/lib/site";
 
-/** README.md's comparison table, row for row. */
+/**
+ * README.md's comparison table, the rows with a source. A row that only
+ * says what Strobe does is left out here; the README lists those too.
+ */
 const COMPARISON = [
   [
-    "Scene format",
+    "Scene files",
     "SSF",
-    "SSF, read as-is; Strobe's extensions are extra keys Synesthesia ignores",
+    "The same .synScene folders, read as they are, so scenes move over at no cost",
   ],
-  ["Shadertoy", "Ported by hand", "Imported from the page, multipass, live audio"],
   [
-    "Playlists",
-    "Each item carries its own settings",
-    "Inherited settings, a tag-based generator, beat-locked lengths, a wall-clock anchor",
+    "OSC input",
+    "A Pro-licence feature, off on the free install (1.25.4)",
+    "In the one build, off until you switch it on",
   ],
-  ["Broken GL driver", "Does not start", "Falls back to ANGLE"],
   [
-    "A while(true){} in a script",
-    "Hangs",
-    "Interrupted; the scene keeps rendering",
+    "MIDI mappings",
+    "Internal identifiers with no export (1.25.4)",
+    "Plain JSON in show-control.json",
+  ],
+  [
+    "A show with no audio input",
+    "No mute and no \"none\" device (1.25.4)",
+    "A synthetic or ambient source, and an automatic synthetic fallback",
   ],
 ] as const;
 

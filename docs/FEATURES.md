@@ -20,9 +20,9 @@ is verified, and on which machine.
   `meta/` writes, `textureFinalPass`).
 
 Real-world results:
-- **65 owner-supplied scenes on NVIDIA:** 63 play with their scripts. The
-  other two have bugs of their own.
-- **A private 90-scene corpus:** 87 compile and render in both GL dialects.
+- **A set of scenes on NVIDIA:** 63 of 65 play with their scripts; the other two
+  have bugs of their own.
+- **A 90-scene corpus:** 87 compile and render in both GL dialects.
 
 **Imports Shadertoy shaders.** A "Send to Strobe" userscript
 ([`tools/userscript/`](../tools/userscript/)) posts a shader from its page to
@@ -95,8 +95,10 @@ worker process, so the show keeps playing.
 - **Crashes leave evidence:** a report and a minidump that
   `cargo xtask symbolicate` turns into a stack with file and line.
 
-| | Synesthesia | Strobe |
-|---|---|---|
+How this compares with Synesthesia, with a source for each claim and where Synesthesia is
+ahead, is in the [README](../README.md#strobe-and-synesthesia).
+
+---|---|---|
 | Scene format | SSF | SSF, read as-is; Strobe's extensions are extra keys Synesthesia ignores |
 | Shadertoy | Ported by hand | Imported from the page, multipass, live audio |
 | Playlists | Each item carries its own settings | Inherited settings, a tag-based generator, beat-locked lengths, a wall-clock anchor |
