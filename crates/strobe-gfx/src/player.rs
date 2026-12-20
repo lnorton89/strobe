@@ -2010,20 +2010,27 @@ fn halve(src: &image::RgbaImage) -> image::RgbaImage {
     out
 }
 
-/// A picture with its whole mip chain when `mipmapped`.
-fn with_mips(base: image::RgbaImage, mipmapped: bool) -> DecodedImage {
+/// The levels 1 and up of `base`, each half the one before, down to 1x1.
+fn mip_chain(base: &image::RgbaImage) -> Vec<image::RgbaImage> {
     let mut mips: Vec<image::RgbaImage> = Vec::new();
     loop {
-        if !mipmapped {
-            break;
-        }
-        let last = mips.last().unwrap_or(&base);
+        let last = mips.last().unwrap_or(base);
         if last.width() <= 1 && last.height() <= 1 {
             break;
         }
         let next = halve(last);
         mips.push(next);
     }
+    mips
+}
+
+/// A picture with its whole mip chain when `mipmapped`.
+fn with_mips(base: image::RgbaImage, mipmapped: bool) -> DecodedImage {
+    let mips = if mipmapped {
+        mip_chain(&base)
+    } else {
+        Vec::new()
+    };
     DecodedImage { base, mips }
 }
 
@@ -2602,17 +2609,32 @@ fn upload_rgba(
 ) -> Result<Texture, PlayerError> {
     let (w, h) = decoded.dimensions();
     let sampling = sampling_for(def.wrap, def.filter);
+    if def.filter != Filter::Mipmap {
+        return gl
+            .texture_2d(
+                w as i32,
+                h as i32,
+                Format::Rgba8,
+                sampling,
+                Some(decoded.as_raw()),
+            )
+            .map_err(PlayerError::Resource);
+    }
+    // The same chain the staged path sends, cut the same way, so a picture
+    // looks alike whichever way it arrived (the page's and the folder's).
+    let mips = mip_chain(decoded);
     let texture = gl
-        .texture_2d(
-            w as i32,
-            h as i32,
-            Format::Rgba8,
-            sampling,
-            Some(decoded.as_raw()),
+        .texture_2d_mipped(w as i32, h as i32, Format::Rgba8, sampling)
+        .map_err(PlayerError::Resource)?;
+    for (level, image) in std::iter::once(decoded).chain(&mips).enumerate() {
+        gl.upload_level_rows(
+            &texture,
+            level as u32,
+            0,
+            image.height() as i32,
+            image.as_raw(),
         )
         .map_err(PlayerError::Resource)?;
-    if def.filter == Filter::Mipmap {
-        gl.generate_mipmaps(&texture);
     }
     Ok(texture)
 }
