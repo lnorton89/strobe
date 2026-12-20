@@ -524,6 +524,7 @@ impl Stack {
         gldebug::enable(gfx.gl_mut());
         record_gl_facts(&gfx);
         enable_program_cache(&gfx);
+        start_link_helper(&gfx);
         let control = gfx
             .add_window(event_loop, layout.control.clone())
             .map_err(|e| format!("Could not open the control window: {e}"))?;
@@ -850,6 +851,9 @@ struct Running {
     prerender_waiting: bool,
     /// `--no-prerender`: off this run, whatever Settings says (D542).
     prerender_off_this_run: bool,
+    /// `--make-thumbnails`: queue the thumbnail pass when the library is
+    /// planned for the first time, then clear.
+    make_thumbnails_at_start: bool,
     /// Scenes waiting for a rendered thumbnail (D547).
     thumbnails: thumbnails::Queue,
     gl_summary: String,
@@ -1563,6 +1567,7 @@ impl Running {
             prerender_began: None,
             prerender_waiting: false,
             prerender_off_this_run: cli.no_prerender,
+            make_thumbnails_at_start: cli.make_thumbnails,
             thumbnails: thumbnails::Queue::default(),
             gl_summary,
             audio,
@@ -3204,7 +3209,7 @@ impl Running {
             return;
         };
         let parked = self.stack.prerendered.is_parked(&entry.dir);
-        if parked || !self.stack.gfx.gl().compiles_in_parallel() {
+        if parked || !self.stack.gfx.gl().links_off_thread() {
             self.load(index);
             return;
         }
@@ -3802,6 +3807,9 @@ impl Running {
     fn plan_prerender(&mut self) {
         if !self.prerender_on() || self.culprits.prepare_stopped() {
             self.drop_prerendered();
+            if std::mem::take(&mut self.make_thumbnails_at_start) {
+                self.make_thumbnails();
+            }
             return;
         }
         let mut dirs: Vec<PathBuf> = self
@@ -3845,6 +3853,9 @@ impl Running {
             );
         }
         self.note_prerender();
+        if std::mem::take(&mut self.make_thumbnails_at_start) {
+            self.make_thumbnails();
+        }
     }
 
     /// Lets every prerendered scene go, with the context current so their
@@ -3891,13 +3902,13 @@ impl Running {
         // window's too, so the library waits until no scene is playing
         // (G-15, D994).
         if !prerender::may_step(
-            self.stack.gfx.gl().compiles_in_parallel(),
+            self.stack.gfx.gl().compiles_in_parallel() || prerender::gate_lifted(),
             self.stack.session.is_some(),
         ) {
             if !self.prerender_waiting {
                 self.prerender_waiting = true;
                 log::info!(
-                    "prerender: waiting until no scene is playing (this driver compiles on the frame thread, G-15)"
+                    "prerender: waiting until no scene is playing (this driver links on the frame thread or serialises links, G-15, D996)"
                 );
             }
             return;
@@ -3921,7 +3932,7 @@ impl Running {
         if let Some(index) = found
             && self.make_current(Surface::Output)
         {
-            if self.stack.gfx.gl().compiles_in_parallel() {
+            if self.stack.gfx.gl().links_off_thread() {
                 // Handed over, not waited for: the scene is parked by
                 // `poll_prerendering` when the driver is done.
                 self.begin_prerender(index, dir);
@@ -3959,7 +3970,9 @@ impl Running {
         let stamp = prerender::stamp(&dir);
         let began = Instant::now();
         self.prep_begin(Job::Prerender, &name);
-        match Session::begin(
+        // Built after any scene somebody asks for meanwhile (G-15).
+        self.stack.gfx.gl().link_in_background(true);
+        let begun = Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &dir,
@@ -3967,7 +3980,9 @@ impl Running {
             crate::show::run::PARKED,
             self.start_time,
             &mut self.audio,
-        ) {
+        );
+        self.stack.gfx.gl().link_in_background(false);
+        match begun {
             Ok(pending) => {
                 log::debug!(
                     "prerender: {name}: shaders handed to the driver in {:.0} ms",
@@ -6014,14 +6029,14 @@ impl Running {
                 return;
             }
             if !thumbnails::may_load(
-                self.stack.gfx.gl().compiles_in_parallel(),
+                self.stack.gfx.gl().compiles_in_parallel() || prerender::gate_lifted(),
                 self.output_visible,
                 self.stack.session.is_some(),
             ) {
                 if !self.thumbnail_waiting {
                     self.thumbnail_waiting = true;
                     log::info!(
-                        "thumbnail: waiting for the output to be hidden or idle (this driver compiles on the frame thread, G-15)"
+                        "thumbnail: waiting for the output to be hidden or idle (this driver links on the frame thread or serialises links, G-15, D996)"
                     );
                 }
                 return;
@@ -6091,7 +6106,9 @@ impl Running {
         }
         let [w, h] = snapshot::SIZE;
         self.prep_begin(Job::Thumbnail, &name);
-        match Session::begin(
+        // Built after any scene somebody asks for meanwhile (G-15).
+        self.stack.gfx.gl().link_in_background(true);
+        let begun = Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &dir,
@@ -6099,7 +6116,9 @@ impl Running {
             [w as i32, h as i32],
             0.0,
             &mut self.audio,
-        ) {
+        );
+        self.stack.gfx.gl().link_in_background(false);
+        match begun {
             Ok(pending) => {
                 self.stack.thumbnail_loading = Some((pending, name));
                 self.poll_thumbnail_loading();
@@ -9431,11 +9450,74 @@ fn enable_program_cache(gfx: &WindowedContext) {
     }
     let dir = strobe_diag::paths::base_dir().join("shader-cache");
     let dialect = format!("{:?}", gfx.caps().dialect);
-    if gfx.gl().enable_program_cache(dir.clone(), &dialect) {
+    // The `+helper` tag on the keys means the link helper is in use (D1058),
+    // so a run without it keeps the plain keys.
+    let on = if link_helper_exe(gfx).is_some() {
+        gfx.gl().enable_helper_program_cache(dir.clone(), &dialect)
+    } else {
+        gfx.gl().enable_program_cache(dir.clone(), &dialect)
+    };
+    if on {
         log::info!("program cache: {}", dir.display());
     } else {
         log::info!("program cache: this driver keeps no program binaries");
     }
+}
+
+/// The executable to start as the link helper, when this run uses one: the
+/// driver links on the calling thread, `STROBE_NO_LINK_HELPER` is not set and
+/// this process knows its own path. It decides the program cache's keys too
+/// (D1058), so it must give the same answer when asked before the cache is
+/// opened and after.
+fn link_helper_exe(gfx: &WindowedContext) -> Option<PathBuf> {
+    if gfx.gl().compiles_in_parallel() {
+        return None;
+    }
+    if std::env::var_os("STROBE_NO_LINK_HELPER").is_some() {
+        log::info!("link helper: off (STROBE_NO_LINK_HELPER)");
+        return None;
+    }
+    match std::env::current_exe() {
+        Ok(exe) => Some(exe),
+        Err(error) => {
+            log::warn!(
+                "link helper: no executable to start ({error}); scenes link on the frame thread (G-15)"
+            );
+            None
+        }
+    }
+}
+
+/// Starts the link helper (G-15, D996) on a driver that links on the calling
+/// thread and keeps program binaries: a child process of this executable
+/// that links scene programs on a context of its own and stores their
+/// binaries in the program cache, so the output and the control window keep
+/// drawing while a scene builds. A driver with background compiles (D555)
+/// needs none, and a cache that is off leaves nowhere to put the binaries.
+/// The helper starts on its first job. `STROBE_NO_LINK_HELPER=1` turns it
+/// off, and the binaries this context makes are stored as before.
+fn start_link_helper(gfx: &WindowedContext) {
+    let gl = gfx.gl();
+    let Some(dir) = gl.program_cache_dir() else {
+        return;
+    };
+    let Some(exe) = link_helper_exe(gfx) else {
+        return;
+    };
+    let backend = match gfx.backend() {
+        Backend::Native => "native",
+        Backend::Angle => "angle",
+    };
+    let dialect = format!("{:?}", gfx.caps().dialect);
+    let host = crate::link_helper::Host::new(
+        crate::link_helper::process_connector(exe, backend, dir),
+        crate::link_helper::identity(&gl.driver_identity(), &dialect),
+    );
+    // A binary this presenting context made is not kept on such a driver
+    // (D996), whether or not the helper turns out to work.
+    gl.set_helper_mode(true);
+    gl.attach_link_helper(std::rc::Rc::new(host));
+    log::info!("link helper: scene programs link in a helper process (G-15)");
 }
 
 /// What became of `--playlist` at launch.

@@ -1031,7 +1031,10 @@ mod tests {
     fn a_slow_host_lookup_does_not_stall_set_osc_and_the_note_updates_after() -> Result<()> {
         let dir = dir("slowlookup")?;
         let mut remote = Remote::new(&dir, &quiet(), Instant::now());
-        let to: std::net::SocketAddr = "10.0.0.9:9000".parse()?;
+        // Loopback, so the feedback sender binds 127.0.0.1: a lookup that
+        // resolved off this machine would bind every interface and make
+        // Windows' firewall prompt for each new test binary (D503).
+        let to: std::net::SocketAddr = "127.0.0.1:9000".parse()?;
         remote.feedback.resolver = Some(strobe_io::feedback::Resolver::new(move |_, _| {
             std::thread::sleep(std::time::Duration::from_secs(3));
             Ok(to)

@@ -359,16 +359,19 @@ impl Session {
         start: f32,
         audio: &mut AudioInput,
     ) -> Result<PendingSession, LoadError> {
+        let t0 = std::time::Instant::now();
         let scene = SceneFolder::load(dir)?;
         let mut controls = ControlBank::new(scene.def.controls.clone())?;
         let mut meta = strobe_scene::meta::bank()?;
         let transitions = Transitions::new(&scene.def, transition_seed());
+        let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         let mut script = scene.script.as_deref().and_then(|source| {
             ScriptRun::start(source, name, &controls, &meta)
                 .map_err(|error| failure::report(failures::script_load(name, &error)))
                 .ok()
         });
+        let started_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // The script's first frame comes before the player, so the uniforms
         // it creates are known when the shaders are compiled.
         if let Some(run) = script.as_mut() {
@@ -385,6 +388,7 @@ impl Session {
                 &mut meta,
             );
         }
+        let first_frame_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let extras = script.as_ref().map_or_else(Vec::new, |run| {
             script::usable_extras(&scene.def, extras_of(run.uniforms()))
         });
@@ -393,6 +397,12 @@ impl Session {
         }
         let player =
             ScenePlayer::begin(gl, caps, &scene, render_size, Options::default(), &extras)?;
+        log::debug!(
+            "{name}: begin: read {read_ms:.1} ms, script start {:.1} ms, script first frame {:.1} ms, shaders handed over {:.1} ms",
+            started_ms - read_ms,
+            first_frame_ms - started_ms,
+            t0.elapsed().as_secs_f64() * 1000.0 - first_frame_ms
+        );
         Ok(PendingSession {
             name: name.to_string(),
             dir: dir.to_path_buf(),
@@ -421,7 +431,9 @@ impl Session {
         } = pending;
         let name = name.as_str();
         let dir = dir.as_path();
+        let t0 = std::time::Instant::now();
         let mut player = player.finish(gl, caps)?;
+        let player_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // `textureFinalPass` costs a few blits and a fence a frame, so only
         // a script that names it pays for the readback (D162).
         if scene
@@ -474,6 +486,7 @@ impl Session {
                 state: crate::mouse::ShadertoyMouse::default(),
             });
         session.send_script_uniforms();
+        let uniforms_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let (presets, problems) = preset::load_all(dir);
         for problem in problems {
             log::warn!("{name}: preset: {problem}");
@@ -482,8 +495,15 @@ impl Session {
             session.preset_names.push(preset_name);
             session.presets.push(loaded);
         }
+        let presets_ms = t0.elapsed().as_secs_f64() * 1000.0;
         session.apply_startup_preset();
         session.report_asset_problems();
+        log::debug!(
+            "{name}: assemble: player finish {player_ms:.1} ms, script uniforms {:.1} ms, presets read {:.1} ms, startup preset {:.1} ms",
+            uniforms_ms - player_ms,
+            presets_ms - uniforms_ms,
+            t0.elapsed().as_secs_f64() * 1000.0 - presets_ms
+        );
         Ok(session)
     }
 

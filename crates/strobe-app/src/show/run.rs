@@ -279,6 +279,8 @@ struct Custom {
     path: PathBuf,
     handle: Option<usize>,
     done: bool,
+    /// With the link helper (G-15, D996), the transition while it builds.
+    pending: Option<strobe_gfx::PendingCustom>,
 }
 
 /// A playlist being played. See the module docs.
@@ -472,6 +474,7 @@ impl Show {
                     path: path.clone(),
                     handle: None,
                     done: false,
+                    pending: None,
                 });
             }
         }
@@ -620,7 +623,7 @@ impl Show {
     /// The app calls this once per control-window frame, after painting, so
     /// the frame that shows the progress is never the one that blocks.
     pub fn compile_step(&mut self, env: &mut Env<'_>) -> Step {
-        if env.gl.compiles_in_parallel() {
+        if env.gl.links_off_thread() {
             if let Some(step) = self.step_in_flight(env) {
                 return step;
             }
@@ -628,7 +631,7 @@ impl Show {
             return Step::Finished(self.compile_scene(slot, env));
         }
         if let Some(position) = self.customs.iter().position(|c| !c.done) {
-            return Step::Finished(self.compile_custom(position, env));
+            return self.compile_custom(position, env);
         }
         if self.phase == Phase::Compiling && !self.hold_start {
             self.finish_compile(env);
@@ -866,13 +869,13 @@ impl Show {
         }
     }
 
-    fn compile_custom(&mut self, position: usize, env: &mut Env<'_>) -> StepReport {
+    fn compile_custom(&mut self, position: usize, env: &mut Env<'_>) -> Step {
         let Some(custom) = self.customs.get(position) else {
-            return StepReport {
+            return Step::Finished(StepReport {
                 scene: "?".to_string(),
                 library_index: None,
                 failure: None,
-            };
+            });
         };
         let path = custom.path.clone();
         let full = if path.is_absolute() {
@@ -880,13 +883,43 @@ impl Show {
         } else {
             self.base.join(&path)
         };
-        let result = std::fs::read_to_string(&full)
-            .map_err(|e| format!("{}: {e}", full.display()))
-            .and_then(|source| {
-                env.compositor
-                    .add_custom(&source)
-                    .map_err(|e| format!("{}: {e}", full.display()))
-            });
+        // With a link worker the transition is handed over and polled, so
+        // the frame thread never links it; without one it is built here.
+        let pending = self
+            .customs
+            .get_mut(position)
+            .and_then(|custom| custom.pending.take());
+        let result = match pending {
+            Some(pending) if !pending.ready() => {
+                if let Some(custom) = self.customs.get_mut(position) {
+                    custom.pending = Some(pending);
+                }
+                return Step::Waiting;
+            }
+            Some(pending) => env
+                .compositor
+                .finish_custom(pending)
+                .map_err(|e| format!("{}: {e}", full.display())),
+            None => match std::fs::read_to_string(&full) {
+                Err(e) => Err(format!("{}: {e}", full.display())),
+                Ok(source) => {
+                    let handed = if env.gl.has_link_helper() {
+                        env.compositor.start_custom(&source)
+                    } else {
+                        None
+                    };
+                    if let Some(pending) = handed {
+                        if let Some(custom) = self.customs.get_mut(position) {
+                            custom.pending = Some(pending);
+                        }
+                        return Step::Waiting;
+                    }
+                    env.compositor
+                        .add_custom(&source)
+                        .map_err(|e| format!("{}: {e}", full.display()))
+                }
+            },
+        };
         let label = format!("transition {}", path.display());
         let failure_text = match result {
             Ok(handle) => {
@@ -909,11 +942,11 @@ impl Show {
                 Some(reason)
             }
         };
-        StepReport {
+        Step::Finished(StepReport {
             scene: label,
             library_index: None,
             failure: failure_text,
-        }
+        })
     }
 
     /// Everything is compiled: remember the compile counter, then decide

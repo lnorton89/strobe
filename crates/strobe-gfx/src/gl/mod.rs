@@ -65,6 +65,7 @@ pub mod window;
 #[cfg(feature = "xr")]
 pub mod xr;
 
+use crate::helper::{LinkHelper, Request, Ticket};
 use crate::progcache::{Binary, ProgramCache};
 use glow::HasContext;
 use std::cell::{Cell, RefCell};
@@ -128,6 +129,18 @@ pub struct Gl {
     cache: Rc<RefCell<Option<ProgramCache>>>,
     /// Cache hits, misses and stores so far; shared by every clone.
     cache_counts: Rc<Cell<[u64; 3]>>,
+    /// Programs linked on this context, ever; shared by every clone. A
+    /// plain counter, so a test can prove the frame thread linked nothing
+    /// while a helper did (G-15).
+    links: Rc<Cell<u64>>,
+    /// The link helper, when the host started one (G-15, D996).
+    helper: Rc<RefCell<Option<Rc<dyn LinkHelper>>>>,
+    /// Whether the helper decides where binaries come from on this driver:
+    /// a binary this presenting context made is not stored (D996).
+    helper_mode: Rc<Cell<bool>>,
+    /// Whether programs submitted from now on are the library's preparation
+    /// rather than a scene somebody asked for.
+    background_links: Rc<Cell<bool>>,
     /// `!Send` and `!Sync`: the context is current on one thread only.
     _thread: PhantomData<*const ()>,
 }
@@ -552,6 +565,10 @@ impl Gl {
             program_binary: false,
             cache: Rc::new(RefCell::new(None)),
             cache_counts: Rc::new(Cell::new([0; 3])),
+            links: Rc::new(Cell::new(0)),
+            helper: Rc::new(RefCell::new(None)),
+            helper_mode: Rc::new(Cell::new(false)),
+            background_links: Rc::new(Cell::new(false)),
             _thread: PhantomData,
         };
         gl.max_texture_side = match gl.get_i32(glow::MAX_TEXTURE_SIZE) {
@@ -629,6 +646,125 @@ impl Gl {
     /// stop moving once the scene is loaded (D161).
     pub fn shader_compiles(&self) -> u64 {
         self.compiles.get()
+    }
+
+    /// How many programs this context has linked, ever (all clones
+    /// together). Stands still while a link helper does the linking.
+    pub fn program_links(&self) -> u64 {
+        self.links.get()
+    }
+
+    /// Whether a scene's programs are linked off this thread: the driver
+    /// compiles in the background (D555), or a link helper does (G-15).
+    pub fn links_off_thread(&self) -> bool {
+        self.parallel || self.has_link_helper()
+    }
+
+    /// Hands the context a link helper (G-15, D996).
+    pub fn attach_link_helper(&self, helper: Rc<dyn LinkHelper>) {
+        *self.helper.borrow_mut() = Some(helper);
+    }
+
+    /// Lets the helper go (the host does this before the context is
+    /// destroyed, and when the helper is off for good).
+    pub fn detach_link_helper(&self) {
+        self.helper.borrow_mut().take();
+    }
+
+    /// Whether an attached helper can still take work.
+    fn helper_available(&self) -> bool {
+        self.helper
+            .borrow()
+            .as_ref()
+            .is_some_and(|helper| helper.available())
+    }
+
+    /// Whether a link helper is attached and the cache it stores into is on.
+    pub fn has_link_helper(&self) -> bool {
+        self.helper
+            .borrow()
+            .as_ref()
+            .is_some_and(|helper| helper.available())
+            && self.cache.borrow().is_some()
+    }
+
+    /// Marks this driver as one where the link helper decides where binaries
+    /// come from: a binary made by this presenting context is never stored,
+    /// so the next load asks the helper (D996). Set by the host when the
+    /// helper path applies, whether or not the helper is running.
+    pub fn set_helper_mode(&self, on: bool) {
+        self.helper_mode.set(on);
+    }
+
+    /// Marks the programs submitted from now on as the library's
+    /// preparation (the prerender, the thumbnails) rather than a scene
+    /// somebody asked for, so the helper links them after any that was
+    /// asked for. The host sets it around the `begin` of such a scene.
+    pub fn link_in_background(&self, background: bool) {
+        self.background_links.set(background);
+    }
+
+    /// Queues a link for the helper: the program for `vertex` and `fragment`
+    /// under cache key `key`. A ticket that is lost at once when there is no
+    /// helper.
+    pub fn submit_link(&self, key: &str, vertex: &str, fragment: &str) -> Ticket {
+        let helper = self.helper.borrow().clone();
+        match helper {
+            Some(helper) => helper.submit(Request {
+                key: key.to_string(),
+                vertex: vertex.to_string(),
+                fragment: fragment.to_string(),
+                background: self.background_links.get(),
+            }),
+            None => Ticket::lost(),
+        }
+    }
+
+    /// The driver's identity (vendor, renderer, version) and whether it
+    /// links on the calling thread, as one line: the helper reports it, and
+    /// the app uses the helper only if it equals its own.
+    pub fn driver_identity(&self) -> String {
+        format!(
+            "{}|{}|{}|parallel={}",
+            self.get_string(glow::VENDOR),
+            self.get_string(glow::RENDERER),
+            self.get_string(glow::VERSION),
+            self.parallel
+        )
+    }
+
+    /// The link helper's whole job on its own context: compiles and links
+    /// the program, fetches its binary and stores it under `key` in the
+    /// cache. Blocks until the driver is done. `Err` says why nothing was
+    /// stored (a compile or link error, no binary, no cache); the caller
+    /// answers the request as failed.
+    pub fn link_for_cache(&self, key: &str, vertex: &str, fragment: &str) -> Result<(), String> {
+        if self.cache.borrow().is_none() {
+            return Err("the program cache is off".to_string());
+        }
+        let vertex = self.compile(Stage::Vertex, vertex)?;
+        let fragment = self.compile(Stage::Fragment, fragment)?;
+        let program = self.start_link(&vertex, &fragment)?;
+        let program = self
+            .finish_link(program, &vertex, &fragment)
+            .map_err(|failure| format!("{failure:?}"))?;
+        let Some(binary) = self.fetch_program_binary(program.raw) else {
+            return Err("the driver gave no program binary".to_string());
+        };
+        let stored = self.cache.borrow().as_ref().is_some_and(|cache| {
+            cache.store(
+                key,
+                &Binary {
+                    format: binary.format,
+                    bytes: binary.buffer,
+                },
+            )
+        });
+        if stored {
+            Ok(())
+        } else {
+            Err("the cache would not take the binary".to_string())
+        }
     }
 
     /// How many driver state queries this context has made (all clones
@@ -960,6 +1096,7 @@ impl Gl {
     /// [`Self::start_compile`] or [`Self::compile`]) and returns without
     /// waiting (D555). The shaders stay attached until [`Self::finish_link`].
     pub fn start_link(&self, vertex: &Shader, fragment: &Shader) -> Result<Program, String> {
+        self.links.set(self.links.get() + 1);
         let raw = self.create_program()?;
         let program = Program {
             gl: self.clone(),
@@ -982,16 +1119,44 @@ impl Gl {
     /// the driver has no program binaries, which then compile from source
     /// as before.
     pub fn enable_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
+        self.open_program_cache(dir, dialect, false)
+    }
+
+    /// [`Self::enable_program_cache`] for a run that uses the link helper
+    /// (and for the helper itself): the keys carry `+helper`, so the
+    /// binaries the presenting context made before are never found, and the
+    /// helper rebuilds them (D1058). The tag means "the helper is in use":
+    /// the app and the helper both call this, and a run without the helper
+    /// calls the plain one, so it neither reads nor writes these entries.
+    pub fn enable_helper_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
+        self.open_program_cache(dir, dialect, true)
+    }
+
+    fn open_program_cache(&self, dir: std::path::PathBuf, dialect: &str, helper: bool) -> bool {
         if !self.program_binary {
             return false;
         }
-        let cache = ProgramCache::new(
-            dir,
-            &self.get_string(glow::VENDOR),
-            &self.get_string(glow::RENDERER),
-            &self.get_string(glow::VERSION),
-            dialect,
+        let (vendor, renderer, version) = (
+            self.get_string(glow::VENDOR),
+            self.get_string(glow::RENDERER),
+            self.get_string(glow::VERSION),
         );
+        let cache = if helper {
+            // The entries an older Strobe (or a run without the helper)
+            // stored for this driver under the plain keys are retired as
+            // their scenes are looked up (D1058).
+            let plain = ProgramCache::new(dir.clone(), &vendor, &renderer, &version, dialect);
+            ProgramCache::new(
+                dir,
+                &vendor,
+                &renderer,
+                &version,
+                &format!("{dialect}+helper"),
+            )
+            .retiring(&plain)
+        } else {
+            ProgramCache::new(dir, &vendor, &renderer, &version, dialect)
+        };
         *self.cache.borrow_mut() = Some(cache);
         true
     }
@@ -1041,6 +1206,7 @@ impl Gl {
             let Some(cache) = guard.as_ref() else {
                 return CacheLookup::Off;
             };
+            cache.retire_legacy(vertex, fragment);
             let key = cache.key(vertex, fragment);
             let binary = cache.load(&key);
             (key, binary)
@@ -1079,6 +1245,17 @@ impl Gl {
     /// Keeps `program`'s binary under `key` from [`Self::cached_program`].
     /// Does nothing if the driver gives none; a failed write is ignored.
     pub fn store_program(&self, key: &str, program: &Program) {
+        // On a driver where the helper decides (D996), a binary made by this
+        // presenting context is the kind that stalls ~200 ms at its first
+        // draw on every later hit (seen on one GPU, cause unknown), so it
+        // is not kept; the next load asks the helper.
+        // Once the helper is off for the run (it could not start, was on
+        // another driver, or was given up on) nothing else will make the
+        // binary, and a stall at the first draw beats a full build at every
+        // load (D1057).
+        if self.helper_mode.get() && self.helper_available() {
+            return;
+        }
         let Some(binary) = self.fetch_program_binary(program.raw) else {
             return;
         };
@@ -1200,6 +1377,7 @@ impl Gl {
 
     /// Links a vertex and fragment shader into a program.
     pub fn link(&self, vertex: &Shader, fragment: &Shader) -> Result<Program, String> {
+        self.links.set(self.links.get() + 1);
         let raw = self.create_program()?;
         let program = Program {
             gl: self.clone(),

@@ -1,0 +1,499 @@
+// ============================================================================
+// Module:       helper (integration test)
+// Description:  The link helper's seam (G-15, D996): a program another
+//               context linked and stored loads as a cache hit and renders
+//               the same, the frame thread links nothing meanwhile, and any
+//               failure of the helper builds the scene here, never blaming
+//               it. The helper is a thread with its own headless context.
+//
+// Dependencies: anyhow; strobe-gfx (headless context, player, helper trait)
+// ============================================================================
+
+//! Link helper tests on headless GL (Mesa llvmpipe on CI, skipped where
+//! there is no context unless `STROBE_REQUIRE_HEADLESS_GL` is set).
+
+use anyhow::{Result, anyhow};
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use strobe_gfx::gl::Gl;
+use strobe_gfx::helper::{self, Answer, LinkHelper, Reply, Request, Ticket};
+use strobe_gfx::{
+    Api, Blend, Caps, Compositor, FrameInputs, Headless, Mouse, Options, ScenePlayer,
+};
+use strobe_scene::SceneFolder;
+use strobe_scene::audio::SCALARS;
+use strobe_scene::control::ControlBank;
+use strobe_scene::scene::SceneDef;
+
+const DIALECT: &str = "test";
+const BOTH: [Api; 2] = [Api::DesktopCore33, Api::Gles30];
+
+fn context(api: Api) -> Result<Option<Headless>> {
+    match Headless::new(api) {
+        Ok(headless) => Ok(Some(headless)),
+        Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+            strobe_gfx::skip::note(format_args!("no headless {api:?} context ({error})"));
+            Ok(None)
+        }
+        Err(error) => Err(anyhow!("headless {api:?} context required: {error}")),
+    }
+}
+
+fn folder(shader: &str) -> Result<SceneFolder> {
+    Ok(SceneFolder {
+        dir: PathBuf::from("."),
+        def: SceneDef::parse("{}", "test")?,
+        shader: shader.to_string(),
+        pass_shaders: Vec::new(),
+        script: None,
+    })
+}
+
+const GOOD: &str = "vec4 renderMain() { return vec4(0.25, 0.5, 0.75, 1.0); }";
+
+/// A scratch cache folder, removed when it goes.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("strobe-helper-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A folder that is already gone is as good as removed.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A helper that answers every request the same way and stores nothing.
+struct Fixed(Answer);
+
+impl LinkHelper for Fixed {
+    fn submit(&self, _request: Request) -> Ticket {
+        let (ticket, reply) = helper::ticket();
+        reply.send(self.0);
+        ticket
+    }
+}
+
+/// A helper that has given up for the run.
+struct GivenUp;
+
+impl LinkHelper for GivenUp {
+    fn submit(&self, _request: Request) -> Ticket {
+        Ticket::lost()
+    }
+
+    fn available(&self) -> bool {
+        false
+    }
+}
+
+/// A helper that is a thread with a headless context of its own, linking
+/// into the same cache folder, as the helper process does.
+struct ThreadHelper {
+    jobs: Sender<(Request, Reply)>,
+}
+
+impl ThreadHelper {
+    fn start(api: Api, dir: PathBuf) -> Result<Option<Self>> {
+        let (jobs, inbox) = channel::<(Request, Reply)>();
+        let (ready, hello) = channel::<bool>();
+        std::thread::spawn(move || {
+            let Ok(headless) = Headless::new(api) else {
+                // Nobody left to tell means the test stopped waiting.
+                let _ = ready.send(false);
+                return;
+            };
+            let gl: &Gl = headless.gl();
+            gl.enable_program_cache(dir, DIALECT);
+            // The test stopped waiting if this fails.
+            let _ = ready.send(true);
+            while let Ok((request, reply)) = inbox.recv() {
+                let answer =
+                    match gl.link_for_cache(&request.key, &request.vertex, &request.fragment) {
+                        Ok(()) => Answer::Stored,
+                        Err(_) => Answer::Failed,
+                    };
+                reply.send(answer);
+            }
+        });
+        Ok(hello.recv()?.then_some(Self { jobs }))
+    }
+}
+
+impl LinkHelper for ThreadHelper {
+    fn submit(&self, request: Request) -> Ticket {
+        let (ticket, reply) = helper::ticket();
+        if self.jobs.send((request, reply)).is_err() {
+            return Ticket::lost();
+        }
+        ticket
+    }
+}
+
+/// A context set up as the app does on a driver that links on the calling
+/// thread: blocking, cache on in `dir`, helper mode, `helper` attached.
+fn main_context(
+    api: Api,
+    dir: &std::path::Path,
+    helper: std::rc::Rc<dyn LinkHelper>,
+) -> Result<Option<Headless>> {
+    let Some(mut headless) = context(api)? else {
+        return Ok(None);
+    };
+    headless.gl_mut().force_blocking_compile();
+    if !headless
+        .gl()
+        .enable_program_cache(dir.to_path_buf(), DIALECT)
+    {
+        strobe_gfx::skip::note(format_args!("{api:?}: no program binaries here"));
+        return Ok(None);
+    }
+    headless.gl().set_helper_mode(true);
+    headless.gl().attach_link_helper(helper);
+    Ok(Some(headless))
+}
+
+/// Builds `scene` as a host's frame loop does (a poll, a short sleep, then
+/// the finish) and renders a frame to pixels.
+fn build_and_render(gl: &Gl, caps: &Caps, scene: &SceneFolder) -> Result<Vec<u8>> {
+    let pending =
+        strobe_gfx::ScenePlayer::begin(gl, caps, scene, [32, 18], Options::default(), &[])?;
+    let started = std::time::Instant::now();
+    while !pending.ready(gl) {
+        anyhow::ensure!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "the helper never answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let mut player: ScenePlayer = pending.finish(gl, caps)?;
+    let controls = ControlBank::new(scene.def.controls.clone())?;
+    let audio = vec![0.0; SCALARS.len()];
+    player.render(&FrameInputs {
+        time: 0.0,
+        frame: 0,
+        mouse: Mouse::default(),
+        audio: &audio,
+        controls: &controls,
+        transitions: &[],
+    });
+    Ok(player.read_output())
+}
+
+fn centre(pixels: &[u8]) -> Result<[u8; 3]> {
+    let at = (9 * 32 + 16) * 4;
+    let px = pixels
+        .get(at..at + 3)
+        .ok_or_else(|| anyhow!("readback too short"))?;
+    Ok([px[0], px[1], px[2]])
+}
+
+fn near(a: u8, b: u8) -> bool {
+    a.abs_diff(b) <= 2
+}
+
+#[test]
+fn a_program_the_helper_stored_loads_as_a_hit_and_renders_the_same() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("hit")?;
+        let Some(helper) = ThreadHelper::start(api, scratch.0.clone())? else {
+            continue;
+        };
+        let Some(headless) = main_context(api, &scratch.0, std::rc::Rc::new(helper))? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (compiles, links) = (gl.shader_compiles(), gl.program_links());
+        let pixels = build_and_render(gl, &caps, &folder(GOOD)?)?;
+        let px = centre(&pixels)?;
+        assert!(
+            near(px[0], 64) && near(px[1], 128) && near(px[2], 191),
+            "{api:?}: the helper's program renders the scene, got {px:?}"
+        );
+        assert_eq!(
+            (gl.shader_compiles(), gl.program_links()),
+            (compiles, links),
+            "{api:?}: the frame thread compiled and linked nothing"
+        );
+        let (hits, _, stores) = gl.program_cache_counts();
+        assert!(hits >= 1, "{api:?}: the binary loaded as a cache hit");
+        assert_eq!(stores, 0, "{api:?}: this context stored nothing");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_helper_that_fails_means_the_scene_is_built_here_and_not_stored() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("fail")?;
+        let Some(headless) =
+            main_context(api, &scratch.0, std::rc::Rc::new(Fixed(Answer::Failed)))?
+        else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let links = gl.program_links();
+        let pixels = build_and_render(gl, &caps, &folder(GOOD)?)?;
+        let px = centre(&pixels)?;
+        assert!(
+            near(px[0], 64) && near(px[1], 128) && near(px[2], 191),
+            "{api:?}: the scene renders the same, got {px:?}"
+        );
+        assert!(gl.program_links() > links, "{api:?}: it was built here");
+        assert_eq!(
+            gl.program_cache_counts().2,
+            0,
+            "{api:?}: a binary this context made is not stored in helper mode"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_binary_the_helper_promised_and_did_not_store_is_built_from_source() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("missing")?;
+        let Some(headless) =
+            main_context(api, &scratch.0, std::rc::Rc::new(Fixed(Answer::Stored)))?
+        else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let pixels = build_and_render(gl, &caps, &folder(GOOD)?)?;
+        let px = centre(&pixels)?;
+        assert!(
+            near(px[0], 64) && near(px[1], 128) && near(px[2], 191),
+            "{api:?}: a missing binary is a miss, not an error, got {px:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shader_error_is_found_here_and_is_the_scenes_own() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("error")?;
+        let Some(helper) = ThreadHelper::start(api, scratch.0.clone())? else {
+            continue;
+        };
+        let Some(headless) = main_context(api, &scratch.0, std::rc::Rc::new(helper))? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder("vec4 renderMain() { return nonsense; }")?;
+        let error = build_and_render(gl, &caps, &scene)
+            .err()
+            .ok_or_else(|| anyhow!("{api:?}: a broken shader must not load"))?;
+        assert!(
+            error.to_string().contains("nonsense"),
+            "{api:?}: the error is the shader's own, got {error}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_ticket_dropped_before_the_helper_runs_is_seen_as_cancelled() -> Result<()> {
+    let (ticket, reply) = helper::ticket();
+    drop(ticket);
+    assert!(
+        reply.cancelled(),
+        "the helper can skip a request nobody wants"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_custom_transition_the_helper_stored_mixes_like_one_built_here() -> Result<()> {
+    const WIPE: &str = "vec4 transition(vec2 uv) {\n\
+        return uv.x < progress ? getToColor(uv) : getFromColor(uv);\n\
+    }";
+    const RED: &str = "vec4 renderMain() { return vec4(1.0, 0.0, 0.0, 1.0); }";
+    const BLUE: &str = "vec4 renderMain() { return vec4(0.0, 0.0, 1.0, 1.0); }";
+    for api in BOTH {
+        let scratch = Scratch::new("custom")?;
+        let Some(helper) = ThreadHelper::start(api, scratch.0.clone())? else {
+            continue;
+        };
+        let Some(headless) = main_context(api, &scratch.0, std::rc::Rc::new(helper))? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let size = [32, 18];
+        let (red, blue) = (folder(RED)?, folder(BLUE)?);
+        let mut a = ScenePlayer::new(gl, &caps, &red, size, Options::default())?;
+        let mut b = ScenePlayer::new(gl, &caps, &blue, size, Options::default())?;
+        for (player, scene) in [(&mut a, &red), (&mut b, &blue)] {
+            let controls = ControlBank::new(scene.def.controls.clone())?;
+            let audio = vec![0.0; SCALARS.len()];
+            player.render(&FrameInputs {
+                time: 0.0,
+                frame: 0,
+                mouse: Mouse::default(),
+                audio: &audio,
+                controls: &controls,
+                transitions: &[],
+            });
+        }
+        let mut compositor = Compositor::new(gl, &caps, size)?;
+        let links = gl.program_links();
+        let pending = compositor
+            .start_custom(WIPE)
+            .ok_or_else(|| anyhow!("{api:?}: the helper should take the transition"))?;
+        let began = std::time::Instant::now();
+        while !pending.ready() {
+            anyhow::ensure!(
+                began.elapsed() < std::time::Duration::from_secs(60),
+                "the helper never finished the transition"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let wipe = compositor.finish_custom(pending)?;
+        assert_eq!(
+            gl.program_links(),
+            links,
+            "{api:?}: this thread linked nothing"
+        );
+        compositor.render(
+            a.output_texture(),
+            b.output_texture(),
+            Blend::Custom(wipe),
+            0.5,
+        );
+        let pixels = compositor.read_output();
+        let at = |x: usize| -> Result<[u8; 3]> {
+            let i = (9 * 32 + x) * 4;
+            let px = pixels
+                .get(i..i + 3)
+                .ok_or_else(|| anyhow!("readback too short"))?;
+            Ok([px[0], px[1], px[2]])
+        };
+        let (left, right) = (at(4)?, at(28)?);
+        assert!(
+            near(left[2], 255) && near(right[0], 255),
+            "{api:?}: the wipe shows incoming left and outgoing right, got {left:?} {right:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn once_the_helper_is_off_for_the_run_this_thread_keeps_what_it_builds() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("given-up")?;
+        let Some(headless) = main_context(api, &scratch.0, std::rc::Rc::new(GivenUp))? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        build_and_render(gl, &caps, &folder(GOOD)?)?;
+        assert!(
+            gl.program_cache_counts().2 > 0,
+            "{api:?}: with no helper left, a binary built here is stored (D1057)"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_helper_tag_keeps_its_binaries_apart_from_a_run_without_the_helper() -> Result<()> {
+    use strobe_gfx::gl::CacheLookup;
+    for api in BOTH {
+        let scratch = Scratch::new("tag")?;
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let key = |helper: bool| -> Result<Option<String>> {
+            let on = if helper {
+                gl.enable_helper_program_cache(scratch.0.clone(), DIALECT)
+            } else {
+                gl.enable_program_cache(scratch.0.clone(), DIALECT)
+            };
+            if !on {
+                return Ok(None);
+            }
+            match gl.cached_program("v", "f") {
+                CacheLookup::Miss(key) => Ok(Some(key)),
+                CacheLookup::Hit(_) | CacheLookup::Off => Err(anyhow!("nothing is stored yet")),
+            }
+        };
+        let (Some(plain), Some(tagged)) = (key(false)?, key(true)?) else {
+            continue;
+        };
+        assert_ne!(
+            plain, tagged,
+            "{api:?}: a run without the helper must not share the helper's entries (D1058)"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_program_the_helper_refused_is_not_built_here_and_fails_the_load() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("refused")?;
+        let Some(headless) =
+            main_context(api, &scratch.0, std::rc::Rc::new(Fixed(Answer::Refused)))?
+        else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (compiles, links) = (gl.shader_compiles(), gl.program_links());
+        let error = build_and_render(gl, &caps, &folder(GOOD)?)
+            .err()
+            .ok_or_else(|| anyhow!("{api:?}: a refused program must not load"))?;
+        assert!(
+            error.to_string().contains("crashed twice"),
+            "{api:?}: the load says why, got {error}"
+        );
+        assert_eq!(
+            (gl.shader_compiles(), gl.program_links()),
+            (compiles, links),
+            "{api:?}: nothing was compiled or linked on the frame thread"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_link_that_never_ended_is_not_built_here_and_fails_the_load() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("timed-out")?;
+        let Some(headless) =
+            main_context(api, &scratch.0, std::rc::Rc::new(Fixed(Answer::TimedOut)))?
+        else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (compiles, links) = (gl.shader_compiles(), gl.program_links());
+        let error = build_and_render(gl, &caps, &folder(GOOD)?)
+            .err()
+            .ok_or_else(|| anyhow!("{api:?}: a timed-out program must not load"))?;
+        assert!(
+            error
+                .to_string()
+                .contains("still compiling after two minutes"),
+            "{api:?}: the load says why, got {error}"
+        );
+        assert_eq!(
+            (gl.shader_compiles(), gl.program_links()),
+            (compiles, links),
+            "{api:?}: nothing was compiled or linked on the frame thread"
+        );
+    }
+    Ok(())
+}

@@ -453,7 +453,12 @@ that compiles in the background (`Gl::compiles_in_parallel`) a step hands up
 to three scenes to the driver at once (`Session::begin`, one per call) and
 polls them, parking the first that is done, or returns `Step::Waiting`; a
 driver without it compiles one scene (or one custom transition) per step, as
-before. See D150-D158 and D859.
+before, unless the app started a link helper for it (`Gl::links_off_thread`,
+D1056): a child process of the same executable that links the programs the
+program cache misses on a context of its own and stores their binaries, which
+the frame thread loads as cache hits, so the same hand-over and poll apply (a
+thread of the same process cannot do this: the driver's link lock stalls the
+show, D996). See D150-D158, D859, D996 and D1056 to D1059.
 
 Prerendering the library is not in the frame either (D542).
 `Running::schedule` calls `step_prerender`, which loads one scene at 1x1,
