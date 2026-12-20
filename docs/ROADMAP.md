@@ -94,15 +94,30 @@ which backend proved a claim.
   MIDI, the renderer, the website, the Controls, Mappings, Playlist and palette
   panes and three heavy scenes each had a batch (D894, D904, D907-D974).
   Open: the real-device checks listed in
-  [STATUS_AUDIT.md](STATUS_AUDIT.md), the 18 items left partly done (most wait
-  on the T480, a projector, a real window or two machines), and the staged
-  deck's U-33 and U-34 (built in D975 to D977, awaiting CI).
+  [STATUS_AUDIT.md](STATUS_AUDIT.md). The 2026-12-20 sweep (below) has what is
+  Done, Built and Open item by item; the staged deck's U-33 and U-34 are Done
+  (#298, D975 to D977).
+- **Status sweep (2026-12-20).** Every backlog item that was not Done was
+  compared with its acceptance and the evidence of 2026-12-19 and 2026-12-20.
+  Newly Done: R-14 and R-16 (the T480's `--diagnose` names the native GL 3.3
+  context; its logs carry the system, hitch and memory fields), U-32 to U-34,
+  I-03 (133 scenes on the RX 580, #297, #302), I-06, P-08, G-12 and G-13 (scene
+  19 on the T480: 27.02 to 15.58 ms at 720p, #294). R-07 is Built and records
+  two machines: on the RX 580 a real TDR is recovered on both backends (#301:
+  ANGLE rebuilds in about 400 ms, native restarts the frozen show without the
+  scene that froze it); on the T480's UHD 620 no event 4101 is logged, native
+  recovers in place after 10 s and ANGLE rebuilds in about 550 ms, and the
+  playlist hand-on to the next cue was not observed there. R-19 and G-10 are Done (#309 is merged; the real app on
+  the T480 ran 63 picture cue changes with no hitch). Needs code: C-13's lenient readers after the Synesthesia probe, and the features
+  M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
+  a machine, a device or a person; the backlog's execution queue lists them.
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
   describes the live preview and the self-reconnect and has a command-line
   table; every crate README must have its gaps section; `docs/README.md`
   indexes every document; the weekly job fails when the ANGLE pin is more than
-  three majors behind (red now: pin 38, latest 45; #283 and #284 replace the
-  source) and the `v*` tag ruleset is applied;
+  six Chromium milestones behind (the pin is ANGLE built from Google's source at
+  M159 since #283 and #284, D972, D973) and the `v*` tag ruleset is applied
+  (ruleset 29959192, listed by `gh api`; the update notice is `strobe --check-for-updates`, #309);
   `strobe-bench --floor` and `cargo xtask perfrun` measure where a slow
   machine's time goes (R-19, G-16, D-08 to D-11).
 - **Playlist, MIDI and audio, the rest (2026-12-18, D941 to D943, D957 to
@@ -124,8 +139,10 @@ which backend proved a claim.
 - **Renderer, the rest (2026-12-18, D961 to D964).** Pictures upload in bands
   under a frame budget, the 1D audio textures update in place, a restart frees
   its old targets before it allocates, the import clock steps by `dt`, and the
-  test card has a key (G-10, G-12, C-16, I-13, M-11). Left: the frame-gap and
-  ANGLE figures, and the card on a real projector.
+  test card has a key (G-10, G-12, C-16, I-13, M-11). The frame-gap figure
+  is measured (G-10, #299: 13 ms banded against 40 ms on the RX 580; the T480
+  has a first-use stall in the bench only, none in the real app); `reallocate`'s test is in CI
+  (G-12 is Done). Left: the card on a real projector.
 - **App-level leftovers (2026-12-18, D928 to D931).** Esc and a scene change
   end an armed learn, Next and Previous follow the browser, "Play next" queues
   a cue without cutting, several scenes go into a playlist, and a ring of five
@@ -149,8 +166,10 @@ which backend proved a claim.
   compositor target from whatever the output shows, and Take holds the staged
   scene over the show, which stays loaded and keeps running. U-34 (D976): a
   Controls toggle on the strip points the Controls pane at the staged scene's
-  controls; mappings and macros stay on the live scene. Left: the deck's timing
-  on the T480 and an HD 4000, and the headless-GL tests' first run on CI.
+  controls; mappings and macros stay on the live scene. All three are Done
+  (#298; the headless-GL tests ran in CI's Linux lane). The deck costs the
+  staged scene's own frame plus the mix: T480 720p `09`+`05` +2.48 ms native,
+  +3.07 ms ANGLE; RX 580 1080p +0.75 and +1.32 ms. An HD 4000 is not measured.
 - **Renderer batch 12 (2026-12-18, D938 to D940).** Compiled programs are kept
   on disk as driver binaries and fall back to source on any trouble (G-14: 5%
   of the cold load on the RX 580); the thumbnail pass runs in time-bounded

@@ -192,7 +192,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   with a warning.
 - **sRGB** (Q16): `srgb` textures are not decoded.
 - **Cube maps on hardware** (backlog I-06): the cube-map and keyboard
-  fixtures have rendered on llvmpipe only.
+  fixtures have rendered on llvmpipe, the T480 and LIGHTNING's RX 580, native and ANGLE-D3D11 (backlog I-06, done).
 - **Audio:** the app supplies the browser-matched `AudioFrame::shadertoy`
   slice, and the player uploads it as given (D112). The bench and tests,
   with no slice, resample the 1024-texel spectrum (D269). A comparison against
