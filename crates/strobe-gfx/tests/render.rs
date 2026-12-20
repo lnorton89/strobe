@@ -3563,3 +3563,148 @@ fn a_scene_primed_with_a_probe_frame_then_released_starts_like_a_fresh_one() -> 
     }
     Ok(())
 }
+
+#[test]
+fn a_build_in_steps_makes_the_same_player_one_unit_at_a_time() -> Result<()> {
+    // D1117: a host behind a playing scene advances the build with a budget
+    // so no frame waits for all of it; each program and each pass's targets
+    // is a step, and the picture is the one a single `finish` makes.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "a", "WIDTH": 8, "HEIGHT": 8, "FLOAT": true},
+        {"TARGET": "b", "DOUBLE_BUFFER": true}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return vec4(0.25); }\n\
+                      if (PASSINDEX == 1) { return texture(b, _uv) + vec4(0.125); }\n\
+                      return vec4(texture(b, _uv).rgb + texture(a, _uv).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut whole = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let mut pending = ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+        let mut steps = 0;
+        while !pending.advance(gl, &caps, Some(std::time::Duration::ZERO))? {
+            steps += 1;
+            anyhow::ensure!(steps < 100, "{api:?}: the build never finished");
+        }
+        // Three programs, the setup, then three passes' targets.
+        assert!(
+            steps >= 6,
+            "{api:?}: a zero budget runs one unit per call, got {steps} calls"
+        );
+        let mut stepped = pending.finish(gl, &caps)?;
+        for frame in 0..3 {
+            render_one(&mut whole, &controls, frame, false);
+            render_one(&mut stepped, &controls, frame, false);
+            assert_eq!(
+                whole.read_output(),
+                stepped.read_output(),
+                "{api:?}: frame {frame} of a stepped build is the whole build's"
+            );
+        }
+        // Dropped half-way, it frees what it made and leaves the context
+        // clean.
+        let mut half = ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+        for _ in 0..5 {
+            half.advance(gl, &caps, Some(std::time::Duration::ZERO))?;
+        }
+        drop(half);
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mipmapped_target_starts_with_every_level_zero_without_generating_them() -> Result<()> {
+    // D1118: a new mip-mapped target gets zero levels allocated, not
+    // generated from its cleared base (which cost 34 to 46 ms for 1920x1080
+    // on the T480). The first frame reads its own previous level 3, so any
+    // level that was not zero shows in the picture: 0 + 0.25 is 64 of 255.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "m", "WIDTH": 64, "HEIGHT": 64, "FILTER": "mipmap", "DOUBLE_BUFFER": true}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return textureLod(m, _uv, 3.0) + vec4(0.25); }\n\
+                      return vec4(texture(m, _uv).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(px) = render_center(api, Options::default(), json, shader, 1)? else {
+            continue;
+        };
+        assert!(
+            near(px[0], 64) && near(px[1], 64) && near(px[2], 64),
+            "{api:?}: the first frame reads zero from every level, got {px:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_probe_built_scene_holds_one_texel_targets_and_is_a_fresh_scene_once_reallocated() -> Result<()>
+{
+    // D1119: behind a show the prerender builds every target one texel, primes
+    // the programs, and lets them go; showing the scene rebuilds them at
+    // their real sizes (a literal-size pass at its own) and from black.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "grid", "WIDTH": 64, "HEIGHT": 48, "FLOAT": true, "DOUBLE_BUFFER": true},
+        {"TARGET": "mips", "FILTER": "mipmap"},
+        {"TARGET": "plain"}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return texture(grid, _uv) + vec4(0.125); }\n\
+                      if (PASSINDEX == 1) { return vec4(0.25); }\n\
+                      if (PASSINDEX == 2) { return vec4(0.5); }\n\
+                      return vec4(texture(grid, _uv).r, texture(mips, _uv).r, texture(plain, _uv).r, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut fresh = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let mut pending = ScenePlayer::begin(gl, &caps, &scene, [1, 1], Options::default(), &[])?;
+        pending.probe_sizes();
+        pending.advance(gl, &caps, None)?;
+        let mut parked = pending.finish(gl, &caps)?;
+        assert_eq!(
+            parked.target_sizes(),
+            vec![Some([1, 1]); 3]
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>(),
+            "{api:?}: every buffer pass is one texel while it waits"
+        );
+        render_one(&mut parked, &controls, 0, true);
+        parked.release_targets();
+        parked.reallocate([32, 18])?;
+        assert_eq!(
+            parked.target_sizes(),
+            fresh.target_sizes(),
+            "{api:?}: the real sizes are back, the literal one at its own"
+        );
+        assert_eq!(
+            parked.target_sizes().first(),
+            Some(&Some([64, 48])),
+            "{api:?}: a literal-size pass is not the output's size"
+        );
+        for frame in 0..3 {
+            render_one(&mut fresh, &controls, frame, false);
+            render_one(&mut parked, &controls, frame, false);
+            assert_eq!(
+                fresh.read_output(),
+                parked.read_output(),
+                "{api:?}: frame {frame} of a shown prepared scene is a fresh scene's"
+            );
+        }
+    }
+    Ok(())
+}

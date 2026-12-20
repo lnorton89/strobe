@@ -248,6 +248,25 @@ impl PendingSession {
         &self.dir
     }
 
+    /// [`PendingPlayer::probe_sizes`]: the scene's targets are one texel
+    /// until it is shown (D1119).
+    pub fn probe_sizes(&mut self) {
+        self.player.probe_sizes();
+    }
+
+    /// Builds the player a step at a time, until `budget` is spent (at
+    /// least one unit): `true` once [`Self::finish`] has only the rest of
+    /// the session to assemble (D1117). The prerender calls it behind a
+    /// playing scene so no frame waits for the whole build.
+    pub fn advance(
+        &mut self,
+        gl: &Gl,
+        caps: &Caps,
+        budget: std::time::Duration,
+    ) -> Result<bool, PlayerError> {
+        self.player.advance(gl, caps, Some(budget))
+    }
+
     /// [`Session::begin_view_players`] for a scene still with the driver, so
     /// its eyes compile beside its own shaders (D860).
     pub fn begin_view_players(
