@@ -15,13 +15,18 @@
 //! every beat a score from two cues that tend to mark the start of a bar
 //! in four-on-the-floor and most popular music:
 //!
-//! - **accent:** the mean low-end energy over the beat (the half beat
-//!   either side of it), so a harder kick or a sub drop on "one" counts.
-//!   Not the peak, and not a narrow window around the beat: a kick's peak
-//!   depends on where the analysis hops fall against it, and the grid
-//!   wobbles by a fraction of a beat, so both vary from beat to beat and
-//!   read as accents on even kicks. The mean over the beat moves with
-//!   neither;
+//! - **accent:** how far the low-end energy *rose* from the previous beat
+//!   to this one, in log terms, past [`ACCENT_DEAD_ZONE`]: the energy is
+//!   the mean over the beat (the half beat either side of it), so a harder
+//!   kick or a sub note starting on "one" counts. It is the rise, not the
+//!   level (D1124): a bass note held for a beat or two leaves the beats
+//!   after it as loud as "one", and scoring the level credited them all,
+//!   which a clap on two and four then outweighed. And it is not the peak,
+//!   nor a narrow window around the beat: a kick's peak depends on where
+//!   the analysis hops fall against it, and the grid wobbles by a fraction
+//!   of a beat, so both vary from beat to beat and read as accents on even
+//!   kicks. The mean over the beat moves with neither, and the dead zone
+//!   ignores what wobble is left;
 //! - **change:** how far the beat's band profile (the mean level of each
 //!   band over the beat) *rose* from the previous beat's, in log terms, so
 //!   a chord or bass-note change counts however loud it is. Only rises
@@ -32,8 +37,10 @@
 //!   true change is nearly zero, and dividing the wobble of where beat
 //!   spans fall by a mean of nearly zero made it the loudest thing heard.
 //!
-//! Each is divided by its own running mean, so both average about one and
-//! neither drowns the other, and their sum is added to the slot
+//! Each is divided by its own running mean (floored: [`ACCENT_FLOOR`],
+//! [`CHANGE_FLOOR`]), and the accent counts [`ACCENT_WEIGHT`] times, since
+//! backbeat claps and snares raise the change cue on two and four of
+//! every bar; their sum is added to the slot
 //! `beat index mod 4`. Slots decay once a bar with a time constant of
 //! [`TAU_BEATS`], so the estimate follows a track change within a few
 //! bars, and the slots are compared only when all four have had the same
@@ -75,8 +82,10 @@ pub const MIN_BEATS: u32 = 16;
 pub const FULL_LEAD: f32 = 0.4;
 
 /// A lead this small is noise, not a downbeat: even kicks at a tempo whose
-/// beat does not divide the analysis hop wobble by up to about 7 %.
-pub const NOISE_LEAD: f32 = 0.12;
+/// beat does not divide the analysis hop wobble by up to about 7 %, and a
+/// heavy reverb or a clap on the backbeat can lead by twice that for a
+/// bar or two (D1124).
+pub const NOISE_LEAD: f32 = 0.2;
 
 /// Bars a challenger must lead in a row before the downbeat moves.
 pub const SWITCH_BARS: u32 = 2;
@@ -92,6 +101,17 @@ pub const CHANGE_DEAD_ZONE: f32 = 0.2;
 /// The least the change's running mean is taken to be, so a steady track's
 /// near-zero change is not inflated into a cue.
 pub const CHANGE_FLOOR: f32 = 0.3;
+
+/// How many times the change cue the low-end accent's rise counts.
+pub const ACCENT_WEIGHT: f32 = 3.0;
+
+/// A rise in the low-end accent from one beat to the next, in log terms,
+/// that is still noise (the same share as [`CHANGE_DEAD_ZONE`]).
+pub const ACCENT_DEAD_ZONE: f32 = 0.2;
+
+/// The least the accent rise's running mean is taken to be (the change
+/// cue's reasoning, for the accent).
+pub const ACCENT_FLOOR: f32 = 0.1;
 
 /// Keeps logs and divisions finite in silence.
 const FLOOR: f32 = 1e-4;
@@ -118,6 +138,8 @@ pub struct Downbeat {
     steps: u32,
     /// The previous beat's band profile.
     previous: Option<[f32; BANDS]>,
+    /// The previous beat's accent.
+    previous_accent: Option<f32>,
     /// Running means of the two features.
     accent_mean: f32,
     change_mean: f32,
@@ -155,6 +177,7 @@ impl Downbeat {
                     // The grid jumped (a snap, or a long stall): the beat
                     // being collected is not a whole beat; drop it.
                     self.previous = None;
+                    self.previous_accent = None;
                 }
                 self.start(index);
             }
@@ -206,6 +229,10 @@ impl Downbeat {
                 .sum::<f32>()
         });
         self.previous = Some(profile);
+        let rise = self.previous_accent.map_or(0.0, |before| {
+            (((accent + FLOOR) / (before + FLOOR)).ln() - ACCENT_DEAD_ZONE).max(0.0)
+        });
+        self.previous_accent = Some(accent);
 
         // A plain average while warming up, then a running one.
         let blend = if self.seen < WARMUP_BEATS {
@@ -213,14 +240,14 @@ impl Downbeat {
         } else {
             1.0 - (-1.0 / MEAN_TAU_BEATS).exp()
         };
-        self.accent_mean += (accent - self.accent_mean) * blend;
+        self.accent_mean += (rise - self.accent_mean) * blend;
         self.change_mean += (change - self.change_mean) * blend;
         self.seen = self.seen.saturating_add(1);
         if self.seen <= WARMUP_BEATS {
             return;
         }
-        let score =
-            accent / self.accent_mean.max(FLOOR) + change / self.change_mean.max(CHANGE_FLOOR);
+        let score = ACCENT_WEIGHT * rise / self.accent_mean.max(ACCENT_FLOOR)
+            + change / self.change_mean.max(CHANGE_FLOOR);
 
         let slot = index.rem_euclid(BEATS_PER_BAR as i64) as usize;
         if slot == 0 {
