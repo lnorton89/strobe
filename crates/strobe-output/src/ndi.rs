@@ -187,6 +187,15 @@ impl Sink for NdiSender {
         self.sender.connection_count().ok()
     }
 
+    fn set_rate(&mut self, fps: u32) {
+        let fps = if fps == 0 { 60 } else { fps };
+        // Every frame carries its rate, so the next one says the new one. A
+        // rate the SDK refuses leaves the old one.
+        if let Ok(rate) = grafton_ndi::FrameRate::new(fps, 1) {
+            self.frame_rate = rate;
+        }
+    }
+
     fn close(&mut self) {
         // The SDK may still read the last asynchronous frame; waiting for it
         // here keeps the buffers alive until it has.

@@ -243,6 +243,11 @@ impl Compositor {
                 Answer::Refused => {
                     return Err(CompositorError::Shader(crate::helper::REFUSED.to_string()));
                 }
+                Answer::TimedOut => {
+                    return Err(CompositorError::Shader(
+                        crate::helper::TIMED_OUT.to_string(),
+                    ));
+                }
             },
         };
         match program {

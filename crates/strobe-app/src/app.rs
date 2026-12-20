@@ -919,6 +919,8 @@ struct Running {
     actions: Vec<Action>,
 
     screenshot: Option<Screenshot>,
+    /// A live run's snapshot on request (`STROBE_SNAP_DIR`).
+    snap: Option<crate::screenshot::Snap>,
     output_frames: u64,
     start_time: f32,
     failure: Option<String>,
@@ -1352,6 +1354,9 @@ impl Running {
         for unknown in ui_state.open_named(&cli.open_pane) {
             log::warn!("--open-pane: there is no pane called \"{unknown}\"");
         }
+        if let Some(title) = &cli.reveal_setting {
+            crate::ui::form::reveal(title);
+        }
         if let Some(query) = &cli.browser_query {
             ui_state.browser.query.clone_from(query);
         }
@@ -1599,6 +1604,7 @@ impl Running {
                 0.0
             },
             screenshot,
+            snap: crate::screenshot::Snap::from_env(),
             output_frames: 0,
             failure: None,
             recovery,
@@ -2628,7 +2634,7 @@ impl Running {
         // Fullscreen can change with the console unseen (F11 on the output,
         // a controller, a monitor arriving), and the request follows it.
         let fullscreen = self.stack.output.window().fullscreen().is_some();
-        let sharing = self.share.active(&self.stack.share);
+        let sharing = self.share.active();
         self.awake.follow(fullscreen, sharing);
         self.pointer
             .follow(self.stack.output.window(), fullscreen, Instant::now());
@@ -7058,7 +7064,9 @@ impl Running {
                 }
                 Action::RetryVr => self.retry_vr(),
                 Action::SetSharing(edit) => {
-                    self.ui_state.sharing.choose(edit);
+                    // A refusal is kept on the sharing state for Settings to
+                    // show beside the sender, in words.
+                    let _ = self.ui_state.sharing.choose(edit);
                     self.apply_sharing();
                 }
                 Action::SetAdaptive(on) => {
@@ -8319,7 +8327,7 @@ impl Running {
     /// feed gets the picture before the post stage (D574).
     fn share_picture(&mut self, composited: bool) {
         let stack = &mut self.stack;
-        if !self.share.active(&stack.share) {
+        if !self.share.active() {
             return;
         }
         // With nothing playing, both senders go out black at the post
@@ -8528,11 +8536,7 @@ impl Running {
 
     /// Copies the senders' notes and status line to the Settings rows.
     fn copy_sharing_lines(&mut self) {
-        let [spout, ndi] = self.share.notes();
-        let ui = &mut self.ui_state.sharing;
-        spout.clone_into(&mut ui.spout_note);
-        ndi.clone_into(&mut ui.ndi_note);
-        self.share.status().clone_into(&mut ui.status);
+        self.ui_state.sharing.lines = self.share.lines().to_vec();
     }
 
     /// Adopts the adaptive controller's new scale and says why.
@@ -8680,7 +8684,7 @@ impl Running {
         self.audio.refresh_status(now);
         // Sleep and the screen saver wait while the show is up (D556).
         let fullscreen = self.stack.output.window().fullscreen().is_some();
-        let sharing = self.share.active(&self.stack.share);
+        let sharing = self.share.active();
         self.awake.follow(fullscreen, sharing);
         self.pointer
             .follow(self.stack.output.window(), fullscreen, Instant::now());
@@ -9083,6 +9087,20 @@ impl Running {
             match shot.save(Target::Control, [size.width, size.height], pixels) {
                 Ok(path) => log::info!("wrote {}", path.display()),
                 Err(e) => self.failure = Some(e),
+            }
+        }
+        if let Some(snap) = self.snap.as_mut()
+            && let Some(base) = snap.requested(now)
+        {
+            let pixels = self
+                .stack
+                .gfx
+                .gl()
+                .read_default_rgba8(size.width as i32, size.height as i32);
+            match Screenshot::new(base, 0).save(Target::Control, [size.width, size.height], pixels)
+            {
+                Ok(path) => log::info!("wrote {}", path.display()),
+                Err(e) => log::warn!("snapshot: {e}"),
             }
         }
         let swap_began = Instant::now();

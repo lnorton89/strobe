@@ -35,11 +35,14 @@
 //!   or dying, crash included), and a reader thread there ends the process at
 //!   once even if the main thread is inside a driver call. The host kills it
 //!   on drop and never waits for it.
-//! - **Failure:** anything but a stored binary (a crash, a hang past
-//!   [`Limits::hang`], a refused link, a different driver) answers
-//!   [`Answer::Failed`] and the scene is built on the frame thread, never
-//!   blamed for the helper. A helper that dies is replaced at most
-//!   [`MAX_DEATHS`] times in a row, then it is off.
+//! - **Failure:** a refused link, a job it could not be given, a helper that
+//!   never came up or is on another driver answers [`Answer::Failed`] and the
+//!   scene is built on the frame thread, never blamed for the helper. A
+//!   helper that dies on a job gets the job tried once more, then the load
+//!   is [`Answer::Refused`]; one still linking after [`Limits::linking`] is
+//!   ended and the load is [`Answer::TimedOut`] (nothing crashed, and a build
+//!   here would freeze the show as long). A helper that dies is replaced at
+//!   most [`MAX_DEATHS`] times in a row, then it is off.
 //! - **Identity:** the helper's first message names its driver, backend and
 //!   dialect; anything but the app's own identity turns the helper off.
 
@@ -70,17 +73,30 @@ pub struct Limits {
     /// From starting the helper to its first message. A helper that never
     /// says hello fails the jobs waiting for it and is replaced.
     pub startup: Duration,
-    /// A job in flight this long means a hung driver (or a helper that
-    /// cannot be written to): the helper is killed and replaced. A link on
-    /// the slowest driver measured takes about a second.
-    pub hang: Duration,
+    /// From handing a job to the writer to its frame being out. A pipe that
+    /// takes no frame this long means a broken helper (it stopped reading):
+    /// it is replaced, no death is counted on the job, and what waited is
+    /// built here, as for one that never came up.
+    pub delivery: Duration,
+    /// From the frame being out to the answer. A link takes about a second
+    /// on most drivers and 5 s for one scene on the T480's ANGLE; one past
+    /// this is a link the driver cannot finish: the helper is killed, the job
+    /// is not tried again and not built here (that would freeze the show as
+    /// long), and its load fails with [`strobe_gfx::helper::TIMED_OUT`].
+    pub linking: Duration,
+    /// How long an asked job may wait behind a link nobody wants any more
+    /// (its ticket was dropped, the scene was replaced) before that link is
+    /// cut short by killing the helper. No death is counted.
+    pub abandoned: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             startup: Duration::from_secs(20),
-            hang: Duration::from_secs(30),
+            delivery: Duration::from_secs(10),
+            linking: Duration::from_secs(120),
+            abandoned: Duration::from_secs(5),
         }
     }
 }
@@ -284,6 +300,8 @@ enum Event {
     Submit(Request, Reply),
     Msg(u64, Up),
     Closed(u64),
+    /// Connection, job: the job's frame has been written.
+    Sent(u64, u64),
     Shutdown,
 }
 
@@ -360,18 +378,31 @@ impl Drop for Host {
 
 struct Conn {
     id: u64,
-    /// Frames for the writer thread, which is the only one that ever blocks
-    /// on the helper's stdin: a helper that stops reading cannot stop the
-    /// manager from reaching its time limits.
-    writer: Sender<Vec<u8>>,
+    /// Frames (with their job's id) for the writer thread, which is the only
+    /// one that ever blocks on the helper's stdin: a helper that stops
+    /// reading cannot stop the manager from reaching its time limits. It
+    /// says [`Event::Sent`] when a frame is out.
+    writer: Sender<(u64, Vec<u8>)>,
     kill: Box<dyn FnMut() + Send>,
     ready: bool,
     since: Instant,
 }
 
+/// The job the helper has been given.
+struct InFlight {
+    id: u64,
+    pending: Pending,
+    /// When it went to the writer.
+    since: Instant,
+    /// When its frame was out, and so the helper had it.
+    sent: Option<Instant>,
+}
+
 struct Pending {
     request: Request,
     reply: Reply,
+    /// When it was asked for.
+    queued: Instant,
     /// How many helpers have died while holding this job. The first death
     /// gives it to the next helper; the second refuses it.
     deaths: u8,
@@ -391,51 +422,128 @@ struct Manager {
     off: Arc<std::sync::atomic::AtomicBool>,
     asked: VecDeque<Pending>,
     background: VecDeque<Pending>,
-    in_flight: Option<(u64, Pending, Instant)>,
+    in_flight: Option<InFlight>,
 }
 
 impl Manager {
     fn run(mut self) {
         loop {
-            let tick = (self.limits.startup.min(self.limits.hang) / 4)
-                .clamp(Duration::from_millis(5), Duration::from_secs(1));
+            let tick = (self
+                .limits
+                .startup
+                .min(self.limits.delivery)
+                .min(self.limits.abandoned)
+                / 4)
+            .clamp(Duration::from_millis(5), Duration::from_secs(1));
             match self.inbox.recv_timeout(tick) {
                 Ok(Event::Submit(request, reply)) => self.submit(request, reply),
                 Ok(Event::Msg(id, message)) => self.message(id, message),
                 Ok(Event::Closed(id)) => self.closed(id),
+                Ok(Event::Sent(conn, job)) => self.sent(conn, job),
                 Ok(Event::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                     self.stop();
                     return;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            let hung = self
-                .in_flight
-                .as_ref()
-                .is_some_and(|(_, _, since)| since.elapsed() > self.limits.hang);
-            if hung {
-                log::error!(
-                    "link helper: a job has run {} s; killing it",
-                    self.limits.hang.as_secs()
-                );
-                self.crashed();
+            self.check_limits();
+        }
+    }
+
+    /// The waits, each with its own limit (D1056): a job that could not be
+    /// delivered, one that is still linking, and one nobody wants any more
+    /// that is holding up one somebody does.
+    fn check_limits(&mut self) {
+        let undelivered = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.sent.is_none() && f.since.elapsed() > self.limits.delivery);
+        if undelivered {
+            log::error!(
+                "link helper: it took no job in {} s; replacing it",
+                self.limits.delivery.as_secs()
+            );
+            self.fail_everything_waiting();
+            self.crashed();
+            return;
+        }
+        let too_long = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.sent.is_some_and(|at| at.elapsed() > self.limits.linking));
+        if too_long {
+            log::error!(
+                "link helper: a link has run {} s; ending the helper and failing the load",
+                self.limits.linking.as_secs()
+            );
+            self.end_helper();
+            if let Some(f) = self.in_flight.take() {
+                f.pending.reply.send(Answer::TimedOut);
             }
-            let silent = self
-                .conn
-                .as_ref()
-                .is_some_and(|c| !c.ready && c.since.elapsed() > self.limits.startup);
-            if silent {
-                log::error!(
-                    "link helper: no word from it in {} s; killing it",
-                    self.limits.startup.as_secs()
-                );
-                // What waits for a helper that never came up is built on
-                // the frame thread now, not after the next attempts.
-                for pending in self.asked.drain(..).chain(self.background.drain(..)) {
-                    pending.reply.send(Answer::Failed);
-                }
-                self.crashed();
-            }
+            // It was working, only slow: no death counts towards turning
+            // it off.
+            self.pump();
+            return;
+        }
+        let unwanted = self
+            .in_flight
+            .as_ref()
+            .is_some_and(|f| f.pending.reply.cancelled());
+        let waiting = self
+            .asked
+            .iter()
+            .chain(self.background.iter())
+            .any(|p| !p.reply.cancelled() && p.queued.elapsed() > self.limits.abandoned);
+        if unwanted && waiting {
+            log::info!("link helper: ending a link nobody wants any more; another is waiting");
+            self.end_helper();
+            // Its ticket is gone; nothing to tell and no death to count.
+            self.in_flight = None;
+            self.pump();
+            return;
+        }
+        let silent = self
+            .conn
+            .as_ref()
+            .is_some_and(|c| !c.ready && c.since.elapsed() > self.limits.startup);
+        if silent {
+            log::error!(
+                "link helper: no word from it in {} s; killing it",
+                self.limits.startup.as_secs()
+            );
+            // What waits for a helper that never came up is built on the
+            // frame thread now, not after the next attempts.
+            self.fail_everything_waiting();
+            self.crashed();
+        }
+    }
+
+    /// Answers every job waiting, queued or not yet delivered, as failed (so
+    /// it is built here).
+    fn fail_everything_waiting(&mut self) {
+        for pending in self.asked.drain(..).chain(self.background.drain(..)) {
+            pending.reply.send(Answer::Failed);
+        }
+        if let Some(f) = self.in_flight.take() {
+            f.pending.reply.send(Answer::Failed);
+        }
+    }
+
+    /// Kills the helper without counting a death.
+    fn end_helper(&mut self) {
+        if let Some(mut conn) = self.conn.take() {
+            (conn.kill)();
+        }
+    }
+
+    fn sent(&mut self, conn: u64, job: u64) {
+        if self.conn.as_ref().map(|c| c.id) != Some(conn) {
+            return;
+        }
+        if let Some(f) = self.in_flight.as_mut()
+            && f.id == job
+        {
+            f.sent = Some(Instant::now());
         }
     }
 
@@ -456,6 +564,7 @@ impl Manager {
         queue.push_back(Pending {
             request,
             reply,
+            queued: Instant::now(),
             deaths: 0,
         });
         self.pump();
@@ -485,7 +594,8 @@ impl Manager {
                 stored,
                 note,
             } => {
-                if let Some((current, pending, since)) = self.in_flight.take() {
+                if let Some(flight) = self.in_flight.take() {
+                    let (current, pending) = (flight.id, flight.pending);
                     if current == job {
                         if !stored {
                             log::warn!("link helper: not stored ({note})");
@@ -498,7 +608,12 @@ impl Manager {
                             Answer::Failed
                         });
                     } else {
-                        self.in_flight = Some((current, pending, since));
+                        self.in_flight = Some(InFlight {
+                            id: current,
+                            pending,
+                            since: flight.since,
+                            sent: flight.sent,
+                        });
                     }
                 }
                 self.pump();
@@ -524,7 +639,7 @@ impl Manager {
             (conn.kill)();
         }
         self.deaths += 1;
-        if let Some((_, mut pending, _)) = self.in_flight.take() {
+        if let Some(InFlight { mut pending, .. }) = self.in_flight.take() {
             pending.deaths += 1;
             if pending.deaths >= 2 {
                 log::error!(
@@ -560,8 +675,8 @@ impl Manager {
         if let Some(mut conn) = self.conn.take() {
             (conn.kill)();
         }
-        if let Some((_, pending, _)) = self.in_flight.take() {
-            pending.reply.send(Answer::Failed);
+        if let Some(flight) = self.in_flight.take() {
+            flight.pending.reply.send(Answer::Failed);
         }
         for pending in self.asked.drain(..).chain(self.background.drain(..)) {
             pending.reply.send(Answer::Failed);
@@ -610,10 +725,15 @@ impl Manager {
         let written = encode_frame(&job).is_ok_and(|bytes| {
             self.conn
                 .as_ref()
-                .is_some_and(|conn| conn.writer.send(bytes).is_ok())
+                .is_some_and(|conn| conn.writer.send((id, bytes)).is_ok())
         });
         if written {
-            self.in_flight = Some((id, next, Instant::now()));
+            self.in_flight = Some(InFlight {
+                id,
+                pending: next,
+                since: Instant::now(),
+                sent: None,
+            });
         } else {
             next.reply.send(Answer::Failed);
             self.crashed();
@@ -650,13 +770,13 @@ impl Manager {
                         }
                     })
                     .is_ok();
-                let (frames, queued) = channel::<Vec<u8>>();
+                let (frames, queued) = channel::<(u64, Vec<u8>)>();
                 let events = self.events.clone();
                 let mut writer = writer;
                 let writing = std::thread::Builder::new()
                     .name("link-helper-write".to_string())
                     .spawn(move || {
-                        for bytes in queued {
+                        for (job, bytes) in queued {
                             if writer
                                 .write_all(&bytes)
                                 .and_then(|()| writer.flush())
@@ -666,6 +786,8 @@ impl Manager {
                                 let _ = events.send(Event::Closed(id));
                                 return;
                             }
+                            // The manager may be gone already.
+                            let _ = events.send(Event::Sent(id, job));
                         }
                     })
                     .is_ok();
@@ -895,6 +1017,8 @@ mod tests {
         Silent,
         /// Says hello and then stops reading: its pipe fills.
         Deaf,
+        /// Takes a job and never answers: a link that does not end.
+        Slow,
     }
 
     /// A pipe nobody reads: a write waits (a while, so a test ends).
@@ -949,6 +1073,19 @@ mod tests {
             };
             std::thread::spawn(move || {
                 if mode == Mode::Silent {
+                    std::thread::sleep(Duration::from_secs(5));
+                    return;
+                }
+                if mode == Mode::Slow {
+                    let (mut out, mut input) = (helper_writer, helper_reader);
+                    // The app may be gone; this is only a stand-in.
+                    let _ = write_frame(
+                        &mut out,
+                        &Up::Hello {
+                            identity: ME.to_string(),
+                        },
+                    );
+                    let _ = read_frame::<_, Down>(&mut input);
                     std::thread::sleep(Duration::from_secs(5));
                     return;
                 }
@@ -1308,7 +1445,9 @@ mod tests {
     fn quick() -> Limits {
         Limits {
             startup: Duration::from_millis(200),
-            hang: Duration::from_millis(200),
+            delivery: Duration::from_millis(200),
+            linking: Duration::from_millis(200),
+            abandoned: Duration::from_secs(60),
         }
     }
 
@@ -1335,17 +1474,99 @@ mod tests {
 
     #[test]
     fn a_helper_that_stops_reading_is_given_up_on_in_bounded_time() -> anyhow::Result<()> {
-        let (connector, _rig) = rig(vec![Mode::Deaf]);
+        let (connector, rig) = rig(vec![Mode::Deaf, Mode::Good]);
         let host = Host::with_limits(connector, ME.to_string(), quick());
         let began = Instant::now();
         assert_eq!(
             answer(host.submit(request("a", false))),
-            Answer::Refused,
-            "a job two deaf helpers held is refused, not built here"
+            Answer::Failed,
+            "a job a deaf helper could not take is built here, as for one that never came up"
         );
         assert!(
             began.elapsed() < Duration::from_secs(3),
             "the manager is not stuck in the write"
+        );
+        assert!(
+            rig.killed.load(Ordering::SeqCst),
+            "the deaf helper is ended"
+        );
+        assert_eq!(
+            answer(host.submit(request("b", false))),
+            Answer::Stored,
+            "and its replacement links the next one: the job was not blamed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_that_never_ends_fails_the_load_without_a_retry_or_a_death() -> anyhow::Result<()> {
+        // Six slow links in a row: more than the deaths that turn a helper
+        // off, so none of them may count as one.
+        let (connector, rig) = rig(vec![Mode::Slow]);
+        let host = Host::with_limits(connector, ME.to_string(), quick());
+        for key in ["a", "b", "c", "d", "e", "f"] {
+            assert_eq!(
+                answer(host.submit(request(key, false))),
+                Answer::TimedOut,
+                "{key}: not built here, not refused as a crash"
+            );
+        }
+        assert!(host.available(), "a slow link is not a dead helper");
+        assert_eq!(
+            rig.connects.load(Ordering::SeqCst),
+            6,
+            "one helper per job: no retry of the same job"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_nobody_wants_does_not_hold_up_the_one_somebody_does() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let limits = Limits {
+            linking: Duration::from_secs(60),
+            abandoned: Duration::from_millis(200),
+            ..quick()
+        };
+        let host = Host::with_limits(connector, ME.to_string(), limits);
+        let slow = host.submit(request("slow", false));
+        let began = Instant::now();
+        while rig.seen.lock().map(|s| s.is_empty()).unwrap_or(true) {
+            anyhow::ensure!(
+                began.elapsed() < Duration::from_secs(10),
+                "slow never started"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The scene was replaced: nobody wants it any more.
+        drop(slow);
+        let began = Instant::now();
+        assert_eq!(
+            answer(host.submit(request("next", false))),
+            Answer::Stored,
+            "the asked scene gets its turn on a fresh helper"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "it did not wait out the abandoned link"
+        );
+        assert!(host.available(), "and no death was counted");
+        assert!(
+            rig.killed.load(Ordering::SeqCst),
+            "the abandoned link was cut short"
+        );
+        // Releases the stand-in's wait so its thread ends.
+        let _ = rig.gate.send(());
+        Ok(())
+    }
+
+    #[test]
+    fn a_wait_outlasts_the_hosts_own_limits() -> anyhow::Result<()> {
+        let limits = Limits::default();
+        let longest = limits.startup + limits.delivery + limits.linking * 2;
+        assert!(
+            strobe_gfx::helper::WAIT_LIMIT > longest,
+            "a waiter must never give up on a link the host still allows"
         );
         Ok(())
     }
