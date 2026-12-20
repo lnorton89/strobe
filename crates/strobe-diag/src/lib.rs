@@ -54,6 +54,7 @@ pub mod accessibility;
 pub mod buildinfo;
 pub mod bundle;
 pub mod clock;
+pub mod console;
 pub mod context;
 pub mod crash;
 pub mod diag;
@@ -64,8 +65,8 @@ mod fixed;
 pub mod logger;
 #[expect(
     unsafe_code,
-    reason = "the crash handler's unsafe entry point Windows' power request and a thread's priority, each a leaf \
-              (D41, D541, D556)"
+    reason = "the crash handler's unsafe entry point Windows' power request and a thread's priority, and the \
+              console control handler, each a leaf (D41, D541, D556, D1055)"
 )]
 mod native;
 pub mod notify;

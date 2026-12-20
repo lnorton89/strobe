@@ -65,6 +65,152 @@ impl Components {
     }
 }
 
+/// A JSON number, or a string holding one, as an `f32`; `what` names the
+/// key for the warning when it was a string (C-13, D1021).
+fn number_or_numeric_string<E: serde::de::Error>(
+    what: &str,
+    value: &serde_json::Value,
+) -> Result<f32, E> {
+    match value {
+        serde_json::Value::Number(number) => number
+            .as_f64()
+            .map(|n| n as f32)
+            .ok_or_else(|| E::custom(format!("{what}: not a number"))),
+        serde_json::Value::String(text) => match text.trim().parse::<f32>() {
+            Ok(number) if number.is_finite() => {
+                log::warn!("{what}: the string {text:?} is read as the number {number}");
+                Ok(number)
+            }
+            Ok(_) | Err(_) => Err(E::custom(format!(
+                "{what}: the string {text:?} is not a number"
+            ))),
+        },
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Array(_)
+        | serde_json::Value::Object(_) => Err(E::custom(format!(
+            "{what}: expected a number, found {value}"
+        ))),
+    }
+}
+
+/// One of `Components`, read as Synesthesia 1.25.4 reads it (C-13, D1021,
+/// measured on its GUI, Q35): numbers as written, and a string holding a
+/// number (`"MIN": "0"`) as that number, with one warning. With `bool_ok`
+/// (a `DEFAULT`), `true` and `false` read as 0, off, as a toggle's
+/// `"DEFAULT": true` does there. Anything else is still an error.
+fn lenient_components<'de, D>(
+    what: &'static str,
+    bool_ok: bool,
+    deserializer: D,
+) -> Result<Option<Components>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Bool(flag)) if bool_ok => {
+            log::warn!("{what}: the boolean {flag} is read as 0 (off)");
+            Some(Components::One(0.0))
+        }
+        Some(serde_json::Value::Array(items)) => Some(Components::Many(
+            items
+                .iter()
+                .map(|item| number_or_numeric_string::<D::Error>(what, item))
+                .collect::<Result<_, _>>()?,
+        )),
+        Some(other) => Some(Components::One(
+            number_or_numeric_string::<D::Error>(what, &other).map_err(D::Error::custom)?,
+        )),
+    })
+}
+
+fn lenient_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Components>, D::Error> {
+    lenient_components("DEFAULT", true, deserializer)
+}
+
+fn lenient_min<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Components>, D::Error> {
+    lenient_components("MIN", false, deserializer)
+}
+
+fn lenient_max<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Components>, D::Error> {
+    lenient_components("MAX", false, deserializer)
+}
+
+fn lenient_def_color<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Components>, D::Error> {
+    lenient_components("DEF_COLOR", false, deserializer)
+}
+
+/// Dropdown labels, where a number is shown as `option N` (N from 1), as
+/// Synesthesia 1.25.4 shows `"LABELS": [1, 2, 4]` (C-13, D1021). One
+/// warning for the list; a label that is neither is an error.
+fn lenient_labels<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    use serde::de::Error as _;
+    let Some(items) = Option::<Vec<serde_json::Value>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let mut numbers = 0_usize;
+    let mut labels = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            serde_json::Value::String(text) => labels.push(text.clone()),
+            serde_json::Value::Number(_) => {
+                numbers += 1;
+                labels.push(format!("option {}", index + 1));
+            }
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Object(_) => {
+                return Err(D::Error::custom(format!(
+                    "LABELS: expected a string, found {item}"
+                )));
+            }
+        }
+    }
+    if numbers > 0 {
+        log::warn!("LABELS: {numbers} numbers are shown as \"option N\"");
+    }
+    Ok(Some(labels))
+}
+
+/// A pass flag, where the number 1 (any non-zero) is `true` and 0 is
+/// `false`, as `"FLOAT": 1` is in Synesthesia 1.25.4 (C-13, D1021), with
+/// one warning.
+fn lenient_flag<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    use serde::de::Error as _;
+    Ok(
+        match Option::<serde_json::Value>::deserialize(deserializer)? {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::Bool(flag)) => Some(flag),
+            Some(serde_json::Value::Number(number)) => {
+                let on = number.as_f64().is_some_and(|n| n != 0.0);
+                log::warn!("a pass flag given as the number {number} is read as {on}");
+                Some(on)
+            }
+            Some(other) => {
+                return Err(D::Error::custom(format!(
+                    "a pass flag: expected true or false, found {other}"
+                )));
+            }
+        },
+    )
+}
+
 /// A pass dimension: pixels as a number, or a string such as `"$WIDTH/2"`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
@@ -231,10 +377,13 @@ pub struct RawControl {
     #[serde(rename = "TYPE", deserialize_with = "null_as_default")]
     pub ty: String,
     /// Initial value.
+    #[serde(deserialize_with = "lenient_default")]
     pub default: Option<Components>,
     /// Lower bound(s).
+    #[serde(deserialize_with = "lenient_min")]
     pub min: Option<Components>,
     /// Upper bound(s).
+    #[serde(deserialize_with = "lenient_max")]
     pub max: Option<Components>,
     /// Smoothing amount: roughly `1 / PARAMS` frames to converge.
     pub params: Option<f32>,
@@ -243,10 +392,12 @@ pub struct RawControl {
     /// Tooltip text.
     pub description: Option<String>,
     /// Dropdown labels.
+    #[serde(deserialize_with = "lenient_labels")]
     pub labels: Option<Vec<String>>,
     /// Dropdown values.
     pub values: Option<Vec<f32>>,
     /// Color default, an alternative spelling to `DEFAULT`.
+    #[serde(deserialize_with = "lenient_def_color")]
     pub def_color: Option<Components>,
 }
 
@@ -261,8 +412,10 @@ pub struct RawPass {
     /// Height override.
     pub height: Option<RawSize>,
     /// Float storage instead of 8-bit. SSF's default is float.
+    #[serde(deserialize_with = "lenient_flag")]
     pub float: Option<bool>,
     /// Keep last frame readable from this pass itself.
+    #[serde(deserialize_with = "lenient_flag")]
     pub double_buffer: Option<bool>,
     /// `repeat`, `clamp` or `mirror`.
     pub wrap: Option<String>,
@@ -271,15 +424,18 @@ pub struct RawPass {
     /// Store this pass in 32-bit float whatever precision the player
     /// defaults to, for a pass that integrates values 16 bits cannot hold
     /// (a Strobe extension).
+    #[serde(deserialize_with = "lenient_flag")]
     pub full_precision: Option<bool>,
     /// Keep `WIDTH` x `HEIGHT` as absolute pixels, whatever the output
     /// size or render scale (a Strobe extension, D191). For simulations,
     /// whose look depends on their grid.
+    #[serde(deserialize_with = "lenient_flag")]
     pub fixed_size: Option<bool>,
     /// Keep what this pass holds when a resize restarts the passes that
     /// read it, as long as its own size does not change (a Strobe
     /// extension, D495). For a pass that carries state over time: a
     /// Shadertoy import's clock.
+    #[serde(deserialize_with = "lenient_flag")]
     pub keep_on_resize: Option<bool>,
     /// Other names this pass's target is read by, each with a wrap and
     /// filter of its own (a Strobe extension, I-15): Shadertoy sets those

@@ -245,7 +245,12 @@ of the host's window, which would cost the host redraws of its own:
   --allow-desktop-control --remote-trust FILE` (D288), and prints a line a
   second until Ctrl+C or `--perf-seconds N`. `--perf-csv soak.csv` appends a
   row per sample, flushed at once, for a spreadsheet. The Windows release
-  build has no console, so redirect its output (`> perf.txt`) or use the CSV.
+  build is a GUI program with no console of its own (D1055): it joins the
+  console of the shell that started it, so the lines print there and Ctrl+C
+  stops it, although `cmd` and PowerShell hand back their prompt at once. Start
+  it from Explorer, a scheduled task or a service and there is no console to type
+  in: it runs to `--perf-seconds`. PowerShell's `> perf.txt` does not capture a
+  GUI program: use `--perf-csv`, or `cmd`'s `>`.
 
 ```bash
 strobe --watch-perf 192.168.1.50 --remote-trust venue.trust --perf-csv soak.csv --perf-seconds 1800

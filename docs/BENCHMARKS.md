@@ -67,6 +67,277 @@ GPUs.
 
 ## Results
 
+### 2026-12-20: ANGLE's three backends on the RX 580 (LIGHTNING), the corpus, a 30-minute Vulkan soak, the NDI cap, and a verdict on Vulkan as a fallback (G-05, C-02, M-06)
+
+Machine: LIGHTNING (Windows 10, Radeon RX 580, driver 31.0.21925.1001).
+Build: `release-fast` of master `dae97385`, built in its own worktree with
+`CARGO_BUILD_JOBS=3`; every build finished before any timing. Renderers:
+
+- native: `Radeon RX 580 Series | 3.3.0 Core Profile Context 26.5.2.260413`
+- `angle-d3d11`: `ANGLE (AMD, Radeon RX 580 Series (0x000067DF) Direct3D11 vs_5_0 ps_5_0, D3D11-31.0.21925.1001)`, OpenGL ES 3.0 (ANGLE 2.1.1, a7c669049dfa)
+- `angle-vulkan`: `ANGLE (AMD, Vulkan 1.3.260 (Radeon RX 580 Series (0x000067DF)), AMD proprietary driver-2.0.279)`, OpenGL ES **3.1** (same ANGLE)
+
+This ANGLE is the m159 build the release ships (D972), with its own Vulkan
+loader beside it; the October rows above used Electron 38's. Vulkan started
+first time, with no loader trouble.
+
+**Method.** `strobe-bench --library scenes --size 1280x720 --context window
+--gl <backend>`, 26 scenes. Two modes per backend: steady (`--frames 120
+--warmup 90`) and first frame (`--warmup 0 --frames 1`, whose "Max" is the
+first frame's wall time after the compile). Three repetitions, the backend
+order rotated each time (native, D3D11, Vulkan; D3D11, Vulkan, native;
+Vulkan, native, D3D11). CPU load read before and after each of the 36 runs:
+1 to 5% each time, no `cargo`, `rustc`, `link` or `cl` running; nothing else
+was started by me while a run was going. Tables give the mean of the three
+runs. Run to run, the sum of the 26 steady means was 22.1 to 22.3 ms native,
+22.3 for all three D3D11 runs, 22.4 for all three Vulkan runs.
+
+Frame time, mean (p95) ms:
+
+| Scene | native | angle-d3d11 | angle-vulkan |
+|---|---:|---:|---:|
+| 01-aurora-gradient | 0.13 (0.14) | 0.10 (0.10) | 0.13 (0.14) |
+| 02-plasma-pulse | 0.14 (0.16) | 0.11 (0.12) | 0.15 (0.16) |
+| 03-kaleido-tunnel | 0.16 (0.18) | 0.12 (0.13) | 0.17 (0.19) |
+| 04-voronoi-glass | 0.34 (0.36) | 0.44 (0.45) | 0.35 (0.37) |
+| 05-domain-warp | 0.28 (0.29) | 0.26 (0.27) | 0.31 (0.33) |
+| 06-feedback-trails | 0.18 (0.19) | 0.15 (0.16) | 0.17 (0.18) |
+| 07-reaction-diffusion | 0.38 (0.40) | 0.35 (0.37) | 0.40 (0.41) |
+| 08-bloom-orbs | 0.23 (0.24) | 0.21 (0.21) | 0.25 (0.26) |
+| 09-sdf-cathedral | 1.53 (1.56) | 1.54 (1.58) | 1.56 (1.60) |
+| 10-volume-clouds | 5.81 (6.21) | 5.42 (5.73) | 5.78 (6.14) |
+| 11-script-orbits | 0.17 (0.18) | 0.15 (0.15) | 0.19 (0.20) |
+| 12-silicon-atlas | 1.19 (1.20) | 1.45 (1.45) | 1.21 (1.22) |
+| 13-chromatic-rise | 0.30 (0.31) | 0.29 (0.29) | 0.32 (0.34) |
+| 14-electric-bloom | 0.59 (0.60) | 0.72 (0.72) | 0.61 (0.62) |
+| 15-neon-ribbon-flow | 0.53 (0.52) | 0.64 (0.66) | 0.51 (0.53) |
+| 16-acid-mirror | 0.44 (0.44) | 0.40 (0.41) | 0.45 (0.46) |
+| 17-blacklight-carpet | 0.61 (0.62) | 0.72 (0.72) | 0.63 (0.64) |
+| 18-vr-neon-horizon | 0.65 (0.65) | 0.47 (0.48) | 0.68 (0.69) |
+| 19-vr-orbital-nebula | 1.27 (1.28) | 1.28 (1.28) | 1.29 (1.30) |
+| 20-vr-gyroid-temple | 1.47 (1.51) | 1.65 (1.70) | 1.48 (1.53) |
+| 21-vr-laser-hall | 1.30 (1.32) | 1.30 (1.31) | 1.31 (1.32) |
+| 22-vr-aurora-fjord | 1.64 (1.66) | 1.67 (1.69) | 1.66 (1.67) |
+| 25-ink-bloom | 0.54 (0.63) | 0.53 (0.60) | 0.47 (0.61) |
+| 26-event-horizon | 0.99 (1.00) | 0.96 (0.96) | 1.00 (1.01) |
+| 27-leviathan | 0.76 (0.77) | 0.71 (0.71) | 0.78 (0.79) |
+| 28-paper-theatre | 0.57 (0.57) | 0.69 (0.70) | 0.59 (0.60) |
+| **sum of means** | 22.2 | 22.3 | 22.4 |
+
+Compile (the bench's load-and-link wall time, ms) and first frame (ms):
+
+| Scene | native compile | d3d11 compile | vulkan compile | native first | d3d11 first | vulkan first |
+|---|---:|---:|---:|---:|---:|---:|
+| 01-aurora-gradient | 11 | 18 | 6 | 0 | 5 | 1 |
+| 02-plasma-pulse | 10 | 16 | 4 | 0 | 3 | 0 |
+| 03-kaleido-tunnel | 9 | 21 | 4 | 1 | 3 | 1 |
+| 04-voronoi-glass | 10 | 59 | 4 | 2 | 4 | 2 |
+| 05-domain-warp | 19 | 37 | 10 | 2 | 4 | 1 |
+| 06-feedback-trails | 9 | 17 | 4 | 1 | 5 | 1 |
+| 07-reaction-diffusion | 52 | 25 | 24 | 1 | 11 | 13 |
+| 08-bloom-orbs | 39 | 19 | 16 | 1 | 2 | 1 |
+| 09-sdf-cathedral | 11 | 82 | 5 | 7 | 7 | 7 |
+| 10-volume-clouds | 10 | 170 | 5 | 18 | 16 | 18 |
+| 11-script-orbits | 10 | 29 | 4 | 1 | 1 | 1 |
+| 12-silicon-atlas | 16 | 1777 | 7 | 6 | 9 | 6 |
+| 13-chromatic-rise | 53 | 55 | 23 | 1 | 8 | 2 |
+| 14-electric-bloom | 31 | 834 | 13 | 3 | 4 | 4 |
+| 15-neon-ribbon-flow | 24 | 80 | 10 | 2 | 3 | 3 |
+| 16-acid-mirror | 44 | 136 | 18 | 2 | 6 | 2 |
+| 17-blacklight-carpet | 32 | 576 | 14 | 3 | 4 | 4 |
+| 18-vr-neon-horizon | 13 | 285 | 7 | 3 | 2 | 3 |
+| 19-vr-orbital-nebula | 29 | 336 | 13 | 6 | 8 | 6 |
+| 20-vr-gyroid-temple | 12 | 86 | 6 | 7 | 8 | 7 |
+| 21-vr-laser-hall | 12 | 85 | 6 | 6 | 6 | 6 |
+| 22-vr-aurora-fjord | 12 | 240 | 6 | 8 | 8 | 7 |
+| 25-ink-bloom | 85 | 111 | 36 | 2 | 7 | 5 |
+| 26-event-horizon | 37 | 541 | 16 | 5 | 5 | 6 |
+| 27-leviathan | 41 | 498 | 18 | 3 | 4 | 6 |
+| 28-paper-theatre | 39 | 655 | 17 | 3 | 4 | 5 |
+| **sum** | 0.67 s (run 1 1.13 s, runs 2-3 0.44 s) | 6.79 s (6.77 to 6.81) | 0.30 s (run 1 0.32, runs 2-3 0.28) | 0.09 s | 0.15 s | 0.12 s (run 1 0.17, runs 2-3 0.10) |
+
+- Steady frames are the same on all three (the sums are within 1%).
+  ANGLE-D3D11 is 15 to 25% slower than native on 04, 12, 14, 15, 17, 20 and 28
+  and faster on 01 to 03 and 18 (0.47 against native's 0.65). Vulkan follows
+  native within a few percent everywhere.
+- Compile is where they part. D3D11 takes 6.8 s for the library against
+  Vulkan's 0.3 s and native's 0.4 to 1.1 s. D3D11's worst scene is
+  `12-silicon-atlas` at 1,777 ms against Vulkan's 7 and native's 16. The
+  first frame adds almost nothing on any backend here, so Vulkan's deferral
+  of pipeline work to the first draw (seen on the T480, 413 ms for `12`) does
+  not show on this driver. Native's run 1 and Vulkan's run 1 are the slowest
+  of their three, the driver's caches; the machine had run each backend
+  before (the corpus runs below), so a truly cold driver cache was not
+  measured.
+- Pictures. The last frame of each scene, compared with D3D11 (mean absolute
+  difference over 255 / pixels off by more than 16): native matches in 25 of
+  26 scenes to within 0.04 (`17-blacklight-carpet` 0.62 / 3.7%). **Vulkan
+  matches in 24 of 26 and differs in two feedback scenes, the same on all
+  three runs:** `13-chromatic-rise` 17.9 / 73% and `25-ink-bloom` 2.5 / 14.6%
+  (the ink is gone from the Vulkan frame). See the finding below.
+
+**The finding: ANGLE-Vulkan's feedback scenes drift from native and D3D11.**
+Minimal reproduction, run on this machine:
+
+```powershell
+strobe-bench --library scenes --filter 25-ink-bloom --size 1280x720 --frames 1 --warmup N --context window --gl angle-d3d11 --out a
+strobe-bench --library scenes --filter 25-ink-bloom --size 1280x720 --frames 1 --warmup N --context window --gl angle-vulkan --out b
+# compare a\25-ink-bloom.png and b\25-ink-bloom.png
+```
+
+| Warm-up frames | `25-ink-bloom` MAD / px>16 | `13-chromatic-rise` MAD / px>16 |
+|---:|---:|---:|
+| 0 | 0.00 / 0.0% | 0.00 / 0.0% |
+| 1 | 0.39 / 1.5% | 0.06 / 0.1% |
+| 10 | 0.29 / 1.5% | 1.18 / 5.4% |
+| 30 | 0.75 / 3.1% | 5.15 / 28.5% |
+| 90 | 2.46 / 8.8% | 12.31 / 57.0% |
+
+The first frame is identical, and the difference grows with the feedback.
+Native and D3D11 agree with each other (0.00 and 0.04 at 90+60 frames), so it
+is not float noise that every backend shares. With `--full` (RGBA32F passes)
+`25-ink-bloom` is identical on D3D11 and Vulkan (0.000), so its drift is the
+RGBA16F path on AMD's Vulkan driver; `13-chromatic-rise` still differs by
+12.3% with `--full`, so its cause is something else (an ES 3.1 or Vulkan
+rounding of a feedback value that the sim amplifies, not established). Not
+fixed here. The October TORNADO table had the same class on a smaller scale
+(`07-reaction-diffusion` 1.87, `05-domain-warp` 0.62 against D3D11).
+
+**The corpus** (`strobe-corpus --context window --gl <backend> --dialect
+gles`, native with `--dialect desktop`, 3 frames at 160x90, scripts on).
+`STROBE_GLSL_PATH` pointed at the corpus's own `engine/lib`. The owner's
+Synesthesia scene collection was read in place and not copied; it is
+third-party material and no scene name from it is recorded here.
+
+| Library | Backend | Scenes | ok | other statuses | all-black | compile + first frame, sum | slowest scene |
+|---|---|---:|---:|---|---:|---:|---:|
+| the owner's 90 | native | 90 | 90 | none | 6 | 16.0 s | 1.46 s |
+| the owner's 90 | angle-d3d11 | 90 | 90 | none | 6 | 17.7 s | 1.38 s |
+| the owner's 90 | angle-vulkan | 90 | 90 | none | 6 | 7.5 s | 1.47 s |
+| `scenes/` | native | 26 | 26 | none | 0 | 3.6 s | 0.41 s |
+| `scenes/` | angle-d3d11 | 26 | 26 | none | 0 | 8.0 s | 1.95 s |
+| `scenes/` | angle-vulkan | 26 | 26 | none | 0 | 2.4 s | 0.38 s |
+
+- No parse, script, compile, GL or timeout failure on any backend, and no
+  note on any scene. The six all-black scenes are the same six on all three
+  backends. The pass list is identical between ANGLE-D3D11 and ANGLE-Vulkan.
+- The corpus's exact frame checksums agree between D3D11 and Vulkan for 38 of
+  90 of the owner's scenes (13 of 26 library scenes), and between native and
+  D3D11 for 45 of 90 (15 of 26). The checksum is exact, so this says only
+  "not bit-identical", not "different pictures"; no tolerance was applied to
+  the corpus frames, which it does not save. The picture comparison above
+  is the library's.
+
+**The 30-minute Vulkan soak.** `strobe.exe --library scenes --playlist soak.toml
+--no-resume --audio synthetic --gl angle-vulkan`, `STROBE_DIAG_DIR` in a
+scratch folder (the owner's settings, logs and resume untouched), output
+window hidden (the default), the control window minimised. The playlist
+loops all 26 scenes at 15 s a cue with a 2 s crossfade, so about 4.6 laps
+and 120 transitions. 1,830 s, killed by me at the end (the crash folder's
+one "unexplained exit" report is that kill, D898).
+
+| | |
+|---|---|
+| `perf:` lines | 30, all 60 s windows |
+| fps | 59.0 in every window (the display's rate) |
+| missed refreshes | 1 in the first minute (the launch), 0 in the other 29 |
+| late frames | 7 in the first minute, 0 after |
+| worst gap | 46.5 ms in the first minute, 18.3 to 18.8 ms after |
+| WARN or ERROR lines | 0 (the 80 s trial before it had one 274 ms hitch at 1.0 s, "scene none") |
+| working set | 110 MiB for the first 5 minutes, then 99 to 100 MiB to the end |
+| private bytes | 153 to 170 MiB, a three-level sawtooth with no trend (154, 162, 170 repeating) |
+| handles | 638 at 20 s, 626 at the end |
+| threads | 36 at 20 s, 29 from minute 3 |
+| CPU | 61 s of process time in 1,844 s |
+| machine load | 1% before and after |
+
+No leak and no hitch over 30 minutes on ANGLE-Vulkan with a scene change every
+15 s. **Read it for what it is:** one run, one GPU, with the output window
+hidden, so the output's own swap chain was not presenting (the control window
+was). It says nothing about a visible fullscreen output on Vulkan.
+
+**NDI's frame-rate cap, delivered (M-06).** NDI Tools 6.4 is installed. The
+receiver is a 60-line program using `grafton-ndi` 3.0 (`BgrxBgra`, highest
+bandwidth) that finds the source, takes video frames for 20 s after the first
+one, and reports the count over the span; it is not in the repo. Sender:
+`strobe.exe --library scenes --playlist playlists/perfrun.toml --no-resume
+--audio synthetic --ndi StrobeCap<n> --share-size 1280x720 [--ndi-fps N]`,
+output hidden, `release-fast` of `dae97385`. The source appeared on the
+machine's own addresses (the sender's NDI listener is not on loopback, as
+NDI has no loopback-only mode; no firewall prompt came up). Three runs per
+setting, order rotated (30, 60, none; 60, none, 30; none, 30, 60), 3 s between
+runs; load 1 to 5% before and after each, nothing else running.
+
+| Setting | Run 1 | Run 2 | Run 3 | frame gap p50 / p95 / worst, run 1 |
+|---|---:|---:|---:|---|
+| `--ndi-fps 30` | 30.00 fps (601 frames) | 30.00 | 30.00 | 34.0 / 35.1 / 69.5 ms |
+| `--ndi-fps 60` | 58.99 | 59.00 | 58.99 | 17.0 / 18.2 / 20.0 ms |
+| no cap (default) | 58.99 | 59.00 | 59.02 | 17.0 / 18.1 / 19.2 ms |
+
+- The cap delivers 30.00 fps on a 59 fps show to within a frame in 20 s. A cap
+  of 60 and no cap are the same (the show's own 59 fps).
+- Worst gaps at a cap of 30 were 69.5, 47.7 and 46.7 ms; the 69.5 is one
+  dropped slot in one run. Frames arrived 1280x720 and the receiver
+  advertised the capped rate (30/1, 60/1).
+- Not measured: a 75 or 144 Hz display (LIGHTNING's is 60 Hz; the synthetic
+  clock test in `output::tests` covers those), a visible output window, a
+  receiver on another machine, and NDI under load.
+
+**Verdict: should Vulkan ever be the fallback before D3D11? No, not on this
+evidence; keep D3D11 first, and offer Vulkan as an explicit choice (and at
+most a third step after D3D11).**
+
+For Vulkan:
+
+- It works. It started first time on all three machines that have it (T480
+  Intel, TORNADO NVIDIA with Electron's loader, LIGHTNING AMD with the one the
+  release ships), 17/17 and 26/26 library scenes, and 90/90 of the owner's.
+- Its pass list equals D3D11's on LIGHTNING (90/90, 26/26), and on the T480
+  (17/17), and its frame times are close to D3D11's and native's on all three GPUs
+  (the T480's `12-silicon-atlas` was 25% slower on Vulkan, 51.8 ms against 41.4).
+- Its compile cost is far lower: 0.3 s for the library against D3D11's 6.8 s
+  here, and the October T480 table has `12-silicon-atlas` at 28 ms against
+  5,453 ms, the same shape. On a machine where D3D11 stalls a playlist
+  transition for seconds (G-08), Vulkan would not.
+- A 30-minute soak on it with 120 scene changes is flat.
+
+Against:
+
+- Fidelity. Two of the 26 library scenes (both feedback simulations) differ
+  visibly from native and D3D11 here, one of them with the ink missing, while
+  native and D3D11 agree with each other. A fallback is what a person gets when
+  the good path is broken, and the first thing they see should be the show they
+  built, not a different one. The drift is a single-GPU finding with a
+  reproduction above, and it may well be a Strobe or an ANGLE bug that is
+  fixable; until it is, Vulkan is the backend whose feedback scenes are least
+  like the reference.
+- Reach. D3D11 exists on every Windows machine Strobe targets, including the
+  Intel HD 4000 floor and WARP; ANGLE-Vulkan needs a Vulkan driver, and a
+  fallback should be the path with the fewest requirements. (Whether the HD
+  4000's Windows driver exposes Vulkan was not checked.)
+- Its extra moving part, the Vulkan loader DLL, failed to initialise on
+  TORNADO with the NVIDIA System32 loader (D485).
+- ES 3.1 against D3D11's ES 3.0 is a different feature level for scenes;
+  every scene compiles in the ES 3.0 dialect either way, so this is minor.
+
+Where the evidence is thin:
+
+1. One AMD card for the corpus. TORNADO's 17-scene and the T480's 17-scene
+   runs are older builds (Electron's ANGLE), one run each, and neither ran
+   the owner's corpus or a soak on Vulkan.
+2. The soak was one 30-minute run with the output hidden. Nothing here
+   exercises a visible or fullscreen output, a second monitor, a GPU reset
+   (R-07 was on native and D3D11) or a context loss on Vulkan.
+3. Cold driver caches were not measured. Vulkan's compile numbers are for
+   a driver whose pipeline cache had been used by the corpus runs before; the
+   T480 saw a deferral to the first draw that this AMD driver did not show.
+4. The picture drift was seen on two scenes at the library's last frame, not
+   mapped across the owner's 90 (the corpus saves no frames). How many of
+   those drift is unknown.
+5. D3D11's "failure" modes (a broken WGL driver, which is the case the
+   fallback is for) were not reproduced, so nothing here says whether Vulkan
+   would be up when D3D11 is down.
+
 ### 2026-12-19: the library at 1080p on the RX 580, and the T480's newest figures and 30-minute soak
 
 **RX 580 (LIGHTNING).** `strobe-bench --context window --gl native --size 1920x1080
@@ -104,8 +375,48 @@ prerender, see G-15); worst gap after the start 49.4 ms; working set 216 to 216 
 private bytes 120 MiB flat, handles 682 to 672; zero runtime compiles. **Read it
 for what it is:** that playlist ran one scene per 30-minute cue, so only two scenes
 played in the whole run. It shows no leak and no hitch over half an hour, not 22
-scenes' worth of transitions. A second run watched from LIGHTNING with
-`--watch-perf` waits on a desktop-control host.
+scenes' worth of transitions. The two runs below cycle all 22.
+
+**The same soak with 22 scenes cycling, watched and unwatched (backlog L-10, T480,
+UHD 620, build ff24c30e `release-fast`, 2026-12-19).** Host command `g08-60s.toml`:
+22 scenes, 60 s cues, about 1.4 loops in 30 minutes, mains, High performance,
+default windows. One run per arm, no repeat. The watcher (`--watch-perf` with
+`--perf-csv`) ran **on the T480 itself**, a second process on the same 4-core CPU
+and iGPU, not from another computer. Minutes 2 to 30, 103,764 frames watched and
+103,942 unwatched:
+
+| Arm | Late frames | Missed refreshes |
+|---|---:|---:|
+| Watched | 618 | 651 |
+| Unwatched | 458 | 473 |
+
+- Every light-scene minute was 0 late and 0 missed in both arms. All of the
+  difference falls in minutes 9 to 13 and 19 to 23, the heavy scenes, where
+  adaptive resolution was already at its lowest steps (scale 0.30 to 0.75). Worst
+  gap in minute 10: 85.6 ms watched, 58.7 ms unwatched; minute 19: 47.3 against
+  34.4. Minute 1: 290.2 against 256.3 (start-up).
+- Memory, working set and private bytes: watched 214/116 to 224/128 MiB, unwatched
+  213/116 to 224/127 MiB: up about 11 MiB over the half hour in both arms, with
+  199 to 246 MiB in between depending on the scene and no steady climb.
+- The CSV agreed with the host's `perf:` line for minute 10 (late 158, missed 185,
+  worst 85.6 ms) and had 1784 rows with no gap, to 1799.3 s.
+- Ctrl+C sent to the watcher's console, under `cmd /c` with redirected output,
+  did not stop it; it ended on `--perf-seconds 1800`. That is fixed (D1055).
+
+**What this does not show.** L-10's acceptance is "no more late frames with a
+watcher than without". This does not meet it, and does not show it met: with a
+watcher on the same machine the saturated minutes had about 35% more late frames
+(+160) and 38% more missed (+178), one run each, so run-to-run noise is
+unmeasured. A watcher on another computer, the case L-10 is about, is not run
+(L-11 and a second pair of runs).
+
+### 2026-12-20: the cost of an imported scene's 32-bit feedback buffer (I-10, D935), T480
+
+See `hardware/T480.md`. UHD 620, native GL, `strobe-bench --context window --frames
+600 --warmup 120`, median of 4 alternating runs, glFinish: one feedback buffer at
+full against half precision costs +0.39 ms (+33%) at 720p and +0.77 ms (+37%) at
+1080p (`buffer_feedback`); the four-buffer chain, with one fed-back buffer, +0.65
+and +1.02 ms (23 to 29%). Memory is calculated: 1080p feedback 63.3 against 31.6 MiB.
 
 ### 2026-12-20: the link worker, library prerender and thumbnail pass with the frame thread blocking (D996, G-15), RX 580 (LIGHTNING)
 

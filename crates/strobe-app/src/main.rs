@@ -80,20 +80,28 @@ fn main() -> ExitCode {
             // On a terminal, clap's own message with the usage line; then
             // the log and the dialog, as for any other startup failure. The
             // log is flushed here because this path returns before `run`'s.
+            // The release build has no console of its own: join the shell's
+            // so the message shows there, and raise the dialog only when
+            // nobody can read it (D1055).
+            strobe_diag::console::attach_for_output();
+            // Nothing to do if it cannot be printed: the log and the dialog follow.
             let _ = error.print();
             report_failure(
                 Subsystem::Arguments,
                 &error.to_string(),
                 false,
                 session.log_file.as_deref(),
-                true,
+                !dialog::stderr_is_read(),
             );
             strobe_diag::logger::flush(FLUSH_TIMEOUT);
             // Not 1: the same command will be refused again (D454).
             return ExitCode::from(cli::REFUSED_EXIT);
         }
-        // --help and --version: print and stop.
-        Err(error) => error.exit(),
+        // --help and --version: print and stop, on the shell's console.
+        Err(error) => {
+            strobe_diag::console::attach_for_output();
+            error.exit()
+        }
     };
     // Nobody watches a screenshot run or a generate worker: a failure must
     // be logged and end the process, not wait on a box.
@@ -118,6 +126,12 @@ fn main() -> ExitCode {
     if let Some(name) = &cli.diagnose_probe {
         return diagnose::run_probe(name);
     }
+    // The modes below print text and exit: print on the console the shell
+    // has, if any (D1055). Not the probes above, whose output a parent reads
+    // through a pipe, and not the app itself.
+    if cli.diagnose || cli.check_for_updates || cli.list_live().is_some() {
+        strobe_diag::console::attach_for_output();
+    }
     if cli.diagnose {
         diagnose::run();
         return ExitCode::SUCCESS;
@@ -135,6 +149,7 @@ fn main() -> ExitCode {
     // Venue mode (D288): make a trust file and exit. No windows, no log
     // session beyond the one already open.
     if let Some(path) = &cli.make_remote_trust {
+        strobe_diag::console::attach_for_output();
         let made = strobe_app::venue::make(path);
         let (Ok(text) | Err(text)) = &made;
         if made.is_ok() {
@@ -142,8 +157,14 @@ fn main() -> ExitCode {
         } else {
             eprintln!("{text}");
         }
-        // The release build has no console on Windows.
-        if !cfg!(debug_assertions) {
+        // The release build has no console of its own on Windows: the box is
+        // for a run whose text nobody can read (D1055).
+        let read = if made.is_ok() {
+            dialog::stdout_is_read()
+        } else {
+            dialog::stderr_is_read()
+        };
+        if !cfg!(debug_assertions) && !read {
             dialog::show_error(text);
         }
         strobe_diag::logger::flush(FLUSH_TIMEOUT);
@@ -206,8 +227,16 @@ fn main() -> ExitCode {
 /// `--watch-perf HOST:PORT --remote-trust FILE`: print the host's samples
 /// until `--perf-seconds`, Ctrl+C or a refusal (D567).
 fn watch_perf(cli: &cli::Cli, host: std::net::SocketAddr) -> ExitCode {
-    use std::sync::atomic::AtomicBool;
     use strobe_app::perf_watch::{self, Ended, Watch};
+    // The release build has no console, so Windows would send it no Ctrl+C
+    // and show none of what it prints. Join the console it was started
+    // from, if any, and stop on Ctrl+C or Ctrl+Break (D1055).
+    let console = strobe_diag::console::prepare_for_interrupt();
+    if !console.console {
+        log::info!(
+            "watch-perf: no console to type Ctrl+C in; use --perf-seconds or end the process"
+        );
+    }
     let path = cli
         .remote_trust
         .as_ref()
@@ -223,7 +252,11 @@ fn watch_perf(cli: &cli::Cli, host: std::net::SocketAddr) -> ExitCode {
                 limit: cli.perf_seconds.map(Duration::from_secs),
             };
             log::info!("watch-perf: watching {host}");
-            perf_watch::run(&watch, &mut std::io::stdout(), &AtomicBool::new(false))
+            perf_watch::run(
+                &watch,
+                &mut std::io::stdout(),
+                strobe_diag::console::stop_flag(),
+            )
         }
         Err(why) => Ended::Refused(why),
     };

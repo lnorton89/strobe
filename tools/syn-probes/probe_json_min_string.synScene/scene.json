@@ -1,0 +1,8 @@
+{
+  "TITLE": "Probe: JSON string MIN",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "A slider whose MIN is the JSON string \"0\" (Q35, S15). If it loads: green at the slider's level (DEFAULT 0.5); drag it to both ends and note the range.",
+  "CONTROLS": [
+    { "NAME": "level", "TYPE": "slider", "MIN": "0", "MAX": 1.0, "DEFAULT": 0.5 }
+  ]
+}

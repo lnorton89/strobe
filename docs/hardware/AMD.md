@@ -738,3 +738,75 @@ The "standing reset" rule (no event for the second freeze) was not reached
 in these runs, since the second reset was logged; it is covered by the unit
 tests with the fake world, and the earlier two runs (above) are the case it
 is for.
+
+## ANGLE on the owner's corpus, the Vulkan backend and soak, the forge's two dialects, and NDI's cap (2026-12-20, LIGHTNING, C-02, G-05, I-07, M-06)
+
+Build: `release-fast` of master `dae97385`, built in its own worktree, all
+builds before any timing. ANGLE is the pinned m159 build (D972): `ANGLE 2.1.1,
+a7c669049dfa`, D3D11 on driver 31.0.21925.1001 and Vulkan 1.3.260 (AMD
+proprietary driver 2.0.279, ES 3.1). The frame, compile and first-frame
+tables, the picture comparison, the soak and the NDI runs are in
+[BENCHMARKS.md](../BENCHMARKS.md) (2026-12-20); this page is the summary and
+what each result settles.
+
+**C-02, the owner's corpus on ANGLE since D261.** The 90 scenes, read in place
+from the private checkout and not copied (third-party material; no name from it
+is recorded here), `strobe-corpus --context window --dialect gles --gl
+angle-d3d11` with `STROBE_GLSL_PATH` at the corpus's own library folder, scripts
+on, 3 frames at 160x90:
+
+| Backend | Scenes ok | Parse, script, compile, GL, timeout | Notes | All-black |
+|---|---:|---|---:|---:|
+| native (desktop dialect) | 90 of 90 | 0 | 0 | 6 |
+| ANGLE-D3D11 (GLES dialect) | 90 of 90 | 0 | 0 | 6 |
+| ANGLE-Vulkan (GLES dialect) | 90 of 90 | 0 | 0 | 6 |
+
+The six black scenes are the same on all three, so they are not a dialect
+difference. The October run (Task A4, 88 of 90) and D261's two source fixes now
+give 90 of 90 in both dialects with nothing left to fail. The repo's own
+`scenes/` (26): 26 of 26 on all three. This closes C-02's "not yet run".
+
+**G-05, the same corpus on ANGLE-Vulkan.** 90 of 90 and 26 of 26, an identical
+pass list with ANGLE-D3D11, and the renderer string names Vulkan. The bench at
+1280x720 (3 repetitions, order rotated): the sum of the library's mean frame
+times is 22.2 ms native, 22.3 D3D11, 22.4 Vulkan; compile 0.67 s (0.44 s warm),
+6.79 s and 0.30 s. **Finding:** Vulkan's last frame differs from native and
+D3D11 in two feedback scenes, `13-chromatic-rise` (17.9% mean difference) and
+`25-ink-bloom` (2.5%, the ink missing); it grows with the warm-up, starts at
+frame 1, and for `25-ink-bloom` goes away with `--full`. The reproduction is in
+BENCHMARKS.md. A 30-minute soak on Vulkan (120 scene changes, output hidden):
+59.0 fps in all 30 windows, 1 missed refresh (the launch), working set 110 then
+99 MiB, private 153 to 170 MiB with no trend, handles 638 to 626, no WARN. The
+verdict on Vulkan as a fallback is in BENCHMARKS.md: not before D3D11.
+
+**I-07, the forge's two dialects on this machine.**
+`strobe-forge check scenes/<scene>.synScene --gl angle|native` with no API key
+in the environment and no network, on the five scenes the T480 page used (01,
+11, 12, 14, 19). There is no EGL device on Windows, so it used a hidden window,
+as on the T480. Every run ended `pass`, and every one said **GLSL ES 3.00:
+compiles** and **desktop GLSL 330: compiles**.
+
+| Scene | compile ANGLE-D3D11 | native | 1080p frame ANGLE | native | wall ANGLE | native |
+|---|---:|---:|---:|---:|---:|---:|
+| 01-aurora-gradient | 20.5 ms | 9.0 ms | 0.18 ms | 0.21 ms | 2 s | 1 s |
+| 11-script-orbits | 40.0 ms | 9.1 ms | 0.27 ms | 0.32 ms | 2 s | 2 s |
+| 12-silicon-atlas | 1,941.8 ms | 12.1 ms | 3.19 ms | 2.61 ms | 7 s | 4 s |
+| 14-electric-bloom | 914.8 ms | 21.3 ms | 1.52 ms | 1.25 ms | 6 s | 4 s |
+| 19-vr-orbital-nebula | 403.0 ms | 20.9 ms | 2.67 ms | 2.66 ms | 7 s | 6 s |
+
+The gates were the same on both backends in all five (scene 14's `change`
+differs in the fourth decimal, 0.2781 and 0.2782), and so were the warnings:
+`11` flags `pull`, `chaos` and `kick_orbs` as doing little, `14` flags `stems`
+and `hue`, `19` flags `stars`, and `12` and `19` are over the skill's 2.5 ms
+budget at 1080p on both backends (`12` at 3.19 and 2.61 ms, `19` at 2.67 and
+2.66). Each is one batch run, not repeated, and the machine's load was not
+logged for these, so read the 1080p frames as indicative. The wall-time gap
+between the backends is the D3D11 compile.
+
+**M-06, the NDI cap's delivered rate.** Measured with a small receiver built on
+`grafton-ndi` 3.0 against NDI Tools 6.4's runtime on this machine, three runs a
+setting, order rotated, load 1 to 5%: `--ndi-fps 30` delivered 30.00, 30.00 and
+30.00 fps; `--ndi-fps 60` 58.99, 59.00 and 58.99; no cap 58.99, 59.00 and 59.02
+(the display runs the show at 59 fps). Frames were 1280x720. Details and the
+frame gaps are in BENCHMARKS.md. Not measured: another machine, 30 minutes,
+other receivers, a display faster than 60 Hz.

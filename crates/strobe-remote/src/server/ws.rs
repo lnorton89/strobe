@@ -401,9 +401,21 @@ fn write_frame(stream: &mut impl Write, opcode: u8, payload: &[u8]) -> io::Resul
         }
     }
     stream.write_all(&header)?;
-    stream.write_all(payload)?;
+    // In pieces: the stream's write timeout then covers a stretch with no
+    // progress, not the whole frame, so a slow link that keeps moving keeps
+    // its session however big the frame is (L-20, D1020).
+    for piece in payload.chunks(WRITE_PIECE) {
+        stream.write_all(piece)?;
+    }
     stream.flush()
 }
+
+/// The most bytes handed to one socket write of a large frame. A blocking
+/// send does not return until everything is queued, so on a slow link a
+/// whole-frame write outlasts any sensible timeout; a piece this size is
+/// queued at once unless the link has stopped, and then the timeout is the
+/// answer (D1020).
+const WRITE_PIECE: usize = 16 * 1024;
 
 /// Builds one unmasked, unfragmented binary frame into `out` (cleared
 /// first), for a write that may have to be finished later
@@ -565,6 +577,34 @@ mod tests {
         let mut big = Counting(Vec::new());
         write_text(&mut big, &"x".repeat(5000))?;
         assert_eq!(big.0.len(), 2, "a large frame keeps the two writes");
+        Ok(())
+    }
+
+    #[test]
+    fn a_large_frame_goes_out_in_pieces_so_a_timeout_means_no_progress() -> anyhow::Result<()> {
+        // L-20, D1020: found on a 50 KB/s link between two real Strobes. A
+        // 100 KB frame in one write needs seconds there, longer than the
+        // write timeout, though the link never stopped.
+        let payload = vec![7_u8; 100 * 1024];
+        let mut out = Counting(Vec::new());
+        write_binary(&mut out, &payload)?;
+        let pieces = out.0.get(1..).unwrap_or_default();
+        assert!(
+            pieces.iter().all(|len| *len <= WRITE_PIECE),
+            "no write is larger than a piece: {:?}",
+            out.0
+        );
+        assert_eq!(
+            out.0.iter().sum::<usize>(),
+            payload.len() + 10,
+            "every byte, and the 10-byte header of a frame this size, goes out once: {:?}",
+            out.0.len()
+        );
+        assert!(
+            out.0.len() >= 100 / 16,
+            "in several writes: {}",
+            out.0.len()
+        );
         Ok(())
     }
 
