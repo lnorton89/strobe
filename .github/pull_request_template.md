@@ -16,6 +16,15 @@ Closes backlog: <!-- X-NN, X-NN (docs/IMPLEMENTATION_BACKLOG.md), or "none" -->
 Decisions: <!-- D<n> added or relied on (docs/decisions/, one file each), or "none" -->
 Depends on: <!-- #NNN, or "none". A stacked PR names the one below it. -->
 
+## Pictures
+
+<!-- If the change can be seen, show it: a scene's quiet, groove and drop; a
+pane before and after; the page for a site or docs change; a short loop for
+motion. Commit an image that belongs in the repo and embed it pinned to the
+commit, so it outlives the branch:
+https://raw.githubusercontent.com/lnorton89/strobe/<commit sha>/<path>
+Otherwise drag it in here. No venue details. Nothing to see: "n/a". -->
+
 ## Changes
 
 <!-- By crate or area, a line each. Name what a reviewer should read first. -->
@@ -29,8 +38,8 @@ Depends on: <!-- #NNN, or "none". A stacked PR names the one below it. -->
 - [ ] `cargo xtask ci` lanes run: <!-- e.g. fmt, lint, check, test -->
 - [ ] New or changed tests: <!-- file and test names; every acceptance line of the item -->
 - [ ] Headless GL tests (skip without EGL, so they first run on CI's Linux job): <!-- ran in WSL/Mesa, or "not run locally, CI Linux runs them" -->
-- [ ] UI change: screenshots at 1366x768 attached, checked against `docs/UI_DESIGN.md` and `docs/UI_REVIEW.md`
-- [ ] Real hardware: <!-- machine and GPU: LIGHTNING / RX 580, T480 / UHD 620, mini PC; what you ran and saw. Or "none: needs <machine>", which is a backlog item, not a footnote. -->
+- [ ] UI change: screenshots at 1366x768 under Pictures, checked against `docs/UI_DESIGN.md` and `docs/UI_REVIEW.md`
+- [ ] Real hardware: <!-- the hardware: RX 580 desktop, ThinkPad T480 (UHD 620), mini PC; what you ran and saw. Or "none: needs <machine>", which is a backlog item, not a footnote. -->
 
 ## Performance
 
