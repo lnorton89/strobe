@@ -259,6 +259,14 @@ fn pr_number(summary: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// The subject without the trailing `(#123)` that `pr_number` reads.
+fn without_pr_number(summary: &str) -> &str {
+    match (pr_number(summary), summary.rfind("(#")) {
+        (Some(_), Some(at)) => summary.get(..at).unwrap_or(summary).trim_end(),
+        _ => summary,
+    }
+}
+
 /// Backlog codes (`U-32`, `R-07`) named in text, in order, once each.
 fn backlog_codes(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
@@ -351,8 +359,9 @@ fn material(commits: &[Commit]) -> String {
                 .scope
                 .as_deref()
                 .map_or_else(String::new, |s| format!("{s}: "));
-            // A comment ends at the first `-->`.
-            let summary = format!("{scope}{}", commit.summary).replace("-->", "--&gt;");
+            // The number already leads the line. A comment ends at the first `-->`.
+            let summary =
+                format!("{scope}{}", without_pr_number(&commit.summary)).replace("-->", "--&gt;");
             let _ = writeln!(out, "- {reference} {summary}");
             for code in backlog_codes(&commit.summary) {
                 if !codes.contains(&code) {
@@ -829,6 +838,16 @@ mod tests {
         assert_eq!(pr_number("a (G-10) fix (#299)"), Some(299), "the last (#n)");
         assert_eq!(pr_number("no number"), None, "none");
         assert_eq!(pr_number("mentions (#12) midway"), None, "not trailing");
+        assert_eq!(
+            without_pr_number("a (G-10) fix (#299)"),
+            "a (G-10) fix",
+            "only the trailing number goes"
+        );
+        assert_eq!(
+            without_pr_number("mentions (#12) midway"),
+            "mentions (#12) midway",
+            "a number inside the subject stays"
+        );
         assert_eq!(pr_number("empty (#)"), None, "no digits");
     }
 
