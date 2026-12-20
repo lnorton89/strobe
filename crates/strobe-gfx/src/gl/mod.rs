@@ -1219,25 +1219,38 @@ impl Gl {
     /// a miss: the file is deleted and the caller compiles from source, then
     /// hands the program to [`Self::store_program`] under the returned key.
     pub fn cached_program(&self, vertex: &str, fragment: &str) -> CacheLookup {
-        let (key, binary) = {
+        let watch = prime::now();
+        let ms = |since: Option<std::time::Instant>| {
+            since.map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0)
+        };
+        let (key, binary, retire_ms, hash_ms) = {
             let guard = self.cache.borrow();
             let Some(cache) = guard.as_ref() else {
                 return CacheLookup::Off;
             };
             cache.retire_legacy(vertex, fragment);
+            let retire_ms = ms(watch);
             let key = cache.key(vertex, fragment);
+            let hash_ms = ms(watch) - retire_ms;
             let binary = cache.load(&key);
-            (key, binary)
+            (key, binary, retire_ms, hash_ms)
         };
+        let read_ms = ms(watch) - retire_ms - hash_ms;
         let Some(binary) = binary else {
             self.count_cache(1);
+            log::debug!(
+                "program cache {key}: miss in {:.1} ms (retire legacy {retire_ms:.1}, hash {hash_ms:.1}, read {read_ms:.1})",
+                ms(watch)
+            );
             return CacheLookup::Miss(key);
         };
+        let bytes = binary.bytes.len();
         if let Ok(raw) = self.create_program() {
             let program = Program {
                 gl: self.clone(),
                 raw,
             };
+            let before_driver = ms(watch);
             self.give_program_binary(
                 raw,
                 &glow::ProgramBinary {
@@ -1245,8 +1258,13 @@ impl Gl {
                     format: binary.format,
                 },
             );
+            let driver_ms = ms(watch) - before_driver;
             if self.program_linked(raw) {
                 self.count_cache(0);
+                log::debug!(
+                    "program cache {key}: hit, {bytes} bytes, in {:.1} ms (file read {read_ms:.1}, the driver took the binary {driver_ms:.1})",
+                    ms(watch)
+                );
                 return CacheLookup::Hit(program);
             }
         }

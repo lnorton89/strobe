@@ -425,6 +425,7 @@ impl ScenePlayer {
             } else {
                 PassIndex::Uniform
             };
+            let pass_watch = Watch::start();
             let source = assemble::fragment(&Request {
                 scene: &def,
                 user_code: scene.shader_for(index),
@@ -433,8 +434,9 @@ impl ScenePlayer {
                 extra: extras,
             });
             dump_fragment(&def.title, caps.dialect, index, &source);
+            let assembled_ms = pass_watch.ms();
             pass_program.push(started.len());
-            started.push(start_program(
+            let handed = start_program(
                 gl,
                 vertex.as_ref(),
                 &vertex_src,
@@ -442,7 +444,17 @@ impl ScenePlayer {
                 scene.shader_for(index).to_string(),
                 scene.file_for(index).to_string(),
                 index,
-            )?);
+            )?;
+            // What a pass costs the frame thread to hand over, split (G-15,
+            // D1123): the source text, then the cache lookup and the
+            // submission inside `start_program`.
+            log::debug!(
+                "{}: pass {index}: handed over in {:.1} ms (source text {assembled_ms:.1} ms, {} bytes)",
+                def.title,
+                pass_watch.ms(),
+                handed.source.len()
+            );
+            started.push(handed);
         }
         Ok(PendingPlayer {
             scene: scene.clone(),
@@ -2928,6 +2940,10 @@ fn finish_program(
         }
     };
     let obtained = began.ms();
+    log::debug!(
+        "{}: pass {pass}: program {how} in {obtained:.1} ms",
+        def.title
+    );
     let lookups = std::cell::Cell::new(0_u32);
     let loc = |name: &str| {
         lookups.set(lookups.get() + 1);
