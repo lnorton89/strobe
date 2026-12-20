@@ -154,7 +154,7 @@ use std::time::{Duration, Instant};
 use strobe_diag::context;
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::{
-    Blend, Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard,
+    Backend, Blend, Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard,
     WindowedContext,
 };
 use strobe_io::{Banks, Output};
@@ -1959,7 +1959,14 @@ impl Running {
 
         self.stack.gfx.gl().mark_lost();
         let old = self.stack;
+        // ANGLE's display holds the Direct3D device that a reset removed: it
+        // is ended once the old context and windows are gone, so the new
+        // context gets a fresh device (R-07, D984).
+        let retired = old.gfx.retired_display();
         old.release();
+        if let Some(display) = retired.filter(|_| before == Backend::Angle) {
+            display.terminate();
+        }
 
         let mut attempt = first;
         let (stack, done) = loop {
@@ -1969,6 +1976,13 @@ impl Running {
                 failures::backend_label(backend),
                 if attempt.failover { " (fail-over)" } else { "" }
             );
+            if !attempt.wait.is_zero() {
+                log::info!(
+                    "waiting {} ms before the rebuild: the driver needs a moment after a reset",
+                    attempt.wait.as_millis()
+                );
+                std::thread::sleep(attempt.wait);
+            }
             let opened = if self.faults.rebuild_fails(backend) {
                 Err(format!(
                     "injected fault ({}): rebuilding on {} fails",
@@ -7574,6 +7588,17 @@ impl Running {
                 self.output_frames
             );
             fault::hang();
+        }
+        // The first process of a restart chain only: the replacement of a
+        // frozen Strobe starts with the same environment and must not freeze
+        // again at the same frame.
+        if strobe_diag::restart::restarts() == 0 && self.faults.freeze_due(self.output_frames) {
+            log::error!(
+                "{}: freezing the frame loop for good after {} output frames",
+                fault::ENV,
+                self.output_frames
+            );
+            fault::freeze();
         }
         if self.faults.crash_due(self.output_frames) {
             log::error!(

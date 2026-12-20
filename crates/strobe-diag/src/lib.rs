@@ -74,6 +74,7 @@ pub mod paths;
 pub mod power;
 pub mod process;
 pub mod report;
+pub mod restart;
 mod rotate;
 pub mod stall;
 pub mod system;

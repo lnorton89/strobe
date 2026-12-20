@@ -381,6 +381,7 @@ mod tests {
                 count: 3,
                 error: "make current: [6] The handle is invalid. (os error 6)".to_string(),
             },
+            wait: std::time::Duration::ZERO,
         }
     }
 
@@ -425,6 +426,7 @@ mod tests {
                 status: ResetStatus::Innocent,
                 error: None,
             },
+            wait: std::time::Duration::ZERO,
         };
         let text = context_lost(&rebuild, Backend::Native, None).to_string();
         assert!(

@@ -75,6 +75,21 @@ holds Windows' event loop and logs as a stall; the dump after ten seconds of
 it is harmless. Drill it: `STROBE_FAULT=hang@120` freezes the loop for 15 s
 after 120 output frames.
 
+After 15 s without a beat the watchdog asks whether a GPU reset froze the
+loop for good (R-07, D983): a System-log event 4101 newer than the stall,
+read with `wevtutil`. If Windows logged one it reports "the graphics driver
+reset ... Restart N of 3", starts a replacement Strobe with the same
+arguments (it waits for this one to end, `restart N after a driver reset`
+in its log), tells the crash monitor goodbye and ends the frozen process.
+Under `--fullscreen` it only ends the process and the launcher restarts it
+(D450). With no logged reset, or after three restarts in a row, it says so
+plainly (`the loop is frozen but Windows has not logged a display driver
+reset ...`, or `will not restart again`) and leaves the process for you to
+close. A context that reports resets (ANGLE on Direct3D 11) never gets here:
+it is rebuilt in place (D66, D984). Drill the restart on any machine with
+`STROBE_FAULT=freeze@200` (the loop blocks for good and a reset is taken as
+confirmed).
+
 A clean shutdown tells the monitor goodbye. If the link closes with no
 goodbye and no dump, the monitor writes `crash-*-unexplained.txt` (see the
 table above). R-11's run marker is what covers the monitor dying too.
@@ -122,6 +137,7 @@ reported.
 | `fail-rebuild:native` / `fail-rebuild:angle` | Rebuilding on that backend fails. |
 | `lose-context-guilty@60` | As `lose-context@60`, but the driver blames the playing scene (a guilty reset): it is quarantined and not reloaded into the new context (D954). |
 | `hang@120` | After 120 output frames the frame loop freezes for 15 s (once): the drill for the stall watchdog. Expect the `stalled` line at about 3 s, `stall-*.txt` and `stall-*.dmp` at about 10 s, and the `recovered` line at 15 s. |
+| `freeze@200` | After 200 output frames the frame loop blocks for good, as the main thread does after an AMD driver reset on a native context, and a reset is taken as confirmed. After 15 s the watchdog starts a replacement and ends this process (D983). Only the first process of a restart chain freezes. |
 | `crash@300` | After 300 output frames the app overflows its stack on purpose: the crash drill for the **real app**, packaged or not. It writes `crash-*.dmp` and `.txt` like `crash_demo overflow`. |
 
 A malformed value is logged and ignored. Under Xvfb with Mesa (where

@@ -24,6 +24,9 @@
 //!   live process ([`crate::crash::request_stall_dump`]) and a
 //!   `stall-*.txt`, and does **not** abort: a freeze that clears is only a
 //!   hitch, and a long one deserves evidence, not a restart;
+//! - after [`crate::restart::RESTART_AFTER`] it asks [`crate::restart`]
+//!   whether a driver reset froze the loop for good, and if Windows logged
+//!   one, starts a replacement and ends the frozen process (R-07, D983);
 //! - when the beats come back it logs the recovery and the stall's length.
 //!
 //! The watchdog is armed by the first beat, so a slow start (the context,
@@ -38,6 +41,7 @@
 //! the time, tested like `recovery.rs`.
 
 use crate::report::{self, CrashReport};
+use crate::restart;
 use crate::{context, crash, logger, paths};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -148,6 +152,9 @@ pub enum Verdict {
     Stalled(Duration),
     /// No beat for [`DUMP_AFTER`]: ask for the dump, once.
     Dump(Duration),
+    /// No beat for [`crate::restart::RESTART_AFTER`]: see whether a driver
+    /// reset froze the loop for good, once (R-07).
+    Restart(Duration),
     /// The beats came back after a stall that lasted this long.
     Recovered(Duration),
 }
@@ -157,6 +164,7 @@ enum Stage {
     Running,
     Logged,
     Dumped,
+    Restarted,
 }
 
 /// The stall state machine: feed it the beat count and the time of each
@@ -194,7 +202,7 @@ impl Watch {
             let stage = std::mem::replace(&mut self.stage, Stage::Running);
             return match stage {
                 Stage::Running => Verdict::Nothing,
-                Stage::Logged | Stage::Dumped => Verdict::Recovered(stalled),
+                Stage::Logged | Stage::Dumped | Stage::Restarted => Verdict::Recovered(stalled),
             };
         }
         let stalled = now.saturating_sub(self.since);
@@ -207,7 +215,11 @@ impl Watch {
                 self.stage = Stage::Dumped;
                 Verdict::Dump(stalled)
             }
-            Stage::Running | Stage::Logged | Stage::Dumped => Verdict::Nothing,
+            Stage::Dumped if stalled >= restart::RESTART_AFTER => {
+                self.stage = Stage::Restarted;
+                Verdict::Restart(stalled)
+            }
+            Stage::Running | Stage::Logged | Stage::Dumped | Stage::Restarted => Verdict::Nothing,
         }
     }
 
@@ -255,6 +267,9 @@ fn watch_loop() {
                 logger::flush(Duration::from_millis(500));
             }
             Verdict::Dump(length) => take_dump(length),
+            Verdict::Restart(length) => {
+                restart::on_stall(&restart::System, length);
+            }
             Verdict::Recovered(length) => {
                 log::warn!(
                     "frame loop recovered after a stall of {:.1} s",
@@ -387,9 +402,10 @@ mod tests {
             said,
             vec![
                 (4, Verdict::Stalled(secs(3))),
-                (11, Verdict::Dump(secs(10)))
+                (11, Verdict::Dump(secs(10))),
+                (16, Verdict::Restart(secs(15)))
             ],
-            "logged after three seconds, dumped after ten, each once"
+            "logged after three seconds, dumped after ten, restart considered after fifteen, each once"
         );
         assert_eq!(
             watch.observe(6, secs(21)),

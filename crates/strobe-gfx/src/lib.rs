@@ -55,7 +55,9 @@ pub use compositor::{Blend, Compositor, CompositorError};
 #[cfg(feature = "native")]
 pub use gl::context::{Api, Headless};
 #[cfg(feature = "native")]
-pub use gl::window::{Backend, GlChoice, SwapWindow, WindowError, WindowedContext, with_icons};
+pub use gl::window::{
+    Backend, GlChoice, RetiredDisplay, SwapWindow, WindowError, WindowedContext, with_icons,
+};
 pub use media::MEDIA_TYPE_IMAGE;
 pub use player::{
     AudioTextures, FrameInputs, Mouse, Options, PICTURE_UPLOAD_BUDGET, PendingPlayer, PlayerError,

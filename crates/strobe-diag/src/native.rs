@@ -148,3 +148,71 @@ pub(crate) fn quiet_error_mode() {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX)
     };
 }
+
+/// `TerminateProcess` on this process: ends it at once, without running
+/// DLL detach routines or destructors, which is the point when the main
+/// thread is stuck inside a driver and an ordinary exit would wait on it
+/// (R-07, D983). Returns only when Windows refused.
+#[cfg(windows)]
+pub(crate) fn terminate_this_process(code: u32) {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: `GetCurrentProcess` returns the always-valid pseudo-handle for
+    // this process, which has PROCESS_TERMINATE access to itself. The call
+    // takes a handle and an exit code and no pointers, so it has no
+    // memory-safety precondition; a refusal is a 0 return, which the caller
+    // handles by falling back to an ordinary exit.
+    let _refused = unsafe { TerminateProcess(GetCurrentProcess(), code) };
+}
+
+/// A handle to another process that can be waited on, closed when dropped.
+#[cfg(windows)]
+pub(crate) struct ProcessWait(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl ProcessWait {
+    /// Opens process `pid` for waiting. `None` when there is no such
+    /// process (it has already ended) or it cannot be opened.
+    pub(crate) fn open(pid: u32) -> Option<Self> {
+        let handle = open_process_for_wait(pid);
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    /// Waits up to `milliseconds` for the process to end; `true` if it did.
+    pub(crate) fn wait(&self, milliseconds: u32) -> bool {
+        wait_on_handle(self.0, milliseconds)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessWait {
+    fn drop(&mut self) {
+        close_handle(self.0);
+    }
+}
+
+#[cfg(windows)]
+fn open_process_for_wait(pid: u32) -> windows_sys::Win32::Foundation::HANDLE {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+    // SAFETY: the call takes an access mask, a flag and an id, no pointers.
+    // A process that is gone or cannot be opened gives a null handle, which
+    // the caller checks before use.
+    unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) }
+}
+
+#[cfg(windows)]
+fn wait_on_handle(handle: windows_sys::Win32::Foundation::HANDLE, milliseconds: u32) -> bool {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    // SAFETY: `handle` is a live process handle opened with the SYNCHRONIZE
+    // right (it is owned by a `ProcessWait` that outlives this call); the
+    // call has no pointer arguments.
+    unsafe { WaitForSingleObject(handle, milliseconds) == WAIT_OBJECT_0 }
+}
+
+#[cfg(windows)]
+fn close_handle(handle: windows_sys::Win32::Foundation::HANDLE) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    // SAFETY: `handle` was opened by `open_process_for_wait` and is closed
+    // exactly once, from the owner's `Drop`; it is not used afterwards.
+    let _closed = unsafe { CloseHandle(handle) };
+}

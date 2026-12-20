@@ -55,8 +55,9 @@ cloud session. It writes only under `target\amd\`.
 - **No robust context on native WGL.** The driver refuses
   `WGL_ARB_create_context_robustness`, so a GPU reset on the native path
   is never reported here, and context-loss recovery (D66) cannot see one.
-  ANGLE gets a robust context. Recorded in COMPATIBILITY.md. A reset drill
-  on this machine is still to do.
+  ANGLE gets a robust context. Recorded in COMPATIBILITY.md. The reset drill
+  is below (2026-12-19): a native reset freezes the main thread for good, so
+  the stall watchdog restarts Strobe (D983).
 - **Audio capture reopened about 70 times a second.** The microphone
   (High Definition Audio Device, 44.1 kHz) reported WASAPI buffer glitches
   ("A buffer underrun or overrun occurred"). Every stream error marked
@@ -682,3 +683,37 @@ notes. The library scan lists 88 scenes (87 in `release` plus the welcome
 scene), every one read-only inside the install. Synesthesia was not run, and
 nothing was written into the install or copied out of it. Not done: the
 window half (tagging refused, Copy to my library, the Settings switch).
+
+## A real GPU reset, native and ANGLE (2026-12-19, LIGHTNING, R-07, D983, D984)
+
+Machine: LIGHTNING (Windows 10 19045, Radeon RX 580, driver 31.0.21925.1001,
+`amdwddmg`). The scene `tdr_long` (a fragment loop that holds the GPU past
+Windows' two-second timeout once, at `TIME` 2.0 to 2.2 s). Command:
+`strobe.exe --library <dir> --scene tdr_long --gl native|angle-d3d11 --audio
+synthetic --no-synesthesia --no-prerender`. Each run produced a real System
+event 4101, "Display driver amdwddmg stopped responding and has
+successfully recovered". Before: a `release-fast` build of master
+(dbfaa4b1). After: this branch.
+
+| | Before | After |
+|---|---|---|
+| ANGLE D3D11 (robust) | The reset is reported (`unknown context reset ... after: swap buffers: [300e] context loss`). The rebuild fails four times within 1 ms, `configs: argument does not name a valid config`, then `giving up: 4 rebuilds of the GL context within 60 s`. The app stops. | Reported at 4.8 s. `waiting 250 ms before the rebuild`, a new robust context and a new D3D11 device at 5.14 s, `Output recovered on angle in 412 ms; tdr_long reloaded`. The scene's clock resumes before its hang, so it resets the GPU again at 8.1 s; the second loss quarantines it (two losses): `Output recovered on angle in 400 ms; tdr_long could not be reloaded, showing black`. The run then continued for the full minute at 53 fps. |
+| Native WGL (no robustness) | Context created with default attributes (`robustness refused`). Stall at 5 s (`hitch: 2.3 s`), then the main thread blocked in `atio6axx.dll` under the swap in housekeeping: `frame loop stalled for 3 s` at 10 s, `still stalled after 10 s: asked the monitor for a minidump` at 17 s, and nothing after. Frozen until killed. | Event 4101 at 6 s. At 15 s of stall: `the graphics driver reset (Windows event 4101) and froze this Strobe for 15 s ... Restart 1 of 3`, `replacement Strobe started`, the frozen process ends (no `unexplained` report: it said goodbye to the monitor). The replacement logs `restart 1 after a driver reset froze the previous Strobe (pid N); it has ended`. Total about 20 s dark from the reset. |
+
+What the replacement did with this scene: it was started with the same
+`--scene tdr_long`, so it loaded the scene again, and the scene hung the GPU
+again at 5 s. No second event 4101 was written (two runs, 15:48 and 15:53
+local, each time on the second freeze), so the watchdog could not
+confirm a reset and said so: `the loop is frozen but Windows has not logged a
+display driver reset ... Strobe was not restarted`, with the instruction to
+close Strobe. That is the plain "cannot" the acceptance asks for; it is also a
+limit: this scene on this command line cannot be recovered by a restart. A
+restart that lands on a healthy scene (not a scene on the command line that
+causes the reset) is the intended case, and was checked with the fault drill
+`STROBE_FAULT=freeze@200` on `01-aurora-gradient`: freeze at 4.5 s, restart
+at 20.2 s, the replacement up and playing at once with the monitor given
+goodbye (no `unexplained` report).
+
+Not verified: a reset in a playlist show (the resume point is the same file
+P-12 tested, not exercised through a real TDR), the T480, and a freeze that
+is not a TDR. Windows 10 only.

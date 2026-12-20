@@ -24,6 +24,7 @@
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
 //! | `hang@120` | After 120 output frames the frame loop freezes for fifteen seconds (a sleep in the scene frame), so the stall watchdog's log line, its minidump and its recovery line can be checked without a broken driver (R-13). Fires once. |
+//! | `freeze@120` | After 120 output frames the frame loop blocks for good, as the main thread does in `SwapBuffers` after an AMD driver reset on a native context without robustness (R-07, D983), and a reset is taken as confirmed. After fifteen seconds the stall watchdog ends this process and starts a replacement (under `--fullscreen`, only ends it). Fires once, in the first process of a restart chain only. |
 //! | `crash@300` | After 300 output frames the process overflows its stack, so a packaged build's crash capture (minidump, report, notifier) can be checked without a debugger (R-04). A stack overflow, not `abort`: on Windows `abort` is `__fastfail`, which no handler sees. |
 //!
 //! Frames count presented output frames over the whole run, across
@@ -58,6 +59,8 @@ pub struct Faults {
     crash_at: Option<u64>,
     /// The output-frame count at which the frame loop freezes, until it has.
     hang_at: Option<u64>,
+    /// The output-frame count at which the frame loop freezes for good.
+    freeze_at: Option<u64>,
 }
 
 impl Faults {
@@ -111,11 +114,14 @@ impl Faults {
             } else if let Some(frame) = item.strip_prefix("hang@") {
                 faults.hang_at = Some(frame_number(frame, item)?);
                 after_lose = false;
+            } else if let Some(frame) = item.strip_prefix("freeze@") {
+                faults.freeze_at = Some(frame_number(frame, item)?);
+                after_lose = false;
             } else if after_lose && item.bytes().all(|b| b.is_ascii_digit()) {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, fail-rebuild:<native|angle>, hang@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -130,6 +136,7 @@ impl Faults {
             && self.fail_rebuild.is_empty()
             && self.crash_at.is_none()
             && self.hang_at.is_none()
+            && self.freeze_at.is_none()
     }
 
     /// Whether the injected loss is reported as the scene's own fault.
@@ -161,6 +168,16 @@ impl Faults {
         false
     }
 
+    /// Whether the frame loop should freeze for good now, with `frames`
+    /// output frames presented so far. Fires once.
+    pub fn freeze_due(&mut self, frames: u64) -> bool {
+        if self.freeze_at.is_some_and(|at| frames >= at) {
+            self.freeze_at = None;
+            return true;
+        }
+        false
+    }
+
     /// Whether rebuilding on `backend` should fail.
     pub fn rebuild_fails(&self, backend: Backend) -> bool {
         self.fail_rebuild.contains(&backend)
@@ -183,6 +200,11 @@ impl Faults {
         if let Some(frame) = self.hang_at {
             parts.push(format!("freeze the frame loop after output frame {frame}"));
         }
+        if let Some(frame) = self.freeze_at {
+            parts.push(format!(
+                "freeze the frame loop for good after output frame {frame}, as a driver reset does to a context without robustness"
+            ));
+        }
         if let Some(frame) = self.crash_at {
             parts.push(format!("abort after output frame {frame}"));
         }
@@ -197,6 +219,16 @@ const HANG: std::time::Duration = std::time::Duration::from_secs(15);
 /// Freezes the calling thread for [`HANG`]. Only `hang@N` calls it.
 pub fn hang() {
     std::thread::sleep(HANG);
+}
+
+/// Blocks the calling thread for good and takes a driver reset as
+/// confirmed, so the watchdog's restart runs on a healthy driver. Only
+/// `freeze@N` calls it.
+pub fn freeze() -> ! {
+    strobe_diag::restart::assume_reset();
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Overflows the stack, as `crash_demo overflow` does: the crash every
@@ -333,6 +365,17 @@ mod tests {
         assert!(!faults.hang_due(119), "not before");
         assert!(faults.hang_due(120), "at the frame");
         assert!(!faults.hang_due(121), "only once");
+        Ok(())
+    }
+
+    #[test]
+    fn freeze_is_parsed_and_fires_once() -> anyhow::Result<()> {
+        let mut faults = Faults::parse("freeze@90").map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "configured");
+        assert!(!faults.freeze_due(89), "not before");
+        assert!(faults.freeze_due(90), "at the frame");
+        assert!(!faults.freeze_due(91), "only once");
+        assert!(Faults::parse("freeze@later").is_err(), "a frame number");
         Ok(())
     }
 
