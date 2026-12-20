@@ -226,7 +226,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   found refused scripted scenes, maths offered as knobs, numbered names,
   positions taken for colours, too many Quality controls, two unfaithful
   rewrites and some misses. All six are addressed with original fixtures;
-  a re-run on TORNADO is still to do (backlog I-03).
+  the re-run on LIGHTNING's RX 580 over 133 scenes ended with no refusal or hang (backlog I-03, done).
 - **Script uniforms are a static scan** of `script.js` (backlog I-03): a
   uniform whose name or type only the running script knows may be declared
   with the wrong type or not at all, and the scene is then refused as

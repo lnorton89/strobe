@@ -662,8 +662,9 @@ checked and not committed. Interaction was driven with xdotool.
   `tab_walks_every_view_and_each_stop_is_named_and_ringed` and
   `focus_moves_in_reading_order_and_shift_tab_retraces_it`, and `ui::m3`
   `every_text_role_reads_on_its_container_in_every_theme`. Not yet: a
-  person's keyboard pass on Windows; no screen reader hears it, since the
-  AccessKit platform adapter is off.
+  person's keyboard pass and a Narrator or NVDA pass on Windows. The
+  AccessKit platform adapter is on (D999) and UI Automation reads the
+  control window's tree on LIGHTNING.
 - [x] The control window drawn with Material 3 widgets from the
   egui-material3 fork in Strobe's theme colours (D710). Evidence: the
   shell tests at every size, `no_text_is_drawn_over_other_text_at_any_size`
@@ -1265,34 +1266,58 @@ here.
   run with #249's logging, to confirm the swallowed second drag is the number
   entry that held it, and the preview off then on.
 - [ ] Projector power (L-23, D904): a real unit through a cool-down (L-09).
-- [ ] The renderer (G-09 to G-12, C-16, D907, D908): the final GPU run of
-  `strobe-gfx`'s tests (WSL could not start after the last test fix), the
-  frame gap while a 4096-square picture loads, and the bench figures for
-  `reallocate`.
-- [ ] Diagnostics on the T480 (R-14, R-16): the native GL 3.3 row, and a log
-  with the `system:`, `hitch:` and memory fields.
+- [ ] The renderer (G-09 to G-12, C-16, D907, D908): the final run of
+  `strobe-gfx`'s tests on a real Mesa through WSL on LIGHTNING (WSL could not
+  start after the last test fix; CI's Linux lane runs them on llvmpipe and
+  master is green). The picture frame gap is measured (below) and `reallocate`
+  is a recovery path with no frame figure.
+- [x] Diagnostics on the T480 (R-14, R-16, 2026-12-19, build dbfaa4b1,
+  `hardware/T480.md`): `--diagnose` names the native desktop GL 3.3 core
+  context on Intel UHD 620 and ANGLE m159-a7c66904 with all four files
+  matching; the 22-scene playlist run and the 30-minute soak logs carry the
+  `system:`, `hitch:` and memory fields (working set 216 MiB, private 120 MiB
+  flat, handles 682 to 672).
 - [ ] Cue keys after a click (U-13): a real mouse on a real window; the
   headless test passes with and without the fix.
-- [ ] Diagnose probes (R-14, D955, #285): master's Windows `package` step
+- [x] Diagnose probes (R-14, D955, #285): master's Windows `package` step
   reported `strobe --diagnose` still running after 60 s on the runs for #277
   and #280 (50443089488, 50444101500): a probe's leftover process held its
-  output pipe and the reader join waited for it. #285 fixes it; the evidence
-  is a green `package` step on master after it merges.
+  output pipe and the reader join waited for it. #285 fixed it; master's
+  `windows` job is green since (run 50579786573 on ff24c30e).
 - [ ] The test card (M-11, D964): Ctrl+T on a real projector, and in an OBS
   capture of the NDI or Spout feed with the clean feed untouched.
-- [ ] Hand-load and blackout fades (U-18, D948): a hand load and a blackout
-  driven in a real window with the length set above 0.
-- [ ] The second live slot (U-32, D974): its compositor and show tests ran in
-  CI's Linux lane only; the cost of the mix on the T480 and an HD 4000, which
-  BENCHMARKS.md names.
-- [ ] Program cache and thumbnails (G-14, G-15, D938, D939): the T480's warm
-  total with `strobe-bench --cache`, and a `perf:` log through a thumbnail
-  pass with no gap over two budgets.
+- [x] Hand-load and blackout fades (U-18, D948, 2026-12-19, LIGHTNING, RX 580):
+  a hand load with Manual change set to Crossfade 2 s, driven over OSC
+  (`/strobe/cmd/next_scene`), the output captured every 200 ms with
+  `tools/syn-probes/capture.ps1`: `01-aurora-gradient` to `02-plasma-pulse`
+  blends over about 14 captures (distance to the old scene rises 1.9 to 119.6
+  while the distance to the new falls 119.7 to 0). A 2 s blackout fade
+  (`blackout_fade_on`): mean 99.6 to 0 over about 1.2 s of captures; the fade
+  off ramps back 9.8 to 99.4.
+- [x] The second live slot (U-32 to U-34, D974 to D977): the compositor and
+  show tests run in CI's Linux lane (green on master) and passed locally on
+  #298. The cost of the mix: RX 580 1080p +0.75 ms native and +1.32 ms ANGLE;
+  T480 720p mix 0.5, `09`+`05` 18.59 to 21.07 ms native (+2.48) and 18.74 to
+  21.81 ANGLE (+3.07), `02`+`03` +0.82 and +0.87 (BENCHMARKS.md). Not measured:
+  an HD 4000 (no such machine here).
+- [ ] Program cache and thumbnails (G-14, G-15, D938, D939, D994): the T480's
+  warm total with `strobe-bench --cache`, and a `perf:` log through a thumbnail
+  pass with no gap over two budgets. The T480's launch prerender failed this
+  on 2026-12-19 (111 scenes in 135.6 s, a hitch about every 5 s of 102 to
+  778 ms, worst gap 988.6 ms); #300 (D994) stops the prerender stepping while
+  a scene plays on a driver that links on the frame thread, measured on the
+  RX 580 with parallel compile switched off, and the T480 re-run is owed
+  (G-15, #310).
 - [ ] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch.
-- [ ] Picture upload and reallocate (G-10, G-12, D961, D963): the frame gap
-  while a 4096-square picture loads behind a playing scene, and the ANGLE
-  figures for `reallocate`.
+- [x] Picture upload (G-10, D961, #299): `strobe-bench --picture-load`, 1080p,
+  4096-square picture behind a playing scene: RX 580 native 13.1 to 13.7 ms
+  banded (40 ms in 8 MiB bands, about 250 ms whole), ANGLE 7.3 to 9.0 ms; T480
+  banded longest 8.3 to 9.5 ms. The T480's native bench stall (about 500 ms in
+  `glFinish`, first-use driver work) does not appear in the real app: 63 cue
+  changes over 12 picture scenes, 1275 s, 0 runtime compiles, one hitch (398 ms,
+  the launch), worst gap 33.7 to 37.1 ms (2026-12-20, ff24c30e). `reallocate`
+  is a recovery path with no frame figure (G-12 is Done).
 - [ ] MIDI (P-19, P-20, P-04): an encoder, a 14-bit pair, velocity and a MIDI
   clock from a real controller.
 - [ ] The desktop remote's preview and IME (L-20, L-22, D966, D967): a stalled
@@ -1311,8 +1336,17 @@ here.
 - [x] The update notice (R-19, D1001): `strobe --check-for-updates`, one
   request a person starts; `strobe-app` `update` tests the parse, the
   comparison and the line printed.
-- [ ] The T480's floor (G-16, D933): `strobe-bench --floor`, the five missing
-  scenes, and `cargo xtask perfrun` at the desk.
+- [ ] The T480's floor (G-16, D933): `strobe-bench --floor`, the five scenes
+  BENCHMARKS.md lacks (it lists the seven heaviest, 2026-12-19), and `cargo
+  xtask perfrun` at the desk.
+- [x] A real GPU reset (R-07, D983, D984, #301): `hardware/AMD.md` has the
+  RX 580's real event-4101 runs on both backends, before and after, with a
+  playlist handed on past the scene that froze. On the T480's UHD 620
+  (2026-12-20, ff24c30e) event 4101 is never logged (LiveKernelEvent 141, an
+  engine reset): native recovered in place after 10.1 s, ANGLE rebuilt in 551
+  and 520 ms (`hardware/T480.md`).
+- [ ] The T480's GPU reset in a playlist (R-07): a native playlist run past the
+  first cue's recovery, to see the hand-on to cue 2 (stopped at 60 s).
 
 ## Regression traps
 

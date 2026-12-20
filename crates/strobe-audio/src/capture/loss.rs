@@ -242,11 +242,12 @@ fn a_device_unplugged_with_an_error_recovers_when_it_returns() -> Result<()> {
         (1..=4).contains(&retries),
         "a missing device is retried every two seconds, not in a loop: {retries} opens in 4 s"
     );
-    assert_eq!(
-        capture.state(),
-        CaptureState::SilentFallback,
-        "the app is told there is no input"
-    );
+    // Each retry passes through Recovering, so one reading can land in it.
+    wait_until(
+        Duration::from_secs(1),
+        "the app is told there is no input",
+        || capture.state() == CaptureState::SilentFallback,
+    )?;
     let status = capture.status();
     assert!(
         status.device.is_none() && status.last_error.is_some(),

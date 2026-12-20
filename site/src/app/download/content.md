@@ -35,7 +35,7 @@ senders. Its licence is in `LICENSE.spout.txt`.
 
 ### scenes\
 
-The twenty-four original scenes that ship with Strobe.
+The twenty-eight original scenes that ship with Strobe.
 
 ### README.md, LICENSE
 
@@ -46,7 +46,7 @@ you only need to turn a crash report into function names.
 
 <!-- @requirements -->
 
-- A GPU with OpenGL 3.3, or failing that Direct3D 11. Strobe picks one by itself. OpenGL 3.3 is the level of a 2012 Intel HD 4000, though the slowest GPUs tested so far are an Intel UHD 620 and an AMD Vega 3.
+- A GPU with OpenGL 3.3, or failing that Direct3D 11. Strobe picks one by itself. The slowest GPUs tested so far are an Intel UHD 620 and an AMD Vega 3.
 - 64-bit Windows. It has been checked on Windows 10 and Windows 11.
 - An audio input for audio-reactive scenes. Without one, Strobe plays a synthetic 120 BPM track.
 

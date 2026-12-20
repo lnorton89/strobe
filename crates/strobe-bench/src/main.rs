@@ -182,6 +182,13 @@ struct Cli {
     /// left alone, with a warning. Timings and frames both use the value.
     #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_set)]
     sets: Vec<(String, Vec<f32>)>,
+    /// Save every timed frame, not just the last, as
+    /// `sequence/<scene>/NNNNNN.png` under `--out`, for cutting a motion
+    /// reel. Frames are 1/60 s apart from `--start` plus the warm-up, a
+    /// pure function of time like the single frame, so a re-run gives the
+    /// same pictures. Pair it with `--filter`, `--frames` and `--size`.
+    #[arg(long)]
+    sequence: bool,
     /// Output folder.
     #[arg(long, default_value = "target/bench")]
     out: PathBuf,
@@ -907,6 +914,13 @@ fn bench_scene(
         gl.finish();
         if frame >= u64::from(cli.warmup) {
             times.push(start.elapsed().as_secs_f64() * 1000.0);
+            if cli.sequence {
+                // Outside the timed span: the readback is not the scene's.
+                let number = frame - u64::from(cli.warmup);
+                if let Err(error) = save_sequence_frame(&player, cli, name, number) {
+                    return failed(format!("--sequence: {error}"));
+                }
+            }
         }
     }
     if let Some(code) = gl.error() {
@@ -945,6 +959,21 @@ fn bench_scene(
         image: Some(image),
         error: None,
     }
+}
+
+/// Writes the player's current output as frame `number` of `name`'s
+/// `--sequence` folder under `--out`.
+fn save_sequence_frame(player: &ScenePlayer, cli: &Cli, name: &str, number: u64) -> Result<()> {
+    let [width, height] = player.render_size();
+    let pixels = player.read_output();
+    let image = image::RgbaImage::from_raw(width as u32, height as u32, pixels)
+        .ok_or_else(|| anyhow!("the frame read back is not {width}x{height}"))?;
+    let folder = cli.out.join("sequence").join(name);
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("{number:06}.png"));
+    image
+        .save(&path)
+        .with_context(|| format!("saving {}", path.display()))
 }
 
 /// The 95th percentile of `sorted` (ascending), or 0 when it is empty.
@@ -1284,6 +1313,10 @@ mod tests {
         assert!(
             Cli::try_parse_from(["strobe-bench", "--readback"]).is_ok(),
             "one mode is fine"
+        );
+        assert!(
+            Cli::try_parse_from(["strobe-bench", "--sequence", "--filter", "18-"]).is_ok(),
+            "--sequence is a plain flag beside the library run"
         );
         assert!(
             Cli::try_parse_from(["strobe-bench", "--floor"]).is_ok(),

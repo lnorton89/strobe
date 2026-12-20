@@ -81,6 +81,9 @@ const ZOOMED_SIZES: [(f32, f32); 6] = [
 /// One state of the app to draw.
 #[derive(Clone, Copy, Debug)]
 struct Scenario {
+    /// A screen reader sets the value bar of this name to this value once
+    /// the tree has been built (U-10, D999).
+    screen_reader_sets: Option<(&'static str, f64)>,
     name: &'static str,
     scenes: usize,
     playing: bool,
@@ -217,6 +220,7 @@ struct Scenario {
 }
 
 const BASE: Scenario = Scenario {
+    screen_reader_sets: None,
     name: "playing",
     scenes: 6,
     playing: true,
@@ -1173,6 +1177,8 @@ struct Drawn {
     textures: egui::TexturesDelta,
     /// Each widget keyboard focus landed on, in order (U-10).
     stops: Vec<Stop>,
+    /// The last pass's AccessKit tree, when it was on (U-10, D999).
+    tree: Option<egui::accesskit::TreeUpdate>,
     /// The heap allocations each frame's pass made on this thread (D800).
     allocations: Vec<u64>,
     /// How many of the live scene's controls sit off their defaults.
@@ -1547,10 +1553,33 @@ fn draw_events_with(
     let mut textures = egui::TexturesDelta::default();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(size.0, size.1));
     let mut stops: Vec<(egui::Id, Stop)> = Vec::new();
+    let mut tree = None;
     let mut last_focus = None;
     let mut allocations = Vec::with_capacity(frames.len());
-    for events in frames {
+    let mut set_sent = false;
+    for mut events in frames {
         actions.clear();
+        if let Some((bar, to)) = scenario.screen_reader_sets
+            && !set_sent
+            && let Some((id, _)) = tree
+                .as_ref()
+                .and_then(|tree: &egui::accesskit::TreeUpdate| {
+                    tree.nodes.iter().find(|(_, node)| {
+                        node.role() == egui::Role::Slider
+                            && node.label().is_some_and(|l| l.eq_ignore_ascii_case(bar))
+                    })
+                })
+        {
+            set_sent = true;
+            events.push(egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::SetValue,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: Some(egui::accesskit::ActionData::NumericValue(to)),
+                },
+            ));
+        }
         if let Some(entry) = scenario.focus_card.and_then(|i| library.entries.get(i)) {
             // The id the card registers (browser::card), so it holds the
             // keyboard focus as a Tab to it would leave it.
@@ -1779,6 +1808,7 @@ fn draw_events_with(
             ));
         }
         last_focus = focus;
+        tree = pass.accesskit.or(tree);
         shapes = pass.shapes;
         all_actions.extend(actions.iter().cloned());
     }
@@ -1799,6 +1829,7 @@ fn draw_events_with(
         main: ui_state.panes.shown_in(crate::workspace::Dock::Main),
         textures,
         stops: stops.into_iter().map(|(_, stop)| stop).collect(),
+        tree,
         allocations,
     })
 }
@@ -2639,6 +2670,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         main: None,
         textures,
         stops: Vec::new(),
+        tree: None,
         allocations: Vec::new(),
     })
 }
@@ -3129,6 +3161,54 @@ fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
                         failures.push(format!(
                             "{} at {size:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}",
                             scenario.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} overlaps:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shortcut_rows_key_chip_never_covers_its_buttons_at_any_size() -> Result<()> {
+    // U-05: on the real 1280x720 window the Shortcuts page's rows stack,
+    // and the chip, placed at the control column's left end, was drawn over
+    // Change. Every row of the page, at every size, in the states the
+    // editor has (idle, waiting for a key, and a custom binding).
+    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
+    let mut failures = Vec::new();
+    for size in sizes {
+        for capturing in [None, Some(crate::commands::CommandId::TapTempo)] {
+            let scenario = Scenario {
+                settings_page: Some(crate::ui::settings::SettingsPage::Shortcuts),
+                capturing,
+                panes: &[Pane::Settings],
+                ..BASE
+            };
+            let drawn = draw(scenario, size, 6)?;
+            let texts = texts(&drawn);
+            let buttons: Vec<&(usize, String, Rect)> = texts
+                .iter()
+                .filter(|(_, line, _)| matches!(line.as_str(), "Change" | "Clear" | "Cancel"))
+                .collect();
+            // A small window shows the page in a drawer that may not be up.
+            assert!(
+                size.0 < 900.0 || !buttons.is_empty(),
+                "no Change button on the Shortcuts page at {size:?}"
+            );
+            for (i, (_, a, ra)) in texts.iter().enumerate() {
+                for (_, b, rb) in texts.iter().skip(i + 1) {
+                    let overlap = ra.intersect(*rb);
+                    if overlap.is_positive() && overlap.area() >= 4.0 {
+                        failures.push(format!(
+                            "{size:?} capturing {capturing:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}"
                         ));
                     }
                 }
@@ -4539,6 +4619,90 @@ fn a_shadertoy_link_pasted_on_the_cue_list_is_imported_after_the_cue() -> Result
     Ok(())
 }
 
+/// A click at `at` with `modifiers` held, as a frame each: move, press,
+/// release.
+fn click_with(at: egui::Pos2, modifiers: egui::Modifiers) -> Vec<Vec<egui::Event>> {
+    let event = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    vec![
+        vec![egui::Event::PointerMoved(at)],
+        vec![event(true)],
+        vec![event(false)],
+    ]
+}
+
+/// The cue card's title, which says how many more cues the settings reach.
+fn card_title(drawn: &Drawn) -> Option<String> {
+    texts(drawn)
+        .into_iter()
+        .map(|(_, line, _)| line)
+        .find(|line| line.starts_with("Cue ") && line.contains("settings go to all"))
+}
+
+#[test]
+fn shift_click_and_ctrl_a_select_cues_for_one_edit() -> Result<()> {
+    // U-07: an 80-cue show is not Ctrl-clicked cue by cue.
+    let scenario = Scenario {
+        playlist: true,
+        cue_selected: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    let size = (1440.0, 1600.0);
+    let first = draw(scenario, size, 3)?;
+    let Some((_, _, rect)) = texts(&first)
+        .into_iter()
+        .find(|(_, line, _)| line.trim_start() == "3  ghost")
+    else {
+        return Err(anyhow::anyhow!("no third cue row drawn"));
+    };
+    assert!(
+        card_title(&first).is_none(),
+        "one cue selected to begin with"
+    );
+    let mut frames = vec![Vec::new(); 2];
+    frames.extend(click_with(rect.center(), egui::Modifiers::SHIFT));
+    frames.push(Vec::new());
+    let shifted = draw_events(scenario, size, frames)?;
+    let title = card_title(&shifted);
+    assert!(
+        title.as_deref().is_some_and(|t| t.contains("and 1 more")),
+        "Shift-click on cue 3 with cue 2 selected reaches both: {title:?}"
+    );
+    // The same click with no Shift selects the one cue.
+    let mut plain = vec![Vec::new(); 2];
+    plain.extend(click_with(rect.center(), egui::Modifiers::NONE));
+    plain.push(Vec::new());
+    let plain = draw_events(scenario, size, plain)?;
+    assert!(
+        card_title(&plain).is_none(),
+        "a plain click is one cue: {:?}",
+        card_title(&plain)
+    );
+    // Ctrl+A with the pointer over the list takes every cue.
+    let all = draw_events(
+        scenario,
+        size,
+        vec![
+            Vec::new(),
+            vec![egui::Event::PointerMoved(rect.center())],
+            vec![press(egui::Key::A, egui::Modifiers::COMMAND)],
+            Vec::new(),
+            Vec::new(),
+        ],
+    )?;
+    let title = card_title(&all);
+    assert!(
+        title.as_deref().is_some_and(|t| t.contains("and 2 more")),
+        "Ctrl+A over the list selects all three cues: {title:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_macro_another_macro_also_drives_keeps_its_fader_on_the_strip() -> Result<()> {
     // The fixture's pinned Speed and unpinned Rate both write `speed`
@@ -5437,5 +5601,152 @@ fn a_preset_off_its_look_shows_revert_and_it_recalls_the_preset() -> Result<()> 
         3,
     )?;
     assert!(!says(&steady, "Revert"), "no Revert while it matches");
+    Ok(())
+}
+
+// ------------------------------------------------- screen readers (U-10)
+
+/// Every node of `drawn`'s AccessKit tree as (role, name).
+fn tree_nodes(drawn: &Drawn) -> Result<Vec<(egui::Role, String)>> {
+    let tree = drawn
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+    Ok(tree
+        .nodes
+        .iter()
+        .map(|(_, node)| (node.role(), node.label().unwrap_or_default().to_string()))
+        .collect())
+}
+
+fn has_node(nodes: &[(egui::Role, String)], role: egui::Role, name: &str) -> bool {
+    nodes.iter().any(|(r, n)| *r == role && n == name)
+}
+
+#[test]
+fn the_performance_controls_reach_a_screen_reader_with_names_and_roles() -> Result<()> {
+    let drawn = draw_events_with(BASE, (1440.0, 900.0), vec![Vec::new(); 3], true)?;
+    let nodes = tree_nodes(&drawn)?;
+    for (role, name) in [
+        (egui::Role::Button, "Blackout"),
+        (egui::Role::Button, "Next scene in the library (Right)"),
+        (egui::Role::Button, "Previous scene in the library (Left)"),
+        (egui::Role::Button, "01-scene-0, playing"),
+        (egui::Role::Button, "02-scene-1"),
+        (egui::Role::Button, "More for 02-scene-1"),
+        (egui::Role::Button, "Favourite 02-scene-1"),
+        (egui::Role::ComboBox, "Sort by"),
+        (egui::Role::TextInput, "Search the library"),
+    ] {
+        assert!(
+            has_node(&nodes, role, name),
+            "no {role:?} named {name:?} in {nodes:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_value_bar_carries_its_value_and_range_and_takes_a_value_from_a_screen_reader() -> Result<()> {
+    let scenario = Scenario {
+        name: "controls",
+        panes: CONTROLS,
+        ..BASE
+    };
+    let first = draw_events_with(scenario, (1440.0, 900.0), vec![Vec::new(); 3], true)?;
+    let tree = first
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+    let (_, bar) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == egui::Role::Slider
+                && node
+                    .label()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("speed"))
+        })
+        .ok_or_else(|| anyhow::anyhow!("no value bar named speed"))?;
+    assert_eq!(bar.numeric_value(), Some(0.7_f32 as f64), "its value");
+    assert_eq!(
+        (bar.min_numeric_value(), bar.max_numeric_value()),
+        (Some(0.0), Some(2.0)),
+        "its range"
+    );
+    for action in [
+        egui::accesskit::Action::SetValue,
+        egui::accesskit::Action::Increment,
+        egui::accesskit::Action::Decrement,
+    ] {
+        assert!(bar.supports_action(action), "the bar offers {action:?}");
+    }
+    let moved = draw_events_with(
+        Scenario {
+            screen_reader_sets: Some(("speed", 1.5)),
+            ..scenario
+        },
+        (1440.0, 900.0),
+        vec![Vec::new(); 4],
+        true,
+    )?;
+    assert_eq!(
+        moved.live_modified,
+        first.live_modified + 1,
+        "SetValue from a screen reader moved the control off its default"
+    );
+    let tree = moved
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no AccessKit tree"))?;
+    let value = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == egui::Role::Slider
+                && node
+                    .label()
+                    .is_some_and(|l| l.eq_ignore_ascii_case("speed"))
+        })
+        .and_then(|(_, node)| node.numeric_value());
+    assert_eq!(
+        value,
+        Some(1.5),
+        "the bar now reads the value it was set to"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_deck_strip_is_named_for_a_screen_reader() -> Result<()> {
+    let scenario = Scenario {
+        name: "perform with a staged scene half in",
+        previewing: true,
+        deck_mix: 0.5,
+        panes: &[],
+        ..BASE
+    };
+    let drawn = draw_events_with(scenario, (1440.0, 900.0), vec![Vec::new(); 3], true)?;
+    let nodes = tree_nodes(&drawn)?;
+    for (role, name) in [
+        (egui::Role::Slider, "Mix the next scene"),
+        (egui::Role::Button, "Take"),
+        (egui::Role::Button, "Eject"),
+    ] {
+        assert!(
+            has_node(&nodes, role, name),
+            "no {role:?} named {name:?} in {nodes:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_frame_with_no_screen_reader_builds_no_tree() -> Result<()> {
+    let drawn = draw_events_with(BASE, (1440.0, 900.0), vec![Vec::new(); 3], false)?;
+    assert!(
+        drawn.tree.is_none(),
+        "AccessKit off must mean no tree is built"
+    );
     Ok(())
 }

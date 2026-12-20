@@ -208,7 +208,7 @@ fn transport_row(
             }
             None => {
                 // No cue list: drawn as absent, and says why.
-                widgets::transport_button(
+                let hold = widgets::transport_button(
                     ui,
                     theme,
                     Icon::Pause,
@@ -216,6 +216,10 @@ fn transport_row(
                     "Hold needs a playlist. Load one in the LIST pane or start with \
                      --playlist <file>. Space shows this reminder until then.",
                 );
+                // A screen reader gets the short name, not the reminder (U-10, D999).
+                ui.ctx().accesskit_node_builder(hold.id, |node| {
+                    node.set_label("Hold (needs a playlist)");
+                });
             }
         }
         if widgets::transport_button(ui, theme, Icon::Next, step, &step_tip("Next", "Right"))

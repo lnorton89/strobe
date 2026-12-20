@@ -73,8 +73,9 @@ GPUs.
 --frames 5 --warmup 500`, a `--release` build of master `ff24c30e`, native GL 3.3
 (`Radeon RX 580 Series 3.3.0 Core Profile Context 26.5.2.260413`), all 22 scenes,
 mean ms a frame. Five timed frames a scene, one run: the order of scenes is
-trustworthy, the third digit is not. The frames of this run are the README's hero
-image (`docs/images/hero-scenes.jpg`).
+trustworthy, the third digit is not. The frames of this run are the still grid
+(`docs/images/hero-scenes.jpg`) in `docs/FEATURES.md`; the README's moving hero is cut from `--sequence`
+frames (`tools/hero-reel/`).
 
 | Scene | 1920x1080 ms |
 |---|---:|
@@ -1593,6 +1594,31 @@ over 8 ms (a frame is 0.07 to 0.20 ms with no drain); the banded run once showed
 a 109 ms frame on the new scene's second frame (the first use of the new scene,
 not seen in the other two); `--warm-up` moves the new scene's first-use cost into
 a "warm frame" of 17.8 ms. The T480 figures are owed.
+
+## Screen-reader support (D999, U-10)
+
+AccessKit's platform adapter (`egui-winit`'s `accesskit` feature) is on.
+LIGHTNING, Windows 10, release-fast, `--scene 01-aurora-gradient --audio
+synthetic --no-prerender`, the control window maximised, 60 s of the app's
+own perf log (control window = the "control" figures in its `perf:` line),
+the first window of each run:
+
+| Build | Binary | Control redraw (layout / paint) | Working set | Private |
+|---|---:|---:|---:|---:|
+| Before (master 141c8812) | 26 077 696 B | 1.37 ms (0.66 / 0.60) | 149 MiB | 133 MiB |
+| After, no screen reader | 26 391 040 B (+313 344 B, +1.2%) | 1.69 ms (1.01 / 0.57) | 151 MiB | 134 MiB |
+| After, a UI Automation client walking the whole tree twice a second | same | 1.41 ms (0.84 / 0.47) | 128 MiB | 132 MiB |
+
+The three redraw figures differ by less than the run-to-run noise on this
+machine (the second 60 s window of the client run read 1.35 ms, and
+earlier idle runs of the old binary read 1.77 to 1.92 ms): with no client
+connected egui builds no tree, so the adapter adds a binary that is 1.2%
+larger and nothing measurable per frame. Connected, a client walking all
+229 elements about 200 times in 105 s did not move the control window's
+cost, and frames stayed at 59.0 fps with 0 missed refreshes. The working
+set is within a few MiB either way (it moves with the allocator, not with
+the adapter). Not measured: a real screen reader (Narrator, NVDA), the
+T480 or any other OS.
 
 ## Wanted
 
