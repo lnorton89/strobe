@@ -245,6 +245,22 @@ fn unplayable_notice(name: &str, total: usize, failed: usize) -> Option<Notice> 
     })
 }
 
+/// Why a cue is skipped when its scene was left out for the run (D1113). It
+/// says what the driver said and does not say that the scene is at fault or
+/// that it failed to compile.
+fn left_out_reason(scene: &str) -> String {
+    format!("{scene} is skipped for this run: {LEFT_OUT_WHY}")
+}
+
+/// What a left-out scene's cue says, after the scene's name.
+const LEFT_OUT_WHY: &str = "the graphics driver said another program caused the resets that happened while it was being prepared";
+
+/// Whether a cue's failure text (`Show::cue_failure`) is the one of a scene
+/// left out for the run (D1113) and not of a scene that failed.
+pub fn is_left_out_reason(reason: &str) -> bool {
+    reason.ends_with(LEFT_OUT_WHY)
+}
+
 /// The session being warmed.
 struct Warm {
     scene: SceneRef,
@@ -338,6 +354,12 @@ pub struct Show {
     watch: Option<Watch>,
     compiles_baseline: u64,
     runtime_compiles: u64,
+    /// The precompile has ended for the run (D1113): what is not compiled
+    /// yet loads when its cue's turn comes.
+    precompile_stopped: bool,
+    /// Scenes compiled when a cue needed them, for the app to hand to its
+    /// preparation tracking ([`Show::take_on_demand`]).
+    on_demand: Vec<String>,
     ended_noted: bool,
     /// Counts down to deleting the resume file after the playlist ended:
     /// it is kept a while so a stray Next on the last cue can be taken
@@ -413,6 +435,8 @@ impl Show {
             watch,
             compiles_baseline: 0,
             runtime_compiles: 0,
+            precompile_stopped: false,
+            on_demand: Vec::new(),
             ended_noted: false,
             end_grace: EndGrace::default(),
             notice: None,
@@ -442,6 +466,12 @@ impl Show {
                     "{} hung the GPU and was skipped; the show goes on with the next cue",
                     found.name
                 )),
+                // A scene the context was lost around twice, with the driver
+                // saying another program caused it (D1113): nobody's fault,
+                // so the wording blames neither the scene nor its compile.
+                Ok(found) if strobe_diag::restart::is_left_out(&found.name) => {
+                    Err(left_out_reason(&found.name))
+                }
                 other => other,
             })
             .collect();
@@ -648,6 +678,35 @@ impl Show {
             .collect()
     }
 
+    /// Ends the precompile for the run (D1113): no more scenes are handed to
+    /// the driver, what is in flight is finished, and the show starts with
+    /// what it has. A scene not compiled yet is compiled when a cue needs it,
+    /// as in a playlist with no precompile. Safe to call every frame.
+    pub fn end_precompile(&mut self) {
+        if !self.precompile_stopped {
+            self.precompile_stopped = true;
+            log::warn!(
+                "playlist \"{}\": the precompile ends here, because the graphics driver keeps \
+                 resetting while scenes are prepared; {} scene(s) are compiled when their cue comes",
+                self.playlist.name,
+                (0..self.cache.len())
+                    .filter(|slot| self.cache.is_pending(*slot))
+                    .count()
+            );
+        }
+    }
+
+    /// Whether the precompile has ended early ([`Self::end_precompile`]).
+    pub fn precompile_ended(&self) -> bool {
+        self.precompile_stopped
+    }
+
+    /// The scenes compiled since the last call because a cue needed them
+    /// before the precompile had reached them.
+    pub fn take_on_demand(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.on_demand)
+    }
+
     /// Makes this show compile everything and then wait, not start: it is
     /// staged behind another that keeps playing until it is ready (U-17,
     /// D968). [`Self::compiled`] says when, [`Self::start_now`] begins it.
@@ -659,7 +718,7 @@ impl Show {
     /// held with [`Self::hold_start`].
     pub fn compiled(&self) -> bool {
         self.phase == Phase::Compiling
-            && self.cache.next_pending().is_none()
+            && (self.precompile_stopped || self.cache.next_pending().is_none())
             && self.in_flight.is_empty()
             && self.customs.iter().all(|custom| custom.done)
     }
@@ -723,6 +782,9 @@ impl Show {
     /// flight, so a loss names it alone. It is still compiled before the
     /// show starts, and so still plays when its cue comes.
     fn next_to_compile(&self, skip_in_flight: bool) -> Option<usize> {
+        if self.precompile_stopped {
+            return None;
+        }
         let candidates: Vec<(usize, bool)> = (0..self.cache.len())
             .filter(|slot| {
                 self.cache.is_pending(*slot)
@@ -1308,6 +1370,12 @@ impl Show {
             ClockEvent::WarmUp { index } => self.warm_up(index, env),
             ClockEvent::CueSkipped { index, reason } => {
                 let why = match reason {
+                    SkipReason::SceneFailed
+                        if self.cue_failure(index).is_some_and(is_left_out_reason) =>
+                    {
+                        "the graphics driver said another program caused the resets while it was \
+                         being prepared, so its scene is left out for this run"
+                    }
                     SkipReason::SceneFailed => "its scene failed to compile",
                 };
                 log::warn!(
@@ -1592,6 +1660,18 @@ impl Show {
     /// beginning, so its buffers start there too, as they did before D287
     /// (D297), and so does its script's state (D323).
     fn unpark(&mut self, scene: &SceneRef, env: &mut Env<'_>) -> Option<Session> {
+        // Not reached by the precompile, which ended early (D1113): it
+        // compiles now, on this thread, as a playlist with no precompile
+        // would.
+        if let Some(slot) = self
+            .cache
+            .slot_of(scene)
+            .filter(|slot| self.cache.is_pending(*slot))
+        {
+            let report = self.compile_scene(slot, env);
+            self.compiles_baseline = env.gl.shader_compiles();
+            self.on_demand.push(report.scene);
+        }
         let mut session = self.cache.take(scene)?;
         if let Err(error) = session.player.restart() {
             log::warn!(
@@ -1922,6 +2002,75 @@ mod tests {
             "compiled means every step is done, and does not start it"
         );
         assert_eq!(show.phase(), Phase::Compiling, "asking does not start it");
+    }
+
+    /// A show of cues over the named library scenes (their folders need not
+    /// exist: nothing is compiled without a context).
+    fn show_of(names: &[&str]) -> Show {
+        let mut playlist = Playlist::new("tonight");
+        let mut section = Section::new("all");
+        for name in names {
+            section
+                .cues
+                .push(Cue::new(SceneRef::Library((*name).to_string())));
+        }
+        playlist.sections.push(section);
+        let library = Library {
+            dir: PathBuf::from("no-library"),
+            folders: Vec::new(),
+            entries: names
+                .iter()
+                .map(|name| crate::library::Entry::new((*name).to_string(), PathBuf::from(*name)))
+                .collect(),
+        };
+        Show::new(None, playlist, &library, None, None)
+    }
+
+    #[test]
+    fn a_scene_left_out_for_the_run_has_its_cue_skipped_without_blaming_it() {
+        const OUT: &str = "show-left-out-unit-test-a";
+        const OTHER: &str = "show-left-out-unit-test-b";
+        strobe_diag::restart::leave_out(OUT);
+        let show = show_of(&[OUT, OTHER]);
+        let reason = show.cue_failure(0).unwrap_or_default();
+        assert!(
+            reason.contains(OUT) && reason.contains("another program"),
+            "the cue says why: {reason}"
+        );
+        assert!(
+            !reason.contains("compile") && !reason.contains("hung") && !reason.contains("failed"),
+            "and does not blame the scene or its compile: {reason}"
+        );
+        assert!(
+            is_left_out_reason(reason),
+            "the UI can tell it from a failed scene"
+        );
+        assert!(
+            !is_left_out_reason("main.glsl:3: unknown identifier"),
+            "and a real failure is not mistaken for it"
+        );
+        assert_eq!(show.cue_failure(1), None, "the other cue is untouched");
+        assert!(
+            !strobe_diag::restart::is_quarantined(OUT),
+            "it is not quarantined"
+        );
+    }
+
+    #[test]
+    fn a_held_show_whose_precompile_ended_counts_as_compiled_with_scenes_left() {
+        let mut show = show_of(&["show-ended-unit-test-a", "show-ended-unit-test-b"]);
+        show.hold_start();
+        assert!(!show.compiled(), "two scenes are waiting");
+        assert!(!show.precompile_ended(), "not ended yet");
+        show.end_precompile();
+        show.end_precompile();
+        assert!(show.precompile_ended(), "ended");
+        assert!(
+            show.compiled(),
+            "it can take over with what it has, and loads the rest when due"
+        );
+        assert_eq!(show.phase(), Phase::Compiling, "asking does not start it");
+        assert!(show.take_on_demand().is_empty(), "nothing loaded yet");
     }
 
     #[test]

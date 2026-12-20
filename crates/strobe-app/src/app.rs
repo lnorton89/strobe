@@ -2098,6 +2098,21 @@ impl Running {
                 strobe_diag::restart::defer_preparing(name);
             }
         }
+        // The scene in preparation at a second loss is left out for the run,
+        // whatever the driver said (D1113): nothing blames it and nothing
+        // is saved, so no path prepares or loads it again in this process.
+        if let Some((_, name)) = suspect.as_ref()
+            && self.culprits.left_out(name)
+        {
+            strobe_diag::restart::leave_out(name);
+        }
+        // A scene that was just loaded to play, and is now out, is not
+        // loaded into the new context: it would only take that down too.
+        let playing_out = scene.as_deref().is_some_and(|name| {
+            strobe_diag::restart::is_left_out(name)
+                || (suspect.as_ref().is_some_and(|(_, hit)| hit == name)
+                    && strobe_diag::restart::is_quarantined(name))
+        });
         // What was being prepared died with the context.
         self.preparing.clear();
         self.publish_preparing();
@@ -2109,7 +2124,7 @@ impl Running {
             ),
             playing: self
                 .playing
-                .filter(|_| reload.is_none() && !culprit)
+                .filter(|_| reload.is_none() && !culprit && !playing_out)
                 .map(|index| {
                     let session = self.stack.session.as_ref();
                     Resume {
@@ -2264,10 +2279,12 @@ impl Running {
             // and carry on from the cue that was playing.
             running.start_show(source, playlist, point);
         }
-        if culprit {
+        if culprit || playing_out {
             // Nothing plays until someone picks a scene: a blank output is
             // better than the scene that just took the context down.
             running.playing = None;
+        }
+        if culprit {
             if let (Some(index), Some(name)) = (culprit_at, scene.as_deref()) {
                 running.set_health(
                     index,
@@ -2309,6 +2326,8 @@ impl Running {
                     (Some(name), true) => format!("; {name} is playing again"),
                     (Some(name), false) if culprit =>
                         format!("; {name} caused it and is not loaded again"),
+                    (Some(name), false) if playing_out =>
+                        format!("; {name} is left out for this run and not loaded again"),
                     (Some(name), false) => format!("; {name} could not be reloaded"),
                     (None, _) => String::new(),
                 },
@@ -2361,7 +2380,33 @@ impl Running {
                 );
                 let mut note = " The driver said another program caused it, so no scene is blamed."
                     .to_string();
-                if *preparing {
+                if let Some((job, scene)) = preparing {
+                    if self.culprits.left_out(scene) {
+                        let text = format!(
+                            "{scene} was in preparation (being {}) at each of {} resets the driver said another program caused, so it is skipped for this run: not blamed, not quarantined, nothing saved",
+                            job.doing(),
+                            crate::recovery::SCENE_PREPARATION_LIMIT
+                        );
+                        log::warn!("prepare: {text}");
+                        if let Some(index) = self
+                            .library
+                            .entries
+                            .iter()
+                            .position(|entry| entry.name == *scene)
+                        {
+                            self.set_health(
+                                index,
+                                Health::Skipped(format!(
+                                    "the driver said another program caused the resets while it was being {}; it is skipped for this run",
+                                    job.doing()
+                                )),
+                            );
+                        }
+                        note.push_str(&format!(
+                            " {scene} was being {} each time, so it is skipped for this run (a playlist passes over its cue).",
+                            job.doing()
+                        ));
+                    }
                     note.push_str(&self.prepare_limit_note(was_stopped).unwrap_or_default());
                 }
                 return Some(note);
@@ -3179,6 +3224,9 @@ impl Running {
             .take(&entry.dir, stamp)
             .and_then(|session| self.revive(session, size, start));
         let prerendered = parked.is_some();
+        // The scene being loaded is the one in preparation if the context
+        // is lost from here until a few frames after (D1113).
+        self.prep_begin(Job::Load, &entry.name);
         let loaded = match parked {
             Some(session) => Ok(session),
             None => Session::load(
@@ -3195,6 +3243,7 @@ impl Running {
             Ok(session) => self.install(index, &entry, stamp, started, prerendered, session),
             Err(error) => self.load_failed(index, &entry, &error),
         }
+        self.prep_end(Job::Load, &entry.name);
     }
 
     /// Asks for scene `index` the way the UI does (D555). A prerendered copy
@@ -3227,6 +3276,8 @@ impl Running {
         );
         let started = Instant::now();
         let stamp = prerender::stamp(&entry.dir);
+        // In preparation until it is installed or gives up (D1113).
+        self.prep_begin(Job::Load, &entry.name);
         match Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
@@ -3262,7 +3313,10 @@ impl Running {
                 // A driver that was already done needs no extra frame.
                 self.poll_loading();
             }
-            Err(error) => self.load_failed(index, &entry, &error),
+            Err(error) => {
+                self.load_failed(index, &entry, &error);
+                self.prep_end(Job::Load, &entry.name);
+            }
         }
     }
 
@@ -3303,6 +3357,7 @@ impl Running {
         let Some((index, entry)) = pending_entry(&self.library.entries, index, pending.dir())
         else {
             // The scene has left the library.
+            self.prep_end_job(Job::Load);
             return;
         };
         let finishing = Instant::now();
@@ -3316,6 +3371,7 @@ impl Running {
             Ok(session) => self.install(index, &entry, stamp, started, false, session),
             Err(error) => self.load_failed(index, &entry, &error),
         }
+        self.prep_end(Job::Load, &entry.name);
     }
 
     /// Blacks the output out or brings it back.
@@ -3655,7 +3711,15 @@ impl Running {
     /// programs are freed through it.
     fn cancel_loading(&mut self) {
         if self.loading.is_some() && self.make_current(Surface::Output) {
-            self.loading = None;
+            if let Some(loading) = self.loading.take()
+                && let Some(name) = self
+                    .library
+                    .entries
+                    .get(loading.index)
+                    .map(|entry| entry.name.clone())
+            {
+                self.prep_end(Job::Load, &name);
+            }
         }
     }
 
@@ -4247,7 +4311,8 @@ impl Running {
             return;
         }
         let size = self.preview_size();
-        match Session::load(
+        self.prep_begin(Job::Load, &entry.name);
+        let loaded = Session::load(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &entry.dir,
@@ -4255,7 +4320,9 @@ impl Running {
             size,
             self.start_time,
             &mut self.audio,
-        ) {
+        );
+        self.prep_end(Job::Load, &entry.name);
+        match loaded {
             Ok(session) => {
                 // A new staged scene starts from the live one alone (U-32).
                 self.deck.reset();
@@ -4994,6 +5061,15 @@ impl Running {
 
     /// [`Self::compile_show_step`] for the show in `stack.show`.
     fn compile_current_show_step(&mut self) {
+        // A playlist's precompile is not background work: every recovery
+        // reloads the playlist and compiles it again. Once preparing has
+        // stopped for the run (D1062), the precompile ends too, and the
+        // show starts with what it has (D1113).
+        if self.culprits.prepare_stopped()
+            && let Some(show) = self.stack.show.as_mut()
+        {
+            show.end_precompile();
+        }
         let compiling = self
             .stack
             .show
@@ -8085,6 +8161,19 @@ impl Running {
         if show_ready {
             if let Some(report) = self.run_show(|show, env| show.frame(env, dt, wall_dt)) {
                 self.apply_show_report(report);
+            }
+            // A cue's scene that the precompile had not reached was compiled
+            // just now: it is the scene in preparation if the context is lost
+            // (D1113).
+            let loaded = self
+                .stack
+                .show
+                .as_mut()
+                .map(Show::take_on_demand)
+                .unwrap_or_default();
+            for name in loaded {
+                self.prep_begin(Job::Load, &name);
+                self.prep_end(Job::Load, &name);
             }
             self.poll_playlist_file(dt);
             self.autosave_playlist(dt);

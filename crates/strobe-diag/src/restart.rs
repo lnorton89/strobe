@@ -455,10 +455,37 @@ pub fn is_deferred_preparing(name: &str) -> bool {
         .any(|scene| scene == name)
 }
 
-/// Whether background preparation leaves `name` alone: quarantined, or
-/// blamed once while being prepared.
+/// Scenes left out for this run (D1113).
+static LEFT_OUT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Leaves `name` out for the rest of this run: it was the scene in
+/// preparation at the second lost context, whatever the driver said. Nothing
+/// blames it: it is neither [`quarantine`]d nor passed to a replacement
+/// process, and nothing is saved, so the next run tries it again. A playlist
+/// passes over its cues, and no background job prepares it; a scene
+/// somebody asks for by hand may still be loaded.
+pub fn leave_out(name: &str) {
+    let mut left = LEFT_OUT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !left.iter().any(|scene| scene == name) {
+        left.push(name.to_string());
+    }
+}
+
+/// Whether `name` is left out for this run ([`leave_out`]).
+pub fn is_left_out(name: &str) -> bool {
+    LEFT_OUT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|scene| scene == name)
+}
+
+/// Whether background preparation leaves `name` alone: quarantined, blamed
+/// once while being prepared, or left out for the run.
 pub fn skipped_when_preparing(name: &str) -> bool {
-    is_quarantined(name) || is_deferred_preparing(name)
+    is_quarantined(name) || is_deferred_preparing(name) || is_left_out(name)
 }
 
 /// For a replacement: waits until the process it replaces has ended, so the
@@ -602,6 +629,24 @@ mod tests {
         assert!(
             !is_quarantined(NAME) && !quarantined().iter().any(|s| s == NAME),
             "but a cue may still play it and a replacement may prepare it"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_left_out_is_skipped_but_not_quarantined_or_inherited() -> Result<()> {
+        const NAME: &str = "left-out-in-process-unit-test";
+        assert!(
+            !is_left_out(NAME) && !skipped_when_preparing(NAME),
+            "not yet"
+        );
+        leave_out(NAME);
+        leave_out(NAME);
+        assert!(is_left_out(NAME), "left out");
+        assert!(skipped_when_preparing(NAME), "so preparing passes it over");
+        assert!(
+            !is_quarantined(NAME) && !quarantined().iter().any(|s| s == NAME),
+            "it is not blamed, and a replacement process does not inherit it"
         );
         Ok(())
     }

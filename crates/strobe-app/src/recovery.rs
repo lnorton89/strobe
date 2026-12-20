@@ -497,6 +497,9 @@ pub struct Culprits {
     /// Resets the driver called innocent that landed while a scene was being
     /// prepared (D1062).
     innocent_preparing: u32,
+    /// Every loss at which a scene was the one in preparation, whatever the
+    /// driver said about it (D1113).
+    in_preparation: Vec<(String, u32)>,
 }
 
 impl Culprits {
@@ -563,10 +566,14 @@ impl Culprits {
         playing_counts: bool,
         status: Option<ResetStatus>,
     ) -> Blame {
+        if let Some((_, scene)) = suspect {
+            self.note_in_preparation(scene);
+        }
         if status == Some(ResetStatus::Innocent) {
-            let preparing = suspect.is_some();
-            self.innocent_preparing += u32::from(preparing);
-            return Blame::Innocent { preparing };
+            self.innocent_preparing += u32::from(suspect.is_some());
+            return Blame::Innocent {
+                preparing: suspect.map(|(job, scene)| (job, scene.to_string())),
+            };
         }
         if let Some((job, scene)) = suspect {
             let losses = self.lost_while_preparing(scene, status);
@@ -585,6 +592,29 @@ impl Culprits {
             Some(_) => Blame::Playing { quarantined: false },
             None => Blame::Nobody,
         }
+    }
+
+    /// Counts one more loss at which `scene` was in preparation.
+    fn note_in_preparation(&mut self, scene: &str) {
+        match self
+            .in_preparation
+            .iter_mut()
+            .find(|(name, _)| name == scene)
+        {
+            Some((_, count)) => *count += 1,
+            None => self.in_preparation.push((scene.to_string(), 1)),
+        }
+    }
+
+    /// Whether `scene` is left out for the run: it was the scene in
+    /// preparation (being prepared, loaded for a cue or by hand, or just so)
+    /// at [`SCENE_PREPARATION_LIMIT`] losses, whatever the driver said. It is
+    /// neither blamed nor quarantined, and nothing is saved (D1113).
+    #[must_use]
+    pub fn left_out(&self, scene: &str) -> bool {
+        self.in_preparation
+            .iter()
+            .any(|(name, count)| name == scene && *count >= SCENE_PREPARATION_LIMIT)
     }
 
     /// Whether preparing scenes in the background stops for the run: it has
@@ -619,6 +649,10 @@ pub enum Job {
     Thumbnail,
     /// A playlist's precompile (D151).
     Playlist,
+    /// A scene loaded to play: asked for by hand, a cue's turn, a staged
+    /// cue, the next cue's warm-up, a restored session or the one named at
+    /// start-up (D1113).
+    Load,
 }
 
 impl Job {
@@ -629,6 +663,7 @@ impl Job {
             Self::Prerender => "prepared in the background",
             Self::Thumbnail => "rendered for its thumbnail",
             Self::Playlist => "compiled for a playlist",
+            Self::Load => "loaded",
         }
     }
 }
@@ -652,6 +687,15 @@ pub const PREPARE_LOSS_LIMIT: u32 = 3;
 /// within a minute end the output for good. The second is the last that can
 /// be afforded (D1062).
 pub const INNOCENT_LIMIT: u32 = 2;
+
+/// Losses at which the same scene was in preparation, after which it is left
+/// out for the run, whatever the driver said about them. Two: the first may
+/// be a coincidence, and the output survives only four rebuilds in a minute
+/// ([`MAX_REBUILDS`]), the second of which already moves it to the other
+/// backend, so a third loss on one scene would spend half of what is left on
+/// a scene that has shown what it does. It equals [`INNOCENT_LIMIT`] on
+/// purpose: both say "the second time at the same place" (D1113).
+pub const SCENE_PREPARATION_LIMIT: u32 = 2;
 
 /// A scene that finished its preparation work.
 #[derive(Debug, Clone)]
@@ -796,9 +840,10 @@ pub enum Blame {
     /// neither the scene being prepared nor the one playing, and nothing is
     /// counted against either (D1061).
     Innocent {
-        /// Whether a scene was being prepared, which counts towards
-        /// [`INNOCENT_LIMIT`] and nothing else.
-        preparing: bool,
+        /// The scene being prepared or loaded, if there was one, and what it
+        /// was doing. It counts towards [`INNOCENT_LIMIT`] and
+        /// [`SCENE_PREPARATION_LIMIT`] and nothing else.
+        preparing: Option<(Job, String)>,
     },
     /// The scene playing; `quarantined` is the R-11 verdict.
     Playing {
@@ -1513,12 +1558,14 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(
                 culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent)),
-                Blame::Innocent { preparing: true },
+                Blame::Innocent {
+                    preparing: Some((Job::Prerender, "glow".into()))
+                },
                 "another context caused it"
             );
             assert_eq!(
                 culprits.blame(None, Some("aurora"), true, Some(ResetStatus::Innocent)),
-                Blame::Innocent { preparing: false },
+                Blame::Innocent { preparing: None },
                 "playing or preparing alike"
             );
         }
@@ -1624,5 +1671,75 @@ mod tests {
             PREPARE_LOSS_LIMIT,
             "a playing loss is not a preparation's"
         );
+    }
+
+    #[test]
+    fn the_same_scene_in_preparation_at_two_losses_is_left_out_whatever_the_status() {
+        let innocent = Some(ResetStatus::Innocent);
+        for first in [innocent, None, Some(ResetStatus::Unknown)] {
+            let mut culprits = Culprits::default();
+            let suspect = Some((Job::Playlist, "glow"));
+            culprits.blame(suspect, None, true, first);
+            assert!(
+                !culprits.left_out("glow"),
+                "{first:?}: one loss is a coincidence"
+            );
+            culprits.blame(suspect, None, true, innocent);
+            assert!(
+                culprits.left_out("glow"),
+                "{first:?} then an innocent one: left out"
+            );
+            assert!(!culprits.left_out("aurora"), "only the scene that was hit");
+        }
+    }
+
+    #[test]
+    fn an_innocent_scene_left_out_is_not_quarantined_and_blames_nobody() {
+        let mut culprits = Culprits::default();
+        let suspect = Some((Job::Playlist, "glow"));
+        let blame = culprits.blame(suspect, None, true, Some(ResetStatus::Innocent));
+        assert_eq!(
+            blame,
+            Blame::Innocent {
+                preparing: Some((Job::Playlist, "glow".into()))
+            },
+            "the scene is named, as a place and not a culprit"
+        );
+        culprits.blame(suspect, None, true, Some(ResetStatus::Innocent));
+        assert!(culprits.left_out("glow"), "left out at the second");
+        assert!(
+            !culprits.quarantined("glow"),
+            "not quarantined: it is not saved and not blamed"
+        );
+        assert_eq!(culprits.prepare_losses(), 0, "and not counted as a cause");
+        assert!(culprits.prepare_stopped(), "two innocent resets stop it");
+    }
+
+    #[test]
+    fn a_scene_loaded_for_a_cue_or_by_hand_counts_like_one_prepared() {
+        let mut culprits = Culprits::default();
+        let suspect = Some((Job::Load, "glow"));
+        culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent));
+        assert!(!culprits.left_out("glow"), "once");
+        culprits.blame(suspect, Some("aurora"), true, Some(ResetStatus::Innocent));
+        assert!(culprits.left_out("glow"), "twice: not loaded again");
+        assert!(
+            !culprits.left_out("aurora"),
+            "the scene that was playing is not touched"
+        );
+        assert_eq!(
+            Job::Load.doing(),
+            "loaded",
+            "worded as the work, not a fault"
+        );
+    }
+
+    #[test]
+    fn losses_with_nothing_in_preparation_leave_nothing_out() {
+        let mut culprits = Culprits::default();
+        for _ in 0..5 {
+            culprits.blame(None, Some("aurora"), true, Some(ResetStatus::Innocent));
+        }
+        assert!(!culprits.left_out("aurora"), "a playing scene is not one");
     }
 }
