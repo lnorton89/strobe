@@ -87,8 +87,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   GitHub environment and Cloudflare secrets are not set up and no real
   deploy has run yet (backlog W-03).
 - The resolution governor and the engine's size budget are unit-tested and
-  built in CI (D953). No browser test watches the canvas shrink under a slowed
-  clock, the Worker's routes have no miniflare round trip, and the governor
-  has not run on a weak GPU (backlog W-10).
+  built in CI (D953). A browser test watches the canvas shrink under a slowed
+  clock (`play-stopped.spec.ts`) and the Worker's routes run under miniflare
+  (D1030). The governor has not run on a weak GPU (backlog W-10).
 - Saved scenes, accounts and a gallery are left out by design: the sandbox
   has no server, and a scene lives in the browser, a link or a zip (D524).

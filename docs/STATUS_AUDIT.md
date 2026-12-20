@@ -2,7 +2,7 @@
 
 [↑ Docs index](README.md)
 
-_Last reconciled: 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
+_Last reconciled: 2026-12-20 for #348 to #353 (the G-15 rows and the W-10 row); 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 
 This is an implementation handoff, not a claim that every platform path
@@ -1311,7 +1311,11 @@ here.
   778 ms, worst gap 988.6 ms); #300 (D994) stops the prerender stepping while
   a scene plays on a driver that links on the frame thread, measured on the
   RX 580 with parallel compile switched off, and the T480 re-run is owed
-  (G-15, #310).
+  (G-15, #310). Re-run 2026-12-20 behind 27-leviathan with the library cold:
+  worst gap 229.9 ms (one-texel targets, D1119), 81.0 ms (D1121), 63.3 ms
+  (D1122, the scene's files read on a worker); warm 59.5 and 44.8 ms
+  (`hardware/T480.md`, BENCHMARKS.md). Two cold gaps of about 50 ms remain
+  (#354, open), so this stays unticked.
 - [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
   720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms
@@ -1329,8 +1333,9 @@ here.
 - [ ] The desktop remote's preview and IME (L-20, L-22, D966, D967): a stalled
   link between two machines, a CJK input method on the second one, and a
   screenshot pair at 1.0 and 1.5 scale.
-- [ ] The sandbox governor (W-10, D953): a weak GPU, and a slowed-clock browser
-  test.
+- [ ] The sandbox governor (W-10, D953): a weak GPU. The slowed-clock browser
+  test and the Worker's miniflare round trip exist (`play-stopped.spec.ts`,
+  #311, D1030).
 - [x] Audio device loss and return (R-01, D1001): `strobe-audio`
   `capture::loss` plugs and unplugs an injected device into the real worker:
   removal with an error, a silent stall, a device that fails on every open,

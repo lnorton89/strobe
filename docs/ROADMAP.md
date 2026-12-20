@@ -111,6 +111,7 @@ which backend proved a claim.
   the T480 ran 63 picture cue changes with no hitch). Needs code: the features
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
+- **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1122, #348 to #353).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). Two cold gaps of about 50 ms remain and are under investigation in #354 (open). R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
   describes the live preview and the self-reconnect and has a command-line
   table; every crate README must have its gaps section; `docs/README.md`
@@ -155,8 +156,8 @@ which backend proved a claim.
   pixels when frames stay slow (W-07, W-10); a scene's script has no network and
   the pages carry a content policy (W-08); the Worker, audio, title and deploy
   loose ends (W-09). `wasm-opt` runs in CI through the pinned `binaryen` package. The Worker's
-  routes run in workerd under miniflare (D1030). Still open: a real-hardware
-  check of the governor (W-10).
+  routes run in workerd under miniflare (#311, D1030). Still open: a
+  real-hardware check of the governor (W-10).
 - **Second live slot (2026-12-18, D974).** U-32: a scene staged in the preview is the
   staged deck under Perform's live picture, with a fader that mixes it into the
   output through the compositor, Take, Eject, and the `stage_next`,
