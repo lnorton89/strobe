@@ -766,6 +766,14 @@ struct Prerendering {
     pending: session::PendingSession,
 }
 
+/// An injected loss waiting to be read (`STROBE_FAULT`, D1115).
+struct PendingLoss {
+    /// What the driver will say when it reports it.
+    status: Option<strobe_gfx::gl::ResetStatus>,
+    /// Preparations that must end before it is read.
+    steps: u32,
+}
+
 /// The scene that was playing when the context was lost.
 struct Resume {
     /// Its index in the library.
@@ -1024,7 +1032,7 @@ struct Running {
     preparing: Preparing,
     /// A fault injected by `STROBE_FAULT` to land on the next frame, so the
     /// loss is noticed after the scene's preparation call returned.
-    inject_next_frame: Option<Option<strobe_gfx::gl::ResetStatus>>,
+    pending_loss: Option<PendingLoss>,
     /// Where the library's prerender carries on after a recovery: the folder
     /// of the scene that was blamed, whose followers go first (D1060).
     prerender_resume: Option<PathBuf>,
@@ -1479,7 +1487,7 @@ impl Running {
             swap_pacer: crate::pacing::SwapPacer::default(),
             culprits: crate::recovery::Culprits::default(),
             preparing: Preparing::default(),
-            inject_next_frame: None,
+            pending_loss: None,
             prerender_resume: None,
             pending_load: None,
             awake: crate::awake::KeepAwake::default(),
@@ -1960,23 +1968,7 @@ impl Running {
             return false;
         }
         let status = gl.reset_status();
-        match self.recovery.handle(
-            now,
-            Event::Reset {
-                window: surface,
-                status,
-            },
-        ) {
-            Decision::Rebuild(rebuild) => {
-                self.begin_rebuild(rebuild);
-                true
-            }
-            Decision::GiveUp(reason) => {
-                self.give_up(&reason);
-                true
-            }
-            Decision::Continue | Decision::RetryNextFrame => false,
-        }
+        self.act_on_reset(now, surface, status)
     }
 
     /// Records the loss and asks [`App::settle`] to rebuild. The `Gl` is
@@ -1987,8 +1979,14 @@ impl Running {
         }
         let scene = self.stack.session.as_ref().map(|s| s.name.clone());
         let mut lost = failures::context_lost(&rebuild, self.stack.gfx.backend(), scene.as_deref());
-        if let Some((job, name)) = self.preparing.suspect(self.output_frames, Instant::now()) {
-            lost = lost.detail("preparing", format!("{name} (being {})", job.doing()));
+        let suspects = self.preparing.suspects(self.output_frames, Instant::now());
+        if !suspects.is_empty() {
+            let text = suspects
+                .iter()
+                .map(|(job, name)| format!("{name} (being {})", job.doing()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lost = lost.detail("preparing", text);
         }
         failure::report(lost);
         self.stack.gfx.gl().mark_lost();
@@ -2021,8 +2019,19 @@ impl Running {
 
     /// `STROBE_FAULT`: what happens because `scene` begins to be prepared.
     fn preparing_faults(&mut self, scene: &str) {
-        if let Some(status) = self.faults.lose_while_preparing(scene) {
-            self.inject_next_frame = Some(status);
+        if self.pending_loss.is_none()
+            && let Some(status) = self.faults.lose_while_preparing(scene)
+        {
+            // Read right after this scene's preparation, as a driver does
+            // when its status is read after each one; later when several
+            // are prepared before the next read (`late<N>`), which is what
+            // serial preparation removes (D1115).
+            let steps = if self.culprits.one_at_a_time() {
+                1
+            } else {
+                self.faults.lose_after(scene)
+            };
+            self.pending_loss = Some(PendingLoss { status, steps });
         }
         if strobe_diag::restart::restarts() == 0 && self.faults.freeze_while_preparing(scene) {
             log::error!(
@@ -2039,6 +2048,83 @@ impl Running {
         self.preparing
             .end(job, scene, self.output_frames, Instant::now());
         self.publish_preparing();
+        self.read_reset_status();
+    }
+
+    /// Reads the driver's reset status after a scene's preparation, where it
+    /// can be read (a robust context with the function), so that a loss is
+    /// seen at the scene that caused it and, when the context is fine,
+    /// everything prepared so far stops being a suspect (D1115). Not in the
+    /// playing frame path: this runs only where a scene was just prepared.
+    fn read_reset_status(&mut self) {
+        if self.rebuild.is_some() || self.context_dead || self.stack.gfx.gl().is_lost() {
+            return;
+        }
+        if let Some(pending) = self.pending_loss.as_mut() {
+            self.preparing.set_readable(true);
+            // An injected loss the driver has not reported yet: nothing is
+            // cleared meanwhile.
+            pending.steps = pending.steps.saturating_sub(1);
+            if pending.steps > 0 {
+                return;
+            }
+            let status = pending
+                .status
+                .unwrap_or(strobe_gfx::gl::ResetStatus::Unknown);
+            self.pending_loss = None;
+            log::warn!(
+                "{}: injected context loss read after a preparation ({} output frames)",
+                fault::ENV,
+                self.output_frames
+            );
+            self.act_on_reset(Instant::now(), Surface::Output, status);
+            return;
+        }
+        let gl = self.stack.gfx.gl();
+        let readable = self.stack.gfx.robust() && gl.has_reset_status();
+        // With a `lose-context-preparing` fault in force the driver answers
+        // like one that can be asked: healthy until the fault says otherwise.
+        self.preparing
+            .set_readable(readable || self.faults.has_preparing_loss());
+        if !readable {
+            if self.faults.has_preparing_loss() {
+                self.preparing.healthy();
+            }
+            return;
+        }
+        let status = gl.reset_status();
+        if status.is_reset() {
+            self.act_on_reset(Instant::now(), Surface::Output, status);
+        } else {
+            self.preparing.healthy();
+        }
+    }
+
+    /// Reports a read reset status to the policy and acts on its answer.
+    /// Returns whether a rebuild was decided.
+    fn act_on_reset(
+        &mut self,
+        now: Instant,
+        surface: Surface,
+        status: strobe_gfx::gl::ResetStatus,
+    ) -> bool {
+        match self.recovery.handle(
+            now,
+            Event::Reset {
+                window: surface,
+                status,
+            },
+        ) {
+            Decision::Rebuild(rebuild) => {
+                self.begin_rebuild(rebuild);
+                true
+            }
+            Decision::GiveUp(reason) => {
+                self.give_up(&reason);
+                true
+            }
+            Decision::Continue | Decision::RetryNextFrame => false,
+        }
     }
 
     /// Ends whatever `job` had under way.
@@ -2082,19 +2168,33 @@ impl Running {
         // fallback below would only load a second copy.
         let reload = self.stack.show.as_ref().map(Show::reload_spec);
         let reload_running = reload.is_some();
+        let playlist_name = reload
+            .as_ref()
+            .map(|(_, playlist, _)| playlist.name.clone());
         // A scene the driver blames for the loss, or that has lost the
         // context twice, is not loaded into the new one (R-11): it would
         // only take the new context down too.
         let culprit_at = self.playing;
         // Whom to blame (D1060): the scene being prepared, or just prepared
         // with its GPU work maybe in flight, before the one playing.
-        let suspect = self
+        let suspects: Vec<(Job, String)> = self
             .preparing
-            .suspect(self.output_frames, started)
-            .map(|(job, name)| (job, name.to_string()));
+            .suspects(self.output_frames, started)
+            .into_iter()
+            .map(|(job, name)| (job, name.to_string()))
+            .collect();
+        // One suspect is blamed; several blame nobody (D1115).
+        let suspect = match suspects.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        };
         let was_stopped = self.culprits.prepare_stopped();
-        let blame = self.culprits.blame(
-            suspect.as_ref().map(|(job, name)| (*job, name.as_str())),
+        let suspect_refs: Vec<(Job, &str)> = suspects
+            .iter()
+            .map(|(job, name)| (*job, name.as_str()))
+            .collect();
+        let blame = self.culprits.blame_among(
+            &suspect_refs,
             scene.as_deref(),
             reload.is_none(),
             first.cause.reset_status(),
@@ -2334,9 +2434,13 @@ impl Running {
             scene.as_deref(),
             reloaded,
             back.as_deref(),
+            playlist_name.as_deref(),
         ));
         running.notice = Some(Notice {
-            tone: if (reloaded || scene.is_none()) && !culprit && prepared_note.is_none() {
+            tone: if (reloaded || scene.is_none() || reload_running)
+                && !culprit
+                && prepared_note.is_none()
+            {
                 Tone::Info
             } else {
                 Tone::Warning
@@ -2347,6 +2451,10 @@ impl Running {
                 elapsed.as_millis(),
                 match (&scene, reloaded) {
                     (Some(name), true) => format!("; {name} is playing again"),
+                    (Some(_), false) if reload_running => format!(
+                        "; playlist \"{}\" is loading again and carries on from where it was",
+                        playlist_name.as_deref().unwrap_or_default()
+                    ),
                     (Some(name), false) if culprit => format!(
                         "; {name} caused it and is not loaded again{}",
                         back_note(back.as_deref())
@@ -2373,6 +2481,10 @@ impl Running {
             elapsed.as_millis(),
             match (&scene, reloaded) {
                 (Some(name), true) => format!("; {name} reloaded"),
+                (Some(_), false) if reload_running => format!(
+                    "; playlist \"{}\" loads again from where it was",
+                    playlist_name.as_deref().unwrap_or_default()
+                ),
                 (Some(name), false) => format!(
                     "; {name} could not be reloaded{}",
                     back_note(back.as_deref())
@@ -2479,6 +2591,26 @@ impl Running {
                     }
                     note.push_str(&self.prepare_limit_note(was_stopped).unwrap_or_default());
                 }
+                return Some(note);
+            }
+            Blame::Several { scenes } => {
+                let names = scenes
+                    .iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                log::warn!(
+                    "prepare: the context was lost with {} scenes prepared since it was last \
+                     known to be healthy ({names}); the loss cannot name one, so nobody is \
+                     blamed, and preparing goes one scene at a time for the rest of this run",
+                    scenes.len()
+                );
+                failure::report(failures::prepare_unclear(&names));
+                let mut note = format!(
+                    " The driver reported it only after {} scenes had been prepared ({names}), so none is blamed; scenes are prepared one at a time from here, so the next loss names one.",
+                    scenes.len()
+                );
+                note.push_str(&self.prepare_limit_note(was_stopped).unwrap_or_default());
                 return Some(note);
             }
             Blame::Playing { .. } | Blame::Nobody => return None,
@@ -4053,6 +4185,11 @@ impl Running {
             return;
         }
         self.prerender_waiting = false;
+        // One scene at a time after a loss with several suspects (D1115).
+        if self.culprits.one_at_a_time() && self.preparing.busy(self.output_frames, Instant::now())
+        {
+            return;
+        }
         let Some(dir) = self.stack.prerendered.next_queued() else {
             return;
         };
@@ -5158,7 +5295,25 @@ impl Running {
         if !compiling {
             return;
         }
+        // After a loss with several suspects scenes are prepared one at a
+        // time, with a frame and a status read between them (D1115): the
+        // show hands over one, and waits while anything else is being
+        // prepared or has not been read healthy yet.
+        let serial = self.culprits.one_at_a_time();
+        if serial {
+            let own_in_flight = self
+                .stack
+                .show
+                .as_ref()
+                .is_some_and(|show| !show.in_flight_names().is_empty());
+            if self.preparing.busy_besides(Job::Playlist)
+                || (!own_in_flight && self.preparing.busy(self.output_frames, Instant::now()))
+            {
+                return;
+            }
+        }
         let step = self.run_show(|show, env| {
+            show.set_serial(serial);
             let step = show.compile_step(env);
             let in_flight = show.in_flight_names();
             (step, in_flight)
@@ -5166,9 +5321,17 @@ impl Running {
         let Some((step, in_flight)) = step else {
             return;
         };
+        // The fault fires once, when a scene begins, not at each frame it
+        // is in flight.
         for name in &in_flight {
-            self.preparing_faults(name);
+            if !self.preparing.is_under_way(Job::Playlist, name) {
+                self.preparing_faults(name);
+            }
         }
+        let seen = match &step {
+            Step::Finished(done) => self.preparing.is_under_way(Job::Playlist, &done.scene),
+            Step::Waiting | Step::Done => false,
+        };
         let names: Vec<&str> = in_flight.iter().map(String::as_str).collect();
         self.preparing
             .sync(Job::Playlist, &names, self.output_frames, Instant::now());
@@ -5176,7 +5339,9 @@ impl Running {
             self.publish_preparing();
             return;
         };
-        self.preparing_faults(&step.scene);
+        if !seen {
+            self.preparing_faults(&step.scene);
+        }
         self.prep_end(Job::Playlist, &step.scene);
         if let Some(index) = step.library_index {
             let health = match step.failure {
@@ -6198,6 +6363,11 @@ impl Running {
                 return;
             }
             self.thumbnail_waiting = false;
+            if self.culprits.one_at_a_time()
+                && self.preparing.busy(self.output_frames, Instant::now())
+            {
+                return;
+            }
             self.start_thumbnail();
             self.thumbnail_next = prerender::next_step(now, Instant::now());
             return;
@@ -8103,8 +8273,6 @@ impl Running {
                     .loss_is_guilty()
                     .then_some(strobe_gfx::gl::ResetStatus::Guilty),
             );
-        } else if let Some(status) = self.inject_next_frame.take() {
-            self.inject_loss(status);
         }
         if self.faults.thumbnails_due(self.output_frames) {
             self.make_thumbnails();

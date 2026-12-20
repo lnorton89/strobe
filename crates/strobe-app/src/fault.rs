@@ -21,7 +21,7 @@
 //! | `lose-context@60` | After 60 output frames have been presented, the context dies: from then on every `make_current`, on either window, fails with an injected error and the `Gl` is marked lost, as if the driver had reset. A rebuild gives the app a new, working context. |
 //! | `lose-context@60,200` | Two losses, after 60 and after 200 output frames. A bare number after a `lose-context` item adds another frame. |
 //! | `lose-context-guilty@60` | As `lose-context@60`, but the driver says the scene's own work caused the reset (`GL_GUILTY_CONTEXT_RESET`), so the playing scene is quarantined at once and not reloaded into the new context (R-11). Run it twice under one `STROBE_DIAG_DIR` to see the second start not reopen the scene. |
-//! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass, a playlist's precompile, or a scene loaded to play: by hand, at start-up, for a cue or staged, D1113), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Options follow the name after `=`, joined with `+`: `guilty` or `innocent` is what the driver says about the reset (default: it says nothing), and `once` fires only the first time. Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is left alone by background preparation after the first loss and quarantined after the second (D1061). With `=innocent` nobody is blamed, and at the second loss `glow` is left out for the run, whatever is preparing or loading it (D1113). |
+//! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass, a playlist's precompile, or a scene loaded to play: by hand, at start-up, for a cue or staged, D1113), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Options follow the name after `=`, joined with `+`: `guilty` or `innocent` is what the driver says about the reset (default: it says nothing), and `once` fires only the first time, and `late<N>` (`innocent+late3`) has the driver report the loss only after N scenes have been prepared since this one began, when several are prepared before its status is read, as a real reset is seen late (D1115); without it the loss is read right after this scene's own preparation. Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is left alone by background preparation after the first loss and quarantined after the second (D1061). With `=innocent` nobody is blamed, and at the second loss `glow` is left out for the run, whatever is preparing or loading it (D1113). |
 //! | `freeze-preparing:glow` | The frame loop blocks for good, as `freeze@N` does and a reset is taken as confirmed, when `glow` begins to be prepared, so the stall watchdog's restart can be seen naming `glow` and not the scene playing (D1064). First process of a restart chain only. |
 //! | `thumbnails@30` | After 30 output frames the thumbnail pass is queued for every scene without a picture, as the library's "Make thumbnails" button does. Fires once. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
@@ -58,6 +58,9 @@ struct PreparingLoss {
     /// Fires the first time only.
     once: bool,
     fired: bool,
+    /// How many preparations later the loss is read, when several scenes are
+    /// prepared before the driver's status is (`late<N>`, D1115).
+    late: u32,
 }
 
 /// The faults in force.
@@ -200,6 +203,26 @@ impl Faults {
             .find(|loss| loss.scene == name && !(loss.once && loss.fired))?;
         loss.fired = true;
         Some(loss.status)
+    }
+
+    /// Whether any `lose-context-preparing:` item is in force, so the app
+    /// reads the reset status after each preparation as a driver that can
+    /// be asked would (D1115).
+    #[must_use]
+    pub fn has_preparing_loss(&self) -> bool {
+        !self.lose_preparing.is_empty()
+    }
+
+    /// How many preparations after `name`'s own the injected loss is read
+    /// when scenes are prepared several at a time: 1 is at once, right
+    /// after `name`'s own preparation, the way a driver whose status is read
+    /// after each scene reports it (D1115); `late3` is after two more.
+    #[must_use]
+    pub fn lose_after(&self, name: &str) -> u32 {
+        self.lose_preparing
+            .iter()
+            .find(|loss| loss.scene == name)
+            .map_or(1, |loss| loss.late.max(1))
     }
 
     /// Whether the frame loop should freeze for good because `name` begins
@@ -354,15 +377,22 @@ fn preparing_loss(text: &str, item: &str) -> Result<PreparingLoss, String> {
         status: None,
         once: false,
         fired: false,
+        late: 1,
     };
     for option in options.split('+').map(str::trim).filter(|o| !o.is_empty()) {
         match option {
             "guilty" => loss.status = Some(ResetStatus::Guilty),
             "innocent" => loss.status = Some(ResetStatus::Innocent),
             "once" => loss.once = true,
+            late if late.starts_with("late") => {
+                loss.late = late
+                    .trim_start_matches("late")
+                    .parse()
+                    .map_err(|_| format!("`{item}`: `{late}` is not late<N>, N a number"))?;
+            }
             _ => {
                 return Err(format!(
-                    "`{item}`: `{option}` is not guilty, innocent or once"
+                    "`{item}`: `{option}` is not guilty, innocent, once or late<N>"
                 ));
             }
         }
@@ -542,6 +572,20 @@ mod tests {
         assert!(
             Faults::parse("lose-context-preparing:a=sulky").is_err(),
             "an unknown option"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_preparing_loss_can_be_read_late() -> Result<()> {
+        let faults =
+            Faults::parse("lose-context-preparing:a=innocent+late3,lose-context-preparing:b")
+                .map_err(anyhow::Error::msg)?;
+        assert_eq!(faults.lose_after("a"), 3, "late3");
+        assert_eq!(faults.lose_after("b"), 1, "at once by default");
+        assert!(
+            Faults::parse("lose-context-preparing:a=lateX").is_err(),
+            "a number is needed"
         );
         Ok(())
     }

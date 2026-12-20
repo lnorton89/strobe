@@ -848,3 +848,31 @@ Not checked here: a playlist in the same case (unchanged by design), the
 earlier scene's controls on screen (the restore is the Ctrl+Z one, covered by
 its own tests), a lost fallback scene live, and the T480.
 
+## Which scene was it: the suspects since the last healthy read (2026-12-20, LIGHTNING, R-22, D1115, D1116)
+
+Same setup as the D1113 runs (RX 580 native, minimised, synthetic audio, cache
+off, `--no-prerender`, playlist 01, 03, 05, 06 on a timer; the injector on
+03-kaleido-tunnel). "At once" is the loss read right after 03's own step;
+`late3` reads it after two more scenes. Losses are `Output recovered` lines;
+no run stopped.
+
+| Status | At once | Late (`late3`: suspects 03, 05, 06) |
+|---|---|---|
+| `=guilty` | 1; 03 quarantined, cue skipped | 2; the first names nobody ("3 scenes prepared since it was last known to be healthy"), the second names 03 alone and quarantines it |
+| no status | 2; 03 deferred, then left out | 2; the first names nobody, the second names 03 alone and leaves it out |
+| `=innocent` | 2; 03 left out at the second, "the precompile ends here", the show plays | 2; the first names nobody, the second names 03 alone, leaves it out and ends the precompile with the culprit known, so cue 2 costs nothing |
+
+On the RX 580's non-robust native context the status cannot be asked without the
+injector, so the first run of this change, before the injector answered as a
+driver that can be asked, named 01 and 03 together at the first loss and
+03 alone at the second (the same totals). A loss in the middle of a cue
+(`lose-context@900`): "playlist ... loads again from where it was", then
+"resumed the saved position (3.1 s into the cue)". The hand-load case of D1114 again:
+`=guilty` 1 loss and 01 back, no status 2 and 01 back, `=innocent` 01 back after
+each (4 losses over repeated hand requests, no stop), start-up scene black.
+
+Not checked here: the T480, a driver that is late even with one scene at a
+time, the prerender and the thumbnail pass with several suspects (their gates
+are written, not driven), and the warm-up and cue loads when several scenes are
+compiled in one frame (one health read per frame).
+
