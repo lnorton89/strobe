@@ -1,0 +1,8 @@
+{
+  "TITLE": "Probe: JSON number labels",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "A dropdown whose LABELS are JSON numbers, not strings (Q35, S15). If it loads: grey at value / 4 (DEFAULT 2 gives 0.5), magenta for any other value. Note how the labels appear in the dropdown.",
+  "CONTROLS": [
+    { "NAME": "pick", "TYPE": "dropdown", "LABELS": [1, 2, 4], "VALUES": [1, 2, 4], "DEFAULT": 2 }
+  ]
+}

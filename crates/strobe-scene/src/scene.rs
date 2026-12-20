@@ -815,7 +815,7 @@ fn size_fraction(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Result;
+    use anyhow::{Context as _, Result};
 
     #[test]
     fn scene_json_with_a_byte_order_mark_parses() -> Result<()> {
@@ -1128,7 +1128,7 @@ mod tests {
                 "MIN",
             ),
             (
-                r#"{ "NAME": "glow", "TYPE": "dropdown", "LABELS": [1, 2] }"#,
+                r#"{ "NAME": "glow", "TYPE": "dropdown", "LABELS": [true, 2] }"#,
                 "LABELS",
             ),
         ] {
@@ -1142,6 +1142,62 @@ mod tests {
                 "{key}: the error names the control and the key: {message:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_forms_synesthesia_accepts_load_with_a_warning_and_a_bad_string_still_fails() -> Result<()> {
+        // C-13, D1021, Q35 and S15: measured in Synesthesia 1.25.4's GUI with
+        // the probe scenes in tools/syn-probes (the fixtures here).
+        let load = |text: &str| SceneDef::parse(text, "s");
+        // A string MIN is the number; the range is 0 to 1.
+        let min = load(include_str!(
+            "../../../tools/syn-probes/probe_json_min_string.synScene/scene.json"
+        ))?;
+        let level = min.controls.first().context("a control")?;
+        assert_eq!(level.min[0], 0.0, "MIN \"0\" reads as 0");
+        assert_eq!(level.max[0], 1.0, "and MAX is as written");
+        // A toggle's DEFAULT true reads as off.
+        let flag = load(include_str!(
+            "../../../tools/syn-probes/probe_json_default_bool.synScene/scene.json"
+        ))?;
+        assert_eq!(
+            flag.controls.first().context("a control")?.default[0],
+            0.0,
+            "a toggle with DEFAULT true starts off, as in Synesthesia"
+        );
+        // Number labels are shown as option N; VALUES are honoured and
+        // DEFAULT is the index (2 is the third option, value 4).
+        let pick = load(include_str!(
+            "../../../tools/syn-probes/probe_json_labels_numbers.synScene/scene.json"
+        ))?;
+        let pick = pick.controls.first().context("a control")?;
+        assert_eq!(
+            pick.labels,
+            vec!["option 1", "option 2", "option 3"],
+            "number labels read as option N"
+        );
+        assert_eq!(pick.default[0], 2.0, "DEFAULT is a zero-based index");
+        // A pass flag of 1 is true.
+        let pass = load(include_str!(
+            "../../../tools/syn-probes/probe_json_pass_float_int.synScene/scene.json"
+        ))?;
+        assert!(
+            pass.passes.first().context("a pass")?.float,
+            "FLOAT: 1 is true"
+        );
+        let off = load(r#"{ "PASSES": [ { "TARGET": "b", "FLOAT": 0 } ] }"#)?;
+        assert!(
+            !off.passes.first().context("a pass")?.float,
+            "FLOAT: 0 is false"
+        );
+        // Still an error, naming the control: a string that is no number.
+        let bad = load(r#"{ "CONTROLS": [ { "NAME": "glow", "TYPE": "slider", "DEFAULT": "x" } ] }"#);
+        let message = bad.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(
+            message.contains("`glow`") && message.contains("`DEFAULT`"),
+            "DEFAULT \"x\" still fails, naming its control: {message:?}"
+        );
+        Ok(())
     }
 
     #[test]
