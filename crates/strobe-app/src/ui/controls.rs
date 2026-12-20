@@ -396,7 +396,11 @@ pub fn bar(
             }
             ui.data_mut(|d| d.remove::<String>(typing_id));
         } else {
-            if !edit.has_focus() {
+            // Asked for by the memory's own answer, not `has_focus()`: that
+            // one is false whenever the window lacks the OS focus, and the
+            // request then ran every frame and wiped the field's arrow-key
+            // filter, so Right, Up and Down went to the next control (D1091).
+            if edit.ctx.memory(|m| m.focused()) != Some(edit.id) {
                 edit.request_focus();
             }
             ui.data_mut(|d| d.insert_temp(typing_id, text));

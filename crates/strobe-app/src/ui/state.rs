@@ -527,6 +527,13 @@ pub struct UiState {
     /// A cue key a focused widget kept, and when its hint ends (U-13). Not
     /// saved.
     pub swallowed_key: Option<(crate::commands::CommandId, f64)>,
+    /// The widget the hint was shown for: it is said once per focus, not on
+    /// every press while someone nudges a slider with the arrows (D1090).
+    pub swallowed_for: Option<egui::Id>,
+    /// A widget or text field had the keyboard at the end of the last
+    /// frame: an Esc that finds it gone this frame was the one that took it,
+    /// and is not also "close the pane" (D1090). Not saved.
+    pub widget_had_focus: bool,
     /// The library folder name of the scene last loaded, reopened at the
     /// next launch (T480 Task 21).
     pub last_scene: String,
@@ -728,6 +735,8 @@ impl UiState {
             hand_load_asks: prefs.hand_load_asks,
             console_problems_only: false,
             swallowed_key: None,
+            swallowed_for: None,
+            widget_had_focus: false,
             command_palette: super::command_palette::PaletteUi::default(),
             editor: super::editor::EditorUi::default(),
             tag_draft: None,

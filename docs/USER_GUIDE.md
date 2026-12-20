@@ -98,7 +98,7 @@ screen until you ask.
 | Ctrl+F | Search the library |
 | Ctrl+K | The command palette: every command, pane, scene and preset by name |
 | Ctrl+L | Switch between the Library and the live scene's Controls |
-| Esc | Close the top pane |
+| Esc | Does one thing, the innermost: it gives up a typing field or a control that has the keyboard (and clears the library search first), or closes an open list; only with none of those does it close the top pane |
 
 Settings > Shortcuts changes any of them. Tab moves through every control
 in the window, with a ring round the one Enter or Space will press.
