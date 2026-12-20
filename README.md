@@ -11,9 +11,9 @@
 
 [Docs](docs/README.md) · [Getting started](docs/GETTING_STARTED.md) · [User guide](docs/USER_GUIDE.md) · [Building](docs/BUILDING.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
-<img src="docs/images/hero-reel.webp" width="720" alt="A ten-second loop of five Strobe scenes cutting on the bar to a 120 BPM beat: a pulsing green and yellow kaleidoscope tunnel, a neon grid horizon with dancing level bars, flowing rainbow ribbons, green and magenta laser beams in the dark, and a garden of glowing flowers.">
+<img src="docs/images/hero-reel.webp" width="720" alt="A twelve-second loop of six Strobe scenes cutting on the bar to a 120 BPM beat: a black hole with a glowing disc bent over its top, flowing rainbow ribbons, a glowing jellyfish, a paper-cut theatre that folds from night to day, a neon grid horizon with dancing level bars, and coloured ink curling through pale water.">
 
-<sub>Five of the library's 22 scenes, rendered by `strobe-bench --sequence` on an AMD RX 580 through native OpenGL 3.3 at 1280x720 and the bench's synthetic 120 BPM track, cut on the bar. [More scenes](docs/FEATURES.md#scene-library).</sub>
+<sub>Six of the library's 26 scenes, rendered by `strobe-bench --sequence` on an AMD RX 580 through native OpenGL 3.3 at 1280x720 and the bench's synthetic 120 BPM track, cut on the bar. [More scenes](docs/FEATURES.md#scene-library).</sub>
 
 </div>
 
@@ -292,10 +292,17 @@ picture. It is the quickest way to try a shader without installing anything.
 
 ## Scene gallery
 
-Twenty-two original scenes ship in [`scenes/`](scenes/), each a folder you can
-open. The stills below are `strobe-bench` renders at 1920x1080 on an RX 580. The first
+Twenty-six original scenes ship in [`scenes/`](scenes/), each a folder you can
+open. The stills are real renders on an RX 580. Of the numbered library, the first
 ten are a ladder of GPU load; the rest are a script demo, show pieces and scenes
 made for VR.
+
+| Showpieces | |
+|---|---|
+| ![A black hole with a glowing disc bent over its top](docs/images/gallery/26-event-horizon-groove.jpg)<br>**[Event Horizon](scenes/26-event-horizon.synScene/main.glsl)**<br>A black hole with every light ray bent on its way to you. The disc burns brighter with the bass, and the drop fires its jets. | ![A glowing jellyfish with a swarm around it](docs/images/gallery/27-leviathan-drop.jpg)<br>**[Leviathan](scenes/27-leviathan.synScene/main.glsl)**<br>A jellyfish that swims on the kick. The drop sends a pressure wave through the swarm and lights it in turn. |
+| ![Glowing ink curling on black](docs/images/gallery/ink-bloom-drop.jpg)<br>**[Ink Bloom](scenes/25-ink-bloom.synScene/main.glsl)**<br>Ink in clear water, simulated as a fluid. The drop flips the water to black and sets the ink glowing. | ![A paper-cut city on a toy stage](docs/images/gallery/paper-theatre-city.jpg)<br>**[Paper Theatre](scenes/28-paper-theatre.synScene/main.glsl)**<br>A toy theatre of cut card. The set folds flat and pops up again as a forest, a city, a sea or a desert. |
+
+The rest of the library:
 
 | | | |
 |---|---|---|
@@ -670,7 +677,7 @@ Synesthesia column:
 **Where Synesthesia is ahead.** It is a shipped commercial product with support, and
 Strobe is still for testing. It runs on macOS, and ships 80 to 100 or more scenes with
 a marketplace of free and paid ones (its pages give both figures), where Strobe ships
-22 and has no marketplace. Its editor has a debugger, autocomplete and a built-in
+26 and has no marketplace. Its editor has a debugger, autocomplete and a built-in
 Lygia library. It is the reference for the meta controls, and Strobe's are rated
 Degraded against them: of 17 scenes compared with its thumbnails, 3 drew the same, 8
 close and 5 different ([COMPATIBILITY.md](docs/COMPATIBILITY.md)). Its scenes stay

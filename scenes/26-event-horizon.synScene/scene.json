@@ -1,0 +1,174 @@
+{
+  "TITLE": "Event Horizon",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "A black hole fills the frame. Every pixel is a ray of light bent by the hole's gravity, so the far side of a thin, hot accretion disc arches over the top and its underside hugs the shadow below, a razor photon ring marks the edge of a shadow that is truly black, and the starfield stretches into arcs and slides round it as the camera drifts. The approaching side of the disc is brighter. Bass thickens and stirs the disc, kicks send a bright clump round it, highs flicker the stars. On a drop (the bang, or a big jump in bass) the disc flares, a shockwave ripples through the lensed sky and the jets light.",
+  "PASSES": [
+    {
+      "TARGET": "clock",
+      "WIDTH": 2,
+      "HEIGHT": 1,
+      "FLOAT": true,
+      "DOUBLE_BUFFER": true,
+      "WRAP": "clamp",
+      "FILTER": "nearest",
+      "FULL_PRECISION": true
+    }
+  ],
+  "CONTROLS": [
+    {
+      "NAME": "speed",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 3,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Pace of the swirling disc and the camera drift. At zero everything holds still.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "drift",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How far the camera wanders: the hole slides in the frame and the stars slide round it. At zero the camera is fixed.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "size",
+      "TYPE": "slider smooth",
+      "MIN": 0.7,
+      "MAX": 1.5,
+      "DEFAULT": 1.1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How large the black hole is in the frame.",
+      "UI_GROUP": "camera"
+    },
+    {
+      "NAME": "tilt",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 1,
+      "DEFAULT": 0.5,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Viewing angle. Low looks along the disc, high opens it into an ellipse.",
+      "UI_GROUP": "camera"
+    },
+    {
+      "NAME": "palette",
+      "TYPE": "dropdown",
+      "LABELS": [
+        "ember",
+        "azure",
+        "molten gold",
+        "rose",
+        "toxic"
+      ],
+      "VALUES": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "DEFAULT": 0,
+      "DESCRIPTION": "Colour of the disc's heat.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "disc",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 1.6,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Brightness of the accretion disc. At zero only the ring and the stars remain.",
+      "UI_GROUP": "disc"
+    },
+    {
+      "NAME": "jets",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How brightly the jets light on a drop. At zero they never show.",
+      "UI_GROUP": "disc"
+    },
+    {
+      "NAME": "stars",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Brightness of the star field.",
+      "UI_GROUP": "sky"
+    },
+    {
+      "NAME": "nebula",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Faint dust in the sky that shows the lensing between the stars.",
+      "UI_GROUP": "sky"
+    },
+    {
+      "NAME": "bang",
+      "TYPE": "bang counter smooth",
+      "PARAMS": 0.04,
+      "DESCRIPTION": "The drop: the disc flares, a shockwave runs through the lensed sky and the jets light.",
+      "UI_GROUP": "audio"
+    },
+    {
+      "NAME": "brightness",
+      "TYPE": "slider smooth",
+      "MIN": 0.4,
+      "MAX": 1.6,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Overall brightness.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "quality",
+      "TYPE": "dropdown",
+      "LABELS": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "VALUES": [
+        0,
+        1,
+        2
+      ],
+      "DEFAULT": 2,
+      "DESCRIPTION": "Low bends light in 8 coarse steps and draws fewer stars; for slow GPUs.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "reactivity",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How strongly the music moves everything. At zero the scene ignores it.",
+      "UI_GROUP": "audio"
+    }
+  ],
+  "TAGS": [
+    "3d",
+    "space",
+    "black-hole",
+    "audio-reactive",
+    "dark",
+    "showpiece"
+  ]
+}

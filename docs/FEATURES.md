@@ -108,7 +108,7 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 
 ## Scene library
 
-`scenes/` holds twenty-two original scenes, tagged:
+`scenes/` holds twenty-six original scenes, tagged:
 - **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
   through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
   a raymarched cathedral and volumetric clouds.
@@ -121,6 +121,9 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 - **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
   the headset modes described in [`VR.md`](VR.md) (they play on a
   flat screen too).
+- **Showpieces:** `26-event-horizon` (a black hole whose light is bent by a
+  per-pixel ray integration) and `27-leviathan` (a bioluminescent jellyfish
+  that swims on the kick).
 - **`25-ink-bloom`** is coloured ink in clear water shot like a macro photograph:
   a vorticity simulation in buffer passes, pale or black grounds, and a drop that
   sets off five plumes and turns the palette over.
@@ -130,7 +133,7 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 
 ![Twelve of Strobe's own scenes, rendered by strobe-bench](images/hero-scenes.jpg)
 
-*Twelve of the 22 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
+*Twelve of the 26 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
 
 ![The scene library](images/contact-sheet.png)
 
