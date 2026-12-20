@@ -1382,6 +1382,72 @@ frame) and once with everything uploaded in `finish`.
   whole. This CPU decodes a 4096-square JPEG far faster than the T480 (100 to
   300 ms there), so the decode share is owed on the T480 (G-10).
 
+## 2026-12-19: no frame over one budget while a 4096-square picture loads, RX 580 (LIGHTNING), G-10
+
+Follow-up to the entry above, whose staged path had a longest frame of about
+40 ms (native) and 32 ms (ANGLE D3D11), over two budgets at 60 Hz.
+
+**Which part it was.** A temporary timer round each step with a `glFinish`
+(so the GPU's share shows), native, at 8 MiB a frame: the texture's storage
+call with no data took 20 microseconds (the driver defers the memory), each
+8 MiB band took 20 to 80 ms, and the single `glGenerateMipmap` after the last
+band took 60 to 90 ms. ANGLE: bands 4 to 19 ms, the mipmap call 25 to 58 ms.
+So it was the mip call and the size of a band, not the allocation. (The
+RX 580 was shared while this was taken; the order of the parts held across
+runs, the figures moved.)
+
+**The fix.** The mip chain is cut on the decoding thread (a 2x2 box filter
+per level, `halve`), the texture is allocated with storage for every level
+(`Gl::texture_2d_mipped`) and each level goes up in bands
+(`Gl::upload_level_rows`), level by level, so `glGenerateMipmap` is gone from
+a scene's pictures. `PICTURE_UPLOAD_BUDGET` goes from 8 MiB to 1 MiB: the
+picture and its chain go up in about 100 frames, 1.7 s at 60 Hz. At 2 MiB
+the longest frame was 11 to 17 ms and one run in three went over a budget;
+at 0.5 MiB it was no better and the load took twice as long.
+
+`strobe-bench --picture-load --size 1920x1080`, three runs each:
+
+| Backend | Upload | Longest frame before | Longest frame after | Frames over 16.7 ms after |
+|---|---|---:|---:|---:|
+| Native | In bands (the app) | 37.5 to 40.5 ms | 13.1 to 13.7 ms | 0, 0, 0 |
+| ANGLE D3D11 | In bands (the app) | 31.5 ms | 7.3 to 9.0 ms | 0, 0, 0 |
+
+Median frame while loading is 0.9 to 1.0 ms against a steady 0.3 to 0.6.
+Everything uploaded at once in `finish` (what a host that never stages does,
+and what a synchronous `ScenePlayer::new` does) still takes one frame of
+about 250 to 275 ms native and 17 to 34 ms ANGLE: the bytes are the same, the
+frame is one. The T480's figure is owed (the decode share and a slower
+upload both bite harder there). `a_staged_picture_carries_its_whole_mip_chain`
+(`strobe-gfx/tests/render.rs`) checks a 64x32 picture staged in 3-row bands has
+its 1x1 level equal to the picture's average; it skips where the machine has
+no headless GL, and the same check was made by hand through the bench on
+native and ANGLE here.
+
+**T480 (UHD 620), supplied by its session, master d482184f, `--picture-load`
+at 640x360, with the 8 MiB bands and `glGenerateMipmap`** (before this fix):
+
+| Backend | Upload | Worst frame | Long frames | Frames loading |
+|---|---|---:|---:|---:|
+| Native | In bands | 47.29 ms | 8 | 21 |
+| Native | All in `finish` | 33.42 ms | 1 | 14 |
+| ANGLE D3D11 | In bands | 22.98 ms | 8 | n/a |
+| ANGLE D3D11 | All in `finish` | 28.05 ms | 1 | n/a |
+
+On native Intel the banded path was worse than the whole upload (47 against
+33 ms), the same cause as on the RX 580: the bands were too big and the mip
+call too long for one frame. The 1 MiB bands and CPU-cut mips were
+**not run on the T480**; the worst frame there must come in under one budget
+(16.7 ms), and that run is owed (G-10 stays open until it is made).
+
+**Scene 19 on the T480 after #294** (half-resolution nebula, supplied by its
+session): 27.02 -> 15.58 ms at 720p and 59.94 -> 34.39 ms at 1080p. 07 and 10 are
+unchanged at their defaults.
+
+`strobe-bench --set <name>=<value>` (repeatable; a dropdown takes its option
+index) overrides scene controls for a run, so the lowest settings can be
+timed: `--filter 10- --set steps=0 --set light_taps=0` is scene 10 at its
+cheapest.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and

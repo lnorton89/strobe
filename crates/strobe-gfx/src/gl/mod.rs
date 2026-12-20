@@ -1357,7 +1357,7 @@ impl Gl {
         self.bind_texture(glow::TEXTURE_2D, Some(raw));
         let (internal, fmt, ty) = format.raw();
         self.unpack_tightly();
-        self.tex_image_2d(width, height, internal, fmt, ty, data);
+        self.tex_image_2d(0, [width, height], (internal, fmt, ty), data);
         self.apply_sampling(glow::TEXTURE_2D, sampling);
         Ok(texture)
     }
@@ -1527,7 +1527,7 @@ impl Gl {
                 }
             }
         } else {
-            self.tex_sub_image_2d(0, texture.width, texture.height, fmt, ty, data);
+            self.tex_sub_image_2d((0, 0), [texture.width, texture.height], (fmt, ty), data);
         }
         Ok(())
     }
@@ -1558,7 +1558,67 @@ impl Gl {
         self.bind_texture(texture.target, Some(texture.raw));
         let (_, fmt, ty) = texture.format.raw();
         self.unpack_tightly();
-        self.tex_sub_image_2d(first, texture.width, rows, fmt, ty, data);
+        self.tex_sub_image_2d((0, first), [texture.width, rows], (fmt, ty), data);
+        Ok(())
+    }
+
+    /// How many mip levels a `width` x `height` texture has, down to 1x1.
+    pub fn mip_level_count(width: i32, height: i32) -> u32 {
+        width.max(height).max(1).ilog2() + 1
+    }
+
+    /// Allocates a 2D texture with storage for its whole mip chain and no
+    /// pixels, for a picture that will send each level in bands (G-10): a
+    /// texture whose levels all hold data is complete without
+    /// `glGenerateMipmap`, whose one call costs a frame.
+    pub fn texture_2d_mipped(
+        &self,
+        width: i32,
+        height: i32,
+        format: Format,
+        sampling: Sampling,
+    ) -> Result<Texture, String> {
+        let texture = self.texture_2d(width, height, format, sampling, None)?;
+        let (internal, fmt, ty) = format.raw();
+        self.bind_texture(glow::TEXTURE_2D, Some(texture.raw));
+        self.unpack_tightly();
+        for level in 1..Self::mip_level_count(width, height) {
+            let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+            self.tex_image_2d(level as i32, [w, h], (internal, fmt, ty), None);
+        }
+        Ok(texture)
+    }
+
+    /// Sends `rows` rows of mip `level` of a texture made by
+    /// [`Self::texture_2d_mipped`], from row `first`.
+    pub fn upload_level_rows(
+        &self,
+        texture: &Texture,
+        level: u32,
+        first: i32,
+        rows: i32,
+        data: &[u8],
+    ) -> Result<(), String> {
+        if texture.target != glow::TEXTURE_2D {
+            return Err("only a 2D texture takes a band of rows".to_string());
+        }
+        let width = (texture.width >> level).max(1);
+        let height = (texture.height >> level).max(1);
+        let in_range = first >= 0 && rows > 0 && first.checked_add(rows) <= Some(height);
+        let expected = byte_len(width, rows, texture.format.bytes_per_texel());
+        if !in_range || expected != Some(data.len()) {
+            return Err(format!(
+                "a band of {rows} rows from {first} with {} bytes does not fit level {level} \
+                 ({width}x{height}) of a {}x{} texture",
+                data.len(),
+                texture.width,
+                texture.height
+            ));
+        }
+        self.bind_texture(texture.target, Some(texture.raw));
+        let (_, fmt, ty) = texture.format.raw();
+        self.unpack_tightly();
+        self.tex_sub_image_2d((level as i32, first), [width, rows], (fmt, ty), data);
         Ok(())
     }
 
@@ -1608,11 +1668,9 @@ impl Gl {
 
     fn tex_image_2d(
         &self,
-        width: i32,
-        height: i32,
-        internal: i32,
-        fmt: u32,
-        ty: u32,
+        level: i32,
+        [width, height]: [i32; 2],
+        (internal, fmt, ty): (i32, u32, u32),
         data: Option<&[u8]>,
     ) {
         // SAFETY: current-context invariant; when `data` is Some its length
@@ -1624,7 +1682,7 @@ impl Gl {
         unsafe {
             self.raw.tex_image_2d(
                 glow::TEXTURE_2D,
-                0,
+                level,
                 internal,
                 width,
                 height,
@@ -1652,14 +1710,20 @@ impl Gl {
         }
     }
 
-    fn tex_sub_image_2d(&self, y: i32, width: i32, height: i32, fmt: u32, ty: u32, data: &[u8]) {
+    fn tex_sub_image_2d(
+        &self,
+        (level, y): (i32, i32),
+        [width, height]: [i32; 2],
+        (fmt, ty): (u32, u32),
+        data: &[u8],
+    ) {
         // SAFETY: as tex_image_2d; the caller checked the slice covers the
         // whole width * height region of this format, and that the region
         // lies inside the texture from row `y`.
         unsafe {
             self.raw.tex_sub_image_2d(
                 glow::TEXTURE_2D,
-                0,
+                level,
                 0,
                 y,
                 width,

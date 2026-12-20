@@ -155,6 +155,13 @@ struct Cli {
     /// comparing a scene's look with Synesthesia's (S9).
     #[arg(long)]
     meta: Option<String>,
+    /// Override a scene control for the run, as `name=value` in the
+    /// control's own units (a dropdown takes its option index, a colour three
+    /// values joined by `:`). Repeatable: `--set steps=0 --set light_taps=0`
+    /// times scene 10 at its cheapest. A scene without that control is
+    /// left alone, with a warning. Timings and frames both use the value.
+    #[arg(long = "set", value_name = "NAME=VALUE", value_parser = parse_set)]
+    sets: Vec<(String, Vec<f32>)>,
     /// Output folder.
     #[arg(long, default_value = "target/bench")]
     out: PathBuf,
@@ -562,6 +569,41 @@ fn is_black(image: &image::RgbaImage) -> bool {
 
 /// `--scales`: fractions of the size, each in `0.05..=1` (a scale above 1
 /// is a bigger `--size`).
+/// One `--set name=value`: the control's name and its value or values.
+fn parse_set(text: &str) -> Result<(String, Vec<f32>), String> {
+    let (name, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("--set: `{text}` is not name=value"))?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(format!("--set: `{text}` has no control name"));
+    }
+    let values = value
+        .split(':')
+        .map(|part| {
+            part.trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| format!("--set: `{}` is not a number in `{text}`", part.trim()))
+        })
+        .collect::<Result<Vec<f32>, String>>()?;
+    Ok((name.to_string(), values))
+}
+
+/// Writes each `--set` into `controls`, and returns the names this scene has
+/// no control for.
+fn apply_sets(controls: &mut ControlBank, sets: &[(String, Vec<f32>)]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (name, values) in sets {
+        match controls.find(name) {
+            Some(index) => controls.set(index, None, values),
+            None => missing.push(name.clone()),
+        }
+    }
+    missing
+}
+
 fn parse_scales(text: &str) -> Result<Vec<f32>> {
     // `split` yields at least one part, and an empty one fails to parse,
     // so the result is never empty.
@@ -710,6 +752,9 @@ fn bench_scene(
         Ok(controls) => controls,
         Err(error) => return failed(error.to_string()),
     };
+    for name in apply_sets(&mut controls, &cli.sets) {
+        eprintln!("warning: {}: no control `{name}` to --set", scene.def.title);
+    }
     let transitions: Vec<f32> = scene
         .def
         .transition_uniforms
@@ -1074,6 +1119,43 @@ mod tests {
         assert!(
             verdict(&dead, &[]).is_err(),
             "a scene frame that is black still fails"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn set_overrides_a_control_and_names_the_ones_a_scene_lacks() -> Result<()> {
+        use strobe_scene::scene::SceneDef;
+        let def = SceneDef::parse(
+            r#"{ "CONTROLS": [
+                { "NAME": "steps", "TYPE": "dropdown", "LABELS": ["low", "high"], "VALUES": [32, 80], "DEFAULT": 1 },
+                { "NAME": "speed", "TYPE": "slider", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0 }
+            ] }"#,
+            "set",
+        )?;
+        let mut controls = ControlBank::new(def.controls.clone())?;
+        let sets = [
+            parse_set("steps=0").map_err(|e| anyhow!(e))?,
+            parse_set("speed=9").map_err(|e| anyhow!(e))?,
+            parse_set("nope=1").map_err(|e| anyhow!(e))?,
+        ];
+        let missing = apply_sets(&mut controls, &sets);
+        assert_eq!(missing, ["nope"], "only the unknown control is reported");
+        let target = |name: &str| {
+            controls
+                .find(name)
+                .and_then(|i| controls.target(i))
+                .and_then(|v| v.first().copied())
+        };
+        assert_eq!(target("steps"), Some(0.0), "the dropdown took its index");
+        assert_eq!(target("speed"), Some(3.0), "a slider clamps to its range");
+        assert!(parse_set("steps").is_err(), "no value");
+        assert!(parse_set("=1").is_err(), "no name");
+        assert!(parse_set("a=x").is_err(), "not a number");
+        assert_eq!(
+            parse_set("c=1:0:0.5").map_err(|e| anyhow!(e))?.1.len(),
+            3,
+            "a colour"
         );
         Ok(())
     }

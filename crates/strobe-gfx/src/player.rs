@@ -1939,9 +1939,11 @@ struct Fragment<'a> {
 type BuiltTargets = ([Target; 2], Vec<PassState>, Option<FinalPassReader>);
 
 /// How many bytes of pictures a host sends to the GPU in one frame while a
-/// scene loads (G-10): 8 MiB, so a 4096-square picture goes up in eight
-/// frames instead of one stall.
-pub const PICTURE_UPLOAD_BUDGET: usize = 8 << 20;
+/// scene loads (G-10): 1 MiB, so a 4096-square picture and its mip chain go
+/// up in about a hundred frames instead of one stall. On the RX 580 an 8 MiB
+/// band cost up to 38 ms and the one `glGenerateMipmap` 60 to 90 ms; at 1 MiB
+/// with the mips cut on the decoding thread no frame took over 15 ms.
+pub const PICTURE_UPLOAD_BUDGET: usize = 1 << 20;
 
 /// A scene whose programs the driver is still compiling (D555), from
 /// [`ScenePlayer::begin`]. Holds everything the build needs to finish;
@@ -1972,8 +1974,64 @@ pub struct PendingPlayer {
 /// so it crosses from the decoder thread to the render thread, which only
 /// uploads it (G-10).
 struct Pictures {
-    images: Vec<Result<image::RgbaImage, String>>,
+    images: Vec<Result<DecodedImage, String>>,
     cubemaps: Vec<Result<assets::CubeFaces, String>>,
+}
+
+/// A decoded picture and, for a mipmapped one, its smaller levels, made on
+/// the decoding thread so the render thread only sends them (G-10).
+struct DecodedImage {
+    base: image::RgbaImage,
+    /// Levels 1 and up, each half the one before (down to 1x1).
+    mips: Vec<image::RgbaImage>,
+}
+
+/// The picture at half its size (at least 1x1) by averaging each 2x2 block,
+/// reading the edge texel again where a side is odd, as the GPU's
+/// `glGenerateMipmap` does for the sizes a picture usually has.
+fn halve(src: &image::RgbaImage) -> image::RgbaImage {
+    let (sw, sh) = src.dimensions();
+    let (dw, dh) = ((sw / 2).max(1), (sh / 2).max(1));
+    let raw = src.as_raw();
+    let mut out = image::RgbaImage::new(dw, dh);
+    let texel = |x: u32, y: u32, c: usize| -> u32 {
+        let index = (y.min(sh - 1) as usize * sw as usize + x.min(sw - 1) as usize) * 4 + c;
+        raw.get(index).copied().map_or(0, u32::from)
+    };
+    for (x, y, pixel) in out.enumerate_pixels_mut() {
+        for c in 0..4 {
+            let sum = texel(2 * x, 2 * y, c)
+                + texel(2 * x + 1, 2 * y, c)
+                + texel(2 * x, 2 * y + 1, c)
+                + texel(2 * x + 1, 2 * y + 1, c);
+            pixel.0[c] = ((sum + 2) / 4) as u8;
+        }
+    }
+    out
+}
+
+/// The levels 1 and up of `base`, each half the one before, down to 1x1.
+fn mip_chain(base: &image::RgbaImage) -> Vec<image::RgbaImage> {
+    let mut mips: Vec<image::RgbaImage> = Vec::new();
+    loop {
+        let last = mips.last().unwrap_or(base);
+        if last.width() <= 1 && last.height() <= 1 {
+            break;
+        }
+        let next = halve(last);
+        mips.push(next);
+    }
+    mips
+}
+
+/// A picture with its whole mip chain when `mipmapped`.
+fn with_mips(base: image::RgbaImage, mipmapped: bool) -> DecodedImage {
+    let mips = if mipmapped {
+        mip_chain(&base)
+    } else {
+        Vec::new()
+    };
+    DecodedImage { base, mips }
 }
 
 /// The pictures between decode and a finished player (G-10).
@@ -1987,8 +2045,11 @@ struct Staged {
 enum StagedImage {
     /// Pixels, the texture made for them, and the rows already sent.
     Uploading {
-        pixels: image::RgbaImage,
+        pixels: DecodedImage,
         texture: Option<Texture>,
+        /// The mip level being sent (0 is the picture itself).
+        level: u32,
+        /// Rows of that level already sent.
         rows_done: u32,
     },
     Done(Texture),
@@ -2002,7 +2063,10 @@ fn decode_pictures(dir: &Path, def: &SceneDef) -> Pictures {
         images: def
             .images
             .iter()
-            .map(|image| decode_image(&dir.join(&image.path), image))
+            .map(|image| {
+                decode_image(&dir.join(&image.path), image)
+                    .map(|base| with_mips(base, image.filter == Filter::Mipmap))
+            })
             .collect(),
         cubemaps: def
             .cubemaps
@@ -2090,6 +2154,7 @@ impl PendingPlayer {
                         Ok(pixels) => StagedImage::Uploading {
                             pixels,
                             texture: None,
+                            level: 0,
                             rows_done: 0,
                         },
                         Err(message) => StagedImage::Failed(message),
@@ -2106,6 +2171,7 @@ impl PendingPlayer {
             let StagedImage::Uploading {
                 pixels,
                 texture,
+                level,
                 rows_done,
             } = slot
             else {
@@ -2114,13 +2180,19 @@ impl PendingPlayer {
             if left == 0 {
                 return false;
             }
-            let (width, height) = pixels.dimensions();
+            let (width, height) = pixels.base.dimensions();
             let sampling = sampling_for(def.wrap, def.filter);
             let target = match texture {
                 Some(texture) => texture,
                 None => {
-                    match gl.texture_2d(width as i32, height as i32, Format::Rgba8, sampling, None)
-                    {
+                    // The whole chain's storage is made here, with no pixels:
+                    // a driver defers the memory to the first band.
+                    let made = if pixels.mips.is_empty() {
+                        gl.texture_2d(width as i32, height as i32, Format::Rgba8, sampling, None)
+                    } else {
+                        gl.texture_2d_mipped(width as i32, height as i32, Format::Rgba8, sampling)
+                    };
+                    match made {
                         Ok(made) => texture.insert(made),
                         Err(message) => {
                             *slot = StagedImage::Failed(message);
@@ -2129,34 +2201,51 @@ impl PendingPlayer {
                     }
                 }
             };
-            let row_bytes = (width as usize * 4).max(1);
-            let raw = pixels.as_raw();
-            while *rows_done < height && left > 0 {
-                let rows = ((left / row_bytes).max(1) as u32).min(height - *rows_done);
+            let mut failed = false;
+            // Each level goes up in bands of rows under the budget, one
+            // after the other: no call (and no `glGenerateMipmap`) is more
+            // than a band's work.
+            loop {
+                let current = match *level {
+                    0 => Some(&pixels.base),
+                    n => pixels.mips.get(n as usize - 1),
+                };
+                let Some(current) = current else {
+                    break;
+                };
+                let (level_width, level_height) = current.dimensions();
+                if *rows_done >= level_height {
+                    *level += 1;
+                    *rows_done = 0;
+                    continue;
+                }
+                if left == 0 {
+                    break;
+                }
+                let row_bytes = (level_width as usize * 4).max(1);
+                let rows = ((left / row_bytes).max(1) as u32).min(level_height - *rows_done);
                 let from = *rows_done as usize * row_bytes;
                 let to = from + rows as usize * row_bytes;
-                let sent = raw
+                let sent = current
+                    .as_raw()
                     .get(from..to)
                     .ok_or_else(|| "a picture's rows ran past its pixels".to_string())
-                    .and_then(|band| gl.upload_rows(target, *rows_done as i32, rows as i32, band));
+                    .and_then(|band| {
+                        gl.upload_level_rows(target, *level, *rows_done as i32, rows as i32, band)
+                    });
                 if let Err(message) = sent {
-                    *rows_done = height + 1;
-                    left = 0;
                     log::warn!("a scene picture would not upload: {message}");
+                    failed = true;
                     break;
                 }
                 *rows_done += rows;
                 left = left.saturating_sub(rows as usize * row_bytes);
             }
-            if *rows_done > height {
+            let finished = *level as usize > pixels.mips.len();
+            if failed {
                 *slot = StagedImage::Failed("the picture would not upload".to_string());
-            } else if *rows_done == height {
-                if def.filter == Filter::Mipmap {
-                    gl.generate_mipmaps(target);
-                }
-                if let Some(done) = texture.take() {
-                    *slot = StagedImage::Done(done);
-                }
+            } else if finished && let Some(done) = texture.take() {
+                *slot = StagedImage::Done(done);
             }
         }
         !staged
@@ -2520,17 +2609,32 @@ fn upload_rgba(
 ) -> Result<Texture, PlayerError> {
     let (w, h) = decoded.dimensions();
     let sampling = sampling_for(def.wrap, def.filter);
+    if def.filter != Filter::Mipmap {
+        return gl
+            .texture_2d(
+                w as i32,
+                h as i32,
+                Format::Rgba8,
+                sampling,
+                Some(decoded.as_raw()),
+            )
+            .map_err(PlayerError::Resource);
+    }
+    // The same chain the staged path sends, cut the same way, so a picture
+    // looks alike whichever way it arrived (the page's and the folder's).
+    let mips = mip_chain(decoded);
     let texture = gl
-        .texture_2d(
-            w as i32,
-            h as i32,
-            Format::Rgba8,
-            sampling,
-            Some(decoded.as_raw()),
+        .texture_2d_mipped(w as i32, h as i32, Format::Rgba8, sampling)
+        .map_err(PlayerError::Resource)?;
+    for (level, image) in std::iter::once(decoded).chain(&mips).enumerate() {
+        gl.upload_level_rows(
+            &texture,
+            level as u32,
+            0,
+            image.height() as i32,
+            image.as_raw(),
         )
         .map_err(PlayerError::Resource)?;
-    if def.filter == Filter::Mipmap {
-        gl.generate_mipmaps(&texture);
     }
     Ok(texture)
 }
