@@ -1,9 +1,11 @@
 # Strobe user guide
 
+[↑ Docs index](README.md)
+
 This is for someone running Strobe, not building it. You do not need Rust
 or a compiler. Everything here applies to the Windows release; the
 command-line flags work the same on Linux, where there is no download yet and
-you build Strobe from source (README, "Linux"; settings and logs are in
+you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and logs are in
 `~/.local/share/strobe`). For logs in depth, see
 [DEBUGGING.md](DEBUGGING.md).
 
@@ -22,7 +24,7 @@ you build Strobe from source (README, "Linux"; settings and logs are in
    | `libEGL.dll`, `libGLESv2.dll`, `d3dcompiler_47.dll` | ANGLE: OpenGL ES on Direct3D 11, for machines whose OpenGL driver is broken. These are built from Google's ANGLE source at a pinned commit, are checked against pinned hashes when the release is built, and are covered by `LICENSE.angle.txt` beside them. Keep them next to `strobe.exe`. |
    | `vulkan-1.dll` | The Vulkan loader built with the same ANGLE, for `--gl angle-vulkan`. |
    | `SpoutLibrary.dll` | Spout's library, for sharing the picture with other programs and showing their senders (see *The output*), with its licence in `LICENSE.spout.txt`. |
-   | `scenes\` | The twenty-two scenes that ship with Strobe (five of them made for VR, see *The output*). |
+   | `scenes\` | The twenty-six scenes that ship with Strobe (five of them made for VR, see *The output*). |
    | `README.md`, `LICENSE` | The project and its licence: MIT with the Commons Clause, which lets you run Strobe for pay but not sell Strobe itself. |
    | `THIRD_PARTY.md`, `THIRD-PARTY-NOTICES.txt` | The contributors and every crate in `strobe.exe` with its licence, and those licences' full texts. |
 
@@ -32,8 +34,8 @@ you build Strobe from source (README, "Linux"; settings and logs are in
 3. Double-click `strobe.exe`. Windows SmartScreen may warn about an
    unrecognised app the first time: choose *More info*, then *Run anyway*.
 
-**What the machine needs:** a GPU with OpenGL 3.3 (a 2012 Intel HD 4000 or
-newer) or, failing that, Direct3D 11. Strobe picks one by itself; see
+**What the machine needs:** a GPU with OpenGL 3.3 or, failing that,
+Direct3D 11. Strobe picks one by itself; see
 *Graphics* below.
 
 ## First run
@@ -132,7 +134,7 @@ until you change it, it follows Windows' *Show animations in Windows*.
   more folders of scenes after your library's own, where they are:
   nothing is copied, and editing one of their scenes changes it there.
   `user-scenes` is on the list to begin with. Each folder is searched
-  through its subfolders too, so `user-scenes\jaja` lists its scenes
+  through its subfolders too, so `user-scenes\club` lists its scenes
   without being added on its own (D546). Type a folder (or *Browse...*)
   and *Add*; *Remove* stops listing one and leaves its scenes alone. Each
   folder shows how many scenes it lists, subfolders included, or that it
@@ -364,8 +366,9 @@ repository) shows the format.
   card says where each setting comes from: *Overridden* on the cue,
   *Inherited* (from the section or the playlist), or *Mixed* when the
   selected cues differ. *Inherit* hands a field back to what it inherits.
-  Ctrl-click several cues to change them together; a mixed field writes
-  only what you type. Drag a scene from Library onto a cue to add it after.
+  Ctrl-click several cues to change them together, Shift-click to take
+  the run from the selected cue to the one you click, or press Ctrl+A
+  over the list for every cue; a mixed field writes only what you type. Drag a scene from Library onto a cue to add it after.
 - **Paste a Shadertoy link** (Ctrl+V with the pointer over the cue list)
   to import that shader as a new cue after the selected one.
 - A cue can also end on the music: `advance = "audio-drop"`,
@@ -633,7 +636,7 @@ strobe --remote --allow-desktop-control --remote-trust "C:\Users\you\venue.trust
 **Windows Firewall, before the first unattended start.** The first time
 Strobe listens on the network, Windows asks whether to allow it. On a machine
 with no one at the screen nobody answers, and Windows quietly adds **Block**
-rules for `strobe.exe`, so the laptop cannot connect. Seen on the JaJa mini PC.
+rules for `strobe.exe`, so the laptop cannot connect. Seen on a Ryzen 3 3200U mini PC.
 Do one of these once, as an administrator, before the show:
 
 ```text
@@ -885,7 +888,10 @@ Strobe tries the GPU's OpenGL driver first and falls back to ANGLE
   its other backends. If ANGLE cannot start on the one asked for, Strobe
   says so and does not quietly use another;
 - `strobe.exe --diagnose` writes a report of the machine, GPU, driver and
-  audio devices, and names the ANGLE it loaded, for a bug report.
+  audio devices, and names the ANGLE it loaded, for a bug report;
+- `strobe.exe --check-for-updates` asks GitHub once whether a newer release
+  exists and prints one line. Strobe never checks by itself: nothing at
+  launch, nothing in the background.
 
 To run with a flag, make a shortcut to `strobe.exe` and add the flag at
 the end of its *Target*.
@@ -950,7 +956,10 @@ release zip's `THIRD-PARTY-NOTICES.txt` has every licence's full text.
 
 ## Where to read more
 
-- [README.md](../README.md): what Strobe is, and building it from source.
+- [GETTING_STARTED.md](GETTING_STARTED.md): what Strobe is and the words it uses.
+- [BUILDING.md](BUILDING.md): building it from source, Linux, Nix and WSL2.
+- [FEATURES.md](FEATURES.md): everything it does, and the scene library.
+- [README.md](../README.md): the project at a glance.
 - [DEBUGGING.md](DEBUGGING.md): logs, `STROBE_LOG`, GL debug output, crash
   symbolication.
 - [ROADMAP.md](ROADMAP.md): what is built and what is next.

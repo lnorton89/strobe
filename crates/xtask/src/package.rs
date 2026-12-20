@@ -1030,7 +1030,7 @@ fn imports(exe: &Path) -> Result<Vec<String>> {
 /// the crash handler link. Anything else must ship in the package or be a
 /// documented prerequisite.
 fn is_windows_dll(name: &str) -> bool {
-    const SYSTEM: [&str; 32] = [
+    const SYSTEM: [&str; 33] = [
         "combase.dll",
         "mmdevapi.dll",
         "kernel32.dll",
@@ -1051,6 +1051,7 @@ fn is_windows_dll(name: &str) -> bool {
         "userenv.dll",
         "dwmapi.dll",
         "uxtheme.dll",
+        "uiautomationcore.dll",
         "imm32.dll",
         "winmm.dll",
         "opengl32.dll",

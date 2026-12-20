@@ -1,5 +1,7 @@
 # Architecture
 
+[↑ Docs index](README.md)
+
 ![How Strobe makes a frame: scene folders, show control and audio feed one event-loop thread that owns the GPU; it compiles scenes before they play, then each frame drains input, ticks the playlist clock, advances and renders the scenes, and mixes them for the output and control windows](images/architecture.svg)
 
 The diagram is [`images/architecture.svg`](images/architecture.svg), drawn by
@@ -8,6 +10,92 @@ frame" below is the step-by-step version, with the code that does each step.
 
 This document covers how Strobe is put together and why the boundaries
 sit where they do. For *what's built so far*, see [ROADMAP.md](ROADMAP.md).
+
+## Overview
+
+A Cargo workspace of twenty crates. The rules that matter:
+- **Only the app knows about everything.**
+- **Only `strobe-gfx` touches the GPU.**
+- **Everything that can be tested without a GPU is.**
+
+### Crate guide
+
+| Crate | What it owns |
+|---|---|
+| [`strobe-app`](../crates/strobe-app/README.md) | The `strobe` binary. Two windows on one GL context, the frame loop, the egui UI (`ui/`), the show runner (`show/`), the editor, context-loss recovery. Also `strobe-corpus`, the compatibility harness: it loads, compiles and renders every scene of a library, scripts included, in both GL dialects, and writes a report. |
+| [`strobe-gfx`](../crates/strobe-gfx/README.md) | The GL boundary (its `unsafe` is all in `gl/`), context providers (native, ANGLE, headless, offscreen), the scene player, compositor, post stage, GPU timing and adaptive resolution. |
+| [`strobe-scene`](../crates/strobe-scene/README.md) | The SSF model: `scene.json` into a checked `SceneDef`, the control runtime, meta controls, presets, tags, and the shader assembler with its GLSL ES rewrites. No GL, no clock. |
+| [`strobe-ssf-lib`](../crates/strobe-ssf-lib/README.md) | The SSF GLSL function library and preambles. |
+| [`strobe-script`](../crates/strobe-script/README.md) | The QuickJS host for Synesthesia's JavaScript API, with an interrupt budget and a conformance suite. |
+| [`strobe-audio`](../crates/strobe-audio/README.md) | Capture on its own thread, FFT, bands, onsets, BPM, and the audio textures; a synthetic 120 BPM track for tests. |
+| [`strobe-playlist`](../crates/strobe-playlist/README.md) | Playlists: the model, TOML, inheritance, the seeded generator, the timeline and the playback clock. Pure. |
+| [`strobe-io`](../crates/strobe-io/README.md) | Show control: MIDI and OSC workers, mappings with learn and soft takeover, macros, OSC feedback, `show-control.json`. Never touches GL. |
+| [`strobe-shadertoy`](../crates/strobe-shadertoy/README.md) | Shadertoy import: URL and id parsing, the converter to a scene folder, the REST client, texture cache, the loopback listener, and `strobe-import`. |
+| [`strobe-autocontrol`](../crates/strobe-autocontrol/README.md) | Control generation: finds candidate literals, rewrites them to uniforms, renders to score each one, keeps those that matter. Also the `strobe-autocontrol` binary. |
+| [`strobe-diag`](../crates/strobe-diag/README.md) | Logging, the session context, structured failures, the panic hook and out-of-process crash capture with minidumps. |
+| [`strobe-remote`](../crates/strobe-remote/README.md) | LAN control from phones and other Strobe desktops: typed protocol, bounded app bridge, scoped pairing and revocation, phone controller page and optional full desktop UI streaming (trusted networks only). |
+| [`strobe-projector`](../crates/strobe-projector/README.md) | Projector power for the show PC: PJLink with a Panasonic NTCONTROL fallback, never a command mid-transition, a token-protected web page for a phone, Settings > Projectors in the app, and `pj` as the CLI and headless service. |
+| [`strobe-capture`](../crates/strobe-capture/README.md) | Webcams behind `syn_Media` (Windows, Media Foundation): listing, a capture thread with a watchdog and reconnect by name, and conversion to RGBA. Never touches GL. |
+| [`strobe-output`](../crates/strobe-output/README.md) | Sharing the finished picture with other programs by Spout and NDI, and receiving their senders for `syn_Media`. |
+| [`strobe-forge`](../crates/strobe-forge/README.md) | The scene forge (D562): `check` renders a scene and judges it against its reference photo, gates and controls; `make` runs the scene-from-image loop with a model. |
+| [`strobe-web`](../crates/strobe-web/README.md) | The website's `/play` sandbox engine: the scene player on a browser's WebGL2 canvas and the audio DSP, compiled to wasm. |
+| [`strobe-bench`](../crates/strobe-bench/README.md) | Renders every scene in `scenes/`, times it, and writes frames, a contact sheet and `results.md`. |
+| [`strobe-conventions`](../crates/strobe-conventions/README.md) | The house rules as tests: file headers, the `unsafe` boundary, the crate layers, the toolchain pin, the docs' links and decision numbers. |
+| [`xtask`](../crates/xtask/README.md) | `cargo xtask ci`, `changelog`, `bench`, `corpus`, `symbolicate`, `brand`, `credits`, `decisions`, and the release package's `package`, `package-check`, `rc` and `sbom-native`. |
+
+### Graphics: native OpenGL, ANGLE as the fallback
+
+Scenes are GLSL, and native GL hands GLSL straight to the driver's compiler,
+as Synesthesia does. That is why Strobe does not use wgpu: its GLSL frontend
+rejects too much real shader code. On Windows the native (WGL) path is the
+one that breaks on hybrid-graphics laptops and old drivers, so the context is
+a provider. Strobe tries native GL 3.3 core first. If that fails, or if
+`--gl angle` asks, it opens OpenGL ES 3.0 through
+[ANGLE](https://chromium.googlesource.com/angle/angle) on Direct3D 11, the
+path Chrome uses. `--gl angle-vulkan`, `angle-gl` or `angle-d3d11` names
+ANGLE's backend, and a backend ANGLE cannot start on is reported, never
+quietly swapped (D485). Everything above the context is the same code.
+
+Every scene, imported Shadertoy shaders included, compiles as
+`#version 330 core` on desktop GL and `#version 300 es` on ANGLE. The
+assembler makes real SSF code valid GLSL ES:
+- it writes out the implicit int-to-float conversions desktop drivers allow;
+- it moves global initializers that are not constant into `main`;
+- it reads an `#if` on an undefined name as 0.
+
+### A frame in brief
+
+One thread owns the GL context and runs the frame. Workers for audio,
+MIDI, OSC, OSC feedback, the import listener, the LAN remote and its
+discovery, webcam capture, file dialogs, file saving and the crash monitor
+only hand values to it, through bounded queues it never waits on.
+Each output frame, in order:
+
+1. Drain MIDI and OSC into the control banks and commands, and queue OSC
+   feedback for what has changed.
+2. Advance the playlist clock: start cues, warm up the next scene, and run
+   transitions.
+3. Advance each live scene:
+   - read its audio;
+   - run its script;
+   - tick its controls;
+   - render its passes.
+4. Mix the outgoing and incoming scenes while a transition runs.
+5. Apply the meta post stage. It is skipped entirely when every value is
+   neutral.
+6. Present to the output window, which is the only vsynced swap.
+7. Read the GPU timer of an earlier frame and adapt the render scale.
+
+The control window redraws at 30 Hz in its own event, never inside the
+output frame. Nothing compiles while a show plays, because playlists
+compile every scene before they start. Per-frame paths do not allocate or
+query the driver. Once a minute a `perf:` log line records:
+- the frame rate;
+- late frames;
+- GPU time;
+- the control window's cost.
+
+The step-by-step version, with the code that does each step, is "A frame" below.
 
 ## Crates
 

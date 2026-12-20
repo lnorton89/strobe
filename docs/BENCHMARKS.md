@@ -1,5 +1,7 @@
 # Benchmarks
 
+[↑ Docs index](README.md)
+
 Measured with `strobe-bench`, which renders every scene in `scenes/` on
 a headless or window-owned context and times each frame with `glFinish`. Frames are
 deterministic: fixed `dt`, and synthetic 120 BPM audio from
@@ -64,6 +66,46 @@ heavier than domain warping on llvmpipe, so check the ranking on real
 GPUs.
 
 ## Results
+
+### 2026-12-19: the library at 1080p on the RX 580, and the T480's newest figures and 30-minute soak
+
+**RX 580 (LIGHTNING).** `strobe-bench --context window --gl native --size 1920x1080
+--frames 5 --warmup 500`, a `--release` build of master `ff24c30e`, native GL 3.3
+(`Radeon RX 580 Series 3.3.0 Core Profile Context 26.5.2.260413`), all 22 scenes,
+mean ms a frame. Five timed frames a scene, one run: the order of scenes is
+trustworthy, the third digit is not. The frames of this run are the still grid
+(`docs/images/hero-scenes.jpg`) in `docs/FEATURES.md`; the README's moving hero is cut from `--sequence`
+frames (`tools/hero-reel/`).
+
+| Scene | 1920x1080 ms |
+|---|---:|
+| 04-voronoi-glass | 0.65 |
+| 05-domain-warp | 0.53 |
+| 14-electric-bloom | 1.29 |
+| 12-silicon-atlas | 2.64 |
+| 19-vr-orbital-nebula | 2.81 |
+| 09-sdf-cathedral | 3.18 |
+| 22-vr-aurora-fjord | 3.47 |
+| 10-volume-clouds | 12.87 |
+
+**T480 (UHD 620, Windows 11, native GL), supplied by its session.** The newest
+figure for each scene, build and date as noted. 720p, mean ms a frame:
+`09-sdf-cathedral` 18.75 (build dbfaa4b1, the sweep below),
+`22-vr-aurora-fjord` 15.64 (same), `19-vr-orbital-nebula` 15.58 after #294's
+half-resolution nebula (d482184f; 27.02 before; 1080p 34.39, 29.1 fps, from 59.94),
+`10-volume-clouds` 70.18 at its defaults (14.2 fps) and 33.6 at its cheapest settings
+(its "steps low" and "fast" settings; 1080p 74.5 ms), still under 30 fps on this GPU.
+
+**The 30-minute soak (backlog L-10, run 1; T480, build dbfaa4b1, native GL, plain
+run).** The 22-scene `g08` playlist, 30.25 minutes, log
+`strobe-20261219-231317-7292.log`: 60.0 fps in every one-minute window after the
+first; 36 missed refreshes in all, 33 of them in the first minute (the launch
+prerender, see G-15); worst gap after the start 49.4 ms; working set 216 to 216 MiB,
+private bytes 120 MiB flat, handles 682 to 672; zero runtime compiles. **Read it
+for what it is:** that playlist ran one scene per 30-minute cue, so only two scenes
+played in the whole run. It shows no leak and no hitch over half an hour, not 22
+scenes' worth of transitions. A second run watched from LIGHTNING with
+`--watch-perf` waits on a desktop-control host.
 
 ### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
 
@@ -1552,6 +1594,31 @@ over 8 ms (a frame is 0.07 to 0.20 ms with no drain); the banded run once showed
 a 109 ms frame on the new scene's second frame (the first use of the new scene,
 not seen in the other two); `--warm-up` moves the new scene's first-use cost into
 a "warm frame" of 17.8 ms. The T480 figures are owed.
+
+## Screen-reader support (D999, U-10)
+
+AccessKit's platform adapter (`egui-winit`'s `accesskit` feature) is on.
+LIGHTNING, Windows 10, release-fast, `--scene 01-aurora-gradient --audio
+synthetic --no-prerender`, the control window maximised, 60 s of the app's
+own perf log (control window = the "control" figures in its `perf:` line),
+the first window of each run:
+
+| Build | Binary | Control redraw (layout / paint) | Working set | Private |
+|---|---:|---:|---:|---:|
+| Before (master 141c8812) | 26 077 696 B | 1.37 ms (0.66 / 0.60) | 149 MiB | 133 MiB |
+| After, no screen reader | 26 391 040 B (+313 344 B, +1.2%) | 1.69 ms (1.01 / 0.57) | 151 MiB | 134 MiB |
+| After, a UI Automation client walking the whole tree twice a second | same | 1.41 ms (0.84 / 0.47) | 128 MiB | 132 MiB |
+
+The three redraw figures differ by less than the run-to-run noise on this
+machine (the second 60 s window of the client run read 1.35 ms, and
+earlier idle runs of the old binary read 1.77 to 1.92 ms): with no client
+connected egui builds no tree, so the adapter adds a binary that is 1.2%
+larger and nothing measurable per frame. Connected, a client walking all
+229 elements about 200 times in 105 s did not move the control window's
+cost, and frames stayed at 59.0 fps with 0 missed refreshes. The working
+set is within a few MiB either way (it moves with the allocator, not with
+the adapter). Not measured: a real screen reader (Narrator, NVDA), the
+T480 or any other OS.
 
 ## Wanted
 

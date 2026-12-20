@@ -1,0 +1,174 @@
+{
+  "TITLE": "Leviathan",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "A bioluminescent jellyfish fills deep black water: a translucent bell with canals and glowing organs, frilled oral arms and long tentacles that follow the bell's motion late, with smaller jellyfish far behind. The bell squeezes on the kick (a fast squeeze, a slow release, a drift upward), beads of light run down the tentacles on the mids and plankton sparkle on the highs. On a drop the hero flares, a ring of light crosses the water and the swarm behind lights up in a wave. All the colour lives inside the animals; the water stays dark.",
+  "PASSES": [
+    {
+      "TARGET": "clock",
+      "WIDTH": 51,
+      "HEIGHT": 1,
+      "FLOAT": true,
+      "DOUBLE_BUFFER": true,
+      "WRAP": "clamp",
+      "FILTER": "nearest",
+      "FULL_PRECISION": true
+    }
+  ],
+  "CONTROLS": [
+    {
+      "NAME": "speed",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 3,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Pace of the swimming, the sway and the drifting. At zero everything holds still.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "sway_amt",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How much the tentacles and arms wave about and the camera drifts. At zero they hang straight.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "hero_size",
+      "TYPE": "slider smooth",
+      "MIN": 0.7,
+      "MAX": 1.4,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Size of the big jellyfish.",
+      "UI_GROUP": "animal"
+    },
+    {
+      "NAME": "tent_len",
+      "TYPE": "slider smooth",
+      "MIN": 0.5,
+      "MAX": 1.5,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Length of the trailing tentacles.",
+      "UI_GROUP": "animal"
+    },
+    {
+      "NAME": "swarm",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 1,
+      "DEFAULT": 0.6,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How many smaller jellyfish swim far behind. At zero the water holds only the hero.",
+      "UI_GROUP": "water"
+    },
+    {
+      "NAME": "shafts",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Faint shafts of light from the surface. At zero the water is black.",
+      "UI_GROUP": "water"
+    },
+    {
+      "NAME": "plankton",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Specks of plankton that drift and sparkle on the highs.",
+      "UI_GROUP": "water"
+    },
+    {
+      "NAME": "palette",
+      "TYPE": "dropdown",
+      "LABELS": [
+        "abyss",
+        "ghost",
+        "ember",
+        "toxic",
+        "rose"
+      ],
+      "VALUES": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "DEFAULT": 0,
+      "DESCRIPTION": "The animal's body colour and its organs' colour.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "glow",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How much light the animal gives. At zero it is only an outline.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "brightness",
+      "TYPE": "slider smooth",
+      "MIN": 0.4,
+      "MAX": 1.6,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Overall brightness.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "bang",
+      "TYPE": "bang counter smooth",
+      "PARAMS": 0.04,
+      "DESCRIPTION": "The drop: the hero flares, a ring of light crosses the water and the swarm behind lights up in a wave.",
+      "UI_GROUP": "audio"
+    },
+    {
+      "NAME": "quality",
+      "TYPE": "dropdown",
+      "LABELS": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "VALUES": [
+        0,
+        1,
+        2
+      ],
+      "DEFAULT": 2,
+      "DESCRIPTION": "Low draws fewer tentacles, canals, far jellyfish and plankton; for slow GPUs.",
+      "UI_GROUP": "audio"
+    },
+    {
+      "NAME": "reactivity",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.04,
+      "DESCRIPTION": "How strongly the music moves everything. At zero the scene ignores it.",
+      "UI_GROUP": "audio"
+    }
+  ],
+  "TAGS": [
+    "creature",
+    "underwater",
+    "bioluminescent",
+    "audio-reactive",
+    "dark",
+    "showpiece"
+  ]
+}

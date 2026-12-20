@@ -140,6 +140,7 @@ use crate::stats::{
     PerfWindow, SampleFacts, SwapPolicy,
 };
 use crate::thumbnails;
+use crate::ui::UserEvent;
 use crate::ui::control_undo;
 use crate::ui::widgets::Tone;
 use crate::ui::{
@@ -166,7 +167,7 @@ use strobe_shadertoy::listener::{Listener, ListenerConfig, Token};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
@@ -234,12 +235,21 @@ pub struct App {
     /// Whether the windows ever opened, so a later failure is reported as
     /// the app stopping rather than as a failed start.
     started: bool,
+    /// The event loop's mailbox, for the accessibility layer's events
+    /// (U-10).
+    proxy: EventLoopProxy<UserEvent>,
 }
 
 impl App {
     /// An app that will open its windows when the event loop resumes.
-    pub fn new(cli: Cli, library: Library, scan_error: Option<String>) -> Self {
+    pub fn new(
+        cli: Cli,
+        library: Library,
+        scan_error: Option<String>,
+        proxy: EventLoopProxy<UserEvent>,
+    ) -> Self {
         Self {
+            proxy,
             cli,
             library: Some(library),
             scan_error,
@@ -286,13 +296,19 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() || self.failure.is_some() {
             return;
         }
         let library = self.library.take().unwrap_or_default();
-        match Running::new(event_loop, &self.cli, library, self.scan_error.take()) {
+        match Running::new(
+            event_loop,
+            &self.cli,
+            library,
+            self.scan_error.take(),
+            self.proxy.clone(),
+        ) {
             Ok(mut running) => {
                 running.place_output(event_loop, &self.cli);
                 self.running = Some(running);
@@ -310,6 +326,13 @@ impl ApplicationHandler for App {
             running.window_event(event_loop, id, event);
         }
         self.settle(event_loop);
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
+        let UserEvent::Access(event) = event;
+        if let Some(running) = self.running.as_mut() {
+            running.access_event(event);
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -351,6 +374,9 @@ impl Layout {
     fn initial(show_output: bool, custom_title_bar: bool, window_size: Option<(u32, u32)>) -> Self {
         let control = crate::brand::with_icons(Window::default_attributes())
             .with_title("Strobe")
+            // Hidden until the egui host has made its AccessKit adapter,
+            // which must see the window before it is first shown (U-10).
+            .with_visible(false)
             .with_decorations(!custom_title_bar)
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
         let control = match window_size {
@@ -489,6 +515,7 @@ impl Stack {
         layout: &Layout,
         start: PerfStart,
         palette: &crate::palette::Palette,
+        proxy: &EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
         let (mut gfx, output) = WindowedContext::open(event_loop, choice, &layout.output)
             .map_err(|e| format!("Could not start OpenGL.\n{e}"))?;
@@ -526,7 +553,15 @@ impl Stack {
             .map_err(|e| format!("Could not start the output post stage.\n{e}"))?;
         let fade_post = Post::new(gfx.gl(), gfx.caps(), [16, 16])
             .map_err(|e| format!("Could not start the blackout fade stage.\n{e}"))?;
-        let ui = UiHost::new(event_loop, gfx.gl(), palette)?;
+        let ui = UiHost::new(
+            event_loop,
+            control.window(),
+            proxy.clone(),
+            gfx.gl(),
+            palette,
+        )?;
+        // Shown only now: AccessKit's adapter has to see the window first.
+        control.window().set_visible(true);
         if let Some(fullscreen) = layout.fullscreen.clone() {
             output.window().set_fullscreen(Some(fullscreen));
         }
@@ -751,6 +786,9 @@ struct Carried {
 /// Everything that exists once the windows are open.
 struct Running {
     stack: Stack,
+    /// The event loop's mailbox, handed to each new context's egui host
+    /// for the accessibility layer (U-10).
+    proxy: EventLoopProxy<UserEvent>,
 
     library: Library,
     /// Synesthesia's install and scene folders, found at launch: listed
@@ -1247,6 +1285,7 @@ impl Running {
         cli: &Cli,
         mut library: Library,
         scan_error: Option<String>,
+        proxy: EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
         let render_scale = session::clamp_scale(cli.render_scale);
         if render_scale != cli.render_scale {
@@ -1340,6 +1379,7 @@ impl Running {
                 adaptive: !cli.no_adaptive,
             },
             ui_state.palette(),
+            &proxy,
         )?;
         let gl_summary = stack.summary();
         let screenshot = cli
@@ -1378,6 +1418,7 @@ impl Running {
             previous.streak = previous.streak.min(1);
         }
         let mut running = Self {
+            proxy,
             stack,
             library,
             synesthesia,
@@ -2018,6 +2059,7 @@ impl Running {
                     &carried.layout,
                     carried.start,
                     self.ui_state.palette(),
+                    &self.proxy,
                 )
             };
             match opened {
@@ -2061,6 +2103,7 @@ impl Running {
 
         let now = Instant::now();
         let mut running = Self {
+            proxy: self.proxy,
             gl_summary: stack.summary(),
             stack,
             context_dead: false,
@@ -2592,6 +2635,14 @@ impl Running {
     }
 
     // --------------------------------------------------------------- events
+
+    /// What the accessibility layer asked of the control window. The output
+    /// window has no adapter, so nothing arrives for it.
+    fn access_event(&mut self, event: egui_winit::accesskit_winit::Event) {
+        if event.window_id == self.stack.control.window().id() {
+            self.stack.ui.on_access_event(event.window_event);
+        }
+    }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if matches!(event, WindowEvent::CloseRequested) {

@@ -1,5 +1,7 @@
 # VR on a Vive Pro (experimental)
 
+[↑ Docs index](README.md)
+
 Strobe can show its output in a VR headset through OpenXR. It is
 experimental and **not in any release**: you build Strobe yourself with
 the `vr` feature to get it. This page takes a Vive Pro from nothing to a

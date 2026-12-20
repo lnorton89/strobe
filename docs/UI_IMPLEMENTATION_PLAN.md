@@ -1,5 +1,7 @@
 # Strobe UI Implementation Plan
 
+[↑ Docs index](README.md)
+
 _Last researched: 2026-10-08_
 
 > **Historical (2026-10-26).** This was written before the UI was built. The app as built is described by [UI_REVIEW.md](UI_REVIEW.md) and [UI_DESIGN.md](UI_DESIGN.md), and the decisions D130 onwards; where this document disagrees with them, they win.

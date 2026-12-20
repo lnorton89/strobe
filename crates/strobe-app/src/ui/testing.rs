@@ -25,8 +25,26 @@ pub(super) struct Pass {
     pub(super) accesskit: Option<egui::accesskit::TreeUpdate>,
 }
 
-/// An input for a screen of `size` with the window focused.
-pub(super) fn input(size: Vec2, events: Vec<egui::Event>) -> RawInput {
+/// An input for a screen of `size` with the window focused. The modifiers
+/// held are the last the events carry (a key or a click with Shift or Ctrl
+/// on it), as a real window reports them beside the event: a
+/// `ModifiersChanged` first, which every frame sets again, so nothing stays
+/// held into a frame that has no such event.
+pub(super) fn input(size: Vec2, mut events: Vec<egui::Event>) -> RawInput {
+    let modifiers = events
+        .iter()
+        .rev()
+        .find_map(|event| {
+            if let egui::Event::Key { modifiers, .. }
+            | egui::Event::PointerButton { modifiers, .. } = event
+            {
+                Some(*modifiers)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    events.insert(0, egui::Event::ModifiersChanged(modifiers));
     RawInput {
         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
         events,

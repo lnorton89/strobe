@@ -120,8 +120,10 @@ IDs given here; a gap with no ID is by design, with its decision named.
   the AMD desktop (Tasks A1 and A2, where it found and then confirmed the
   fix for a reopen loop, D266). A failed stream is reopened on a backoff
   from 100 ms to 2 s rather than on a device-change notification (D61,
-  D266). Unplugging and replugging a device on real hardware is still to do
-  (backlog R-01).
+  D266). A device that is removed and returns, with or without an error, and
+  one that fails on every open, are proved against an injected device
+  (`capture::loss`, D1001); a USB input pulled mid-show on real hardware is
+  still to do (backlog R-01).
 - Input channels and an audio delay are chosen per device (D960) and
   tested on synthetic buffers; a real multichannel interface is not (backlog R-01).
 - The spectrum is 1024 texels, Synesthesia's width (D269). The channel

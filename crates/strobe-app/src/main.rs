@@ -122,6 +122,10 @@ fn main() -> ExitCode {
         diagnose::run();
         return ExitCode::SUCCESS;
     }
+    if cli.check_for_updates {
+        strobe_app::update::run();
+        return ExitCode::SUCCESS;
+    }
     if let Some(kind) = cli.list_live() {
         return list_live(kind);
     }
@@ -324,10 +328,11 @@ fn run(cli: cli::Cli) -> Result<(), Stopped> {
             Some(error),
         ),
     };
-    let event_loop = EventLoop::new()
+    let event_loop = EventLoop::<strobe_app::ui::UserEvent>::with_user_event()
+        .build()
         .context("could not start the window system")
         .map_err(before_start)?;
-    let mut app = app::App::new(cli, library, scan_error);
+    let mut app = app::App::new(cli, library, scan_error, event_loop.create_proxy());
     let looped = event_loop
         .run_app(&mut app)
         .context("the event loop failed");

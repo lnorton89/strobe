@@ -150,6 +150,7 @@ Flags (from the clap `Cli`):
 | `--listen`, `--listen-port <n>` | off, `47811` | Accept shaders from the "Send to Strobe" userscript on 127.0.0.1 (the Import panel's switch does the same; the panel shows the token). |
 | `--no-texture-download` | off | Do not download textures on import; they read black and are listed in `images/pending-assets.json`. |
 | `--diagnose` | off | Print a machine/build/GL/audio report, save it beside the logs, exit. On Windows it also checks the ANGLE DLLs against the pin and names the ANGLE that loads (D544). |
+| `--check-for-updates` | off | Ask GitHub once whether a newer release exists, print one line, exit. Strobe never checks by itself, at launch or in the background (D934, D1001).
 | `--list-cameras`, `--list-spout`, `--list-ndi` | off | Print the cameras, Spout senders or NDI sources this machine finds, by the names `--media "camera:<name>"`, `"spout:<name>"` or `"ndi:<name>"` takes; then exit (D528, D575). |
 | `--open-pane <list>` | saved layout | Open panes at launch, comma separated: `browser`, `controls`, `import`, `playlist`, `editor`, `map`, `inspector` (the side panel), `diagnostics`, `settings`, or `settings:<page>`. |
 | `--no-panes` | off | Close every pane first: the main view is then the large preview. |
@@ -284,12 +285,15 @@ IDs given here; a gap with no ID is by design, with its decision named.
   `--diagnose`; on the T480 also F11, the hidden output (Task 9) and the
   first Perform UI at 150% scaling (Task 12)
   ([`hardware/`](../../docs/hardware/)).
+- Screen readers: the AccessKit adapter is on for the control window
+  (D999), verified with UI Automation on LIGHTNING. Left: a pass with
+  Narrator or NVDA by a person, and VoiceOver and AT-SPI, which this
+  machine cannot run (backlog U-10).
 - T480 bug 1 (native `make_current` failing on `09-sdf-cathedral` at full
   scale) no longer reproduces under adaptive resolution, nor at a forced
   scale of 1.0 (Task 8). Context recovery (D66) is verified under Xvfb and
   on real WGL with injected losses: native rebuild, ANGLE fail-over and
-  give-up (T480 Task 8). A real driver reset has not been seen, and native
-  WGL on the RX 580 gives no robust context to report one (backlog R-07).
+  give-up (T480 Task 8). A real driver reset has been seen and is recovered (backlog R-07): on the RX 580 both backends, with a native restart of the frozen show (#301, D983, D984); on the T480's UHD 620 no event 4101 is logged, native recovers in place after about 10 s and ANGLE rebuilds in about 550 ms, and a playlist's hand-on to the next cue was not observed there (backlog R-07).
 - Playlists are built (stage 2, D150-D158), verified on llvmpipe and on the
   T480 (the transition demo, Task 14; media per cue, Task 26). Audio-event
   advance is built (drops and breakdowns, D226; song changes, D237) and so
@@ -313,17 +317,14 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D180); its cost on an HD 4000 is unmeasured (backlog P-03). Meta values
   carry over a scene change (D207). `textureFinalPass` is a two-frame-late
   asynchronous readback (D162).
-- Built after the 2026-12-18 review (D881-D974) and checked by tests and
-  screenshots here, not yet on the machines they are for: the native GL row
-  and the `system:`, `hitch:` and memory fields of a T480 log (backlog
-  R-14, R-16), the test card on a real projector (backlog M-11), the cue keys
+- Built after the 2026-12-18 review (D881-D977) and checked by tests and
+  screenshots here, not yet on the machines they are for: the test card on a real projector (backlog M-11), the cue keys
   after a click in a real window (backlog U-13), the thumbnail pass on the
   T480 (backlog G-15), and the open-while-playing changeover's own test
-  (backlog U-17). The second live slot (D974) mixes into the output but
-  not over a running playlist, and its controls are the live scene's
-  (backlog U-33, U-34); its GPU cost is unmeasured (backlog U-32). Master's
-  Windows package step twice saw `strobe --diagnose` run past 60 s after
-  the diagnose probes became child processes; #285 fixes it (backlog R-14).
+  (backlog U-17). The second live slot (D974 to D977) mixes over a running playlist and has
+  its own controls; its cost is measured on the RX 580 and the T480 and not
+  on an HD 4000 (backlog P-03). `--diagnose` on the T480 names the native GL
+  3.3 context, and its logs carry the `system:`, `hitch:` and memory fields.
 - VR output (the `vr` feature, D760-D762, D860) is experimental. It has been run
   on the owner's Vive Pro under SteamVR (owner report, 2026-12-19); the
   acceptance figures (frame rate without reprojection, each mode's

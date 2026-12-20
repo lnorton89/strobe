@@ -1,5 +1,7 @@
 # Strobe — Rust Rebuild of a Synesthesia-Style VJ Engine
 
+[↑ Docs index](README.md)
+
 > **Historical.** This is the original design plan and its research
 > sources. Where it disagrees with [DECISIONS.md](DECISIONS.md), DECISIONS
 > wins; the state of the work is in [ROADMAP.md](ROADMAP.md) and

@@ -1,22 +1,63 @@
 # Strobe documentation
 
-Every document in `docs/`, with one line and who it is for. A conventions
-test (`strobe_conventions::docs`, D932) fails when a `docs/*.md` file is not
-listed here, so add a new document to this page in the same change.
-[`CLAUDE.md`](../CLAUDE.md) at the repository root holds the agent notes and
-the rules the build enforces; [`CONTRIBUTING.md`](../CONTRIBUTING.md) the
-way to contribute and to release.
+[↑ Project README](../README.md)
 
-## For people using Strobe
+The map of every document in `docs/`, grouped by what you came to do, each
+with one line. A conventions test (`strobe_conventions::docs`, D932) fails when
+a `docs/*.md` file is not listed here, so add a new document to this page in
+the same change; the restructure into these groups is [D998](decisions/D998.md).
+Every top-level page starts with a link back here.
+
+**Where to start**
+
+| You are | Read |
+|---|---|
+| New to VJing, shaders or Synesthesia | [GETTING_STARTED.md](GETTING_STARTED.md), then [USER_GUIDE.md](USER_GUIDE.md) |
+| Running a show | [USER_GUIDE.md](USER_GUIDE.md), [COMPATIBILITY.md](COMPATIBILITY.md), [hardware/](hardware/README.md) |
+| Writing scenes | [FEATURES.md](FEATURES.md), [LLM_SHADER_CREATION.md](LLM_SHADER_CREATION.md) |
+| About to change code | [CLAUDE.md](../CLAUDE.md), [CONTRIBUTING.md](../CONTRIBUTING.md), [ARCHITECTURE.md](ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md) |
+
+## Use Strobe
 
 | Document | What it is |
 |---|---|
+| [GETTING_STARTED.md](GETTING_STARTED.md) | What Strobe is, who it is for, where scenes come from, and the words the app uses. |
 | [USER_GUIDE.md](USER_GUIDE.md) | Install, first run, scenes, audio, output, playlists, controllers, remote control, command-line flags and what to do when something goes wrong. |
+| [FEATURES.md](FEATURES.md) | Everything Strobe does, in detail, and the scene library that ships with it. |
 | [COMPATIBILITY.md](COMPATIBILITY.md) | The supported, degraded and unsupported matrix, each status with its evidence. |
-| [BUG_REPORTING.md](BUG_REPORTING.md) | Research and proposal for bug and crash reporting; the working notes are in DEBUGGING.md. |
 | [VR.md](VR.md) | Showing the output in a VR headset through OpenXR (experimental, built from source). |
+| [hardware/](hardware/README.md) | The test machines and what each one has verified: the ThinkPad T480, an RX 580 desktop, a GTX 1080 Ti desktop and a Ryzen 3 3200U mini PC. |
+| [REMOTE_CONTROL_PWA_RESEARCH.md](REMOTE_CONTROL_PWA_RESEARCH.md) | The LAN remote and its installable web app (the guide to using it is in USER_GUIDE.md). |
 
-## Where the work stands (read before changing anything)
+## Write scenes
+
+| Document | What it is |
+|---|---|
+| [FEATURES.md](FEATURES.md) | What the `.synScene` reader supports (passes, controls, media, the JS API), Shadertoy import and generated controls. |
+| [USER_GUIDE.md](USER_GUIDE.md) | The sections on scenes, importing from Shadertoy and making a scene from a picture. |
+| [LLM_SHADER_CREATION.md](LLM_SHADER_CREATION.md) | LLM-assisted shader creation, and the part of it that exists as `strobe-forge`. |
+| [AGENT_RESEARCH.md](AGENT_RESEARCH.md) | Verified upstream behaviour (SSF, the JavaScript API, Shadertoy) and the integration contracts. |
+| [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) | Things not yet verified against real Synesthesia behaviour. |
+
+## Hack on Strobe
+
+| Document | What it is |
+|---|---|
+| [BUILDING.md](BUILDING.md) | Build and run from source on Windows and Linux (Debian, Ubuntu, Fedora, Arch, Nix, WSL2), and the developer loop. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The crates, their layers, the frame loop and the GL boundary. |
+| [RENDERER_SEAM.md](RENDERER_SEAM.md) | The contract between the app and its renderer (backlog G-02). |
+| [DECISIONS.md](DECISIONS.md) | The decision log's index; each decision is a file in [decisions/](decisions/). `cargo xtask decisions` writes `DECISIONS_BY_AREA.md` (not committed), every decision under the crate it names. |
+| [DEBUGGING.md](DEBUGGING.md) | Logs, crash reports, `STROBE_LOG`, GL debug output and symbolicating a dump. |
+| [BENCHMARKS.md](BENCHMARKS.md) | Measured frame costs by scene and machine; read before and after a per-frame change. |
+| [BUG_REPORTING.md](BUG_REPORTING.md) | Research and proposal for bug and crash reporting; the working notes are in DEBUGGING.md. |
+| [branding.md](branding.md) | The theme colours, icon and mark, and the SVG sources in `assets/brand/`. |
+| [GFX_API_RESEARCH.md](GFX_API_RESEARCH.md) | Vulkan and other modern graphics APIs; the plan for a second backend. |
+
+The rules the build enforces (file headers, no `unwrap`, the `unsafe`
+boundary, crate layers, docs links) are in [`CLAUDE.md`](../CLAUDE.md) and
+[`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
+## Project state
 
 | Document | What it is |
 |---|---|
@@ -24,22 +65,10 @@ way to contribute and to release.
 | [IMPLEMENTATION_BACKLOG.md](IMPLEMENTATION_BACKLOG.md) | The one register of open work, by epic, with each item's acceptance. |
 | [STATUS_AUDIT.md](STATUS_AUDIT.md) | The evidence log: what is verified, on which machine, and each item's acceptance test. |
 | [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) | Things not yet verified against real Synesthesia behaviour. |
-| [reviews/](reviews/REVIEW_2026-12-18.md) | Dated reviews of the whole app and the plans that came out of them. |
+| [reviews/](reviews/README.md) | Dated reviews of the whole app and the plans that came out of them. |
 | [RELEASE_PLAN.md](RELEASE_PLAN.md) | Historical: the plan for the first tag. Later releases follow CONTRIBUTING.md. |
 
-## How it is built
-
-| Document | What it is |
-|---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | The crates, their layers and the frame loop. |
-| [DECISIONS.md](DECISIONS.md) | The decision log's index; each decision is a file in [decisions/](decisions/). |
-| [PLAN.md](PLAN.md) | Historical: the original design plan. DECISIONS.md wins where they disagree. |
-| [RENDERER_SEAM.md](RENDERER_SEAM.md) | The contract between the app and its renderer (backlog G-02). |
-| [BENCHMARKS.md](BENCHMARKS.md) | Measured frame costs by scene and machine; read before and after a per-frame change. |
-| [DEBUGGING.md](DEBUGGING.md) | Logs, crash reports, `STROBE_LOG`, GL debug output and symbolicating a dump. |
-| [branding.md](branding.md) | The theme colours, icon and mark, and the SVG sources in `assets/brand/`. |
-
-## UI
+## Design and research
 
 | Document | What it is |
 |---|---|
@@ -48,22 +77,6 @@ way to contribute and to release.
 | [UI_IMPLEMENTATION_PLAN.md](UI_IMPLEMENTATION_PLAN.md) | Historical: the egui plan written before the UI was built. |
 | [UI_MOCKUP_WORKFLOW.md](UI_MOCKUP_WORKFLOW.md) | Historical: how mockups were made before the UI was built. |
 | [UI_RESEARCH_ADDENDUM.md](UI_RESEARCH_ADDENDUM.md) | Historical: research notes behind the UI design. |
-
-## Research
-
-| Document | What it is |
-|---|---|
-| [AGENT_RESEARCH.md](AGENT_RESEARCH.md) | Verified upstream behaviour and integration contracts (app, script, audio, Shadertoy, playlists, diagnostics, performance). |
-| [GFX_API_RESEARCH.md](GFX_API_RESEARCH.md) | Vulkan and other modern graphics APIs; the plan for a second backend. |
-| [LLM_SHADER_CREATION.md](LLM_SHADER_CREATION.md) | LLM-assisted shader creation, and the part of it that exists as `strobe-forge`. |
-| [REMOTE_CONTROL_PWA_RESEARCH.md](REMOTE_CONTROL_PWA_RESEARCH.md) | The LAN remote and its installable web app. |
-| [research/](research/angle-backends.md) | Spikes and write-ups for single backlog items (ANGLE backends, webcam, NDI and Spout, GLSL front ends). |
-
-## Test machines
-
-| Document | What it is |
-|---|---|
-| [hardware/T480.md](hardware/T480.md) | The ThinkPad T480 (Intel UHD 620): the old-laptop floor and its evidence. |
-| [hardware/AMD.md](hardware/AMD.md) | LIGHTNING, the AMD desktop (RX 580). |
-| [hardware/TORNADO.md](hardware/TORNADO.md) | TORNADO, the home machine. |
-| [hardware/MINIPC.md](hardware/MINIPC.md) | The venue's mini PC. |
+| [research/](research/README.md) | Spikes and write-ups for single backlog items (ANGLE backends, webcam, NDI and Spout, GLSL front ends). |
+| [PLAN.md](PLAN.md) | Historical: the original design plan and its research sources. DECISIONS.md wins where they disagree. |
+| [mockups/](mockups/strobe-perform-directions.html) | The HTML mockups of the Perform directions (open in a browser). |

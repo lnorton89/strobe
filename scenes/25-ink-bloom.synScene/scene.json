@@ -1,0 +1,215 @@
+{
+  "TITLE": "Ink Bloom",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "Coloured ink let into clear water, shot like a macro photograph: plumes roll up into mushrooms and curl into fine filaments, shaded by their thickness, with a shallow depth of field and out-of-focus specks, over a luminous pale ground or a deep black one. It is a real simulation (vorticity carried through buffer passes, stable at any frame rate) in which the ink always thins and clears, so fresh water wins in quiet passages. Each kick lets a plume out of a new place, bass stirs a large swirl, highs flick fine pigment dust into the thick ink. A drop (the detonate button, a timer, or the music jumping from quiet to loud) sets off five plumes at once and turns the palette over between koi, ember, lagoon and aurora.",
+  "PASSES": [
+    {
+      "TARGET": "clock",
+      "WIDTH": 4,
+      "HEIGHT": 1,
+      "FLOAT": true,
+      "DOUBLE_BUFFER": true,
+      "WRAP": "clamp",
+      "FILTER": "nearest",
+      "FULL_PRECISION": true
+    },
+    {
+      "TARGET": "vel",
+      "WIDTH": 512,
+      "HEIGHT": 288,
+      "FLOAT": true,
+      "FIXED_SIZE": true,
+      "WRAP": "clamp",
+      "FILTER": "linear"
+    },
+    {
+      "TARGET": "omega",
+      "WIDTH": 512,
+      "HEIGHT": 288,
+      "FLOAT": true,
+      "DOUBLE_BUFFER": true,
+      "FIXED_SIZE": true,
+      "WRAP": "clamp",
+      "FILTER": "linear"
+    },
+    {
+      "TARGET": "dye",
+      "WIDTH": 1024,
+      "HEIGHT": 576,
+      "FLOAT": true,
+      "DOUBLE_BUFFER": true,
+      "FIXED_SIZE": true,
+      "WRAP": "clamp",
+      "FILTER": "linear"
+    }
+  ],
+  "CONTROLS": [
+    {
+      "NAME": "speed",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 3.0,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Pace of the ambient plumes and the stirring. At zero the water is still.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "vigor",
+      "TYPE": "slider smooth",
+      "MIN": 0.4,
+      "MAX": 2.0,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How hard each plume is thrown. Low gives lazy blooms, high gives fast jets that roll up tight.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "swirl",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 2.0,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How much the water is stirred: a slow large swirl that the bass pushes. At zero plumes only travel straight.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "flow",
+      "TYPE": "slider smooth",
+      "MIN": 0.5,
+      "MAX": 1.6,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How fast the water carries the ink for a given stirring.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "ink_amount",
+      "TYPE": "slider smooth",
+      "MIN": 0.3,
+      "MAX": 2.0,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How much ink each plume carries.",
+      "UI_GROUP": "ink"
+    },
+    {
+      "NAME": "wash",
+      "TYPE": "slider smooth",
+      "MIN": 0.1,
+      "MAX": 1.5,
+      "DEFAULT": 0.85,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How quickly clean water takes the ink back. Low keeps trails for a long time, high keeps the water clear.",
+      "UI_GROUP": "ink"
+    },
+    {
+      "NAME": "dust",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 2.0,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Fine pigment flecks flicked into thick ink on the highs, and the out-of-focus specks. At zero there are none.",
+      "UI_GROUP": "ink"
+    },
+    {
+      "NAME": "focus",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 1.0,
+      "DEFAULT": 0.5,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "The macro lens: how soft the edges of the frame are. At zero everything is sharp.",
+      "UI_GROUP": "look"
+    },
+    {
+      "NAME": "gloss",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 1.5,
+      "DEFAULT": 0.7,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Highlights on the thick ink. At zero it is matte.",
+      "UI_GROUP": "look"
+    },
+    {
+      "NAME": "palette_id",
+      "TYPE": "dropdown",
+      "LABELS": [
+        "auto",
+        "koi (pale)",
+        "ember (black)",
+        "lagoon (pale)",
+        "aurora (black)"
+      ],
+      "VALUES": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "DEFAULT": 0,
+      "DESCRIPTION": "Auto turns the palette over at each drop; the others hold one.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "detonate",
+      "TYPE": "bang counter smooth",
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Set off five plumes at once and turn the palette over.",
+      "UI_GROUP": "drop"
+    },
+    {
+      "NAME": "change_every",
+      "TYPE": "slider",
+      "MIN": 0.0,
+      "MAX": 300.0,
+      "DEFAULT": 90.0,
+      "DESCRIPTION": "Seconds between automatic drops. At zero only the button and the music change things.",
+      "UI_GROUP": "drop"
+    },
+    {
+      "NAME": "brightness",
+      "TYPE": "slider smooth",
+      "MIN": 0.4,
+      "MAX": 1.6,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Overall brightness.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "quality",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 1.0,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Below half the water is stepped every other frame and the picture drops its soft shading and specks, for slow graphics chips.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "reactivity",
+      "TYPE": "slider smooth",
+      "MIN": 0.0,
+      "MAX": 2.0,
+      "DEFAULT": 0.8,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How strongly the music drives the plumes. At zero only the ambient plumes run.",
+      "UI_GROUP": "audio"
+    }
+  ],
+  "TAGS": [
+    "2d",
+    "simulation",
+    "fluid",
+    "macro",
+    "audio-reactive",
+    "colorful"
+  ]
+}
