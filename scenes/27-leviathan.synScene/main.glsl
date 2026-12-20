@@ -332,12 +332,12 @@ vec3 hero(vec2 q, float sq, float T, float lightT, float mid, float flare, float
             float d = abs(x - xs);
             float wd = max(px * 0.85, (0.0014 + 0.0016 * major) * (1.0 - 0.55 * s));
             float core = exp(-d * d / (wd * wd * 1.4));
-            float glow = exp(-d / 0.006) * 0.10;
+            float halo = exp(-d / 0.006) * 0.10;
             float ph = s * 7.0 * (0.8 + 0.4 * h1) - lightT * (0.55 + 0.3 * h2) + h2 * TAU;
             float bead = pow(max(sin(ph), 0.0), 8.0);
             float lum = 0.24 + 1.9 * bead * (0.3 + 1.2 * mid) + 0.7 * flare;
             float gain = (0.0016 / wd);
-            t += (core * gain + glow) * lum * (0.55 + 0.7 * h2) * (1.0 + 0.8 * major);
+            t += (core * gain + halo) * lum * (0.55 + 0.7 * h2) * (1.0 + 0.8 * major);
         }
         col += mix(gA, gHot, 0.3 + 0.4 * flare) * t * fade * 0.85 * (1.0 + 1.5 * flare);
     }
