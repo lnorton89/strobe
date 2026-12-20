@@ -65,6 +65,29 @@ GPUs.
 
 ## Results
 
+### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
+
+Machine: LIGHTNING (RX 580, native GL 3.3), `release-fast`, `--gl native`
+with `STROBE_NO_PARALLEL_COMPILE=1` (this branch's switch; it makes the
+context report no `KHR_parallel_shader_compile`, as on the T480) and
+`STROBE_NO_PROGRAM_CACHE=1`. 60 s `perf:` window after launch, 110 scenes.
+The T480's own run (Intel UHD 620, build dbfaa4b1) is the reference for the
+problem: 111 of 112 scenes in 135.6 s, hitches every ~5 s of 102 to 778 ms,
+worst gap per window 988.6, 878.1 and 778.2 ms.
+
+| Run | Prerender | Worst gap | Control redraw worst | fps |
+|---|---|---|---|---|
+| Before: no scene playing, gate not in place (all of it runs) | 110 scenes in 70.4 s | 3311.3 ms | 941.5 ms | 35.5 |
+| After, `--scene 04` playing | waits ("no scene is playing"), nothing compiled | 51.1 ms | 35.9 ms | 59.0 |
+| After, no scene playing | 110 scenes in 23.0 s | 264.5 ms | 51.7 ms | 56.3 |
+
+The first row ran the old rule (prerender whenever the step schedule allows)
+on this branch's binary before the rule was tightened; the T480 is the
+same shape at 778 to 988 ms. With a scene playing the output no longer stalls
+for a prerender compile; with nothing playing the library still compiles on
+the frame thread, so the control window sees the 264 ms. Not measured: the
+T480 itself, and a worker-thread compile (D994 says why it was not built).
+
 ### 2026-12-18: the frame's floor, ANGLE against native and the readback row, RX 580 (LIGHTNING), G-16
 
 Machine: LIGHTNING (Windows 10, Radeon RX 580, driver 31.0.21925.1001; native

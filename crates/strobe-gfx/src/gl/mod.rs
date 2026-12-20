@@ -536,7 +536,7 @@ impl Gl {
             extensions.contains("GL_KHR_parallel_shader_compile")
                 || extensions.contains("GL_ARB_parallel_shader_compile")
                 || extensions.contains("KHR_parallel_shader_compile")
-        };
+        } && std::env::var_os("STROBE_NO_PARALLEL_COMPILE").is_none();
         let mut gl = Self {
             raw: Arc::new(raw),
             reset,
@@ -593,6 +593,14 @@ impl Gl {
     /// [`Self::link_finished`] says when it is.
     pub fn compiles_in_parallel(&self) -> bool {
         self.parallel
+    }
+
+    /// Treats this context as one that links on the calling thread, as the
+    /// T480's native driver does (G-15, D994): the same effect as starting
+    /// with `STROBE_NO_PARALLEL_COMPILE` set, for a test or a bench that
+    /// must measure the blocking path on a driver that has the extension.
+    pub fn force_blocking_compile(&mut self) {
+        self.parallel = false;
     }
 
     /// Whether this is an OpenGL ES context (ANGLE, or the headless GLES
@@ -733,9 +741,7 @@ impl Gl {
             // Compiles and links that the driver finishes on its own
             // threads, polled with `COMPLETION_STATUS_KHR` instead of
             // waited on (G-08, D555). ANGLE exposes the KHR name.
-            parallel_compile: extensions.contains("GL_KHR_parallel_shader_compile")
-                || extensions.contains("GL_ARB_parallel_shader_compile")
-                || extensions.contains("KHR_parallel_shader_compile"),
+            parallel_compile: self.parallel,
         }
     }
 

@@ -3239,3 +3239,45 @@ fn a_recovery_creates_each_target_once_not_twice() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_blocking_driver_does_its_link_inside_begin_and_renders_the_same() -> Result<()> {
+    // G-15, D994: with parallel compile off (as on the T480's native
+    // driver) a scene is ready the moment `begin` returns, so the host's
+    // frame budget is spent on that one call and never on a later poll.
+    for api in BOTH {
+        let Some(mut headless) = context(api)? else {
+            continue;
+        };
+        headless.gl_mut().force_blocking_compile();
+        let gl = headless.gl();
+        assert!(!gl.compiles_in_parallel(), "{api:?}: forced to block");
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(
+            "{}",
+            "vec4 renderMain() { return vec4(0.25, 0.5, 0.75, 1.0); }",
+        )?;
+        let pending = ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+        assert!(pending.ready(gl), "{api:?}: linked inside begin");
+        let mut player = pending.finish(gl, &caps)?;
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let audio = vec![0.0; SCALARS.len()];
+        player.render(&FrameInputs {
+            time: 0.0,
+            frame: 0,
+            mouse: Mouse::default(),
+            audio: &audio,
+            controls: &controls,
+            transitions: &[],
+        });
+        let pixels = player.read_output();
+        let px = pixels
+            .get((9 * 32 + 16) * 4..(9 * 32 + 16) * 4 + 3)
+            .ok_or_else(|| anyhow!("readback too short"))?;
+        assert!(
+            near(px[0], 64) && near(px[1], 128) && near(px[2], 191),
+            "{api:?}: got {px:?}"
+        );
+    }
+    Ok(())
+}
