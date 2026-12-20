@@ -358,6 +358,52 @@ fn a_still_image_is_read_through_syn_media_upright() -> Result<()> {
     Ok(())
 }
 
+/// Every older name for the media still works, and reads what its media
+/// counterpart reads; the upside-down helper leaves a still alone (D1080).
+#[test]
+fn the_user_image_names_read_the_media_and_a_still_stays_upright() -> Result<()> {
+    // Each name's distance from its counterpart goes into blue, so any
+    // difference shows, beside the picture read through `_invertYAxisVideo`.
+    let shader = r#"
+vec4 renderMain() {
+    vec4 off = abs(_loadUserImage() - _loadMedia())
+        + abs(_loadUserImage(vec2(0.25)) - _loadMedia(vec2(0.25)))
+        + abs(_textureUserImage(_uv) - _textureMedia(_uv))
+        + abs(_loadUserImageAsMask() - _loadMediaAsMask())
+        + abs(_textureUserImageAsMask(_uv) - _textureMediaAsMask(_uv))
+        + abs(texture(syn_UserImage, _correctUserImageCoords(_uv)) - _textureMedia(_uv));
+    return vec4(_textureMedia(_invertYAxisVideo(_uv)).rg, dot(off, vec4(1.0)), 1.0);
+}"#;
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scratch = Scratch::new("userimage")?;
+        // Red in the top half, green below.
+        let mut picture = RgbaImage::from_pixel(8, 8, Rgba([0, 255, 0, 255]));
+        for x in 0..8 {
+            for y in 0..4 {
+                picture.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+            }
+        }
+        scratch.picture("pic.png", &picture)?;
+        let scene = load(&scratch, r#"{ "MEDIA": "pic.png" }"#, shader)?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [8, 8], Options::default())?;
+        player.finish_media_loading();
+        let pixels = render_at(&mut player, &scene, 0.0)?;
+        for (y, expected) in [(1, [255, 0, 0, 255]), (6, [0, 255, 0, 255])] {
+            let px = pixel(&pixels, 8, 3, y)?;
+            assert!(
+                near(px, expected),
+                "{api:?}: row {y} expected {expected:?}, got {px:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn no_media_is_black_and_type_zero() -> Result<()> {
     for api in BOTH {
