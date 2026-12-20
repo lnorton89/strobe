@@ -190,7 +190,12 @@ jobs:
           key: coverage
       # strobe-io's MIDI layer links ALSA (midir), as on the Linux CI job.
       - name: Install ALSA headers
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+        # The runner image lists Microsoft's package server too. Nothing here comes
+        # from it, and when it answers 403 `apt-get update` fails the job.
+        run: |
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config
       - name: Measure
         shell: bash
         env:
