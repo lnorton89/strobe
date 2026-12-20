@@ -194,6 +194,13 @@
 - **Work:** none left in code. The acceptance's run with the driver's vsync forced off, whose `perf:` lines show the display's rate, has not been done.
 - **Acceptance:** a unit test of the pacing decision with 6.9 ms intervals against a 16.7 ms budget; a run with the driver's vsync forced off whose `perf:` lines show the display's rate.
 
+### R-22 A reset while a scene is being prepared
+- **Status:** Built (D1060 to D1064, #327, 2026-12-20). A lost context is blamed on the scene being prepared before the one playing; one unexplained loss only keeps the scene out of background preparation, a guilty or second one quarantines it, an innocent one blames nobody, and three losses (or two innocent resets) during preparation stop it for the run. Each path was driven on the RX 580 with the fault injector.
+- **Priority and effort:** P1, S.
+- **Evidence:** the playing scene used to take the blame and be dropped, and the library's preparation started over and met the same scene again. A T480 development build showed a reset about every 22 s.
+- **Work:** Left, on the T480: `STROBE_FAULT=lose-context-preparing:<scene>` for the library, the thumbnail pass and a playlist; and what reset status its driver gives for a real hang. No code.
+- **Acceptance:** on the T480 the log has one `phase=blame` line per faulty scene, the playing scene stays loaded, and preparing stops after three losses.
+
 ## Epic U — Performer UI and app workflows
 
 ### U-01 Command palette and command discovery
