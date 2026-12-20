@@ -137,9 +137,9 @@ which backend proved a claim.
   a scene that keeps losing the GPU or never finished compiling, and halves its
   pixels when frames stay slow (W-07, W-10); a scene's script has no network and
   the pages carry a content policy (W-08); the Worker, audio, title and deploy
-  loose ends (W-09). `wasm-opt` runs in CI through the pinned `binaryen` package. Still open: a
-  slowed-clock browser test of the governor, a miniflare round trip of the
-  Worker, and a real-hardware check of the governor (W-10).
+  loose ends (W-09). `wasm-opt` runs in CI through the pinned `binaryen` package. The Worker's
+  routes run in workerd under miniflare (D1030). Still open: a real-hardware
+  check of the governor (W-10).
 - **Second live slot (2026-12-18, D974).** U-32: a scene staged in the preview is the
   staged deck under Perform's live picture, with a fader that mixes it into the
   output through the compositor, Take, Eject, and the `stage_next`,
