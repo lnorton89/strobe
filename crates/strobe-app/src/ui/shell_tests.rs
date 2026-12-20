@@ -3145,6 +3145,54 @@ fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
 }
 
 #[test]
+fn a_shortcut_rows_key_chip_never_covers_its_buttons_at_any_size() -> Result<()> {
+    // U-05: on the real 1280x720 window the Shortcuts page's rows stack,
+    // and the chip, placed at the control column's left end, was drawn over
+    // Change. Every row of the page, at every size, in the states the
+    // editor has (idle, waiting for a key, and a custom binding).
+    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
+    let mut failures = Vec::new();
+    for size in sizes {
+        for capturing in [None, Some(crate::commands::CommandId::TapTempo)] {
+            let scenario = Scenario {
+                settings_page: Some(crate::ui::settings::SettingsPage::Shortcuts),
+                capturing,
+                panes: &[Pane::Settings],
+                ..BASE
+            };
+            let drawn = draw(scenario, size, 6)?;
+            let texts = texts(&drawn);
+            let buttons: Vec<&(usize, String, Rect)> = texts
+                .iter()
+                .filter(|(_, line, _)| matches!(line.as_str(), "Change" | "Clear" | "Cancel"))
+                .collect();
+            // A small window shows the page in a drawer that may not be up.
+            assert!(
+                size.0 < 900.0 || !buttons.is_empty(),
+                "no Change button on the Shortcuts page at {size:?}"
+            );
+            for (i, (_, a, ra)) in texts.iter().enumerate() {
+                for (_, b, rb) in texts.iter().skip(i + 1) {
+                    let overlap = ra.intersect(*rb);
+                    if overlap.is_positive() && overlap.area() >= 4.0 {
+                        failures.push(format!(
+                            "{size:?} capturing {capturing:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} overlaps:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
 fn the_fav_slots_are_in_reach_from_every_tab_where_the_panel_has_room() -> Result<()> {
     // Synesthesia keeps its fav slots on screen whatever the panel shows,
     // and a performer reaches for them mid-show (D176, D283). A laptop's
@@ -4535,6 +4583,90 @@ fn a_shadertoy_link_pasted_on_the_cue_list_is_imported_after_the_cue() -> Result
             .iter()
             .any(|a| matches!(a, Action::ImportCueAfter { .. })),
         "other text imports nothing"
+    );
+    Ok(())
+}
+
+/// A click at `at` with `modifiers` held, as a frame each: move, press,
+/// release.
+fn click_with(at: egui::Pos2, modifiers: egui::Modifiers) -> Vec<Vec<egui::Event>> {
+    let event = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    vec![
+        vec![egui::Event::PointerMoved(at)],
+        vec![event(true)],
+        vec![event(false)],
+    ]
+}
+
+/// The cue card's title, which says how many more cues the settings reach.
+fn card_title(drawn: &Drawn) -> Option<String> {
+    texts(drawn)
+        .into_iter()
+        .map(|(_, line, _)| line)
+        .find(|line| line.starts_with("Cue ") && line.contains("settings go to all"))
+}
+
+#[test]
+fn shift_click_and_ctrl_a_select_cues_for_one_edit() -> Result<()> {
+    // U-07: an 80-cue show is not Ctrl-clicked cue by cue.
+    let scenario = Scenario {
+        playlist: true,
+        cue_selected: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    let size = (1440.0, 1600.0);
+    let first = draw(scenario, size, 3)?;
+    let Some((_, _, rect)) = texts(&first)
+        .into_iter()
+        .find(|(_, line, _)| line.trim_start() == "3  ghost")
+    else {
+        return Err(anyhow::anyhow!("no third cue row drawn"));
+    };
+    assert!(
+        card_title(&first).is_none(),
+        "one cue selected to begin with"
+    );
+    let mut frames = vec![Vec::new(); 2];
+    frames.extend(click_with(rect.center(), egui::Modifiers::SHIFT));
+    frames.push(Vec::new());
+    let shifted = draw_events(scenario, size, frames)?;
+    let title = card_title(&shifted);
+    assert!(
+        title.as_deref().is_some_and(|t| t.contains("and 1 more")),
+        "Shift-click on cue 3 with cue 2 selected reaches both: {title:?}"
+    );
+    // The same click with no Shift selects the one cue.
+    let mut plain = vec![Vec::new(); 2];
+    plain.extend(click_with(rect.center(), egui::Modifiers::NONE));
+    plain.push(Vec::new());
+    let plain = draw_events(scenario, size, plain)?;
+    assert!(
+        card_title(&plain).is_none(),
+        "a plain click is one cue: {:?}",
+        card_title(&plain)
+    );
+    // Ctrl+A with the pointer over the list takes every cue.
+    let all = draw_events(
+        scenario,
+        size,
+        vec![
+            Vec::new(),
+            vec![egui::Event::PointerMoved(rect.center())],
+            vec![press(egui::Key::A, egui::Modifiers::COMMAND)],
+            Vec::new(),
+            Vec::new(),
+        ],
+    )?;
+    let title = card_title(&all);
+    assert!(
+        title.as_deref().is_some_and(|t| t.contains("and 2 more")),
+        "Ctrl+A over the list selects all three cues: {title:?}"
     );
     Ok(())
 }

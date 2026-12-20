@@ -1240,6 +1240,20 @@ pub(super) fn timeline(
     });
     if ui.rect_contains_pointer(output.inner_rect) {
         paste_onto_list(ui, model, show, actions);
+        select_all_on_list(ui, model, rows.len());
+    }
+}
+
+/// Ctrl+A over the cue list with no text field taking the keys selects
+/// every cue, so one edit reaches an 80-cue show (U-07). Text fields keep
+/// their own select-all.
+fn select_all_on_list(ui: &Ui, model: &mut Model<'_>, total: usize) {
+    if paste_belongs_to_a_field(ui.ctx()) {
+        return;
+    }
+    let pressed = ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::A));
+    if pressed {
+        model.playlist.ui.select_all(total);
     }
 }
 
@@ -1512,8 +1526,12 @@ fn cue_row(
     }
     if response.clicked() {
         let list = &mut model.playlist.ui;
+        let modifiers = ui.input(|input| input.modifiers);
+        // Shift-click selects the run from the selected cue (U-07);
         // Ctrl-click adds a cue to the selection or takes it out (D230).
-        if ui.input(|input| input.modifiers.command) && list.selected.is_some() {
+        if modifiers.shift && !modifiers.command {
+            list.select_range(row.index);
+        } else if modifiers.command && list.selected.is_some() {
             if list.selected == Some(row.index) {
                 list.selected = (!list.also.is_empty()).then(|| list.also.remove(0));
             } else if let Some(at) = list.also.iter().position(|i| *i == row.index) {
