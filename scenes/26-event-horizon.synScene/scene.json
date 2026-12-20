@@ -58,16 +58,6 @@
       "UI_GROUP": "camera"
     },
     {
-      "NAME": "rolling",
-      "TYPE": "slider smooth",
-      "MIN": 0,
-      "MAX": 1,
-      "DEFAULT": 0.5,
-      "PARAMS": 0.04,
-      "DESCRIPTION": "Camera roll. The middle is level.",
-      "UI_GROUP": "camera"
-    },
-    {
       "NAME": "palette",
       "TYPE": "dropdown",
       "LABELS": [
@@ -99,36 +89,6 @@
       "UI_GROUP": "disc"
     },
     {
-      "NAME": "clump_amt",
-      "TYPE": "slider smooth",
-      "MIN": 0,
-      "MAX": 2,
-      "DEFAULT": 1,
-      "PARAMS": 0.04,
-      "DESCRIPTION": "How bright the clump the kick sends round the disc is. At zero there is none.",
-      "UI_GROUP": "disc"
-    },
-    {
-      "NAME": "corona",
-      "TYPE": "slider smooth",
-      "MIN": 0,
-      "MAX": 2,
-      "DEFAULT": 1,
-      "PARAMS": 0.04,
-      "DESCRIPTION": "The soft hot haze above and below the disc. At zero the disc is razor thin.",
-      "UI_GROUP": "disc"
-    },
-    {
-      "NAME": "ring_glow",
-      "TYPE": "slider smooth",
-      "MIN": 0,
-      "MAX": 2,
-      "DEFAULT": 1,
-      "PARAMS": 0.04,
-      "DESCRIPTION": "Brightness of the photon ring at the edge of the shadow.",
-      "UI_GROUP": "disc"
-    },
-    {
       "NAME": "jets",
       "TYPE": "slider smooth",
       "MIN": 0,
@@ -157,13 +117,6 @@
       "PARAMS": 0.04,
       "DESCRIPTION": "Faint dust in the sky that shows the lensing between the stars.",
       "UI_GROUP": "sky"
-    },
-    {
-      "NAME": "auto_drop",
-      "TYPE": "toggle",
-      "DEFAULT": 1.0,
-      "DESCRIPTION": "Fire a drop by itself when the bass jumps after a quiet stretch.",
-      "UI_GROUP": "audio"
     },
     {
       "NAME": "bang",

@@ -107,7 +107,7 @@ worker process, so the show keeps playing.
 
 ## Scene library
 
-`scenes/` holds twenty-two original scenes, tagged:
+`scenes/` holds twenty-four original scenes, tagged:
 - **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
   through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
   a raymarched cathedral and volumetric clouds.
@@ -120,6 +120,9 @@ worker process, so the show keeps playing.
 - **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
   the headset modes described in [`VR.md`](VR.md) (they play on a
   flat screen too).
+- **Showpieces:** `26-event-horizon` (a black hole whose light is bent by a
+  per-pixel ray integration) and `27-leviathan` (a bioluminescent jellyfish
+  that swims on the kick).
 
 ![The scene library](images/contact-sheet.png)
 

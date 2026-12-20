@@ -67,7 +67,7 @@ vec4 clockPass() {
     float tgt = max(kick, idle);
     float sq = p0.z;
     float sqN = tgt > sq ? sq + (tgt - sq) * (1.0 - exp(-dt * 26.0)) : sq * exp(-dt * 1.4);
-    float vel = p1.z + max(sqN - sq, 0.0) * 0.16 * pushiness;
+    float vel = p1.z + max(sqN - sq, 0.0) * 0.16;
     vel *= exp(-dt * 2.2);
     vel -= p1.y * 5.0 * dt;
     float py = clamp(p1.y + vel * dt, -0.2, 0.2);
@@ -76,7 +76,7 @@ vec4 clockPass() {
     float lvl = clamp(syn_Level, 0.0, 1.0);
     float slow = mix(p2.y, lvl, 1.0 - exp(-dt / 7.0));
     bool bangNow = bangPulse(bang) > 0.5;
-    bool autoNow = auto_drop > 0.5 && kick > 0.8 && bass > slow * 1.7 + 0.2 && age > 14.0;
+    bool autoNow = kick > 0.8 && bass > slow * 1.7 + 0.2 && age > 14.0;
     if ((bangNow && age > 1.0) || autoNow) { age = 0.0; }
     float lightT = p2.x + dt * (0.25 + 2.4 * mid + 1.5 * kick + 2.0 * exp(-age / 2.0));
     vec4 cur = vec4(sqN, px, py, 0.0);
@@ -280,7 +280,7 @@ vec3 hero(vec2 q, float sq, float T, float lightT, float mid, float flare, float
 
     // --- oral arms: four thick frilled curtains below the stalk ---
     if (y < 0.0 && y > -1.0 && abs(x) < 0.45) {
-        float L = 0.70 * arms_len * sc;
+        float L = 0.70 * sc;
         float s = clamp(-y / L, 0.0, 1.0);
         vec4 hh = histAt(s * 0.7);
         float arm = 0.0;
@@ -301,7 +301,7 @@ vec3 hero(vec2 q, float sq, float T, float lightT, float mid, float flare, float
     }
 
     // --- tentacles ---
-    if (y < -0.005) {
+    if (y < -0.005 && abs(x) < R0 * 1.3 + 0.12) {
         float Lt = 1.25 * tent_len * sc / 1.5;
         float s = clamp(-y / Lt, 0.0, 1.0);
         vec4 hh = histAt(s * 1.3);
@@ -403,7 +403,7 @@ vec4 panel() {
                 float lit = exp(-ph * ph / 0.18) * exp(-age / 4.0) * (1.0 - exp(-age * 4.0)) * 3.2;
                 vec3 j = smallJelly(qq, r, sqj, seed, px, lit, T);
                 float haze = 1.0 - 0.28 * fL;
-                col += j * haze * (0.55 + 1.0 * swarm_glow) * 0.55;
+                col += j * haze * 1.55 * 0.55;
             }
         }
     }
@@ -416,7 +416,7 @@ vec4 panel() {
     // Wide soft glow of its light on the water around it.
     float rr = length(q * vec2(1.0, 0.8));
     col += mix(gA, gB, 0.15) * exp(-rr * 3.2) * (0.010 + 0.01 * mid + 0.09 * flare + 0.012 * sq) * glow * 3.0;
-    col += hero(q, sq, T, lightT, mid, flare, px, qual, bass) * glow;
+    if (abs(q.x) < 0.85 && q.y > -1.6 && q.y < 0.7) { col += hero(q, sq, T, lightT, mid, flare, px, qual, bass) * glow; }
 
     // The shock of the drop: a ring of light through the water.
     float rad = age * 0.95;

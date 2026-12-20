@@ -28,16 +28,6 @@
       "UI_GROUP": "motion"
     },
     {
-      "NAME": "pushiness",
-      "TYPE": "slider smooth",
-      "MIN": 0,
-      "MAX": 2,
-      "DEFAULT": 1,
-      "PARAMS": 0.04,
-      "DESCRIPTION": "How hard each squeeze of the bell drives it upward. At zero it hangs where it is.",
-      "UI_GROUP": "motion"
-    },
-    {
       "NAME": "sway_amt",
       "TYPE": "slider smooth",
       "MIN": 0,
@@ -68,16 +58,6 @@
       "UI_GROUP": "animal"
     },
     {
-      "NAME": "arms_len",
-      "TYPE": "slider smooth",
-      "MIN": 0.5,
-      "MAX": 1.5,
-      "DEFAULT": 1.0,
-      "PARAMS": 0.04,
-      "DESCRIPTION": "Length of the frilled oral arms.",
-      "UI_GROUP": "animal"
-    },
-    {
       "NAME": "swarm",
       "TYPE": "slider smooth",
       "MIN": 0,
@@ -85,16 +65,6 @@
       "DEFAULT": 0.6,
       "PARAMS": 0.04,
       "DESCRIPTION": "How many smaller jellyfish swim far behind. At zero the water holds only the hero.",
-      "UI_GROUP": "water"
-    },
-    {
-      "NAME": "swarm_glow",
-      "TYPE": "slider smooth",
-      "MIN": 0,
-      "MAX": 2,
-      "DEFAULT": 1,
-      "PARAMS": 0.04,
-      "DESCRIPTION": "How brightly the far jellyfish shine between drops.",
       "UI_GROUP": "water"
     },
     {
@@ -157,13 +127,6 @@
       "PARAMS": 0.04,
       "DESCRIPTION": "Overall brightness.",
       "UI_GROUP": "color"
-    },
-    {
-      "NAME": "auto_drop",
-      "TYPE": "toggle",
-      "DEFAULT": 1.0,
-      "DESCRIPTION": "Fire a drop by itself when the bass jumps after a quiet stretch.",
-      "UI_GROUP": "audio"
     },
     {
       "NAME": "bang",

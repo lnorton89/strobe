@@ -67,7 +67,7 @@ vec4 clockPass() {
     float age = p1.x + dt;
     float slow = mix(p1.z, lvl, 1.0 - exp(-dt / 7.0));
     bool bangNow = bangPulse(bang) > 0.5;
-    bool autoNow = auto_drop > 0.5 && kick > 0.8 && bass > slow * 1.7 + 0.2 && age > 14.0;
+    bool autoNow = kick > 0.8 && bass > slow * 1.7 + 0.2 && age > 14.0;
     if ((bangNow && age > 1.0) || autoNow) { age = 0.0; }
     float clump = p1.y + dt * speed * (0.7 + 0.8 * bass + 6.0 * p1.w);
     float env = max(p1.w * exp(-dt * 1.6), kick);
@@ -141,8 +141,9 @@ vec3 heat(float x) {
 // ------------------------------------------------------------ the sky
 
 // Stars on the celestial sphere: one star per lattice cell, kept clear of the
-// cell's walls so a single lookup suffices.
-vec3 starLayer(vec3 d, float n, float rad, float density, float high, float flick) {
+// cell's walls so a single lookup suffices. A wide spread of brightness and
+// colour; the brightest get a soft halo.
+vec3 starLayer(vec3 d, float n, float rad, float density, float gain, float spread, float halo, float high) {
     vec3 q = d * n;
     vec3 id = floor(q);
     vec4 h = _hash43(id);
@@ -150,24 +151,31 @@ vec3 starLayer(vec3 d, float n, float rad, float density, float high, float flic
     vec3 pos = id + 0.3 + 0.4 * h.xyz;
     float dist = length(q - pos);
     float core = exp(-dist * dist / (rad * rad));
-    float mag = 0.25 + 0.75 * pow(_hash13(id + 7.3), 5.0);
-    float tw = 1.0 + high * flick * (0.9 * sin(TIME * (6.0 + 9.0 * h.x) + h.y * TAU));
-    float tint = _hash13(id + 3.1);
-    vec3 col = mix(vec3(1.0, 0.72, 0.5), vec3(0.65, 0.8, 1.0), smoothstep(0.1, 0.9, tint));
-    col = mix(col, vec3(1.0), 0.5);
-    return col * core * mag * max(tw, 0.1);
+    float mag = pow(_hash13(id + 7.3), spread);
+    float tw = 1.0 + high * 1.6 * (sin(TIME * (5.0 + 9.0 * h.x) + h.y * TAU));
+    float t = _hash13(id + 3.1);
+    vec3 col = t < 0.18 ? vec3(1.0, 0.45, 0.25) : (t < 0.5 ? vec3(0.6, 0.75, 1.0) : (t < 0.62 ? vec3(1.0, 0.85, 0.5) : vec3(1.0, 0.96, 0.92)));
+    float glowK = halo * exp(-dist * 1.4 / rad) * mag * mag;
+    return col * (core * mag * 1.6 + glowK * 0.25) * gain * max(tw, 0.15);
 }
 
 vec3 sky(vec3 d, float high, int q) {
-    vec3 c = starLayer(d, 150.0, 0.34, 0.16, high, 1.0) * 1.2;
-    if (q >= 1) { c += starLayer(d, 46.0, 0.2, 0.3, high, 1.0) * 2.6; }
-    if (q >= 2) {
-        c += starLayer(d, 330.0, 0.38, 0.12, high, 1.0) * 0.6;
-        // A faint band of dust, far dimmer than the stars, so the stretching
-        // of the sky reads even where there are none.
-        float band = exp(-pow(dot(d, normalize(vec3(0.35, 0.8, 0.5))) / 0.28, 2.0));
-        float gas = vnoise3(d * 3.0) * 0.6 + vnoise3(d * 7.0 + 4.0) * 0.4;
-        c += mix(vec3(0.05, 0.07, 0.16), vec3(0.14, 0.07, 0.06), vnoise3(d * 2.0 + 9.0)) * band * gas * gas * 0.9 * nebula;
+    vec3 c = starLayer(d, 160.0, 0.2, 0.08, 1.7, 4.0, 0.0, high);
+    if (q >= 1) { c += starLayer(d, 100.0, 0.22, 0.035, 5.5, 1.6, 1.0, high); }
+    if (q >= 1) {
+        c += starLayer(d, 52.0, 0.25, 0.03, 3.0, 2.0, 1.0, high);
+        // A galaxy band with dust lanes, so the bending has something broad
+        // to bend: warm core, blue rim, dark lanes cut across it.
+        float lat = dot(d, normalize(vec3(0.35, 0.93, 0.08)));
+        float band = exp(-pow(lat / 0.22, 2.0));
+        float g1 = vnoise3(d * 3.2);
+        float g2 = vnoise3(d * 7.5 + 4.0);
+        float g3 = vnoise3(d * 17.0 + 9.0);
+        float gas = 0.55 * g1 + 0.3 * g2 + 0.15 * g3;
+        float lane = smoothstep(0.42, 0.62, vnoise3(d * 5.0 + 1.0 + vec3(0.0, lat * 6.0, 0.0)));
+        vec3 gcol = mix(vec3(0.10, 0.17, 0.42), vec3(0.62, 0.32, 0.20), smoothstep(0.1, 1.0, band * g2 + 0.2 * g1));
+        c += gcol * band * gas * gas * (1.0 - 0.8 * lane) * 3.0 * nebula;
+        c += vec3(0.05, 0.06, 0.11) * band * nebula;
     }
     return c * stars;
 }
@@ -175,6 +183,7 @@ vec3 sky(vec3 d, float high, int q) {
 // ------------------------------------------------------------ the disc
 
 int gQ;
+float gEnergy;
 
 float omegaVis(float r) { return 14.0 * pow(r, -1.5); }
 
@@ -208,11 +217,11 @@ vec3 discLight(float r, float ph, float g, vec4 c0, vec4 c1, float bass, float d
     float ca = ph + omegaVis(r) * c1.y * 0.0 + om * (c1.y);
     float dA = abs(mod(ca - 1.0 + PI, TAU) - PI);
     float clump = exp(-dA * dA / 0.12) * smoothstep(5.0, 7.0, r) * (1.0 - smoothstep(12.0, 17.0, r));
-    tex += clump * (0.8 + 1.4 * c1.w) * clump_amt;
+    tex += clump * (0.8 + 1.4 * c1.w) ;
     temp *= 1.0 + 0.3 * flare;
-    float xo = g * temp * (0.8 + 0.5 * bass + 0.5 * flare);
+    float xo = g * temp * (0.62 + 0.3 * gEnergy + 0.5 * bass + 0.5 * flare);
     float I = pow(max(xo, 0.0), 2.2) * tex * 1.5;
-    float edge = smoothstep(R_IN - 0.4, R_IN + 1.2, r) * (1.0 - smoothstep(R_OUT * 0.55, R_OUT, r));
+    float edge = smoothstep(R_IN + 0.9, R_IN + 2.4, r) * (1.0 - smoothstep(R_OUT * 0.55, R_OUT, r));
     alpha = clamp(edge * (0.55 + 0.45 * tex), 0.0, 1.0) * rayK;
     return heat(xo * 0.85 + 0.12 * clump) * I * edge * disc;
 }
@@ -226,10 +235,12 @@ vec4 panel() {
     float high = clamp(syn_HighLevel, 0.0, 1.0) * reactivity;
     float kick = kickLevel();
     float age = c1.x;
+    float energy = smoothstep(0.06, 0.38, c1.z);
     float drop = exp(-age / 4.0) * (1.0 - exp(-age * 7.0));
     float flare = drop;
     int q = int(floor(quality + 0.5));
     gQ = q;
+    gEnergy = energy;
     int nSteps = q == 0 ? 6 : 16;
     float h = q == 0 ? 1.05 : 0.4;
 
@@ -237,7 +248,7 @@ vec4 panel() {
     // viewing angle breathes between a thin and a more open disc.
     float T = c0.w;
     float incl = radians(81.0 + 4.0 * sin(T * 0.045) + 3.0 * (tilt - 0.5) * 2.0 + 1.5 * sin(T * 0.11 + 1.0));
-    float roll = 0.1 * sin(T * 0.037) + (rolling - 0.5) * 0.4;
+    float roll = 0.1 * sin(T * 0.037) + 0.0;
     vec2 p = _uvc;
     p -= vec2(0.035 * sin(T * 0.052), 0.02 * sin(T * 0.071 + 2.0)) * drift;
     p = rot(roll) * p;
@@ -299,7 +310,7 @@ vec4 panel() {
         if (q > 0) {
             float zc = (cosp * cI + sinp * A) / max(u, 0.02);
             float rr = 1.0 / max(u, 0.02);
-            float hz = exp(-pow(zc / (Hc * rr + 0.25), 2.0)) * smoothstep(R_IN - 0.5, R_IN + 1.5, rr) * (1.0 - smoothstep(9.0, 20.0, rr));
+            float hz = exp(-pow(zc / (Hc * rr + 0.25), 2.0)) * smoothstep(R_IN + 0.8, R_IN + 2.5, rr) * (1.0 - smoothstep(9.0, 20.0, rr));
             haze += hz * h * u * u * 90.0 * tr;
         }
 
@@ -313,7 +324,7 @@ vec4 panel() {
                 float uc = (2.0 * t3 - 3.0 * t2 + 1.0) * u + (t3 - 2.0 * t2 + t) * h * v
                          + (-2.0 * t3 + 3.0 * t2) * un + (t3 - t2) * h * vn;
                 float rc = 1.0 / max(uc, 0.01);
-                if (rc > R_IN - 0.5 && rc < R_OUT) {
+                if (rc > R_IN && rc < R_OUT) {
                     float sp = sin(pk);
                     float cp = cos(pk);
                     float dx = sp * ca;
@@ -357,12 +368,12 @@ vec4 panel() {
 
     // Haze takes the disc's colours.
     float gH = sqrt(0.7) / max(1.0 - Lz * 0.035, 0.4);
-    col += tr * heat(0.55 * gH + 0.2 * flare) * haze * 0.07 * corona * (1.0 + 0.8 * bass + 1.2 * flare);
+    if (haze > 0.0) { col += tr * heat(0.55 * gH + 0.2 * flare) * haze * 0.07 * (1.0 + 0.8 * bass + 1.2 * flare); }
 
     // Sky: the direction where the ray ends, in the frame of the hole.
     float shadow = smoothstep(B_CRIT - 0.5 * bpx, B_CRIT + 0.5 * bpx, b);
     if (!captured) {
-        float pe = phiEnd;
+        float pe = mix(phiEnd, PI - asin(clamp(b / R_OBS, 0.0, 1.0)), 0.8 * smoothstep(6.5, 13.0, b));
         // Shockwave through the lensing: pushes the ray's exit angle.
         float rw = age * 4.2;
         float wv = (b - rw) / 3.0;
@@ -372,7 +383,7 @@ vec4 panel() {
         vec3 e = vec3(ca, sa, 0.0);
         vec3 d = cos(pe) * o + sin(pe) * e;
         // Camera drift: the sky turns about the hole.
-        float ya = T * 0.012 * drift;
+        float ya = T * 0.012 * drift * (0.5 + 0.5 * energy);
         float xa = 0.5 + 0.1 * sin(T * 0.03);
         d.xz = rot(ya) * d.xz;
         d.yz = rot(xa) * d.yz;
@@ -390,7 +401,7 @@ vec4 panel() {
     float ring = exp(-dr * dr / 1.1) * 1.7 + exp(-abs(dr) / 14.0) * 0.07 * (1.0 + 1.5 * bass + 2.0 * flare);
     ring *= step(-1.5, dr + 1.0) * (0.55 + 0.6 * smoothstep(-1.0, 1.0, ca)) * (1.0 + 0.6 * flare);
     float ringInside = smoothstep(-0.2, 1.2, (b - B_CRIT * 0.995) / bpx);
-    col += heat(1.35 + 0.4 * flare) * ring * ringInside * ring_glow * tr;
+    if (ring * ringInside * tr > 0.002) { col += heat(1.35 + 0.4 * flare) * ring * ringInside * tr; }
 
     // Jets along the spin axis, lit by the drop.
     vec2 ax = vec2(0.0, 1.0);
@@ -401,11 +412,13 @@ vec4 panel() {
     float jw = 0.16 + 0.035 * as;
     float jetFade = smoothstep(4.2, 6.0, as) * exp(-as / 28.0);
     float travel = 0.5 + 0.5 * sin(as * 0.55 - c0.y * 6.0);
-    float jetE = jets * (drop * 1.3 + 0.06 * bass);
+    float jetE = jets * drop * 1.4;
     float jet = exp(-cc * cc / (jw * jw)) * jetFade * (0.5 + 0.7 * travel) * jetE;
     float jhalo = exp(-cc * cc / (jw * jw * 18.0)) * jetFade * jetE * 0.12;
-    vec3 jc = mix(heat(1.1 + 0.5 * drop), vec3(0.55, 0.78, 1.0), 0.55);
-    col += jc * (jet * 3.0 + jhalo * 2.0) * tr * shadow;
+    if (jetE > 0.003 && as > 4.0) {
+        vec3 jc = mix(heat(1.1 + 0.5 * drop), vec3(0.55, 0.78, 1.0), 0.55);
+        col += jc * (jet * 3.0 + jhalo * 2.0) * tr * shadow;
+    }
 
     // Tone: a soft shoulder, with the bloom of anything very bright.
     col *= brightness;
