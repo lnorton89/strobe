@@ -40,6 +40,9 @@ const LOAD_FRAMES: u32 = 1200;
 /// A frame this many times the steady median is a long one.
 const LONG_FACTOR: f64 = 2.0;
 
+/// A frame over this many ms gets a line saying which step it was.
+const SLOW_FRAME_MS: f64 = 50.0;
+
 /// The 60 Hz frame the loop is paced to.
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -54,6 +57,8 @@ struct Run {
     long_frames: u32,
     missed: u32,
     frames: u32,
+    /// One line for each frame over [`SLOW_FRAME_MS`]: what it did.
+    slow: Vec<String>,
 }
 
 /// A scene folder from its JSON and shader, in `dir`.
@@ -130,29 +135,73 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
         ScenePlayer::begin(gl, caps, &loading_scene, size, Options::default(), &[])
             .map_err(|e| anyhow!("begin: {e}"))?,
     );
+    if let Some(work) = pending.as_mut() {
+        work.trace_staging();
+    }
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1000.0;
     let mut times = Vec::new();
+    let mut slow = Vec::new();
     let mut finished = false;
-    for _ in 0..LOAD_FRAMES {
+    for number in 0..LOAD_FRAMES {
         let start = Instant::now();
         draw(&mut playing);
-        if let Some(work) = pending.as_mut()
-            && work.ready(gl)
-        {
-            let done = if banded {
-                work.stage_pictures(gl, PICTURE_UPLOAD_BUDGET)
-            } else {
-                true
-            };
-            if done && let Some(work) = pending.take() {
-                let mut player = work.finish(gl, caps).map_err(|e| anyhow!("finish: {e}"))?;
-                if !player.take_asset_problems().is_empty() {
-                    return Err(anyhow!("the picture did not load"));
+        let drawn = ms(start);
+        let (mut ready_ms, mut stage_ms, mut finish_ms) = (None, None, None);
+        let (mut events, mut left_at_finish) = (Vec::new(), None);
+        if let Some(work) = pending.as_mut() {
+            let at = Instant::now();
+            let ready = work.ready(gl);
+            ready_ms = Some(ms(at));
+            if ready {
+                let at = Instant::now();
+                let done = if banded {
+                    work.stage_pictures(gl, PICTURE_UPLOAD_BUDGET)
+                } else {
+                    true
+                };
+                stage_ms = Some(ms(at));
+                events = work.take_staging_trace();
+                if done && let Some(work) = pending.take() {
+                    left_at_finish = Some(work.pictures_pending());
+                    let at = Instant::now();
+                    let mut player = work.finish(gl, caps).map_err(|e| anyhow!("finish: {e}"))?;
+                    finish_ms = Some(ms(at));
+                    if !player.take_asset_problems().is_empty() {
+                        return Err(anyhow!("the picture did not load"));
+                    }
+                    finished = true;
                 }
-                finished = true;
             }
         }
+        let before_finish_gl = Instant::now();
         gl.finish();
-        times.push(start.elapsed().as_secs_f64() * 1000.0);
+        let drain = ms(before_finish_gl);
+        let total = ms(start);
+        if total > SLOW_FRAME_MS {
+            let mut line = format!(
+                "frame {number}: {total:.1} ms = draw {drawn:.1}, ready {}, stage {}, \
+                 finish {}, glFinish {drain:.1}",
+                fmt_ms(ready_ms),
+                fmt_ms(stage_ms),
+                fmt_ms(finish_ms)
+            );
+            if let Some(left) = left_at_finish {
+                let _ = write!(line, ", pictures pending at finish: {left}");
+            }
+            for event in &events {
+                let _ = write!(
+                    line,
+                    "; {} L{} {} rows {} B {:.1} ms",
+                    event.what,
+                    event.level,
+                    event.rows,
+                    event.bytes,
+                    event.micros as f64 / 1000.0
+                );
+            }
+            slow.push(line);
+        }
+        times.push(total);
         pace(start);
         if finished {
             break;
@@ -176,7 +225,13 @@ fn measure(gl: &Gl, caps: &Caps, dir: &Path, size: [i32; 2], banded: bool) -> Re
         long_frames,
         missed,
         frames,
+        slow,
     })
+}
+
+/// A step's time for a line, or a dash when it did not run this frame.
+fn fmt_ms(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
 }
 
 /// Sleeps out the rest of a 60 Hz frame.
@@ -241,6 +296,14 @@ pub(crate) fn run(
             run.missed,
             run.frames
         )?;
+    }
+    for (label, run) in [("In bands", &banded), ("All in `finish`", &whole)] {
+        if !run.slow.is_empty() {
+            writeln!(report, "\n{label}, frames over {SLOW_FRAME_MS} ms:\n")?;
+            for line in &run.slow {
+                writeln!(report, "- {line}")?;
+            }
+        }
     }
     let error = gl.error();
     if let Some(code) = error {

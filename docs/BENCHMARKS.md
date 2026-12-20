@@ -1448,6 +1448,27 @@ index) overrides scene controls for a run, so the lowest settings can be
 timed: `--filter 10- --set steps=0 --set light_taps=0` is scene 10 at its
 cheapest.
 
+## 2026-12-19: which step is a long frame in `--picture-load` (G-10)
+
+The T480 saw one frame of 505 to 514 ms in 2 of 7 banded runs, which then
+loaded in 87 frames against 101 to 103 for the clean ones (about 86 bands of
+1 MiB make the 85 MiB chain, so 87 frames means no frame spent waiting for the
+decoder, and the other runs wait about 15). `--picture-load` now prints, for
+each frame over 50 ms in `picture-load.md`, the frame number, the time of the
+draw, `ready`, the staging call and `finish`, the final `glFinish`, whether any
+picture was still pending when `finish` ran, and each staging step
+(`join`, `alloc`, and each band with its level, rows, bytes and ms).
+
+Changes in the staging path with it: a staging call no longer waits for the
+decoder (it returns `false` until the decoder is done; only `finish` waits),
+the band planner is a pure function (`next_band`) and a unit test plays it
+against every ordering of decoder-done and frames, asserting no frame sends
+over its budget plus one row and every texel of every level goes up exactly
+once. On the RX 580 (native, 1920x1080) ten banded runs had no frame over
+50 ms (longest 6.4 to 13.1 ms); the all-in-`finish` path shows its one
+frame (260 to 405 ms, `pictures pending at finish: true`, in `finish`), as
+expected. The T480's spike is not reproduced here; its trace is owed.
+
 ## Wanted
 
 - [x] A real-GPU run on the T480: native vs ANGLE, 32F vs 16F, 720p and
