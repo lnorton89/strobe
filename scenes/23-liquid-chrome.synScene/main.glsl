@@ -179,25 +179,37 @@ float lbox(vec2 ae, vec2 c, vec2 hb, float ang, float rad, float w) {
 vec3 studio(vec3 d, float w) {
     d.xz = rot(gYaw) * d.xz;
     float below = smoothstep(0.0, 0.05 + w, -d.y);
-    float fl = mix(1.0, 0.22, below);
-    float horizon = exp(-d.y * d.y * 500.0);
+    float dy = d.y;
     d.y = abs(d.y);
     vec2 ae = vec2(atan(d.x, d.z), asin(clamp(d.y, 0.0, 1.0)));
-    // A broad wash of colour on the walls, so even the dark metal has hue in it.
-    float wash = 0.5 + 0.5 * cos(ae.x * 1.0 + 0.6);
-    vec3 c = vec3(0.004) + (gFill * wash + gTubeA * (1.0 - wash) * 0.8) * 0.30 * exp(-ae.y * 2.0);
-    c += gTubeB * 0.07 * horizon;
-    c += gKey * 4.2 * lbox(ae, vec2(-0.85, 0.55), vec2(0.62, 0.28), 0.30, 0.10, w);
+    // Walls, ceiling and floor all glow a little, in the lights' colours, so
+    // every part of the metal reflects something and none of it goes flat black.
+    float wash = 0.5 + 0.5 * cos(ae.x + 0.6);
+    vec3 wall = gFill * wash + gTubeA * (1.0 - wash) * 0.8 + gKey * 0.25;
+    wall = mix(vec3(0.50, 0.55, 0.66), wall, 0.32);
+    vec3 c = vec3(0.010) + wall * (0.08 + 0.26 * exp(-ae.y * 2.6));
+    c += vec3(0.8, 0.85, 1.0) * 0.30 * smoothstep(0.3, 1.2, ae.y);
+    c += gTubeB * 0.22 * exp(-dy * dy * 300.0);
+    // Big dim softboxes either side, and the brighter lights.
+    c += gKey * 0.55 * lbox(ae, vec2(-1.9, 0.35), vec2(0.55, 0.45), 0.0, 0.2, w * 2.0 + 0.08);
+    c += gFill * 0.50 * lbox(ae, vec2(1.8, 0.25), vec2(0.55, 0.50), 0.0, 0.2, w * 2.0 + 0.08);
+    c += gKey * 3.4 * lbox(ae, vec2(-0.85, 0.55), vec2(0.62, 0.28), 0.30, 0.10, w);
     c += gKey * 1.2 * lbox(ae, vec2(0.30, 1.30), vec2(0.90, 0.30), 0.0, 0.2, w * 2.0 + 0.04);
     c += gFill * 2.6 * lbox(ae, vec2(0.95, 0.22), vec2(0.22, 0.62), 0.0, 0.12, w);
-    c += gTubeA * 7.0 * lbox(ae, vec2(2.35, 0.35), vec2(0.028, 0.90), 0.0, 0.028, w);
-    c += gTubeB * 6.0 * lbox(ae, vec2(-2.05, 0.45), vec2(0.70, 0.025), 0.8, 0.025, w);
-    c += gTubeA * 5.0 * lbox(ae, vec2(0.15, 0.95), vec2(0.55, 0.03), 0.0, 0.03, w);
-    c += gTubeB * 6.0 * lbox(ae, vec2(-0.30, 0.30), vec2(0.022, 0.50), 0.0, 0.022, w);
-    c += gTubeA * 5.0 * lbox(ae, vec2(0.50, 0.10), vec2(0.45, 0.022), -0.15, 0.022, w);
-    float hoop = abs(asin(clamp(dot(d, vec3(0.3154, 0.2703, 0.9099)), -1.0, 1.0)));
-    c += gTubeB * 4.0 * (1.0 - smoothstep(0.03 - w, 0.03 + w, hoop));
-    return c * fl;
+    c += gTubeA * 6.0 * lbox(ae, vec2(2.35, 0.35), vec2(0.028, 0.90), 0.0, 0.028, w + 0.01);
+    c += gTubeB * 5.0 * lbox(ae, vec2(-2.05, 0.45), vec2(0.70, 0.025), 0.8, 0.025, w + 0.01);
+    c += gTubeA * 4.0 * lbox(ae, vec2(0.15, 0.95), vec2(0.55, 0.03), 0.0, 0.03, w + 0.01);
+    c += gTubeB * 5.0 * lbox(ae, vec2(-0.30, 0.30), vec2(0.022, 0.50), 0.0, 0.022, w + 0.01);
+    c += gTubeA * 4.0 * lbox(ae, vec2(0.50, 0.10), vec2(0.45, 0.022), -0.15, 0.022, w + 0.01);
+    // The hoop light is broken into arcs of changing width, and soft.
+    vec3 hn = vec3(0.3154, 0.2703, 0.9099);
+    float hoop = abs(asin(clamp(dot(d, hn), -1.0, 1.0)));
+    float ha = atan(dot(d, vec3(0.9490, 0.0, -0.3154)), dot(d, vec3(-0.2460, 0.9628, -0.1100)));
+    float arc = max(0.0, 0.55 * sin(ha * 2.0 + 0.7) + 0.45 * sin(ha * 5.0 + 2.1));
+    float hw = 0.012 + 0.03 * arc;
+    c += gTubeB * 3.0 * arc * (1.0 - smoothstep(hw - w - 0.01, hw + w + 0.012, hoop));
+    // The floor: the same room, dimmer and tinted, brightest at the horizon.
+    return c * mix(1.0, 0.55, below);
 }
 
 // ------------------------------------------------------------- the picture
@@ -264,9 +276,10 @@ vec4 panel() {
     vec3 rd = normalize(vec3(p0 * 0.56, -1.0));
 
     // Background: nearly black, with the lights' faint haze.
-    vec3 bg = vec3(0.003, 0.003, 0.005)
-            + gKey * 0.040 * exp(-dot(p0 - vec2(-0.60, 0.32), p0 - vec2(-0.60, 0.32)) * 2.6)
-            + gFill * 0.030 * exp(-dot(p0 - vec2(0.75, 0.05), p0 - vec2(0.75, 0.05)) * 3.0)
+    vec3 bg = vec3(0.010, 0.010, 0.016) + (gFill * 0.35 + gKey * 0.25) * 0.05 * (1.0 - smoothstep(-0.5, 0.5, p0.y))
+            + gTubeA * 0.030 * exp(-dot(p0, p0) * 1.8)
+            + gKey * 0.090 * exp(-dot(p0 - vec2(-0.60, 0.32), p0 - vec2(-0.60, 0.32)) * 2.6)
+            + gFill * 0.070 * exp(-dot(p0 - vec2(0.75, 0.05), p0 - vec2(0.75, 0.05)) * 3.0)
             + gTubeB * 0.012 * exp(-dot(p0 - vec2(-0.2, -0.45), p0 - vec2(-0.2, -0.45)) * 4.0);
 
     // Where could the metal be along this ray? Inflated spheres round every
@@ -308,8 +321,8 @@ vec4 panel() {
             float d = map(ro + rd * t);
             float r = d / t;
             if (r < rMin) { rMin = r; tMin = t; }
-            if (d < 0.0008 * t) { hit = true; break; }
-            t += d * 0.85;
+            if (d < mix(0.0022, 0.0008, quality) * t) { hit = true; break; }
+            t += d * mix(1.0, 0.85, quality);
             if (t > tEnd) { break; }
         }
         float f0 = 0.0;
@@ -343,11 +356,12 @@ vec4 panel() {
                 }
                 ao = clamp(1.0 - 1.5 * occ, 0.15, 1.0);
             }
-            float gr = pow(1.0 - nv, 1.6);
+            float gr = smoothstep(0.30, 1.0, 1.0 - nv);
             float th = 0.22 + 1.7 * (1.0 - nv) + 0.25 * high + 0.08 * sin(p.x * 3.0 + T);
             vec3 filmc = 0.5 + 0.5 * cos(TAU * (th + vec3(0.0, 0.33, 0.67)));
-            vec3 F = mix(gMetal, vec3(1.0), pow(1.0 - nv, 5.0) * 0.6);
-            F = mix(F, filmc * 1.15, clamp(film * gr * 0.85, 0.0, 1.0));
+            vec3 F = mix(gMetal, vec3(1.0), pow(1.0 - nv, 5.0) * 0.2);
+            F = mix(F, F * filmc * 1.7, clamp(film * 0.3, 0.0, 1.0));
+            F = mix(F, filmc * 1.3, clamp(film * gr, 0.0, 1.0));
             vec3 shaded = env * F * ao;
             col = mix(bg, shaded, cov);
         }

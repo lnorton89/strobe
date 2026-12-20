@@ -98,6 +98,10 @@
     "23-liquid-chrome": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "24-midnight-rain": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [

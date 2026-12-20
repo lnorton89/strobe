@@ -107,7 +107,7 @@ worker process, so the show keeps playing.
 
 ## Scene library
 
-`scenes/` holds twenty-two original scenes, tagged:
+`scenes/` holds twenty-four original scenes, tagged:
 - **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
   through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
   a raymarched cathedral and volumetric clouds.
@@ -120,6 +120,9 @@ worker process, so the show keeps playing.
 - **Five VR scenes**, `18-vr-neon-horizon` to `22-vr-aurora-fjord`, made for
   the headset modes described in [`VR.md`](VR.md) (they play on a
   flat screen too).
+- **Two more show pieces:** `23-liquid-chrome` (mercury blobs in a dark
+  studio that slam into one mirror sphere on the drop) and `24-midnight-rain`
+  (a wet window at night, each drop a small upside-down city).
 
 ![The scene library](images/contact-sheet.png)
 
