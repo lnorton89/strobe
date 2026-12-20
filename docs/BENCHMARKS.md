@@ -106,6 +106,92 @@ played in the whole run. It shows no leak and no hitch over half an hour, not 22
 scenes' worth of transitions. A second run watched from LIGHTNING with
 `--watch-perf` waits on a desktop-control host.
 
+### 2026-12-20: the link worker, library prerender and thumbnail pass with the frame thread blocking (D996, G-15), RX 580 (LIGHTNING)
+
+Machine: LIGHTNING (RX 580, native GL 3.3, driver 31.0.21925.1001), `release-fast`
+at this change, `--gl native --audio synthetic --show-output` (output shown
+unless a row says hidden), `STROBE_NO_PARALLEL_COMPILE=1` (the context reports no
+`KHR_parallel_shader_compile`, as on the T480) and `STROBE_NO_PROGRAM_CACHE=1`.
+"Before" is `STROBE_NO_LINK_WORKER=1`, which is D994's gate; "after" is the
+default (a link worker). Each run is one process with a fresh data folder,
+`--scene 04` playing where it says, and its first `perf:` line (60 s).
+**The machine was shared:** other sessions were building, and a run with
+nothing compiling at all (the D994 gate waiting) saw worst gaps from 64 to 201 ms,
+so a gap near 100 ms here is not a verdict on the worker. The four rows of
+each pair were taken in turn, not interleaved.
+
+Launch prerender, the library of 110 scenes (22 ours and Synesthesia's 88):
+
+| Run | Prerender | Worst gap | Control redraw worst | Late frames |
+|---|---|---|---|---|
+| Before, `--scene 04` playing | waits ("no scene is playing"), nothing compiled | 63.8 ms; 201.5 ms on a second run | 72.2; 92.2 ms | 1; 182 |
+| After, `--scene 04` playing | 109 scenes in 9.2 to 9.5 s | 91.6 to 110.7 ms (two runs) | 26.4 to 30.7 ms | 42; 57 |
+| Before, no scene playing | 110 scenes in 16.8 s on the frame thread | 313.9 ms | 48.8 ms | 90 |
+| After, no scene playing | 110 scenes in 9.4 s | 96.3 ms | 37.8 ms | 36 |
+
+A first "after" run on a machine with four builds going saw 19.4 s and a worst
+gap of 1590.7 ms; it is left out of the range above and kept here because it
+says what the worker does not protect against: a starved CPU.
+
+After the one-pixel warm-up draw was added to the worker (D996), three more
+runs on a busier machine (CPU 60% from other sessions) gave the library in 14.0
+to 17.0 s with a scene playing, worst gap 132.4 ms and worker builds up to 262
+ms (each now includes the draw and a `glFinish`); one run of the three, with a
+`STROBE_FAULT=lose-context@300` drill, saw the frame loop stall 3.8 s while a
+scene of ten passes was being prerendered, before the injected loss. It did not
+recur in the other two and its cause is not established: a heavy link on the
+worker holding the driver for the frame thread is the suspect, and the T480
+will say whether Intel's driver does it too. The drill itself recovered: the
+context was rebuilt in 1326 ms, the worker reopened and the prerender replanned.
+The warm-up's own effect (the T480's first-use stall) is not measured here: it
+shows in 0 of 10 runs with real swaps on the T480 and a 1x1 draw absorbs it
+there (owner's T480 session), so the app may rarely see it.
+
+What the remaining ~100 ms is: with `STROBE_LOG=strobe_app=debug` a prerender
+step costs the frame thread at most 9 ms to hand a scene over and 1 ms to
+finish it (programs adopted, one draw), and the worker's builds are 6 to 26 ms
+each. The 110 ms gap that returns at 6.7 s into every run is the hand-over of
+`neuron_proximitors` (a scripted scene): 86 ms between the previous scene's
+finish and the "handed over" line, before any GL is touched (the scene and
+its script are read and compiled on the frame thread). That is `Session::begin`'s
+own CPU work, not a link; moving it off the thread is a follow-up.
+
+Thumbnail pass (`strobe-app --make-thumbnails`, a library of ours with the
+thumbnails deleted, 12 scenes written, `--no-prerender`, `--scene 04` playing):
+
+| Run | Pass done in | Worst gap | Control redraw worst | Late frames |
+|---|---|---|---|---|
+| Before, output hidden (D994 lets the pass compile) | 1.7 s | 82.8 ms | 56.8 ms | 65 |
+| After, output hidden | 1.1 s | 31.4 ms | 30.6 ms | 2 |
+| Before, output shown | waits ("hidden or idle") | 32.2 ms | 33.0 ms | 2 |
+| After, output shown | 1.2 s | 44.8 ms | 28.9 ms | 8 |
+
+- The RX 580 links a program in 6 to 26 ms (the worker's own timing), so its
+  numbers are small beside the T480's 600 to 760 ms links, and the driver's own
+  shader cache hides source changes that leave codegen alone: appending a
+  comment or an unused constant to every shader changed no build time. The
+  T480 run (UHD 620, native, with the output shown and a scene playing)
+  decides whether Intel's driver lets a shared context link without holding the
+  frame thread; it is owed (backlog G-15).
+- The tests prove the other half: `the_frame_thread_compiles_and_links_nothing_while_the_worker_builds`
+  and `a_program_linked_on_the_worker_renders_the_same_as_one_linked_here`
+  (`strobe-gfx/tests/render.rs`) run in CI's Linux lane (no headless EGL on
+  Windows), the frame thread's `shader_compiles` and `program_links` counters
+  standing still while the worker's move.
+
+**17-blacklight-carpet on ANGLE D3D11.** D994 put a 98.3 ms frame on this scene
+during the T480-reference prerender. Checked on ANGLE D3D11 here (the 22
+scenes of ours, `--scene 04` playing, parallel compile as the driver has it):
+`strobe-bench --context window --gl angle-d3d11 --filter 17 --frames 120`
+reports compile 1364 ms of which the frame thread was blocked 6.3 ms, and the
+app's prerender log has the hand-over at 2 to 3 ms, the driver done after 0.6
+to 1.1 s and the finish (adopt, locations, one draw) at 1 ms; the 60 s window's
+worst gap was 46.9 ms with 35 late frames and no frame near 98 ms, in two runs.
+Not reproduced and not ours: nothing in the poll or the finish takes
+that long on this machine. The 98.3 ms was most likely the frame on which ANGLE's
+D3D11 translation reported done on a driver whose shader cache was cold and
+the machine busy; the T480 is the place it was seen and would show again.
+
 ### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
 
 Machine: LIGHTNING (RX 580, native GL 3.3), `release-fast`, `--gl native`

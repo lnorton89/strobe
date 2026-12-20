@@ -497,6 +497,7 @@ impl Stack {
         gldebug::enable(gfx.gl_mut());
         record_gl_facts(&gfx);
         enable_program_cache(&gfx);
+        open_link_worker(&gfx, event_loop);
         let control = gfx
             .add_window(event_loop, layout.control.clone())
             .map_err(|e| format!("Could not open the control window: {e}"))?;
@@ -812,6 +813,9 @@ struct Running {
     prerender_waiting: bool,
     /// `--no-prerender`: off this run, whatever Settings says (D542).
     prerender_off_this_run: bool,
+    /// `--make-thumbnails`: queue the thumbnail pass when the library is
+    /// planned for the first time, then clear.
+    make_thumbnails_at_start: bool,
     /// Scenes waiting for a rendered thumbnail (D547).
     thumbnails: thumbnails::Queue,
     gl_summary: String,
@@ -1497,6 +1501,7 @@ impl Running {
             prerender_began: None,
             prerender_waiting: false,
             prerender_off_this_run: cli.no_prerender,
+            make_thumbnails_at_start: cli.make_thumbnails,
             thumbnails: thumbnails::Queue::default(),
             gl_summary,
             audio,
@@ -2957,7 +2962,7 @@ impl Running {
             return;
         };
         let parked = self.stack.prerendered.is_parked(&entry.dir);
-        if parked || !self.stack.gfx.gl().compiles_in_parallel() {
+        if parked || !self.stack.gfx.gl().links_off_thread() {
             self.load(index);
             return;
         }
@@ -3555,6 +3560,9 @@ impl Running {
     fn plan_prerender(&mut self) {
         if !self.prerender_on() {
             self.drop_prerendered();
+            if std::mem::take(&mut self.make_thumbnails_at_start) {
+                self.make_thumbnails();
+            }
             return;
         }
         let dirs: Vec<PathBuf> = self
@@ -3578,6 +3586,9 @@ impl Running {
             );
         }
         self.note_prerender();
+        if std::mem::take(&mut self.make_thumbnails_at_start) {
+            self.make_thumbnails();
+        }
     }
 
     /// Lets every prerendered scene go, with the context current so their
@@ -3624,7 +3635,7 @@ impl Running {
         // window's too, so the library waits until no scene is playing
         // (G-15, D994).
         if !prerender::may_step(
-            self.stack.gfx.gl().compiles_in_parallel(),
+            self.stack.gfx.gl().links_off_thread(),
             self.stack.session.is_some(),
         ) {
             if !self.prerender_waiting {
@@ -3654,7 +3665,7 @@ impl Running {
         if let Some(index) = found
             && self.make_current(Surface::Output)
         {
-            if self.stack.gfx.gl().compiles_in_parallel() {
+            if self.stack.gfx.gl().links_off_thread() {
                 // Handed over, not waited for: the scene is parked by
                 // `poll_prerendering` when the driver is done.
                 self.begin_prerender(index, dir);
@@ -3691,7 +3702,9 @@ impl Running {
         };
         let stamp = prerender::stamp(&dir);
         let began = Instant::now();
-        match Session::begin(
+        // Built after any scene somebody asks for meanwhile (G-15).
+        self.stack.gfx.gl().link_in_background(true);
+        let begun = Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &dir,
@@ -3699,7 +3712,9 @@ impl Running {
             crate::show::run::PARKED,
             self.start_time,
             &mut self.audio,
-        ) {
+        );
+        self.stack.gfx.gl().link_in_background(false);
+        match begun {
             Ok(pending) => {
                 log::debug!(
                     "prerender: {name}: shaders handed to the driver in {:.0} ms",
@@ -5708,7 +5723,7 @@ impl Running {
                 return;
             }
             if !thumbnails::may_load(
-                self.stack.gfx.gl().compiles_in_parallel(),
+                self.stack.gfx.gl().links_off_thread(),
                 self.output_visible,
                 self.stack.session.is_some(),
             ) {
@@ -5777,7 +5792,9 @@ impl Running {
             return;
         };
         let [w, h] = snapshot::SIZE;
-        match Session::begin(
+        // Built after any scene somebody asks for meanwhile (G-15).
+        self.stack.gfx.gl().link_in_background(true);
+        let begun = Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &dir,
@@ -5785,7 +5802,9 @@ impl Running {
             [w as i32, h as i32],
             0.0,
             &mut self.audio,
-        ) {
+        );
+        self.stack.gfx.gl().link_in_background(false);
+        match begun {
             Ok(pending) => {
                 self.stack.thumbnail_loading = Some((pending, name));
                 self.poll_thumbnail_loading();
@@ -9034,6 +9053,32 @@ fn enable_program_cache(gfx: &WindowedContext) {
         log::info!("program cache: {}", dir.display());
     } else {
         log::info!("program cache: this driver keeps no program binaries");
+    }
+}
+
+/// Starts the link worker (G-15, D996) on a driver that links on the calling
+/// thread: a second, shared context on a thread of its own that compiles and
+/// links scene programs, so the output and the control window keep drawing
+/// while a scene builds. A driver with background compiles (D555) needs
+/// none, and a context that cannot be shared leaves the build on the frame
+/// thread, as before, with one log line. `STROBE_NO_LINK_WORKER=1` turns it
+/// off.
+fn open_link_worker(gfx: &WindowedContext, event_loop: &ActiveEventLoop) {
+    if gfx.gl().compiles_in_parallel() {
+        return;
+    }
+    if std::env::var_os("STROBE_NO_LINK_WORKER").is_some() {
+        log::info!("link worker: off (STROBE_NO_LINK_WORKER)");
+        return;
+    }
+    match gfx.open_link_worker(event_loop) {
+        Ok(worker) => {
+            gfx.gl().attach_link_worker(worker);
+            log::info!("link worker: scene programs compile on a shared context (G-15)");
+        }
+        Err(why) => log::warn!(
+            "link worker: unavailable ({why}); scenes compile on the frame thread (G-15)"
+        ),
     }
 }
 

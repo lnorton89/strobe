@@ -608,7 +608,7 @@ impl Show {
     /// The app calls this once per control-window frame, after painting, so
     /// the frame that shows the progress is never the one that blocks.
     pub fn compile_step(&mut self, env: &mut Env<'_>) -> Step {
-        if env.gl.compiles_in_parallel() {
+        if env.gl.links_off_thread() {
             if let Some(step) = self.step_in_flight(env) {
                 return step;
             }

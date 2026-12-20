@@ -182,15 +182,16 @@ pub const MIN_GAP: Duration = Duration::from_millis(50);
 /// output at 7 fps for the minute the library took.
 pub const DRAW_PER_STEP: u32 = 4;
 
-/// Whether the next scene may be compiled now (G-15, D994). A driver that
-/// compiles in the background is handed the scene and polled, which never
-/// holds the frame, so it may go any time. One that links on the calling
+/// Whether the next scene may be compiled now (G-15, D994, D996). A driver
+/// that compiles in the background, or a link worker on a shared context, is
+/// handed the scene and polled, which never holds the frame, so it may go
+/// any time. One that links on the calling
 /// thread holds the frame loop for the whole compile, and a hidden output
 /// does not help: the control window draws on the same thread and stalled
 /// just as much (a 941 ms redraw on the RX 580 forced onto the blocking
 /// path). So it waits until no scene is playing.
-pub fn may_step(compiles_in_parallel: bool, scene_playing: bool) -> bool {
-    compiles_in_parallel || !scene_playing
+pub fn may_step(links_off_thread: bool, scene_playing: bool) -> bool {
+    links_off_thread || !scene_playing
 }
 
 /// When the step after one that ran from `began` to `ended` may start:

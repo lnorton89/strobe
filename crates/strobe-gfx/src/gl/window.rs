@@ -130,6 +130,29 @@ impl Backend {
         }
     }
 
+    /// The attributes of the link worker's context: this backend's API and
+    /// version, the main context's robustness (a sharing pair must agree),
+    /// and its share list (G-15, D996).
+    fn worker_attributes(
+        self,
+        robustness: Robustness,
+        share: &impl glutin::context::AsRawContext,
+    ) -> ContextAttributes {
+        match self {
+            Self::Native => ContextAttributesBuilder::new()
+                .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+                .with_profile(GlProfile::Core)
+                .with_robustness(robustness)
+                .with_sharing(share)
+                .build(None),
+            Self::Angle => ContextAttributesBuilder::new()
+                .with_context_api(ContextApi::Gles(Some(Version::new(3, 0))))
+                .with_robustness(robustness)
+                .with_sharing(share)
+                .build(None),
+        }
+    }
+
     fn preference(self, window: Option<RawWindowHandle>) -> DisplayApiPreference {
         match self {
             Self::Native => native_preference(window),
@@ -437,6 +460,62 @@ impl WindowedContext {
         Ok(SwapWindow { surface, window })
     }
 
+    /// Opens a second context that shares this one's objects and starts a
+    /// thread that compiles and links on it (G-15, D996), for a driver that
+    /// does not compile in the background. Give the result to
+    /// [`Gl::attach_link_worker`]. Fails, and the caller goes without, when
+    /// the driver will not share or will not make the context current.
+    ///
+    /// The worker draws nothing, so it needs no surface where the platform
+    /// lets a context be current without one (EGL, GLX, CGL). WGL does not,
+    /// in practice: `wglMakeCurrent` with no device context failed with
+    /// "the handle is invalid" on the RX 580's driver. There the worker gets
+    /// a hidden 1x1 window of its own, made against the same config so its
+    /// pixel format matches the main context's, and keeps it for as long as
+    /// it lives.
+    pub fn open_link_worker(
+        &self,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<super::worker::LinkWorker, String> {
+        let robustness = if self.robust {
+            Robustness::RobustLoseContextOnReset
+        } else {
+            Robustness::NotRobust
+        };
+        let attributes = self.backend.worker_attributes(robustness, &self.context);
+        let not_current = create_context(&self.display, &self.config, &attributes)?;
+        let display = self.display.clone();
+        if self.backend.window_first() {
+            let attributes = Window::default_attributes()
+                .with_title("Strobe link worker")
+                .with_visible(false)
+                .with_decorations(false)
+                .with_inner_size(winit::dpi::PhysicalSize::new(1_u32, 1_u32));
+            let window = finalize_window(event_loop, attributes, &self.config)
+                .map_err(|e| format!("link worker window: {e}"))?;
+            let surface = create_surface(&self.display, &self.config, &window)?;
+            return super::worker::LinkWorker::spawn(move || {
+                let current = not_current
+                    .make_current(&surface)
+                    .map_err(|e| format!("make current on the worker's window: {e}"))?;
+                let gl = Gl::from_loader_for_worker(|name| display.get_proc_address(name));
+                Ok((
+                    gl,
+                    Box::new(OwnWindow {
+                        _context: current,
+                        _surface: surface,
+                        _window: window,
+                    }) as Box<dyn std::any::Any>,
+                ))
+            });
+        }
+        super::worker::LinkWorker::spawn(move || {
+            let current = current_without_surface(not_current)?;
+            let gl = Gl::from_loader_for_worker(|name| display.get_proc_address(name));
+            Ok((gl, current))
+        })
+    }
+
     /// The context's GL functions.
     pub fn gl(&self) -> &Gl {
         &self.gl
@@ -541,6 +620,9 @@ impl Drop for WindowedContext {
     /// declares the context last); this makes that order a guarantee rather
     /// than a convention.
     fn drop(&mut self) {
+        // The link worker's context shares this one's objects; it stops
+        // first, while the share group is whole (G-15).
+        self.gl.detach_link_worker();
         self.gl.mark_lost();
     }
 }
@@ -599,6 +681,45 @@ fn create_robust_context(
             let plain = backend.context_attributes(window, Robustness::NotRobust);
             create_context(display, config, &plain).map(|context| (context, false))
         }
+    }
+}
+
+/// The link worker's context and the hidden window it is current on, for a
+/// platform that will not make a context current without one. Field order is
+/// drop order: the context, then the surface, then the window.
+struct OwnWindow {
+    _context: PossiblyCurrentContext,
+    _surface: Surface<WindowSurface>,
+    _window: Window,
+}
+
+/// Makes `context` current on this thread with no surface, which is how the
+/// link worker holds its context: it draws nothing. Returns the guard that
+/// keeps the context current. The match is per platform because glutin's
+/// enum has the variants its backends build for.
+fn current_without_surface(context: NotCurrentContext) -> Result<Box<dyn std::any::Any>, String> {
+    let made = |e: glutin::error::Error| format!("make current without a surface: {e}");
+    match context {
+        #[cfg(not(target_os = "macos"))]
+        NotCurrentContext::Egl(context) => context
+            .make_current_surfaceless()
+            .map(|c| Box::new(c) as Box<dyn std::any::Any>)
+            .map_err(made),
+        #[cfg(windows)]
+        NotCurrentContext::Wgl(context) => context
+            .make_current_surfaceless()
+            .map(|c| Box::new(c) as Box<dyn std::any::Any>)
+            .map_err(made),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        NotCurrentContext::Glx(context) => context
+            .make_current_surfaceless()
+            .map(|c| Box::new(c) as Box<dyn std::any::Any>)
+            .map_err(made),
+        #[cfg(target_os = "macos")]
+        NotCurrentContext::Cgl(context) => context
+            .make_current_surfaceless()
+            .map(|c| Box::new(c) as Box<dyn std::any::Any>)
+            .map_err(made),
     }
 }
 

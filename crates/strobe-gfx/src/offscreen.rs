@@ -243,15 +243,48 @@ fn debug_output_from_env(gl: &mut Gl) {
     enable_debug_output(gl, level);
 }
 
+/// The variable that gives an offscreen tool a link worker (G-15, D996), so
+/// a bench or a corpus run can build its scenes the way the app does on a
+/// driver that links on the calling thread. Set it with
+/// `STROBE_NO_PARALLEL_COMPILE=1` to measure that path on any driver.
+const LINK_WORKER_ENV: &str = "STROBE_LINK_WORKER";
+
+/// Whether `STROBE_LINK_WORKER` asks for a link worker.
+fn link_worker_asked() -> bool {
+    std::env::var_os(LINK_WORKER_ENV).is_some_and(|value| value != "0")
+}
+
+/// What opening the link worker did, for the context line: empty when it
+/// was not asked for or the driver compiles in the background.
+fn attach_link_worker(
+    gl: &Gl,
+    open: impl FnOnce() -> Result<crate::gl::worker::LinkWorker, String>,
+) -> String {
+    if !link_worker_asked() || gl.compiles_in_parallel() {
+        return String::new();
+    }
+    match open() {
+        Ok(worker) => {
+            gl.attach_link_worker(worker);
+            ", link worker".to_string()
+        }
+        Err(why) => {
+            log::warn!("offscreen: no link worker ({why})");
+            format!(", no link worker ({why})")
+        }
+    }
+}
+
 fn call_headless<T, F>(headless: &Headless, api: Option<Api>, job: F) -> T
 where
     F: FnOnce(&Gl, &Caps, &str) -> T,
 {
     let gl = headless.gl();
-    let context = format!(
+    let mut context = format!(
         "headless EGL device, {:?}",
         api.unwrap_or(Api::DesktopCore33)
     );
+    context.push_str(&attach_link_worker(gl, || headless.open_link_worker()));
     job(gl, &Caps::from_info(gl.info()), &context)
 }
 
@@ -425,6 +458,9 @@ where
         log::warn!("offscreen window: could not turn vsync off: {error}");
         context.push_str(&format!(" (vsync left on: {error})"));
     }
+    context.push_str(&attach_link_worker(gfx.gl(), || {
+        gfx.open_link_worker(event_loop)
+    }));
     let present = || gfx.swap_buffers(&swap);
     let value = job(gfx.gl(), gfx.caps(), &context, &present);
 

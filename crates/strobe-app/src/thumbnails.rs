@@ -64,10 +64,11 @@ pub fn frames_in_step(budget: Duration, frame_cost: Duration, left: u32) -> u32 
 /// Whether the next scene may be loaded now. A load on a driver that links
 /// on the calling thread holds the output for its whole compile, so it waits
 /// until the output shows nothing: no scene playing or the window hidden. A
-/// driver that compiles in the background is handed the scene and polled
-/// (`Session::begin`), which never stalls, so it may load any time.
-pub fn may_load(compiles_in_parallel: bool, output_visible: bool, scene_playing: bool) -> bool {
-    compiles_in_parallel || !output_visible || !scene_playing
+/// driver that compiles in the background, or a link worker (G-15, D996),
+/// is handed the scene and polled (`Session::begin`), which never stalls, so
+/// it may load any time.
+pub fn may_load(links_off_thread: bool, output_visible: bool, scene_playing: bool) -> bool {
+    links_off_thread || !output_visible || !scene_playing
 }
 
 /// The frames to render after the scene loads, and whether the clock first
