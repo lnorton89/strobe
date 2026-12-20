@@ -1455,6 +1455,10 @@ fn cue_row(
         );
     }
     let detail = match failure {
+        Some(reason) if crate::show::run::is_left_out_reason(reason) => format!(
+            "skipped for this run: the driver reset while it was prepared   {}",
+            row.section_name
+        ),
         Some(_) => format!(
             "skipped: its scene failed to compile   {}",
             row.section_name

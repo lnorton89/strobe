@@ -810,3 +810,23 @@ setting, order rotated, load 1 to 5%: `--ndi-fps 30` delivered 30.00, 30.00 and
 (the display runs the show at 59 fps). Frames were 1280x720. Details and the
 frame gaps are in BENCHMARKS.md. Not measured: another machine, 30 minutes,
 other receivers, a display faster than 60 Hz.
+
+## A scene in preparation at two innocent resets, on every path (2026-12-20, LIGHTNING, R-22, D1113)
+
+Radeon RX 580, native OpenGL, `release-fast`, own window minimised, output
+hidden, synthetic audio, program cache off, `--no-prerender`, a four-scene
+library (01, 03, 05, 06) in a scratch folder and `STROBE_DIAG_DIR`.
+`STROBE_FAULT=lose-context-preparing:03-kaleido-tunnel[=status]`; 40 s a run.
+No run ended in "Strobe stopped"; every process was alive at the end.
+
+| Path | `=guilty` | no status | `=innocent` |
+|---|---|---|---|
+| Playlist (01, 03, 05, 06, timer cues) | 1 loss; 03 quarantined, cue 2 skipped, the rest play | 2 losses; quarantined at the second, cue 2 skipped | 2 losses; 03 left out, not quarantined; "the precompile ends here", the show starts at cue 1, 05 and 06 compile when their cues warm up; cue 2 skipped with "the graphics driver said another program caused the resets while it was being prepared" |
+| Start-up scene (`--scene 03-kaleido-tunnel`) | 1 loss, quarantined | 2 losses, quarantined at the second | 2 losses, left out (log: "skipped for this run: not blamed, not quarantined"), Strobe usable |
+| Scene asked for by hand (OSC `/playlist/next`) | 1 loss, quarantined | 2 losses, quarantined | 3 losses over three visits to 03 (each asked for by hand), left out after the second and still loaded when asked again; no stop |
+| Thumbnail pass (`thumbnails@30`) | 1 loss, quarantined, other thumbnails written | 1 loss, 6 thumbnails | 1 loss, 4 thumbnails (the injector fires once per run in this pass) |
+
+Before the change the innocent playlist (T480, `hardware/T480.md`) lost the
+context at every recovery until the fourth rebuild in 60 s stopped Strobe. Not
+checked here: the link helper's own loss (it is the helper's context), a
+staged playlist, a restored session across two real restarts, and the T480.
