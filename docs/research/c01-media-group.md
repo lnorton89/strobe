@@ -74,6 +74,18 @@ TORNADO nor a running copy.
 | M6 | Alpha Channel: what alpha it writes (the scene's own, luminance, a key) and which outputs carry it | Step 5 |
 | M7 | Reactivity's and Audio Speed's ranges, if the engine has them as text; otherwise S5's remainder with Synesthesia running | Step 1 |
 
+**M1 is answered (2026-12-20, T480, from the installed engine, in our own
+words).** Every scene that reads the media gets the controls. `syn_UserImage`
+is the picture as it arrives; a built-in pass draws `syn_Media` from it with
+the flips, black outside the picture, invert, contrast, gamma, then hue and
+saturation. `_loadMedia` and `_textureMedia` read `syn_Media` after Media
+Scale, which zooms about the centre by `2^((scale - 1) * 5)`. The mask forms
+read the raw picture with the flips and the scale, and invert after the
+threshold. The flips depend on the kind of media: a video is turned over in
+y, type 3 in both axes, and Hor Flip and Vert Flip come on top. So step 2
+reaches all 75 scenes, not four. M2's order is part of that answer; its
+methods are still open. M4: the overlay reads `_loadMedia()`.
+
 The ranges of Media Contrast, Gamma, Hue and Saturation are assumed to be
 the meta controls' own (R20) unless M2 says otherwise. One look at
 Synesthesia's media panel, in the next session that runs it, confirms them.
