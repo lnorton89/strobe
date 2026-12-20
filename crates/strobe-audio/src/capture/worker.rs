@@ -54,7 +54,9 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 
+use super::AudioTap;
 use super::device::{DeviceChoice, Opened};
+use super::tap::{Gate, Writer};
 use super::watchdog::{STALL_AFTER, Watch, Watchdog};
 use super::{CaptureError, CaptureState, CaptureStatus, Controls};
 use crate::analyzer::Analyzer;
@@ -128,6 +130,8 @@ pub(crate) struct Shared {
     pub(crate) pending_choice: Mutex<Option<DeviceChoice>>,
     /// Human-readable status for a settings panel.
     pub(crate) status: Mutex<CaptureStatus>,
+    /// The sound for a sender that carries it (D1100).
+    pub(crate) tap: AudioTap,
 }
 
 impl Shared {
@@ -146,10 +150,11 @@ impl Shared {
 /// set the worker exits after a failed first attempt.
 pub(crate) fn run(
     shared: &Arc<Shared>,
-    mut open: impl FnMut(&DeviceChoice, &Arc<AtomicU32>) -> Result<Opened, CaptureError>,
+    mut open: impl FnMut(&DeviceChoice, &Arc<AtomicU32>, &Arc<Gate>) -> Result<Opened, CaptureError>,
     mut choice: DeviceChoice,
     layout: Layout,
     strict: bool,
+    (mut writer, gate): (Writer, Arc<Gate>),
     first_attempt: Sender<Result<(), CaptureError>>,
 ) {
     let mut analyzer = Analyzer::with_layout(FALLBACK_RATE, layout);
@@ -235,8 +240,9 @@ pub(crate) fn run(
             // defeating the quick-failure backoff. The rest of the pass
             // (the watchdog, the retry timer, the analyser's step) runs
             // from that instant too, never from before the stream existed.
-            let (outcome, returned) =
-                timed(Instant::now, || open(&choice, &shared.controls.channels));
+            let (outcome, returned) = timed(Instant::now, || {
+                open(&choice, &shared.controls.channels, &gate)
+            });
             now = returned;
             match outcome {
                 Ok(opened) => {
@@ -318,6 +324,9 @@ pub(crate) fn run(
                 analyzer.push(head);
                 analyzer.push(tail);
                 chunk.commit_all();
+            }
+            if let Some(device_tap) = active.tap.as_mut() {
+                writer.forward(device_tap, now);
             }
             if !active.loopback {
                 heard = Some(waiting > 0);

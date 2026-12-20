@@ -57,12 +57,13 @@
 use crate::prefs::SharingPref;
 use crate::senders::{SenderKind, SenderLine, SenderPref, SenderSource};
 use std::time::{Duration, Instant};
+use strobe_audio::capture::{AudioTap, MAX_CHANNELS, MAX_CHUNK_FRAMES};
 use strobe_gfx::caps::Caps;
 use strobe_gfx::gl::{Gl, Texture};
 use strobe_gfx::share::{ShareStage, Want};
 use strobe_output::{
-    Backoff, Layout, NdiOptions, NdiSender, Output, Pixels, Problem, SharedTexture, Sink,
-    SpoutSender, Status,
+    AudioChunk, Backoff, Layout, NdiOptions, NdiSender, Output, Pixels, Problem, SharedTexture,
+    Sink, SpoutSender, Status, deinterleave, timecode,
 };
 
 /// How often NDI's receiver count is asked, and the status lines redrawn.
@@ -127,6 +128,8 @@ struct Ask {
     name: String,
     groups: String,
     fps: u32,
+    /// NDI: carries the sound (D1100). Not part of which stream it is.
+    sound: bool,
 }
 
 impl Ask {
@@ -137,6 +140,7 @@ impl Ask {
             name: sender.name.clone(),
             groups: sender.ndi_groups.clone(),
             fps: sender.ndi_fps,
+            sound: sender.sound,
         }
     }
 
@@ -147,6 +151,7 @@ impl Ask {
             && self.name == sender.name
             && self.groups == sender.ndi_groups
             && self.fps == sender.ndi_fps
+            && self.sound == sender.sound
     }
 
     /// Whether `sender` is still the same stream to a receiver: the same
@@ -224,6 +229,9 @@ fn retune(slot: &mut Slot, sender: &SenderPref) {
         slot.ask.source = sender.source;
         slot.size = None;
     }
+    // The sound is switched in place too: the stream stays, and a receiver
+    // hears it start or stop (D1100).
+    slot.ask.sound = sender.sound;
     if slot.ask.fps != sender.ndi_fps {
         slot.ask.fps = sender.ndi_fps;
         slot.next_pack = None;
@@ -304,6 +312,7 @@ fn deliver_texture(
 /// when the read began (`tag`). A sender that fails is taken down by its
 /// [`Output`] and no other is touched.
 fn deliver_pixels(slots: &mut [Slot], source: SenderSource, tag: u32, frame: Pixels<'_>) {
+    // The same frame goes to each; its stamp says when it was drawn.
     for slot in slots.iter_mut().filter(|slot| {
         slot.live
             && slot.ask.kind == SenderKind::Ndi
@@ -318,6 +327,39 @@ fn deliver_pixels(slots: &mut [Slot], source: SenderSource, tag: u32, frame: Pix
         }
     }
 }
+
+/// A sender that goes nowhere: takes every frame, has no receiver.
+struct Idle;
+
+impl Sink for Idle {
+    fn send(&mut self, _pixels: Pixels<'_>) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    fn send_texture(&mut self, _texture: SharedTexture) -> Result<(), Problem> {
+        Ok(())
+    }
+
+    fn receivers(&self) -> Option<u32> {
+        Some(0)
+    }
+}
+
+/// What the app hears, for the senders that carry the sound (D1100).
+#[derive(Clone, Copy)]
+pub enum Hearing<'a> {
+    /// A capture is running; its tap hands over what the device delivers.
+    Tap(&'a AudioTap),
+    /// There is no sound to send, and why, in words for Settings: synthetic
+    /// audio makes none, and an input that is still opening has none yet.
+    Silent(&'static str),
+}
+
+/// The most chunks sent in one frame: a frame that finds more waiting (a
+/// stall, a long hitch) sends this many and leaves the rest queued, so the
+/// frame never spends long on sound. The queue holds seconds (`strobe_audio`'s
+/// tap), and a frame normally finds one or two.
+const CHUNKS_A_FRAME: usize = 24;
 
 /// How a sender opens: the real runtimes in the app, a fake in a test.
 type Opener<'a> = &'a mut dyn FnMut(&Ask) -> Result<Box<dyn Sink>, Problem>;
@@ -353,6 +395,16 @@ pub(crate) struct Sharing {
     polled: Option<Instant>,
     /// What Settings shows for each sender that is on.
     lines: Vec<SenderLine>,
+    /// Why a sender that carries the sound has none to send (synthetic
+    /// audio, no input yet); `None` while it is heard (D1100).
+    deaf: Option<&'static str>,
+    /// The buffers sound passes through, made once when a sender first
+    /// carries it: a chunk's interleaved samples, then the same planar.
+    sound_in: Vec<f32>,
+    sound_out: Vec<f32>,
+    /// Frames of sound lost on the way to a sender since the run began, as
+    /// last seen; a rise is said once in the log.
+    sound_lost: u64,
 }
 
 impl Sharing {
@@ -367,6 +419,10 @@ impl Sharing {
             failed_size: [None, None],
             polled: None,
             lines: Vec::new(),
+            deaf: None,
+            sound_in: Vec::new(),
+            sound_out: Vec::new(),
+            sound_lost: 0,
         }
     }
 
@@ -392,6 +448,16 @@ impl Sharing {
     /// when none changed. Opening is where a missing runtime is reported.
     pub(crate) fn apply(&mut self, live: &SharingPref, gpu: &mut GpuShare) -> bool {
         self.apply_with(live, gpu, &mut open_real)
+    }
+
+    /// [`Self::apply`] for a run that must not publish anything: every
+    /// sender opens as one that discards what it is given and says it has no
+    /// receiver, so Settings shows the list as it would be (a screenshot's
+    /// run, D1100) and nothing reaches the network or another program.
+    pub(crate) fn apply_idle(&mut self, live: &SharingPref, gpu: &mut GpuShare) -> bool {
+        self.apply_with(live, gpu, &mut |_ask: &Ask| {
+            Ok(Box::new(Idle) as Box<dyn Sink>)
+        })
     }
 
     /// [`Self::apply`] with the way a sender opens given.
@@ -523,6 +589,13 @@ impl Sharing {
             next.push(slot);
         }
         self.slots = next;
+        // The buffers a sender's sound passes through are made here, once,
+        // never on the frame that needs them.
+        let size = MAX_CHUNK_FRAMES * MAX_CHANNELS;
+        if self.slots.iter().any(|slot| slot.ask.sound) && self.sound_in.len() != size {
+            self.sound_in = vec![0.0; size];
+            self.sound_out = vec![0.0; size];
+        }
     }
 
     /// Whether anything is being shared, so the frame can skip all of this.
@@ -618,7 +691,7 @@ impl Sharing {
             let Some(wanted) = plans.get(source.index()).copied() else {
                 continue;
             };
-            changed |= self.share_source(gpu, (gl, caps), source, (picture, black), wanted);
+            changed |= self.share_source(gpu, (gl, caps), source, (picture, black), (wanted, now));
         }
         changed |= self.take_failures(gpu);
         if poll {
@@ -647,7 +720,7 @@ impl Sharing {
         (gl, caps): (&Gl, &Caps),
         source: SenderSource,
         (picture, black): (&Texture, bool),
-        wanted: SourcePlan,
+        (wanted, now): (SourcePlan, Instant),
     ) -> bool {
         if !(wanted.texture || wanted.pixels) {
             return false;
@@ -674,6 +747,9 @@ impl Sharing {
             texture: wanted.texture,
             pixels: wanted.pixels,
             tag: wanted.tag,
+            // When this picture is drawn, for the timecode its frame gets
+            // two calls later (D1101).
+            stamp: u64::try_from(timecode(now)).unwrap_or(0),
         };
         let texture = match gpu.stages[at].as_mut() {
             Some(_) if self.failed_size[at] == Some(self.size) => None,
@@ -703,19 +779,115 @@ impl Sharing {
         }
         if wanted.pixels
             && let Some(stage) = gpu.stages[at].as_mut()
-            && let Some((data, [width, height], tag)) = stage.take_tagged()
         {
-            deliver_pixels(
-                &mut self.slots,
-                source,
-                tag,
-                Pixels {
-                    width,
-                    height,
-                    layout: Layout::Uyvy,
-                    data,
-                },
+            // The stamp is of the read that arrives now, set when it did.
+            let drawn = i64::try_from(stage.frame_stamp()).ok();
+            if let Some((data, [width, height], tag)) = stage.take_tagged() {
+                deliver_pixels(
+                    &mut self.slots,
+                    source,
+                    tag,
+                    Pixels {
+                        width,
+                        height,
+                        layout: Layout::Uyvy,
+                        data,
+                        timecode: drawn,
+                    },
+                );
+            }
+        }
+        changed
+    }
+
+    /// Whether any NDI sender is up, carries the sound and has a receiver
+    /// (or cannot say): the only case that asks the audio input for anything.
+    fn wants_sound(&self) -> bool {
+        self.slots.iter().any(|slot| {
+            slot.live
+                && slot.ask.kind == SenderKind::Ndi
+                && slot.ask.sound
+                && slot.receivers != Some(0)
+        })
+    }
+
+    /// Hands the sound the input has heard to the NDI senders that carry it,
+    /// on the frame thread, once a frame (D1100). With no such sender it
+    /// switches the tap off and returns after one loop over the senders: the
+    /// audio callback then does nothing for it. With one it switches the tap
+    /// on, takes the waiting chunks (at most [`CHUNKS_A_FRAME`]) into buffers
+    /// made beforehand, makes them planar once and lends the same chunk to
+    /// each sender; nothing is allocated, waited on or copied twice. Sound a
+    /// sender refuses is dropped and counted by its [`Output`]; it never
+    /// takes the sender, or the picture, down. Returns whether a line changed.
+    pub(crate) fn sound(&mut self, hearing: Hearing<'_>) -> bool {
+        let wants = self.wants_sound();
+        let tap = match hearing {
+            Hearing::Tap(tap) => Some(tap),
+            Hearing::Silent(_) => None,
+        };
+        if let Some(tap) = tap {
+            tap.set_wanted(wants);
+        }
+        let deaf = match hearing {
+            Hearing::Tap(_) => None,
+            Hearing::Silent(why) => Some(why),
+        };
+        let mut changed = false;
+        if deaf != self.deaf {
+            self.deaf = deaf;
+            if self.slots.iter().any(|slot| slot.ask.sound) {
+                changed = self.refresh();
+            }
+        }
+        let Some(tap) = tap.filter(|_| wants) else {
+            return changed;
+        };
+        let size = MAX_CHUNK_FRAMES * MAX_CHANNELS;
+        if self.sound_in.len() < size || self.sound_out.len() < size {
+            // `rebuild` makes them when a sender first carries the sound; a
+            // sender that began another way waits for the next apply.
+            return changed;
+        }
+        for _ in 0..CHUNKS_A_FRAME {
+            let Some(chunk) = tap.next_chunk(&mut self.sound_in) else {
+                break;
+            };
+            let channels = usize::from(chunk.channels);
+            let samples = chunk.frames * channels;
+            let (Some(interleaved), Some(planar)) = (
+                self.sound_in.get(..samples),
+                self.sound_out.get_mut(..samples),
+            ) else {
+                continue;
+            };
+            deinterleave(interleaved, channels, planar);
+            let lent = AudioChunk {
+                sample_rate: chunk.sample_rate,
+                channels: chunk.channels,
+                frames: chunk.frames,
+                began: Some(chunk.began),
+                planar,
+            };
+            for slot in self.slots.iter_mut().filter(|slot| {
+                slot.live
+                    && slot.ask.kind == SenderKind::Ndi
+                    && slot.ask.sound
+                    && slot.receivers != Some(0)
+            }) {
+                if let Some(output) = slot.ndi.as_mut() {
+                    output.show_audio(lent);
+                }
+            }
+        }
+        let lost = tap.dropped();
+        if lost > self.sound_lost {
+            log::debug!(
+                "sharing: {} frames of sound were dropped on the way to NDI ({lost} in all); the \
+                 picture is not affected",
+                lost - self.sound_lost
             );
+            self.sound_lost = lost;
         }
         changed
     }
@@ -772,7 +944,7 @@ impl Sharing {
                 .collect::<Vec<_>>()
                 .join(" ");
             let status = if note.is_empty() {
-                status_of(slot)
+                status_of(slot, self.deaf)
             } else {
                 String::new()
             };
@@ -799,10 +971,15 @@ impl Sharing {
 }
 
 /// The status line for a sender that is up.
-fn status_of(slot: &Slot) -> String {
+fn status_of(slot: &Slot, deaf: Option<&str>) -> String {
     if !slot.live {
         return String::new();
     }
+    let sound = match (slot.ask.sound, deaf) {
+        (false, _) => String::new(),
+        (true, None) => ", with sound".to_owned(),
+        (true, Some(why)) => format!(", no sound: {why}"),
+    };
     match slot.ask.kind {
         SenderKind::Spout => match slot.size {
             Some([w, h]) => format!("Live at {w}x{h}"),
@@ -810,9 +987,9 @@ fn status_of(slot: &Slot) -> String {
         },
         SenderKind::Ndi => match slot.receivers {
             Some(0) => "Waiting for a receiver".to_owned(),
-            Some(1) => format!("To 1 receiver at {:.0} fps", slot.fps),
-            Some(n) => format!("To {n} receivers at {:.0} fps", slot.fps),
-            None => format!("At {:.0} fps", slot.fps),
+            Some(1) => format!("To 1 receiver at {:.0} fps{sound}", slot.fps),
+            Some(n) => format!("To {n} receivers at {:.0} fps{sound}", slot.fps),
+            None => format!("At {:.0} fps{sound}", slot.fps),
         },
     }
 }
@@ -850,6 +1027,23 @@ fn opened_line(ask: &Ask) -> String {
 /// A flag that needs a sender the full list has no room for is said in the
 /// log and skipped.
 pub(crate) fn apply_flags(cli: &crate::cli::Cli, sharing: &mut crate::ui::state::SharingUi) {
+    if cli.demo_senders {
+        // For a screenshot of Settings: three rows, none on.
+        let mut demo = SharingPref::default();
+        for (id, kind, source) in [
+            (0, SenderKind::Spout, SenderSource::Show),
+            (1, SenderKind::Ndi, SenderSource::Show),
+            (2, SenderKind::Ndi, SenderSource::Clean),
+        ] {
+            if demo.add(id, kind, source).is_ok()
+                && let Some(sender) = demo.get_mut(id)
+            {
+                sender.enabled = false;
+                sender.sound = id == 1;
+            }
+        }
+        *sharing = crate::ui::state::SharingUi::from_saved(demo);
+    }
     for (name, kind, source) in [
         (cli.spout.as_deref(), SenderKind::Spout, SenderSource::Show),
         (
@@ -874,6 +1068,9 @@ pub(crate) fn apply_flags(cli: &crate::cli::Cli, sharing: &mut crate::ui::state:
         }
         if let Some(fps) = cli.ndi_fps {
             sender.ndi_fps = fps;
+        }
+        if cli.ndi_audio {
+            sender.sound = true;
         }
     }
     match cli.share_size {
@@ -1030,6 +1227,7 @@ mod tests {
                     source: *source,
                     ndi_groups: String::new(),
                     ndi_fps: *fps,
+                    sound: false,
                 })
                 .collect(),
             size: None,
@@ -1306,6 +1504,7 @@ mod tests {
             height: 2,
             layout: Layout::Uyvy,
             data: &frame,
+            timecode: None,
         };
         deliver_pixels(&mut sharing.slots, SenderSource::Show, 0b11, pixels);
         deliver_texture(
@@ -1379,6 +1578,7 @@ mod tests {
                         name: format!("s{id}"),
                         groups: String::new(),
                         fps: *fps,
+                        sound: false,
                     },
                 );
                 slot.live = true;
@@ -1601,6 +1801,7 @@ mod tests {
             name: "x".to_owned(),
             groups: String::new(),
             fps: 0,
+            sound: false,
         };
         assert_eq!(
             (1.0 / ask.interval().as_secs_f64()).round() as u32,
@@ -1782,6 +1983,292 @@ mod tests {
         }
         let ui = flagged(&["--spout", "Mix"], full.clone())?;
         assert_eq!(ui.live, full, "nothing is added past the limit");
+        Ok(())
+    }
+
+    /// The sound a [`Hearer`] was lent: rate, channels, frames and samples.
+    type Heard = Arc<std::sync::Mutex<Vec<(u32, u16, usize, Vec<f32>)>>>;
+
+    /// An NDI sink that records the sound it is lent, and the receivers it
+    /// says it has.
+    struct Hearer {
+        heard: Heard,
+        receivers: Option<u32>,
+        refuse: bool,
+    }
+
+    impl Sink for Hearer {
+        fn send(&mut self, _pixels: Pixels<'_>) -> Result<(), Problem> {
+            Ok(())
+        }
+
+        fn receivers(&self) -> Option<u32> {
+            self.receivers
+        }
+
+        fn send_audio(&mut self, chunk: AudioChunk<'_>) -> Result<(), Problem> {
+            if self.refuse {
+                return Err(Problem::new("NDI refused 3 channels at 7 Hz"));
+            }
+            if let Ok(mut heard) = self.heard.lock() {
+                heard.push((
+                    chunk.sample_rate,
+                    chunk.channels,
+                    chunk.frames,
+                    chunk.planar.to_vec(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    /// A sharing with NDI senders `(name, sound)` on, each a [`Hearer`] with
+    /// `receivers`; the heard record is shared by all of them.
+    fn hearing_sharing(
+        senders: &[(&str, bool)],
+        receivers: Option<u32>,
+        refuse: bool,
+    ) -> Result<(Sharing, GpuShare, Heard)> {
+        let heard: Heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut live = list(
+            &senders
+                .iter()
+                .map(|(name, _)| (SenderKind::Ndi, SenderSource::Show, *name, 0))
+                .collect::<Vec<_>>(),
+        );
+        for (sender, (_, sound)) in live.senders.iter_mut().zip(senders) {
+            sender.sound = *sound;
+        }
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let record = Arc::clone(&heard);
+        sharing.apply_with(&live, &mut gpu, &mut move |_ask: &Ask| {
+            Ok(Box::new(Hearer {
+                heard: Arc::clone(&record),
+                receivers,
+                refuse,
+            }) as Box<dyn Sink>)
+        });
+        for slot in &mut sharing.slots {
+            slot.live = true;
+            slot.receivers = slot.ndi.as_ref().and_then(Output::receivers);
+        }
+        Ok((sharing, gpu, heard))
+    }
+
+    fn stereo_ramp(frames: usize) -> Vec<f32> {
+        (0..frames).flat_map(|n| [n as f32, -(n as f32)]).collect()
+    }
+
+    #[test]
+    fn a_sender_without_sound_costs_the_audio_input_nothing() -> Result<()> {
+        let (mut sharing, _gpu, heard) = hearing_sharing(&[("Plain", false)], Some(1), false)?;
+        let (tap, mut feed) = strobe_audio::capture::audio_tap_pair();
+        tap.set_wanted(true);
+        feed.push(&stereo_ramp(64), 2, 48_000, Instant::now());
+        sharing.sound(Hearing::Tap(&tap));
+        assert!(
+            !tap.wanted(),
+            "with no sender carrying the sound the tap is switched off"
+        );
+        let mut buffer = vec![0.0; MAX_CHUNK_FRAMES * MAX_CHANNELS];
+        tap.set_wanted(true);
+        feed.push(&stereo_ramp(64), 2, 48_000, Instant::now());
+        sharing.sound(Hearing::Tap(&tap));
+        assert!(
+            tap.next_chunk(&mut buffer).is_some(),
+            "and what was queued is left alone, not taken and thrown away"
+        );
+        assert!(
+            heard.lock().map_err(|_| anyhow!("poisoned"))?.is_empty(),
+            "nothing was handed to the sender"
+        );
+        assert!(
+            sharing.sound_in.is_empty(),
+            "no buffers were made for a show with no sound"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sound_reaches_the_senders_that_carry_it_planar_and_at_the_devices_own_format() -> Result<()>
+    {
+        let (mut sharing, _gpu, heard) = hearing_sharing(
+            &[("Loud", true), ("Quiet", false), ("Loud too", true)],
+            Some(1),
+            false,
+        )?;
+        let (tap, mut feed) = strobe_audio::capture::audio_tap_pair();
+        assert!(
+            !sharing.sound(Hearing::Tap(&tap)),
+            "nothing to say about it"
+        );
+        assert!(tap.wanted(), "a sender carries the sound, so the tap is on");
+        feed.push(&stereo_ramp(4), 2, 44_100, Instant::now());
+        sharing.sound(Hearing::Tap(&tap));
+        let heard = heard.lock().map_err(|_| anyhow!("poisoned"))?;
+        assert_eq!(heard.len(), 2, "two senders carry it, one does not");
+        for (rate, channels, frames, planar) in heard.iter() {
+            assert_eq!(
+                (*rate, *channels, *frames),
+                (44_100, 2, 4),
+                "the device's own rate and channel count"
+            );
+            assert_eq!(
+                planar.as_slice(),
+                [0.0, 1.0, 2.0, 3.0, -0.0, -1.0, -2.0, -3.0],
+                "planar: all of the left, then all of the right"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_sender_with_no_receiver_asks_the_input_for_nothing() -> Result<()> {
+        let (mut sharing, _gpu, heard) = hearing_sharing(&[("Alone", true)], Some(0), false)?;
+        let (tap, mut feed) = strobe_audio::capture::audio_tap_pair();
+        tap.set_wanted(true);
+        sharing.sound(Hearing::Tap(&tap));
+        assert!(
+            !tap.wanted(),
+            "nobody is watching, so nothing is captured for it"
+        );
+        feed.push(&stereo_ramp(8), 2, 48_000, Instant::now());
+        sharing.sound(Hearing::Tap(&tap));
+        assert!(
+            heard.lock().map_err(|_| anyhow!("poisoned"))?.is_empty(),
+            "and nothing is sent"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sound_a_sender_refuses_is_counted_and_never_takes_it_down() -> Result<()> {
+        let (mut sharing, _gpu, _heard) = hearing_sharing(&[("Picky", true)], Some(1), true)?;
+        let (tap, mut feed) = strobe_audio::capture::audio_tap_pair();
+        tap.set_wanted(true);
+        feed.push(&stereo_ramp(8), 2, 48_000, Instant::now());
+        sharing.sound(Hearing::Tap(&tap));
+        let output = sharing
+            .slots
+            .first()
+            .and_then(|slot| slot.ndi.as_ref())
+            .ok_or_else(|| anyhow!("no output"))?;
+        assert_eq!(output.sound_refused(), 8, "the refused frames are counted");
+        assert_eq!(
+            output.status(),
+            Status::Live,
+            "the stream, and its picture, carry on"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_audio_says_in_the_senders_line_that_it_makes_no_sound() -> Result<()> {
+        let (mut sharing, _gpu, _heard) = hearing_sharing(&[("Booth", true)], Some(1), false)?;
+        let changed = sharing.sound(Hearing::Silent("synthetic audio makes no sound"));
+        assert!(changed, "the line changed, so Settings is told");
+        let line = sharing.lines().first().ok_or_else(|| anyhow!("no line"))?;
+        assert!(
+            line.status
+                .contains("no sound: synthetic audio makes no sound"),
+            "the row says why: {:?}",
+            line.status
+        );
+        assert!(
+            !sharing.sound(Hearing::Silent("synthetic audio makes no sound")),
+            "said once"
+        );
+        sharing.sound(Hearing::Tap(&AudioTap::idle()));
+        let line = sharing.lines().first().ok_or_else(|| anyhow!("no line"))?;
+        assert!(
+            line.status.contains("with sound"),
+            "and with an input it says it is carrying sound: {:?}",
+            line.status
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn carrying_the_sound_adds_nothing_to_the_plan() {
+        let now = Instant::now();
+        let mut plain = live_slots(&[
+            (SenderKind::Ndi, SenderSource::Show, 0),
+            (SenderKind::Ndi, SenderSource::Clean, 30),
+        ]);
+        let mut loud = live_slots(&[
+            (SenderKind::Ndi, SenderSource::Show, 0),
+            (SenderKind::Ndi, SenderSource::Clean, 30),
+        ]);
+        for slot in &mut loud {
+            slot.ask.sound = true;
+        }
+        assert_eq!(
+            plan(&mut plain, now),
+            plan(&mut loud, now),
+            "the same readbacks, packs and textures with or without the sound"
+        );
+    }
+
+    #[test]
+    fn the_sound_switch_is_applied_in_place_and_does_not_reopen_the_stream() -> Result<()> {
+        let sent = Arc::new(AtomicUsize::new(0));
+        let mut live = list(&[(SenderKind::Ndi, SenderSource::Show, "Net", 0)]);
+        let mut sharing = Sharing::new();
+        let mut gpu = GpuShare::default();
+        let mut opened = Vec::new();
+        sharing.apply_with(&live, &mut gpu, &mut opener(&mut opened, &sent, &[]));
+        assert_eq!(opened.len(), 1, "opened once");
+        if let Some(sender) = live.senders.first_mut() {
+            sender.sound = true;
+        }
+        sharing.apply_with(&live, &mut gpu, &mut opener(&mut opened, &sent, &[]));
+        assert_eq!(
+            opened.len(),
+            1,
+            "switching the sound on is not a new stream"
+        );
+        assert!(
+            sharing.slots.first().is_some_and(|slot| slot.ask.sound),
+            "but the sender now carries it"
+        );
+        assert_eq!(
+            sharing.sound_in.len(),
+            MAX_CHUNK_FRAMES * MAX_CHANNELS,
+            "and its buffers were made then, not on a frame"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ndi_audio_switches_the_sound_on_for_the_run_and_never_in_the_file() -> Result<()> {
+        let saved = list(&[
+            (SenderKind::Ndi, SenderSource::Show, "Main net", 0),
+            (SenderKind::Spout, SenderSource::Show, "Local", 0),
+        ]);
+        let ui = flagged(&["--ndi-audio"], saved.clone())?;
+        assert!(
+            ui.live
+                .senders
+                .iter()
+                .filter(|s| s.kind == SenderKind::Ndi)
+                .all(|s| s.sound),
+            "every NDI sender carries the sound for this run"
+        );
+        assert!(
+            ui.live
+                .senders
+                .iter()
+                .filter(|s| s.kind == SenderKind::Spout)
+                .all(|s| !s.sound),
+            "Spout shares a picture only"
+        );
+        assert_eq!(ui.saved, saved, "and none of it is saved");
+        let none = flagged(&[], saved)?;
+        assert!(
+            none.live.senders.iter().all(|s| !s.sound),
+            "without the flag it is off"
+        );
         Ok(())
     }
 }

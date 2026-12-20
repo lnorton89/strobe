@@ -136,6 +136,11 @@ pub struct SenderPref {
     /// NDI only: the most frames a second it sends; 0 sends every frame the
     /// show draws, paced at the 60 fps NDI is told.
     pub ndi_fps: u32,
+    /// NDI only: whether the stream carries the sound Strobe hears (the
+    /// audio input being analysed). Off by default, and off for a file from
+    /// before this key: that sound can be a microphone, and an NDI stream goes
+    /// to everyone on the network that can see it (D1100).
+    pub sound: bool,
 }
 
 impl Default for SenderPref {
@@ -148,6 +153,7 @@ impl Default for SenderPref {
             source: SenderSource::Show,
             ndi_groups: String::new(),
             ndi_fps: 0,
+            sound: false,
         }
     }
 }
@@ -432,6 +438,7 @@ impl From<RawSharing> for SharingPref {
                 source,
                 ndi_groups,
                 ndi_fps,
+                sound: false,
             });
         }
         pref.normalize();
@@ -687,6 +694,49 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), MAX_SENDERS, "every number made unique: {ids:?}");
         assert!(list.senders.iter().all(|s| s.id < ID_LIMIT), "and in range");
+        Ok(())
+    }
+
+    #[test]
+    fn settings_saved_before_the_sound_switch_load_with_it_off() -> Result<()> {
+        // A list as an earlier build wrote it: no `sound` key.
+        let list = parse(
+            "[sharing]\n[[sharing.senders]]\nid = 0\nenabled = true\nkind = \"ndi\"\nname = \"Old\"\nsource = \"show\"\nndi_groups = \"\"\nndi_fps = 30\n",
+        )?;
+        assert_eq!(list.senders.len(), 1, "the sender is kept");
+        assert!(
+            list.senders.iter().all(|sender| !sender.sound),
+            "the sound is off: a stream that never sent it does not start"
+        );
+        // And a file from before the list at all.
+        let legacy = parse("[sharing]\nndi = true\nndi_name = \"Net\"\n")?;
+        assert!(
+            legacy.senders.iter().all(|sender| !sender.sound),
+            "the same for the three fixed senders' old keys"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_sound_switch_is_saved_with_its_sender_and_a_new_sender_has_it_off() -> Result<()> {
+        let mut list = SharingPref::default();
+        list.add(0, SenderKind::Ndi, SenderSource::Show)?;
+        list.add(1, SenderKind::Ndi, SenderSource::Clean)?;
+        assert!(
+            list.senders.iter().all(|sender| !sender.sound),
+            "off when added: the input can be a microphone"
+        );
+        if let Some(sender) = list.get_mut(1) {
+            sender.sound = true;
+        }
+        let text = toml::to_string(&toml::Table::try_from(&list)?)?;
+        let again: SharingPref = toml::from_str(&text)?;
+        assert_eq!(again, list, "the list comes back the same: {text}");
+        assert_eq!(
+            again.senders.iter().map(|s| s.sound).collect::<Vec<_>>(),
+            [false, true],
+            "the switch stays with the sender it was set on"
+        );
         Ok(())
     }
 }

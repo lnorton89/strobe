@@ -172,6 +172,9 @@ pub struct AudioInput {
     /// Whether capture was asked for at all (`--audio synthetic` says no).
     wants_capture: bool,
     capture: Option<Capture>,
+    /// The running capture's tap for NDI's sound (D1100), kept so it can be
+    /// lent without an `Arc` clone a frame.
+    tap: Option<strobe_audio::capture::AudioTap>,
     starting: Option<Receiver<Started>>,
     devices: Vec<DeviceInfo>,
     listing: Option<Receiver<Listed>>,
@@ -375,6 +378,7 @@ impl AudioInput {
         let mut input = Self {
             wants_capture: capture,
             capture: None,
+            tap: None,
             starting: None,
             devices: Vec::new(),
             listing: None,
@@ -513,6 +517,7 @@ impl AudioInput {
                         // Chosen in Settings while this capture was opening.
                         capture.select_device(self.choice.clone());
                     }
+                    self.tap = Some(capture.audio_tap());
                     self.capture = Some(capture);
                     self.starting = None;
                 }
@@ -972,6 +977,22 @@ impl AudioInput {
     /// Whether a live capture is the active source.
     pub fn is_live(&self) -> bool {
         self.source == Source::Live
+    }
+
+    /// What an NDI sender that carries the sound can send: the capture's tap
+    /// while an input is open and heard, else the reason it has none, in
+    /// words Settings shows (D1100). The synthetic track is numbers for the
+    /// scenes, not a signal, so a run on it makes no sound to send.
+    pub fn hearing(&self) -> crate::output::Hearing<'_> {
+        use crate::output::Hearing;
+        match (self.tap.as_ref(), self.source) {
+            (Some(tap), Source::Live) => Hearing::Tap(tap),
+            (Some(_), Source::Synthetic) => Hearing::Silent("no audio input is open"),
+            (None, _) if !self.wants_capture => {
+                Hearing::Silent("this run uses synthetic audio, which makes no sound")
+            }
+            (None, _) => Hearing::Silent("the audio input is still opening"),
+        }
     }
 
     /// Whether capture was asked for (`--audio synthetic` says no).

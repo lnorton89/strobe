@@ -65,6 +65,12 @@ worker process, so the show keeps playing.
   the show runs; senders of one picture share one scale and one readback, so
   a longer list costs the show almost nothing, and one that fails does not
   touch the others.
+- **Sound in an NDI stream.** Each NDI sender has a Sound switch, off until you
+  turn it on, because what Strobe hears can be a microphone and an NDI stream goes
+  to everyone who can see it. It sends the audio input being analysed, every
+  channel at the device's own rate, with picture and sound stamped from one clock
+  so a receiver keeps them together. Nothing is captured for it while no receiver
+  is connected, and a changed or lost input never stops the picture.
 
 **Has a performer-first UI.**
 - **A rail of views:** Library, Controls, Import, Playlist, Editor, Mappings,
