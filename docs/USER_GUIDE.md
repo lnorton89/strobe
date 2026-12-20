@@ -34,8 +34,8 @@ you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and 
 3. Double-click `strobe.exe`. Windows SmartScreen may warn about an
    unrecognised app the first time: choose *More info*, then *Run anyway*.
 
-**What the machine needs:** a GPU with OpenGL 3.3 (a 2012 Intel HD 4000 or
-newer) or, failing that, Direct3D 11. Strobe picks one by itself; see
+**What the machine needs:** a GPU with OpenGL 3.3 or, failing that,
+Direct3D 11. Strobe picks one by itself; see
 *Graphics* below.
 
 ## First run
@@ -134,7 +134,7 @@ until you change it, it follows Windows' *Show animations in Windows*.
   more folders of scenes after your library's own, where they are:
   nothing is copied, and editing one of their scenes changes it there.
   `user-scenes` is on the list to begin with. Each folder is searched
-  through its subfolders too, so `user-scenes\jaja` lists its scenes
+  through its subfolders too, so `user-scenes\club` lists its scenes
   without being added on its own (D546). Type a folder (or *Browse...*)
   and *Add*; *Remove* stops listing one and leaves its scenes alone. Each
   folder shows how many scenes it lists, subfolders included, or that it
@@ -636,7 +636,7 @@ strobe --remote --allow-desktop-control --remote-trust "C:\Users\you\venue.trust
 **Windows Firewall, before the first unattended start.** The first time
 Strobe listens on the network, Windows asks whether to allow it. On a machine
 with no one at the screen nobody answers, and Windows quietly adds **Block**
-rules for `strobe.exe`, so the laptop cannot connect. Seen on the JaJa mini PC.
+rules for `strobe.exe`, so the laptop cannot connect. Seen on a Ryzen 3 3200U mini PC.
 Do one of these once, as an administrator, before the show:
 
 ```text
