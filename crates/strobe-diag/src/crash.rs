@@ -854,6 +854,27 @@ impl Drop for MonitorHandle {
     }
 }
 
+/// The link, kept where [`say_goodbye`] can reach it from another thread.
+static GOODBYE_SLOT: Mutex<Option<Arc<OnceLock<Link>>>> = Mutex::new(None);
+
+fn goodbye_slot() -> std::sync::MutexGuard<'static, Option<Arc<OnceLock<Link>>>> {
+    GOODBYE_SLOT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Tells the monitor that this process is about to end on purpose, so the
+/// link closing is not reported as an exit nobody explained (R-12). For a
+/// process that ends itself without returning from `main`, as the restart
+/// after a frozen driver does (R-07, D983). Best effort; `false` when there
+/// is no connected monitor.
+pub fn say_goodbye() -> bool {
+    let link = goodbye_slot().clone();
+    let Some(link) = link else {
+        return false;
+    };
+    link.get()
+        .is_some_and(|link| link.dump.send_message(KIND_GOODBYE, []).is_ok())
+}
+
 /// Starts the monitor and attaches the crash handler. Call on the main
 /// thread, after [`run_monitor_if_requested`]. Returns `None` (after
 /// logging why) if capture could not be set up; the app should carry on.
@@ -895,6 +916,7 @@ pub fn start_monitor() -> Option<MonitorHandle> {
         child.id()
     );
     spawn_connector(Arc::clone(&client), name);
+    *goodbye_slot() = Some(Arc::clone(&client));
     let child = Arc::new(Mutex::new(child));
     let stop_watch = spawn_watcher(Arc::clone(&child));
     Some(MonitorHandle {

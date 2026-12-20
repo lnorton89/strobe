@@ -154,7 +154,7 @@ use std::time::{Duration, Instant};
 use strobe_diag::context;
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::{
-    Blend, Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard,
+    Backend, Blend, Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard,
     WindowedContext,
 };
 use strobe_io::{Banks, Output};
@@ -1363,7 +1363,7 @@ impl Running {
         audio.apply_pref(&ui_state.audio);
         let health = vec![Health::Unknown; library.entries.len()];
         // A screenshot or a bench run is not the operator's session.
-        let (run_marker, previous) = if cli.screenshot.is_some() {
+        let (run_marker, mut previous) = if cli.screenshot.is_some() {
             (
                 crate::runmarker::RunMarker::off(),
                 crate::runmarker::Previous::default(),
@@ -1371,6 +1371,12 @@ impl Running {
         } else {
             crate::runmarker::RunMarker::open(&data_dir)
         };
+        // A replacement for a Strobe a driver reset froze is not a third
+        // mystery crash: the scenes to avoid are named in `STROBE_QUARANTINE`
+        // (D983), so the streak does not empty the show.
+        if strobe_diag::restart::restarts() > 0 {
+            previous.streak = previous.streak.min(1);
+        }
         let mut running = Self {
             stack,
             library,
@@ -1578,7 +1584,23 @@ impl Running {
                 );
             }
         }
-        if let Some(query) = cli.scene.as_deref() {
+        // A scene the previous Strobe froze on (a driver reset) is not
+        // loaded from the command line (R-07, D983); the launch picks
+        // another as it would with no `--scene`.
+        let skipped_scene = cli
+            .scene
+            .as_deref()
+            .and_then(|query| running.library.find(query))
+            .and_then(|index| running.library.entries.get(index))
+            .map(|entry| entry.name.clone())
+            .filter(|name| strobe_diag::restart::is_quarantined(name));
+        if let Some(name) = &skipped_scene {
+            let text =
+                format!("{name} hung the GPU and was skipped; the show goes on with another scene");
+            log::warn!("{text}");
+            running.say(Tone::Warning, text);
+        }
+        if let Some(query) = cli.scene.as_deref().filter(|_| skipped_scene.is_none()) {
             match running.library.find(query) {
                 Some(index) => running.load(index),
                 None => failure::report(
@@ -1613,7 +1635,7 @@ impl Running {
         // load leaves a scene playing rather than a black output (D452).
         let last = running.ui_state.last_scene.clone();
         let chosen = launch_scene(
-            cli.scene.is_some(),
+            cli.scene.is_some() && skipped_scene.is_none(),
             playlist,
             cli.screenshot.is_some(),
             &last,
@@ -1959,7 +1981,14 @@ impl Running {
 
         self.stack.gfx.gl().mark_lost();
         let old = self.stack;
+        // ANGLE's display holds the Direct3D device that a reset removed: it
+        // is ended once the old context and windows are gone, so the new
+        // context gets a fresh device (R-07, D984).
+        let retired = old.gfx.retired_display();
         old.release();
+        if let Some(display) = retired.filter(|_| before == Backend::Angle) {
+            display.terminate();
+        }
 
         let mut attempt = first;
         let (stack, done) = loop {
@@ -1969,6 +1998,13 @@ impl Running {
                 failures::backend_label(backend),
                 if attempt.failover { " (fail-over)" } else { "" }
             );
+            if !attempt.wait.is_zero() {
+                log::info!(
+                    "waiting {} ms before the rebuild: the driver needs a moment after a reset",
+                    attempt.wait.as_millis()
+                );
+                std::thread::sleep(attempt.wait);
+            }
             let opened = if self.faults.rebuild_fails(backend) {
                 Err(format!(
                     "injected fault ({}): rebuilding on {} fails",
@@ -7574,6 +7610,17 @@ impl Running {
                 self.output_frames
             );
             fault::hang();
+        }
+        // The first process of a restart chain only: the replacement of a
+        // frozen Strobe starts with the same environment and must not freeze
+        // again at the same frame.
+        if strobe_diag::restart::restarts() == 0 && self.faults.freeze_due(self.output_frames) {
+            log::error!(
+                "{}: freezing the frame loop for good after {} output frames",
+                fault::ENV,
+                self.output_frames
+            );
+            fault::freeze();
         }
         if self.faults.crash_due(self.output_frames) {
             log::error!(

@@ -28,7 +28,9 @@
 //! | a second native rebuild within 60 s, `--gl auto` | **fail over** to ANGLE |
 //! | a failed native rebuild, `--gl auto` | **fail over** to ANGLE |
 //! | the same, `--gl native` | retry native (a forced backend is never abandoned) |
-//! | ANGLE rebuilt twice within 60 s, or a failed ANGLE rebuild, `--gl auto` | [`Decision::GiveUp`] |
+//! | a failed ANGLE rebuild | retried after a pause, up to [`ANGLE_ATTEMPTS`] times (D984) |
+//! | ANGLE failed all its attempts, `--gl auto`, native not yet tried | **fail over** to native (D984) |
+//! | ANGLE rebuilt twice within 60 s, or ANGLE and native both failed, `--gl auto` | [`Decision::GiveUp`] |
 //! | any backend, more than [`MAX_REBUILDS`] rebuilds in 60 s | [`Decision::GiveUp`] |
 //!
 //! ### Why these numbers
@@ -76,6 +78,22 @@ pub const REPEAT_WINDOW: Duration = Duration::from_secs(60);
 /// Most rebuilds allowed inside [`REPEAT_WINDOW`], on any backend, before
 /// the app gives up instead of thrashing.
 pub const MAX_REBUILDS: usize = 4;
+
+/// Attempts on ANGLE after a loss (the first and the retries) before
+/// `--gl auto` falls over to native, or gives up if native already failed.
+/// A removed Direct3D device can take a moment to come back (D984).
+pub const ANGLE_ATTEMPTS: u32 = 3;
+
+/// The pause before the first ANGLE rebuild after a loss: the driver is
+/// still resetting when the loss is noticed.
+pub const ANGLE_SETTLE: Duration = Duration::from_millis(250);
+
+/// The pause before the second attempt on one backend; each further failure
+/// doubles it, up to [`BACKOFF_CAP`].
+pub const BACKOFF_BASE: Duration = Duration::from_millis(500);
+
+/// The longest pause between two attempts.
+pub const BACKOFF_CAP: Duration = Duration::from_secs(4);
 
 /// The longest the reset status is polled in a healthy run: once a second.
 /// It is a driver round trip, so it must not run every frame.
@@ -237,6 +255,9 @@ pub struct Rebuild {
     pub failover: bool,
     /// What led to it.
     pub cause: Cause,
+    /// How long to wait before building: the driver needs a moment after a
+    /// reset, and more after each failed attempt (D984).
+    pub wait: Duration,
 }
 
 /// What the app should do next.
@@ -270,6 +291,9 @@ pub struct Recovery {
     failures: [u32; 2],
     /// Rebuilds decided inside [`REPEAT_WINDOW`].
     recent: Vec<Decided>,
+    /// Failed rebuilds per backend (native, ANGLE) since the last one that
+    /// came up.
+    failed: [u32; 2],
     last_poll: Option<Instant>,
 }
 
@@ -281,6 +305,7 @@ impl Recovery {
             backend,
             failures: [0; 2],
             recent: Vec::new(),
+            failed: [0; 2],
             last_poll: None,
         }
     }
@@ -355,6 +380,7 @@ impl Recovery {
             } => {
                 self.backend = backend;
                 self.failures = [0; 2];
+                self.failed = [0; 2];
                 Decision::Continue
             }
             Event::Rebuilt {
@@ -384,22 +410,46 @@ impl Recovery {
     }
 
     /// Decides what follows a rebuild that did not come up.
+    ///
+    /// ANGLE gets [`ANGLE_ATTEMPTS`] tries, paused, because a removed
+    /// Direct3D device needs a moment; then `--gl auto` falls over to
+    /// native (unless native is what just failed) and otherwise gives up.
     fn rebuild_failed(&mut self, now: Instant, backend: Backend, error: &str) -> Decision {
         self.prune(now);
+        let slot = backend_slot(backend);
+        self.failed[slot] += 1;
+        let failed = self.failed[slot];
         let cause = Cause::FailedRebuild {
             backend,
             error: error.to_string(),
         };
-        if self.allow_angle {
-            return match backend {
-                Backend::Native => self.begin(now, Backend::Angle, true, cause),
-                Backend::Angle => {
-                    Decision::GiveUp(format!("neither backend could be started again; {cause}"))
-                }
-            };
+        if !self.allow_angle {
+            // A forced backend is retried, within the limit.
+            return self.begin(now, backend, false, cause);
         }
-        // A forced backend is retried, within the limit.
-        self.begin(now, backend, false, cause)
+        match backend {
+            Backend::Native => self.begin(now, Backend::Angle, true, cause),
+            Backend::Angle if failed < ANGLE_ATTEMPTS => self.begin(now, backend, false, cause),
+            Backend::Angle if self.failed[backend_slot(Backend::Native)] == 0 => {
+                self.begin(now, Backend::Native, true, cause)
+            }
+            Backend::Angle => {
+                Decision::GiveUp(format!("neither backend could be started again; {cause}"))
+            }
+        }
+    }
+
+    /// The pause before building `backend` for `cause`.
+    fn wait_for(&self, backend: Backend, cause: &Cause) -> Duration {
+        let failed = self.failed[backend_slot(backend)];
+        if failed > 0 && matches!(cause, Cause::FailedRebuild { backend: b, .. } if *b == backend) {
+            let doublings = failed.saturating_sub(1).min(16);
+            return BACKOFF_BASE.saturating_mul(1 << doublings).min(BACKOFF_CAP);
+        }
+        match backend {
+            Backend::Angle => ANGLE_SETTLE,
+            Backend::Native => Duration::ZERO,
+        }
     }
 
     /// Records and returns a rebuild, or gives up at the limit.
@@ -412,16 +462,26 @@ impl Recovery {
             ));
         }
         self.recent.push(Decided { at: now, backend });
+        let wait = self.wait_for(backend, &cause);
         Decision::Rebuild(Rebuild {
             backend,
             failover,
             cause,
+            wait,
         })
     }
 
     fn prune(&mut self, now: Instant) {
         self.recent
             .retain(|d| now.saturating_duration_since(d.at) < REPEAT_WINDOW);
+    }
+}
+
+/// Index of `backend` in the per-backend counters.
+fn backend_slot(backend: Backend) -> usize {
+    match backend {
+        Backend::Native => 0,
+        Backend::Angle => 1,
     }
 }
 
@@ -733,32 +793,92 @@ mod tests {
         Ok(())
     }
 
+    /// A failed rebuild on `backend`.
+    fn failed(backend: Backend) -> Event<'static> {
+        Event::Rebuilt {
+            backend,
+            error: Some("configs: argument does not name a valid config"),
+        }
+    }
+
     #[test]
-    fn if_angle_fails_too_the_policy_gives_up() -> Result<()> {
+    fn if_native_and_angle_both_stay_down_the_policy_gives_up() -> Result<()> {
         let (mut policy, now) = auto(Backend::Native);
         rebuild_of(lose(&mut policy, now))?;
-        rebuild_of(policy.handle(
-            now,
-            Event::Rebuilt {
-                backend: Backend::Native,
-                error: Some("no"),
-            },
-        ))?;
-        let decision = policy.handle(
-            now,
-            Event::Rebuilt {
-                backend: Backend::Angle,
-                error: Some("display: no EGL"),
-            },
-        );
+        rebuild_of(policy.handle(now, failed(Backend::Native)))?;
+        // ANGLE is tried ANGLE_ATTEMPTS times, then there is nowhere left.
+        for attempt in 1..ANGLE_ATTEMPTS {
+            let retry = rebuild_of(policy.handle(now, failed(Backend::Angle)))?;
+            assert_eq!(retry.backend, Backend::Angle, "ANGLE retry {attempt}");
+        }
+        let decision = policy.handle(now, failed(Backend::Angle));
         match decision {
             Decision::GiveUp(reason) => {
-                assert!(reason.contains("display: no EGL"), "reason: {reason}");
+                assert!(reason.contains("valid config"), "reason: {reason}");
             }
             Decision::Continue | Decision::RetryNextFrame | Decision::Rebuild(_) => {
                 return Err(anyhow!("expected GiveUp, got {decision:?}"));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn angle_that_stays_down_falls_over_to_native_after_its_attempts() -> Result<()> {
+        let (mut policy, now) = auto(Backend::Angle);
+        let first = rebuild_of(lose(&mut policy, now))?;
+        assert_eq!(first.backend, Backend::Angle, "ANGLE first");
+        for attempt in 1..ANGLE_ATTEMPTS {
+            let retry = rebuild_of(policy.handle(now, failed(Backend::Angle)))?;
+            assert_eq!(retry.backend, Backend::Angle, "ANGLE retry {attempt}");
+            assert!(!retry.failover, "a retry is not a fail-over");
+        }
+        let over = rebuild_of(policy.handle(now, failed(Backend::Angle)))?;
+        assert_eq!(over.backend, Backend::Native, "then native");
+        assert!(over.failover, "a fail-over");
+        done(&mut policy, now, Backend::Native);
+        assert_eq!(policy.backend(), Backend::Native, "the show runs on native");
+        Ok(())
+    }
+
+    #[test]
+    fn a_forced_angle_that_stays_down_is_retried_with_longer_pauses_then_gives_up() -> Result<()> {
+        let (mut policy, now) = forced(Backend::Angle);
+        let first = rebuild_of(lose(&mut policy, now))?;
+        assert_eq!(first.wait, ANGLE_SETTLE, "a moment for the driver first");
+        let mut waits = Vec::new();
+        for _ in 1..MAX_REBUILDS {
+            let retry = rebuild_of(policy.handle(now, failed(Backend::Angle)))?;
+            assert_eq!(retry.backend, Backend::Angle, "forced stays on ANGLE");
+            waits.push(retry.wait);
+        }
+        assert_eq!(
+            waits,
+            vec![BACKOFF_BASE, BACKOFF_BASE * 2, BACKOFF_BASE * 4],
+            "each pause twice the last"
+        );
+        let over = policy.handle(now, failed(Backend::Angle));
+        assert!(
+            matches!(over, Decision::GiveUp(_)),
+            "but not forever: {over:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_pause_is_capped_and_native_does_not_wait_the_first_time() -> Result<()> {
+        let (mut policy, now) = forced(Backend::Native);
+        let first = rebuild_of(lose(&mut policy, now))?;
+        assert_eq!(first.wait, Duration::ZERO, "native rebuilds at once");
+        policy.failed = [12, 0];
+        let capped = policy.wait_for(
+            Backend::Native,
+            &Cause::FailedRebuild {
+                backend: Backend::Native,
+                error: String::new(),
+            },
+        );
+        assert_eq!(capped, BACKOFF_CAP, "never longer than the cap");
         Ok(())
     }
 

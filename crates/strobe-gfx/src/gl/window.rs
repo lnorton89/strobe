@@ -372,7 +372,28 @@ impl WindowedContext {
             .map_err(|e| format!("display handle: {e}"))?
             .as_raw();
         let display = new_display(display_handle, backend.preference(early_handle))?;
-        let config = pick_config(&display, template(backend, early_handle))?;
+        let opened = Self::open_on(event_loop, backend, first, early, early_handle, &display);
+        if opened.is_err()
+            && backend == Backend::Angle
+            && let Display::Egl(egl) = &display
+        {
+            // ANGLE hands the same display to every attempt, and one whose
+            // Direct3D device was removed stays dead until it is terminated
+            // (D984): leave it ready for the next try.
+            terminate_egl(egl.clone());
+        }
+        opened
+    }
+
+    fn open_on(
+        event_loop: &ActiveEventLoop,
+        backend: Backend,
+        first: &WindowAttributes,
+        early: Option<Window>,
+        early_handle: Option<RawWindowHandle>,
+        display: &Display,
+    ) -> Result<(Self, SwapWindow), String> {
+        let config = pick_config(display, template(backend, early_handle))?;
 
         let window = match early {
             Some(window) => window,
@@ -383,12 +404,12 @@ impl WindowedContext {
             .window_handle()
             .map_err(|e| format!("window handle: {e}"))?
             .as_raw();
-        let (not_current, robust) = create_robust_context(&display, &config, backend, handle)?;
-        let surface = create_surface(&display, &config, &window)?;
+        let (not_current, robust) = create_robust_context(display, &config, backend, handle)?;
+        let surface = create_surface(display, &config, &window)?;
         let context = not_current
             .make_current(&surface)
             .map_err(|e| format!("make current: {e}"))?;
-        let gl = Gl::from_loader(proc_loader(&display));
+        let gl = Gl::from_loader(proc_loader(display));
         let caps = Caps::from_info(gl.info());
         Ok((
             Self {
@@ -398,7 +419,7 @@ impl WindowedContext {
                 robust,
                 context,
                 config,
-                display,
+                display: display.clone(),
             },
             SwapWindow { surface, window },
         ))
@@ -466,6 +487,17 @@ impl WindowedContext {
             .map_err(|e| format!("release context: {e}"))
     }
 
+    /// The EGL display this context was made on, to be ended once the
+    /// context and its windows are gone ([`RetiredDisplay::terminate`]).
+    /// `None` for a native WGL/GLX display, which has nothing to end.
+    pub fn retired_display(&self) -> Option<RetiredDisplay> {
+        if let Display::Egl(display) = &self.display {
+            Some(RetiredDisplay(display.clone()))
+        } else {
+            None
+        }
+    }
+
     /// Presents `target`'s back buffer. The context must be current on it.
     pub fn swap_buffers(&self, target: &SwapWindow) -> Result<(), String> {
         target
@@ -511,6 +543,37 @@ impl Drop for WindowedContext {
     fn drop(&mut self) {
         self.gl.mark_lost();
     }
+}
+
+/// An EGL display whose context is gone, kept to be terminated (R-07, D984).
+///
+/// ANGLE keeps one `EGLDisplay` per platform and hands the same one back to
+/// every `eglGetPlatformDisplay`; it holds the Direct3D 11 device. After a
+/// device removal (a driver reset) that display is dead, and a new context
+/// asked of it fails at once with `EGL_BAD_CONFIG`. `eglTerminate` followed
+/// by the `eglInitialize` that a new [`WindowedContext`] makes creates a new
+/// device. glutin does not terminate on drop (another user of the same
+/// display would lose it), so the rebuild does it, here, once its own
+/// context and windows are gone: nothing else in the process uses it.
+#[derive(Debug)]
+pub struct RetiredDisplay(glutin::api::egl::display::Display);
+
+impl RetiredDisplay {
+    /// Terminates the display. Call after every context, surface and
+    /// window made on it has been dropped.
+    pub fn terminate(self) {
+        terminate_egl(self.0);
+    }
+}
+
+fn terminate_egl(display: glutin::api::egl::display::Display) {
+    // SAFETY: the display belongs to the context that was just dropped, and
+    // the caller (`RetiredDisplay::terminate`) is documented to run after
+    // every object made on it is gone. The app opens one display per backend
+    // and no other library in the process shares ANGLE's, so terminating it
+    // cannot pull the display out from under another user; the next
+    // `WindowedContext::open` initialises it again.
+    unsafe { display.terminate() }
 }
 
 /// Creates the context asking for lose-context-on-reset robustness first,

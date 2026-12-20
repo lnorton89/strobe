@@ -70,6 +70,9 @@ fn main() -> ExitCode {
     // worker) logs on its own and leaves the show's logs and crash reports
     // alone (R-15).
     let session = strobe_diag::init_as(diagnose::role_of(std::env::args_os()));
+    // A replacement for a Strobe that a driver reset froze (R-07, D983) waits
+    // for it to end before it opens a window or a port.
+    strobe_diag::restart::wait_for_predecessor();
 
     let cli = match cli::Cli::try_parse() {
         Ok(cli) => cli,
