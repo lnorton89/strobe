@@ -1326,6 +1326,21 @@ const DECK_IDLE_SIZE: [i32; 2] = [16, 16];
 /// the GPU with the show.
 const PREVIEW_WIDTH: i32 = 384;
 
+/// Why the scene asked for on the command line is not loaded: one an earlier
+/// run froze on hung the GPU, but one the graphics context was lost around
+/// while it was prepared compiled and only was set aside (R-07, D1060).
+fn start_scene_skipped(name: &str, set_aside: bool) -> String {
+    if set_aside {
+        format!(
+            "{name} was set aside after the graphics context was lost while it was being prepared; the show goes on with another scene"
+        )
+    } else {
+        format!(
+            "{name} hung the GPU in an earlier run and was skipped; the show goes on with another scene"
+        )
+    }
+}
+
 impl Running {
     fn new(
         event_loop: &ActiveEventLoop,
@@ -1705,8 +1720,7 @@ impl Running {
             .map(|entry| entry.name.clone())
             .filter(|name| strobe_diag::restart::is_quarantined(name));
         if let Some(name) = &skipped_scene {
-            let text =
-                format!("{name} hung the GPU and was skipped; the show goes on with another scene");
+            let text = start_scene_skipped(name, strobe_diag::restart::is_set_aside(name));
             log::warn!("{text}");
             running.say(Tone::Warning, text);
         }
@@ -2181,7 +2195,18 @@ impl Running {
                 return;
             }
         }
-        self.preparing.healthy();
+        let cleared = self.preparing.healthy();
+        if !cleared.is_empty() && log::log_enabled!(log::Level::Debug) {
+            let names = cleared
+                .iter()
+                .map(|(name, took)| format!("{name} ({} ms)", took.as_millis()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            log::debug!(
+                "prepare: the driver read the context healthy after the GPU finished {names}; \
+                 they are no longer suspects"
+            );
+        }
     }
 
     /// An injected loss is read: with a status the policy gets it as a
@@ -2306,7 +2331,7 @@ impl Running {
             // one quarantines (a replacement inherits it, a cue is passed
             // over); the first only defers it (D1061).
             if *quarantined {
-                strobe_diag::restart::quarantine(name);
+                strobe_diag::restart::quarantine_after_lost_context(name);
             } else {
                 strobe_diag::restart::defer_preparing(name);
             }
@@ -10967,6 +10992,20 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn the_start_scene_skipped_for_a_lost_context_is_not_said_to_have_hung_the_gpu() {
+        let aside = start_scene_skipped("03", true);
+        assert!(
+            aside.contains("set aside") && !aside.contains("hung"),
+            "a lost context is not a hang: {aside}"
+        );
+        let hung = start_scene_skipped("03", false);
+        assert!(
+            hung.contains("hung the GPU in an earlier run"),
+            "a real hang keeps its words: {hung}"
+        );
     }
 
     #[test]
