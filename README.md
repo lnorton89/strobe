@@ -740,7 +740,7 @@ cargo xtask bench -- --size 1280x720                                # render and
 | E, R | Extend the cue 30 s, restart it | **F11** | Output fullscreen |
 | Shift+Right | Skip the section | **Ctrl+T** | The test card |
 | Ctrl+K | The command palette | Ctrl+L | Library and Controls |
-| Ctrl+F | Search the library | Esc | Close the top pane |
+| Ctrl+F | Search the library | Esc | Leave a field or control that has the keyboard, else close the top pane |
 
 Settings > Shortcuts rebinds any of them. Settings, mappings, logs, crash reports and
 editor backups live in `%LOCALAPPDATA%\strobe` on Windows and `~/.local/share/strobe`

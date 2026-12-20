@@ -154,13 +154,15 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
         modal: modal_open,
     };
     let bindings = model.remote.bindings;
-    // egui lets go of a focused widget on Esc before this runs, so the
-    // widget is already gone when the press is read: an Esc that finds the
-    // widget it just released is that widget's, not "close the pane".
-    let esc_released_widget = std::mem::replace(
-        &mut model.ui.widget_had_focus,
-        focus.widget && !focus.text_edit,
-    ) && !focus.widget;
+    // One Esc does one thing, the innermost (D1090). egui lets go of a
+    // focused widget or text field on Esc before this runs, so the field is
+    // already gone when the press is read: an Esc that finds the keyboard
+    // gone from what had it last frame was that field's, and an Esc with a
+    // popup or a select list open is the popup's. Neither also goes back a
+    // view.
+    let esc_taken = std::mem::replace(&mut model.ui.widget_had_focus, focus.widget)
+        && !focus.widget
+        || egui::Popup::is_any_open(ctx);
     let mut commands: [Option<CommandId>; MAX_PER_FRAME] = [None; MAX_PER_FRAME];
     let mut count = 0;
     // Presses of keys that are no command, for the macros (D228). Their
@@ -195,7 +197,7 @@ pub fn handle(ctx: &Context, model: &mut Model<'_>, modal_open: bool, actions: &
                 shift: modifiers.shift,
                 alt: modifiers.alt,
             };
-            let command = if *pressed && esc_released_widget && key == Key::Escape {
+            let command = if *pressed && esc_taken && key == Key::Escape {
                 None
             } else if *pressed {
                 dispatch_with(chord, focus, bindings)

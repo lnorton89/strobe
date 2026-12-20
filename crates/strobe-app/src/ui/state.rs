@@ -431,9 +431,9 @@ pub struct UiState {
     /// The widget the hint was shown for: it is said once per focus, not on
     /// every press while someone nudges a slider with the arrows (D1090).
     pub swallowed_for: Option<egui::Id>,
-    /// A widget that is not a text field had the keyboard at the end of the
-    /// last frame: an Esc that finds it gone this frame was the one that
-    /// took it, and is not also "close the pane" (D1090). Not saved.
+    /// A widget or text field had the keyboard at the end of the last
+    /// frame: an Esc that finds it gone this frame was the one that took it,
+    /// and is not also "close the pane" (D1090). Not saved.
     pub widget_had_focus: bool,
     /// The library folder name of the scene last loaded, reopened at the
     /// next launch (T480 Task 21).

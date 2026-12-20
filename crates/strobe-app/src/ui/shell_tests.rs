@@ -5473,6 +5473,153 @@ fn esc_that_takes_a_widgets_focus_does_not_also_close_the_view() -> Result<()> {
     Ok(())
 }
 
+/// An Esc press, then its release a frame later.
+fn esc_frames() -> Vec<Vec<egui::Event>> {
+    vec![
+        vec![press(egui::Key::Escape, egui::Modifiers::NONE)],
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    ]
+}
+
+#[test]
+fn esc_out_of_a_number_entry_cancels_it_and_keeps_the_view() -> Result<()> {
+    // D1090: one Esc does the innermost thing. A tap on a bar opens its
+    // number for typing, which keeps the arrows; Esc ends that and nothing
+    // else.
+    let scenario = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let size = (1920.0, 1080.0);
+    let drawn = draw(scenario, size, 3)?;
+    let Some(label) = texts(&drawn)
+        .into_iter()
+        .find(|(_, line, _)| line == "Blur")
+        .map(|(_, _, rect)| rect)
+    else {
+        return Err(anyhow::anyhow!("no Blur row in the Controls view"));
+    };
+    let at = egui::pos2(label.right() + 120.0, label.center().y);
+    let mut frames = vec![Vec::new(); 3];
+    frames.extend(click_at(at));
+    // Past the double-click window, so the entry has opened.
+    frames.extend(vec![Vec::new(); 40]);
+    frames.push(vec![press(egui::Key::ArrowRight, egui::Modifiers::NONE)]);
+    frames.push(Vec::new());
+    let open = draw_events(scenario, size, frames.clone())?;
+    assert!(
+        !open.all_actions.contains(&Action::NextScene),
+        "set up: the number entry is open and keeps Right: {:?}",
+        open.all_actions
+    );
+    frames.extend(esc_frames());
+    frames.extend(vec![Vec::new(); 3]);
+    let after = draw_events(scenario, size, frames.clone())?;
+    assert_eq!(
+        after.main,
+        Some(Pane::Controls),
+        "Esc out of the number entry leaves the Controls view up"
+    );
+    frames.push(vec![press(egui::Key::ArrowLeft, egui::Modifiers::NONE)]);
+    let again = draw_events(scenario, size, frames)?;
+    assert!(
+        again.all_actions.contains(&Action::PrevScene),
+        "and the show has its keys back: {:?}",
+        again.all_actions
+    );
+    Ok(())
+}
+
+#[test]
+fn esc_out_of_the_controls_filter_leaves_the_field_and_keeps_the_view() -> Result<()> {
+    let scenario = Scenario {
+        long_scene: true,
+        panes: CONTROLS,
+        ..BASE
+    };
+    let mut frames = vec![
+        Vec::new(),
+        Vec::new(),
+        vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+        Vec::new(),
+        vec![typed("bl")],
+        Vec::new(),
+    ];
+    frames.extend(esc_frames());
+    frames.extend(vec![Vec::new(); 2]);
+    let drawn = draw_events(scenario, (1920.0, 1080.0), frames)?;
+    assert_eq!(
+        drawn.main,
+        Some(Pane::Controls),
+        "Esc out of the controls filter leaves the view up"
+    );
+    Ok(())
+}
+
+#[test]
+fn esc_in_the_library_search_clears_first_then_leaves_and_never_closes_the_view() -> Result<()> {
+    // The first Esc empties the field and stays in it (B is a letter); the
+    // second leaves it (B is blackout again).
+    let b = || vec![press(egui::Key::B, egui::Modifiers::NONE)];
+    let mut frames = vec![
+        vec![press(egui::Key::F, egui::Modifiers::COMMAND)],
+        Vec::new(),
+        vec![typed("zz")],
+        Vec::new(),
+    ];
+    frames.extend(esc_frames());
+    frames.push(b());
+    frames.extend(esc_frames());
+    frames.push(Vec::new());
+    frames.push(b());
+    let drawn = draw_events(BASE, (1440.0, 900.0), frames)?;
+    assert_eq!(
+        drawn.all_actions,
+        vec![Action::SetBlackout(true)],
+        "the B after the first Esc is typed, the B after the second is blackout"
+    );
+    assert_eq!(drawn.main, Some(Pane::Browser), "the view stays");
+    Ok(())
+}
+
+#[test]
+fn esc_out_of_any_other_text_field_gives_up_the_focus_and_keeps_the_view() -> Result<()> {
+    // The Mappings search is a plain text field.
+    let scenario = Scenario {
+        panes: &[Pane::Browser, Pane::Map],
+        mapped: true,
+        ..BASE
+    };
+    let size = (1440.0, 900.0);
+    let at = text_at(scenario, size, "Search mappings")?;
+    let mut frames = click_at(at);
+    frames.push(vec![typed("x")]);
+    frames.push(Vec::new());
+    frames.extend(esc_frames());
+    frames.extend(vec![Vec::new(); 2]);
+    let drawn = draw_events(scenario, size, frames.clone())?;
+    assert_eq!(
+        drawn.main,
+        Some(Pane::Map),
+        "Esc out of a text field leaves the view up"
+    );
+    frames.push(vec![press(egui::Key::B, egui::Modifiers::NONE)]);
+    let again = draw_events(scenario, size, frames)?;
+    assert!(
+        again.all_actions.contains(&Action::SetBlackout(true)),
+        "and the field let go of the keyboard: {:?}",
+        again.all_actions
+    );
+    Ok(())
+}
+
 /// Whether any line of text drawn in the last frame reads `line`.
 fn says(drawn: &Drawn, line: &str) -> bool {
     texts(drawn).iter().any(|(_, text, _)| text == line)

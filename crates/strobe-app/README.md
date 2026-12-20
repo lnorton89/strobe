@@ -172,8 +172,9 @@ Keys (D134; the table is `commands.rs`, rebound in Settings > Shortcuts):
 Left and Right step the scene, `Space` holds the cue (with a playlist), `B`
 blacks the output out, `F11` toggles fullscreen on the output window,
 `Ctrl+F` opens the library's search, `Ctrl+L` flips between the library and
-the Controls view (D479), `Esc` closes the topmost pane but never the last
-main view (and leaves output fullscreen), `T` taps tempo, and `Ctrl+K` opens
+the Controls view (D479), `Esc` does the innermost thing: it leaves a field or control that has the
+keyboard or closes an open list, and only with none of those closes the
+topmost pane, never the last main view (and leaves output fullscreen), `T` taps tempo, and `Ctrl+K` opens
 the command palette (D200): every command, view, scene and preset by name,
 with its shortcut, or why it cannot run now. The side panel's Scene tab
 shows the playing scene's tags and writes them into its `scene.json` (D205).
