@@ -267,8 +267,9 @@ which backend proved a claim.
   focused widget scrolls into view. Reduced motion follows Windows' animation
   setting until the switch is flipped, and stops egui's own animations. Every
   M3 text role clears 4.5:1 on its containers in every theme (Graphite's
-  danger lifted). Open: a person's keyboard pass on Windows, and the AccessKit
-  platform adapter, which is off, before a screen reader hears any of it.
+  danger lifted). The AccessKit platform adapter is on (D999), checked
+  with UI Automation on LIGHTNING. Open: a person's keyboard pass and a
+  Narrator or NVDA pass on Windows.
 - **Playlist authoring: the inheritance inspector, mixed multi-edit, paste
   and unsaved marks (2026-12-04, D714, backlog U-07).** The cue card
   summarises every selected cue: each field is Overridden, Inherited (from

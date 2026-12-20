@@ -660,8 +660,9 @@ checked and not committed. Interaction was driven with xdotool.
   `tab_walks_every_view_and_each_stop_is_named_and_ringed` and
   `focus_moves_in_reading_order_and_shift_tab_retraces_it`, and `ui::m3`
   `every_text_role_reads_on_its_container_in_every_theme`. Not yet: a
-  person's keyboard pass on Windows; no screen reader hears it, since the
-  AccessKit platform adapter is off.
+  person's keyboard pass and a Narrator or NVDA pass on Windows. The
+  AccessKit platform adapter is on (D999) and UI Automation reads the
+  control window's tree on LIGHTNING.
 - [x] The control window drawn with Material 3 widgets from the
   egui-material3 fork in Strobe's theme colours (D710). Evidence: the
   shell tests at every size, `no_text_is_drawn_over_other_text_at_any_size`
