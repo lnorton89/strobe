@@ -5046,11 +5046,10 @@ fn import_gives_its_field_the_row_at_a_small_window() -> Result<()> {
     Ok(())
 }
 
-/// The clean feed's switch and its name are two rows, so the Output page's
-/// name fields (Spout, clean feed) and its Monitor dropdown are each one
-/// control of one shape in the same column, not a switch with a field.
+/// The Output page's Sharing group is a list of senders: with none saved it
+/// still shows the row that adds one and the size they share (M-06).
 #[test]
-fn the_output_page_names_its_clean_feed_in_a_row_of_its_own() -> Result<()> {
+fn the_output_page_offers_to_add_a_sender_and_names_the_shared_size() -> Result<()> {
     let scenario = Scenario {
         settings_page: Some(crate::ui::settings::SettingsPage::Output),
         panes: &[Pane::Settings],
@@ -5058,10 +5057,10 @@ fn the_output_page_names_its_clean_feed_in_a_row_of_its_own() -> Result<()> {
     };
     let drawn = draw(scenario, (1600.0, 3200.0), 6)?;
     let rows = texts(&drawn);
-    for title in ["Clean feed", "Clean feed name", "Spout name"] {
+    for title in ["Add a sender", "Add Spout", "Add NDI", "Shared size"] {
         assert!(
             rows.iter().any(|(_, line, _)| line.trim() == title),
-            "{title:?} is a row: {rows:?}"
+            "{title:?} is drawn: {rows:?}"
         );
     }
     Ok(())

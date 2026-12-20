@@ -72,6 +72,7 @@ fn pixels_only(size: Option<[i32; 2]>, black: bool) -> Want {
         black,
         texture: false,
         pixels: true,
+        tag: 0,
     }
 }
 
@@ -194,6 +195,7 @@ fn a_texture_is_the_pictures_own_unless_it_must_change() -> Result<()> {
             black,
             texture: true,
             pixels: false,
+            tag: 0,
         };
 
         let shared = stage
@@ -239,6 +241,7 @@ fn a_texture_is_the_pictures_own_unless_it_must_change() -> Result<()> {
                     black: false,
                     texture: false,
                     pixels: false,
+                    tag: 0,
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
@@ -329,6 +332,68 @@ fn a_shared_frame_mid_fade_lies_between_the_scene_and_black() -> Result<()> {
         assert!(
             lumas.windows(2).all(|w| w[0] > w[1]),
             "{api:?}: each frame is darker than the last: {lumas:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_read_serves_every_sender_and_comes_back_with_the_tag_it_began_with() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut stage = ShareStage::new(gl, &caps).map_err(|e| anyhow!("{e}"))?;
+        let picture = source(gl, 2, 2, &[GREEN, RED])?;
+        let mut frames = 0_u64;
+        let mut seen = None;
+        for frame in 0..PATIENCE {
+            // The tag names the senders due this frame (D1076); the first
+            // frame's is 0b101, the rest 0b010.
+            let tag = if frame == 0 { 0b101 } else { 0b010 };
+            stage
+                .prepare(
+                    &picture,
+                    Want {
+                        tag,
+                        ..pixels_only(None, false)
+                    },
+                )
+                .map_err(|e| anyhow!("prepare: {e}"))?;
+            frames += 1;
+            gl.finish();
+            if let Some((_, _, tag)) = stage.take_tagged() {
+                seen = Some(tag);
+                break;
+            }
+        }
+        assert_eq!(
+            seen,
+            Some(0b101),
+            "{api:?}: the first read arrives with the first frame's tag"
+        );
+        assert_eq!(
+            stage.captures(),
+            frames,
+            "{api:?}: one pack and read a frame that asked, however many senders take it"
+        );
+        let before = stage.captures();
+        stage
+            .prepare(
+                &picture,
+                Want {
+                    pixels: false,
+                    texture: true,
+                    ..pixels_only(None, false)
+                },
+            )
+            .map_err(|e| anyhow!("prepare: {e}"))?;
+        assert_eq!(
+            stage.captures(),
+            before,
+            "{api:?}: a frame that wants only the texture reads nothing back"
         );
     }
     Ok(())

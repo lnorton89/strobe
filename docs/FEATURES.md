@@ -58,6 +58,14 @@ worker process, so the show keeps playing.
 - **Output-wide meta controls**: master, colour, mirrors and Limit Colors.
   They carry from scene to scene.
 
+**Feeds other programs.**
+- **Spout (Windows) and NDI senders**, as many as you need up to eight, each
+  with its own name, and each carrying either the full output or the clean
+  picture before the output's look. Add, rename, switch and remove them while
+  the show runs; senders of one picture share one scale and one readback, so
+  a longer list costs the show almost nothing, and one that fails does not
+  touch the others.
+
 **Has a performer-first UI.**
 - **A rail of views:** Library, Controls, Import, Playlist, Editor, Mappings,
   Diagnostics and Settings, beside a side panel that is always there: the
