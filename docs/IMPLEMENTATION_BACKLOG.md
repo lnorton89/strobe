@@ -865,7 +865,7 @@
     - A status line shows names, size, NDI receivers and rate. Each sender's failure is said once on its own row.
     - NDI's licence lines and links are beside the choice and in About.
     - A clean feed: a second Spout sender with the picture before the post stage, never blacked out, under its own name (D574, `--spout-clean`).
-    - **A list of senders** (D1075 to D1079, 2026-12-20), replacing the three fixed ones: up to eight, each Spout or NDI with its own name, picture (the full output or the clean picture, so an NDI stream can be clean), and for NDI its groups and frame-rate cap, added, renamed, switched and removed while the show runs and saved. Names are unique per protocol; old settings load as the same senders; `--spout`, `--spout-clean`, `--ndi`, `--ndi-groups` and `--ndi-fps` keep their meaning for the run (D1077). One stage per source, so senders of one picture share one scaled draw and one readback, whatever their number (D1076); each fails alone and says so by name (D1078). Not built, by decision: alpha, per-sender size (NDI audio is built: D1100 to D1102, below).
+    - **A list of senders** (D1075 to D1079, 2026-12-20), replacing the three fixed ones: up to eight, each Spout or NDI with its own name, picture (the full output or the clean picture, so an NDI stream can be clean), and for NDI its groups and frame-rate cap, added, renamed, switched and removed while the show runs and saved. Names are unique per protocol; old settings load as the same senders; `--spout`, `--spout-clean`, `--ndi`, `--ndi-groups` and `--ndi-fps` keep their meaning for the run (D1077). One stage per source, so senders of one picture share one scaled draw and one readback, whatever their number (D1076); each fails alone and says so by name (D1078). Not built, by decision: alpha (D1103), per-sender size (NDI audio is built: D1100 to D1102, below).
     - Spout's library ships in the release zip (D576, v0.5.1): `SpoutLibrary.dll` 2.007.018 pinned in `scripts/native-deps.json` like ANGLE, packaged with its licence, and checked by the package lane through `--diagnose`, so Spout needs nothing installed.
     - `strobe-bench --share` times every path. On the RX 580 at 1080p the NDI path costs the frame 0.54 ms of CPU, against the first cut's 5.8 ms (45 ms worst), and is paced without a drop.
   - **Verified:**
@@ -896,7 +896,7 @@
     - The frame cost on the T480 (`strobe-bench --share` there).
   - **Left, in demand order:**
     - Spout and NDI input as a media source: its own item, M-07 (D575).
-    - Alpha (D248).
+    - Alpha (D248, D1103): not built. The picture never holds a scene's alpha: the final pass is forced to 1 (D192) and the compositor, the share draw and the UYVY pack write 1 or pass it on, so a Transparency switch could only carry rubbish or a key Strobe has not defined. It waits for C-01's Alpha Channel meta control (what alpha it writes: M6 in research/c01-media-group.md), built in the post stage as a straight alpha written last; then the sender side is a per-sender choice (Spout shares RGBA already; NDI UYVA or BGRA, cost to be measured against UYVY at 1080p60, with the first cut's synchronous RGBA path at 4.0 ms against 0.38 ms for the UYVY pack on the RX 580).
     - 16-bit output.
     - NDI delay, failover and tally.
     - OSC control of sharing.
