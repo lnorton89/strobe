@@ -911,6 +911,14 @@ impl Gl {
         unsafe { self.raw.finish() }
     }
 
+    /// Submits the commands recorded so far to the driver, without waiting
+    /// for them to finish. ANGLE over Vulkan needs it between passes
+    /// (D1065); everything else never calls it.
+    pub fn flush(&self) {
+        // SAFETY: current-context invariant; takes no pointers.
+        unsafe { self.raw.flush() }
+    }
+
     /// Sets the viewport.
     pub fn viewport(&self, width: i32, height: i32) {
         let first_time = self.trace.on() && self.trace.viewport([width, height]);

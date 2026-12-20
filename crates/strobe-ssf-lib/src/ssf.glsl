@@ -374,12 +374,16 @@ vec4 _loadImageAsMask(sampler2D img, vec2 offset) { return strobe_asMask(_loadIm
 vec4 _textureImageAsMask(sampler2D img, vec2 uv) { return strobe_asMask(_textureImage(img, uv)); }
 
 // Older names in real scenes (D197): the user image was the media input
-// before it was called that, and video arrives upside down relative to
-// stills.
+// before it was called that, and Synesthesia still answers to all of them
+// (D1080). Its upside-down helper is for moving pictures: a still, or no
+// media, keeps its coordinates.
 #define syn_UserImage syn_Media
 #define _loadUserImage _loadMedia
 #define _loadUserImageAsMask _loadMediaAsMask
-vec2 _invertYAxisVideo(vec2 uv) { return vec2(uv.x, 1.0 - uv.y); }
+#define _textureUserImage _textureMedia
+#define _textureUserImageAsMask _textureMediaAsMask
+#define _correctUserImageCoords _correctMediaCoords
+vec2 _invertYAxisVideo(vec2 uv) { return syn_MediaType > 1.5 ? vec2(uv.x, 1.0 - uv.y) : uv; }
 // Strobe has no per-media flip or invert option yet, so these are the
 // identity they are when those options are off.
 vec2 _flipMediaCoords(vec2 uv) { return uv; }

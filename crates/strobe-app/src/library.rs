@@ -222,6 +222,10 @@ pub enum Health {
     Ready,
     /// Failed to load; the first line of why.
     Failed(String),
+    /// Left alone when preparing ahead for the rest of this run, because the
+    /// GPU context was lost once while it was being prepared (D1061). It
+    /// still loads and plays when asked for; the line says why.
+    Skipped(String),
 }
 
 impl Health {
@@ -231,6 +235,7 @@ impl Health {
             Self::Unknown => "Not loaded yet",
             Self::Ready => "Ready",
             Self::Failed(_) => "Failed",
+            Self::Skipped(_) => "Skipped ahead",
         }
     }
 }
@@ -286,7 +291,7 @@ impl HealthFilter {
         match self {
             Self::All => true,
             Self::Ready => *health == Health::Ready,
-            Self::Failed => matches!(health, Health::Failed(_)),
+            Self::Failed => matches!(health, Health::Failed(_) | Health::Skipped(_)),
             Self::Favourites => favourite,
         }
     }
@@ -956,6 +961,21 @@ mod tests {
             HealthFilter::Favourites,
             "saved and read back by key"
         );
+    }
+
+    #[test]
+    fn a_scene_skipped_ahead_is_listed_as_needing_a_look_and_is_not_broken() {
+        let entry = Entry::new("a".to_string(), PathBuf::from("x"));
+        let skipped = Health::Skipped("lost the context once".to_string());
+        assert!(
+            matches(&entry, &skipped, false, "", HealthFilter::Failed),
+            "Needs work lists it"
+        );
+        assert!(
+            !matches(&entry, &skipped, false, "", HealthFilter::Ready),
+            "it is not Ready"
+        );
+        assert_eq!(skipped.label(), "Skipped ahead", "its own word, not Failed");
     }
 
     #[test]

@@ -69,11 +69,28 @@ fn render_center_fill(
     frames: u64,
     fill: bool,
 ) -> Result<Option<[u8; 4]>> {
+    render_center_flushing(api, options, json, shader, frames, fill, None)
+}
+
+/// [`render_center_fill`] with the flush between passes forced on or off, or
+/// left as the context decides it (`None`).
+fn render_center_flushing(
+    api: Api,
+    options: Options,
+    json: &str,
+    shader: &str,
+    frames: u64,
+    fill: bool,
+    flush: Option<bool>,
+) -> Result<Option<[u8; 4]>> {
     let Some(headless) = context(api)? else {
         return Ok(None);
     };
     let gl = headless.gl();
-    let caps = Caps::from_info(gl.info());
+    let mut caps = Caps::from_info(gl.info());
+    if let Some(flush) = flush {
+        caps.flush_between_passes = flush;
+    }
     let scene = folder(json, shader)?;
     let controls = ControlBank::new(scene.def.controls.clone())?;
     let transitions: Vec<f32> = scene
@@ -372,6 +389,47 @@ fn a_double_buffered_pass_reads_its_previous_frame() -> Result<()> {
             continue;
         };
         assert!(near(px[0], 77), "{api:?}: three frames of +0.1, got {px:?}");
+    }
+    Ok(())
+}
+
+/// The smallest scene that failed on ANGLE over Vulkan (D1065): a one-texel
+/// double-buffered `FLOAT` clock the next pass reads, in all four channels,
+/// the moment it is written. There the pass after the clock sampled it
+/// before the clock's draw had landed and got zeros, from the first frame to
+/// the last, whatever the clock had been told to write. It passes on every
+/// driver that orders its passes, with or without the flush the renderer
+/// adds on that one.
+#[test]
+fn a_pass_reads_the_clock_pass_that_wrote_it_a_moment_before() -> Result<()> {
+    let json = r#"{ "PASSES": [
+        {"TARGET": "clock", "WIDTH": 1, "HEIGHT": 1, "FLOAT": true, "DOUBLE_BUFFER": true,
+         "WRAP": "clamp", "FILTER": "nearest", "FULL_PRECISION": true},
+        {"TARGET": "echo", "WIDTH": "$WIDTH/4", "HEIGHT": "$HEIGHT/4", "FLOAT": true,
+         "WRAP": "clamp"} ] }"#;
+    let shader = r#"
+        vec4 renderMain() {
+            if (PASSINDEX == 0) {
+                vec4 prev = texelFetch(clock, ivec2(0), 0);
+                return vec4(prev.x + 0.125, 0.25, 0.0, 0.5);
+            }
+            if (PASSINDEX == 1) { return texelFetch(clock, ivec2(0), 0); }
+            vec4 e = texelFetch(echo, ivec2(0), 0);
+            return vec4(e.x, e.y, e.w, 1.0);
+        }"#;
+    for api in BOTH {
+        for flush in [None, Some(false), Some(true)] {
+            let Some(px) =
+                render_center_flushing(api, Options::default(), json, shader, 4, true, flush)?
+            else {
+                continue;
+            };
+            // Four frames of +0.125 is 0.5; the clock's y and w are 0.25 and 0.5.
+            assert!(
+                near(px[0], 128) && near(px[1], 64) && near(px[2], 128),
+                "{api:?} flush={flush:?}: the echo pass must see this frame's clock, got {px:?}"
+            );
+        }
     }
     Ok(())
 }

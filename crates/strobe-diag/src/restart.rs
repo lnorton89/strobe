@@ -196,6 +196,20 @@ pub enum Outcome {
     Stayed(String),
 }
 
+/// The scene a freeze is blamed on, from the session's facts: the one being
+/// prepared if one is (a link or a first draw that never returned freezes the
+/// loop as readily as a played frame does, D1060), else the one playing.
+fn blamed_scene(facts: &[(String, String)]) -> Option<String> {
+    let value = |wanted: &str| {
+        facts
+            .iter()
+            .find(|(key, _)| key == wanted)
+            .map(|(_, value)| value.clone())
+            .filter(|value| !value.is_empty())
+    };
+    value(crate::context::PREPARING).or_else(|| value(crate::context::SCENE))
+}
+
 /// The restart sequence for a loop frozen for `stalled`: confirm, decide,
 /// report, replace, end. Called from the watchdog thread only.
 pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
@@ -294,12 +308,7 @@ impl World for System {
     }
 
     fn scene(&self) -> Option<String> {
-        let facts = crate::context::try_snapshot()?;
-        facts
-            .into_iter()
-            .find(|(key, _)| key == crate::context::SCENE)
-            .map(|(_, value)| value)
-            .filter(|value| !value.is_empty())
+        blamed_scene(&crate::context::try_snapshot()?)
     }
 
     fn quarantined(&self) -> Vec<String> {
@@ -379,18 +388,77 @@ pub fn parse_scene_list(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The scenes this process must not load because an earlier process of its
-/// restart chain froze while playing them (D983). Empty for an ordinary
-/// start.
+/// Scenes this process itself blamed for a lost context while it was
+/// preparing them (D1060): kept for the run, and handed to a replacement
+/// with the ones an earlier process named.
+static BLAMED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Blames `name` for the rest of this run: the library prerender, the
+/// thumbnail pass and a playlist's precompile skip it, a playlist cue that
+/// names it is passed over, and a replacement process inherits it (D1060).
+/// A scene the operator loads by hand is not refused.
+pub fn quarantine(name: &str) {
+    let mut blamed = BLAMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !blamed.iter().any(|scene| scene == name) {
+        blamed.push(name.to_string());
+    }
+}
+
+/// The scenes this process must not prepare or put in a show: those an
+/// earlier process of its restart chain froze on (D983), then those this
+/// one blamed ([`quarantine`]). Empty for an ordinary start.
 pub fn quarantined() -> Vec<String> {
-    std::env::var(QUARANTINE_ENV)
+    let mut scenes: Vec<String> = std::env::var(QUARANTINE_ENV)
         .map(|text| parse_scene_list(&text))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let blamed = BLAMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for scene in blamed.iter() {
+        if !scenes.contains(scene) {
+            scenes.push(scene.clone());
+        }
+    }
+    scenes
 }
 
 /// Whether the scene called `name` is quarantined.
 pub fn is_quarantined(name: &str) -> bool {
     quarantined().iter().any(|scene| scene == name)
+}
+
+/// Scenes blamed once, by an unknown reset, while being prepared (D1061).
+static DEFERRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that a context was lost once while `name` was being prepared and
+/// nothing proves it guilty: background preparation (the prerender, the
+/// thumbnail pass) leaves it alone for the run and a playlist's precompile
+/// does it last, but a cue that names it still plays and a hand load works.
+/// A second loss is [`quarantine`].
+pub fn defer_preparing(name: &str) {
+    let mut deferred = DEFERRED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !deferred.iter().any(|scene| scene == name) {
+        deferred.push(name.to_string());
+    }
+}
+
+/// Whether `name` was blamed once while being prepared ([`defer_preparing`]).
+pub fn is_deferred_preparing(name: &str) -> bool {
+    DEFERRED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|scene| scene == name)
+}
+
+/// Whether background preparation leaves `name` alone: quarantined, or
+/// blamed once while being prepared.
+pub fn skipped_when_preparing(name: &str) -> bool {
+    is_quarantined(name) || is_deferred_preparing(name)
 }
 
 /// For a replacement: waits until the process it replaces has ended, so the
@@ -475,6 +543,68 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use std::cell::RefCell;
+
+    fn fact(key: &str, value: &str) -> (String, String) {
+        (key.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn a_freeze_is_blamed_on_the_scene_being_prepared_before_the_one_playing() -> Result<()> {
+        let playing = [fact(crate::context::SCENE, "aurora")];
+        assert_eq!(
+            blamed_scene(&playing).as_deref(),
+            Some("aurora"),
+            "nothing is being prepared"
+        );
+        let both = [
+            fact(crate::context::SCENE, "aurora"),
+            fact(crate::context::PREPARING, "glow"),
+        ];
+        assert_eq!(
+            blamed_scene(&both).as_deref(),
+            Some("glow"),
+            "the scene being prepared is named, not the one playing"
+        );
+        let cleared = [
+            fact(crate::context::SCENE, "aurora"),
+            fact(crate::context::PREPARING, ""),
+        ];
+        assert_eq!(
+            blamed_scene(&cleared).as_deref(),
+            Some("aurora"),
+            "an empty fact is none"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_blamed_in_this_process_is_quarantined_for_it_and_its_replacement() -> Result<()> {
+        const NAME: &str = "blamed-in-process-unit-test";
+        assert!(!is_quarantined(NAME), "not yet");
+        quarantine(NAME);
+        quarantine(NAME);
+        assert!(is_quarantined(NAME), "blamed");
+        assert_eq!(
+            quarantined().iter().filter(|scene| *scene == NAME).count(),
+            1,
+            "named once, so the replacement's list has it once"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_blamed_once_is_deferred_and_not_quarantined() -> Result<()> {
+        const NAME: &str = "deferred-in-process-unit-test";
+        assert!(!skipped_when_preparing(NAME), "not yet");
+        defer_preparing(NAME);
+        assert!(is_deferred_preparing(NAME), "deferred");
+        assert!(skipped_when_preparing(NAME), "so preparing leaves it alone");
+        assert!(
+            !is_quarantined(NAME) && !quarantined().iter().any(|s| s == NAME),
+            "but a cue may still play it and a replacement may prepare it"
+        );
+        Ok(())
+    }
 
     #[derive(Default)]
     struct Fake {

@@ -64,7 +64,11 @@ use super::widgets;
 use crate::commands::{Bindings, Chord, CommandId};
 use crate::icon::Icon;
 use crate::palette::Palette;
+use crate::prefs::{VrChoice, VrPref};
 use crate::session::RENDER_SCALE;
+use crate::vr_settings::{
+    Tone, VrEdit, VrUi, headset_words, held_words, loader_words, showing_words,
+};
 use crate::workspace::Pane;
 use egui::{Rect, Sense, Ui, UiBuilder, Vec2};
 
@@ -84,6 +88,8 @@ pub enum SettingsPage {
     Remote,
     /// Projector power (D502).
     Projectors,
+    /// The experimental VR output (M-08).
+    Vr,
     /// Keyboard shortcuts.
     Shortcuts,
     /// The build and the graphics context.
@@ -92,13 +98,14 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Every page, in the order the list shows them.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Output,
         Self::Audio,
         Self::Appearance,
         Self::Library,
         Self::Remote,
         Self::Projectors,
+        Self::Vr,
         Self::Shortcuts,
         Self::About,
     ];
@@ -112,6 +119,7 @@ impl SettingsPage {
             Self::Library => "Library",
             Self::Remote => "Remote",
             Self::Projectors => "Projectors",
+            Self::Vr => "VR",
             Self::Shortcuts => "Shortcuts",
             Self::About => "About",
         }
@@ -134,6 +142,7 @@ impl SettingsPage {
             Self::Library => Icon::Library,
             Self::Remote => Icon::Mapping,
             Self::Projectors => Icon::Blackout,
+            Self::Vr => Icon::Fullscreen,
             Self::Shortcuts => Icon::Keyboard,
             Self::About => Icon::Info,
         }
@@ -151,6 +160,9 @@ impl SettingsPage {
             }
             Self::Projectors => {
                 "Switch the venue's projectors on and off, from here or from a phone."
+            }
+            Self::Vr => {
+                "Show the output in a headset through OpenXR. Experimental: it needs a build with VR."
             }
             Self::Shortcuts => {
                 "Every command with a key. Shortcuts are off while a text field has focus."
@@ -231,6 +243,18 @@ pub const SHOW_SYNESTHESIA: &str = "Show Synesthesia's scenes";
 const ADD_FOLDER: &str = "Add a scene folder";
 /// The label of the switch that watches the drop folder (D712).
 pub const DROP_FOLDER: &str = "Watch a drop folder";
+/// The VR page's headset row (M-08).
+const VR_HEADSET: &str = "Headset";
+/// The VR page's loader row.
+const VR_LOADER: &str = "OpenXR loader";
+/// The VR page's mode row.
+const VR_OUTPUT: &str = "VR output";
+const VR_SENDING: &str = "Sending now";
+const VR_EYES: &str = "Eye resolution";
+const VR_DISTANCE: &str = "Distance";
+const VR_ARC: &str = "Screen width";
+const VR_TILT: &str = "Dome tilt";
+const VR_LIFT: &str = "Screen height";
 const VERSION: &str = "Version";
 const GRAPHICS: &str = "Graphics";
 
@@ -244,7 +268,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 51] = [
+const INDEX: [Entry; 54] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -469,6 +493,22 @@ const INDEX: [Entry; 51] = [
         page: SettingsPage::Projectors,
         title: super::projectors::PASSWORD,
         words: "projector web page password phone sign in login token",
+    },
+    Entry {
+        page: SettingsPage::Vr,
+        title: VR_HEADSET,
+        words: "vr virtual reality headset hmd vive index quest steamvr openxr connected",
+    },
+    Entry {
+        page: SettingsPage::Vr,
+        title: VR_LOADER,
+        words: "vr openxr runtime dll steamvr khronos missing",
+    },
+    Entry {
+        page: SettingsPage::Vr,
+        title: VR_OUTPUT,
+        words: "vr headset screen dome sphere immersive eye scale distance arc tilt lift \
+                resolution surface planetarium",
     },
     Entry {
         page: SettingsPage::Shortcuts,
@@ -786,6 +826,7 @@ fn page_scroll(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
                     SettingsPage::Projectors => {
                         super::projectors::show(ui, theme, &mut model.projectors, actions);
                     }
+                    SettingsPage::Vr => vr(ui, theme, &model.ui.vr, actions),
                     SettingsPage::Shortcuts => keyboard(
                         ui,
                         theme,
@@ -1137,6 +1178,223 @@ fn sharing(
             actions.push(Action::SetSharing(next));
         }
     });
+}
+
+/// The VR page (M-08): the headset's state, what it is sent, and where the
+/// picture hangs. Every choice applies at once and is saved; a command-line
+/// flag holds its own for one run and the row says so.
+fn vr(ui: &mut Ui, theme: &Palette, state: &VrUi, actions: &mut Vec<Action>) {
+    let live = &state.live;
+    let colour = |tone| match tone {
+        Tone::Good => (Icon::Check, theme.success),
+        Tone::Warn => (Icon::Warning, theme.warning),
+        Tone::Muted => (Icon::Info, theme.text_muted),
+    };
+    let headset = headset_words(state);
+    let loader = loader_words(state);
+    let sending = showing_words(state);
+    form::group(ui, theme, "Headset", |group| {
+        let mut row = Row::new(VR_HEADSET).description(&headset.text);
+        if let Some((tone, word)) = headset.chip {
+            let (icon, rgb) = colour(tone);
+            row = row.status(icon, word, rgb);
+        }
+        group.row(row, |ui| {
+            if state.can_retry()
+                && widgets::button(ui, theme, Some(Icon::Refresh), "Try again").clicked()
+            {
+                actions.push(Action::RetryVr);
+            }
+        });
+        let mut row = Row::new(VR_LOADER).description(&loader.text);
+        if let Some((tone, word)) = loader.chip {
+            let (icon, rgb) = colour(tone);
+            row = row.status(icon, word, rgb);
+        }
+        group.row(row, |_| {});
+        if let Some(text) = &sending {
+            group.row(Row::new(VR_SENDING).description(text), |_| {});
+        }
+    });
+    form::group(ui, theme, "Show in the headset", |group| {
+        let mut edit: Option<VrEdit> = None;
+        let held = held_words(state.held.mode, "--vr");
+        let mut row = Row::new(VR_OUTPUT)
+            .description(
+                "What the headset shows. Screen, Dome and Sphere hang the output's picture on \
+                 that surface. Immersive draws a scene written for VR once per eye, around you; \
+                 any other scene shows on the screen. Changes apply at once.",
+            )
+            .enabled(state.built);
+        if let Some(text) = &held {
+            row = row.note(text, theme.warning);
+        }
+        group.row(row, |ui| {
+            let options: Vec<(VrChoice, &str)> = VrChoice::ALL
+                .into_iter()
+                .map(|choice| (choice, choice_label(choice)))
+                .collect();
+            let mut mode = live.mode;
+            let width = ui.available_width().min(SELECT_WIDTH);
+            if widgets::select(ui, "vr-mode", VR_OUTPUT, &mut mode, &options, width).changed() {
+                edit = Some(VrEdit::Mode(mode));
+            }
+        });
+        let shape = live
+            .mode
+            .mode()
+            .map_or(strobe_gfx::vr::Shape::Screen, strobe_gfx::vr::Mode::shape);
+        let base = strobe_gfx::vr::Placement::of(shape);
+        let placement = live.placement();
+        if live.mode == VrChoice::Immersive {
+            let mut scale = live.scale;
+            let note = held_words(state.held.scale, "--vr-scale");
+            let mut row = Row::new(VR_EYES).description(
+                "How large each eye's picture is, against what SteamVR recommends. Lower is \
+                 lighter on the GPU and steadier; higher is sharper.",
+            );
+            if let Some(text) = &note {
+                row = row.note(text, theme.warning);
+            }
+            group.row(row, |ui| {
+                if form::slider(
+                    ui,
+                    theme,
+                    VR_EYES,
+                    &mut scale,
+                    VrPref::SCALE,
+                    VrPref::SCALE_DEFAULT,
+                    ("x", 2),
+                )
+                .changed()
+                {
+                    edit = Some(VrEdit::Scale(scale));
+                }
+            });
+        }
+        if live.mode != VrChoice::Off {
+            let distance_note = held_words(state.held.distance, "--vr-distance");
+            let mut value = placement.distance;
+            let mut row = Row::new(VR_DISTANCE).description(match shape {
+                strobe_gfx::vr::Shape::Screen => "How far away the screen hangs, in metres.",
+                strobe_gfx::vr::Shape::Dome | strobe_gfx::vr::Shape::Sphere => {
+                    "The radius of the dome or sphere round you, in metres."
+                }
+            });
+            if let Some(text) = &distance_note {
+                row = row.note(text, theme.warning);
+            }
+            group.row(row, |ui| {
+                if form::slider(
+                    ui,
+                    theme,
+                    VR_DISTANCE,
+                    &mut value,
+                    VrPref::DISTANCE,
+                    base.distance,
+                    (" m", 1),
+                )
+                .changed()
+                {
+                    edit = Some(VrEdit::Distance(follow(value, base.distance)));
+                }
+            });
+        }
+        if matches!(shape, strobe_gfx::vr::Shape::Screen) && live.mode != VrChoice::Off {
+            let arc_note = held_words(state.held.arc, "--vr-arc");
+            let mut value = placement.arc_degrees;
+            let mut row = Row::new(VR_ARC).description(
+                "How much of the circle round you the screen covers, in degrees. 90 is about a \
+                 6 m wide 16:9 screen at 4 m.",
+            );
+            if let Some(text) = &arc_note {
+                row = row.note(text, theme.warning);
+            }
+            group.row(row, |ui| {
+                if form::slider(
+                    ui,
+                    theme,
+                    VR_ARC,
+                    &mut value,
+                    VrPref::ARC,
+                    base.arc_degrees,
+                    ("°", 0),
+                )
+                .changed()
+                {
+                    edit = Some(VrEdit::Arc(follow(value, base.arc_degrees)));
+                }
+            });
+            let lift_note = held_words(state.held.lift, "--vr-lift");
+            let mut value = placement.lift;
+            let mut row = Row::new(VR_LIFT)
+                .description("The screen's centre above eye level, in metres; below is negative.");
+            if let Some(text) = &lift_note {
+                row = row.note(text, theme.warning);
+            }
+            group.row(row, |ui| {
+                if form::slider(
+                    ui,
+                    theme,
+                    VR_LIFT,
+                    &mut value,
+                    VrPref::LIFT,
+                    base.lift,
+                    (" m", 1),
+                )
+                .changed()
+                {
+                    edit = Some(VrEdit::Lift(follow(value, base.lift)));
+                }
+            });
+        }
+        if matches!(shape, strobe_gfx::vr::Shape::Dome) && live.mode != VrChoice::Off {
+            let tilt_note = held_words(state.held.tilt, "--vr-tilt");
+            let mut value = placement.tilt_degrees;
+            let mut row = Row::new(VR_TILT).description(
+                "How far the dome's top leans towards the front, in degrees, like a tilted \
+                 planetarium.",
+            );
+            if let Some(text) = &tilt_note {
+                row = row.note(text, theme.warning);
+            }
+            group.row(row, |ui| {
+                if form::slider(
+                    ui,
+                    theme,
+                    VR_TILT,
+                    &mut value,
+                    VrPref::TILT,
+                    base.tilt_degrees,
+                    ("°", 0),
+                )
+                .changed()
+                {
+                    edit = Some(VrEdit::Tilt(follow(value, base.tilt_degrees)));
+                }
+            });
+        }
+        if let Some(edit) = edit {
+            actions.push(Action::SetVr(edit));
+        }
+    });
+}
+
+/// How a VR choice reads in the dropdown.
+const fn choice_label(choice: VrChoice) -> &'static str {
+    match choice {
+        VrChoice::Off => "Off",
+        VrChoice::Screen => "Screen",
+        VrChoice::Dome => "Dome",
+        VrChoice::Sphere => "Sphere",
+        VrChoice::Immersive => "Immersive scene",
+    }
+}
+
+/// A slider's value as the choice to save: the surface's own default when
+/// it is where the default sits, so that follows the surface if it changes.
+fn follow(value: f32, default: f32) -> Option<f32> {
+    ((value - default).abs() > 1e-3).then_some(value)
 }
 
 /// Whether a typed name is a new one worth applying: not blank, not the same.
@@ -1994,6 +2252,142 @@ pub(super) mod tests {
         );
         assert!(state.show, "the pane changes nothing itself");
         Ok(())
+    }
+
+    /// One pass of the VR page; returns where each text was drawn.
+    fn draw_vr(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        state: &VrUi,
+        actions: &mut Vec<Action>,
+    ) -> Vec<(String, egui::Rect)> {
+        let theme = crate::palette::fallback().clone();
+        let pass = crate::ui::testing::run(
+            ctx,
+            crate::ui::testing::input(Vec2::new(900.0, 700.0), events),
+            |ui| vr(ui, &theme, state, actions),
+        );
+        texts(&pass)
+    }
+
+    fn built(mode: VrChoice) -> VrUi {
+        let mut state = VrUi::from_saved(VrPref::default(), true);
+        state.live.mode = mode;
+        state
+    }
+
+    #[test]
+    fn the_vr_page_shows_only_the_rows_the_mode_uses() {
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        let has = |drawn: &[(String, egui::Rect)], title: &str| {
+            drawn.iter().any(|(text, _)| text == title)
+        };
+        let off = draw_vr(&ctx, Vec::new(), &built(VrChoice::Off), &mut actions);
+        assert!(
+            has(&off, VR_HEADSET) && has(&off, VR_LOADER) && has(&off, VR_OUTPUT),
+            "the three rows search finds are always there: {off:?}"
+        );
+        assert!(
+            !has(&off, VR_DISTANCE) && !has(&off, VR_EYES),
+            "nothing to place while off: {off:?}"
+        );
+        let screen = draw_vr(&ctx, Vec::new(), &built(VrChoice::Screen), &mut actions);
+        assert!(
+            has(&screen, VR_DISTANCE) && has(&screen, VR_ARC) && has(&screen, VR_LIFT),
+            "a screen has a distance, a width and a height: {screen:?}"
+        );
+        assert!(
+            !has(&screen, VR_TILT) && !has(&screen, VR_EYES),
+            "but no tilt or eye size: {screen:?}"
+        );
+        let dome = draw_vr(&ctx, Vec::new(), &built(VrChoice::Dome), &mut actions);
+        assert!(
+            has(&dome, VR_TILT) && !has(&dome, VR_ARC),
+            "a dome leans and has no width: {dome:?}"
+        );
+        let immersive = draw_vr(&ctx, Vec::new(), &built(VrChoice::Immersive), &mut actions);
+        assert!(
+            has(&immersive, VR_EYES) && has(&immersive, VR_ARC),
+            "immersive has the eye size, and its screen for the scenes that fall back: \
+             {immersive:?}"
+        );
+        assert!(actions.is_empty(), "drawing asks for nothing: {actions:?}");
+    }
+
+    #[test]
+    fn the_vr_page_says_what_is_missing_and_offers_try_again_only_when_it_helps() -> Result<()> {
+        let ctx = egui::Context::default();
+        let mut actions = Vec::new();
+        let mut state = built(VrChoice::Screen);
+        state.set_loader(crate::vr_settings::Loader::Missing(
+            "could not load the OpenXR loader (not found). Put Khronos's openxr_loader.dll \
+             beside strobe.exe"
+                .to_string(),
+        ));
+        state.status.state = crate::vr_settings::VrState::Waiting {
+            error: "could not load the OpenXR loader (not found).".to_string(),
+            failures: 1,
+        };
+        let drawn = draw_vr(&ctx, Vec::new(), &state, &mut actions);
+        assert!(
+            drawn
+                .iter()
+                .any(|(text, _)| text.contains("openxr_loader.dll")),
+            "the loader row names the file: {drawn:?}"
+        );
+        assert!(
+            drawn.iter().any(|(text, _)| text == "Try again"),
+            "a failed try can be tried again: {drawn:?}"
+        );
+        let at = find(&drawn, "Try again")?;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = draw_vr(
+            &ctx,
+            vec![egui::Event::PointerMoved(at), button(true)],
+            &state,
+            &mut actions,
+        );
+        let _ = draw_vr(&ctx, vec![button(false)], &state, &mut actions);
+        assert_eq!(actions, vec![Action::RetryVr], "the button asks the app");
+        let ok = built(VrChoice::Off);
+        let drawn = draw_vr(&ctx, Vec::new(), &ok, &mut Vec::new());
+        assert!(
+            !drawn.iter().any(|(text, _)| text == "Try again"),
+            "nothing to try again while off: {drawn:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_build_without_vr_draws_the_page_and_says_why_it_does_nothing() {
+        let ctx = egui::Context::default();
+        let state = VrUi::from_saved(VrPref::default(), false);
+        let drawn = draw_vr(&ctx, Vec::new(), &state, &mut Vec::new());
+        assert!(
+            drawn.iter().any(|(text, _)| text.contains("--features vr")),
+            "the reason is on the page: {drawn:?}"
+        );
+    }
+
+    #[test]
+    fn a_flag_that_holds_a_choice_is_named_on_its_row() {
+        let ctx = egui::Context::default();
+        let mut state = built(VrChoice::Immersive);
+        state.held.mode = true;
+        state.held.scale = true;
+        let drawn = draw_vr(&ctx, Vec::new(), &state, &mut Vec::new());
+        for flag in ["Held by --vr for", "Held by --vr-scale for"] {
+            assert!(
+                drawn.iter().any(|(text, _)| text.contains(flag)),
+                "{flag} is named: {drawn:?}"
+            );
+        }
     }
 
     #[test]

@@ -152,6 +152,15 @@ impl Queue {
         }
     }
 
+    /// Gives up the queue: nothing waits, and the count starts over. The
+    /// folder being rendered, if any, is finished by its own step.
+    pub fn cancel(&mut self) {
+        self.pending.clear();
+        if self.current.is_none() {
+            self.done = 0;
+        }
+    }
+
     /// `(finished, total)` while a run is going, for the browser.
     pub fn progress(&self) -> Option<(usize, usize)> {
         let busy = usize::from(self.current.is_some());

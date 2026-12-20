@@ -1594,6 +1594,7 @@ impl ScenePlayer {
         gl.plain_state();
         gl.bind_vertex_array(&self.vao);
         let last = self.passes.len().saturating_sub(1);
+        let flush = self.caps.flush_between_passes;
 
         for index in 0..self.passes.len() {
             let Some(pass) = self.passes.get(index) else {
@@ -1632,6 +1633,11 @@ impl ScenePlayer {
             gl.draw_fullscreen_triangle();
             for (unit, _, _) in &program.alias_units {
                 gl.unbind_sampler(*unit);
+            }
+            // ANGLE over Vulkan can let the next pass sample this one's
+            // target before the draw has landed (D1065).
+            if flush && index != last {
+                gl.flush();
             }
 
             if index == last {
