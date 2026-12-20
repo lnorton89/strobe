@@ -9516,6 +9516,11 @@ fn link_helper_exe(gfx: &WindowedContext) -> Option<PathBuf> {
 fn start_link_helper(gfx: &WindowedContext) {
     let gl = gfx.gl();
     let Some(dir) = gl.program_cache_dir() else {
+        if !gl.compiles_in_parallel() {
+            log::info!(
+                "link helper: off, because it hands its programs over through the program cache and that is off; scenes link on the frame thread (G-15)"
+            );
+        }
         return;
     };
     let Some(exe) = link_helper_exe(gfx) else {
