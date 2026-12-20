@@ -60,6 +60,7 @@ Every flag is defined in the clap `Cli`:
 | `--picture-load` | off | Instead of benchmarking, play a cheap scene while a scene naming a 4096-square JPEG loads behind it, once in bands (`stage_pictures`) and once whole in `finish`, and time each frame. Writes `picture-load.md` (G-10). |
 | `--floor` | off | Instead of benchmarking, time what a frame costs before any scene work, with a one-colour scene: the driver round trip, the audio textures' upload, the picture's size and the per-frame `glFinish`, as rows and a split. Writes `floor.md` (G-16, D933). |
 | `--post` | off | Instead of benchmarking, time the output post stage (the meta controls) at `--size`: skipped at neutral, invert alone, every pixel control at once. Writes `post.md` (C-01). |
+| `--deck <scene>` with `--stage <scene>` and `--mix` (0.5) | Instead of benchmarking, time the staged deck at `--size`: the live scene alone against it plus the staged scene and the compositor's mix. Writes `deck.md` (U-32, U-33). |
 | `--meta <pairs>` | none | Meta control values each saved frame is drawn through, `name=value` pairs joined by commas, a colour as three values joined by `:` (`hue=0.75,low_color=1:0:0`), in the stored `0..1` range (D578). Only the PNG goes through the meta stage; the timings and the all-black check use the scene's own frame. |
 | `--api desktop\|gles` | unset | Dialect for headless (desktop by default). In window mode the backend decides, and a contradiction with `--gl` is an error (D72). |
 | `--full` | off | RGBA32F instead of the default RGBA16F for `FLOAT` passes. |
@@ -67,7 +68,7 @@ Every flag is defined in the clap `Cli`:
 | `--filter <text>` | none | Only scenes whose folder name contains the text. |
 | `--out <dir>` | `target/bench` | Output folder: `<scene>.png`, `contact-sheet.png`, `results.md`; or the one report a mode writes (`probe.md`, `post.md`, `share.md`, `readback.md`). |
 
-`--probe`, `--floor`, `--picture-load`, `--post`, `--share` and `--readback` are modes: at most one at a time.
+`--probe`, `--floor`, `--picture-load`, `--post`, `--deck`, `--share` and `--readback` are modes: at most one at a time.
 
 Environment: `STROBE_LOG` filters the renderer's log lines on stderr;
 `STROBE_GL_DEBUG=1` shows the driver's own messages; `STROBE_GL_TRACE=1` records

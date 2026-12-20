@@ -61,6 +61,7 @@
 //! scenes and the effect of a renderer change hold.
 
 mod cache;
+mod deck;
 mod floor;
 mod picture;
 mod post;
@@ -203,6 +204,18 @@ struct Cli {
     /// frames come out black (D296).
     #[arg(long, group = "mode")]
     probe: bool,
+    /// Time the staged deck at `--size`: this live scene (a folder name
+    /// substring, as `--filter`) alone against it plus the `--stage` scene
+    /// and the compositor's mix at `--mix`, instead of benchmarking the
+    /// library; writes `deck.md` (U-32, U-33).
+    #[arg(long, group = "mode", requires = "stage")]
+    deck: Option<String>,
+    /// The staged scene for `--deck`.
+    #[arg(long, requires = "deck")]
+    stage: Option<String>,
+    /// The fader position for `--deck`, 0 to 1.
+    #[arg(long, default_value_t = 0.5)]
+    mix: f32,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -376,6 +389,24 @@ fn run(
             Err(anyhow!(
                 "the driver dropped work at some size; see probe.md"
             ))
+        };
+    }
+    if let (Some(live), Some(staged)) = (cli.deck.as_deref(), cli.stage.as_deref()) {
+        let params = deck::Params {
+            library: &cli.library,
+            live,
+            staged,
+            mix: cli.mix,
+            size,
+            options,
+        };
+        let (report, passed) = deck::run(gl, caps, context, &params)?;
+        println!("{report}");
+        std::fs::write(cli.out.join("deck.md"), &report)?;
+        return if passed {
+            Ok(())
+        } else {
+            Err(anyhow!("the deck run raised a GL error; see deck.md"))
         };
     }
     if cli.post {

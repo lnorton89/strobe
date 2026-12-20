@@ -98,6 +98,9 @@ struct Scenario {
     previewing: bool,
     /// How far the staged scene is mixed into the output.
     deck_mix: f32,
+    /// The deck strip's toggle points the controls pane at the staged
+    /// scene (U-34).
+    staged_controls: bool,
     replace: bool,
     /// A playlist is loaded (its scenes `02-scene-1` and `ghost` cannot play).
     playlist: bool,
@@ -228,6 +231,7 @@ const BASE: Scenario = Scenario {
     long_notice: false,
     previewing: false,
     deck_mix: 0.0,
+    staged_controls: false,
     replace: false,
     playlist: false,
     mapped: false,
@@ -636,6 +640,13 @@ fn scenarios() -> Vec<Scenario> {
             previewing: true,
             deck_mix: 0.5,
             panes: &[],
+            ..BASE
+        },
+        Scenario {
+            name: "controls pane pointed at the staged scene",
+            previewing: true,
+            staged_controls: true,
+            panes: CONTROLS,
             ..BASE
         },
         Scenario {
@@ -1164,6 +1175,10 @@ struct Drawn {
     stops: Vec<Stop>,
     /// The heap allocations each frame's pass made on this thread (D800).
     allocations: Vec<u64>,
+    /// How many of the live scene's controls sit off their defaults.
+    live_modified: usize,
+    /// How many of the staged scene's controls do (U-34).
+    staged_modified: usize,
 }
 
 /// A widget that held keyboard focus at the end of a frame (U-10).
@@ -1290,6 +1305,7 @@ fn draw_events_with(
         controls()?
     };
     let mut meta_bank = strobe_scene::meta::bank()?;
+    let mut staged_bank = controls()?;
     let console = Console::default();
     let stats = FrameStats::default();
     let mut ui_state = UiState::ephemeral();
@@ -1552,6 +1568,13 @@ fn draw_events_with(
             scene_title: if scenario.playing { "Aurora Field" } else { "" },
             scene_transitions: scenario.playing,
             controls: scenario.playing.then_some(&mut bank),
+            staged_controls: scenario
+                .staged_controls
+                .then_some(crate::ui::StagedControls {
+                    index: 2,
+                    name: "03-scene-2",
+                    bank: &mut staged_bank,
+                }),
             media: scenario.playing.then_some(crate::ui::MediaPanel {
                 showing: Some(std::path::Path::new("loops/rain")),
                 from: crate::ui::MediaFrom::Chosen,
@@ -1571,6 +1594,7 @@ fn draw_events_with(
             }),
             deck: crate::ui::DeckPanel {
                 can_mix: scenario.playing,
+                controls_staged: scenario.staged_controls,
                 mix: scenario.deck_mix,
                 ..crate::ui::DeckPanel::default()
             },
@@ -1762,7 +1786,11 @@ fn draw_events_with(
         .into_iter()
         .filter(|pane| ui_state.panes.is_open(*pane))
         .collect();
+    let live_modified = crate::ui::control_undo::modified(&bank);
+    let staged_modified = crate::ui::control_undo::modified(&staged_bank);
     Ok(Drawn {
+        live_modified,
+        staged_modified,
         ctx,
         actions,
         all_actions,
@@ -2601,6 +2629,8 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         shapes = pass.shapes;
     }
     Ok(Drawn {
+        live_modified: 0,
+        staged_modified: 0,
         ctx,
         all_actions: actions.clone(),
         actions,
@@ -3383,6 +3413,71 @@ fn the_controls_row_counts_changes_and_sweeps_them() -> Result<()> {
     assert!(
         has(&back, &|t| t == "Unchanged"),
         "Reset all brings them home"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_controls_pane_shows_the_staged_scenes_controls_and_writes_to_its_bank() -> Result<()> {
+    // U-34, D976: with the deck strip's toggle on, the pane is the staged
+    // scene's and a sweep moves its bank; the live scene's bank is
+    // untouched. With the toggle off the same clicks move the live one.
+    let size = (1440.0, 900.0);
+    let sweep_frames = |scenario: Scenario| -> Result<Vec<Vec<egui::Event>>> {
+        let sweep = text_at(scenario, size, "Sweep")?;
+        let opened = {
+            let mut frames = click_at(sweep);
+            frames.push(Vec::new());
+            draw_events(scenario, size, frames)?
+        };
+        let random = texts(&opened)
+            .into_iter()
+            .find(|(_, text, _)| text == "Randomise all")
+            .map(|(_, _, rect)| rect.center())
+            .ok_or_else(|| anyhow::anyhow!("the Sweep menu has no Randomise all"))?;
+        let mut frames = click_at(sweep);
+        frames.push(Vec::new());
+        frames.extend(click_at(random));
+        frames.push(Vec::new());
+        Ok(frames)
+    };
+
+    let live = Scenario {
+        name: "controls, live",
+        panes: CONTROLS,
+        previewing: true,
+        ..BASE
+    };
+    let drawn = draw_events(live, size, sweep_frames(live)?)?;
+    assert!(
+        drawn.live_modified > 0 && drawn.staged_modified == 0,
+        "toggle off: the sweep moves the live bank only ({} live, {} staged)",
+        drawn.live_modified,
+        drawn.staged_modified
+    );
+
+    let staged = Scenario {
+        name: "controls, staged",
+        staged_controls: true,
+        ..live
+    };
+    let quiet = draw(staged, size, 3)?;
+    assert!(
+        texts(&quiet).iter().any(|(_, text, _)| text == "STAGED"),
+        "the pane says whose controls these are"
+    );
+    assert!(
+        texts(&quiet)
+            .iter()
+            .any(|(_, text, _)| text == "03-scene-2"),
+        "and names the staged scene"
+    );
+    let drawn = draw_events(staged, size, sweep_frames(staged)?)?;
+    assert!(
+        drawn.staged_modified > 0 && drawn.live_modified == 0,
+        "toggle on: the sweep moves the staged bank only ({} live, {} staged)",
+        drawn.live_modified,
+        drawn.staged_modified
     );
     Ok(())
 }

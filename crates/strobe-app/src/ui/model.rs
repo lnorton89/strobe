@@ -62,6 +62,9 @@ pub enum Action {
     /// Take the staged scene: mix it in over the manual change length and
     /// make it the live scene (U-32).
     DeckTake,
+    /// Point the controls pane at the staged scene's controls, or back at
+    /// the live scene's (U-34).
+    DeckControls(bool),
     /// Stage the library's next scene after the staged one, or after the
     /// playing one (U-32).
     StageNext,
@@ -520,6 +523,20 @@ pub struct ScenePreview<'a> {
     pub image: Preview,
 }
 
+/// The staged scene's own controls, pointed at by the toggle on the deck
+/// strip (U-34, D976): the controls pane edits this bank in place of the
+/// live scene's, and nothing else (mappings, macros, the meta controls)
+/// moves off the live scene.
+#[derive(Debug)]
+pub struct StagedControls<'a> {
+    /// The staged scene's library index.
+    pub index: usize,
+    /// Its name.
+    pub name: &'a str,
+    /// Its controls.
+    pub bank: &'a mut ControlBank,
+}
+
 /// The staged deck: how the staged scene stands against the output (U-32).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeckPanel {
@@ -527,9 +544,12 @@ pub struct DeckPanel {
     pub mix: f32,
     /// A Take is running the fader.
     pub taking: bool,
+    /// The controls pane is pointed at the staged scene (U-34).
+    pub controls_staged: bool,
     /// The fader can mix: a scene is live and nothing else is changing it.
     pub can_mix: bool,
-    /// A playlist is loaded, so Take is a hand load that ends it.
+    /// A playlist is loaded. Take holds the staged scene over it while the
+    /// fader can mix, and is a hand load that ends it when it cannot.
     pub playlist: bool,
     /// Why the fader cannot mix, when it cannot.
     pub reason: &'static str,
@@ -540,6 +560,7 @@ impl Default for DeckPanel {
         Self {
             mix: 0.0,
             taking: false,
+            controls_staged: false,
             can_mix: false,
             playlist: false,
             reason: "",
@@ -871,6 +892,9 @@ pub struct Model<'a> {
     pub scene_transitions: bool,
     /// The playing scene's controls.
     pub controls: Option<&'a mut ControlBank>,
+    /// The staged scene's controls, while the deck strip's toggle points
+    /// the controls pane at them (U-34).
+    pub staged_controls: Option<StagedControls<'a>>,
     /// What the playing scene shows behind `syn_Media` (D217).
     pub media: Option<MediaPanel<'a>>,
     /// The output-wide meta controls of the playing scene's session (D180).

@@ -106,6 +106,8 @@ pub fn show(
     part: Part,
 ) {
     let has_scene = model.controls.is_some();
+    // The deck strip's toggle points this pane at the staged scene (U-34).
+    let staged_on = model.staged_controls.is_some();
     let page = part == Part::Page;
     let scale = if page {
         controls::Scale::Touch
@@ -128,7 +130,12 @@ pub fn show(
         .show(ui, |ui| {
             if has_scene {
                 ui.horizontal(|ui| {
-                    let title = if model.scene_title.is_empty() {
+                    if staged_on {
+                        widgets::chip(ui, "STAGED", theme.info, theme.text_on_accent);
+                    }
+                    let title = if let Some(staged) = model.staged_controls.as_ref() {
+                        staged.name
+                    } else if model.scene_title.is_empty() {
                         model
                             .playing
                             .and_then(|i| model.library.entries.get(i))
@@ -153,13 +160,14 @@ pub fn show(
                     ui.painter()
                         .galley(rect.min, galley, theme::rgb(theme.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::icon_button(
-                            ui,
-                            theme,
-                            Icon::Refresh,
-                            "Reload the scene from disk. Control values are kept.",
-                        )
-                        .clicked()
+                        if !staged_on
+                            && widgets::icon_button(
+                                ui,
+                                theme,
+                                Icon::Refresh,
+                                "Reload the scene from disk. Control values are kept.",
+                            )
+                            .clicked()
                         {
                             actions.push(Action::Reload);
                         }
@@ -250,7 +258,7 @@ pub fn show(
             // No controls a person wrote: generate them here, where their
             // absence is seen, review them and save them into the scene
             // (D488).
-            if has_scene && !model.generate.authored {
+            if has_scene && !staged_on && !model.generate.authored {
                 let empty = model
                     .controls
                     .as_deref()
@@ -292,11 +300,19 @@ pub fn show(
             // menu (D210).
             let pinned =
                 super::cache::pinned_names(&model.remote.remote.engine.macros, pinned_names);
-            let (pinned_scene, pinned_meta) = (&pinned.0, &pinned.1);
+            let none = Vec::new();
+            // Macros and mappings are the live scene's: the staged scene's
+            // rows carry neither until it is taken (U-34).
+            let (pinned_scene, pinned_meta) =
+                (if staged_on { &none } else { &pinned.0 }, &pinned.1);
             // And which mappings drive each control, for the rows' marks
             // (D563).
             let engine = &model.remote.remote.engine;
-            let scene_marks = mapping_marks(engine, BankId::Scene, model.controls.as_deref());
+            let scene_marks = if staged_on {
+                Default::default()
+            } else {
+                mapping_marks(engine, BankId::Scene, model.controls.as_deref())
+            };
             let meta_marks = mapping_marks(engine, BankId::Meta, model.meta.as_deref());
             let mut scene_pins = controls::Extras {
                 pinned: pinned_scene,
@@ -314,14 +330,31 @@ pub fn show(
             // keep their own (D820); its name where the path is not UTF-8,
             // and the title for a scene from outside the library.
             let scene_key = model
-                .playing
+                .staged_controls
+                .as_ref()
+                .map(|staged| staged.index)
+                .or(model.playing)
                 .and_then(|i| model.library.entries.get(i))
                 .map_or(model.scene_title, |e| {
                     e.dir.to_str().unwrap_or(e.name.as_str())
                 });
             let ui_state = &mut *model.ui;
             let meta = model.meta.as_deref_mut();
-            match model.controls.as_deref_mut() {
+            if staged_on {
+                ui.label(
+                    egui::RichText::new(
+                        "The staged scene's controls. Mappings and macros stay on the live \
+                         scene until it is taken.",
+                    )
+                    .small()
+                    .color(theme::rgb(theme.text_muted)),
+                );
+            }
+            let shown = match model.staged_controls.as_mut() {
+                Some(staged) => Some(&mut *staged.bank),
+                None => model.controls.as_deref_mut(),
+            };
+            match shown {
                 Some(bank) if !bank.defs().is_empty() => {
                     groups(
                         ui,
@@ -375,6 +408,12 @@ pub fn show(
             }
             chosen_pins = (scene_pins.chosen.take(), meta_pins.chosen.take());
             chosen_learn = (scene_pins.learn.take(), meta_pins.learn.take());
+            if staged_on {
+                // Pins and learn name live controls; a staged row's name is
+                // not one of them until the scene is taken.
+                chosen_pins.0 = None;
+                chosen_learn.0 = None;
+            }
         });
     // "Map to MIDI or OSC" from a row's menu arms learn for that control
     // (U-19); the title bar shows it in every view.

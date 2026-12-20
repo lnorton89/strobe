@@ -112,8 +112,10 @@ pub struct Situation {
     pub staged: bool,
     /// A scene is live.
     pub live: bool,
-    /// A playlist is loaded.
-    pub playlist: bool,
+    /// A playlist is loaded but is not playing yet (still compiling): its
+    /// picture is not there to mix with. A playing one does not stand in the
+    /// way (U-33, D975).
+    pub show_waiting: bool,
     /// A hand load's fade or a compile is in progress.
     pub changing: bool,
 }
@@ -125,8 +127,8 @@ pub fn availability(now: Situation) -> Result<(), &'static str> {
         Err("Nothing is staged.")
     } else if !now.live {
         Err("Nothing is live yet. Take loads it.")
-    } else if now.playlist {
-        Err("A playlist is running. Take loads it and stops the playlist.")
+    } else if now.show_waiting {
+        Err("The playlist is still loading.")
     } else if now.changing {
         Err("A change is under way.")
     } else {
@@ -139,11 +141,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_fader_is_off_while_a_playlist_is_loaded_and_otherwise_needs_two_scenes() {
+    fn the_fader_is_off_while_a_playlist_is_loading_and_otherwise_needs_two_scenes() {
         let ready = Situation {
             staged: true,
             live: true,
-            playlist: false,
+            show_waiting: false,
             changing: false,
         };
         assert_eq!(
@@ -151,13 +153,21 @@ mod tests {
             Ok(()),
             "a staged scene over a live one"
         );
+        assert_eq!(
+            availability(Situation {
+                show_waiting: false,
+                ..ready
+            }),
+            Ok(()),
+            "a playlist that is playing does not stand in the way (U-33)"
+        );
         for (now, what) in [
             (
                 Situation {
-                    playlist: true,
+                    show_waiting: true,
                     ..ready
                 },
-                "a playlist",
+                "a playlist still loading",
             ),
             (
                 Situation {
