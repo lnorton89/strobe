@@ -830,3 +830,21 @@ Before the change the innocent playlist (T480, `hardware/T480.md`) lost the
 context at every recovery until the fourth rebuild in 60 s stopped Strobe. Not
 checked here: the link helper's own loss (it is the helper's context), a
 staged playlist, a restored session across two real restarts, and the T480.
+
+## The scene before it comes back after a recovery that drops the playing one (2026-12-20, LIGHTNING, R-22, D1114)
+
+Same setup as the D1113 runs (RX 580, native, minimised, synthetic audio, cache
+off, `--no-prerender`, scratch library). 01 is the start-up scene, an OSC
+`/playlist/next` at 8 s loads 03 by hand, `STROBE_FAULT=lose-context-preparing:03-kaleido-tunnel[=status]`.
+
+| Status | Result |
+|---|---|
+| `=guilty` | 1 loss; 03 quarantined; "03-kaleido-tunnel could not be reloaded, so 01-aurora-gradient, the scene before it, is on the output instead"; 01 loaded again (9 ms) and the run went on to 05 and 06 |
+| no status | 2 losses; the first reloads 03, the second quarantines it and 01 comes back |
+| `=innocent` | 03 reloaded after the first loss, left out after the second and 01 comes back; the OSC cycle reached 03 twice more (each asked for by hand), each costing a rebuild and each ending on 01; 4 losses in the run, no stop |
+| start-up scene 03 (`--scene`), `=innocent` | 2 losses, then black as before: nothing was before it |
+
+Not checked here: a playlist in the same case (unchanged by design), the
+earlier scene's controls on screen (the restore is the Ctrl+Z one, covered by
+its own tests), a lost fallback scene live, and the T480.
+

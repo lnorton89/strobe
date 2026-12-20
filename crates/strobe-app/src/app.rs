@@ -1119,6 +1119,10 @@ struct Running {
     /// The scene a hand load replaced and its controls, for Ctrl+Z when no
     /// control step is left (U-20, D968).
     undo_load: Option<UndoLoad>,
+    /// The scene on the output before the one playing now in this run, with
+    /// its controls: what a recovery puts back when it does not load the
+    /// playing scene again (D1114). Kept through a recovery; used once.
+    earlier: Option<UndoLoad>,
     /// A playlist compiling behind the one that is playing (U-17).
     incoming: Option<Incoming>,
     /// Controls to put back on the scene in this folder when it has
@@ -1206,6 +1210,14 @@ impl CueImport {
             (Some(_) | None, _) => None,
         }
     }
+}
+
+/// What the recovery's notice adds when the scene before the lost one came
+/// back (D1114).
+fn back_note(back: Option<&str>) -> String {
+    back.map_or_else(String::new, |name| {
+        format!(", so {name}, the scene before it, is on the output instead")
+    })
 }
 
 /// Where the scene in `dir`, asked for at row `index`, is in `entries` now:
@@ -1536,6 +1548,7 @@ impl Running {
             map_ui: MapUi::default(),
             pending_preset: None,
             undo_load: None,
+            earlier: None,
             incoming: None,
             pending_restore: None,
             resume_enabled: !cli.no_resume && cli.screenshot.is_none(),
@@ -2068,6 +2081,7 @@ impl Running {
         // A playlist is reloaded from where it was; its single-scene
         // fallback below would only load a second copy.
         let reload = self.stack.show.as_ref().map(Show::reload_spec);
+        let reload_running = reload.is_some();
         // A scene the driver blames for the loss, or that has lost the
         // context twice, is not loaded into the new one (R-11): it would
         // only take the new context down too.
@@ -2305,6 +2319,13 @@ impl Running {
             }
             None => false,
         };
+        // The playing scene is not loaded again: the one before it comes
+        // back, one step (D1114).
+        let back = if scene.is_some() {
+            running.back_to_earlier(reloaded, reload_running)
+        } else {
+            None
+        };
         let elapsed = started.elapsed();
         failure::report(failures::context_rebuilt(
             &done,
@@ -2312,6 +2333,7 @@ impl Running {
             elapsed.as_millis(),
             scene.as_deref(),
             reloaded,
+            back.as_deref(),
         ));
         running.notice = Some(Notice {
             tone: if (reloaded || scene.is_none()) && !culprit && prepared_note.is_none() {
@@ -2325,10 +2347,14 @@ impl Running {
                 elapsed.as_millis(),
                 match (&scene, reloaded) {
                     (Some(name), true) => format!("; {name} is playing again"),
-                    (Some(name), false) if culprit =>
-                        format!("; {name} caused it and is not loaded again"),
-                    (Some(name), false) if playing_out =>
-                        format!("; {name} is left out for this run and not loaded again"),
+                    (Some(name), false) if culprit => format!(
+                        "; {name} caused it and is not loaded again{}",
+                        back_note(back.as_deref())
+                    ),
+                    (Some(name), false) if playing_out => format!(
+                        "; {name} is left out for this run and not loaded again{}",
+                        back_note(back.as_deref())
+                    ),
                     (Some(name), false) => format!("; {name} could not be reloaded"),
                     (None, _) => String::new(),
                 },
@@ -2347,13 +2373,56 @@ impl Running {
             elapsed.as_millis(),
             match (&scene, reloaded) {
                 (Some(name), true) => format!("; {name} reloaded"),
-                (Some(name), false) => format!("; {name} could not be reloaded"),
+                (Some(name), false) => format!(
+                    "; {name} could not be reloaded{}",
+                    back_note(back.as_deref())
+                ),
                 (None, _) => String::new(),
             }
         );
         // The prerendered scenes died with the context too.
         running.plan_prerender();
         Ok(running)
+    }
+
+    /// Puts the scene that was on the output before the playing one back,
+    /// when a recovery did not load the playing scene again (D1114): with
+    /// its controls as they were, one step only (`earlier` is used up, so a
+    /// loss of this scene too ends in black), never with a playlist (its
+    /// clock decides), and never a scene that is left out, quarantined or
+    /// failed. Returns its name.
+    fn back_to_earlier(&mut self, playing_back: bool, playlist: bool) -> Option<String> {
+        if playing_back || playlist {
+            // Kept for a later recovery.
+            return None;
+        }
+        let earlier = self.earlier.take();
+        let found = earlier.as_ref().and_then(|earlier| {
+            let index = self.library_index_of(&earlier.dir)?;
+            let name = self.library.entries.get(index)?.name.clone();
+            Some((index, name))
+        });
+        let unusable = |name: &str| {
+            strobe_diag::restart::is_quarantined(name)
+                || strobe_diag::restart::is_left_out(name)
+                || found.as_ref().is_some_and(|(index, _)| {
+                    matches!(self.health.get(*index), Some(Health::Failed(_)))
+                })
+        };
+        let name = crate::recovery::back_to(
+            playing_back,
+            playlist,
+            found.as_ref().map(|(_, name)| name.as_str()),
+            unusable,
+        )?
+        .to_string();
+        let (index, _) = found?;
+        let earlier = earlier?;
+        log::info!("{name}, the scene before it, goes back on the output");
+        self.pending_restore = Some((earlier.dir, earlier.snapshot));
+        self.load_from(index, self.start_time);
+        self.pending_restore = None;
+        self.stack.session.is_some().then_some(name)
     }
 
     /// Acts on a loss blamed on a scene being prepared (D1060): its row
@@ -3763,6 +3832,11 @@ impl Running {
                 dir: old.dir.clone(),
                 snapshot: control_undo::Snapshot::take(&old.name, &old.controls),
             });
+        // The same, kept through a recovery that reloads the new scene into
+        // an empty stack, for the one that does not (D1114).
+        if let Some(replaced) = self.undo_load.clone() {
+            self.earlier = Some(replaced);
+        }
         // A change already running gives way to this one (U-18).
         self.end_hand_fade();
         // A staged scene being taken is already on the output (U-32); any
