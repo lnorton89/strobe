@@ -3896,7 +3896,7 @@ impl Running {
         // window's too, so the library waits until no scene is playing
         // (G-15, D994).
         if !prerender::may_step(
-            self.stack.gfx.gl().compiles_in_parallel() || prerender::gate_lifted(),
+            self.stack.gfx.gl().links_off_thread() || prerender::gate_lifted(),
             self.stack.session.is_some(),
         ) {
             if !self.prerender_waiting {
@@ -6023,7 +6023,7 @@ impl Running {
                 return;
             }
             if !thumbnails::may_load(
-                self.stack.gfx.gl().compiles_in_parallel() || prerender::gate_lifted(),
+                self.stack.gfx.gl().links_off_thread() || prerender::gate_lifted(),
                 self.output_visible,
                 self.stack.session.is_some(),
             ) {
@@ -6046,21 +6046,20 @@ impl Running {
             thumbnails::IDLE_STEP_BUDGET
         };
         let began = Instant::now();
-        let mut drawn = 0;
-        let mut frames = left.min(1);
-        while drawn < frames {
-            session.advance(
-                thumbnails::DT,
-                &mut self.audio,
-                Default::default(),
-                [0.0; 4],
-            );
-            drawn += 1;
-            if drawn == 1 {
-                // What the first frame cost sets how many more fit.
-                frames = thumbnails::frames_in_step(budget, began.elapsed(), left);
-            }
-        }
+        // Asked again after every frame what the step has spent (D1096).
+        let drawn = thumbnails::run_step(
+            budget,
+            left,
+            || began.elapsed(),
+            || {
+                session.advance(
+                    thumbnails::DT,
+                    &mut self.audio,
+                    Default::default(),
+                    [0.0; 4],
+                )
+            },
+        );
         let left = left - drawn;
         if left > 0 {
             self.stack.thumbnail = Some((session, left));
