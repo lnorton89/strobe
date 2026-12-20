@@ -328,7 +328,37 @@ pub fn nav_item(
     enabled: bool,
     show_label: bool,
 ) -> Response {
-    let height = nav_item_height(show_label);
+    nav_item_sized(
+        ui,
+        theme,
+        icon,
+        label,
+        active,
+        enabled,
+        show_label,
+        nav_item_height(show_label),
+    )
+}
+
+/// The height of an icon-only [`nav_item`] in a window too short for the
+/// usual one: the indicator pill's own height, so nothing is cut.
+pub const NAV_ITEM_COMPACT: f32 = 32.0;
+
+/// [`nav_item`] at a given `height` (a rail that must fit a short window).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "nav_item's arguments and the height it was given"
+)]
+pub fn nav_item_sized(
+    ui: &mut Ui,
+    theme: &Palette,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    show_label: bool,
+    height: f32,
+) -> Response {
     let width = ui.available_width();
     let sense = if enabled {
         Sense::click()
@@ -506,7 +536,10 @@ pub fn tool_button_fitted(
         )
     };
     keep_in_view(&response);
-    if labelled || !response.hovered() {
+    // An icon alone has no words, so its tooltip starts with its name. A
+    // caller that gave the same sentence as both (the direction and star
+    // buttons) would read it twice.
+    if labelled || !response.hovered() || label == tooltip {
         super::help::hovered(response, tooltip)
     } else {
         super::help::hovered(response, &format!("{label}. {tooltip}"))
@@ -1379,6 +1412,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The words of every text shape in `pass`, joined.
+    fn words_in(pass: &crate::ui::testing::Pass) -> String {
+        let mut seen = String::new();
+        for clipped in &pass.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                seen.push_str(text.galley.text());
+                seen.push(' ');
+            }
+        }
+        seen
+    }
+
+    /// Hovers the icon button that `tip` makes, for a second, and returns
+    /// the words on screen.
+    fn hovered_words(label: &str, tooltip: &str) -> String {
+        let ctx = egui::Context::default();
+        let theme = crate::palette::fallback().clone();
+        theme::apply(&ctx, &theme, theme::Density::default());
+        ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let mut words = String::new();
+        for frame in 0..12 {
+            let mut raw = crate::ui::testing::input(
+                Vec2::new(400.0, 300.0),
+                vec![egui::Event::PointerMoved(egui::pos2(30.0, 30.0))],
+            );
+            raw.time = Some(f64::from(frame) * 0.1);
+            let pass = crate::ui::testing::run(&ctx, raw, |ui| {
+                let _ = tool_button_fitted(ui, &theme, Icon::Star, label, false, tooltip, false);
+            });
+            words = words_in(&pass);
+        }
+        words
+    }
+
+    #[test]
+    fn an_icon_buttons_tooltip_says_its_sentence_once() {
+        let once = hovered_words("Sorted up. Click for down.", "Sorted up. Click for down.");
+        assert_eq!(
+            once.matches("Click for down").count(),
+            1,
+            "a button whose label and tooltip are one sentence says it once: {once:?}"
+        );
+        let named = hovered_words("Star", "Show the starred scenes");
+        assert!(
+            named.contains("Star. Show the starred scenes"),
+            "a button whose tooltip adds to its name keeps both: {named:?}"
+        );
     }
 
     #[test]

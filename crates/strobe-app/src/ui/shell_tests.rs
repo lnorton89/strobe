@@ -5750,3 +5750,231 @@ fn a_frame_with_no_screen_reader_builds_no_tree() -> Result<()> {
     );
     Ok(())
 }
+
+// ------------------------------------------- the library's toolbar and the rail
+
+/// The interface sizes and window sizes (in pixels) the owner's layout
+/// checks use: a small window at each size, where the toolbar and the rail
+/// are tightest.
+const INTERFACE_SIZES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+const WINDOW_PIXELS: [(f32, f32); 2] = [(1100.0, 700.0), (1366.0, 768.0)];
+
+/// The bounds of every AccessKit node named by one of `names`, as egui
+/// rects, in the order of the nodes.
+fn named_bounds(drawn: &Drawn, names: &[&str]) -> Vec<(String, Rect)> {
+    let Some(tree) = drawn.tree.as_ref() else {
+        return Vec::new();
+    };
+    tree.nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = node.label()?;
+            let bounds = node.bounds()?;
+            names.contains(&label).then(|| {
+                (
+                    label.to_string(),
+                    Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    ),
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn the_librarys_toolbar_does_not_overlap_at_any_interface_size() -> Result<()> {
+    const TOOLBAR: [&str; 6] = [
+        "New scene",
+        "List the scene folder again",
+        "Make a thumbnail for every scene without a picture",
+        "S",
+        "M",
+        "L",
+    ];
+    let mut failures = Vec::new();
+    for zoom in INTERFACE_SIZES {
+        for (width, height) in WINDOW_PIXELS {
+            let size = (width / zoom, height / zoom);
+            let drawn = draw_events_with(BASE, size, vec![Vec::new(); 4], true)?;
+            let found = named_bounds(&drawn, &TOOLBAR);
+            if found.len() < 6 {
+                failures.push(format!(
+                    "{zoom} at {width}x{height}: found {:?} of the toolbar",
+                    found.iter().map(|(name, _)| name).collect::<Vec<_>>()
+                ));
+                continue;
+            }
+            for (i, (a, rect_a)) in found.iter().enumerate() {
+                if rect_a.max.x > size.0 + 0.5 {
+                    failures.push(format!(
+                        "{zoom} at {width}x{height}: {a} runs off the right"
+                    ));
+                }
+                for (b, rect_b) in found.iter().skip(i + 1) {
+                    if rect_a.shrink(2.0).intersects(rect_b.shrink(2.0)) {
+                        failures.push(format!(
+                            "{zoom} at {width}x{height}: {a} {rect_a:?} overlaps {b} {rect_b:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+#[test]
+fn the_rail_shows_every_entry_whole_or_scrolls_whole_ones() -> Result<()> {
+    let mut failures = Vec::new();
+    for zoom in INTERFACE_SIZES {
+        for (width, height) in WINDOW_PIXELS {
+            let size = (width / zoom, height / zoom);
+            let drawn = draw_events_with(BASE, size, vec![Vec::new(); 4], true)?;
+            let found = named_bounds(&drawn, &["Library", "Settings"]);
+            let rail: Vec<&(String, Rect)> = found
+                .iter()
+                .filter(|(_, rect)| rect.max.x <= crate::ui::theme::RAIL_WIDTH + 0.5)
+                .collect();
+            let Some((_, settings)) = rail.iter().find(|(name, _)| name == "Settings") else {
+                failures.push(format!("{zoom} at {width}x{height}: no Settings entry"));
+                continue;
+            };
+            if settings.max.y > size.1 + 0.5 {
+                failures.push(format!(
+                    "{zoom} at {width}x{height}: Settings {settings:?} is below the window"
+                ));
+            }
+            // No entry is cut across by the edge of the rail's scroll area:
+            // each is whole in view or wholly out of it.
+            let labels = [
+                "Library",
+                "Controls",
+                "Import",
+                "Playlist",
+                "Editor",
+                "Mappings",
+                "Diagnostics",
+                "Settings",
+            ];
+            for (name, entry) in named_bounds(&drawn, &labels)
+                .iter()
+                .filter(|(_, rect)| rect.max.x <= crate::ui::theme::RAIL_WIDTH + 0.5)
+            {
+                for clipped in &drawn.shapes {
+                    let ink = clipped.shape.visual_bounding_rect();
+                    if !ink.is_finite() || !entry.expand(1.0).contains_rect(ink) {
+                        continue;
+                    }
+                    let clip = clipped.clip_rect;
+                    if clip.intersects(ink) && !clip.expand(0.5).contains_rect(ink) {
+                        failures.push(format!(
+                            "{zoom} at {width}x{height}: {name} {entry:?} is cut across by {clip:?}"
+                        ));
+                        break;
+                    }
+                }
+            }
+            if settings.height() < crate::ui::widgets::NAV_ITEM_COMPACT - 0.5 {
+                failures.push(format!(
+                    "{zoom} at {width}x{height}: Settings is only {} high",
+                    settings.height()
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
+
+/// Pictures of the library and of Settings > Remote (a pairing banner up) at
+/// the interface sizes and window sizes the layout checks use, in the folder
+/// `STROBE_UI_SHOTS` names. Drawn in points: a window of W by H pixels at
+/// interface size Z is W/Z by H/Z points, which is all the layout sees.
+#[test]
+fn layout_pictures_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    let remote = Scenario {
+        name: "remote",
+        lan: true,
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let library = Scenario {
+        name: "library",
+        ..BASE
+    };
+    for scenario in [library, remote] {
+        for zoom in INTERFACE_SIZES {
+            for (width, height) in WINDOW_PIXELS {
+                let size = (width / zoom, height / zoom);
+                let mut drawn = draw(scenario, size, 20)?;
+                let name = format!("{}-{zoom}-{width}x{height}.png", scenario.name);
+                if !shoot(&mut drawn, size, &dir.join(name))? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pairing_banner_that_arrives_is_whole_in_its_scroll_area() -> Result<()> {
+    let remote = Scenario {
+        name: "remote",
+        lan: true,
+        panes: &[Pane::Settings],
+        ..BASE
+    };
+    let mut failures = Vec::new();
+    for zoom in INTERFACE_SIZES {
+        // The owner's two windows, and the heights around them. Below about
+        // 340 points of window the page's view is shorter than the 32-point
+        // button, and nothing can show it whole.
+        let heights = (500..=800).step_by(20).map(|h| (1100.0, h as f32));
+        for (width, height) in WINDOW_PIXELS.into_iter().chain(heights) {
+            let size = (width / zoom, height / zoom);
+            if size.1 < 340.0 {
+                continue;
+            }
+            let drawn = draw_events_with(remote, size, vec![Vec::new(); 40], true)?;
+            let buttons = named_bounds(&drawn, &["Approve", "Deny"]);
+            if buttons.len() != 2 {
+                failures.push(format!("{zoom} at {width}x{height}: {buttons:?}"));
+                continue;
+            }
+            for (name, rect) in buttons {
+                // The clip the button's own text was painted in is the scroll
+                // area's view.
+                let clip = drawn.shapes.iter().find_map(|clipped| {
+                    if let egui::Shape::Text(text) = &clipped.shape
+                        && text.galley.text() == name
+                    {
+                        Some(clipped.clip_rect)
+                    } else {
+                        None
+                    }
+                });
+                let Some(clip) = clip else {
+                    failures.push(format!(
+                        "{zoom} at {width}x{height}: {name} {rect:?} was not drawn; size {size:?}"
+                    ));
+                    continue;
+                };
+                if !clip.expand(0.5).contains_rect(rect) {
+                    failures.push(format!(
+                        "{zoom} at {width}x{height}: {name} {rect:?} is cut by its view {clip:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    Ok(())
+}
