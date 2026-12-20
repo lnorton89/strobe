@@ -1,0 +1,8 @@
+{
+  "TITLE": "Probe: JSON default true",
+  "CREDIT": "Strobe",
+  "DESCRIPTION": "A toggle whose DEFAULT is the JSON boolean true (Q35, S15). If it loads: green when the toggle reads 1, red when it reads 0.",
+  "CONTROLS": [
+    { "NAME": "flag", "TYPE": "toggle", "DEFAULT": true }
+  ]
+}
