@@ -121,6 +121,10 @@ worker process, so the show keeps playing.
   the headset modes described in [`VR.md`](VR.md) (they play on a
   flat screen too).
 
+![Twelve of Strobe's own scenes, rendered by strobe-bench](images/hero-scenes.jpg)
+
+*Twelve of the 22 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
+
 ![The scene library](images/contact-sheet.png)
 
 *Rendered by `strobe-bench`, here in a hidden window on the GTX 1080 Ti; on
