@@ -848,3 +848,35 @@ Not checked here: a playlist in the same case (unchanged by design), the
 earlier scene's controls on screen (the restore is the Ctrl+Z one, covered by
 its own tests), a lost fallback scene live, and the T480.
 
+## Which scene was it: suspects until the GPU is done and the read is healthy (2026-12-20, LIGHTNING, R-22, D1115, D1116)
+
+Same setup as the D1113 runs (RX 580 native, minimised, synthetic audio, cache
+off, `--no-prerender`, playlist 01, 03, 05, 06 on a timer; the injector on
+03-kaleido-tunnel). Three timings: "at once" reads the loss right after 03's
+own step, `late3` after two more scenes, `after2500` has the GPU hang (no
+fence signals) and reports the loss 2.5 s after 03's preparation, with no
+frames needed. Statuses: `=guilty`, `=innocent`, `=unknown` (a driver that
+answers "unknown context reset", every real hang on the T480) and none (no
+status at all, this PC's driver). Losses are `Output recovered` lines; no run
+stopped. Each cell is the losses until the scene is out and the show plays.
+
+| Status | At once | `late3` (suspects 03, 05, 06) | `after2500` (suspects 03, 05, 06) |
+|---|---|---|---|
+| `=guilty` | 1, quarantined | 2: several, then 03 alone, quarantined | 2: same |
+| none | 2: deferred, then quarantined | 2: several, then 03 alone, left out (not quarantined) | 2: same |
+| `=unknown` | 2: deferred, then quarantined | 2: several, then 03 alone, left out | 2: same |
+| `=innocent` | 2: left out at the second, the precompile ends | 2: several, then 03 alone, left out, the precompile ends | 2: same |
+
+None and unknown end alike in the policy (neither is guilty or innocent), and
+both were driven separately: none as the context dying with no word, unknown
+as a status the policy is handed. The hand-load case of D1114 again:
+`=guilty` 1 loss and 01 back, none 2 and 01 back, `=innocent` 01 back after each
+(4 losses over repeated hand requests, no stop). A loss mid-cue
+(`lose-context@900`): "playlist ... loads again from where it was", then
+"resumed the saved position (3.1 s into the cue)".
+
+Not checked here: the T480 (robust context, real status reads, real hangs), a
+driver that is late even with one scene at a time, the prerender and the
+thumbnail pass with several suspects, a real GPU hang (the hang is injected: the
+fence is held back, the GPU is not stalled), and several scenes compiled in one
+frame at warm-up.

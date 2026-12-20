@@ -253,7 +253,7 @@ fn left_out_reason(scene: &str) -> String {
 }
 
 /// What a left-out scene's cue says, after the scene's name.
-const LEFT_OUT_WHY: &str = "the graphics driver said another program caused the resets that happened while it was being prepared";
+const LEFT_OUT_WHY: &str = "the graphics context was lost twice while it was being prepared, with nothing proving it was this scene, so it is left out without blame";
 
 /// Whether a cue's failure text (`Show::cue_failure`) is the one of a scene
 /// left out for the run (D1113) and not of a scene that failed.
@@ -290,6 +290,9 @@ struct InFlight {
 /// one scene's read and hand-over.
 const MAX_IN_FLIGHT: usize = 3;
 
+/// How many while scenes are prepared one at a time (D1115).
+const SERIAL_IN_FLIGHT: usize = 1;
+
 /// A custom transition file and what became of it.
 struct Custom {
     path: PathBuf,
@@ -313,6 +316,8 @@ pub struct Show {
     /// Scenes the driver is compiling in the background (D859). Empty
     /// where the driver cannot.
     in_flight: Vec<InFlight>,
+    /// Scenes are prepared one at a time (D1115).
+    serial: bool,
     customs: Vec<Custom>,
     phase: Phase,
     total_steps: usize,
@@ -410,6 +415,7 @@ impl Show {
             resolved: Vec::new(),
             cache: SceneCache::new(Vec::new()),
             in_flight: Vec::new(),
+            serial: false,
             customs: Vec::new(),
             phase: Phase::Compiling,
             total_steps: 0,
@@ -669,6 +675,22 @@ impl Show {
         Step::Done
     }
 
+    /// Prepares one scene at a time from now on, or lifts that (D1115): a
+    /// loss that several scenes could have caused says to, so the next names
+    /// one. Safe to call every frame.
+    pub fn set_serial(&mut self, serial: bool) {
+        self.serial = serial;
+    }
+
+    /// How many scenes may be with the driver at once.
+    fn in_flight_limit(&self) -> usize {
+        if self.serial {
+            SERIAL_IN_FLIGHT
+        } else {
+            MAX_IN_FLIGHT
+        }
+    }
+
     /// The scenes the driver is compiling for this show now, oldest first
     /// (D1060): what a lost context is blamed on while they are.
     pub fn in_flight_names(&self) -> Vec<String> {
@@ -751,7 +773,7 @@ impl Show {
                 .slot_of(&f.scene)
                 .is_some_and(|slot| cache.is_pending(slot))
         });
-        if self.in_flight.len() < MAX_IN_FLIGHT
+        if self.in_flight.len() < self.in_flight_limit()
             && let Some(step) = self.begin_next(env)
         {
             return Some(step);
@@ -1373,8 +1395,8 @@ impl Show {
                     SkipReason::SceneFailed
                         if self.cue_failure(index).is_some_and(is_left_out_reason) =>
                     {
-                        "the graphics driver said another program caused the resets while it was \
-                         being prepared, so its scene is left out for this run"
+                        "the graphics context was lost twice while its scene was being prepared, \
+                         so the scene is left out for this run, without blame"
                     }
                     SkipReason::SceneFailed => "its scene failed to compile",
                 };
@@ -2034,7 +2056,7 @@ mod tests {
         let show = show_of(&[OUT, OTHER]);
         let reason = show.cue_failure(0).unwrap_or_default();
         assert!(
-            reason.contains(OUT) && reason.contains("another program"),
+            reason.contains(OUT) && reason.contains("without blame"),
             "the cue says why: {reason}"
         );
         assert!(
