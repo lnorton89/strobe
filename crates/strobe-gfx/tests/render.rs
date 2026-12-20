@@ -3644,3 +3644,67 @@ fn a_mipmapped_target_starts_with_every_level_zero_without_generating_them() -> 
     }
     Ok(())
 }
+
+#[test]
+fn a_probe_built_scene_holds_one_texel_targets_and_is_a_fresh_scene_once_reallocated() -> Result<()>
+{
+    // D1119: behind a show the prerender builds every target one texel, primes
+    // the programs, and lets them go; showing the scene rebuilds them at
+    // their real sizes (a literal-size pass at its own) and from black.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "fixed", "WIDTH": 64, "HEIGHT": 48, "FLOAT": true, "DOUBLE_BUFFER": true},
+        {"TARGET": "mips", "FILTER": "mipmap"},
+        {"TARGET": "plain"}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) { return texture(fixed, _uv) + vec4(0.125); }\n\
+                      if (PASSINDEX == 1) { return vec4(0.25); }\n\
+                      if (PASSINDEX == 2) { return vec4(0.5); }\n\
+                      return vec4(texture(fixed, _uv).r, texture(mips, _uv).r, texture(plain, _uv).r, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut fresh = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let mut pending = ScenePlayer::begin(gl, &caps, &scene, [1, 1], Options::default(), &[])?;
+        pending.probe_sizes();
+        pending.advance(gl, &caps, None)?;
+        let mut parked = pending.finish(gl, &caps)?;
+        assert_eq!(
+            parked.target_sizes(),
+            vec![Some([1, 1]); 3]
+                .into_iter()
+                .chain([None])
+                .collect::<Vec<_>>(),
+            "{api:?}: every buffer pass is one texel while it waits"
+        );
+        render_one(&mut parked, &controls, 0, true);
+        parked.release_targets();
+        parked.reallocate([32, 18])?;
+        assert_eq!(
+            parked.target_sizes(),
+            fresh.target_sizes(),
+            "{api:?}: the real sizes are back, the literal one at its own"
+        );
+        assert_eq!(
+            parked.target_sizes().first(),
+            Some(&Some([64, 48])),
+            "{api:?}: a literal-size pass is not the output's size"
+        );
+        for frame in 0..3 {
+            render_one(&mut fresh, &controls, frame, false);
+            render_one(&mut parked, &controls, frame, false);
+            assert_eq!(
+                fresh.read_output(),
+                parked.read_output(),
+                "{api:?}: frame {frame} of a shown prepared scene is a fresh scene's"
+            );
+        }
+    }
+    Ok(())
+}

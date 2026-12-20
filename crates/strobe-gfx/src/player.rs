@@ -459,6 +459,7 @@ impl ScenePlayer {
             staged: None,
             trace: None,
             assembly: Assembly::default(),
+            probe_sizes: false,
         })
     }
 
@@ -733,6 +734,19 @@ impl ScenePlayer {
         self.passes
             .get(pass)
             .is_some_and(|state| state.targets.len() == 2)
+    }
+
+    /// The size of each buffer pass's first target in pixels, read from the
+    /// texture (`None` for the final pass and a released pass). For tests.
+    pub fn target_sizes(&self) -> Vec<Option<[i32; 2]>> {
+        self.passes
+            .iter()
+            .map(|pass| {
+                pass.targets
+                    .first()
+                    .map(|target| [target.texture.width(), target.texture.height()])
+            })
+            .collect()
     }
 
     /// Hands over the assets that did not load since this was last called
@@ -1528,7 +1542,14 @@ impl ScenePlayer {
     ) -> Result<Vec<PassState>, PlayerError> {
         let mut passes = Vec::with_capacity(programs.len());
         for (index, program) in programs.into_iter().enumerate().take(self.def.passes.len()) {
-            passes.push(self.allocate_pass(index, program, render_size, previous, restart)?);
+            passes.push(self.allocate_pass(
+                index,
+                program,
+                render_size,
+                previous,
+                restart,
+                false,
+            )?);
         }
         Ok(passes)
     }
@@ -1542,6 +1563,7 @@ impl ScenePlayer {
         render_size: [i32; 2],
         previous: &[PassState],
         restart: &[bool],
+        probe: bool,
     ) -> Result<PassState, PlayerError> {
         let last = self.def.final_pass();
         let Some(pass) = self.def.passes.get(index) else {
@@ -1559,7 +1581,15 @@ impl ScenePlayer {
                 awaiting_adoption: false,
             });
         }
-        let size = pass_size(pass, render_size, texture_limit(&self.caps));
+        // A probe build (D1119) makes every target one texel: the format,
+        // filter and buffering are what the driver specialises a program for,
+        // and the targets are rebuilt at their real size before the scene is
+        // shown (`reallocate`).
+        let size = if probe {
+            [1, 1]
+        } else {
+            pass_size(pass, render_size, texture_limit(&self.caps))
+        };
         // A pass the resize leaves at the same size keeps its texture,
         // framebuffer and contents (D287): a one-texel clock pass or a
         // literal-size data pass must not restart on every probe. Unless
@@ -2052,6 +2082,8 @@ pub struct PendingPlayer {
     trace: Option<Vec<StageEvent>>,
     /// What [`PendingPlayer::advance`] has built so far.
     assembly: Assembly,
+    /// Build every pass target one texel in size ([`Self::probe_sizes`]).
+    probe_sizes: bool,
 }
 
 /// A build in steps, between calls (D1117). Dropped with the pending
@@ -2615,7 +2647,14 @@ impl PendingPlayer {
                     message: "link: a pass has no program".to_string(),
                 });
             };
-            let state = player.allocate_pass(index, program, player.render_size, &[], &[])?;
+            let state = player.allocate_pass(
+                index,
+                program,
+                player.render_size,
+                &[],
+                &[],
+                self.probe_sizes,
+            )?;
             player.passes.push(state);
             lap.mark("pass targets");
             if player.passes.len() == player.def.passes.len() {
@@ -2625,6 +2664,17 @@ impl PendingPlayer {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Makes every pass target one texel, in its real format, filter and
+    /// buffering, for a scene prepared behind a show and parked (D1119): the
+    /// driver specialises a program by those, a big allocation behind a
+    /// playing scene waits for the show's GPU work (55 to 97 ms on the T480),
+    /// and the targets are rebuilt at their real size (a literal or
+    /// `FIXED_SIZE` pass at that size) by [`ScenePlayer::reallocate`] before
+    /// the scene is shown. Call before the first [`Self::advance`].
+    pub fn probe_sizes(&mut self) {
+        self.probe_sizes = true;
     }
 
     /// The built player, after [`Self::advance`] returned `true`.

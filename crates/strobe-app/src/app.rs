@@ -4122,7 +4122,10 @@ impl Running {
         );
         self.stack.gfx.gl().link_in_background(false);
         match begun {
-            Ok(pending) => {
+            Ok(mut pending) => {
+                if prerender::probe_sizes(self.output_visible && self.stack.session.is_some()) {
+                    pending.probe_sizes();
+                }
                 log::debug!(
                     "prerender: {name}: shaders handed to the driver in {:.0} ms",
                     began.elapsed().as_secs_f64() * 1000.0
