@@ -53,7 +53,7 @@ function SplitStep({ children }: { children: ReactNode }) {
   );
 }
 
-const README_LINUX = `${REPO_URL}/blob/${DEFAULT_BRANCH}/README.md#linux`;
+const README_LINUX = `${REPO_URL}/blob/${DEFAULT_BRANCH}/docs/BUILDING.md#linux`;
 
 export default async function DownloadPage() {
   const content = await readPageContent("download");

@@ -10,6 +10,8 @@ macOS and Linux later. Performance is a feature, not a polish step.
 
 | Doc | When |
 |---|---|
+| [`docs/README.md`](docs/README.md) | To find a document. It is the map of `docs/`, grouped by purpose (use, write scenes, hack, project state, design and research); a new `docs/*.md` is listed there or the build fails (D932, D998). |
+| [`docs/BUILDING.md`](docs/BUILDING.md) | Building from source, the Linux package lists, Nix and WSL2. The README keeps only the quick start (D998). |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Always. It shows what's done, what's next, and the current state of each phase. **Update it when you finish something.** |
 | [`docs/IMPLEMENTATION_BACKLOG.md`](docs/IMPLEMENTATION_BACKLOG.md) | Before writing down a gap anywhere. It is the one register of open work. A crate README's "Status and known gaps" only points at it: each gap names its item (`backlog X-NN`), a question (`Qnn`) or "by design" with its decision, and `strobe_conventions::known_gaps` fails the build otherwise (D490). |
 | [`docs/STATUS_AUDIT.md`](docs/STATUS_AUDIT.md) | Before claiming something works. The evidence-based gap list: what is verified, on which machine, and each item's acceptance test. Tick an item only with evidence. |

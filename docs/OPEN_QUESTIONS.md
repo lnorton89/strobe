@@ -1,5 +1,7 @@
 # Open questions
 
+[↑ Docs index](README.md)
+
 These are things not yet verified against real Synesthesia behaviour,
 along with the current assumption for each. Once one is verified or
 disproved, move it to **Resolved** with the evidence, and log a decision

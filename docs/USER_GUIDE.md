@@ -1,9 +1,11 @@
 # Strobe user guide
 
+[↑ Docs index](README.md)
+
 This is for someone running Strobe, not building it. You do not need Rust
 or a compiler. Everything here applies to the Windows release; the
 command-line flags work the same on Linux, where there is no download yet and
-you build Strobe from source (README, "Linux"; settings and logs are in
+you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and logs are in
 `~/.local/share/strobe`). For logs in depth, see
 [DEBUGGING.md](DEBUGGING.md).
 
@@ -950,7 +952,10 @@ release zip's `THIRD-PARTY-NOTICES.txt` has every licence's full text.
 
 ## Where to read more
 
-- [README.md](../README.md): what Strobe is, and building it from source.
+- [GETTING_STARTED.md](GETTING_STARTED.md): what Strobe is and the words it uses.
+- [BUILDING.md](BUILDING.md): building it from source, Linux, Nix and WSL2.
+- [FEATURES.md](FEATURES.md): everything it does, and the scene library.
+- [README.md](../README.md): the project at a glance.
 - [DEBUGGING.md](DEBUGGING.md): logs, `STROBE_LOG`, GL debug output, crash
   symbolication.
 - [ROADMAP.md](ROADMAP.md): what is built and what is next.

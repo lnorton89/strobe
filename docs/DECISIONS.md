@@ -1,5 +1,7 @@
 # Decisions
 
+[↑ Docs index](README.md)
+
 This is an append-only log of choices that aren't obvious from the code.
 Each entry has a date, the decision, why it was made, and what would
 reopen it. To reverse a decision, add a new entry that says so; don't

@@ -1,5 +1,7 @@
 # UI review (2026-10-23)
 
+[↑ Docs index](README.md)
+
 An evidence-based look at the control window as it is, not as
 `UI_DESIGN.md` says it should be. That document has not kept up with the
 code, so this one starts from what is actually on screen.

@@ -1,5 +1,7 @@
 # Roadmap and status
 
+[↑ Docs index](README.md)
+
 **Update this file whenever you finish something.** It is the first file
 the next agent reads. Design detail lives in [PLAN.md](PLAN.md), decisions
 in [decisions/](decisions/), the evidence-based gap list in

@@ -1,5 +1,7 @@
 # Benchmarks
 
+[↑ Docs index](README.md)
+
 Measured with `strobe-bench`, which renders every scene in `scenes/` on
 a headless or window-owned context and times each frame with `glFinish`. Frames are
 deterministic: fixed `dt`, and synthetic 120 BPM audio from
@@ -64,6 +66,45 @@ heavier than domain warping on llvmpipe, so check the ranking on real
 GPUs.
 
 ## Results
+
+### 2026-12-19: the library at 1080p on the RX 580, and the T480's newest figures and 30-minute soak
+
+**RX 580 (LIGHTNING).** `strobe-bench --context window --gl native --size 1920x1080
+--frames 5 --warmup 500`, a `--release` build of master `ff24c30e`, native GL 3.3
+(`Radeon RX 580 Series 3.3.0 Core Profile Context 26.5.2.260413`), all 22 scenes,
+mean ms a frame. Five timed frames a scene, one run: the order of scenes is
+trustworthy, the third digit is not. The frames of this run are the README's hero
+image (`docs/images/hero-scenes.jpg`).
+
+| Scene | 1920x1080 ms |
+|---|---:|
+| 04-voronoi-glass | 0.65 |
+| 05-domain-warp | 0.53 |
+| 14-electric-bloom | 1.29 |
+| 12-silicon-atlas | 2.64 |
+| 19-vr-orbital-nebula | 2.81 |
+| 09-sdf-cathedral | 3.18 |
+| 22-vr-aurora-fjord | 3.47 |
+| 10-volume-clouds | 12.87 |
+
+**T480 (UHD 620, Windows 11, native GL), supplied by its session.** The newest
+figure for each scene, build and date as noted. 720p, mean ms a frame:
+`09-sdf-cathedral` 18.75 (build dbfaa4b1, the sweep below),
+`22-vr-aurora-fjord` 15.64 (same), `19-vr-orbital-nebula` 15.58 after #294's
+half-resolution nebula (d482184f; 27.02 before; 1080p 34.39, 29.1 fps, from 59.94),
+`10-volume-clouds` 70.18 at its defaults (14.2 fps) and 33.6 at its cheapest settings
+(its "steps low" and "fast" settings; 1080p 74.5 ms), still under 30 fps on this GPU.
+
+**The 30-minute soak (backlog L-10, run 1; T480, build dbfaa4b1, native GL, plain
+run).** The 22-scene `g08` playlist, 30.25 minutes, log
+`strobe-20261219-231317-7292.log`: 60.0 fps in every one-minute window after the
+first; 36 missed refreshes in all, 33 of them in the first minute (the launch
+prerender, see G-15); worst gap after the start 49.4 ms; working set 216 to 216 MiB,
+private bytes 120 MiB flat, handles 682 to 672; zero runtime compiles. **Read it
+for what it is:** that playlist ran one scene per 30-minute cue, so only two scenes
+played in the whole run. It shows no leak and no hitch over half an hour, not 22
+scenes' worth of transitions. A second run watched from LIGHTNING with
+`--watch-perf` waits on a desktop-control host.
 
 ### 2026-12-19: the launch prerender on a driver that links on the frame thread (D994, G-15), RX 580 (LIGHTNING)
 
