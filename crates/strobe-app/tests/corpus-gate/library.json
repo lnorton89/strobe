@@ -94,6 +94,10 @@
     "22-vr-aurora-fjord": {
       "desktop": "ok",
       "gles": "ok"
+    },
+    "26-event-horizon": {
+      "desktop": "ok",
+      "gles": "ok"
     }
   },
   "images": [
