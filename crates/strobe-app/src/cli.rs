@@ -154,6 +154,12 @@ pub struct Cli {
     /// this run only.
     #[arg(long, value_name = "FPS")]
     pub ndi_fps: Option<u32>,
+    /// Send the sound Strobe hears (the audio input being analysed, at the
+    /// device's own rate and channels) in every NDI stream (D1100). Off
+    /// otherwise: that sound can be a microphone, and an NDI stream goes to
+    /// the network. For this run only.
+    #[arg(long)]
+    pub ndi_audio: bool,
     /// The size Spout and NDI share the picture at, as WIDTHxHEIGHT, or
     /// `picture` to follow the picture's own (D573). For this run only.
     #[arg(long, value_name = "WxH", value_parser = parse_share_size)]
@@ -262,6 +268,15 @@ pub struct Cli {
     /// window manager.
     #[arg(long, value_name = "WxH", value_parser = parse_size)]
     pub window_size: Option<(u32, u32)>,
+    /// The interface size in percent (the setting's range), for a
+    /// screenshot at a large size; a screenshot never reads the saved one.
+    #[arg(long, value_name = "PERCENT", requires = "screenshot")]
+    pub interface_size: Option<u32>,
+    /// Fill the list of senders with a Spout and two NDI senders, all off, one
+    /// with its sound switch on, so a screenshot of Settings shows the rows
+    /// (D1100). Nothing is opened.
+    #[arg(long, hide = true, requires = "screenshot")]
+    pub demo_senders: bool,
     /// Prepare this scene in the browser's preview at launch, without
     /// making it live (screenshots of the Preview card).
     #[arg(long, value_name = "SCENE")]

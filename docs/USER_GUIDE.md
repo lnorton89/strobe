@@ -285,7 +285,16 @@ Scenes react to sound through the default **recording** device.
   - **Frame rate** caps how many frames a second go out (25 to 60, or every
     frame); a lower rate eases a busy network.
   - **Groups** limit which receivers see the stream.
-  - While no receiver is connected, Strobe does no NDI work at all.
+  - **Sound** sends what Strobe hears (the audio input it is analysing: a
+    microphone, a line-in or what the speakers play) to everyone who can see
+    the stream. It is **off** until you turn it on, for every sender, and
+    stays off for settings saved before it existed. It sends every channel of
+    the input at the input's own sample rate. With `--audio synthetic` there
+    is no input, so there is no sound, and the row says so. If the input
+    changes or goes away the picture carries on, and the sound returns with
+    the input.
+  - While no receiver is connected, Strobe does no NDI work at all: no
+    picture packed and no sound taken from the input.
   - Each sender's row says what is going out: the size, how many NDI
     receivers are connected and the rate.
 - **Settings from before the list** are kept: a Spout, clean feed or NDI
@@ -294,7 +303,8 @@ Scenes react to sound through the default **recording** device.
   stays as you left it). `--spout` turns on, and names, the list's first
   Spout sender of the full output (adding one if there is none),
   `--spout-clean` the Spout clean picture's, `--ndi` the NDI full output's;
-  `--ndi-groups` and `--ndi-fps` apply to every NDI sender:
+  `--ndi-groups`, `--ndi-fps` and `--ndi-audio` (the sound, off otherwise)
+  apply to every NDI sender:
 
   ```text
   strobe --spout "Strobe" --spout-clean "Strobe Clean" --ndi "Strobe" --ndi-fps 30 --ndi-groups "Stage" --share-size 1920x1080

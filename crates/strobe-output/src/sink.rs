@@ -21,6 +21,7 @@
 //! and never stops the frame, and a frame that goes nowhere costs a log line
 //! per outage and nothing else.
 
+use crate::audio::AudioChunk;
 use crate::frame::Pixels;
 use crate::texture::SharedTexture;
 
@@ -79,6 +80,14 @@ pub trait Sink: Send + 'static {
     /// does nothing: only NDI says a rate, and it says it on every frame.
     fn set_rate(&mut self, _fps: u32) {}
 
+    /// Hands over a piece of sound, for a destination that carries it (NDI).
+    /// The default takes none, and says so: Spout shares a picture only.
+    /// A refusal here never takes the sink down ([`Output::show_audio`]):
+    /// sound that cannot go is dropped and counted, and the picture goes on.
+    fn send_audio(&mut self, _chunk: AudioChunk<'_>) -> Result<(), Problem> {
+        Err(Problem::new("this destination carries no sound"))
+    }
+
     /// Releases the destination now, on the thread that owns it.
     ///
     /// Dropping does the same, so a backend whose release has to happen on a
@@ -115,6 +124,10 @@ pub struct Output {
     reason: Option<String>,
     sent: u64,
     dropped: u64,
+    /// Samples a channel handed to the sink as sound.
+    sound_sent: u64,
+    /// Sound the sink would not take, in samples a channel.
+    sound_refused: u64,
 }
 
 impl Output {
@@ -128,6 +141,8 @@ impl Output {
             reason: None,
             sent: 0,
             dropped: 0,
+            sound_sent: 0,
+            sound_refused: 0,
         }
     }
 
@@ -140,6 +155,8 @@ impl Output {
             reason: None,
             sent: 0,
             dropped: 0,
+            sound_sent: 0,
+            sound_refused: 0,
         }
     }
 
@@ -202,6 +219,38 @@ impl Output {
                 Outcome::Nothing
             }
         }
+    }
+
+    /// Hands one piece of sound to the sink. Unlike a picture, sound that
+    /// cannot go never takes the sink down: a chunk the sender refuses (a
+    /// rate the runtime will not carry) is dropped and counted, and the
+    /// stream, its picture and the next chunk carry on (D1100). Nothing
+    /// happens while there is no sink.
+    pub fn show_audio(&mut self, chunk: AudioChunk<'_>) -> Outcome {
+        let Some(sink) = self.sink.as_mut() else {
+            return Outcome::Nothing;
+        };
+        let frames = chunk.frames as u64;
+        match sink.send_audio(chunk) {
+            Ok(()) => {
+                self.sound_sent += frames;
+                Outcome::Sent
+            }
+            Err(_) => {
+                self.sound_refused += frames;
+                Outcome::Nothing
+            }
+        }
+    }
+
+    /// Samples a channel handed to the sink as sound.
+    pub fn sound_sent(&self) -> u64 {
+        self.sound_sent
+    }
+
+    /// Samples a channel of sound the sink would not take.
+    pub fn sound_refused(&self) -> u64 {
+        self.sound_refused
     }
 
     /// Hands one texture to the sink, for a destination that shares GPU

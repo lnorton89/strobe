@@ -355,6 +355,8 @@ pub enum SharingEdit {
     NdiGroups(u32, String),
     /// An NDI sender's frame-rate cap; 0 for every frame.
     NdiFps(u32, u32),
+    /// Whether an NDI sender carries the sound Strobe hears (D1100).
+    Sound(u32, bool),
     /// The shared size, or `None` for the picture's own.
     Size(Option<[u32; 2]>),
 }
@@ -386,7 +388,8 @@ impl SharingUi {
             | SharingEdit::Name(id, _)
             | SharingEdit::Source(id, _)
             | SharingEdit::NdiGroups(id, _)
-            | SharingEdit::NdiFps(id, _) => Some(*id),
+            | SharingEdit::NdiFps(id, _)
+            | SharingEdit::Sound(id, _) => Some(*id),
         };
         let done = self.apply_edit(edit);
         self.refusal = done.as_ref().err().map(|why| (which, why.to_string()));
@@ -436,6 +439,7 @@ impl SharingUi {
                 each(live, saved, id, |s| groups.clone_into(&mut s.ndi_groups))?;
             }
             SharingEdit::NdiFps(id, fps) => each(live, saved, id, |s| s.ndi_fps = fps)?,
+            SharingEdit::Sound(id, on) => each(live, saved, id, |s| s.sound = on)?,
             SharingEdit::Size(size) => {
                 live.size = size;
                 saved.size = size;
@@ -1239,6 +1243,32 @@ mod tests {
             "a flag's sender can be renamed for this run"
         );
         assert_eq!(sharing.saved.senders.len(), 1, "and is still not saved");
+        Ok(())
+    }
+
+    #[test]
+    fn the_sound_switch_is_an_edit_that_is_live_and_saved_and_starts_off() -> Result<()> {
+        let mut sharing = SharingUi::from_saved(crate::prefs::SharingPref::default());
+        sharing.choose(SharingEdit::Add(SenderKind::Ndi, SenderSource::Show))?;
+        assert!(
+            sharing.live.senders.iter().all(|s| !s.sound),
+            "a new NDI sender does not carry the sound"
+        );
+        sharing.choose(SharingEdit::Sound(0, true))?;
+        assert!(
+            sharing.live.senders.iter().all(|s| s.sound)
+                && sharing.saved.senders.iter().all(|s| s.sound),
+            "on in what is shared and in what is saved"
+        );
+        sharing.choose(SharingEdit::Sound(0, false))?;
+        assert!(
+            sharing.saved.senders.iter().all(|s| !s.sound),
+            "and off again"
+        );
+        assert!(
+            sharing.choose(SharingEdit::Sound(9, true)).is_err(),
+            "a sender that is gone is refused"
+        );
         Ok(())
     }
 

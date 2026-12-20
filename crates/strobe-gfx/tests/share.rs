@@ -73,6 +73,7 @@ fn pixels_only(size: Option<[i32; 2]>, black: bool) -> Want {
         texture: false,
         pixels: true,
         tag: 0,
+        stamp: 0,
     }
 }
 
@@ -196,6 +197,7 @@ fn a_texture_is_the_pictures_own_unless_it_must_change() -> Result<()> {
             texture: true,
             pixels: false,
             tag: 0,
+            stamp: 0,
         };
 
         let shared = stage
@@ -242,6 +244,7 @@ fn a_texture_is_the_pictures_own_unless_it_must_change() -> Result<()> {
                     texture: false,
                     pixels: false,
                     tag: 0,
+                    stamp: 0,
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
@@ -358,6 +361,7 @@ fn one_read_serves_every_sender_and_comes_back_with_the_tag_it_began_with() -> R
                     &picture,
                     Want {
                         tag,
+                        stamp: 1000 + u64::try_from(frame)?,
                         ..pixels_only(None, false)
                     },
                 )
@@ -373,6 +377,11 @@ fn one_read_serves_every_sender_and_comes_back_with_the_tag_it_began_with() -> R
             seen,
             Some(0b101),
             "{api:?}: the first read arrives with the first frame's tag"
+        );
+        assert_eq!(
+            stage.frame_stamp(),
+            1000,
+            "{api:?}: and with the instant the first frame was drawn (D1101)"
         );
         assert_eq!(
             stage.captures(),
