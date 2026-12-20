@@ -39,7 +39,7 @@
 //!   [`Limits::hang`], a refused link, a different driver) answers
 //!   [`Answer::Failed`] and the scene is built on the frame thread, never
 //!   blamed for the helper. A helper that dies is replaced at most
-//!   [`MAX_RESTARTS`] times in a run, then it is off.
+//!   [`MAX_DEATHS`] times in a row, then it is off.
 //! - **Identity:** the helper's first message names its driver, backend and
 //!   dialect; anything but the app's own identity turns the helper off.
 
@@ -59,7 +59,7 @@ pub const FLAG: &str = "--link-helper";
 pub const DIR_FLAG: &str = "--link-helper-dir";
 
 /// The most a helper may be replaced in one run.
-pub const MAX_RESTARTS: u32 = 2;
+pub const MAX_DEATHS: u32 = 4;
 
 /// How long the app waits on the helper before it builds the scene itself.
 /// An asked scene is built here at most this long after the helper stopped
@@ -312,7 +312,7 @@ impl Host {
             limits,
             conn: None,
             generation: 0,
-            restarts: 0,
+            deaths: 0,
             next_id: 0,
             off: Arc::clone(&off),
             asked: VecDeque::new(),
@@ -372,6 +372,9 @@ struct Conn {
 struct Pending {
     request: Request,
     reply: Reply,
+    /// How many helpers have died while holding this job. The first death
+    /// gives it to the next helper; the second refuses it.
+    deaths: u8,
 }
 
 struct Manager {
@@ -382,12 +385,13 @@ struct Manager {
     limits: Limits,
     conn: Option<Conn>,
     generation: u64,
-    restarts: u32,
+    /// Helpers that died since a job last came back answered.
+    deaths: u32,
     next_id: u64,
     off: Arc<std::sync::atomic::AtomicBool>,
     asked: VecDeque<Pending>,
     background: VecDeque<Pending>,
-    in_flight: Option<(u64, Reply, Instant)>,
+    in_flight: Option<(u64, Pending, Instant)>,
 }
 
 impl Manager {
@@ -449,7 +453,11 @@ impl Manager {
         } else {
             &mut self.asked
         };
-        queue.push_back(Pending { request, reply });
+        queue.push_back(Pending {
+            request,
+            reply,
+            deaths: 0,
+        });
         self.pump();
     }
 
@@ -477,18 +485,20 @@ impl Manager {
                 stored,
                 note,
             } => {
-                if let Some((current, reply, _)) = self.in_flight.take() {
+                if let Some((current, pending, since)) = self.in_flight.take() {
                     if current == job {
                         if !stored {
                             log::warn!("link helper: not stored ({note})");
                         }
-                        reply.send(if stored {
+                        // A helper that answers is a working one.
+                        self.deaths = 0;
+                        pending.reply.send(if stored {
                             Answer::Stored
                         } else {
                             Answer::Failed
                         });
                     } else {
-                        self.in_flight = Some((current, reply, Instant::now()));
+                        self.in_flight = Some((current, pending, since));
                     }
                 }
                 self.pump();
@@ -502,20 +512,41 @@ impl Manager {
         }
     }
 
-    /// The helper died, hung or wrote nonsense: its job fails, and it is
-    /// replaced if it has not been too often.
+    /// The helper died, hung or wrote nonsense. The job it held goes to the
+    /// next helper once; if that one dies on it too, the job is refused (the
+    /// caller must not build it, it would crash the app). A death with no
+    /// job in flight blames nobody. The helper is replaced unless it has died
+    /// [`MAX_DEATHS`] times with no job answered between: two bad scenes in a
+    /// row (two deaths each) leave it running, a helper that cannot work is
+    /// off after the fifth.
     fn crashed(&mut self) {
         if let Some(mut conn) = self.conn.take() {
             (conn.kill)();
         }
-        if let Some((_, reply, _)) = self.in_flight.take() {
-            reply.send(Answer::Failed);
+        self.deaths += 1;
+        if let Some((_, mut pending, _)) = self.in_flight.take() {
+            pending.deaths += 1;
+            if pending.deaths >= 2 {
+                log::error!(
+                    "link helper: two helpers died on {}; the load is refused",
+                    pending.request.key
+                );
+                pending.reply.send(Answer::Refused);
+            } else if self.deaths > MAX_DEATHS {
+                pending.reply.send(Answer::Failed);
+            } else {
+                let queue = if pending.request.background {
+                    &mut self.background
+                } else {
+                    &mut self.asked
+                };
+                queue.push_front(pending);
+            }
         }
-        self.restarts += 1;
-        if self.restarts > MAX_RESTARTS {
+        if self.deaths > MAX_DEATHS {
             log::warn!(
-                "link helper: gone {} times; off for this run",
-                self.restarts
+                "link helper: gone {} times in a row; off for this run",
+                self.deaths
             );
             self.turn_off();
             return;
@@ -529,8 +560,8 @@ impl Manager {
         if let Some(mut conn) = self.conn.take() {
             (conn.kill)();
         }
-        if let Some((_, reply, _)) = self.in_flight.take() {
-            reply.send(Answer::Failed);
+        if let Some((_, pending, _)) = self.in_flight.take() {
+            pending.reply.send(Answer::Failed);
         }
         for pending in self.asked.drain(..).chain(self.background.drain(..)) {
             pending.reply.send(Answer::Failed);
@@ -572,9 +603,9 @@ impl Manager {
         let id = self.next_id;
         let job = Down::Job {
             id,
-            key: next.request.key,
-            vertex: next.request.vertex,
-            fragment: next.request.fragment,
+            key: next.request.key.clone(),
+            vertex: next.request.vertex.clone(),
+            fragment: next.request.fragment.clone(),
         };
         let written = encode_frame(&job).is_ok_and(|bytes| {
             self.conn
@@ -582,7 +613,7 @@ impl Manager {
                 .is_some_and(|conn| conn.writer.send(bytes).is_ok())
         });
         if written {
-            self.in_flight = Some((id, next.reply, Instant::now()));
+            self.in_flight = Some((id, next, Instant::now()));
         } else {
             next.reply.send(Answer::Failed);
             self.crashed();
@@ -1100,44 +1131,97 @@ mod tests {
     }
 
     #[test]
-    fn a_crashed_helper_fails_its_job_and_is_replaced() -> anyhow::Result<()> {
+    fn a_job_a_helper_died_on_goes_to_the_next_helper_not_to_the_frame_thread() -> anyhow::Result<()>
+    {
         let (connector, rig) = rig(vec![Mode::Crash, Mode::Good]);
         let host = Host::new(connector, ME.to_string());
         assert_eq!(
             answer(host.submit(request("a", false))),
-            Answer::Failed,
-            "the job the helper died on is built here"
+            Answer::Stored,
+            "the replacement delivers the job the first helper died on"
         );
+        assert_eq!(rig.connects.load(Ordering::SeqCst), 2, "started twice");
         assert_eq!(
             answer(host.submit(request("b", false))),
             Answer::Stored,
-            "the replacement links the next one"
+            "and it goes on working"
         );
-        assert_eq!(rig.connects.load(Ordering::SeqCst), 2, "started twice");
         Ok(())
     }
 
     #[test]
-    fn a_helper_that_keeps_dying_is_given_up_on_after_two_replacements() -> anyhow::Result<()> {
+    fn a_job_that_kills_two_helpers_is_refused_and_the_helper_stays_on() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Crash, Mode::Crash, Mode::Good]);
+        let host = Host::new(connector, ME.to_string());
+        assert_eq!(
+            answer(host.submit(request("bad", false))),
+            Answer::Refused,
+            "never built on the frame thread: it would take the app down"
+        );
+        assert_eq!(
+            answer(host.submit(request("good", false))),
+            Answer::Stored,
+            "the next scene is linked as usual"
+        );
+        assert!(host.available(), "one bad scene does not turn it off");
+        assert_eq!(rig.connects.load(Ordering::SeqCst), 3, "three helpers");
+        Ok(())
+    }
+
+    #[test]
+    fn two_bad_scenes_in_a_row_do_not_turn_the_helper_off() -> anyhow::Result<()> {
+        let (connector, _rig) = rig(vec![
+            Mode::Crash,
+            Mode::Crash,
+            Mode::Crash,
+            Mode::Crash,
+            Mode::Good,
+        ]);
+        let host = Host::new(connector, ME.to_string());
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Refused,
+            "a"
+        );
+        assert_eq!(
+            answer(host.submit(request("b", false))),
+            Answer::Refused,
+            "b"
+        );
+        assert_eq!(
+            answer(host.submit(request("c", false))),
+            Answer::Stored,
+            "c"
+        );
+        assert!(host.available(), "still on");
+        Ok(())
+    }
+
+    #[test]
+    fn a_helper_that_cannot_work_is_given_up_on_after_a_run_of_deaths() -> anyhow::Result<()> {
         let (connector, rig) = rig(vec![Mode::Crash]);
         let host = Host::new(connector, ME.to_string());
-        for key in ["a", "b", "c"] {
-            assert_eq!(
-                answer(host.submit(request(key, false))),
-                Answer::Failed,
-                "{key} fails"
-            );
-        }
+        assert_eq!(
+            answer(host.submit(request("a", false))),
+            Answer::Refused,
+            "a"
+        );
+        assert_eq!(
+            answer(host.submit(request("b", false))),
+            Answer::Refused,
+            "b"
+        );
+        assert_eq!(
+            answer(host.submit(request("c", false))),
+            Answer::Failed,
+            "the fifth death in a row ends it, and c is built here"
+        );
         let began = Instant::now();
         while host.available() && began.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!host.available(), "off after the third death");
-        assert_eq!(
-            rig.connects.load(Ordering::SeqCst),
-            3,
-            "the first and two more"
-        );
+        assert!(!host.available(), "off");
+        assert_eq!(rig.connects.load(Ordering::SeqCst), 5, "five helpers died");
         assert_eq!(
             answer(host.submit(request("d", false))),
             Answer::Failed,
@@ -1256,8 +1340,8 @@ mod tests {
         let began = Instant::now();
         assert_eq!(
             answer(host.submit(request("a", false))),
-            Answer::Failed,
-            "the job a deaf helper holds fails"
+            Answer::Refused,
+            "a job two deaf helpers held is refused, not built here"
         );
         assert!(
             began.elapsed() < Duration::from_secs(3),

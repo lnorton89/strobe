@@ -1119,7 +1119,7 @@ impl Gl {
     /// the driver has no program binaries, which then compile from source
     /// as before.
     pub fn enable_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
-        self.open_program_cache(dir, dialect)
+        self.open_program_cache(dir, dialect, false)
     }
 
     /// [`Self::enable_program_cache`] for a run that uses the link helper
@@ -1129,21 +1129,34 @@ impl Gl {
     /// the app and the helper both call this, and a run without the helper
     /// calls the plain one, so it neither reads nor writes these entries.
     pub fn enable_helper_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
-        self.open_program_cache(dir, &format!("{dialect}+helper"))
+        self.open_program_cache(dir, dialect, true)
     }
 
-    fn open_program_cache(&self, dir: std::path::PathBuf, dialect: &str) -> bool {
+    fn open_program_cache(&self, dir: std::path::PathBuf, dialect: &str, helper: bool) -> bool {
         if !self.program_binary {
             return false;
         }
-        let dialect = dialect.to_string();
-        let cache = ProgramCache::new(
-            dir,
-            &self.get_string(glow::VENDOR),
-            &self.get_string(glow::RENDERER),
-            &self.get_string(glow::VERSION),
-            &dialect,
+        let (vendor, renderer, version) = (
+            self.get_string(glow::VENDOR),
+            self.get_string(glow::RENDERER),
+            self.get_string(glow::VERSION),
         );
+        let cache = if helper {
+            // The entries an older Strobe (or a run without the helper)
+            // stored for this driver under the plain keys are retired as
+            // their scenes are looked up (D1058).
+            let plain = ProgramCache::new(dir.clone(), &vendor, &renderer, &version, dialect);
+            ProgramCache::new(
+                dir,
+                &vendor,
+                &renderer,
+                &version,
+                &format!("{dialect}+helper"),
+            )
+            .retiring(&plain)
+        } else {
+            ProgramCache::new(dir, &vendor, &renderer, &version, dialect)
+        };
         *self.cache.borrow_mut() = Some(cache);
         true
     }
@@ -1193,6 +1206,7 @@ impl Gl {
             let Some(cache) = guard.as_ref() else {
                 return CacheLookup::Off;
             };
+            cache.retire_legacy(vertex, fragment);
             let key = cache.key(vertex, fragment);
             let binary = cache.load(&key);
             (key, binary)

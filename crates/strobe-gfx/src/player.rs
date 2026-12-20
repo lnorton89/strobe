@@ -2645,6 +2645,12 @@ fn finish_program(
                     CacheLookup::Miss(_) | CacheLookup::Off => None,
                 },
                 Answer::Failed => None,
+                Answer::Refused => {
+                    return Err(PlayerError::Program {
+                        pass,
+                        message: crate::helper::REFUSED.to_string(),
+                    });
+                }
             };
             match from_helper {
                 Some(program) => program,

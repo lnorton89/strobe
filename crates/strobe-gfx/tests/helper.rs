@@ -439,3 +439,31 @@ fn the_helper_tag_keeps_its_binaries_apart_from_a_run_without_the_helper() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn a_program_the_helper_refused_is_not_built_here_and_fails_the_load() -> Result<()> {
+    for api in BOTH {
+        let scratch = Scratch::new("refused")?;
+        let Some(headless) =
+            main_context(api, &scratch.0, std::rc::Rc::new(Fixed(Answer::Refused)))?
+        else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let (compiles, links) = (gl.shader_compiles(), gl.program_links());
+        let error = build_and_render(gl, &caps, &folder(GOOD)?)
+            .err()
+            .ok_or_else(|| anyhow!("{api:?}: a refused program must not load"))?;
+        assert!(
+            error.to_string().contains("crashed twice"),
+            "{api:?}: the load says why, got {error}"
+        );
+        assert_eq!(
+            (gl.shader_compiles(), gl.program_links()),
+            (compiles, links),
+            "{api:?}: nothing was compiled or linked on the frame thread"
+        );
+    }
+    Ok(())
+}

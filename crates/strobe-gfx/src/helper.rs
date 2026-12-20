@@ -44,6 +44,9 @@ pub struct Request {
     pub background: bool,
 }
 
+/// What a load is told when the helper died on its program twice.
+pub const REFUSED: &str = "the graphics driver crashed twice compiling it";
+
 /// How a request went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -52,6 +55,10 @@ pub enum Answer {
     /// Anything else: the helper is gone, late, or the link or the store
     /// failed. The caller builds the program itself.
     Failed,
+    /// The helper died on this very request twice (a program that crashes
+    /// the driver): the caller must not build it itself, which would crash
+    /// the app, and fails the load instead.
+    Refused,
 }
 
 /// A host's link helper.

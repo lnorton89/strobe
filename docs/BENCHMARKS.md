@@ -472,6 +472,29 @@ draw on the frame thread only moved the stall into the load (gaps over 100 ms
 set hung the GPU on one third-party scene and reset the context about every 22 s,
 so the helper never draws (D1059). Cause unknown; held on one GPU.
 
+**The helper on the T480 (UHD 620, native GL, build b6f65d33, a fresh data folder
+per run, D1056).** Cold, 22 hand loads (05 to 26) with 04 playing, three runs
+each: hitches over 100 ms 8, 8 and 9 with the helper against 49, 52 and 51 with
+`STROBE_NO_LINK_HELPER=1`; worst gap 248, 250 and 217 ms against 1256, 1369 and
+1415 ms; the control window's worst redraw 73 to 123 ms against 70 to 124. The
+hitches that remain are scenes' own frames (10-volume-clouds before adaptive
+resolution settles, 23-liquid-chrome before #332). Cost: a load arrives later,
+80 to 1000 ms after the frame-thread path (28-paper-theatre by hand: 654 and 720
+ms against 485 and 480), though the show no longer waits for it. A second run on
+the helper's cache is all hits, 4 to 22 ms, no first-draw stall. On a cache that
+master filled (49 files) run 1 misses everything and rebuilds, as cold, and the
+folder went to 98 files (the old entries are retired now, D1058); run 2 is all
+hits at 5 to 43 ms. With `STROBE_BACKGROUND_LINKS=1`, 27 playing, 115 scenes
+prepared in 45.2 and 47.8 s (the helper off: not finished by 152 s), 5 and 3
+hitches, worst gap 403 and 397 ms (1780 and 1863 without), and in the second
+minute no late frame, worst 22 to 24 ms; the 400 ms is neon_city's run-up of
+history frames on the frame thread, 100 to 165 ms for others. ANGLE on D3D11
+with parallel compile forced off, ten hand loads: 3 hitches, worst 372 ms, with
+the helper (12-silicon-atlas took 5039 ms without a stall) against 5 hitches
+and stalls of 3028 and 1310 ms. Working set of the helper: 65 MiB (33 private)
+and 87% of a core while linking, 73/35 MiB and 0% idle. No helper is left after
+a quit, a kill of the app, or a kill of the helper mid-link.
+
 **The helper, function check on the RX 580 (this PC; a shared machine; not a
 measurement of the gain, the T480 does that).** `STROBE_NO_PARALLEL_COMPILE=1`
 makes the context report no parallel compile, as on the T480, so the helper path
