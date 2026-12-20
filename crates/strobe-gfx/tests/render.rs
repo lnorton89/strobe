@@ -3715,7 +3715,7 @@ fn a_pinned_scene_prepared_behind_a_show_has_one_texel_finals_too() -> Result<()
     // that size (D280), so its final targets are 64x48 even parked at 1x1.
     // Prepared behind a show they are one texel as well, and showing the
     // scene rebuilds them at the pinned size.
-    let json = r#"{ "PASSES": [
+    let json = r#"{ "WIDTH": 64, "HEIGHT": 48, "PASSES": [
         {"TARGET": "grid", "WIDTH": 64, "HEIGHT": 48}
     ] }"#;
     let shader = "vec4 renderMain() {\n\
