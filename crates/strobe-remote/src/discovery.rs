@@ -162,6 +162,18 @@ fn timed_out(error: &std::io::Error) -> bool {
     )
 }
 
+/// Whether a failed read used up one bad datagram and says nothing about
+/// the socket: Windows reports a datagram longer than the buffer, and an
+/// earlier answer's unreachable port, as errors on the read. Waiting after
+/// one of these would let a few datagrams a second from any device keep a
+/// host from being found (D1144).
+fn one_bad_datagram(error: &std::io::Error) -> bool {
+    /// Windows' `WSAEMSGSIZE`.
+    const MESSAGE_SIZE: i32 = 10040;
+    error.kind() == std::io::ErrorKind::ConnectionReset
+        || (cfg!(windows) && error.raw_os_error() == Some(MESSAGE_SIZE))
+}
+
 /// What a host says about itself.
 #[derive(Clone, Debug)]
 pub struct Advert {
@@ -272,10 +284,10 @@ fn respond(socket: &UdpSocket, advert: &Advert, desktop: &Desktop, stop: &Atomic
     while !stop.load(Ordering::SeqCst) {
         let (read, from) = match socket.recv_from(&mut buffer) {
             Ok(got) => got,
-            Err(error) if timed_out(&error) => continue,
+            Err(error) if timed_out(&error) || one_bad_datagram(&error) => continue,
             Err(error) => {
-                // Windows reports an earlier answer's unreachable port as
-                // an error on the next read; it ends nothing.
+                // The network going down, say. It ends nothing, and the
+                // wait keeps an error that repeats from spinning.
                 log::debug!("remote: discovery read failed: {error}");
                 std::thread::sleep(TICK);
                 continue;
@@ -428,7 +440,7 @@ fn scan(
         }
         let (read, from) = match socket.recv_from(&mut buffer) {
             Ok(got) => got,
-            Err(error) if timed_out(&error) => continue,
+            Err(error) if timed_out(&error) || one_bad_datagram(&error) => continue,
             Err(error) => {
                 log::debug!("remote: discovery answer read failed: {error}");
                 std::thread::sleep(TICK);
@@ -640,6 +652,32 @@ mod tests {
             ignoring.found().is_empty(),
             "a scanner leaves out the id it was told to"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_host_is_still_found_past_datagrams_too_long_to_read() -> Result<()> {
+        // On Windows each one is an error on the read, and the responder
+        // waited 200 ms after every error: twenty of them hid the host for
+        // four seconds, and five a second for ever (D1144).
+        let responder = Responder::start(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            Advert {
+                id: "host-under-test".into(),
+                name: "STAGE-PC".into(),
+                port: 47812,
+            },
+            Desktop::default(),
+        )?;
+        let asker = UdpSocket::bind("127.0.0.1:0")?;
+        asker.set_read_timeout(Some(Duration::from_secs(1)))?;
+        for _ in 0..20 {
+            asker.send_to(&[b'x'; MAX_DATAGRAM + 100], responder.addr())?;
+        }
+        asker.send_to(br#"{"strobe":"discover","v":1}"#, responder.addr())?;
+        let mut buffer = [0_u8; MAX_DATAGRAM];
+        let answered = asker.recv_from(&mut buffer);
+        assert!(answered.is_ok(), "answered within a second: {answered:?}");
         Ok(())
     }
 }

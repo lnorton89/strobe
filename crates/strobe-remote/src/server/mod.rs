@@ -122,6 +122,10 @@ pub struct Limits {
     /// back from it (D407). The native controller pings every 5 s, so this
     /// is two missed pings and a margin.
     pub dead_lease: Duration,
+    /// How long a phone holding a pad down may send nothing before the pad is
+    /// released (D1144). The page pings every 2 s and gives a silent link up
+    /// after 5 s, so this is three missed pings.
+    pub dead_hold: Duration,
     /// How long one write may take before the client is dropped as slow.
     pub write_timeout: Duration,
     /// How long a command waits for the app's answer.
@@ -143,6 +147,7 @@ impl Default for Limits {
             auth_timeout: Duration::from_secs(120),
             idle_timeout: Duration::from_secs(30),
             dead_lease: Duration::from_secs(12),
+            dead_hold: Duration::from_secs(6),
             write_timeout: Duration::from_secs(2),
             command_timeout: Duration::from_secs(1),
         }
@@ -393,11 +398,21 @@ impl Shared {
             return true;
         }
         // The address at its limit loses its own; a full listener takes the
-        // oldest unpaired one from whichever address holds the most.
+        // oldest unpaired one from whichever address holds the most of them.
+        // Only those count: a phone with several paired connections is not
+        // the one crowding the listener, and has none to give up (D1144).
+        let waiting = |c: &&Conn| c.client_id.is_none() && !c.evicted;
         let busiest = conns
             .iter()
+            .filter(waiting)
             .map(|c| c.peer.ip())
-            .max_by_key(|candidate| conns.iter().filter(|c| c.peer.ip() == *candidate).count());
+            .max_by_key(|candidate| {
+                conns
+                    .iter()
+                    .filter(waiting)
+                    .filter(|c| c.peer.ip() == *candidate)
+                    .count()
+            });
         let victim_ip = if from_ip >= limits.max_per_address {
             Some(ip)
         } else {
@@ -852,6 +867,52 @@ mod tests {
         assert!(
             finished(),
             "the accept thread must notice the stop flag by itself"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_listener_makes_room_from_who_crowds_it_not_from_who_is_paired() -> Result<()> {
+        // A phone with two paired connections and six strangers with one
+        // each: the phone's address has the most connections, and none it
+        // could give up, so a third page of its own was turned away while the
+        // strangers sat on their slots (D1144).
+        let (remote, _app) = crate::bridge::bridge(4);
+        let config = ServerConfig::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
+        let server = Server::start(config, remote, Clients::in_memory())?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let phone = IpAddr::from([192, 168, 1, 50]);
+        let mut open = Vec::new();
+        for n in 0..8_u8 {
+            let stream = TcpStream::connect(listener.local_addr()?)?;
+            open.push(listener.accept()?);
+            let paired = n < 2;
+            let ip = if paired {
+                phone
+            } else {
+                IpAddr::from([192, 168, 1, 100 + n])
+            };
+            lock(&server.shared.conns).push(Conn {
+                id: 1_000 + u64::from(n),
+                peer: SocketAddr::new(ip, 40_000),
+                stream,
+                client_id: paired.then(|| "c00000001".to_string()),
+                revoked: false,
+                evicted: false,
+                opened: Instant::now(),
+                heard: Instant::now(),
+            });
+            server.shared.active.fetch_add(1, Ordering::SeqCst);
+        }
+        assert!(server.shared.make_room(phone), "the phone is served");
+        let evicted: Vec<IpAddr> = lock(&server.shared.conns)
+            .iter()
+            .filter(|c| c.evicted)
+            .map(|c| c.peer.ip())
+            .collect();
+        assert!(
+            evicted.len() == 1 && !evicted.contains(&phone),
+            "one stranger gave way: {evicted:?}"
         );
         Ok(())
     }
