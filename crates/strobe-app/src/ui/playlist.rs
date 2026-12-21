@@ -761,8 +761,8 @@ fn cue_card(
     ui.add_space(SPACE_XS);
 }
 
-/// Nothing loaded: a page with the two ways to get a playlist, opening a
-/// file or generating one.
+/// Nothing loaded: a page with the ways to get a playlist: opening a file,
+/// picking scenes in the library, or generating one.
 fn empty(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     egui::ScrollArea::vertical()
         .id_salt("playlist-empty")
@@ -782,13 +782,23 @@ fn empty(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<
                         open_row(group, model, theme, actions);
                     });
                     recent(ui, model, theme, actions);
-                    form::group(ui, theme, "Or generate one", |group| {
+                    form::group(ui, theme, "Build one from the library", |group| {
+                        let row = Row::new("Pick the scenes yourself").description(
+                            "Ctrl-click them in order, then New playlist from these. Or start \
+                             with one from its ... menu, and add the rest the same way.",
+                        );
+                        group.row(row, |ui| {
+                            if widgets::button(ui, theme, Some(Icon::Library), "Open library")
+                                .clicked()
+                            {
+                                model.ui.panes.open(Pane::Browser);
+                            }
+                        });
+
                         let open = model.playlist.ui.generate_open;
                         group.row(
-                            Row::new("Generate a section").description(
-                                "Pick scenes from the library by tags, for a length, with a \
-                                 transition, and start a playlist from them.",
-                            ),
+                            Row::new("Let Strobe pick")
+                                .description("By tags, for a length, with a transition."),
                             |ui| {
                                 if widgets::tool_button(
                                     ui,
@@ -906,7 +916,13 @@ fn summary(
                 )
                 .clicked()
             {
-                actions.push(Action::SavePlaylist);
+                // One with no file yet is asked where it goes: this page
+                // has no path field while a playlist is loaded (D1154).
+                actions.push(if show.source().is_some() {
+                    Action::SavePlaylist
+                } else {
+                    Action::Browse(crate::picker::Purpose::SavePlaylist)
+                });
             }
             let open = ui
                 .add_enabled_ui(!picking, |ui| {
@@ -1240,7 +1256,7 @@ pub(super) fn timeline(
             theme,
             Icon::Playlist,
             "No cues",
-            "Every cue in this playlist is disabled, or there are none. Use Generate to add a section.",
+            "Every cue in this playlist is disabled, or there are none. Add scenes from the library, or use Generate.",
         );
         return;
     }
@@ -1415,11 +1431,11 @@ fn cue_row(
         theme::rgb(widgets::scene_colour(theme, &row.scene)),
     );
     let text_x = rect.left() + SPACE_MD + 18.0;
-    let state_width = 64.0;
+    let state_width = 72.0;
     // Two lines: the scene, then what the cue does; the length and the
     // clock are right-aligned columns, so the eye runs down them (U-29).
     let right = rect.right() - SPACE_SM;
-    let length_right = right - state_width;
+    let length_right = right - state_width - SPACE_SM;
     let text_width = (length_right - LENGTH_COLUMN - text_x - SPACE_SM).max(40.0);
     let name_colour = if failure.is_some() {
         theme.text_faint
@@ -1520,7 +1536,7 @@ fn cue_row(
             egui::pos2(right - state_width + 20.0, rect.top() + inset + 8.0),
             egui::Align2::LEFT_CENTER,
             word,
-            egui::FontId::new(10.5, egui::FontFamily::Proportional),
+            egui::FontId::new(META_SIZE, egui::FontFamily::Proportional),
             theme::rgb(colour),
         );
     }

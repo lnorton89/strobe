@@ -299,7 +299,7 @@ fn legacy(ui: &mut Ui, theme: &Palette, bank: Option<&mut ControlBank>, view: &m
         placeholder(
             ui,
             theme,
-            "Macros appear here: pin controls in Mappings, or the scene's first controls.",
+            "The playing scene's controls appear here, or the ones you pin.",
         );
         return;
     };

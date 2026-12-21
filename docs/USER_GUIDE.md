@@ -120,8 +120,11 @@ until you change it, it follows Windows' *Show animations in Windows*.
   it fails the scene that was playing carries on and the card says why. A
   double-click is still one load. With the keyboard, Tab to a card and
   press Enter, or type in the search and press Enter. *Preview without
-  loading* (in the **...** menu, or *Preview:* in Ctrl+K) shows a scene
-  above the grid without changing what is live. The clicked scene's tags
+  loading* (in the **...** menu, or *Preview:* in Ctrl+K) stages a scene:
+  a strip under every view shows it, with a fader that mixes it into the
+  output, *Take* to make it live and *Eject* to drop it. Clicked the wrong
+  card? **Back**, on the bottom strip, loads the scene before with its
+  controls (with a playlist, use Previous). The clicked scene's tags
   show above the grid, and *Edit* changes them. The panel's **Scene** tab does the same for the playing
   scene, and the Import pane for the scene it just imported.
 - A scene is a folder with `main.glsl` and `scene.json`, the Synesthesia
@@ -411,6 +414,10 @@ repository) shows the format.
   in its header chooses another. **Generate** builds a section from your
   library by tag and length. Its *Exclude* field leaves out scenes with a
   tag (`heavy`) or a name, and the preview says which were skipped.
+- To build one by hand, Ctrl-click the scenes in the Library in the order
+  you want and press **New playlist from these**. Or use a card's **...**
+  menu: *New playlist from this scene*, then *Add to playlist* on each of the
+  others. It starts playing at once. **Save** asks where to keep it.
 - Select a cue to change its length, transition, preset or media; the
   card says where each setting comes from: *Overridden* on the cue,
   *Inherited* (from the section or the playlist), or *Mixed* when the

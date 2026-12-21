@@ -486,11 +486,9 @@ impl Group<'_> {
                 row.show(ui, theme);
             });
             ui.add_space(SPACE_SM);
-            let layout = if row.stacked {
-                Layout::right_to_left(Align::Center).with_main_wrap(true)
-            } else {
-                Layout::left_to_right(Align::Center).with_main_wrap(true)
-            };
+            // The controls are added right to left, as beside the words: a
+            // narrow window must not put Unload where Open was (D1154).
+            let layout = Layout::right_to_left(Align::Center).with_main_wrap(true);
             ui.allocate_ui_with_layout(Vec2::new(width, 0.0), layout, |ui| {
                 super::cache::spacing(ui, Vec2::new(SPACE_SM, SPACE_XS), None);
                 control(ui)

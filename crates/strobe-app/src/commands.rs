@@ -271,6 +271,8 @@ pub enum CommandId {
     /// Put the playing scene's controls back to the state before the last
     /// sweep, preset or fav recall (U-20, D968).
     UndoControls,
+    /// Load the scene the last load by hand replaced (D1153).
+    BackToScene,
     /// Take the staged scene: mix it in over the manual change length, or
     /// at once when that is a cut (U-32).
     TakeStaged,
@@ -282,9 +284,10 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command, in the order the help text lists them.
-    pub const ALL: [CommandId; 26] = [
+    pub const ALL: [CommandId; 27] = [
         Self::PrevScene,
         Self::NextScene,
+        Self::BackToScene,
         Self::ToggleHold,
         Self::HoldOn,
         Self::HoldOff,
@@ -339,6 +342,7 @@ impl CommandId {
             Self::ToggleControlsView => "toggle_controls_view",
             Self::ToggleTestCard => "toggle_test_card",
             Self::UndoControls => "undo_controls",
+            Self::BackToScene => "back_to_scene",
             Self::TakeStaged => "take_staged",
             Self::EjectStaged => "eject_staged",
             Self::StageNext => "stage_next",
@@ -367,6 +371,7 @@ impl CommandId {
             | Self::ToggleControlsView => false,
             Self::NextScene
             | Self::PrevScene
+            | Self::BackToScene
             | Self::ToggleHold
             | Self::HoldOn
             | Self::HoldOff
@@ -414,6 +419,7 @@ impl CommandId {
             Self::ToggleControlsView => "Switch Library / Controls",
             Self::ToggleTestCard => "Test card",
             Self::UndoControls => "Undo control change",
+            Self::BackToScene => "Back to the last scene",
             Self::TakeStaged => "Take the staged scene",
             Self::EjectStaged => "Eject the staged scene",
             Self::StageNext => "Stage the next scene",
@@ -425,6 +431,7 @@ impl CommandId {
         match self {
             Self::NextScene
             | Self::PrevScene
+            | Self::BackToScene
             | Self::ToggleHold
             | Self::HoldOn
             | Self::HoldOff
@@ -479,6 +486,7 @@ impl CommandId {
             | Self::BlackoutFadeOn
             | Self::BlackoutFadeOff
             | Self::NewSong
+            | Self::BackToScene
             | Self::TakeStaged
             | Self::EjectStaged
             | Self::StageNext
@@ -499,6 +507,7 @@ impl CommandId {
             }),
             Self::NextScene
             | Self::PrevScene
+            | Self::BackToScene
             | Self::ToggleHold
             | Self::HoldOn
             | Self::HoldOff
@@ -532,6 +541,7 @@ impl CommandId {
             Self::NextScene | Self::PrevScene | Self::ToggleHold | Self::SkipSection => true,
             Self::HoldOn
             | Self::HoldOff
+            | Self::BackToScene
             | Self::ExtendCue
             | Self::RestartCue
             | Self::ToggleBlackout
@@ -927,6 +937,7 @@ mod tests {
         assert_eq!(
             unbound,
             [
+                "back_to_scene",
                 "hold_on",
                 "hold_off",
                 "blackout_on",

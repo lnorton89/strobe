@@ -2009,21 +2009,6 @@ fn keyboard(
                 } else {
                     theme.accent
                 };
-                // A narrow row stacks its control under the words and lays
-                // it out left to right: the chip comes first, in the flow,
-                // with the buttons after it. A wide one lays the buttons out
-                // from the right, and the chip sits in the column's left end
-                // (U-05: at 1280 px wide the chip was drawn over Change).
-                let stacked = ui.layout().main_dir() == egui::Direction::LeftToRight;
-                if stacked {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(KEY_SLOT, widgets::BUTTON_HEIGHT),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            widgets::keycap(ui, theme, &label, colour);
-                        },
-                    );
-                }
                 if capturing {
                     if widgets::button(ui, theme, None, "Cancel").clicked() {
                         editor.capturing = None;
@@ -2058,7 +2043,12 @@ fn keyboard(
                         actions.push(Action::ResetHotkey(command));
                     }
                 }
-                if !stacked {
+                // The chip sits in the column's left end while the buttons leave
+                // it that room, and takes the next line where they do not
+                // (U-05: at 1280 px wide it was drawn over Change; D1154).
+                if ui.available_size_before_wrap().x < KEY_SLOT {
+                    widgets::keycap(ui, theme, &label, colour);
+                } else {
                     // Centred on the buttons beside it, whatever their number.
                     let slot = Rect::from_center_size(
                         egui::pos2(column.left() + KEY_SLOT / 2.0, ui.min_rect().center().y),

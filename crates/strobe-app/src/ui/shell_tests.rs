@@ -217,6 +217,8 @@ struct Scenario {
     loads_at_once: bool,
     /// The controls are off the active preset's look (U-20).
     modified_preset: bool,
+    /// A load by hand replaced `04-scene-3`, so Back leads there (D1153).
+    back: bool,
 }
 
 const BASE: Scenario = Scenario {
@@ -281,6 +283,7 @@ const BASE: Scenario = Scenario {
     output_fullscreen: false,
     loads_at_once: false,
     modified_preset: false,
+    back: false,
 };
 
 /// Settings at About, with the credits (D491).
@@ -625,6 +628,25 @@ fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "notice",
             notice: true,
+            ..BASE
+        },
+        Scenario {
+            name: "a scene picked by hand, with the one before to go back to",
+            back: true,
+            ..BASE
+        },
+        Scenario {
+            name: "settings with a staged scene half in",
+            previewing: true,
+            deck_mix: 0.5,
+            panes: &[Pane::Settings, Pane::Inspector],
+            ..BASE
+        },
+        Scenario {
+            name: "playlist with a staged scene",
+            previewing: true,
+            playlist: true,
+            panes: &[Pane::Playlist],
             ..BASE
         },
         Scenario {
@@ -1713,6 +1735,7 @@ fn draw_core(
                 scene_time: 41.0,
                 blackout: scenario.blackout,
                 can_step: scenario.scenes > 1,
+                back: scenario.back.then_some("04-scene-3"),
                 browsed: scenario.ordered,
             },
             console: &console,
@@ -3582,7 +3605,7 @@ fn the_controls_row_counts_changes_and_sweeps_them() -> Result<()> {
     );
     // Both sweeps are in the Sweep button's menu, which is built only while
     // it is open: open it, then find the entry where it is drawn.
-    let sweep = text_at(scenario, size, "Sweep")?;
+    let sweep = text_at(scenario, size, "All controls")?;
     let opened = {
         let mut frames = click_at(sweep);
         frames.push(Vec::new());
@@ -3629,7 +3652,7 @@ fn the_controls_pane_shows_the_staged_scenes_controls_and_writes_to_its_bank() -
     // untouched. With the toggle off the same clicks move the live one.
     let size = (1440.0, 900.0);
     let sweep_frames = |scenario: Scenario| -> Result<Vec<Vec<egui::Event>>> {
-        let sweep = text_at(scenario, size, "Sweep")?;
+        let sweep = text_at(scenario, size, "All controls")?;
         let opened = {
             let mut frames = click_at(sweep);
             frames.push(Vec::new());
@@ -6686,6 +6709,340 @@ fn the_arrows_in_a_number_entry_stay_in_it_when_the_window_has_lost_the_os_focus
             "{key:?} runs no cue: {:?}",
             drawn.all_actions
         );
+    }
+    Ok(())
+}
+
+// --------------------------------------- the walk through a show (D1153, D1154)
+
+/// The words of every line drawn within `area`.
+fn lines_in(drawn: &Drawn, area: Rect) -> Vec<String> {
+    texts(drawn)
+        .into_iter()
+        .filter(|(_, _, rect)| area.contains(rect.center()))
+        .map(|(_, text, _)| text)
+        .collect()
+}
+
+#[test]
+fn a_staged_scene_keeps_its_strip_in_every_view() -> Result<()> {
+    // The strip was drawn only with no pane open, which no click leads to.
+    let mains = Pane::ALL
+        .into_iter()
+        .filter(|pane| pane.dock() == crate::workspace::Dock::Main);
+    for pane in mains {
+        let panes: &'static [Pane] = match pane {
+            Pane::Browser => &[Pane::Inspector, Pane::Browser],
+            Pane::Controls => &[Pane::Inspector, Pane::Controls],
+            Pane::Import => &[Pane::Inspector, Pane::Import],
+            Pane::Diagnostics => &[Pane::Inspector, Pane::Diagnostics],
+            Pane::Settings => &[Pane::Inspector, Pane::Settings],
+            Pane::Playlist => &[Pane::Inspector, Pane::Playlist],
+            Pane::Map => &[Pane::Inspector, Pane::Map],
+            Pane::Editor => &[Pane::Inspector, Pane::Editor],
+            Pane::Inspector => continue,
+        };
+        let scenario = Scenario {
+            name: "staged",
+            previewing: true,
+            deck_mix: 0.5,
+            panes,
+            ..BASE
+        };
+        for size in [(1366.0, 768.0), (900.0, 600.0)] {
+            let drawn = draw(scenario, size, 5)?;
+            for word in ["Take", "BLACKOUT"] {
+                assert!(says(&drawn, word), "{pane:?} at {size:?}: no {word}");
+            }
+            assert!(
+                says(&drawn, "STAGED"),
+                "{pane:?} at {size:?} does not say a scene is staged"
+            );
+            // The last word of the strip is whole: it ran under the side
+            // panel at 1366x768.
+            let whole = drawn.shapes.iter().any(|clipped| {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    text.galley.text() == "Eject"
+                        && clipped.clip_rect.contains_rect(text.visual_bounding_rect())
+                } else {
+                    false
+                }
+            });
+            assert!(whole, "{pane:?} at {size:?}: Eject is cut");
+        }
+        let at = text_at(scenario, (1366.0, 768.0), "Take")?;
+        let drawn = draw_events(scenario, (1366.0, 768.0), click_at(at))?;
+        assert!(
+            drawn.all_actions.contains(&Action::DeckTake),
+            "{pane:?}: Take takes it: {:?}",
+            drawn.all_actions
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_output_nobody_sees_is_not_called_live() -> Result<()> {
+    for size in [(1366.0, 768.0), (900.0, 600.0)] {
+        let hidden = draw(
+            Scenario {
+                output_visible: false,
+                ..BASE
+            },
+            size,
+            3,
+        )?;
+        assert!(says(&hidden, "OUTPUT HIDDEN"), "the badge at {size:?}");
+        assert!(!says(&hidden, "LIVE"), "and not LIVE beside it at {size:?}");
+        let shown = draw(BASE, size, 3)?;
+        assert!(says(&shown, "LIVE"), "a shown output is live at {size:?}");
+        assert!(!says(&shown, "OUTPUT HIDDEN"), "and not hidden at {size:?}");
+        let dark = draw(
+            Scenario {
+                output_visible: false,
+                blackout: true,
+                ..BASE
+            },
+            size,
+            3,
+        )?;
+        assert!(
+            says(&dark, "BLACKOUT ON"),
+            "blackout still says so at {size:?}"
+        );
+        assert!(
+            !says(&dark, "OUTPUT HIDDEN"),
+            "and keeps the preview's badge at {size:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn back_loads_the_scene_a_wrong_click_replaced() -> Result<()> {
+    let size = (1366.0, 768.0);
+    let wrong = Scenario { back: true, ..BASE };
+    let at = text_at(wrong, size, "Back")?;
+    let drawn = draw_events(wrong, size, click_at(at))?;
+    assert_eq!(
+        drawn.all_actions,
+        vec![Action::BackToScene],
+        "one click, one action"
+    );
+    assert!(
+        !says(&draw(BASE, size, 3)?, "Back"),
+        "nothing to go back to, no button"
+    );
+    let show = Scenario {
+        playlist: true,
+        ..wrong
+    };
+    assert!(
+        !says(&draw(show, size, 3)?, "Back"),
+        "a playlist has Previous"
+    );
+    Ok(())
+}
+
+#[test]
+fn escape_from_the_load_question_leaves_the_show_as_it_was() -> Result<()> {
+    // It used to stage the scene: a stray click could not be taken back.
+    let size = (1440.0, 900.0);
+    let show = Scenario {
+        playlist: true,
+        ..BASE
+    };
+    let card = text_at(show, size, "03-scene-2")?;
+    let mut asked = click_at(card);
+    asked.extend(vec![Vec::new(); 20]);
+    let mut frames = asked.clone();
+    frames.push(vec![press(egui::Key::Escape, egui::Modifiers::NONE)]);
+    frames.push(Vec::new());
+    let drawn = draw_events(show, size, frames)?;
+    assert!(
+        drawn.all_actions.is_empty(),
+        "Escape does nothing: {:?}",
+        drawn.all_actions
+    );
+    let find = |line: &str| -> Result<egui::Pos2> {
+        texts(&draw_events(show, size, asked.clone())?)
+            .into_iter()
+            .find(|(_, text, _)| text == line)
+            .map(|(_, _, rect)| rect.center())
+            .ok_or_else(|| anyhow::anyhow!("the question has no {line:?}"))
+    };
+    for (line, wanted) in [
+        ("Keep the playlist", Vec::new()),
+        ("Preview", vec![Action::Preview(2)]),
+        ("Load, end the playlist", vec![Action::Load(2)]),
+    ] {
+        let at = find(line)?;
+        let mut frames = asked.clone();
+        frames.extend(click_at(at));
+        frames.push(Vec::new());
+        let drawn = draw_events(show, size, frames)?;
+        assert_eq!(drawn.all_actions, wanted, "{line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cards_menu_starts_a_playlist_and_adds_to_a_loaded_one() -> Result<()> {
+    let size = (1440.0, 900.0);
+    let names = vec!["03-scene-2".to_string()];
+    let show = Scenario {
+        playlist: true,
+        ..BASE
+    };
+    for (scenario, entry, wanted) in [
+        (
+            BASE,
+            "New playlist from this scene",
+            Action::NewPlaylistFrom(names.clone()),
+        ),
+        (
+            show,
+            "Add to playlist",
+            Action::AddScenesToPlaylist(names.clone()),
+        ),
+    ] {
+        let card = text_at(scenario, size, "03-scene-2")?;
+        let mut open = right_click_at(card);
+        open.push(Vec::new());
+        open.push(Vec::new());
+        let at = texts(&draw_events(scenario, size, open.clone())?)
+            .into_iter()
+            .find(|(_, text, _)| text == entry)
+            .map(|(_, _, rect)| rect.center())
+            .ok_or_else(|| anyhow::anyhow!("the menu has no {entry:?}"))?;
+        open.extend(click_at(at));
+        let drawn = draw_events(scenario, size, open)?;
+        assert_eq!(drawn.all_actions, vec![wanted], "{entry}");
+    }
+    Ok(())
+}
+
+#[test]
+fn saving_a_playlist_with_no_file_asks_where() -> Result<()> {
+    // The page has no path field while a playlist is loaded, so Save could
+    // only refuse.
+    let size = (1440.0, 900.0);
+    let show = Scenario {
+        name: "a playlist built by hand",
+        playlist: true,
+        playlist_dirty: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    let at = text_at(show, size, "Save")?;
+    let drawn = draw_events(show, size, click_at(at))?;
+    assert_eq!(
+        drawn.all_actions,
+        vec![Action::Browse(crate::picker::Purpose::SavePlaylist)],
+        "the save dialog opens"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rows_buttons_keep_their_order_in_a_narrow_window() -> Result<()> {
+    let show = Scenario {
+        playlist: true,
+        panes: &[Pane::Playlist],
+        ..BASE
+    };
+    for size in [(1440.0, 900.0), (480.0, 900.0)] {
+        let x = |line: &str| text_at(show, size, line).map(|at| at.x);
+        let (open, save, unload) = (x("Open...")?, x("Save")?, x("Unload")?);
+        assert!(
+            open < save && save < unload,
+            "Open, Save, Unload at {size:?}: {open} {save} {unload}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_panel_offers_the_library_only_when_it_is_somewhere_else() -> Result<()> {
+    let size = (1366.0, 768.0);
+    let library = Scenario {
+        playing: false,
+        ..BASE
+    };
+    let drawn = draw(library, size, 3)?;
+    assert!(says(&drawn, "No scene playing"), "the empty panel");
+    assert!(!says(&drawn, "Open library"), "the library is right there");
+    let settings = Scenario {
+        panes: &[Pane::Settings, Pane::Inspector],
+        ..library
+    };
+    assert!(
+        says(&draw(settings, size, 3)?, "Open library"),
+        "from Settings it leads there"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_time_left_is_the_largest_number_on_the_strip() -> Result<()> {
+    let size = (1366.0, 768.0);
+    let show = Scenario {
+        playlist: true,
+        ..BASE
+    };
+    let drawn = draw(show, size, 3)?;
+    let strip = Rect::from_min_max(
+        egui::pos2(0.0, size.1 - crate::ui::transport::HEIGHT - 24.0),
+        egui::pos2(size.0, size.1),
+    );
+    let words = lines_in(&drawn, strip);
+    let time = words
+        .iter()
+        .find(|line| line.starts_with("-02:19"))
+        .ok_or_else(|| anyhow::anyhow!("no time left in {words:?}"))?;
+    let height = |line: &str| {
+        texts(&drawn)
+            .into_iter()
+            .filter(|(_, text, rect)| text == line && strip.contains(rect.center()))
+            .map(|(_, _, rect)| rect.height())
+            .fold(0.0, f32::max)
+    };
+    assert!(
+        height(time) > height("128 BPM"),
+        "the time is larger than the tempo: {} {}",
+        height(time),
+        height("128 BPM")
+    );
+    Ok(())
+}
+
+/// The question a card click asks over a playlist and a card's menu, and Back, for the
+/// pull request (D1153, D1154): `walk-question.png`, `walk-menu.png` and
+/// `walk-back.png` in the folder `STROBE_UI_SHOTS` names; nothing without the variable.
+#[test]
+fn the_walks_pictures_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    let size = (1366.0, 768.0);
+    let show = Scenario {
+        playlist: true,
+        ..BASE
+    };
+    let card = text_at(BASE, size, "03-scene-2")?;
+    for (name, scenario, mut frames) in [
+        ("walk-question", show, click_at(card)),
+        ("walk-menu", BASE, right_click_at(card)),
+        (
+            "walk-back",
+            Scenario { back: true, ..BASE },
+            vec![Vec::new()],
+        ),
+    ] {
+        frames.extend(vec![Vec::new(); 30]);
+        let mut drawn = draw_events(scenario, size, frames)?;
+        shoot(&mut drawn, size, &dir.join(format!("{name}.png")))?;
     }
     Ok(())
 }

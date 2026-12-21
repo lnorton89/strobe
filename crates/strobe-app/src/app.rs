@@ -5999,17 +5999,24 @@ impl Running {
                 })
         });
         match crate::show::edit::insert_scenes(show.playlist(), after, names) {
-            Ok((playlist, _)) => {
+            Ok((playlist, landed)) => {
                 show.replace_playlist(playlist, &self.library);
                 self.playlist_ui.dirty = true;
                 self.playlist_ui.status = None;
                 self.playlist_ui.also.clear();
+                // The next scene goes after this one, not between it and
+                // the cue that was selected (D1154).
+                if after.is_some() {
+                    self.playlist_ui.selected = landed.and_then(|landed| {
+                        show.rows()
+                            .iter()
+                            .find(|row| row.section == landed.section && row.cue == landed.cue)
+                            .map(|row| row.index)
+                    });
+                }
                 self.ui_state.browser.picked.clear();
                 log::info!("playlist: added {} scenes", names.len());
-                self.say(
-                    Tone::Info,
-                    format!("Added {} scenes to the playlist.", names.len()),
-                );
+                self.say(Tone::Info, format!("Added {}.", scenes_named(names)));
             }
             Err(why) => {
                 self.playlist_ui.status = Some((true, format!("Could not add the scenes: {why}")));
@@ -6040,8 +6047,8 @@ impl Running {
         self.say(
             Tone::Info,
             format!(
-                "A playlist of {} scenes. Save it from the Playlist pane.",
-                names.len()
+                "Started a playlist with {}. Save it from Playlist.",
+                scenes_named(names)
             ),
         );
     }
@@ -6167,7 +6174,8 @@ impl Running {
         let Some(target) = target else {
             self.playlist_ui.status = Some((
                 true,
-                "Type a file path in the field above, then Save.".to_string(),
+                "It has no file yet: press Save on the computer running the show and choose one."
+                    .to_string(),
             ));
             return;
         };
@@ -7942,12 +7950,19 @@ impl Running {
                 Action::TapTempo => self.audio.tap(),
                 Action::NewSong => self.song.ask(),
                 Action::UndoControls => self.undo_controls(),
+                Action::BackToScene => {
+                    if !self.back_to_scene() {
+                        self.say(Tone::Info, "There is no earlier scene to go back to.");
+                    }
+                }
                 Action::Import(text) => {
                     self.submit_import(Input::Text(text), false);
                 }
                 Action::Browse(purpose) => {
                     let start = match purpose {
-                        crate::picker::Purpose::Playlist => Some(PathBuf::from("playlists")),
+                        crate::picker::Purpose::Playlist | crate::picker::Purpose::SavePlaylist => {
+                            Some(PathBuf::from("playlists"))
+                        }
                         crate::picker::Purpose::Shadertoy
                         | crate::picker::Purpose::SceneFolder
                         | crate::picker::Purpose::DropFolder
@@ -8464,21 +8479,34 @@ impl Running {
             self.say(Tone::Info, "Controls put back.");
             return;
         }
-        if self.stack.show.is_none()
-            && let Some(back) = self.undo_load.take()
-            && let Some(index) = self.library_index_of(&back.dir)
-        {
-            let name = self
-                .library
-                .entries
-                .get(index)
-                .map_or_else(String::new, |entry| entry.name.clone());
-            self.pending_restore = Some((back.dir, back.snapshot));
-            self.request_load(index);
-            self.say(Tone::Info, format!("Going back to {name}."));
-            return;
+        if !self.back_to_scene() {
+            self.say(Tone::Info, "Nothing to undo.");
         }
-        self.say(Tone::Info, "Nothing to undo.");
+    }
+
+    /// Loads the scene the last load by hand replaced, with its controls as
+    /// they were: the transport's Back (D1153), and where Ctrl+Z ends once
+    /// the controls are home. `false` when there is none, or a playlist is
+    /// loaded.
+    fn back_to_scene(&mut self) -> bool {
+        if self.stack.show.is_some() {
+            return false;
+        }
+        let Some(back) = self.undo_load.take() else {
+            return false;
+        };
+        let Some(index) = self.library_index_of(&back.dir) else {
+            return false;
+        };
+        let name = self
+            .library
+            .entries
+            .get(index)
+            .map_or_else(String::new, |entry| entry.name.clone());
+        self.pending_restore = Some((back.dir, back.snapshot));
+        self.request_load(index);
+        self.say(Tone::Info, format!("Going back to {name}."));
+        true
     }
 
     /// Recalls preset `name` of the playing scene.
@@ -9704,6 +9732,10 @@ impl Running {
             .session
             .as_ref()
             .is_some_and(Session::has_transitions);
+        let back = self
+            .undo_load
+            .as_ref()
+            .and_then(|back| self.library_index_of(&back.dir));
         let (
             scene_title,
             controls,
@@ -9750,6 +9782,7 @@ impl Running {
                 scene_time,
                 blackout: self.blackout,
                 can_step: next.is_some() && next != self.playing,
+                back: name_of(back),
                 browsed: self.ui_state.browser.is_narrowed(),
             },
         };
@@ -10195,6 +10228,7 @@ fn show_transport<'a>(
         scene_time,
         blackout,
         can_step: ready,
+        back: None,
         browsed: false,
     }
 }
@@ -10574,6 +10608,7 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         CommandId::NewSong => Some(Action::NewSong),
         CommandId::ToggleTestCard => Some(Action::ToggleTestCard),
         CommandId::UndoControls => Some(Action::UndoControls),
+        CommandId::BackToScene => Some(Action::BackToScene),
         CommandId::TakeStaged => Some(Action::DeckTake),
         CommandId::EjectStaged => Some(Action::ClosePreview),
         CommandId::StageNext => Some(Action::StageNext),
@@ -10582,6 +10617,14 @@ fn command_action(command: CommandId, blackout: bool) -> Option<Action> {
         | CommandId::OpenPalette
         | CommandId::GenerateControls
         | CommandId::ToggleControlsView => None,
+    }
+}
+
+/// Scenes in a notice: the one by name, or how many.
+fn scenes_named(names: &[String]) -> String {
+    match names {
+        [one] => one.clone(),
+        many => format!("{} scenes", many.len()),
     }
 }
 
@@ -10812,6 +10855,13 @@ impl Running {
                 ) {
                     Some(ask) => self.ui_state.asking = Some(ask),
                     None => self.actions.push(Action::LoadPlaylist(text)),
+                }
+            }
+            crate::picker::Purpose::SavePlaylist => {
+                self.playlist_ui.path.clone_from(&text);
+                self.save_playlist();
+                if (self.stack.show.as_ref()).is_some_and(|show| show.source().is_some()) {
+                    self.ui_state.remember_playlist(&text);
                 }
             }
             crate::picker::Purpose::Shadertoy => {

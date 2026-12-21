@@ -57,9 +57,23 @@ pub struct Confirmation {
     pub confirm: String,
     /// The cancelling button's label.
     pub cancel: String,
+    /// Another way to do it, between the two, when there is one: a scene
+    /// load's Preview (D1153). Never what Escape does.
+    pub other: Option<String>,
     /// Whether the confirming action is destructive, which decides the
     /// button's colour and whether Enter confirms.
     pub destructive: bool,
+}
+
+/// What a person answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// Do it.
+    Confirm,
+    /// Do nothing: the cancelling button, or Escape.
+    Cancel,
+    /// Do [`Confirmation::other`].
+    Other,
 }
 
 impl Confirmation {
@@ -72,20 +86,20 @@ impl Confirmation {
 }
 
 /// Draws the dialog for `question` over its scrim. Returns the answer once
-/// given: `Some(true)` to confirm, `Some(false)` to cancel.
+/// given.
 ///
 /// The M3 dialog draws its own scrim, takes the clicks that miss it, traps
 /// focus and cancels on Escape. A click on the scrim does not dismiss it
 /// (the old card did not either): a stray click during a show should not
 /// answer a question about files.
-pub fn draw(ctx: &egui::Context, theme: &Palette, question: &Confirmation) -> Option<bool> {
+pub fn draw(ctx: &egui::Context, theme: &Palette, question: &Confirmation) -> Option<Answer> {
     // The palette drives the M3 colours already (`ui::m3::scheme`).
     let _ = theme;
     let mut answer = None;
     // Open for as long as the question is pending: the caller drops the
     // question once it has an answer.
     let mut open = true;
-    let response = MaterialDialog::new(egui::Id::unique(DIALOG_ID), &question.title, &mut open)
+    let mut dialog = MaterialDialog::new(egui::Id::unique(DIALOG_ID), &question.title, &mut open)
         .dialog_type(DialogType::Confirm)
         .supporting_text(&question.body)
         .max_width(CARD_WIDTH)
@@ -94,28 +108,34 @@ pub fn draw(ctx: &egui::Context, theme: &Palette, question: &Confirmation) -> Op
         // It arrives with the M3 dialog transition, except under reduced
         // motion. (`quick(true)` here skipped the arrival for everyone.)
         .quick(crate::motion::reduced())
-        .text_action(&question.cancel, || {})
+        .text_action(&question.cancel, || {});
+    if let Some(other) = &question.other {
+        dialog = dialog.text_action(other, || {});
+    }
+    let confirm = if question.other.is_some() { 2 } else { 1 };
+    let response = dialog
         .filled_action(&question.confirm, || {})
         .destructive(question.destructive)
         .show(ctx);
     match response.close_reason {
-        Some(DialogCloseReason::Action(1)) => answer = Some(true),
+        Some(DialogCloseReason::Action(at)) if at == confirm => answer = Some(Answer::Confirm),
+        Some(DialogCloseReason::Action(1)) => answer = Some(Answer::Other),
         Some(
             DialogCloseReason::Action(_)
             | DialogCloseReason::Escape
             | DialogCloseReason::Scrim
             | DialogCloseReason::CloseButton
             | DialogCloseReason::Content,
-        ) => answer = Some(false),
+        ) => answer = Some(Answer::Cancel),
         None => {}
     }
 
     ctx.input(|input| {
         if input.key_pressed(Key::Escape) {
-            answer = Some(false);
+            answer = Some(Answer::Cancel);
         }
         if input.key_pressed(Key::Enter) && question.default_is_confirm() {
-            answer = Some(true);
+            answer = Some(Answer::Confirm);
         }
     });
     answer
@@ -131,6 +151,7 @@ mod tests {
             body: "This shader is already in the library.".to_string(),
             confirm: "Replace scene".to_string(),
             cancel: "Keep existing".to_string(),
+            other: None,
             destructive: true,
         }
     }
@@ -161,7 +182,7 @@ mod tests {
     }
 
     /// Runs the card for one frame with `events` and returns its answer.
-    fn answer_with(events: Vec<egui::Event>) -> Option<bool> {
+    fn answer_with(events: Vec<egui::Event>) -> Option<Answer> {
         let ctx = egui::Context::default();
         let theme = crate::palette::fallback().clone();
         crate::ui::theme::apply(&ctx, &theme, crate::ui::theme::Density::default());
@@ -189,7 +210,11 @@ mod tests {
 
     #[test]
     fn escape_cancels_and_enter_does_not_confirm_a_destructive_question() {
-        assert_eq!(answer_with(vec![key(Key::Escape)]), Some(false), "escape");
+        assert_eq!(
+            answer_with(vec![key(Key::Escape)]),
+            Some(Answer::Cancel),
+            "escape"
+        );
         assert_eq!(answer_with(vec![key(Key::Enter)]), None, "enter");
         assert_eq!(answer_with(Vec::new()), None, "no key, no answer");
     }

@@ -68,6 +68,9 @@ pub enum Action {
     /// Stage the library's next scene after the staged one, or after the
     /// playing one (U-32).
     StageNext,
+    /// Load the scene the last load by hand replaced, with its controls as
+    /// they were (D1153).
+    BackToScene,
     /// Reload the current scene from disk.
     Reload,
     /// Start the playing scene's script over, as a load would (D911).
@@ -617,6 +620,9 @@ pub struct TransportPanel<'a> {
     pub blackout: bool,
     /// Whether there is more than one scene to step through.
     pub can_step: bool,
+    /// The scene the last load by hand replaced, which Back loads again
+    /// (D1153); `None` with a playlist loaded.
+    pub back: Option<&'a str>,
     /// Whether Next and Previous follow a narrowed or reordered browser
     /// rather than the whole library in its own order (U-22).
     pub browsed: bool,
@@ -999,6 +1005,17 @@ pub struct Model<'a> {
     pub lan: LanPanel<'a>,
     /// Projector power.
     pub projectors: ProjectorPanel<'a>,
+}
+
+impl Model<'_> {
+    /// Whether nobody but the operator sees the picture: the output window
+    /// is hidden, no sender shares it and no headset shows it (D1153).
+    #[must_use]
+    pub fn output_unseen(&self) -> bool {
+        !self.output_visible
+            && !self.ui.sharing.live.any_enabled()
+            && self.ui.vr.live.mode == crate::prefs::VrChoice::Off
+    }
 }
 
 /// The Editor pane's inputs.

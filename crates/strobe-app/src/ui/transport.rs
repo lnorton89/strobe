@@ -81,9 +81,19 @@ const CUE_ROOM: f32 = 72.0;
 /// The room the widest caption (`REMAINING`) needs at that size.
 const CAPTION_WIDTH: f32 = 68.0;
 
-/// The clock and BPM readings' font.
+/// The BPM reading's font, and the clock's in a narrow strip.
 fn reading_font() -> egui::FontId {
     egui::FontId::monospace(15.0)
+}
+
+/// The clock's font where there is room: the number a show is run by, read
+/// from a step back (D1153). With its caption it fills the row's height.
+fn clock_font(narrow: bool) -> egui::FontId {
+    if narrow {
+        reading_font()
+    } else {
+        egui::FontId::monospace(20.0)
+    }
 }
 
 /// `mm:ss` (`h:mm:ss` from an hour) for a number of seconds; `--:--` for nonsense.
@@ -213,8 +223,7 @@ fn transport_row(
                     theme,
                     Icon::Pause,
                     Look::Unavailable,
-                    "Hold needs a playlist. Load one in the LIST pane or start with \
-                     --playlist <file>. Space shows this reminder until then.",
+                    "Hold needs a playlist: open one in Playlist.",
                 );
                 // A screen reader gets the short name, not the reminder (U-10, D999).
                 ui.ctx().accesskit_node_builder(hold.id, |node| {
@@ -236,6 +245,21 @@ fn transport_row(
                 .clicked()
             {
                 actions.push(Action::ExtendCue);
+            }
+        }
+        // With no show, the same place holds the way out of a wrong click:
+        // the scene it replaced (D1153).
+        if let Some(back) = t.back.filter(|_| t.cue.is_none() && !narrow) {
+            ui.add_space(SPACE_XS);
+            let button = widgets::button(ui, theme, Some(Icon::Reset), "Back");
+            if button.hovered() {
+                super::help::say("Load the scene before this one, with its controls as they were");
+            }
+            let button = super::help::tooltip_with(button, || {
+                format!("Back to {back}, with its controls as they were")
+            });
+            if button.clicked() {
+                actions.push(Action::BackToScene);
             }
         }
         ui.add_space(SPACE_SM);
@@ -270,9 +294,9 @@ fn transport_row(
             // In a narrow strip the readings give way, BPM first, so they
             // are never drawn over the buttons and NOW (U-09, T480 Task 35:
             // a 480-pixel portrait window). The title bar reads BPM too.
-            let width = |ui: &Ui, text: &str| {
+            let width = |ui: &Ui, text: &str, font: egui::FontId| {
                 ui.painter()
-                    .layout_no_wrap(text.to_owned(), reading_font(), theme::rgb(theme.text))
+                    .layout_no_wrap(text.to_owned(), font, theme::rgb(theme.text))
                     .size()
                     .x
                     + SPACE_SM
@@ -280,8 +304,8 @@ fn transport_row(
             let caption = time_caption(t.cue.as_ref());
             let caption_font = theme::caption_font();
             let caption_width = CAPTION_WIDTH;
-            let time_width = width(ui, &time).max(caption_width);
-            let show_bpm = ui.available_width() >= width(ui, &bpm) + time_width + CUE_ROOM;
+            let time_width = width(ui, &time, clock_font(narrow)).max(caption_width);
+            let show_bpm = ui.available_width() >= width(ui, &bpm, reading_font()) + time_width + CUE_ROOM;
             if show_bpm {
                 ui.label(
                     egui::RichText::new(bpm)
@@ -303,7 +327,7 @@ fn transport_row(
                     );
                     ui.label(
                         egui::RichText::new(time)
-                            .font(reading_font())
+                            .font(clock_font(narrow))
                             .color(theme::rgb(theme.text)),
                     )
                     .on_hover_text(tip);
@@ -330,6 +354,10 @@ fn cue_text(ui: &mut Ui, model: &Model<'_>, theme: &Palette, narrow: bool) {
     let painter = ui.painter();
     let label_font = theme::caption_font();
     let name_font = egui::FontId::new(15.0, egui::FontFamily::Proportional);
+    let now_font = egui::FontId::new(
+        if narrow { 15.0 } else { 18.0 },
+        egui::FontFamily::Proportional,
+    );
 
     // NOW: a small label over the scene name, with its identity swatch.
     let swatch = rect.left_center() + Vec2::new(4.0, 0.0);
@@ -367,7 +395,7 @@ fn cue_text(ui: &mut Ui, model: &Model<'_>, theme: &Palette, narrow: bool) {
     let galley = widgets::truncated(
         ui,
         now,
-        name_font.clone(),
+        now_font,
         colour,
         half - SPACE_MD - SPACE_LG_AND_A_BIT,
     );

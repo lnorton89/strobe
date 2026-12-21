@@ -446,6 +446,7 @@ fn unavailable(command: CommandId, availability: Availability) -> Option<&'stati
         | CommandId::OpenPalette
         | CommandId::GenerateControls
         | CommandId::UndoControls
+        | CommandId::BackToScene
         | CommandId::ToggleControlsView
         | CommandId::ToggleTestCard
         | CommandId::TakeStaged
