@@ -87,34 +87,16 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
+          set -euo pipefail
           if [ "$EVENT" != "pull_request" ]; then
             { echo "code=true"; echo "site=true"; echo "package=true"; } >> "$GITHUB_OUTPUT"; exit 0
           fi
-          changed=$(git diff --name-only "$BASE...$HEAD")
+          # What each verdict means, and why a path counts, is in the script;
+          # strobe-conventions' `workflow_scripts` tests run it (D1148).
+          changed=$(git diff --no-renames --name-only "$BASE...$HEAD")
           printf '%s\n' "$changed"
-          if printf '%s\n' "$changed" | grep -qvE '(\.md$|^docs/)'; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=false" >> "$GITHUB_OUTPUT"
-          fi
-          # The site, the crates its engine is built from, the scenes it
-          # plays, what pins its tools, and the lane that runs it. A Markdown
-          # file under site/ counts: the site renders some of its own.
-          if printf '%s\n' "$changed" | grep -qE '^(site/|scenes/|crates/strobe-(web|gfx|scene|audio|autocontrol)/|crates/xtask/src/ci\.rs$|\.github/workflows/ci\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)'; then
-            echo "site=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "site=false" >> "$GITHUB_OUTPUT"
-          fi
-          # What the package is made from beyond the code clippy and the
-          # tests already compile: the packager, the app's resources and
-          # build script, the pinned native files, the toolchain and the
-          # workflows. Only then does a pull request build and check the
-          # release zip; master builds it on every push (D850).
-          if printf '%s\n' "$changed" | grep -qE '^(crates/xtask/|crates/strobe-app/(build\.rs|Cargo\.toml)$|assets/|scripts/|scenes/|\.github/workflows/|\.config/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|THIRD_PARTY\.md$|LICENSE|README\.md$)'; then
-            echo "package=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "package=false" >> "$GITHUB_OUTPUT"
-          fi
+          verdicts=$(scripts/ci-changes.sh <<<"$changed")
+          printf '%s\n' "$verdicts" | tee -a "$GITHUB_OUTPUT"
 
   docs:
     name: docs (conventions only)

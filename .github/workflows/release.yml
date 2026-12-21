@@ -462,18 +462,13 @@ jobs:
           gh release upload "$TAG" "${files[@]}" --clobber
           cd ..
           # The notes carry a marker where the file hashes go: fill it from
-          # the .sha256 files just uploaded (D997). A body without the
-          # marker (the changelog fallback) is left as it is.
-          gh release view "$TAG" --json body --jq .body > body.md
+          # the .sha256 files just uploaded (D997). The marker stays, so a
+          # resumed run, whose archives replaced the ones above, replaces
+          # their hashes too (D1148). A body without the marker (the
+          # changelog fallback) is left as it is.
+          gh release view "$TAG" --json body --jq .body | tr -d '\r' > body.md
           if grep -q '<!-- STROBE-CHECKSUMS -->' body.md; then
-            {
-              echo '```'
-              cat dist/*.sha256
-              echo '```'
-            } > sums.md
-            awk 'FNR == NR { sums = sums $0 "\n"; next }
-                 $0 == "<!-- STROBE-CHECKSUMS -->" { printf "%s", sums; next }
-                 { print }' sums.md body.md > body-final.md
+            scripts/release-checksums.sh body.md dist/*.sha256 > body-final.md
             gh release edit "$TAG" --notes-file body-final.md
           fi
           {
