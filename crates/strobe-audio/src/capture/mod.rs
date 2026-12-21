@@ -436,6 +436,11 @@ impl Capture {
         }
     }
 
+    /// The octave of the tempo preferred, as last set.
+    pub fn tempo_reading(&self) -> TempoReading {
+        TempoReading::from_bits(self.shared.controls.tempo_reading.load(Ordering::Relaxed))
+    }
+
     /// Chooses which octave of the tempo to prefer (P-25).
     pub fn set_tempo_reading(&self, reading: TempoReading) {
         self.shared

@@ -45,9 +45,9 @@ pub enum TempoReading {
     /// The soft prior around 120 BPM alone, as it always was.
     #[default]
     Auto,
-    /// Prefer the faster octave: the prior is centred half an octave up.
+    /// Prefer the faster octave: the prior is centred three quarters of an octave up.
     Faster,
-    /// Prefer the slower octave: the prior is centred half an octave down.
+    /// Prefer the slower octave: the prior is centred three quarters of an octave down.
     Slower,
 }
 

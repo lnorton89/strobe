@@ -522,6 +522,14 @@ impl AudioInput {
                     capture.set_audio_speed(gains[1]);
                     self.pushed_gain = gains;
                     capture.set_channels(self.channels);
+                    // Saved settings are applied at launch while the device
+                    // is still opening on its thread: a capture that did not
+                    // exist then is given them here (P-25).
+                    capture.set_tempo_reading(self.tempo_reading);
+                    capture.set_external_bpm(
+                        self.midi_bpm
+                            .filter(|_| self.tempo_source == TempoSource::MidiClock),
+                    );
                     if self.choice != self.opening {
                         // Chosen in Settings while this capture was opening.
                         capture.select_device(self.choice.clone());
@@ -1431,6 +1439,35 @@ mod tests {
         assert!(
             opening.listing.is_none(),
             "an opening device is not a failure"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_capture_that_opens_after_the_settings_are_applied_is_given_them() -> Result<()> {
+        let mut input = AudioInput::new(false);
+        input.apply_pref(&crate::prefs::AudioPref {
+            tempo_reading: "slower".to_string(),
+            ..Default::default()
+        });
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let capture = Capture::start_resilient(strobe_audio::capture::CaptureConfig {
+            device: DeviceChoice::ById("no-such-device".to_owned()),
+            layout: Layout::default(),
+        })?;
+        sender
+            .send(Ok(capture))
+            .map_err(|_| anyhow::anyhow!("the receiver is gone"))?;
+        input.starting = Some(receiver);
+        input.poll_threads();
+        let capture = input
+            .capture
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("the capture was not taken up"))?;
+        assert_eq!(
+            capture.tempo_reading(),
+            TempoReading::Slower,
+            "the new capture has the saved reading"
         );
         Ok(())
     }

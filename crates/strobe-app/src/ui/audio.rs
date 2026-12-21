@@ -212,7 +212,9 @@ pub fn show(
             Row::new(TEMPO_READING).description(
                 "Music that pulses at 87 can also be felt at 174. Automatic picks the one a \
                  person would tap; the others lean to the faster or slower reading when the \
-                 music supports both. Tap tempo and a MIDI clock still win.",
+                 music supports both. Slower can halve other music (124 BPM house reads as \
+                 62), faster can double it (90 BPM hip hop reads as 180). Tap tempo and a \
+                 MIDI clock still win.",
             ),
             |ui| {
                 let options = TempoReading::ALL.map(|reading| (reading, reading.label()));
