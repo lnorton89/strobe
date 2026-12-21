@@ -402,6 +402,16 @@ jobs:
       # images are a pure function of time, so a reviewer can open the
       # contact sheet from any pull request.
       - run: cargo --locked xtask ci --strict check test render --nextest
+      # Each test's duration, as the Windows job keeps them (D1133): the
+      # headless-GL tests run only here, and their times were not recorded.
+      - name: Upload test timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-timings
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: warn
+          retention-days: 30
       # `!cancelled()` rather than the default success(): a run where one
       # scene broke is exactly the run whose other frames you want to see.
       - name: Upload frames (desktop GL)
