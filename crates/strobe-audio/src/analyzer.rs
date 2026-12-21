@@ -50,7 +50,7 @@ use crate::onset::BeatPicker;
 use crate::signal::Signal;
 use crate::smoothing::{DcBlocker, Follower, Logistic, PeakTracker, blend, decay};
 use crate::spectrum::Spectra;
-use crate::tempo::{BPM_DEFAULT, BeatGrid, Tempo};
+use crate::tempo::{BPM_DEFAULT, BeatGrid, Tempo, TempoReading};
 
 /// FFT size: 2048 points is 43 ms at 48 kHz, enough to resolve a kick's
 /// pitch from the bass band's bins (23 Hz apart) yet short enough to catch
@@ -561,6 +561,12 @@ impl Analyzer {
     pub fn sync_beat_in_bar(&mut self, beat_in_bar: f64) {
         self.grid.set_phase(beat_in_bar);
         self.clock_grid.set_phase(beat_in_bar);
+    }
+
+    /// Chooses which octave of the tempo to prefer when the music reads as
+    /// both, say 87 and 174 BPM (P-25, D1130).
+    pub fn set_tempo_reading(&mut self, reading: TempoReading) {
+        self.tempo.set_reading(reading);
     }
 
     /// Hands the tempo back to the automatic estimator.

@@ -37,6 +37,78 @@ use std::f32::consts::LN_2;
 pub const BPM_MIN: f32 = 50.0;
 /// Fastest tempo reported.
 pub const BPM_MAX: f32 = 220.0;
+/// Which octave of the tempo to prefer when a pulse train reads as both (87
+/// and 174 BPM). A preference, not an override: a track that is clearly at the
+/// other octave still reads there (P-25, D1130).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TempoReading {
+    /// The soft prior around 120 BPM alone, as it always was.
+    #[default]
+    Auto,
+    /// Prefer the faster octave: the prior is centred three quarters of an octave up.
+    Faster,
+    /// Prefer the slower octave: the prior is centred three quarters of an octave down.
+    Slower,
+}
+
+impl TempoReading {
+    /// The three, in the order Settings lists them.
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Faster, Self::Slower];
+
+    /// How far the prior's centre moves, in octaves.
+    fn shift(self) -> f32 {
+        match self {
+            Self::Auto => 0.0,
+            Self::Faster => READING_SHIFT,
+            Self::Slower => -READING_SHIFT,
+        }
+    }
+
+    /// The name saved in the settings.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Faster => "faster",
+            Self::Slower => "slower",
+        }
+    }
+
+    /// The inverse of [`Self::key`].
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reading| reading.key() == key)
+    }
+
+    /// What Settings calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Automatic",
+            Self::Faster => "Prefer the faster reading",
+            Self::Slower => "Prefer the slower reading",
+        }
+    }
+
+    /// The value shared with the capture thread.
+    pub fn to_bits(self) -> u8 {
+        match self {
+            Self::Auto => 0,
+            Self::Faster => 1,
+            Self::Slower => 2,
+        }
+    }
+
+    /// The inverse of [`Self::to_bits`]; anything else is automatic.
+    pub fn from_bits(bits: u8) -> Self {
+        match bits {
+            1 => Self::Faster,
+            2 => Self::Slower,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// How far a preferred octave moves the prior's centre, in octaves.
+const READING_SHIFT: f32 = 0.75;
+
 /// The tempo reported before anything has been heard.
 pub const BPM_DEFAULT: f32 = 120.0;
 
@@ -132,7 +204,7 @@ impl Estimator {
 
     /// The best tempo for the envelope so far, or `None` when there is too
     /// little of it or it is flat.
-    pub(crate) fn estimate(&mut self) -> Option<Estimate> {
+    pub(crate) fn estimate(&mut self, reading: TempoReading) -> Option<Estimate> {
         let n = self.filled;
         if (n as f32) < MIN_SECONDS * self.rate {
             return None;
@@ -177,7 +249,7 @@ impl Estimator {
             let bpm = BPM_MIN + step as f32 * BPM_STEP;
             let score = self.comb(bpm, usable);
             total += score;
-            let ranked = score * prior(bpm);
+            let ranked = score * prior(bpm, reading.shift());
             if ranked > best.0 {
                 best = (ranked, bpm, score);
             }
@@ -212,8 +284,8 @@ impl Estimator {
 }
 
 /// The soft preference for tempos near 120 BPM.
-fn prior(bpm: f32) -> f32 {
-    let octaves = (bpm / BPM_DEFAULT).ln() / LN_2;
+fn prior(bpm: f32, shift: f32) -> f32 {
+    let octaves = (bpm / BPM_DEFAULT).ln() / LN_2 - shift;
     (-0.5 * (octaves / PRIOR_OCTAVES).powi(2)).exp()
 }
 
@@ -281,6 +353,8 @@ pub(crate) struct Tempo {
     manual: Option<f32>,
     /// Tap tempo state.
     taps: TapTempo,
+    /// The octave preferred when a pulse train reads as two (P-25).
+    reading: TempoReading,
 }
 
 impl Tempo {
@@ -297,6 +371,18 @@ impl Tempo {
             confidence: 0.0,
             manual: None,
             taps: TapTempo::default(),
+            reading: TempoReading::Auto,
+        }
+    }
+
+    /// Chooses the octave to prefer. A change starts the tracking over (the
+    /// next estimate is adopted at once), so the new reading is heard within
+    /// a few seconds rather than after the old one is argued out.
+    pub(crate) fn set_reading(&mut self, reading: TempoReading) {
+        if reading != self.reading {
+            self.reading = reading;
+            self.have_estimate = false;
+            self.pending = None;
         }
     }
 
@@ -318,7 +404,7 @@ impl Tempo {
             return;
         }
         self.since_estimate = 0;
-        match self.estimator.estimate() {
+        match self.estimator.estimate(self.reading) {
             Some(estimate) if estimate.sharpness >= MIN_SHARPNESS => self.accept(estimate),
             Some(_) | None => {
                 self.confidence = 0.0;
@@ -592,7 +678,28 @@ mod tests {
 
     #[test]
     fn the_prior_peaks_at_120() {
-        assert!(prior(120.0) > prior(80.0), "120 beats 80");
-        assert!(prior(120.0) > prior(200.0), "120 beats 200");
+        assert!(prior(120.0, 0.0) > prior(80.0, 0.0), "120 beats 80");
+        assert!(prior(120.0, 0.0) > prior(200.0, 0.0), "120 beats 200");
+    }
+
+    #[test]
+    fn a_reading_moves_the_prior_a_fixed_part_of_an_octave() {
+        let up = TempoReading::Faster.shift();
+        let down = TempoReading::Slower.shift();
+        assert!(prior(174.0, up) > prior(87.0, up), "faster prefers 174");
+        assert!(prior(87.0, down) > prior(174.0, down), "slower prefers 87");
+        assert_eq!(
+            TempoReading::Auto.shift(),
+            0.0,
+            "automatic does not move it"
+        );
+        for reading in TempoReading::ALL {
+            assert_eq!(
+                TempoReading::from_bits(reading.to_bits()),
+                reading,
+                "{reading:?} through the capture thread's byte"
+            );
+        }
+        assert_eq!(TempoReading::from_bits(200), TempoReading::Auto, "garbage");
     }
 }

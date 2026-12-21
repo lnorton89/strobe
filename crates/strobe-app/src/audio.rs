@@ -53,7 +53,7 @@ use strobe_audio::capture::{
     Capture, CaptureConfig, CaptureError, CaptureState, CaptureStatus, ChannelPick, DeviceChoice,
     DeviceInfo, list_devices,
 };
-use strobe_audio::{AudioFrame, Layout};
+use strobe_audio::{AudioFrame, Layout, TempoReading};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_scene::audio::SCALARS;
 
@@ -201,6 +201,8 @@ pub struct AudioInput {
     channels: ChannelPick,
     /// Where the tempo comes from (P-20).
     tempo_source: TempoSource,
+    /// Which octave of the tempo to prefer (P-25).
+    tempo_reading: TempoReading,
     /// The tempo a MIDI clock gave last, for the panel.
     midi_bpm: Option<f32>,
     /// Seconds the audio is delayed against the picture (P-22).
@@ -397,6 +399,7 @@ impl AudioInput {
             fail_watch: FailWatch::default(),
             channels: ChannelPick::All,
             tempo_source: TempoSource::Audio,
+            tempo_reading: TempoReading::Auto,
             midi_bpm: None,
             delay: 0.0,
             history: Vec::new(),
@@ -519,6 +522,14 @@ impl AudioInput {
                     capture.set_audio_speed(gains[1]);
                     self.pushed_gain = gains;
                     capture.set_channels(self.channels);
+                    // Saved settings are applied at launch while the device
+                    // is still opening on its thread: a capture that did not
+                    // exist then is given them here (P-25).
+                    capture.set_tempo_reading(self.tempo_reading);
+                    capture.set_external_bpm(
+                        self.midi_bpm
+                            .filter(|_| self.tempo_source == TempoSource::MidiClock),
+                    );
                     if self.choice != self.opening {
                         // Chosen in Settings while this capture was opening.
                         capture.select_device(self.choice.clone());
@@ -723,6 +734,22 @@ impl AudioInput {
         );
         self.set_delay(device.map_or(0.0, |device| device.delay_ms as f32 / 1000.0));
         self.set_tempo_source(TempoSource::from_key(&pref.tempo_source).unwrap_or_default());
+        self.set_tempo_reading(TempoReading::from_key(&pref.tempo_reading).unwrap_or_default());
+    }
+
+    /// Chooses which octave of the tempo to prefer when the music reads as
+    /// both, say 87 and 174 BPM (P-25, D1130). Live capture only: the
+    /// synthetic track is fixed at 120.
+    pub fn set_tempo_reading(&mut self, reading: TempoReading) {
+        self.tempo_reading = reading;
+        if let Some(capture) = &self.capture {
+            capture.set_tempo_reading(reading);
+        }
+    }
+
+    /// The octave preferred.
+    pub fn tempo_reading(&self) -> TempoReading {
+        self.tempo_reading
     }
 
     /// Chooses which channels of the device are read (P-22).
@@ -1040,6 +1067,7 @@ impl AudioInput {
             channels: self.channels,
             delay: &mut self.delay,
             tempo_source: self.tempo_source,
+            tempo_reading: self.tempo_reading,
             midi_bpm: self.midi_bpm,
         }
     }
@@ -1413,6 +1441,60 @@ mod tests {
             "an opening device is not a failure"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_capture_that_opens_after_the_settings_are_applied_is_given_them() -> Result<()> {
+        let mut input = AudioInput::new(false);
+        input.apply_pref(&crate::prefs::AudioPref {
+            tempo_reading: "slower".to_string(),
+            ..Default::default()
+        });
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let capture = Capture::start_resilient(strobe_audio::capture::CaptureConfig {
+            device: DeviceChoice::ById("no-such-device".to_owned()),
+            layout: Layout::default(),
+        })?;
+        sender
+            .send(Ok(capture))
+            .map_err(|_| anyhow::anyhow!("the receiver is gone"))?;
+        input.starting = Some(receiver);
+        input.poll_threads();
+        let capture = input
+            .capture
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("the capture was not taken up"))?;
+        assert_eq!(
+            capture.tempo_reading(),
+            TempoReading::Slower,
+            "the new capture has the saved reading"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_tempo_reading_is_saved_by_name_and_applied_from_the_settings() {
+        for reading in TempoReading::ALL {
+            assert_eq!(
+                TempoReading::from_key(reading.key()),
+                Some(reading),
+                "{reading:?}"
+            );
+        }
+        let mut input = AudioInput::new(false);
+        assert_eq!(input.tempo_reading(), TempoReading::Auto, "automatic first");
+        let pref = crate::prefs::AudioPref {
+            tempo_reading: "faster".to_string(),
+            ..Default::default()
+        };
+        input.apply_pref(&pref);
+        assert_eq!(input.tempo_reading(), TempoReading::Faster, "from the file");
+        input.apply_pref(&crate::prefs::AudioPref::default());
+        assert_eq!(
+            input.tempo_reading(),
+            TempoReading::Auto,
+            "no entry is automatic"
+        );
     }
 
     #[test]

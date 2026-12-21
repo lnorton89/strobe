@@ -55,6 +55,7 @@ pub use tap::{
 
 use crate::analyzer::Analyzer;
 use crate::frame::{AudioFrame, Layout};
+use crate::tempo::TempoReading;
 use worker::Shared;
 
 /// How long [`Capture::start`] waits for the first open attempt. WASAPI can
@@ -160,6 +161,8 @@ pub(crate) struct Controls {
     nudge_centi: AtomicI32,
     /// Set to hand the tempo back to the estimator.
     clear_manual: AtomicBool,
+    /// The preferred tempo octave, as [`TempoReading::to_bits`].
+    tempo_reading: AtomicU8,
     /// A tempo from an outside clock in hundredths of a BPM, 0 for none.
     external_centi: AtomicU32,
     /// A beat in the bar (thousandths) to put the grid at, or `NO_SYNC`.
@@ -178,6 +181,7 @@ impl Controls {
             tap_micros: AtomicU64::new(NO_TAP),
             nudge_centi: AtomicI32::new(0),
             clear_manual: AtomicBool::new(false),
+            tempo_reading: AtomicU8::new(TempoReading::Auto.to_bits()),
             external_centi: AtomicU32::new(0),
             sync_milli: AtomicU32::new(NO_SYNC),
             epoch: Instant::now(),
@@ -188,6 +192,9 @@ impl Controls {
     pub(crate) fn apply(&self, analyzer: &mut Analyzer) {
         analyzer.set_reactivity(f32::from_bits(self.reactivity.load(Ordering::Relaxed)));
         analyzer.set_audio_speed(f32::from_bits(self.audio_speed.load(Ordering::Relaxed)));
+        analyzer.set_tempo_reading(TempoReading::from_bits(
+            self.tempo_reading.load(Ordering::Relaxed),
+        ));
         if self.clear_manual.swap(false, Ordering::AcqRel) {
             analyzer.clear_manual_tempo();
         }
@@ -427,6 +434,19 @@ impl Capture {
                 .sync_milli
                 .store(milli, Ordering::Release);
         }
+    }
+
+    /// The octave of the tempo preferred, as last set.
+    pub fn tempo_reading(&self) -> TempoReading {
+        TempoReading::from_bits(self.shared.controls.tempo_reading.load(Ordering::Relaxed))
+    }
+
+    /// Chooses which octave of the tempo to prefer (P-25).
+    pub fn set_tempo_reading(&self, reading: TempoReading) {
+        self.shared
+            .controls
+            .tempo_reading
+            .store(reading.to_bits(), Ordering::Relaxed);
     }
 
     /// Hands the tempo back to the automatic estimator.

@@ -275,7 +275,7 @@ struct Entry {
 
 /// Every row search finds, in page order. The Shortcuts page's rows are
 /// the commands, matched from [`CommandId::ALL`] instead.
-const INDEX: [Entry; 48] = [
+const INDEX: [Entry; 49] = [
     Entry {
         page: SettingsPage::Output,
         title: OUTPUT_WINDOW,
@@ -367,6 +367,11 @@ const INDEX: [Entry; 48] = [
         page: SettingsPage::Audio,
         title: audio::TEMPO_SOURCE,
         words: "midi clock bpm sequencer mixer",
+    },
+    Entry {
+        page: SettingsPage::Audio,
+        title: audio::TEMPO_READING,
+        words: "octave double half time faster slower 87 174 drum bass",
     },
     Entry {
         page: SettingsPage::Appearance,
