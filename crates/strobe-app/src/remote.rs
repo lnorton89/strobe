@@ -705,6 +705,7 @@ impl Remote {
             }
             Status::DeviceLost(key) => {
                 log::warn!("MIDI: {key} disconnected");
+                self.engine.device_lost(&key);
                 self.activity
                     .note(at, format!("MIDI: {key} disconnected"), String::new(), None);
             }
@@ -1069,6 +1070,33 @@ mod tests {
         assert_eq!(remote.feedback.target(), Some(to), "the answer is used");
         assert!(remote.feedback.note.is_none(), "the note clears");
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lost_device_leaves_its_faders_to_pick_their_controls_up_again() -> Result<()> {
+        use strobe_io::Takeover;
+        let dir = dir("lost-device")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        let mut mapping = strobe_io::Mapping::new(
+            strobe_io::Source::MidiCc {
+                device: Some("pads".to_string()),
+                channel: 1,
+                controller: 7,
+            },
+            strobe_io::Target::control("speed"),
+        );
+        mapping.runtime.pickup.filter(Takeover::Pickup, 0.1, 0.1);
+        assert!(mapping.runtime.pickup.engaged(), "the fader is driving");
+        remote.engine.mappings.push(mapping);
+        remote.status(Status::DeviceLost("pads".to_string()), 0.0);
+        let driving = remote
+            .engine
+            .mappings
+            .iter()
+            .any(|mapping| mapping.runtime.pickup.engaged());
+        std::fs::remove_dir_all(&dir)?;
+        assert!(!driving, "unplugged, it no longer is");
         Ok(())
     }
 

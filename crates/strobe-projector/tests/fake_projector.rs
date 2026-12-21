@@ -26,6 +26,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::Value;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -70,6 +71,9 @@ struct State {
     /// The unit switches itself on once this many `POWR ?` reads have
     /// been answered (someone pressed its remote's button).
     on_after_reads: Option<u32>,
+    /// Take the next power command, tell this NTCONTROL side of the same
+    /// unit, and close without an answer (the network dropped it).
+    lose_answer: Option<Arc<Mutex<bool>>>,
 }
 
 /// A PJLink Class 1 projector on loopback.
@@ -91,6 +95,7 @@ impl FakePjLink {
             violation: false,
             power_commands: 0,
             on_after_reads: None,
+            lose_answer: None,
         }));
         let shared = Arc::clone(&state);
         thread::spawn(move || {
@@ -175,6 +180,10 @@ fn answer_pjlink(stream: TcpStream, state: &Mutex<State>) {
             } else {
                 s.power = if on_off == "1" { '3' } else { '2' };
                 s.busy_until = now + TRANSITION;
+                if let Some(other) = s.lose_answer.take() {
+                    *other.lock().unwrap_or_else(PoisonError::into_inner) = on_off == "1";
+                    return;
+                }
                 "OK".to_string()
             }
         }
@@ -204,6 +213,8 @@ struct FakeNtControl {
     on: Arc<Mutex<bool>>,
     /// Until then, `PON` and `POF` answer `ER401` (warming or cooling).
     busy_until: Arc<Mutex<Option<Instant>>>,
+    /// How many `PON` and `POF` arrived.
+    power_commands: Arc<AtomicU32>,
 }
 
 impl FakeNtControl {
@@ -214,17 +225,21 @@ impl FakeNtControl {
         let busy_until = Arc::new(Mutex::new(None));
         let shared = Arc::clone(&on);
         let busy = Arc::clone(&busy_until);
+        let power_commands = Arc::new(AtomicU32::new(0));
+        let count = Arc::clone(&power_commands);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let on = Arc::clone(&shared);
                 let busy = Arc::clone(&busy);
-                thread::spawn(move || answer_ntcontrol(stream, &on, &busy, password));
+                let count = Arc::clone(&count);
+                thread::spawn(move || answer_ntcontrol(stream, &on, &busy, &count, password));
             }
         });
         Ok(Self {
             port,
             on,
             busy_until,
+            power_commands,
         })
     }
 }
@@ -233,6 +248,7 @@ fn answer_ntcontrol(
     stream: TcpStream,
     on: &Mutex<bool>,
     busy_until: &Mutex<Option<Instant>>,
+    power_commands: &AtomicU32,
     password: &str,
 ) {
     const NONCE: &str = "0b2c13f4";
@@ -250,6 +266,9 @@ fn answer_ntcontrol(
     let reply = match request.strip_prefix(&expected) {
         None => "ERRA".to_string(),
         Some(command) => {
+            if matches!(command, "00PON" | "00POF") {
+                power_commands.fetch_add(1, Ordering::Relaxed);
+            }
             let mut on = on.lock().unwrap_or_else(PoisonError::into_inner);
             let busy = busy_until
                 .lock()
@@ -514,6 +533,33 @@ fn ntcontrol_takes_over_when_pjlink_is_refused() -> Result<()> {
     assert_eq!(status.power, "on", "{status:?}");
     assert_eq!(status.via, Some(Via::NtControl), "{status:?}");
     assert_eq!(status.input, None, "no PJLink fields over NTCONTROL");
+    Ok(())
+}
+
+/// The unit takes `POWR 0` and its answer is lost. The fallback used to send
+/// `POF` as well, to a unit already cooling.
+#[test]
+fn a_power_command_whose_answer_was_lost_is_not_sent_again_over_ntcontrol() -> Result<()> {
+    for on in [true, false] {
+        let fake = FakePjLink::start()?;
+        let nt_fake = FakeNtControl::start("panasonic")?;
+        *nt_fake.on.lock().unwrap_or_else(PoisonError::into_inner) = !on;
+        fake.with(|s| {
+            s.power = if on { '0' } else { '1' };
+            s.lose_answer = Some(Arc::clone(&nt_fake.on));
+        });
+        let unit = fake.unit(PASSWORD).with_ntcontrol(Some(
+            NtControl::new("127.0.0.1", "admin1", "panasonic").with_port(nt_fake.port),
+        ));
+        let result = unit.set_power(on, false)?;
+        assert!(result.sent, "the command did go out: {result:?}");
+        assert_eq!(fake.with(|s| s.power_commands), 1, "once over PJLink");
+        assert_eq!(
+            nt_fake.power_commands.load(Ordering::Relaxed),
+            0,
+            "and not again over NTCONTROL (on: {on})"
+        );
+    }
     Ok(())
 }
 

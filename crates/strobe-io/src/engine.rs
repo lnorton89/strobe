@@ -391,6 +391,28 @@ impl Engine {
 
     // ------------------------------------------------------------ mapping
 
+    /// `device` went away: its faders may be moved before
+    /// they are heard again, so each has to pick its control up anew. A
+    /// fader that was driving at 0.1 and comes back at 0.9 would otherwise
+    /// drag the control there at its first reading.
+    pub fn device_lost(&mut self, device: &str) {
+        for mapping in &mut self.mappings {
+            let theirs = match &mapping.source {
+                Source::MidiCc { device: named, .. }
+                | Source::MidiPitchBend { device: named, .. }
+                | Source::MidiPressure { device: named, .. }
+                | Source::MidiKeyPressure { device: named, .. }
+                | Source::MidiNote { device: named, .. } => {
+                    named.as_deref().is_none_or(|named| named == device)
+                }
+                Source::MidiProgram { .. } | Source::Osc { .. } => false,
+            };
+            if theirs {
+                mapping.runtime.pickup.reset();
+            }
+        }
+    }
+
     /// Macro `id`'s own key went down or up (D228): drives the macro as a
     /// momentary button mapping would, the top of its reach while held and
     /// the bottom when let go, through its glide if it has one. A toggle
@@ -1249,6 +1271,28 @@ mod tests {
             "{}",
             rig.value("speed")?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_fader_moved_while_its_device_was_unplugged_does_not_jump_its_control() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(7, Target::control("speed"));
+        assert_eq!(rig.cc(7, 0), Outcome::Waiting, "far below");
+        assert_eq!(rig.cc(7, 64), Outcome::Applied(1), "crossed: it drives");
+        let held = rig.value("speed")?;
+        // Another device going away changes nothing.
+        rig.engine.device_lost("other");
+        assert_eq!(rig.cc(7, 65), Outcome::Applied(1), "still driving");
+        rig.engine.device_lost("pad");
+        // The cable is back, and the fader was pushed up meanwhile.
+        assert_eq!(rig.cc(7, 120), Outcome::Waiting, "it must pick up again");
+        assert!(
+            (rig.value("speed")? - held).abs() < 0.2,
+            "the control stayed at {held}: {}",
+            rig.value("speed")?
+        );
+        assert_eq!(rig.cc(7, 60), Outcome::Applied(1), "and it can");
         Ok(())
     }
 
