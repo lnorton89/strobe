@@ -1,10 +1,10 @@
 // ============================================================================
 // Module:       strobe_conventions::architecture
 // Description:  The crate graph's rules: which crates may not reach which,
-//               read from `cargo metadata`'s resolved graph, normal edges and
+//               read from `Cargo.lock` and the workspace manifests, normal edges and
 //               dev edges apart.
 //
-// Dependencies: anyhow, serde_json, std::process (cargo metadata);
+// Dependencies: anyhow, serde_json, toml, std::process (cargo metadata);
 //               crate::sources (the workspace root)
 // ============================================================================
 
@@ -16,7 +16,7 @@
 //! nothing reaches down past it or sideways into a neighbour, and a
 //! `Cargo.toml` line is all it takes. Each rule here names a crate, a set of
 //! crates (or third-party packages) it must never depend on, and why. The
-//! check walks `cargo metadata`'s resolved graph from the crate through its
+//! check walks the resolved graph (`Cargo.lock`, with the workspace crates' dev edges told apart by their manifests, D1135) from the crate through its
 //! **normal** dependencies, transitively, so an edge through a third crate
 //! counts too. Dev-dependencies are a separate graph: a renderer test
 //! importing a scene converter is not the renderer depending on it, and the
@@ -162,18 +162,22 @@ pub struct Graph {
 }
 
 impl Graph {
-    /// Reads `cargo metadata --format-version 1 --locked` for the workspace.
+    /// Reads the workspace's graph from `Cargo.lock` and its own manifests.
+    ///
+    /// `cargo metadata` with a resolve downloads every package of the
+    /// lock, the ones for other platforms too, to read their manifests: 55 s
+    /// on a cold cargo home, and it was the longest test on CI (D1135). The
+    /// lock already holds the resolved graph with every feature on, for every
+    /// platform, which is what that call was asked for. What it does not
+    /// say is whether an edge is a dev-dependency, and only the workspace's
+    /// own crates need that: `cargo metadata --no-deps` reads their
+    /// manifests, which are all on disk.
     pub fn load() -> Result<Self> {
+        let root = workspace_root()?;
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let output = Command::new(cargo)
-            .args([
-                "metadata",
-                "--format-version",
-                "1",
-                "--locked",
-                "--all-features",
-            ])
-            .current_dir(workspace_root()?)
+            .args(["metadata", "--format-version", "1", "--locked", "--no-deps"])
+            .current_dir(&root)
             .output()
             .context("failed to run cargo metadata")?;
         if !output.status.success() {
@@ -182,37 +186,110 @@ impl Graph {
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        Self::parse(&serde_json::from_slice(&output.stdout)?)
+        let lock = std::fs::read_to_string(root.join("Cargo.lock"))
+            .context("could not read Cargo.lock")?;
+        Self::parse(
+            &serde_json::from_slice(&output.stdout)?,
+            &toml::from_str(&lock).context("Cargo.lock is not TOML")?,
+        )
     }
 
-    /// Builds the graph from metadata JSON.
-    pub fn parse(metadata: &Value) -> Result<Self> {
+    /// Builds the graph from `cargo metadata --no-deps`'s JSON and the parsed
+    /// `Cargo.lock`.
+    pub fn parse(metadata: &Value, lock: &toml::Value) -> Result<Self> {
         let mut graph = Self::default();
+        // How each workspace crate uses each dependency: as a normal one,
+        // as a dev one, or as both.
+        let mut uses: BTreeMap<String, BTreeMap<String, (bool, bool)>> = BTreeMap::new();
         for package in metadata["packages"].as_array().context("no packages")? {
-            if let (Some(id), Some(name)) = (package["id"].as_str(), package["name"].as_str()) {
-                graph.names.insert(id.to_owned(), name.to_owned());
-            }
-        }
-        for node in metadata["resolve"]["nodes"]
-            .as_array()
-            .context("no resolve graph")?
-        {
-            let id = node["id"]
+            let name = package["name"]
                 .as_str()
-                .context("a node without an id")?
-                .to_owned();
-            for dep in node["deps"].as_array().into_iter().flatten() {
-                let Some(target) = dep["pkg"].as_str() else {
+                .context("a package without a name")?;
+            let mut kinds: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+            for dep in package["dependencies"].as_array().into_iter().flatten() {
+                let Some(dep_name) = dep["name"].as_str() else {
                     continue;
                 };
-                for kind in dep["dep_kinds"].as_array().into_iter().flatten() {
-                    // `null` is a normal dependency; build-dependencies run at
-                    // compile time and are counted with them.
-                    let edges = match kind["kind"].as_str() {
-                        Some("dev") => &mut graph.dev,
-                        Some(_) | None => &mut graph.normal,
-                    };
-                    edges.entry(id.clone()).or_default().push(target.to_owned());
+                // `null` is a normal dependency; build-dependencies run at
+                // compile time and are counted with them.
+                let entry = kinds.entry(dep_name.to_owned()).or_default();
+                if dep["kind"].as_str() == Some("dev") {
+                    entry.0 = true;
+                } else {
+                    entry.1 = true;
+                }
+            }
+            uses.insert(name.to_owned(), kinds);
+        }
+        let packages = lock["package"]
+            .as_array()
+            .context("no packages in Cargo.lock")?;
+        let id_of = |package: &toml::Value| -> Option<String> {
+            Some(format!(
+                "{} {}",
+                package.get("name")?.as_str()?,
+                package.get("version")?.as_str()?
+            ))
+        };
+        let mut by_name: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for package in packages {
+            let (Some(id), Some(name)) = (
+                id_of(package),
+                package.get("name").and_then(toml::Value::as_str),
+            ) else {
+                continue;
+            };
+            graph.names.insert(id.clone(), name.to_owned());
+            by_name.entry(name).or_default().push(id);
+        }
+        for package in packages {
+            let (Some(id), Some(name)) = (
+                id_of(package),
+                package.get("name").and_then(toml::Value::as_str),
+            ) else {
+                continue;
+            };
+            // A workspace crate is the only kind with no `source`.
+            let member_uses = package
+                .get("source")
+                .is_none()
+                .then(|| uses.get(name))
+                .flatten();
+            for dep in package
+                .get("dependencies")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+            {
+                // "name", "name version" or "name version (source)".
+                let mut words = dep.split(' ');
+                let dep_name = words.next().context("an empty dependency")?;
+                let target = match words.next() {
+                    Some(version) => format!("{dep_name} {version}"),
+                    None => by_name
+                        .get(dep_name)
+                        .and_then(|ids| ids.first())
+                        .cloned()
+                        .with_context(|| {
+                            format!("{name} depends on {dep_name}, not in the lock")
+                        })?,
+                };
+                // (dev, normal); a third-party crate's lock entry has no dev
+                // dependencies, and a name the manifests do not list is normal.
+                let (dev, normal) = member_uses
+                    .and_then(|uses| uses.get(dep_name))
+                    .copied()
+                    .unwrap_or((false, true));
+                if dev {
+                    graph
+                        .dev
+                        .entry(id.clone())
+                        .or_default()
+                        .push(target.clone());
+                }
+                if normal {
+                    graph.normal.entry(id.clone()).or_default().push(target);
                 }
             }
         }

@@ -7,7 +7,7 @@
 //               queries, the docs' links and decision numbers, and the crate
 //               graph's layers.
 //
-// Dependencies: anyhow, serde_json (cargo metadata), std::fs (walks every
+// Dependencies: anyhow, serde_json, toml (cargo metadata, Cargo.lock), std::fs (walks every
 //               crate's sources and READMEs at test time)
 // ============================================================================
 
