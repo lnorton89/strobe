@@ -571,7 +571,15 @@ fn pair_as(rig: &Rig, desktop: bool) -> Result<(String, String, Ws)> {
         authenticated["client_id"] == client_id.as_str(),
         "{authenticated}"
     );
-    let state = ws.until("state")?;
+    // The first state can be the bridge's empty one, sent before the fake
+    // app's thread has published its own; the next one carries the scene.
+    let mut state = ws.until("state")?;
+    for _ in 0..50 {
+        if state["current"] == "Aurora" {
+            break;
+        }
+        state = ws.until("state")?;
+    }
     ensure!(state["current"] == "Aurora", "the app's state: {state}");
     Ok((client_id, token, ws))
 }
@@ -2055,12 +2063,40 @@ fn a_paired_client_over_its_rate_is_told_busy_and_stays_connected() -> Result<()
     // the rate and never be told busy.
     let start = std::time::Instant::now();
     for sent in 0..96_u32 {
-        phone.send(&act)?;
+        phone
+            .send(&act)
+            .with_context(|| format!("send {sent} at {:?}\n{}", start.elapsed(), logged()))?;
         let next = start + Duration::from_millis(u64::from(sent + 1) * 1000 / 16);
         std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
     }
     // Still connected: after a pause to refill, a ping is answered, and the
     // replies so far include busy.
+    std::thread::sleep(Duration::from_millis(1200));
+    let seen = until_pong(&mut phone)?;
+    assert!(
+        seen.iter().any(|kind| kind == "error"),
+        "told it is over its rate: {seen:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_paired_client_that_catches_up_after_a_stall_is_busy_not_dropped() -> Result<()> {
+    // A phone whose radio stalls delivers its queued messages at once. Far
+    // more than the burst arrives in a moment, five times over: each time
+    // the phone is told busy and the session stays (L-13, D1138).
+    let rig = rig()?;
+    let (_, _, mut phone) = pair(&rig)?;
+    let act =
+        json!({"type":"act","request_id":"f","act":{"kind":"meta","key":"master","value":0.5}});
+    for round in 0..5_u32 {
+        std::thread::sleep(Duration::from_millis(300));
+        for sent in 0..60_u32 {
+            phone
+                .send(&act)
+                .with_context(|| format!("round {round}, send {sent}\n{}", logged()))?;
+        }
+    }
     std::thread::sleep(Duration::from_millis(1200));
     let seen = until_pong(&mut phone)?;
     assert!(
