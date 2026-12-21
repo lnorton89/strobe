@@ -1223,6 +1223,11 @@ impl Gl {
         self.cached_program_with(vertex, fragment, None)
     }
 
+    /// The program cache, to look binaries up on another thread (D1131).
+    pub fn program_cache(&self) -> Option<crate::progcache::ProgramCache> {
+        self.cache.borrow().clone()
+    }
+
     /// [`Self::cached_program`] with the binary already in hand (the link
     /// helper's host read it when the helper stored it, D1123): the file is
     /// not read here.
@@ -1230,7 +1235,7 @@ impl Gl {
         &self,
         vertex: &str,
         fragment: &str,
-        supplied: Option<crate::progcache::Binary>,
+        supplied: Option<crate::progcache::Preread>,
     ) -> CacheLookup {
         let watch = prime::now();
         let ms = |since: Option<std::time::Instant>| {
@@ -1245,7 +1250,11 @@ impl Gl {
             let retire_ms = ms(watch);
             let key = cache.key(vertex, fragment);
             let hash_ms = ms(watch) - retire_ms;
-            let binary = supplied.or_else(|| cache.load(&key));
+            let binary = match supplied {
+                Some(crate::progcache::Preread::Found(binary)) => Some(binary),
+                Some(crate::progcache::Preread::Absent) => None,
+                None => cache.load(&key),
+            };
             (key, binary, retire_ms, hash_ms)
         };
         let read_ms = ms(watch) - retire_ms - hash_ms;

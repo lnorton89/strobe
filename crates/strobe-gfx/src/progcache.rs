@@ -76,6 +76,17 @@ impl PartialEq for Listing {
 
 impl Eq for Listing {}
 
+/// What a lookup of a program's binary found on a thread that is not the
+/// one that draws (G-15, D1131): the frame thread then neither opens the
+/// file nor looks for one that is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preread {
+    /// The stored binary.
+    Found(Binary),
+    /// No usable file when it was looked for.
+    Absent,
+}
+
 /// A program's binary as the driver gave it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binary {

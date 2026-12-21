@@ -4566,10 +4566,12 @@ impl Running {
         // whole compile (761 ms for one scene on the T480), the control
         // window's too, so the library waits until no scene is playing
         // (G-15, D994).
-        if !prerender::may_step(
-            self.stack.gfx.gl().links_off_thread() || prerender::gate_lifted(),
+        let route = prerender::route(
+            self.stack.gfx.gl().links_off_thread(),
+            prerender::gate_lifted(),
             self.stack.session.is_some(),
-        ) {
+        );
+        if route == prerender::Route::Wait {
             if !self.prerender_waiting {
                 self.prerender_waiting = true;
                 log::info!(
@@ -4602,13 +4604,16 @@ impl Running {
         if let Some(index) = found
             && self.make_current(Surface::Output)
         {
-            if self.stack.gfx.gl().links_off_thread() {
+            if route == prerender::Route::Handover {
                 // Read on a worker, then handed over, not waited for: the
                 // scene is parked by `poll_prerendering` when the driver
                 // is done.
-                let dialect = self.stack.gfx.caps().dialect;
+                let prepare = session::Prepare {
+                    dialect: self.stack.gfx.caps().dialect,
+                    cache: self.stack.gfx.gl().program_cache(),
+                };
                 self.reading = Some(prerender::Reading::spawn(index, dir, move |dir| {
-                    session::SceneRead::read(dir, true, Some(dialect))
+                    session::SceneRead::read(dir, true, Some(prepare))
                 }));
                 return;
             }
@@ -4737,11 +4742,18 @@ impl Running {
         // The programs are looked up and handed to the helper a few at a
         // time, as background jobs like the rest of the preparation (D1123).
         gl.link_in_background(true);
+        let resolving = Instant::now();
         let resolved = match self.stack.prerendering.as_mut() {
             Some(work) => work.pending.resolve(gl, budget),
             None => Ok(true),
         };
         gl.link_in_background(false);
+        if log::log_enabled!(log::Level::Debug) && resolving.elapsed() > Duration::from_micros(50) {
+            log::debug!(
+                "prerender: programs looked up and handed over in {:.1} ms",
+                resolving.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         let mut early = None;
         match resolved {
             Ok(true) => {}

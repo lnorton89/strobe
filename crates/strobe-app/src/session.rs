@@ -217,6 +217,17 @@ fn transition_seed() -> u64 {
 /// A scene's presets by name, and a line for each file that could not be read.
 type ReadPresets = (Vec<(String, Preset)>, Vec<String>);
 
+/// What a worker needs to prepare a scene's programs as well as read its
+/// files: the dialect its text is assembled in and the program cache its
+/// binaries are looked up in (G-15, D1122, D1131).
+#[derive(Debug, Clone)]
+pub struct Prepare {
+    /// The context's dialect.
+    pub dialect: strobe_scene::assemble::Dialect,
+    /// The context's program cache, when it has one.
+    pub cache: Option<strobe_gfx::progcache::ProgramCache>,
+}
+
 /// A scene's files read from disk and parsed, with its presets: everything
 /// [`Session::begin`] needs from the disk, so a prerender can read it on a
 /// worker while the frame thread keeps drawing (G-15, D1122). The frame
@@ -232,6 +243,8 @@ pub struct SceneRead {
     took_ms: f64,
     /// Every pass's fragment text, assembled on the worker too (D1123).
     fragments: Option<Vec<String>>,
+    /// What the program cache held for each of them, looked up here (D1131).
+    binaries: Option<Vec<strobe_gfx::progcache::Preread>>,
     /// Leave the programs' cache lookups to [`PendingSession::resolve`].
     deferred: bool,
 }
@@ -241,22 +254,29 @@ impl SceneRead {
     /// presets too. With a `dialect`, the fragment text of every pass is
     /// assembled here as well (D1123). Reads files and builds text, and
     /// nothing else: any thread may call it.
-    pub fn read(
-        dir: &Path,
-        presets: bool,
-        dialect: Option<strobe_scene::assemble::Dialect>,
-    ) -> Result<Self, LoadError> {
+    pub fn read(dir: &Path, presets: bool, prepare: Option<Prepare>) -> Result<Self, LoadError> {
         let t0 = std::time::Instant::now();
         let scene = SceneFolder::load(dir)?;
         let presets = presets.then(|| preset::load_all(dir));
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let fragments =
-            dialect.and_then(|d| ScenePlayer::prepare_fragments(&scene, d, &Options::default()));
+        let fragments = prepare.as_ref().and_then(|prepare| {
+            ScenePlayer::prepare_fragments(&scene, prepare.dialect, &Options::default())
+        });
+        let binaries = prepare
+            .as_ref()
+            .zip(fragments.as_ref())
+            .and_then(|(prepare, texts)| {
+                prepare
+                    .cache
+                    .as_ref()
+                    .map(|cache| ScenePlayer::prepare_binaries(cache, prepare.dialect, texts))
+            });
         Ok(Self {
             scene,
             presets,
             took_ms: read_ms,
             fragments,
+            binaries,
             deferred: false,
         })
     }
@@ -472,6 +492,7 @@ impl Session {
             presets,
             took_ms: read_ms,
             fragments,
+            binaries,
             deferred,
         } = read;
         let mut controls = ControlBank::new(scene.def.controls.clone())?;
@@ -516,6 +537,7 @@ impl Session {
             &extras,
             Handover {
                 fragments,
+                binaries,
                 deferred,
             },
         )?;

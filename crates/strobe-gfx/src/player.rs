@@ -398,6 +398,27 @@ impl ScenePlayer {
             .then(|| assemble::fragments_per_pass(&scene.def, scene.shader_for(0), dialect, &[]))
     }
 
+    /// What the program cache holds for each of `fragments`, looked up on
+    /// any thread so the frame thread need not read the files (G-15,
+    /// D1131). The keys are the ones `begin_with` would look up.
+    pub fn prepare_binaries(
+        cache: &crate::progcache::ProgramCache,
+        dialect: strobe_scene::assemble::Dialect,
+        fragments: &[String],
+    ) -> Vec<crate::progcache::Preread> {
+        let vertex = assemble::vertex(dialect);
+        fragments
+            .iter()
+            .map(|fragment| {
+                cache
+                    .load(&cache.key(&vertex, fragment))
+                    .map_or(crate::progcache::Preread::Absent, |binary| {
+                        crate::progcache::Preread::Found(binary)
+                    })
+            })
+            .collect()
+    }
+
     /// [`Self::begin`] with what a host prepared ahead (`handover`).
     pub fn begin_with(
         gl: &Gl,
@@ -452,13 +473,20 @@ impl ScenePlayer {
         // One text for every pass of a scene whose passes share a source
         // (D1123): built ahead when the script adds nothing to it, and once
         // here otherwise.
+        let prepared = handover
+            .fragments
+            .filter(|texts| extras.is_empty() && texts.len() == def.passes.len());
+        // What the cache held for those texts is only good for them.
+        let mut binaries = prepared
+            .is_some()
+            .then_some(handover.binaries)
+            .flatten()
+            .filter(|found| found.len() == def.passes.len())
+            .map(Vec::into_iter);
         let shared = (specialise && !per_pass_sources).then(|| {
-            handover
-                .fragments
-                .filter(|texts| extras.is_empty() && texts.len() == def.passes.len())
-                .unwrap_or_else(|| {
-                    assemble::fragments_per_pass(&def, scene.shader_for(0), caps.dialect, extras)
-                })
+            prepared.unwrap_or_else(|| {
+                assemble::fragments_per_pass(&def, scene.shader_for(0), caps.dialect, extras)
+            })
         });
         let mut shared = shared.map(|texts| texts.into_iter());
         for index in 0..def.passes.len() {
@@ -485,13 +513,18 @@ impl ScenePlayer {
             };
             dump_fragment(&def.title, caps.dialect, index, &source);
             let assembled_ms = pass_watch.ms();
+            let preread = if specialise && !per_pass_sources {
+                binaries.as_mut().and_then(Iterator::next)
+            } else {
+                None
+            };
             pass_program.push(started.len());
             let handed = if handover.deferred {
                 // Looked up in the cache and handed over later, a few at a
                 // time (`PendingPlayer::resolve`): each costs the frame
                 // thread 1 to 2 ms, eleven of them one frame (D1123).
                 Started {
-                    build: Build::Waiting,
+                    build: Build::Waiting(preread),
                     store_key: None,
                     source,
                     user_code: scene.shader_for(index).to_string(),
@@ -507,6 +540,7 @@ impl ScenePlayer {
                     scene.shader_for(index).to_string(),
                     scene.file_for(index).to_string(),
                     index,
+                    preread,
                 )?
             };
             // What a pass costs the frame thread to hand over, split (G-15,
@@ -2758,7 +2792,7 @@ impl PendingPlayer {
     fn has_waiting(&self) -> bool {
         self.started
             .iter()
-            .any(|started| matches!(started.build, Build::Waiting))
+            .any(|started| matches!(started.build, Build::Waiting(_)))
     }
 
     /// Looks the programs of a [`Handover::deferred`] build up in the cache
@@ -2774,7 +2808,7 @@ impl PendingPlayer {
         while let Some(at) = self
             .started
             .iter()
-            .position(|started| matches!(started.build, Build::Waiting))
+            .position(|started| matches!(started.build, Build::Waiting(_)))
         {
             let waiting = self.started.remove(at);
             let Started {
@@ -2782,8 +2816,13 @@ impl PendingPlayer {
                 user_code,
                 file,
                 pass,
+                build,
                 ..
             } = waiting;
+            let preread = match build {
+                Build::Waiting(preread) => preread,
+                Build::Cached(_) | Build::Driver { .. } | Build::Helper { .. } => None,
+            };
             let handed = start_program(
                 gl,
                 self.vertex.as_ref(),
@@ -2792,6 +2831,7 @@ impl PendingPlayer {
                 user_code,
                 file,
                 pass,
+                preread,
             )?;
             self.started.insert(at, handed);
             if let Some(budget) = budget
@@ -2847,6 +2887,9 @@ pub struct Handover {
     /// Every pass's fragment text ([`ScenePlayer::prepare_fragments`]); used
     /// when the script adds no uniforms.
     pub fragments: Option<Vec<String>>,
+    /// What the program cache held for each of those texts, looked up with
+    /// them ([`ScenePlayer::prepare_binaries`]); used with them.
+    pub binaries: Option<Vec<crate::progcache::Preread>>,
     /// Leave each program's cache lookup and hand-over to
     /// [`PendingPlayer::resolve`], a few a frame.
     pub deferred: bool,
@@ -2856,7 +2899,7 @@ pub struct Handover {
 enum Build {
     /// Not yet looked up in the cache nor handed to anybody
     /// ([`Handover::deferred`]); [`PendingPlayer::resolve`] does it.
-    Waiting,
+    Waiting(Option<crate::progcache::Preread>),
     /// From the program cache: already linked (G-14).
     Cached(crate::gl::Program),
     /// Handed to the driver on this context, with the fragment stage kept
@@ -2882,7 +2925,7 @@ impl Build {
     /// Whether finishing it will not wait.
     fn finished(&self, gl: &Gl) -> bool {
         match self {
-            Self::Waiting => false,
+            Self::Waiting(_) => false,
             Self::Cached(_) => true,
             Self::Driver { program, .. } => gl.link_finished(program),
             Self::Helper { ticket, .. } => ticket.is_ready(),
@@ -2892,6 +2935,10 @@ impl Build {
 
 /// Hands one pass program to the driver: its fragment shader is compiled
 /// and linked with `vertex`, and nothing waits for either (D555).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one pass program's sources, names and what the cache already held"
+)]
 fn start_program(
     gl: &Gl,
     vertex: Option<&crate::gl::Shader>,
@@ -2900,6 +2947,7 @@ fn start_program(
     user_code: String,
     file: String,
     pass: usize,
+    preread: Option<crate::progcache::Preread>,
 ) -> Result<Started, PlayerError> {
     let refused = |log: String| PlayerError::Program {
         pass,
@@ -2907,7 +2955,7 @@ fn start_program(
     };
     // A stored binary skips the compile; any trouble with it is a miss
     // and the program is built from source as before (G-14).
-    let store_key = match gl.cached_program(vertex_source, &source) {
+    let store_key = match gl.cached_program_with(vertex_source, &source, preread) {
         CacheLookup::Hit(program) => {
             return Ok(Started {
                 build: Build::Cached(program),
@@ -2996,13 +3044,13 @@ fn finish_program(
     };
     let began = Watch::start();
     let how = match &build {
-        Build::Waiting => "never handed over",
+        Build::Waiting(_) => "never handed over",
         Build::Cached(_) => "from the cache",
         Build::Driver { .. } => "linked here",
         Build::Helper { .. } => "from the helper",
     };
     let program = match build {
-        Build::Waiting => {
+        Build::Waiting(_) => {
             return Err(PlayerError::Resource(format!(
                 "pass {pass}'s program was never handed over"
             )));
@@ -3035,7 +3083,11 @@ fn finish_program(
             // failure here is the scene's own.
             let (answer, supplied) = ticket.wait_with_binary();
             let from_helper = match answer {
-                Answer::Stored => match gl.cached_program_with(&vertex_source, &source, supplied) {
+                Answer::Stored => match gl.cached_program_with(
+                    &vertex_source,
+                    &source,
+                    supplied.map(crate::progcache::Preread::Found),
+                ) {
                     CacheLookup::Hit(program) => Some(program),
                     CacheLookup::Miss(_) | CacheLookup::Off => None,
                 },
