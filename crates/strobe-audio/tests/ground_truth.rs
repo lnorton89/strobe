@@ -812,7 +812,7 @@ fn score(track: &Track, run: &Run, lo: f64, hi: f64) -> Score {
     let bar_f4 = f_measure(&bars4, &after(&found));
     let sure: Vec<f64> = starts
         .iter()
-        .filter(|(t, sure)| *sure && in_window(*t))
+        .filter(|(t, sure)| *sure && in_window(*t) && *t >= learned)
         .map(|(t, _)| *t)
         .collect();
     let right = match_times(&bars, &sure).iter().flatten().count();
@@ -1203,7 +1203,7 @@ const ANY: Bound = Bound {
     bars_confident: 0.9,
     beat_lock: f64::MAX,
     bar_lock: f64::MAX,
-    back: 0.5,
+    back: 1e-9,
 };
 
 #[rustfmt::skip]
@@ -1217,7 +1217,7 @@ const BOUNDS: &[Bound] = &[
     Bound { case: "house 124", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     Bound { case: "house 128", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house 128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.94, confident: 0.9, ..ANY },
+    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.97, confident: 0.9, ..ANY },
     Bound { case: "house ramp 120-128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     Bound { case: "house, starts mid-bar", window: "late", f: 0.97, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house, starts mid-bar", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
@@ -1238,18 +1238,18 @@ const BOUNDS: &[Bound] = &[
     // Drum and bass reads at half time, so its bars are eight true beats
     // (barF); barF4 in the table is the same starts against bars of four.
     // The octave is forgiven in the tempo.
-    Bound { case: "dnb 174", window: "late", f: 0.3, tempo: 0.02, bar_f: 0.9, confident: 0.8, ..ANY },
-    Bound { case: "dnb 174 half-time", window: "late", f: 0.6, tempo: 0.02, bar_f: 0.9, confident: 0.9, ..ANY },
+    Bound { case: "dnb 174", window: "late", f: 0.3, tempo: 0.02, bar_f: 0.95, confident: 0.8, ..ANY },
+    Bound { case: "dnb 174 half-time", window: "late", f: 0.6, tempo: 0.02, bar_f: 0.95, confident: 0.9, ..ANY },
     // Syncopated drums: the tempo is right, and the clock's grid is on the
     // beat (gridF in the table), so its bars are too (D1128). The counter
     // `syn_BeatTime` is left as it was, and is not (F column).
-    Bound { case: "hiphop 90 swing", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.9, confident: 0.85, ..ANY },
-    Bound { case: "hiphop 90 + reverb + noise", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.7, confident: 0.7, ..ANY },
+    Bound { case: "hiphop 90 swing", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.94, confident: 0.85, ..ANY },
+    Bound { case: "hiphop 90 + reverb + noise", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.94, confident: 0.7, ..ANY },
     // Structure: the beats come back with the kick, and the bars with them.
     Bound { case: "house 128 breakdown", window: "before", f: 0.98, tempo: 0.01, ..ANY },
-    Bound { case: "house 128 breakdown", window: "after drop", f: 0.98, tempo: 0.01, bar_f: 0.93, confident: 0.9, beat_lock: 2.0, bar_lock: 5.0, ..ANY },
+    Bound { case: "house 128 breakdown", window: "after drop", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, beat_lock: 2.0, bar_lock: 5.0, ..ANY },
     Bound { case: "breakdown + noise 10 dB", window: "after drop", f: 0.95, tempo: 0.01, bar_f: 0.45, confident: 0.35, beat_lock: 3.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "breakdown + reverb 0.5", window: "after drop", f: 0.85, tempo: 0.01, bar_f: 0.75, beat_lock: 2.5, ..ANY },
+    Bound { case: "breakdown + reverb 0.5", window: "after drop", f: 0.85, tempo: 0.01, bar_f: 0.85, beat_lock: 2.5, ..ANY },
     Bound { case: "4-bar breakdown", window: "after drop", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, beat_lock: 2.0, bar_lock: 2.0, ..ANY },
     Bound { case: "1-bar dropout", window: "after drop", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, beat_lock: 2.0, bar_lock: 2.0, ..ANY },
 ];

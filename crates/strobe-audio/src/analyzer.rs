@@ -148,9 +148,9 @@ const CURVED_TIME_GAIN: f32 = 4.0;
 /// the estimate to double time.
 const ONSET_WEIGHTS: [f32; BAND_COUNT] = [0.6, 0.3, 0.1, 0.0];
 
-/// Weights of each band's hit strength in the clock grid's phase: the
-/// tempo's, with the highs counted a little, since hats and shakers mark the
-/// beat where the drums leave it open (D1128).
+/// Weights of each band's hit strength in the clock grid's phase: bass,
+/// mid and mid-high in that order, the highs not at all, since a hat falls
+/// off the beat as often as on it (D1128).
 const CLOCK_ONSET_WEIGHTS: [f32; BAND_COUNT] = [0.5, 0.3, 0.2, 0.0];
 
 /// Seconds between a real onset and its detection.
@@ -542,6 +542,7 @@ impl Analyzer {
     /// until [`Analyzer::clear_manual_tempo`].
     pub fn set_bpm(&mut self, bpm: f32) {
         self.tempo.set_manual(bpm);
+        self.clock_grid.set_outside(true);
     }
 
     /// Puts the beat grid at `beat_in_bar` (0 to 4) of the nearest bar: an
@@ -554,6 +555,7 @@ impl Analyzer {
     /// Hands the tempo back to the automatic estimator.
     pub fn clear_manual_tempo(&mut self) {
         self.tempo.clear_manual();
+        self.clock_grid.set_outside(false);
     }
 
     /// Whether the operator's tempo (tap or nudge) is in force.

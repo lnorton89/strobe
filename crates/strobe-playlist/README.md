@@ -140,6 +140,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   calls `clock.audio_event()` for drops and breakdowns (D226) and song
   changes (D237; heard once a frame by the app's `song` module, D489),
   tested on synthetic audio and not yet on real music (backlog P-01, P-02,
-  M-05).
+  M-05). Its bar lines come from the analyser's own beat grid (D1128): a
+  grid that steps back is waited out, never counted twice.
 - `[shuffle]` supplies the seed for `rand(a, b)` durations and generator
   defaults; it does not reorder authored cues at run time (D73).
