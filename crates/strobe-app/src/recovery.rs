@@ -877,6 +877,10 @@ pub struct Preparing {
     finished: Vec<Finished>,
     /// What the session context says now, so it is written on change only.
     published: Option<String>,
+    /// The scene found stuck while its fence was pending and nothing had
+    /// been reset yet ([`Self::latch_stuck`]): kept until it is cleared, so
+    /// that what the fences read after a reset cannot undo it (D1125).
+    latched: Option<(Job, String)>,
 }
 
 impl Preparing {
@@ -893,6 +897,9 @@ impl Preparing {
     pub fn end(&mut self, job: Job, scene: &str, frame: u64, now: Instant) {
         self.under_way.retain(|(j, s)| !(*j == job && s == scene));
         self.finished.retain(|f| f.scene != scene);
+        if self.latched.as_ref().is_some_and(|(_, name)| name == scene) {
+            self.latched = None;
+        }
         self.finished.push(Finished {
             job,
             scene: scene.to_string(),
@@ -938,6 +945,14 @@ impl Preparing {
     /// never fenced).
     pub fn healthy(&mut self) -> Vec<(String, Duration)> {
         let mut cleared = Vec::new();
+        if let Some((_, scene)) = &self.latched
+            && self
+                .finished
+                .iter()
+                .any(|f| &f.scene == scene && f.work_done)
+        {
+            self.latched = None;
+        }
         self.finished.retain(|f| {
             if f.work_done {
                 let took = f
@@ -1009,6 +1024,7 @@ impl Preparing {
     pub fn clear(&mut self) {
         self.under_way.clear();
         self.finished.clear();
+        self.latched = None;
     }
 
     /// The scene a context lost now is blamed on, and the job it was in.
@@ -1058,10 +1074,23 @@ impl Preparing {
     /// finished everything), and for a scene that was never fenced.
     #[must_use]
     pub fn stuck(&self) -> Option<(Job, &str)> {
+        if let Some((job, scene)) = &self.latched {
+            return Some((*job, scene.as_str()));
+        }
         self.finished
             .iter()
             .find(|f| f.fenced && !f.work_done)
             .map(|f| (f.job, f.scene.as_str()))
+    }
+
+    /// Remembers the scene that is stuck now, if any: the verdict stands
+    /// until that scene's work is read healthy, whatever a fence says after a
+    /// reset. Returns it.
+    pub fn latch_stuck(&mut self) -> Option<(Job, String)> {
+        if self.latched.is_none() {
+            self.latched = self.stuck().map(|(job, scene)| (job, scene.to_string()));
+        }
+        self.latched.clone()
     }
 
     /// [`Self::suspects`] for a loss while a scene is playing: `playing` is
@@ -2247,6 +2276,86 @@ mod tests {
             preparing.work_done(scene);
         }
         assert_eq!(preparing.stuck(), None, "all signalled: nothing is stuck");
+    }
+
+    #[test]
+    fn a_stuck_verdict_survives_fences_that_read_signalled_after_the_reset() {
+        // The T480 (D1125): the hold saw 04's fence pending and said so; then
+        // the TDR came, and a poll before the status read found every fence
+        // signalled, which cleared the evidence. Latched, it stands.
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["04", "01", "05"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 1, at(0, base));
+            preparing.fenced(scene);
+        }
+        assert_eq!(
+            preparing.latch_stuck(),
+            Some((Job::Playlist, "04".to_string())),
+            "latched when first seen"
+        );
+        // After the reset every fence reads signalled (or failed) and is
+        // marked, as the poll did before it read the status.
+        for scene in ["04", "01", "05"] {
+            preparing.work_done(scene);
+        }
+        preparing.unfence("01");
+        assert_eq!(
+            preparing.stuck(),
+            Some((Job::Playlist, "04")),
+            "the latched scene is still the stuck one"
+        );
+        // Without the latch the fences' word would have won.
+        let mut unlatched = Preparing::default();
+        unlatched.begin(Job::Playlist, "04");
+        unlatched.end(Job::Playlist, "04", 1, at(0, base));
+        unlatched.fenced("04");
+        unlatched.work_done("04");
+        assert_eq!(unlatched.stuck(), None, "no latch, nothing stuck");
+        // A healthy read after the scene's fence signalled lets it go; a
+        // scene prepared again is a new fact.
+        preparing.healthy();
+        assert_eq!(preparing.stuck(), None, "cleared by a healthy read");
+        preparing.latch_stuck();
+        preparing.begin(Job::Playlist, "04");
+        preparing.end(Job::Playlist, "04", 9, at(0, base));
+        assert_eq!(
+            preparing.stuck(),
+            None,
+            "re-prepared: the old verdict is gone"
+        );
+    }
+
+    #[test]
+    fn a_scene_alone_at_a_loss_with_its_fence_pending_is_stuck() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "04");
+        preparing.end(Job::Playlist, "04", 12, at(0, base));
+        preparing.fenced("04");
+        assert_eq!(
+            preparing.stuck(),
+            Some((Job::Playlist, "04")),
+            "alone and pending"
+        );
+        let mut culprits = Culprits::default();
+        let blame = culprits.blame_stuck(
+            (Job::Playlist, "04"),
+            None,
+            true,
+            Some(ResetStatus::Unknown),
+        );
+        assert!(
+            matches!(
+                &blame,
+                Blame::Prepared {
+                    quarantined: true,
+                    ..
+                }
+            ),
+            "quarantined with the first-in-queue reason, not left out without blame: {blame:?}"
+        );
     }
 
     #[test]

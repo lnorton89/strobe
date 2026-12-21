@@ -2265,48 +2265,82 @@ impl Running {
             return;
         }
         let mut hung = false;
+        // An injected hang that has ended: the driver now answers every
+        // fence as done and reports the reset after, which is what the T480's
+        // does (D1125).
+        let mut injected_reset: Option<Option<strobe_gfx::gl::ResetStatus>> = None;
         if let Some(hang) = self.hung_gpu.as_ref() {
             if Instant::now() >= hang.until {
-                let status = hang.status;
+                injected_reset = Some(hang.status);
                 self.hung_gpu = None;
                 log::warn!(
                     "{}: the injected GPU hang ends in a reset ({} output frames)",
                     fault::ENV,
                     self.output_frames
                 );
-                self.realize_injected(status);
-                return;
+                if self.prep_fences.is_empty() {
+                    if let Some(status) = injected_reset {
+                        self.realize_injected(status);
+                    }
+                    return;
+                }
+            } else {
+                hung = true;
             }
-            hung = true;
         }
         if self.prep_fences.is_empty() || !self.make_current(Surface::Output) {
             return;
         }
-        let mut finished = false;
+        // What the fences say is not believed until the driver's status has
+        // been read: after a reset a fence reads signalled or failed whatever
+        // it was waiting for, and acting on that first would clear the scene
+        // the GPU was stuck on (D1125).
+        let mut signalled: Vec<(String, strobe_gfx::gl::Fence)> = Vec::new();
+        let mut failed: Vec<(String, strobe_gfx::gl::Fence)> = Vec::new();
         if !hung {
             let gl = self.stack.gfx.gl().clone();
             let fences = std::mem::take(&mut self.prep_fences);
             for (scene, fence) in fences {
-                match gl.fence_status(&fence) {
+                let status = if injected_reset.is_some() {
+                    strobe_gfx::gl::FenceStatus::Signaled
+                } else {
+                    gl.fence_status(&fence)
+                };
+                match status {
                     strobe_gfx::gl::FenceStatus::Pending => self.prep_fences.push((scene, fence)),
-                    strobe_gfx::gl::FenceStatus::Signaled => {
-                        self.preparing.work_done(&scene);
-                        finished = true;
-                    }
-                    strobe_gfx::gl::FenceStatus::Failed => self.preparing.unfence(&scene),
+                    strobe_gfx::gl::FenceStatus::Signaled => signalled.push((scene, fence)),
+                    strobe_gfx::gl::FenceStatus::Failed => failed.push((scene, fence)),
                 }
             }
         }
-        if !finished {
+        if signalled.is_empty() && failed.is_empty() {
+            return;
+        }
+        if let Some(status) = injected_reset {
+            self.prep_fences.extend(signalled);
+            self.prep_fences.extend(failed);
+            self.realize_injected(status);
             return;
         }
         let gl = self.stack.gfx.gl();
         if self.stack.gfx.robust() && gl.has_reset_status() {
             let status = gl.reset_status();
             if status.is_reset() {
+                // Kept, unread: the fences stay as the policy found them.
+                self.prep_fences.extend(signalled);
+                self.prep_fences.extend(failed);
                 self.act_on_reset(Instant::now(), Surface::Output, status);
                 return;
             }
+        }
+        for (scene, _) in &signalled {
+            self.preparing.work_done(scene);
+        }
+        for (scene, _) in &failed {
+            self.preparing.unfence(scene);
+        }
+        if signalled.is_empty() {
+            return;
         }
         let cleared = self.preparing.healthy();
         if !cleared.is_empty() && log::log_enabled!(log::Level::Debug) {
@@ -8850,6 +8884,9 @@ impl Running {
                 show_ready = false;
                 if waited >= SETTLE_WARN && !self.settle_warned {
                     self.settle_warned = true;
+                    // Remembered from here: what the fences say after a
+                    // reset is not evidence (D1125).
+                    self.preparing.latch_stuck();
                     let first = self.prep_fences.first().map_or("?", |(n, _)| n.as_str());
                     log::warn!(
                         "the GPU has not finished {first}'s 1x1 prime after {} ms, and the scenes behind it wait: the first cue is held until it does or the context is reset",
