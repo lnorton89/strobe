@@ -180,7 +180,11 @@ const SETTLE_LIMIT: Duration = Duration::from_millis(4);
 /// The longest the first cue of a show is held back for what was prepared
 /// before it to settle (D1125). A scene still in the queue after that is
 /// really in flight, and the playing scene is counted with it.
-const SETTLE_HOLD: Duration = Duration::from_millis(500);
+const SETTLE_HOLD: Duration = Duration::from_secs(5);
+
+/// How long a prepared scene's fence may stay pending before the hold says
+/// so: a 1x1 prime that long is not slow, it is stuck (D1125).
+const SETTLE_WARN: Duration = Duration::from_millis(500);
 
 /// Minimum time between output frames: a 144 Hz cap.
 const OUTPUT_PERIOD: Duration = Duration::from_micros(6_944);
@@ -577,6 +581,7 @@ impl Stack {
         let ui_made = opening.elapsed();
         // Shown only now: AccessKit's adapter has to see the window first.
         control.window().set_visible(true);
+        let control_visible = opening.elapsed();
         if let Some(fullscreen) = layout.fullscreen.clone() {
             output.window().set_fullscreen(Some(fullscreen));
         }
@@ -602,12 +607,13 @@ impl Stack {
         log::info!(
             "opening the context took {} ms: {} ms the context and output window, {} ms the \
              control window, vsync and the transition and post stages, {} ms egui, {} ms showing \
-             the windows, {} ms the GPU timer",
+             the control window, {} ms the output's fullscreen, {} ms the GPU timer",
             opening.elapsed().as_millis(),
             context_made.as_millis(),
             stages_made.saturating_sub(context_made).as_millis(),
             ui_made.saturating_sub(stages_made).as_millis(),
-            windows_shown.saturating_sub(ui_made).as_millis(),
+            control_visible.saturating_sub(ui_made).as_millis(),
+            windows_shown.saturating_sub(control_visible).as_millis(),
             opening.elapsed().saturating_sub(windows_shown).as_millis(),
         );
         log::info!(
@@ -1217,6 +1223,8 @@ struct Running {
     playing_started: Option<(String, u64)>,
     /// When the first cue was held back to let what was prepared settle.
     settle_since: Option<Instant>,
+    /// The hold has said a prime is stuck.
+    settle_warned: bool,
     /// The output frame count when the show became ready, so a screenshot
     /// counts frames of playback, not of loading.
     ready_frames: Option<u64>,
@@ -1650,6 +1658,7 @@ impl Running {
             last_cue: None,
             playing_started: None,
             settle_since: None,
+            settle_warned: false,
             ready_frames: None,
             last_control_frame: Instant::now(),
             last_control_draw: Instant::now(),
@@ -2069,19 +2078,24 @@ impl Running {
         // A cue that has begun is playing, not being compiled, whatever its
         // precompile left behind (D1125).
         let (_, playing_cue) = self.live_playing_cue();
-        let (suspects, playing_began) = self.preparing.suspects_while_playing(
-            self.output_frames,
-            Instant::now(),
-            playing_cue
-                .as_ref()
-                .map(|(name, began)| (name.as_str(), *began)),
-        );
+        let stuck = self.preparing.stuck();
+        let (suspects, playing_began) = match stuck {
+            Some(one) => (vec![one], false),
+            None => self.preparing.suspects_while_playing(
+                self.output_frames,
+                Instant::now(),
+                playing_cue
+                    .as_ref()
+                    .map(|(name, began)| (name.as_str(), *began)),
+            ),
+        };
         let text = crate::recovery::loss_cause_text(
             &suspects,
             playing_cue
                 .as_ref()
                 .filter(|_| playing_began)
                 .map(|(name, _)| name.as_str()),
+            stuck.is_some(),
         );
         if let Some(text) = text {
             lost = lost.detail("preparing", text);
@@ -2454,10 +2468,21 @@ impl Running {
                 .as_ref()
                 .map(|(name, began)| (name.as_str(), *began)),
         );
-        let suspects: Vec<(Job, String)> = suspects_now
-            .into_iter()
-            .map(|(job, name)| (job, name.to_string()))
-            .collect();
+        // A GPU runs one queue in order: the earliest fence that never
+        // signalled is the work it was stuck on, and the scenes after it
+        // only wait behind it (D1125).
+        let stuck = self
+            .preparing
+            .stuck()
+            .map(|(job, name)| (job, name.to_string()));
+        let playing_began = playing_began && stuck.is_none();
+        let suspects: Vec<(Job, String)> = match &stuck {
+            Some(one) => vec![one.clone()],
+            None => suspects_now
+                .into_iter()
+                .map(|(job, name)| (job, name.to_string()))
+                .collect(),
+        };
         // One suspect is blamed; several blame nobody (D1115).
         let suspect = match suspects.as_slice() {
             [one] => Some(one.clone()),
@@ -2468,14 +2493,22 @@ impl Running {
             .iter()
             .map(|(job, name)| (*job, name.as_str()))
             .collect();
-        let blame = self.culprits.blame_among(
-            &suspect_refs,
-            blame_scene.as_deref(),
-            // A playlist's live cue is the playing scene too: a loss with
-            // nothing prepared before it is its own, and counts (D1125).
-            true,
-            first.cause.reset_status(),
-        );
+        // A playlist's live cue is the playing scene too: a loss with
+        // nothing prepared before it is its own, and counts (D1125).
+        let blame = match suspect_refs.as_slice() {
+            [one] if stuck.is_some() => self.culprits.blame_stuck(
+                *one,
+                blame_scene.as_deref(),
+                true,
+                first.cause.reset_status(),
+            ),
+            _ => self.culprits.blame_among(
+                &suspect_refs,
+                blame_scene.as_deref(),
+                true,
+                first.cause.reset_status(),
+            ),
+        };
         let mut culprit = matches!(blame, Blame::Playing { quarantined: true });
         if playing_began
             && !suspects.is_empty()
@@ -2679,6 +2712,7 @@ impl Running {
             last_cue: None,
             playing_started: None,
             settle_since: None,
+            settle_warned: false,
             ready_frames: None,
             live_stamp: None,
             ..self
@@ -5625,6 +5659,7 @@ impl Running {
         self.last_cue = None;
         self.playing_started = None;
         self.settle_since = None;
+        self.settle_warned = false;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
@@ -5656,6 +5691,7 @@ impl Running {
         self.last_cue = None;
         self.playing_started = None;
         self.settle_since = None;
+        self.settle_warned = false;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
@@ -5675,6 +5711,7 @@ impl Running {
         self.last_cue = None;
         self.playing_started = None;
         self.settle_since = None;
+        self.settle_warned = false;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
@@ -8811,6 +8848,14 @@ impl Running {
                 );
             } else if waited < SETTLE_HOLD {
                 show_ready = false;
+                if waited >= SETTLE_WARN && !self.settle_warned {
+                    self.settle_warned = true;
+                    let first = self.prep_fences.first().map_or("?", |(n, _)| n.as_str());
+                    log::warn!(
+                        "the GPU has not finished {first}'s 1x1 prime after {} ms, and the scenes behind it wait: the first cue is held until it does or the context is reset",
+                        waited.as_millis()
+                    );
+                }
             } else {
                 let names: Vec<&str> = self.prep_fences.iter().map(|(n, _)| n.as_str()).collect();
                 log::warn!(
