@@ -522,8 +522,10 @@ impl Stack {
         palette: &crate::palette::Palette,
         proxy: &EventLoopProxy<UserEvent>,
     ) -> Result<Self, String> {
+        let opening = Instant::now();
         let (mut gfx, output) = WindowedContext::open(event_loop, choice, &layout.output)
             .map_err(|e| format!("Could not start OpenGL.\n{e}"))?;
+        let context_made = opening.elapsed();
         // Before the Gl is shared with a second window or egui; see
         // `strobe_gfx::gl::debug`.
         gldebug::enable(gfx.gl_mut());
@@ -559,6 +561,7 @@ impl Stack {
             .map_err(|e| format!("Could not start the output post stage.\n{e}"))?;
         let fade_post = Post::new(gfx.gl(), gfx.caps(), [16, 16])
             .map_err(|e| format!("Could not start the blackout fade stage.\n{e}"))?;
+        let stages_made = opening.elapsed();
         let ui = UiHost::new(
             event_loop,
             control.window(),
@@ -566,12 +569,14 @@ impl Stack {
             gfx.gl(),
             palette,
         )?;
+        let ui_made = opening.elapsed();
         // Shown only now: AccessKit's adapter has to see the window first.
         control.window().set_visible(true);
         if let Some(fullscreen) = layout.fullscreen.clone() {
             output.window().set_fullscreen(Some(fullscreen));
         }
 
+        let windows_shown = opening.elapsed();
         let refresh = output
             .window()
             .current_monitor()
@@ -586,6 +591,20 @@ impl Stack {
         // to miss (D314).
         perf.set_vsync(vsync);
         perf.set_refresh(refresh);
+        // Where a context's opening goes, so a slow one (the T480 after a
+        // hang: 470 ms between the fonts and the timer) can be told by the
+        // log and not guessed at (D1125).
+        log::info!(
+            "opening the context took {} ms: {} ms the context and output window, {} ms the \
+             control window, vsync and the transition and post stages, {} ms egui, {} ms showing \
+             the windows, {} ms the GPU timer",
+            opening.elapsed().as_millis(),
+            context_made.as_millis(),
+            stages_made.saturating_sub(context_made).as_millis(),
+            ui_made.saturating_sub(stages_made).as_millis(),
+            windows_shown.saturating_sub(ui_made).as_millis(),
+            opening.elapsed().saturating_sub(windows_shown).as_millis(),
+        );
         log::info!(
             "GPU timing {}; frame budget {:.2} ms ({}); adaptive resolution {}",
             if perf.has_timer() {
@@ -667,6 +686,7 @@ impl Stack {
             output,
             gfx,
         } = self;
+        let releasing = Instant::now();
         if !gfx.gl().is_lost() && gfx.make_current(&control).is_err() {
             gfx.gl().mark_lost();
         }
@@ -676,6 +696,7 @@ impl Stack {
             show.finish();
             show
         });
+        let show_finished = releasing.elapsed();
         if gfx.gl().is_lost() {
             drop(show);
             drop(hand_fade);
@@ -720,12 +741,27 @@ impl Stack {
         // A destroyed context that is still current is only destroyed
         // later, and a context on another backend cannot become current
         // while it is (glvnd refuses with EGL_BAD_ACCESS). Not a GL call.
+        let objects_dropped = releasing.elapsed();
         if let Err(error) = gfx.release_current() {
             log::warn!("{error}");
         }
         drop(control);
+        let control_gone = releasing.elapsed();
         drop(output);
+        let output_gone = releasing.elapsed();
         drop(gfx);
+        // Where the time of letting the old context go is spent, so a slow
+        // one is told by the log (D1125).
+        log::info!(
+            "released the old context in {} ms: {} ms the show's resume point, {} ms the GL \
+             objects, {} ms the control window, {} ms the output window, {} ms the context",
+            releasing.elapsed().as_millis(),
+            show_finished.as_millis(),
+            objects_dropped.saturating_sub(show_finished).as_millis(),
+            control_gone.saturating_sub(objects_dropped).as_millis(),
+            output_gone.saturating_sub(control_gone).as_millis(),
+            releasing.elapsed().saturating_sub(output_gone).as_millis()
+        );
     }
 }
 
@@ -1934,6 +1970,8 @@ impl Running {
     /// A swap failure asks the driver for the reset status (the context is
     /// current, so it is safe to) and tells the policy.
     fn present(&mut self, surface: Surface, now: Instant) {
+        // A frame loop stuck in the swap says so, not "rendering" (D1125).
+        strobe_diag::stall::enter(strobe_diag::stall::Phase::Swap);
         let result = {
             let target = match surface {
                 Surface::Output => &self.stack.output,
@@ -9285,6 +9323,9 @@ impl Running {
     /// because Windows sent no paint (D290); everything in it, the egui
     /// pass, the desktop capture, the actions, runs the same either way.
     fn redraw_control(&mut self, unpainted: bool) {
+        // So a stall in the control window's frame is not reported as
+        // "housekeeping" (D1125).
+        strobe_diag::stall::enter(strobe_diag::stall::Phase::ControlRedraw);
         let began = Instant::now();
         self.last_control_frame = began;
         if self.control_minimized() {
