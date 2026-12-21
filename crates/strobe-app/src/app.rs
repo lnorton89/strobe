@@ -177,6 +177,11 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 /// (D1125). A GPU that is not done by then is really still at work.
 const SETTLE_LIMIT: Duration = Duration::from_millis(4);
 
+/// The longest the first cue of a show is held back for what was prepared
+/// before it to settle (D1125). A scene still in the queue after that is
+/// really in flight, and the playing scene is counted with it.
+const SETTLE_HOLD: Duration = Duration::from_millis(500);
+
 /// Minimum time between output frames: a 144 Hz cap.
 const OUTPUT_PERIOD: Duration = Duration::from_micros(6_944);
 /// Time between control-window repaints: 30 Hz.
@@ -1207,6 +1212,11 @@ struct Running {
     targets_sent: String,
     /// The playlist cue that was current last frame, to notice a change.
     last_cue: Option<usize>,
+    /// The scene a playlist's cue is playing and the output frame it began
+    /// drawing at, so a loss after that is its own (D1125).
+    playing_started: Option<(String, u64)>,
+    /// When the first cue was held back to let what was prepared settle.
+    settle_since: Option<Instant>,
     /// The output frame count when the show became ready, so a screenshot
     /// counts frames of playback, not of loading.
     ready_frames: Option<u64>,
@@ -1638,6 +1648,8 @@ impl Running {
             targets_due: 5.0,
             targets_sent: String::new(),
             last_cue: None,
+            playing_started: None,
+            settle_since: None,
             ready_frames: None,
             last_control_frame: Instant::now(),
             last_control_draw: Instant::now(),
@@ -2399,9 +2411,17 @@ impl Running {
         let culprit_at = self.playing;
         // Whom to blame (D1060): the scene being prepared, or just prepared
         // with its GPU work maybe in flight, before the one playing.
-        let suspects: Vec<(Job, String)> = self
-            .preparing
-            .suspects(self.output_frames, started)
+        // The playing cue's scene is not one of them: its preparation ended
+        // before its first draw, and a loss since is its own (D1125).
+        let playing_cue = self
+            .playing_started
+            .as_ref()
+            .filter(|(name, _)| scene.as_deref() == Some(name.as_str()))
+            .map(|(name, began)| (name.as_str(), *began));
+        let (suspects_now, playing_began) =
+            self.preparing
+                .suspects_while_playing(self.output_frames, started, playing_cue);
+        let suspects: Vec<(Job, String)> = suspects_now
             .into_iter()
             .map(|(job, name)| (job, name.to_string()))
             .collect();
@@ -2423,7 +2443,17 @@ impl Running {
             true,
             first.cause.reset_status(),
         );
-        let culprit = matches!(blame, Blame::Playing { quarantined: true });
+        let mut culprit = matches!(blame, Blame::Playing { quarantined: true });
+        if playing_began
+            && !suspects.is_empty()
+            && let Some(name) = scene.as_deref()
+        {
+            // Others are still unresolved, so nobody was blamed above; the
+            // playing scene still lost the context with them, and counts.
+            culprit |= self
+                .culprits
+                .lost_while_playing(name, first.cause.reset_status());
+        }
         if culprit
             && reload_running
             && let Some(name) = scene.as_deref()
@@ -2614,6 +2644,8 @@ impl Running {
             targets_due: 5.0,
             targets_sent: String::new(),
             last_cue: None,
+            playing_started: None,
+            settle_since: None,
             ready_frames: None,
             live_stamp: None,
             ..self
@@ -5338,6 +5370,7 @@ impl Running {
             .and_then(|show| show.cue_scene(live))
             .map(str::to_string)
         {
+            self.playing_started = Some((scene.clone(), self.output_frames));
             self.playing_faults(&scene);
         }
         // The death of a playlist is not any scene's fault, but the next
@@ -5557,6 +5590,8 @@ impl Running {
         let name = show.name().to_string();
         self.stack.show = Some(show);
         self.last_cue = None;
+        self.playing_started = None;
+        self.settle_since = None;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
@@ -5586,6 +5621,8 @@ impl Running {
         );
         self.stack.show = Some(show);
         self.last_cue = None;
+        self.playing_started = None;
+        self.settle_since = None;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
@@ -5603,6 +5640,8 @@ impl Running {
             show.finish();
         }
         self.last_cue = None;
+        self.playing_started = None;
+        self.settle_since = None;
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
@@ -8718,17 +8757,40 @@ impl Running {
 
         let gl = self.stack.gfx.gl().clone();
         let mut change = None;
-        let show_ready = self
+        let mut show_ready = self
             .stack
             .show
             .as_ref()
             .is_some_and(|show| show.phase() == Phase::Ready);
         if show_ready && self.ready_frames.is_none() {
-            // The first cue is about to draw at full size: what was prepared
-            // just before it is settled first, so a hang in this draw is
+            // The first cue is about to draw at full size. It does not
+            // start while what was prepared just before it is still in the
+            // GPU's queue: each frame polls (flushing) until the scenes are
+            // settled, for at most `SETTLE_HOLD`, so a hang in this draw is
             // not shared out among scenes that were done long ago (D1125).
-            self.settle_preparation(surface, true);
-            self.ready_frames = Some(self.output_frames);
+            let since = *self.settle_since.get_or_insert(started);
+            self.settle_preparation(surface, false);
+            let waited = started.saturating_duration_since(since);
+            if self.prep_fences.is_empty() {
+                log::debug!(
+                    "the first cue starts: what was prepared before it settled in {} ms",
+                    waited.as_millis()
+                );
+            } else if waited < SETTLE_HOLD {
+                show_ready = false;
+            } else {
+                let names: Vec<&str> = self.prep_fences.iter().map(|(n, _)| n.as_str()).collect();
+                log::warn!(
+                    "the first cue starts with {} scene(s) still in the GPU's queue after {} ms ({}); a loss from here counts for the playing scene as well",
+                    names.len(),
+                    waited.as_millis(),
+                    names.join(", ")
+                );
+            }
+            if show_ready {
+                self.settle_since = None;
+                self.ready_frames = Some(self.output_frames);
+            }
         } else if !self.prep_fences.is_empty() {
             self.settle_preparation(surface, false);
         }

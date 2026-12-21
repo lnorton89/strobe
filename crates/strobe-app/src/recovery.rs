@@ -973,6 +973,41 @@ impl Preparing {
         found
     }
 
+    /// [`Self::suspects`] for a loss while a scene is playing: `playing` is
+    /// the scene whose cue has begun to draw at full size and the output
+    /// frame it began at. That scene's own preparation ended before its first
+    /// draw, and the work that has been going on since is the draw's, so it
+    /// is not a preparation suspect any more: a loss is the playing scene's
+    /// (the second item is whether it began, so that it is counted even
+    /// when other scenes are still in flight, D1125). A scene prepared again
+    /// after it began (a later entry) stays.
+    #[must_use]
+    pub fn suspects_while_playing(
+        &self,
+        frame: u64,
+        now: Instant,
+        playing: Option<(&str, u64)>,
+    ) -> (Vec<(Job, &str)>, bool) {
+        let mut found = self.suspects(frame, now);
+        let Some((name, began)) = playing else {
+            return (found, false);
+        };
+        found.retain(|(_, scene)| {
+            *scene != name
+                || self.is_under_way_any(scene)
+                || self
+                    .finished
+                    .iter()
+                    .any(|f| f.scene == name && f.frame > began)
+        });
+        (found, true)
+    }
+
+    /// Whether `scene` is under way for any job.
+    fn is_under_way_any(&self, scene: &str) -> bool {
+        self.under_way.iter().any(|(_, s)| s == scene)
+    }
+
     /// The suspect's name when it differs from what the session context
     /// last got, so the context is written when it changes and not every
     /// frame: `Some(None)` clears it.
@@ -2063,6 +2098,68 @@ mod tests {
             Blame::Playing { quarantined: true },
             "and the second one quarantines it, so it is not loaded again"
         );
+    }
+
+    #[test]
+    fn a_cue_that_began_before_any_health_read_is_counted_and_its_reload_is_its_own() {
+        // The T480 sequence (D1125): precompile, cue 1 starts at once, the
+        // loss comes before any health read; the show loads again, and the
+        // reloaded cue 1 is compiled and played again.
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["04", "01", "05"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 1, at(0, base));
+            preparing.fenced(scene);
+        }
+        // Cue 1 began at output frame 2 and nothing has signalled.
+        let (suspects, began) = preparing.suspects_while_playing(3, at(5, base), Some(("04", 2)));
+        let names: Vec<&str> = suspects.iter().map(|(_, name)| *name).collect();
+        assert_eq!(
+            names,
+            ["01", "05"],
+            "the playing scene is not a preparation suspect"
+        );
+        assert!(began, "but it is known to have begun");
+        let mut culprits = Culprits::default();
+        let first = culprits.blame_among(&suspects, Some("04"), true, Some(ResetStatus::Unknown));
+        assert!(
+            matches!(first, Blame::Several { .. }),
+            "the others stay unresolved: {first:?}"
+        );
+        assert!(
+            !culprits.lost_while_playing("04", Some(ResetStatus::Unknown)),
+            "the first loss counts against the playing scene"
+        );
+        // The reload: 04 is compiled for the playlist again, then played.
+        let mut again = Preparing::default();
+        again.begin(Job::Playlist, "04");
+        again.end(Job::Playlist, "04", 10, at(0, base));
+        again.fenced("04");
+        let (left, began) = again.suspects_while_playing(11, at(5, base), Some(("04", 11)));
+        assert!(
+            left.is_empty(),
+            "it is playing, not being compiled: {left:?}"
+        );
+        assert!(began, "playing");
+        assert_eq!(
+            culprits.blame_among(&left, Some("04"), true, Some(ResetStatus::Unknown)),
+            Blame::Playing { quarantined: true },
+            "the second loss is the playing scene's, and quarantines it"
+        );
+    }
+
+    #[test]
+    fn a_scene_prepared_again_after_the_cue_began_is_still_a_suspect() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "04");
+        preparing.end(Job::Playlist, "04", 20, at(0, base));
+        preparing.fenced("04");
+        let (suspects, _) = preparing.suspects_while_playing(21, at(5, base), Some(("04", 5)));
+        assert_eq!(suspects.len(), 1, "prepared after it began: {suspects:?}");
+        let (none, began) = preparing.suspects_while_playing(21, at(5, base), None);
+        assert!(!began && none.len() == 1, "no cue playing, nothing changes");
     }
 
     #[test]
