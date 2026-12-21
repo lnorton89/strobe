@@ -27,8 +27,8 @@
 //!
 //! A **camera** (a request for `camera:<name>`, D528) is a live source, and
 //! so are a Spout sender (`spout:<name>`) and an NDI source (`ndi:<name>`,
-//! D575): its capture thread puts pictures in a [`Mailbox`], and [`Media::poll`] takes
-//! at most one a frame and writes it with `Gl::upload` into **one reused
+//! D575): its capture thread puts pictures in a [`Mailbox`] every player of the
+//! source reads, and [`Media::poll`] reads at most one a frame and writes it with `Gl::upload` into **one reused
 //! texture**, sampled with the slot's `WRAP` and `FILTER`. Only a new
 //! picture size makes a new texture. While it shows, `syn_MediaType` is 3;
 //! while the camera fails it reads black and 0, and the failure is said
@@ -73,8 +73,9 @@ struct Live {
     /// Whether the texture holds a picture to show: false before the first
     /// and while the camera fails.
     showing: bool,
-    /// Whether any picture has come, shown or not.
-    seen: bool,
+    /// The last picture read from the mailbox ([`Mailbox::newest`]); 0 until
+    /// one has come, shown or not.
+    seen: u64,
 }
 
 impl Media {
@@ -104,7 +105,7 @@ impl Media {
                     mailbox,
                     texture: None,
                     showing: false,
-                    seen: false,
+                    seen: 0,
                 }),
                 ..Self::none()
             });
@@ -155,7 +156,7 @@ impl Media {
     /// picture yet and has not failed.
     pub(crate) fn loading(&self) -> bool {
         match &self.live {
-            Some(live) => !live.seen && !live.mailbox.failed(),
+            Some(live) => live.seen == 0 && !live.mailbox.failed(),
             None => self.receiver.is_some(),
         }
     }
@@ -210,12 +211,11 @@ impl Media {
             }
             return;
         }
-        let Some(frame) = live.mailbox.take() else {
+        let Some(frame) = live.mailbox.newest(&mut live.seen) else {
             return;
         };
-        live.seen = true;
         if !read {
-            live.mailbox.give_back(frame.rgba);
+            live.mailbox.give_back(frame);
             return;
         }
         let (width, height) = (frame.width as i32, frame.height as i32);
@@ -251,7 +251,7 @@ impl Media {
                 live.showing = false;
             }
         }
-        live.mailbox.give_back(frame.rgba);
+        live.mailbox.give_back(frame);
     }
 
     /// Waits for the decoder to finish and uploads everything. For tests

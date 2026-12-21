@@ -1377,7 +1377,20 @@ impl ScenePlayer {
     /// scene parked where nothing draws it, whose next use starts from
     /// black anyway (a prerendered library scene, D542). [`Self::restart`]
     /// builds them again, and must be called before the next frame.
+    ///
+    /// Media chosen in place of the scene's own goes too (D1146): kept, a
+    /// parked scene would hold a camera open with nothing showing it, keep
+    /// its own copy of a chosen picture or sequence in video memory for every
+    /// scene parked, and come back showing a choice since withdrawn. The host
+    /// chooses again when it shows the scene ([`Self::choose_media`]).
     pub fn release_targets(&mut self) {
+        if !self.media_is_scenes_own() {
+            // Dropped before the scene's own is asked for: a replacement
+            // waits for its first picture, and nothing polls a parked scene.
+            self.media = Media::none();
+            self.incoming = None;
+            self.choose_media(None);
+        }
         for pass in &mut self.passes {
             pass.targets = Vec::new();
             pass.current = 0;
