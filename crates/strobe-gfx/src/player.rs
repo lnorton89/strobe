@@ -541,6 +541,7 @@ impl ScenePlayer {
                     scene.file_for(index).to_string(),
                     index,
                     preread,
+                    false,
                 )?
             };
             // What a pass costs the frame thread to hand over, split (G-15,
@@ -2792,7 +2793,7 @@ impl PendingPlayer {
     fn has_waiting(&self) -> bool {
         self.started
             .iter()
-            .any(|started| matches!(started.build, Build::Waiting(_)))
+            .any(|started| matches!(started.build, Build::Waiting(_) | Build::Compiled(_)))
     }
 
     /// Looks the programs of a [`Handover::deferred`] build up in the cache
@@ -2821,7 +2822,10 @@ impl PendingPlayer {
             } = waiting;
             let preread = match build {
                 Build::Waiting(preread) => preread,
-                Build::Cached(_) | Build::Driver { .. } | Build::Helper { .. } => None,
+                Build::Cached(_)
+                | Build::Compiled(_)
+                | Build::Driver { .. }
+                | Build::Helper { .. } => None,
             };
             let handed = start_program(
                 gl,
@@ -2832,6 +2836,7 @@ impl PendingPlayer {
                 file,
                 pass,
                 preread,
+                budget.is_some(),
             )?;
             self.started.insert(at, handed);
             if let Some(budget) = budget
@@ -2839,6 +2844,42 @@ impl PendingPlayer {
             {
                 break;
             }
+        }
+        // The links, for the programs whose compile the driver has done.
+        // With no budget a program an earlier budgeted call left compiling is
+        // linked at once, finished or not: the caller waits for the result.
+        let Some(vertex) = self.vertex.as_ref() else {
+            return Ok(!self.has_waiting());
+        };
+        let mut linked = false;
+        for started in &mut self.started {
+            // At least one a call, as for the compiles.
+            if linked
+                && let Some(budget) = budget
+                && watch.ms() >= budget.as_secs_f64() * 1000.0
+            {
+                break;
+            }
+            let Build::Compiled(fragment) = &started.build else {
+                continue;
+            };
+            if budget.is_some() && !gl.shader_finished(fragment) {
+                continue;
+            }
+            let pass = started.pass;
+            let Build::Compiled(fragment) =
+                std::mem::replace(&mut started.build, Build::Waiting(None))
+            else {
+                continue;
+            };
+            let program = gl
+                .start_link(vertex, &fragment)
+                .map_err(|log| PlayerError::Program {
+                    pass,
+                    message: format!("link: {log}"),
+                })?;
+            started.build = Build::Driver { program, fragment };
+            linked = true;
         }
         Ok(!self.has_waiting())
     }
@@ -2902,6 +2943,9 @@ enum Build {
     Waiting(Option<crate::progcache::Preread>),
     /// From the program cache: already linked (G-14).
     Cached(crate::gl::Program),
+    /// The fragment stage is with the driver and the link is not started:
+    /// [`PendingPlayer::resolve`] starts it once the compile is done (D1132).
+    Compiled(crate::gl::Shader),
     /// Handed to the driver on this context, with the fragment stage kept
     /// to read its log (D555).
     Driver {
@@ -2925,7 +2969,7 @@ impl Build {
     /// Whether finishing it will not wait.
     fn finished(&self, gl: &Gl) -> bool {
         match self {
-            Self::Waiting(_) => false,
+            Self::Waiting(_) | Self::Compiled(_) => false,
             Self::Cached(_) => true,
             Self::Driver { program, .. } => gl.link_finished(program),
             Self::Helper { ticket, .. } => ticket.is_ready(),
@@ -2948,6 +2992,7 @@ fn start_program(
     file: String,
     pass: usize,
     preread: Option<crate::progcache::Preread>,
+    defer_link: bool,
 ) -> Result<Started, PlayerError> {
     let refused = |log: String| PlayerError::Program {
         pass,
@@ -2974,8 +3019,17 @@ fn start_program(
             let fragment = gl
                 .start_compile(Stage::Fragment, &source)
                 .map_err(refused)?;
-            let program = gl.start_link(vertex, &fragment).map_err(refused)?;
-            Build::Driver { program, fragment }
+            if defer_link && gl.compiles_in_parallel() {
+                // The link of a program whose compile is still running waits
+                // for it in the driver's call (60 to 97 ms for a big scene on
+                // the RX 580, with the compile itself returning in 1 ms);
+                // linked after the compile is done it takes a few
+                // (D1132). `PendingPlayer::resolve` links it then.
+                Build::Compiled(fragment)
+            } else {
+                let program = gl.start_link(vertex, &fragment).map_err(refused)?;
+                Build::Driver { program, fragment }
+            }
         }
         // A helper that is gone answers with a ticket that is lost at once,
         // and the program is built on this thread in `finish`. Without a
@@ -3044,13 +3098,13 @@ fn finish_program(
     };
     let began = Watch::start();
     let how = match &build {
-        Build::Waiting(_) => "never handed over",
+        Build::Waiting(_) | Build::Compiled(_) => "never handed over",
         Build::Cached(_) => "from the cache",
         Build::Driver { .. } => "linked here",
         Build::Helper { .. } => "from the helper",
     };
     let program = match build {
-        Build::Waiting(_) => {
+        Build::Waiting(_) | Build::Compiled(_) => {
             return Err(PlayerError::Resource(format!(
                 "pass {pass}'s program was never handed over"
             )));

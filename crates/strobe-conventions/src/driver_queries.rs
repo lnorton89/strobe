@@ -70,11 +70,16 @@ const SELF: &str = "crates/strobe-conventions/";
 /// The leaves allowed to query the driver without counting: `(file, fn,
 /// why)`. Each is part of how a frame avoids waiting, or runs before a
 /// `Gl` exists.
-pub const EXEMPT: [(&str, &str, &str); 5] = [
+pub const EXEMPT: [(&str, &str, &str); 6] = [
     (
         "crates/strobe-gfx/src/gl/mod.rs",
         "program_completion",
         "a parallel compile's completion, polled so a loading scene's link is never waited on (D555)",
+    ),
+    (
+        "crates/strobe-gfx/src/gl/mod.rs",
+        "shader_completion",
+        "a parallel compile's completion, polled so the link is started only once the compile is done (D1132)",
     ),
     (
         "crates/strobe-gfx/src/gl/mod.rs",

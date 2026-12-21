@@ -1362,6 +1362,19 @@ impl Gl {
         !self.parallel || self.program_completion(program.raw)
     }
 
+    /// Whether the driver has finished compiling `shader` (always true off a
+    /// parallel-compile driver). Not counted, like [`Self::link_finished`].
+    pub fn shader_finished(&self, shader: &Shader) -> bool {
+        !self.parallel || self.shader_completion(shader.raw)
+    }
+
+    fn shader_completion(&self, shader: glow::Shader) -> bool {
+        // SAFETY: current-context invariant; only called when the context
+        // reported parallel shader compile, which defines
+        // GL_COMPLETION_STATUS_KHR for shaders.
+        unsafe { self.raw.get_shader_completion_status(shader) }
+    }
+
     fn program_completion(&self, program: glow::Program) -> bool {
         // SAFETY: current-context invariant; only called when the context
         // reported parallel shader compile, which defines
