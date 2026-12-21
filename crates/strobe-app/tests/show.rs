@@ -26,9 +26,13 @@ use std::path::PathBuf;
 use strobe_app::audio::AudioInput;
 use strobe_app::library::{Entry, Library};
 use strobe_app::session::Session;
+use strobe_app::show::changeover::{self, Host};
+use strobe_app::show::resume::ResumeWriter;
 use strobe_app::show::{Env, Phase, Show, Step};
 use strobe_gfx::{Api, Caps, Compositor, Headless, Mouse};
-use strobe_playlist::{Command, Cue, DurationSpec, Playlist, SceneRef, Section, TransitionSpec};
+use strobe_playlist::{
+    Command, Cue, DurationSpec, Playlist, ResumePoint, SceneRef, Section, TransitionSpec,
+};
 
 const SIZE: [i32; 2] = [32, 18];
 const BOTH: [Api; 2] = [Api::DesktopCore33, Api::Gles30];
@@ -173,7 +177,13 @@ impl<'a> Rig<'a> {
     }
 
     fn centre_of_output(&self, show: &Show) -> Result<[u8; 3]> {
-        let (pixels, [w, h]) = if show.composited() {
+        self.centre_of(show.composited())
+    }
+
+    /// The middle pixel of what the output holds: the compositor's picture,
+    /// or the active scene's own.
+    fn centre_of(&self, composited: bool) -> Result<[u8; 3]> {
+        let (pixels, [w, h]) = if composited {
             (self.compositor.read_output(), self.compositor.size())
         } else {
             let session = self
@@ -2274,6 +2284,170 @@ fn a_staged_playlist_compiles_behind_the_old_show_whose_picture_stays_up_until_i
             "{api:?}: the swap compiled nothing, the work was done behind the old show"
         );
         incoming.finish();
+    }
+    Ok(())
+}
+
+/// The swap's host over two real shows and a real output: a frame is drawn
+/// and the middle pixel read after every step of `changeover::commit`, as a
+/// frame of the app's loop could land between any two calls.
+struct Swap<'r, 'g> {
+    rig: &'r mut Rig<'g>,
+    old: Option<Show>,
+    new: Option<Show>,
+    started: bool,
+    pictures: Vec<(&'static str, Result<[u8; 3]>)>,
+}
+
+impl Swap<'_, '_> {
+    fn look(&mut self, step: &'static str) {
+        let composited = if self.started {
+            if let Some(new) = self.new.as_mut() {
+                self.rig.frame(new);
+            }
+            self.new.as_ref().is_some_and(Show::composited)
+        } else {
+            if let Some(old) = self.old.as_mut() {
+                self.rig.frame(old);
+            }
+            self.old.as_ref().is_some_and(Show::composited)
+        };
+        let picture = self.rig.centre_of(composited);
+        self.pictures.push((step, picture));
+    }
+}
+
+impl Host for Swap<'_, '_> {
+    fn end_old_show(&mut self) {
+        if let Some(mut old) = self.old.take() {
+            old.finish();
+        }
+        self.look("end old show");
+    }
+    fn resume_point(&self) -> Option<ResumePoint> {
+        None
+    }
+    fn load_resume_controls(&mut self, _resume: &Option<ResumePoint>) {
+        self.look("load resume controls");
+    }
+    fn resume_writer(&self) -> Option<ResumeWriter> {
+        None
+    }
+    fn adopt_playlist_file(&mut self, _path: &std::path::Path) {
+        self.look("adopt file");
+    }
+    fn no_scene(&mut self) {
+        self.look("no scene");
+    }
+    fn install(&mut self, show: Show) {
+        self.new = Some(show);
+        self.look("install");
+    }
+    fn reset_show_state(&mut self) {
+        self.look("reset show state");
+    }
+    fn cancel_loading(&mut self) {
+        self.look("cancel loading");
+    }
+    fn start_now(&mut self, resume: Option<ResumePoint>, writer: Option<ResumeWriter>) {
+        if let Some(new) = self.new.as_mut() {
+            new.start_now(resume, writer, &mut self.rig.env());
+        }
+        self.started = true;
+        self.look("start now");
+    }
+    fn announce(&mut self, _name: &str) {
+        self.look("announce");
+    }
+}
+
+#[test]
+fn a_staged_playlist_is_swapped_in_by_commit_without_a_black_frame() -> Result<()> {
+    // U-17: `changeover::commit`, the sequence `App::commit_incoming` runs,
+    // over two real shows. The old show's picture is red; a frame is drawn
+    // and read after every call; the picture is red until the call that
+    // starts the new show and green after it, and never anything else.
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let old_library = library_of(&format!("swap-old-{api:?}"), &[("red", "{}", RED_SHADER)])?;
+        let new_library = library_of(
+            &format!("swap-new-{api:?}"),
+            &[("green", "{}", GREEN_SHADER)],
+        )?;
+        let mut rig = Rig::new(&headless)?;
+        let mut old = Show::new(
+            None,
+            single_cue_playlist("old", "red"),
+            &old_library.library,
+            None,
+            None,
+        );
+        rig.load(&mut old)?;
+        for _ in 0..10 {
+            rig.frame(&mut old);
+        }
+        let mut incoming = Show::new(
+            None,
+            single_cue_playlist("new", "green"),
+            &new_library.library,
+            None,
+            None,
+        );
+        incoming.hold_start();
+        rig.load(&mut incoming)?;
+        assert!(incoming.compiled(), "{api:?}: the staged show is compiled");
+        let compiles = rig.gl.shader_compiles();
+
+        let mut swap = Swap {
+            rig: &mut rig,
+            old: Some(old),
+            new: None,
+            started: false,
+            pictures: Vec::new(),
+        };
+        changeover::commit(&mut swap, incoming, std::path::Path::new("new.synplaylist"));
+        // Frames of the new show after the swap, as the loop goes on.
+        for _ in 0..5 {
+            swap.look("a frame after");
+        }
+        let pictures = std::mem::take(&mut swap.pictures);
+        if let Some(mut new) = swap.new.take() {
+            new.finish();
+        }
+        let red = [255, 0, 0];
+        let green = [0, 255, 0];
+        let mut started = false;
+        let mut seen_green = false;
+        for (step, picture) in pictures {
+            let picture = picture?;
+            started |= step == "start now";
+            let ok = if started {
+                is_colour(picture, green) || is_colour(picture, red)
+            } else {
+                is_colour(picture, red)
+            };
+            assert!(
+                ok,
+                "{api:?}: after {step:?} the output shows {picture:?} (a black or early frame)"
+            );
+            if started && !seen_green {
+                seen_green = is_colour(picture, green);
+            }
+            if seen_green {
+                assert!(
+                    is_colour(picture, green),
+                    "{api:?}: once the new show shows, it stays: {step:?} gave {picture:?}"
+                );
+            }
+        }
+        assert!(seen_green, "{api:?}: the new show's picture arrived");
+        assert_eq!(
+            rig.gl.shader_compiles(),
+            compiles,
+            "{api:?}: the swap compiled nothing"
+        );
     }
     Ok(())
 }

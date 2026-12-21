@@ -14,6 +14,11 @@
 //! draws, clears or presents, so the output keeps the old show's last picture
 //! until the new show's first frame, which is the new show's and not black.
 //!
+//! What a test here can show is the order. What the audience would see is
+//! checked on real pixels, with this very sequence driven over two real
+//! shows, by `a_staged_playlist_is_swapped_in_by_commit_without_a_black_frame`
+//! in `tests/show.rs`.
+//!
 //! [`commit`] is that sequence. [`Host`] is what it asks of the app, one call
 //! per step, so [`crate::app::App`]'s `commit_incoming` is a thin call and a
 //! test holds the order in a fake host.
@@ -74,62 +79,40 @@ mod tests {
     use super::*;
     use crate::library::Library;
     use anyhow::Result;
+    use std::cell::RefCell;
     use std::path::PathBuf;
     use strobe_playlist::{Cue, Playlist, SceneRef, Section};
 
-    /// What the output shows.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Picture {
-        /// The old show's last frame.
-        Old,
-        /// The new show's first frame.
-        New,
-        /// Nothing: a cleared frame the audience would see.
-        Black,
-    }
-
-    /// A host that models the output and lets a frame land after every step,
-    /// as one would between two calls if the swap were ever split.
+    /// A host that records each call, including the ones that only read.
     struct Fake {
-        events: Vec<&'static str>,
-        /// The picture the output holds; a frame with no started show keeps it.
-        picture: Picture,
-        frames: Vec<Picture>,
+        events: RefCell<Vec<&'static str>>,
         old: Option<Show>,
         installed: Option<Show>,
-        started: bool,
         staged_behind: bool,
-        resume: Option<ResumePoint>,
         forgot_cues: bool,
     }
 
     impl Fake {
         fn new(old: Show) -> Self {
             Self {
-                events: Vec::new(),
-                picture: Picture::Old,
-                frames: Vec::new(),
+                events: RefCell::new(Vec::new()),
                 old: Some(old),
                 installed: None,
-                started: false,
                 staged_behind: true,
-                resume: None,
                 forgot_cues: false,
             }
         }
 
-        /// A frame of the output. A show that has started draws its own; with
-        /// none, or one not yet started, the output keeps what it had.
-        fn frame(&mut self) {
-            if self.started {
-                self.picture = Picture::New;
-            }
-            self.frames.push(self.picture);
+        fn note(&self, event: &'static str) {
+            self.events.borrow_mut().push(event);
         }
 
-        fn step(&mut self, name: &'static str) {
-            self.events.push(name);
-            self.frame();
+        fn events(&self) -> Vec<&'static str> {
+            self.events.borrow().clone()
+        }
+
+        fn position(&self, event: &str) -> Option<usize> {
+            self.events.borrow().iter().position(|seen| *seen == event)
         }
     }
 
@@ -140,39 +123,40 @@ mod tests {
                 old.finish();
             }
             self.forgot_cues = true;
-            self.step("end old show");
+            self.note("end old show");
         }
         fn resume_point(&self) -> Option<ResumePoint> {
-            self.resume
+            self.note("resume point");
+            None
         }
         fn load_resume_controls(&mut self, _resume: &Option<ResumePoint>) {
-            self.step("load resume controls");
+            self.note("load resume controls");
         }
         fn resume_writer(&self) -> Option<ResumeWriter> {
+            self.note("resume writer");
             None
         }
         fn adopt_playlist_file(&mut self, _path: &Path) {
-            self.step("adopt file");
+            self.note("adopt file");
         }
         fn no_scene(&mut self) {
-            self.step("no scene");
+            self.note("no scene");
         }
         fn install(&mut self, show: Show) {
             self.installed = Some(show);
-            self.step("install");
+            self.note("install");
         }
         fn reset_show_state(&mut self) {
-            self.step("reset show state");
+            self.note("reset show state");
         }
         fn cancel_loading(&mut self) {
-            self.step("cancel loading");
+            self.note("cancel loading");
         }
         fn start_now(&mut self, _resume: Option<ResumePoint>, _writer: Option<ResumeWriter>) {
-            self.started = self.installed.is_some();
-            self.step("start now");
+            self.note("start now");
         }
         fn announce(&mut self, _name: &str) {
-            self.step("announce");
+            self.note("announce");
         }
     }
 
@@ -196,10 +180,12 @@ mod tests {
         let mut host = Fake::new(show_named("old"));
         commit(&mut host, show_named("new"), Path::new("new.synplaylist"));
         assert_eq!(
-            host.events,
+            host.events(),
             [
                 "end old show",
+                "resume point",
                 "load resume controls",
+                "resume writer",
                 "adopt file",
                 "no scene",
                 "install",
@@ -225,45 +211,24 @@ mod tests {
     }
 
     #[test]
-    fn the_old_picture_stays_until_the_new_show_starts_and_no_frame_is_black() -> Result<()> {
+    fn nothing_of_the_new_show_is_set_before_the_old_one_ends_and_it_starts_last() -> Result<()> {
         let mut host = Fake::new(show_named("old"));
-        host.frame();
         commit(&mut host, show_named("new"), Path::new("new.synplaylist"));
-        host.frame();
-        let first_new = host
-            .frames
-            .iter()
-            .position(|picture| *picture == Picture::New)
-            .ok_or_else(|| anyhow::anyhow!("the new show never drew"))?;
-        let started_at = host
-            .events
-            .iter()
-            .position(|event| *event == "start now")
-            .ok_or_else(|| anyhow::anyhow!("the new show never started"))?;
-        // One frame came before the swap, and one after each step.
+        let at = |event: &str| host.position(event);
+        assert!(
+            at("end old show") < at("install"),
+            "the new show is installed only after the old one is gone: {:?}",
+            host.events()
+        );
+        assert!(
+            at("install") < at("start now"),
+            "and started only once installed: {:?}",
+            host.events()
+        );
         assert_eq!(
-            first_new,
-            started_at + 1,
-            "the new show's picture appears at the step that starts it and not before"
-        );
-        assert!(
-            host.frames[..first_new]
-                .iter()
-                .all(|picture| *picture == Picture::Old),
-            "until then the output holds the old show's last picture: {:?}",
-            host.frames
-        );
-        assert!(
-            host.frames[first_new..]
-                .iter()
-                .all(|picture| *picture == Picture::New),
-            "and from then on the new show's: {:?}",
-            host.frames
-        );
-        assert!(
-            !host.frames.contains(&Picture::Black),
-            "no frame between them is black: {:?}",
-            host.frames
+            host.events().last().copied(),
+            Some("announce"),
+            "the announcement is the last thing"
         );
         Ok(())
     }
@@ -274,15 +239,13 @@ mod tests {
         // resumes from what the file then holds, so the read comes second.
         let mut host = Fake::new(show_named("old"));
         commit(&mut host, show_named("new"), Path::new("new.synplaylist"));
-        let end = host.events.iter().position(|e| *e == "end old show");
-        let load = host
-            .events
-            .iter()
-            .position(|e| *e == "load resume controls");
+        let end = host.position("end old show");
+        let read = host.position("resume point");
+        let load = host.position("load resume controls");
         assert!(
-            end < load,
-            "the old show ends (and saves) before the resume point is used: {:?}",
-            host.events
+            end.is_some() && end < read && read < load,
+            "the old show ends (and saves) before the resume point is read, and the controls follow it: {:?}",
+            host.events()
         );
         Ok(())
     }
