@@ -122,7 +122,7 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 
 ## Scene library
 
-`scenes/` holds twenty-eight original scenes, tagged:
+`scenes/` holds twenty-nine original scenes, tagged:
 - **Benchmark tiers:** ten span five tiers of GPU load, from a gradient,
   through feedback, Voronoi, domain warping, reaction-diffusion and bloom, to
   a raymarched cathedral and volumetric clouds.
@@ -150,10 +150,14 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 - **`28-paper-theatre`** is a toy theatre of layered cut card (soft shadows,
   paper fibre, parallax); a drop folds the set flat and pops up forest, city,
   sea or desert.
+- **`29-cymatic-macro`** is water shaken into a standing wave and seen from a
+  hair above it: black glossy ridges whose edges split light into rainbows,
+  one sharp band and soft spectral bokeh either side, and a droplet crown on
+  the splash button.
 
 ![Twelve of Strobe's own scenes, rendered by strobe-bench](images/hero-scenes.jpg)
 
-*Twelve of the 28 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
+*Twelve of the 29 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
 
 ![The scene library](images/contact-sheet.png)
 

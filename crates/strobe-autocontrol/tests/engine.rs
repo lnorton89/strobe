@@ -494,7 +494,7 @@ fn every_shadertoy_fixture_gets_controls_in_both_dialects_or_a_documented_reason
 /// How many tests share the library: one test held every scene, ran for
 /// about three minutes on CI's llvmpipe and set the Linux job's length on
 /// its own (D854). Shards run in parallel under nextest.
-const LIBRARY_SHARDS: usize = 14;
+const LIBRARY_SHARDS: usize = 15;
 
 /// The most library scenes one shard may hold. Three or four of the heavy
 /// ones together run into nextest's five minute limit on CI, which reads as
@@ -569,6 +569,11 @@ fn library_scenes_shard_12_get_controls_in_both_dialects() -> Result<()> {
 #[test]
 fn library_scenes_shard_13_get_controls_in_both_dialects() -> Result<()> {
     library_shard(13)
+}
+
+#[test]
+fn library_scenes_shard_14_get_controls_in_both_dialects() -> Result<()> {
+    library_shard(14)
 }
 
 #[test]
