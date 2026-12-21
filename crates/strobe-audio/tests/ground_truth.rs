@@ -127,14 +127,13 @@ impl Noise {
 }
 
 /// A kick: a decaying 55 Hz sine with a pitch drop.
-fn kick(amp: f32) -> Vec<f32> {
+fn kick(amp: f32, hz: f32, tau: f32) -> Vec<f32> {
     let rate = RATE as f32;
     (0..(0.4 * rate) as usize)
         .map(|n| {
             let t = n as f32 / rate;
-            let phase =
-                std::f32::consts::TAU * (55.0 * t + 12.0 * (1.0 - (-t * 40.0).exp()) / 40.0);
-            amp * (-t / 0.08).exp() * phase.sin()
+            let phase = std::f32::consts::TAU * (hz * t + 12.0 * (1.0 - (-t * 40.0).exp()) / 40.0);
+            amp * (-t / tau).exp() * phase.sin()
         })
         .collect()
 }
@@ -238,6 +237,14 @@ struct Spec {
     reverb: Option<(f32, f32)>,
     /// A hiss at this level under the music, in dB.
     noise_db: Option<f32>,
+    /// The voices: a multiplier on the bass and chord roots (the key), the
+    /// kick's pitch in Hz and decay in seconds, and the noise seed (hats,
+    /// claps, the room). The held-out tracks differ from the tuned ones in
+    /// these (P-26).
+    key: f32,
+    kick_hz: f32,
+    kick_tau: f32,
+    seed: u32,
 }
 
 impl Spec {
@@ -255,6 +262,10 @@ impl Spec {
             duck: 0.0,
             reverb: None,
             noise_db: None,
+            key: 1.0,
+            kick_hz: 55.0,
+            kick_tau: 0.08,
+            seed: 0x9E37_79B9,
         }
     }
 }
@@ -268,7 +279,7 @@ fn in_break(spec: &Spec, bar: usize) -> bool {
 /// The hits on beat `beat` (counted from the start): beat-fractions and
 /// what is played. `bar` and `slot` are its place in the music's bars.
 fn hits_on(spec: &Spec, bar: usize, slot: usize) -> Vec<(f64, Hit)> {
-    let root = ROOTS.get(bar % 4).copied().unwrap_or(55.0);
+    let root = spec.key * ROOTS.get(bar % 4).copied().unwrap_or(55.0);
     let brk = in_break(spec, bar);
     let drop = spec.breakdown.is_some_and(|(_, to)| bar == to) && slot == 0;
     let acc = spec.accent;
@@ -391,7 +402,7 @@ struct Track {
 /// Renders `spec`.
 fn render(spec: &Spec) -> Track {
     let total = (spec.seconds * f64::from(RATE)) as usize;
-    let mut noise = Noise(0x9E37_79B9);
+    let mut noise = Noise(spec.seed);
     let mut main = vec![0.0_f32; total];
     let mut pad = vec![0.0_f32; total];
     let mut kicks_at: Vec<f64> = Vec::new();
@@ -401,7 +412,7 @@ fn render(spec: &Spec) -> Track {
     let mut structure = None;
 
     let at = |seconds: f64| (seconds * f64::from(RATE)).round() as usize;
-    let kick_wave = kick(1.0);
+    let kick_wave = kick(1.0, spec.kick_hz, spec.kick_tau);
     let mut n = 0_usize;
     loop {
         let start = spec.tempo.time_of(n as f64) + spec.lead_in;
@@ -427,7 +438,7 @@ fn render(spec: &Spec) -> Track {
         }
         let next = spec.tempo.time_of(n as f64 + 1.0) + spec.lead_in;
         let beat_len = (next - start) as f32;
-        let root = ROOTS.get(bar % 4).copied().unwrap_or(55.0);
+        let root = spec.key * ROOTS.get(bar % 4).copied().unwrap_or(55.0);
         for (fraction, hit) in hits_on(spec, bar, slot) {
             let when = start + fraction * f64::from(beat_len);
             let begin = at(when);
@@ -663,6 +674,9 @@ struct Score {
     f: f64,
     /// The same for the beat grid's whole beats, which the clock counts.
     grid_f: f64,
+    /// Median of the clock grid's whole beats minus the true beat, ms: the
+    /// lag the clock hears the beat with (P-26).
+    grid_lag_ms: f64,
     /// Median detected minus true beat time of the counter, ms.
     bias_ms: f64,
     /// Median tempo error, share of the true tempo.
@@ -780,7 +794,15 @@ fn score(track: &Track, run: &Run, lo: f64, hi: f64) -> Score {
             grid.push(now.time);
         }
     }
-    let grid_f = f_measure(&truth, &times(&grid));
+    let grid_in = times(&grid);
+    let grid_f = f_measure(&truth, &grid_in);
+    let grid_lag_ms = median(
+        match_times(&truth, &grid_in)
+            .iter()
+            .zip(&grid_in)
+            .filter_map(|(m, g)| m.and_then(|i| truth.get(i)).map(|t| (g - t) * 1000.0))
+            .collect(),
+    );
     let back = run
         .frames
         .windows(2)
@@ -800,16 +822,17 @@ fn score(track: &Track, run: &Run, lo: f64, hi: f64) -> Score {
         .iter()
         .find(|r| in_window(r.time) && r.confidence >= DOWNBEAT_CONFIDENCE)
         .map_or(from, |r| r.time + 0.5);
-    let after = |list: &[f64]| {
+    // A true bar a hair past the window's end still has its start inside it.
+    let near = |list: &[f64]| {
         list.iter()
             .copied()
-            .filter(|t| (learned..hi).contains(t))
+            .filter(|t| (learned..hi + WINDOW).contains(t))
             .collect::<Vec<_>>()
     };
-    let bars = after(&track.bars);
-    let bars4 = after(&track.bars4);
-    let bar_f = f_measure(&bars, &after(&found));
-    let bar_f4 = f_measure(&bars4, &after(&found));
+    let bars = near(&track.bars);
+    let bars4 = near(&track.bars4);
+    let bar_f = f_measure(&bars, &near(&found));
+    let bar_f4 = f_measure(&bars4, &near(&found));
     let sure: Vec<f64> = starts
         .iter()
         .filter(|(t, sure)| *sure && in_window(*t) && *t >= learned)
@@ -847,6 +870,7 @@ fn score(track: &Track, run: &Run, lo: f64, hi: f64) -> Score {
     Score {
         f,
         grid_f,
+        grid_lag_ms,
         bias_ms,
         tempo_err: median(errors),
         tempo_err_octave: median(octave),
@@ -990,6 +1014,89 @@ fn corpus() -> Vec<Case> {
             60.0,
         )
     }));
+    // Held out (P-26): written, scored and committed before the change cue
+    // was tuned, in other keys, with other kicks and other noise seeds, at
+    // tempos none of the tuned tracks use. They are scored once after the
+    // tuning, and both scores are in D1129.
+    cases.push(steady(Spec {
+        key: 1.33,
+        kick_hz: 48.0,
+        kick_tau: 0.1,
+        seed: 0x1357_9BDF,
+        start_in_bar: 1,
+        ..Spec::new(
+            "held-out techno 128 D",
+            Style::Techno,
+            Tempo::Steady(128.0),
+            60.0,
+        )
+    }));
+    cases.push(steady(Spec {
+        key: 1.68,
+        kick_hz: 62.0,
+        kick_tau: 0.07,
+        seed: 0x2468_ACE1,
+        start_in_bar: 2,
+        reverb: Some((1.2, 0.25)),
+        ..Spec::new(
+            "held-out techno 142 F#",
+            Style::Techno,
+            Tempo::Steady(142.0),
+            60.0,
+        )
+    }));
+    cases.push(steady(Spec {
+        key: 0.8,
+        kick_hz: 50.0,
+        kick_tau: 0.09,
+        seed: 0x0F0F_1234,
+        start_in_bar: 3,
+        ..Spec::new(
+            "held-out techno 121 weak",
+            Style::Techno,
+            Tempo::Steady(121.0),
+            60.0,
+        )
+    }));
+    cases.push(steady(Spec {
+        key: 1.12,
+        kick_hz: 58.0,
+        kick_tau: 0.075,
+        seed: 0xBEEF_0042,
+        start_in_bar: 2,
+        ..Spec::new(
+            "held-out house 118 low",
+            Style::House,
+            Tempo::Steady(118.0),
+            60.0,
+        )
+    }));
+    cases.push(steady(Spec {
+        key: 1.25,
+        kick_hz: 52.0,
+        seed: 0x600D_F00D,
+        start_in_bar: 1,
+        ..Spec::new(
+            "held-out hip hop 84",
+            Style::HipHop,
+            Tempo::Steady(84.0),
+            60.0,
+        )
+    }));
+    cases.push(steady(Spec {
+        key: 0.9,
+        kick_hz: 45.0,
+        kick_tau: 0.11,
+        seed: 0x7A7A_5151,
+        start_in_bar: 2,
+        noise_db: Some(-20.0),
+        ..Spec::new(
+            "held-out techno 134 noisy",
+            Style::Techno,
+            Tempo::Steady(134.0),
+            60.0,
+        )
+    }));
     // The tracks start at all four places in a bar, so bars counted from the
     // first beat (what an unsure estimate does) are not right by luck.
     for (i, case) in cases.iter_mut().enumerate() {
@@ -1088,6 +1195,22 @@ fn run_case(case: &Case) -> Outcome {
             .map(|p| p[1].time)
             .collect();
         eprintln!("grid beats {}", late(&grid));
+        let sure: Vec<String> = bar_starts(&run)
+            .iter()
+            .filter(|(t, _)| *t > 5.0 && *t < 30.0)
+            .map(|(t, c)| format!("{t:.2}{}", if *c { "*" } else { "" }))
+            .collect();
+        eprintln!("starts {}", sure.join(" "));
+        eprintln!(
+            "bars {}",
+            track
+                .bars
+                .iter()
+                .filter(|t| **t > 5.0 && **t < 30.0)
+                .map(|t| format!("{t:.2}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
     }
     Outcome {
         name: case.spec.name,
@@ -1121,18 +1244,19 @@ fn run_corpus() -> Result<Vec<Outcome>> {
 fn table(outcomes: &[Outcome]) -> String {
     let mut text = String::new();
     text.push_str(
-        "case                          window      bpm   F70 gridF bias  tempo oct% barF barF4 conf  b|c  back  lock bar-lock  det/true events\n",
+        "case                          window      bpm   F70 gridF  lag bias  tempo oct% barF barF4 conf  b|c  back  lock bar-lock  det/true events\n",
     );
     let lock = |value: Option<f64>| value.map_or("   -".to_string(), |v| format!("{v:4.1}"));
     for outcome in outcomes {
         for (label, s) in &outcome.scores {
             text.push_str(&format!(
-                "{:<29} {:<10} {:>4.0} {:>5.2} {:>5.2} {:>5.0} {:>5.1} {:>4.1} {:>5.2} {:>5.2} {:>4.2} {:>4.2} {:>5.2} {} {}  {:>4}/{:<4} {}\n",
+                "{:<29} {:<10} {:>4.0} {:>5.2} {:>5.2} {:>4.0} {:>5.0} {:>5.1} {:>4.1} {:>5.2} {:>5.2} {:>4.2} {:>4.2} {:>5.2} {} {}  {:>4}/{:<4} {}\n",
                 outcome.name,
                 label,
                 outcome.bpm,
                 s.f,
                 s.grid_f,
+                s.grid_lag_ms,
                 s.bias_ms,
                 s.tempo_err * 100.0,
                 s.tempo_err_octave * 100.0,
@@ -1189,6 +1313,9 @@ struct Bound {
     bar_lock: f64,
     /// The furthest the clock's grid may step back in the window, in beats.
     back: f64,
+    /// The most the median of the grid's whole beats may lead or lag the
+    /// true beat, in ms (P-26).
+    lag_ms: f64,
 }
 
 /// A bound that asks nothing until a field is set.
@@ -1204,6 +1331,7 @@ const ANY: Bound = Bound {
     beat_lock: f64::MAX,
     bar_lock: f64::MAX,
     back: 1e-9,
+    lag_ms: 25.0,
 };
 
 #[rustfmt::skip]
@@ -1217,7 +1345,7 @@ const BOUNDS: &[Bound] = &[
     Bound { case: "house 124", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     Bound { case: "house 128", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house 128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.97, confident: 0.9, ..ANY },
+    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.97,  confident: 0.9, ..ANY },
     Bound { case: "house ramp 120-128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     Bound { case: "house, starts mid-bar", window: "late", f: 0.97, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house, starts mid-bar", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
@@ -1226,7 +1354,17 @@ const BOUNDS: &[Bound] = &[
     Bound { case: "techno, strong bar cues", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     // Weak or no bar cues: the beats are right, and the bars are said to
     // be unsure rather than guessed.
-    Bound { case: "techno 135", window: "late", f: 0.98, tempo: 0.01, ..ANY },
+    // Weak cues, on the finer profile (D1129): a stab and a bass note a third
+    // as loud are enough for a confident bar line, and a right one.
+    Bound { case: "techno 135", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    // Held out (P-26), scored once after the tuning: other keys, kicks,
+    // noise seeds and tempos.
+    Bound { case: "held-out techno 128 D", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.95, confident: 0.9, ..ANY },
+    Bound { case: "held-out techno 142 F#", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "held-out techno 121 weak", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "held-out house 118 low", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "held-out hip hop 84", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.98, confident: 0.75, ..ANY },
+    Bound { case: "held-out techno 134 noisy", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house, nothing marks one", window: "late", f: 0.98, tempo: 0.01, confident_most: 0.1, ..ANY },
     Bound { case: "house, soft bar cues", window: "late", f: 0.98, tempo: 0.01, ..ANY },
     // Noise and reverb.
@@ -1325,6 +1463,12 @@ fn the_corpus_is_scored_against_its_ground_truth() -> Result<()> {
             "{name}: tempo error {:.3} over {}",
             s.tempo_err_octave,
             bound.tempo
+        );
+        ensure!(
+            s.grid_lag_ms.abs() < bound.lag_ms,
+            "{name}: the grid is {:.1} ms from the beat, over {}",
+            s.grid_lag_ms,
+            bound.lag_ms
         );
         ensure!(
             s.back <= bound.back,

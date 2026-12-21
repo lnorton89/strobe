@@ -56,6 +56,14 @@ const SWITCH_LEAD: f32 = 0.2;
 /// The most the grid slides, per beat that goes by.
 const SLEW: f64 = 0.4;
 
+/// How far ahead of the learned beat the clock reads the grid, in seconds.
+/// The grid's whole beats sit where the energy gathers, which is where the
+/// onsets were detected, a few frames after they sounded; reading the
+/// position this far on puts the median whole beat on the kick, within 25 ms
+/// on every corpus case (D1129). It is applied to the published position
+/// only: the downbeat estimate keeps to the learned one.
+const LEAD_SECONDS: f64 = 0.01;
+
 /// Beats a tap is kept for.
 const HOLD_BEATS: f64 = 32.0;
 
@@ -78,6 +86,10 @@ pub(crate) struct ClockGrid {
     outside: bool,
     /// Whether that clock has said where the beat is.
     phased: bool,
+    /// How far ahead of the learned beat the published position runs, in
+    /// beats: [`LEAD_SECONDS`] at the tempo, never reduced (the position
+    /// does not run back).
+    lead: f64,
 }
 
 impl Default for ClockGrid {
@@ -91,14 +103,20 @@ impl Default for ClockGrid {
             hold: 0.0,
             outside: false,
             phased: false,
+            lead: 0.0,
         }
     }
 }
 
 impl ClockGrid {
-    /// The grid's position in beats.
+    /// The grid's learned position in beats.
     pub(crate) fn beats(&self) -> f64 {
         self.raw + self.offset
+    }
+
+    /// The position the clock reads: the learned one a little ahead.
+    pub(crate) fn published(&self) -> f64 {
+        self.beats() + self.lead
     }
 
     /// Forgets the learned energy; the next to gather corrects the phase
@@ -144,6 +162,9 @@ impl ClockGrid {
     pub(crate) fn advance(&mut self, dt: f32, bpm: f32) {
         let beats = f64::from(dt.max(0.0)) * f64::from(bpm) / 60.0;
         self.raw += beats;
+        if dt > 0.0 {
+            self.lead = self.lead.max(LEAD_SECONDS * f64::from(bpm) / 60.0);
+        }
         self.hold = (self.hold - beats).max(0.0);
         if self.held() {
             return;

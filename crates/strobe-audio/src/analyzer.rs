@@ -143,6 +143,10 @@ const HIT_TIME_BOOST: f32 = 2.0;
 /// time, and at half level an eighth of that.
 const CURVED_TIME_GAIN: f32 = 4.0;
 
+/// The fine profile's lowest and highest frequency, in Hz (D1129).
+const FINE_LOW_HZ: f32 = 45.0;
+const FINE_HIGH_HZ: f32 = 3000.0;
+
 /// Weights of each band's hit strength in the tempo envelope. Bass leads;
 /// highs are left out so a hat pattern at 8th or 16th notes does not pull
 /// the estimate to double time.
@@ -235,6 +239,10 @@ pub struct Analyzer {
     fft_scratch: Vec<Complex<f32>>,
     /// This hop's magnitudes.
     magnitude: Vec<f32>,
+    /// The fine profile of the latest hop (D1129), and the FFT bin each of
+    /// its groups starts at.
+    fine: [f32; BANDS],
+    fine_edges: [usize; BANDS + 1],
     /// This hop's magnitudes under a Blackman window, as the browser's
     /// `AnalyserNode` takes them, for the Shadertoy slice (R26).
     blackman: Vec<f32>,
@@ -371,6 +379,8 @@ impl Analyzer {
             fft,
             window,
             magnitude: vec![0.0; bins],
+            fine: [0.0; BANDS],
+            fine_edges: fine_edges(sample_rate),
             blackman: vec![0.0; bins],
             previous_magnitude: vec![0.0; bins],
             wave: vec![0.0; WAVE_LEN],
@@ -441,6 +451,7 @@ impl Analyzer {
         self.sample_rate = sample_rate;
         self.hop_dt = HOP as f32 / sample_rate;
         self.bands = BandLayout::new(sample_rate, FFT_LEN);
+        self.fine_edges = fine_edges(sample_rate);
         self.history.fill(0.0);
         self.written = 0;
         self.hop_end = 0;
@@ -650,6 +661,13 @@ impl Analyzer {
         }
         blackman_from_hann(&self.fft_out, &mut self.blackman);
 
+        for (bin, level) in self.fine.iter_mut().enumerate() {
+            let lo = self.fine_edges.get(bin).copied().unwrap_or(0);
+            let hi = self.fine_edges.get(bin + 1).copied().unwrap_or(lo);
+            let group = self.magnitude.get(lo..hi).unwrap_or(&[]);
+            let power: f32 = group.iter().map(|m| m * m).sum();
+            *level = (power / group.len().max(1) as f32).sqrt();
+        }
         let reading = self
             .bands
             .measure(&self.magnitude, &self.previous_magnitude);
@@ -727,9 +745,7 @@ impl Analyzer {
                 f64::from(self.hop_dt * self.bpm / 60.0),
                 f64::from(CLOCK_LATENCY * self.bpm / 60.0),
             );
-            let bands: [f32; BANDS] = std::array::from_fn(|band| {
-                self.pending.level.get(band + 1).copied().unwrap_or(0.0)
-            });
+            let bands = self.fine;
             self.downbeat
                 .observe(self.clock_grid.beats() + f64::from(ahead), rms[1], bands);
         }
@@ -875,7 +891,7 @@ impl Analyzer {
         } else {
             self.pending.energy
         };
-        self.frame.grid_beats = self.clock_grid.beats();
+        self.frame.grid_beats = self.clock_grid.published();
         self.frame.downbeat = self
             .downbeat
             .estimate()
@@ -1041,6 +1057,45 @@ mod tests {
             (h - 1.0).abs() < 1e-3 && (b - 1.0).abs() < 1e-3,
             "both read 1.0 at the peak: hann {h}, blackman {b}"
         );
+        Ok(())
+    }
+}
+
+/// Where each of the fine profile's groups starts in the FFT, for a sample
+/// rate: log-spaced from [`FINE_LOW_HZ`] to [`FINE_HIGH_HZ`], each at least
+/// one bin wide.
+fn fine_edges(rate: f32) -> [usize; BANDS + 1] {
+    let bin_hz = rate / FFT_LEN as f32;
+    let mut edges = [0_usize; BANDS + 1];
+    let mut previous = 0_usize;
+    for (i, edge) in edges.iter_mut().enumerate() {
+        let hz = FINE_LOW_HZ * (FINE_HIGH_HZ / FINE_LOW_HZ).powf(i as f32 / BANDS as f32);
+        let bin = ((hz / bin_hz).round() as usize).max(previous + usize::from(i > 0));
+        *edge = bin.min(FFT_LEN / 2);
+        previous = *edge;
+    }
+    edges
+}
+
+#[cfg(test)]
+mod fine_edge_tests {
+    use super::*;
+    use anyhow::{Result, ensure};
+
+    #[test]
+    fn the_fine_groups_are_ordered_non_empty_and_inside_the_fft() -> Result<()> {
+        for rate in [8_000.0_f32, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {
+            let edges = fine_edges(rate);
+            for pair in edges.windows(2) {
+                let [lo, hi] = pair else { continue };
+                ensure!(hi > lo, "{rate} Hz: a group of {lo}..{hi} is empty");
+            }
+            let last = edges.last().copied().unwrap_or(0);
+            ensure!(
+                last <= FFT_LEN / 2,
+                "{rate} Hz: ends at {last}, past the FFT"
+            );
+        }
         Ok(())
     }
 }
