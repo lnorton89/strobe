@@ -1321,6 +1321,19 @@ mod tests {
         }
     }
 
+    /// Whether the helper was ended, waited for until `within`. A failed
+    /// answer is given to what waits and the helper is killed in the same
+    /// pass of the manager's thread, in that order (nothing depends on it:
+    /// what waits builds on its own thread and a replacement starts after
+    /// both), so a test that reads the flag at once can win the race.
+    fn ended(rig: &Rig, within: Duration) -> bool {
+        let began = Instant::now();
+        while !rig.killed.load(Ordering::SeqCst) && began.elapsed() < within {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        rig.killed.load(Ordering::SeqCst)
+    }
+
     fn answer(ticket: Ticket) -> Answer {
         let began = Instant::now();
         while !ticket.is_ready() {
@@ -1567,7 +1580,7 @@ mod tests {
             "no help"
         );
         assert!(!host.available(), "the identity differs: off");
-        assert!(rig.killed.load(Ordering::SeqCst), "and it is ended");
+        assert!(ended(&rig, Duration::from_secs(5)), "and it is ended");
         Ok(())
     }
 
@@ -1656,7 +1669,7 @@ mod tests {
             "in bounded time, not the ticket's own limit"
         );
         assert!(
-            rig.killed.load(Ordering::SeqCst),
+            ended(&rig, Duration::from_secs(5)),
             "the silent helper is ended"
         );
         Ok(())
@@ -1677,7 +1690,7 @@ mod tests {
             "the manager is not stuck in the write"
         );
         assert!(
-            rig.killed.load(Ordering::SeqCst),
+            ended(&rig, Duration::from_secs(5)),
             "the deaf helper is ended"
         );
         assert_eq!(
@@ -1742,7 +1755,7 @@ mod tests {
         );
         assert!(host.available(), "and no death was counted");
         assert!(
-            rig.killed.load(Ordering::SeqCst),
+            ended(&rig, Duration::from_secs(5)),
             "the abandoned link was cut short"
         );
         // Releases the stand-in's wait so its thread ends.
