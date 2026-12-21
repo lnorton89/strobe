@@ -207,6 +207,11 @@ describe("the address after an edit", () => {
     expect(addressAfterEdit("/play/", "#s=abc")).toBe("/play/");
     expect(addressAfterEdit("/play/", "")).toBeUndefined();
   });
+
+  it("leaves a library scene's address too, and no other query", () => {
+    expect(addressAfterEdit("/play/", "", "?scene=02-plasma-pulse")).toBe("/play/");
+    expect(addressAfterEdit("/play/", "", "?code=abc")).toBeUndefined();
+  });
 });
 
 describe("overtaken work", () => {

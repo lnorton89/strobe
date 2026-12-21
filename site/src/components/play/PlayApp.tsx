@@ -181,6 +181,13 @@ function store(scene: Scene) {
   }
 }
 
+/** Makes the address stop naming a scene, so a reload brings the autosaved one. */
+function leaveNamedAddress() {
+  const { pathname, hash, search } = window.location;
+  const away = addressAfterEdit(pathname, hash, search);
+  if (away !== undefined) history.replaceState(null, "", away);
+}
+
 const BUTTON =
   "inline-flex items-center gap-1.5 border border-hairline-strong px-2.5 py-1.5 font-mono text-[11px] uppercase tracking-[0.1em] text-bright transition-colors hover:border-accent hover:text-accent-text disabled:opacity-40";
 const SELECT =
@@ -247,6 +254,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const compiledAlready = useRef<Scene | null>(null);
 
   const live = useRef<LiveAudio | null>(null);
+  /** Which audio choice is newest: a microphone opened for an older one is closed. */
+  const audioChoices = useRef(makeLatest());
   const worker = useRef<Worker | null>(null);
   /** Which compile is newest: a slow one finding it has been overtaken stops. */
   const compiles = useRef(makeLatest());
@@ -451,12 +460,19 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
 
   // Compile a newly opened scene at once, an edit after a pause.
   const opened = useRef<Scene | null>(null);
+  /** The scene this effect last saw, so only a changed one is an edit. */
+  const seen = useRef<Scene | null>(null);
   useEffect(() => {
     if (!scene) return;
     if (fromAddress.current !== scene) {
       fromAddress.current = null;
       store(scene);
+      // Every way of changing the scene ends here (typing, a file, a picture,
+      // a preset, generated controls, the name), and none of them may be
+      // lost to an address that still names the original.
+      if (seen.current !== null && seen.current !== scene) leaveNamedAddress();
     }
+    seen.current = scene;
     // An edit stops a run: what it measured is no longer the scene.
     const run = generating.current;
     if (run && !sameSources(scene, run.snapshot)) {
@@ -662,12 +678,19 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const chooseAudio = useCallback(async (mode: AudioMode, file?: File) => {
     const made = engine.current;
     if (!made) return;
+    const mine = audioChoices.current.begin();
     live.current?.stop();
     live.current = null;
     try {
       if (mode === "mic" || mode === "file") {
         const opened = mode === "mic" ? await openMicrophone() : file ? await openFile(file) : null;
         if (!opened) return;
+        // The permission prompt can stay up while another source is chosen;
+        // what it then opens is nobody's, and only this can close it.
+        if (!audioChoices.current.isCurrent(mine)) {
+          opened.stop();
+          return;
+        }
         live.current = opened;
         made.setSampleRate(opened.sampleRate);
         made.setAudioSource("live");
@@ -676,13 +699,20 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       }
       setAudioMode(mode);
     } catch (caught) {
+      if (!audioChoices.current.isCurrent(mine)) return;
       made.setAudioSource("synthetic");
       setAudioMode("synthetic");
       setNotice(`Audio: ${String(caught)}`);
     }
   }, []);
 
-  useEffect(() => () => live.current?.stop(), []);
+  useEffect(() => {
+    const choices = audioChoices.current;
+    return () => {
+      choices.begin();
+      live.current?.stop();
+    };
+  }, []);
 
   /* ---- scene actions ---------------------------------------------------- */
 
@@ -786,6 +816,9 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
     stopGenerate();
     // A preset's picture behind syn_Media belonged to the scene before.
     engine.current?.forgetMedia();
+    // Nor do the last scene's slider positions belong to a control of the
+    // same name in this one.
+    engine.current?.forgetControls();
     setGenerate(null);
     opened.current = null;
     clock.current.time = 0;
@@ -793,10 +826,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
     setConsoleLines([]);
     setActive("main.glsl");
     setScene(next);
-    // The address stops naming a shared scene once another is opened.
-    if (window.location.hash || sharedIdFromPath(window.location.pathname)) {
-      history.replaceState(null, "", "/play/");
-    }
+    // The address stops naming a scene once another is opened.
+    leaveNamedAddress();
   }, [stopGenerate]);
 
   /** Runs the scene that was held back, on the visitor's say (W-07). */
@@ -816,10 +847,6 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   }, [open]);
 
   const edit = useCallback((file: string, text: string) => {
-    // Local edits win over the address: a reload must not bring the shared
-    // scene back over what this browser autosaved.
-    const away = addressAfterEdit(window.location.pathname, window.location.hash);
-    if (away !== undefined) history.replaceState(null, "", away);
     setScene((old) => (old ? { ...old, files: { ...old.files, [file]: text } } : old));
   }, []);
 
@@ -849,7 +876,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
     try {
       // The frame on screen now becomes the link's picture (D565).
       url = await uploadShare(carried, cardFromCanvas(canvas.current));
-      history.replaceState(null, "", new URL(url).pathname);
+      // Edited meanwhile, the page is no longer what the link holds.
+      if (sceneRef.current === scene) history.replaceState(null, "", new URL(url).pathname);
     } catch (caught) {
       // A link opens only a scene within the share limits (W-05), so one over
       // them gets no link that could not be opened.
@@ -865,7 +893,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       const fragment = await encodeShare(carried);
       url = `${window.location.origin}/play/#${fragment}`;
       problem = String(caught).replace(/^Error: /, "");
-      history.replaceState(null, "", `/play/#${fragment}`);
+      if (sceneRef.current === scene) history.replaceState(null, "", `/play/#${fragment}`);
     }
     const copied = await navigator.clipboard.writeText(url).then(
       () => true,

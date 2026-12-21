@@ -288,12 +288,14 @@ export function sharedIdFromPath(pathname: string): string | undefined {
 
 /**
  * Where the address should go once the scene on screen is edited, or
- * undefined when it already names no shared scene. A reload reads the shared
- * id (or fragment) before local storage, so an address that kept naming the
- * original would bring it back over the edits the page autosaved.
+ * undefined when it already names no scene. A reload reads the shared id, the
+ * fragment and the library's `?scene=` before local storage, so an address
+ * that kept naming the original would bring it back over the edits the page
+ * autosaved.
  */
-export function addressAfterEdit(pathname: string, hash: string): string | undefined {
-  return hash || sharedIdFromPath(pathname) ? "/play/" : undefined;
+export function addressAfterEdit(pathname: string, hash: string, search = ""): string | undefined {
+  const named = hash || sharedIdFromPath(pathname) || new URLSearchParams(search).has("scene");
+  return named ? "/play/" : undefined;
 }
 
 /**

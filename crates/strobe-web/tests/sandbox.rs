@@ -1623,6 +1623,45 @@ fn a_presets_media_channel_shows_the_pages_picture_as_the_app_shows_the_file() -
     Ok(())
 }
 
+#[test]
+fn a_different_scene_starts_at_its_own_defaults_and_an_edit_keeps_them() -> Result<()> {
+    let Some(headless) = headless()? else {
+        return Ok(());
+    };
+    let shader = "vec4 renderMain() { return vec4(level, 0.0, 0.0, 1.0); }";
+    let other = "vec4 renderMain() { return vec4(level, 1.0, 0.0, 1.0); }";
+    let broken = "vec4 renderMain() { return nope; }";
+    let mut sandbox = Sandbox::new(headless.gl().clone(), SIZE, 48_000);
+    let load = |sandbox: &mut Sandbox, title: &str, shader: &str| {
+        sandbox
+            .load(
+                title,
+                files(&[("main.glsl", shader), ("scene.json", SOLID)]),
+                no_assets,
+                Vec::new(),
+            )
+            .map_err(|e| anyhow!(e))
+    };
+    load(&mut sandbox, "one", shader)?;
+    assert!(sandbox.set_control("level", &[1.0]), "moved");
+    load(&mut sandbox, "one", other)?;
+    draw(&mut sandbox, 0);
+    assert_eq!(centre_red(&sandbox), Some(255), "an edit keeps the slider");
+
+    // Another scene that declares the same control. Its first compile fails,
+    // which must not make the fixed one an edit of the old scene.
+    sandbox.forget_controls();
+    assert!(load(&mut sandbox, "two", broken).is_err(), "broken");
+    load(&mut sandbox, "two", shader)?;
+    draw(&mut sandbox, 1);
+    assert_eq!(
+        centre_red(&sandbox),
+        Some(128),
+        "the new scene opens at its own default"
+    );
+    Ok(())
+}
+
 /// A scene whose picture shows a smoothed slider mid-ease, a speed control's
 /// position and a bang counter's count, the state a lost context must not
 /// lose (D842).

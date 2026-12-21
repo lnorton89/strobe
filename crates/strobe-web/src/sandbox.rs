@@ -279,6 +279,9 @@ pub struct Sandbox {
     /// The picture a preset's media channel put behind `syn_Media`, by its
     /// file name, shown again when the scene is compiled again.
     media_choice: Option<String>,
+    /// The next scene loaded is a different one, so it takes no control
+    /// values from the scene playing ([`Sandbox::forget_controls`]).
+    different_scene: bool,
 }
 
 /// How the sandbox measures: exactly as the app does, so the same scene
@@ -315,6 +318,7 @@ impl Sandbox {
             seed: 0,
             held: None,
             media_choice: None,
+            different_scene: false,
         }
     }
 
@@ -362,6 +366,15 @@ impl Sandbox {
         self.media_choice = None;
     }
 
+    /// A different scene is being opened: the next load that succeeds starts
+    /// its controls at their defaults, as in the app. An edit of the same
+    /// scene keeps where they were; without this, a control another scene
+    /// declares alike (every import's `st_zoom`) opened where the last scene
+    /// had left it.
+    pub fn forget_controls(&mut self) {
+        self.different_scene = true;
+    }
+
     /// What the context is, for the page's status line.
     pub fn renderer(&self) -> String {
         format!("{} ({})", self.caps.info.renderer, self.caps.info.version)
@@ -388,7 +401,7 @@ impl Sandbox {
         let mut controls =
             ControlBank::new(scene.def.controls.clone()).map_err(|e| e.to_string())?;
         // The scene playing, or the one a lost context took (D842).
-        if let Some(old) = self.controls() {
+        if let Some(old) = self.controls().filter(|_| !self.different_scene) {
             controls.carry_unchanged_from(old);
         }
         let key = transition_key(&scene.def);
@@ -426,6 +439,7 @@ impl Sandbox {
         }
         let extra_values = vec![[0.0; 4]; extras.len()];
         self.held = None;
+        self.different_scene = false;
         self.posted = false;
         self.scene = Some(Loaded {
             player,
