@@ -1356,8 +1356,11 @@ here.
   (2026-12-20, ff24c30e) event 4101 is never logged (LiveKernelEvent 141, an
   engine reset): native recovered in place after 10.1 s, ANGLE rebuilt in 551
   and 520 ms (`hardware/T480.md`).
-- [ ] The T480's GPU reset in a playlist (R-07): a native playlist run past the
-  first cue's recovery, to see the hand-on to cue 2 (stopped at 60 s).
+- [x] The T480's GPU reset in a playlist (R-07, D1125, de75b5af, 2026-12-20): a
+  scene whose 1x1 prime hangs the GPU recovered and carried on. One loss, the
+  stuck scene quarantined at it, no second loss, cue 1 skipped on both loops,
+  a 1.95 s freeze, recovery 1057 ms (922 ms of it opening the context, 500 ms
+  of that showing the control window: logged by name since D1127).
 
 ## Regression traps
 
