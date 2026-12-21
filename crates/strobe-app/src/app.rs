@@ -2224,7 +2224,11 @@ impl Running {
             None
         };
         if let Some(fence) = fenced {
-            self.preparing.fenced(scene);
+            // Whether the queue already held a playing scene's frames, which
+            // the fence then waits for as well (D1156).
+            let playing = self.stack.session.is_some()
+                || (self.stack.show.is_some() && self.ready_frames.is_some());
+            self.preparing.fenced(scene, playing);
             self.prep_fences.push((scene.to_string(), fence));
         }
         if let Some(pending) = self.pending_loss.as_mut() {
