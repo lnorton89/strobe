@@ -1368,7 +1368,9 @@ impl Show {
         self.show_time.advance(wall);
         if !self.pace_anchor(env) {
             let frame = env.audio.frame_at(self.show_time.seconds());
-            let beat = self.reader.read(&frame.scalars, frame.downbeat);
+            let beat = self
+                .reader
+                .read(&frame.scalars, frame.grid_beats, frame.downbeat);
             let [whole, bass] = frame.energy;
             self.clock.tick(f64::from(wall), &beat);
             self.hear(wall, whole, bass);

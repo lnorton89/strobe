@@ -42,6 +42,7 @@ pub mod analyzer;
 pub mod bands;
 #[cfg(feature = "capture")]
 pub mod capture;
+mod clockgrid;
 pub mod downbeat;
 pub mod events;
 pub mod frame;

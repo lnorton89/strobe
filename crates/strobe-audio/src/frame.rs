@@ -108,10 +108,17 @@ pub struct AudioFrame {
     /// breakdown back up; song-structure events compare these raw values
     /// with their own averages instead (`events`, D226). Not a uniform.
     pub energy: [f32; 2],
-    /// The downbeat: `[offset, confidence]`, where a bar starts when the
-    /// beat counter `syn_BeatTime` reaches `4n + offset`, and confidence is
-    /// 0 to 1. Confidence 0 means no estimate; bars are then counted from
-    /// the counter's zero (`downbeat`, D233). Not a uniform.
+    /// The beat grid's position in beats since it started: continuous, it
+    /// follows the tempo and is nudged toward the detected beats, and its
+    /// integer part steps once per beat (D1128). The playlist clock counts
+    /// bars on it. Unlike `syn_BeatTime`, which counts the bass hits the
+    /// beat picker found, it does not skip a beat a syncopated drum
+    /// pattern leaves silent. Not a uniform.
+    pub grid_beats: f64,
+    /// The downbeat: `[offset, confidence]`, where a bar starts when
+    /// `grid_beats` reaches `4n + offset`, and confidence is 0 to 1.
+    /// Confidence 0 means no estimate; bars are then counted from the
+    /// grid's zero (`downbeat`, D233, D1128). Not a uniform.
     pub downbeat: [f32; 2],
     /// The analyser's sample rate in Hz, or 0 when no analyser made this
     /// frame (the synthetic track). Shadertoy's `iSampleRate` (I-09). Not a
@@ -127,6 +134,7 @@ impl Clone for AudioFrame {
             level_trail: self.level_trail.clone(),
             shadertoy: self.shadertoy.clone(),
             energy: self.energy,
+            grid_beats: self.grid_beats,
             downbeat: self.downbeat,
             sample_rate: self.sample_rate,
         }
@@ -140,6 +148,7 @@ impl Clone for AudioFrame {
         self.level_trail.clone_from(&source.level_trail);
         self.shadertoy.clone_from(&source.shadertoy);
         self.energy = source.energy;
+        self.grid_beats = source.grid_beats;
         self.downbeat = source.downbeat;
         self.sample_rate = source.sample_rate;
     }
@@ -159,6 +168,7 @@ impl AudioFrame {
             ]
             .concat(),
             energy: [0.0; 2],
+            grid_beats: 0.0,
             downbeat: [0.0; 2],
             sample_rate: 0.0,
         }

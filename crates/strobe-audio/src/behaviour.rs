@@ -775,8 +775,7 @@ fn a_louder_kick_on_one_is_found_as_the_downbeat_at_every_phase() -> Result<()> 
             let since = time - 0.2 - 0.5 * phase as f32 - 0.1;
             let bar = since / 2.0;
             if time > seconds - 10.0 && bar.fract() < 1.0 / FPS / 2.0 && since > 0.0 {
-                let beat = frame.scalar("syn_BeatTime").unwrap_or(f32::NAN);
-                downbeats.push((beat.floor() as i64, frame.downbeat));
+                downbeats.push((frame.grid_beats.round() as i64, frame.downbeat));
             }
         });
         assert!(downbeats.len() >= 4, "phase {phase}: sampled {downbeats:?}");

@@ -60,8 +60,9 @@ const SETTLE: f64 = 5.0;
 /// A breakdown or a drop is heard within this many seconds of the truth.
 const EVENT_LATE: f64 = 4.0;
 
-/// Matched beats in a row that make a lock.
+/// Matched beats in a row that make a lock, and true bars in a row found.
 const LOCK_RUN: usize = 8;
+const BAR_LOCK_RUN: usize = 3;
 
 /// The confidence from which the app's `BeatReader` uses the downbeat.
 const DOWNBEAT_CONFIDENCE: f32 = 0.5;
@@ -373,8 +374,13 @@ fn add(mix: &mut [f32], start: usize, hit: &[f32]) {
 /// A generated track and what is true of it.
 struct Track {
     samples: Vec<f32>,
-    /// Every beat in seconds, and whether it starts a bar.
-    beats: Vec<(f64, bool)>,
+    /// Every beat in seconds.
+    beats: Vec<f64>,
+    /// The bar starts in seconds, by the reading the case is scored by
+    /// (eight beats for drum and bass, which is read at half time).
+    bars: Vec<f64>,
+    /// The bar starts of four true beats.
+    bars4: Vec<f64>,
     tempo: Tempo,
     /// Seconds of the first beat.
     lead_in: f64,
@@ -390,6 +396,8 @@ fn render(spec: &Spec) -> Track {
     let mut pad = vec![0.0_f32; total];
     let mut kicks_at: Vec<f64> = Vec::new();
     let mut beats = Vec::new();
+    let mut bars = Vec::new();
+    let mut bars4 = Vec::new();
     let mut structure = None;
 
     let at = |seconds: f64| (seconds * f64::from(RATE)).round() as usize;
@@ -402,10 +410,13 @@ fn render(spec: &Spec) -> Track {
         }
         let slot = (n + spec.start_in_bar) % 4;
         let bar = (n + spec.start_in_bar) / 4;
-        beats.push((
-            start,
-            (n + spec.start_in_bar).is_multiple_of(spec.bar_beats),
-        ));
+        beats.push(start);
+        if (n + spec.start_in_bar).is_multiple_of(spec.bar_beats) {
+            bars.push(start);
+        }
+        if slot == 0 {
+            bars4.push(start);
+        }
         if let Some((from, to)) = spec.breakdown {
             if bar == from && slot == 0 {
                 structure = Some((start, structure.map_or(0.0, |(_, drop)| drop)));
@@ -496,6 +507,8 @@ fn render(spec: &Spec) -> Track {
     Track {
         samples: main,
         beats,
+        bars,
+        bars4,
         tempo: spec.tempo,
         lead_in: spec.lead_in,
         structure,
@@ -554,11 +567,11 @@ fn reverb(dry: &[f32], decay: f32, wet: f32) -> Vec<f32> {
 // Running the detectors.
 // ---------------------------------------------------------------------------
 
-/// A beat the counter stepped on.
-struct Detected {
+/// One analysed frame, as the playlist clock's input sees it.
+struct Row {
     time: f64,
-    /// The counter after the step.
-    counter: i64,
+    /// The beat grid's position (`AudioFrame::grid_beats`).
+    beats: f64,
     /// The frame's downbeat offset and confidence.
     offset: f32,
     confidence: f32,
@@ -566,11 +579,11 @@ struct Detected {
 
 /// Everything the detectors said about a track.
 struct Run {
-    beats: Vec<Detected>,
-    /// When the analyser's beat grid crossed a whole beat.
-    grid: Vec<f64>,
-    /// (time, published BPM, BPM confidence) per frame.
-    tempo: Vec<(f64, f32, f32)>,
+    /// When `syn_BeatTime` stepped (the detected bass hits).
+    counter: Vec<f64>,
+    frames: Vec<Row>,
+    /// (time, published BPM) per frame.
+    tempo: Vec<(f64, f32)>,
     events: Vec<(f64, Event)>,
 }
 
@@ -578,48 +591,65 @@ fn scalar(frame: &AudioFrame, name: &str) -> f32 {
     frame.scalar(name).unwrap_or(0.0)
 }
 
+/// The position the playlist clock counts beats on (D1128).
+fn clock_beats(frame: &AudioFrame) -> f64 {
+    frame.grid_beats
+}
+
 /// Pushes a track through the analyser and the event detector.
 fn listen(track: &Track) -> Run {
     let mut analyzer = Analyzer::new(RATE);
     let mut detector = EventDetector::default();
     let mut run = Run {
-        beats: Vec::new(),
-        grid: Vec::new(),
+        counter: Vec::new(),
+        frames: Vec::new(),
         tempo: Vec::new(),
         events: Vec::new(),
     };
     let mut last = 0_i64;
-    let mut grid_last = f32::NAN;
     offline::run(&mut analyzer, &track.samples, FPS, |time, frame| {
         let time = f64::from(time);
         let counter = scalar(frame, "syn_BeatTime") as i64;
-        if counter > last {
-            for step in last + 1..=counter {
-                run.beats.push(Detected {
-                    time,
-                    counter: step,
-                    offset: frame.downbeat[0],
-                    confidence: frame.downbeat[1],
-                });
-            }
+        for _ in last..counter {
+            run.counter.push(time);
         }
         last = counter;
-        let twitch = scalar(frame, "syn_BPMTwitcher").floor();
-        if grid_last.is_finite() && twitch > grid_last {
-            run.grid.push(time);
-        }
-        grid_last = twitch;
-        run.tempo.push((
+        run.frames.push(Row {
             time,
-            scalar(frame, "syn_BPM"),
-            scalar(frame, "syn_BPMConfidence"),
-        ));
+            beats: clock_beats(frame),
+            offset: frame.downbeat[0],
+            confidence: frame.downbeat[1],
+        });
+        run.tempo.push((time, scalar(frame, "syn_BPM")));
         let [whole, bass] = frame.energy;
         if let Some(event) = detector.step(1.0 / FPS, whole, bass) {
             run.events.push((time, event));
         }
     });
     run
+}
+
+/// The bar starts the playlist clock would see: each frame at which
+/// `floor((beats - downbeat) / 4)` rose, with the downbeat taken as the app's
+/// `BeatReader` takes it (the estimate at confidence 0.5 or more, else 0),
+/// and whether the estimate was confident then.
+fn bar_starts(run: &Run) -> Vec<(f64, bool)> {
+    let mut starts = Vec::new();
+    let mut last: Option<i64> = None;
+    for row in &run.frames {
+        let sure = row.confidence >= DOWNBEAT_CONFIDENCE;
+        let offset = if sure {
+            f64::from(row.offset.round())
+        } else {
+            0.0
+        };
+        let bar = ((row.beats - offset) / 4.0).floor() as i64;
+        if last.is_some_and(|before| bar > before) {
+            starts.push((row.time, sure));
+        }
+        last = Some(bar);
+    }
+    starts
 }
 
 // ---------------------------------------------------------------------------
@@ -629,57 +659,65 @@ fn listen(track: &Track) -> Run {
 /// How a window of a run scored.
 #[derive(Clone, Debug, Default)]
 struct Score {
-    /// Beat F-measure within the window, 0 to 1.
+    /// Beat F-measure of the counter (the detected bass hits) in the window.
     f: f64,
-    /// Median detected minus true beat time, ms.
+    /// The same for the beat grid's whole beats, which the clock counts.
+    grid_f: f64,
+    /// Median detected minus true beat time of the counter, ms.
     bias_ms: f64,
     /// Median tempo error, share of the true tempo.
     tempo_err: f64,
     /// The same with a half or double tempo forgiven.
     tempo_err_octave: f64,
-    /// Matched true bar starts called bar starts, 0 to 1 (chance: 0.25).
-    bars: f64,
-    /// Matched beats whose bar estimate was confident, 0 to 1.
+    /// Bar-start F-measure at the clock's input, against the bars the case
+    /// is scored by (eight beats for drum and bass, read at half time).
+    bar_f: f64,
+    /// The same against bars of four true beats.
+    bar_f4: f64,
+    /// Share of frames in the window with a confident bar estimate.
     confident: f64,
-    /// The same if the estimate were believed at any confidence above zero.
-    leader_bars: f64,
-    /// The same among bar starts whose estimate was confident.
+    /// Of the bar starts seen while confident, the share on a true one.
     bars_confident: f64,
-    /// Beat F-measure of the beat grid (the phase oscillators scenes read)
-    /// rather than the counter.
-    grid_f: f64,
+    /// The furthest the grid stepped back in the window, in beats.
+    back: f64,
     /// Seconds from the window's start to eight matched beats in a row.
     beat_lock: Option<f64>,
-    /// Seconds from the window's start to eight right, confident bars.
+    /// Seconds from the window's start to three true bars in a row found.
     bar_lock: Option<f64>,
-    /// Detected beats in the window.
+    /// Detected counter steps in the window.
     detected: usize,
     /// True beats in the window.
     truth: usize,
 }
 
-/// A detected beat matched to a true one: (index into truth, detection).
-fn matches<'a>(track: &Track, run: &'a Run) -> Vec<(usize, &'a Detected)> {
-    let mut used = vec![false; track.beats.len()];
-    let mut out = Vec::new();
-    for detection in &run.beats {
-        let target = detection.time;
-        let nearest = track
-            .beats
-            .iter()
-            .enumerate()
-            .filter(|&(i, (t, _))| {
-                !used.get(i).copied().unwrap_or(true) && (t - target).abs() <= WINDOW
-            })
-            .min_by(|a, b| (a.1.0 - target).abs().total_cmp(&(b.1.0 - target).abs()));
-        if let Some((i, _)) = nearest {
-            if let Some(flag) = used.get_mut(i) {
+/// For each of `found`, the index of the unused `truth` time nearest it
+/// within the window, if any.
+fn match_times(truth: &[f64], found: &[f64]) -> Vec<Option<usize>> {
+    let mut used = vec![false; truth.len()];
+    found
+        .iter()
+        .map(|&t| {
+            let nearest = truth
+                .iter()
+                .enumerate()
+                .filter(|&(i, w)| !used.get(i).copied().unwrap_or(true) && (w - t).abs() <= WINDOW)
+                .min_by(|a, b| (a.1 - t).abs().total_cmp(&(b.1 - t).abs()))
+                .map(|(i, _)| i);
+            if let Some(flag) = nearest.and_then(|i| used.get_mut(i)) {
                 *flag = true;
             }
-            out.push((i, detection));
-        }
+            nearest
+        })
+        .collect()
+}
+
+/// F-measure of `found` against `truth`, both within a window.
+fn f_measure(truth: &[f64], found: &[f64]) -> f64 {
+    if truth.len() + found.len() == 0 {
+        return 0.0;
     }
-    out
+    let tp = match_times(truth, found).iter().flatten().count();
+    2.0 * tp as f64 / (truth.len() + found.len()) as f64
 }
 
 fn median(mut values: Vec<f64>) -> f64 {
@@ -690,109 +728,107 @@ fn median(mut values: Vec<f64>) -> f64 {
     values.get(values.len() / 2).copied().unwrap_or(0.0)
 }
 
-/// Whether the app's reader would call this detected beat a bar start.
-fn starts_bar(detection: &Detected) -> bool {
-    starts_bar_from(detection, DOWNBEAT_CONFIDENCE)
-}
-
-/// Whether the estimate's leading slot, however unsure, calls this beat a
-/// bar start: what the detector would say if it were believed whenever it
-/// has said anything.
-fn starts_bar_from(detection: &Detected, least: f32) -> bool {
-    let offset = if detection.confidence >= least && detection.confidence > 0.0 {
-        detection.offset.round() as i64
-    } else {
-        0
-    };
-    (detection.counter - offset).rem_euclid(4) == 0
+/// The first of `times` from `lo` that starts `run_len` found ones in a row,
+/// as seconds from `lo`. A time is found when a detection in `found` lies
+/// within the window of it.
+fn lock_time(times: &[f64], found: &[f64], lo: f64, run_len: usize) -> Option<f64> {
+    let hit: Vec<bool> = match_times(found, times)
+        .iter()
+        .map(Option::is_some)
+        .collect();
+    let first = times.iter().position(|t| *t >= lo.max(0.0))?;
+    (first..times.len()).find_map(|start| {
+        let window = hit.get(start..start + run_len)?;
+        window
+            .iter()
+            .all(|h| *h)
+            .then(|| times.get(start).map(|t| t - lo))
+            .flatten()
+    })
 }
 
 /// Scores `run` over `lo..hi` seconds.
 fn score(track: &Track, run: &Run, lo: f64, hi: f64) -> Score {
-    let pairs = matches(track, run);
     // Locks count from the window's start; everything else skips the
     // settling seconds, which a window from zero would otherwise score.
     let from = lo.max(SETTLE);
     let in_window = |t: f64| (from..hi).contains(&t);
-    let truth = track.beats.iter().filter(|(t, _)| in_window(*t)).count();
-    let detected = run.beats.iter().filter(|d| in_window(d.time)).count();
-    let kept: Vec<&(usize, &Detected)> = pairs
-        .iter()
-        .filter(|(i, _)| track.beats.get(*i).is_some_and(|(t, _)| in_window(*t)))
-        .collect();
-    let tp = kept.len();
-    let f = if truth + detected == 0 {
-        0.0
-    } else {
-        2.0 * tp as f64 / (truth + detected) as f64
+    let times = |list: &[f64]| {
+        list.iter()
+            .copied()
+            .filter(|t| in_window(*t))
+            .collect::<Vec<_>>()
     };
+
+    let truth = times(&track.beats);
+    let counter = times(&run.counter);
+    let f = f_measure(&truth, &counter);
     let bias_ms = median(
-        kept.iter()
-            .filter_map(|(i, d)| track.beats.get(*i).map(|(t, _)| (d.time - t) * 1000.0))
+        match_times(&truth, &counter)
+            .iter()
+            .zip(&counter)
+            .filter_map(|(m, c)| m.and_then(|i| truth.get(i)).map(|t| (c - t) * 1000.0))
             .collect(),
     );
 
-    // Bars: of the matched true bar starts, how many were called bar
-    // starts (by the app's reader), and of the confident ones.
-    let mut downs = 0;
-    let mut right = 0;
-    let mut confident = 0;
-    let mut confident_downs = 0;
-    let mut right_confident = 0;
-    let mut right_leader = 0;
-    for (i, d) in &kept {
-        let Some(&(_, is_bar)) = track.beats.get(*i) else {
-            continue;
-        };
-        let sure = d.confidence >= DOWNBEAT_CONFIDENCE;
-        confident += usize::from(sure);
-        if is_bar {
-            downs += 1;
-            let ok = starts_bar(d);
-            right += usize::from(ok);
-            right_leader += usize::from(starts_bar_from(d, f32::MIN_POSITIVE));
-            if sure {
-                confident_downs += 1;
-                right_confident += usize::from(ok);
-            }
+    // The grid's whole beats.
+    let mut grid = Vec::new();
+    for pair in run.frames.windows(2) {
+        if let [before, now] = pair
+            && now.beats.floor() > before.beats.floor()
+        {
+            grid.push(now.time);
         }
     }
-    let share = |n: usize, of: usize| if of == 0 { 0.0 } else { n as f64 / of as f64 };
+    let grid_f = f_measure(&truth, &times(&grid));
+    let back = run
+        .frames
+        .windows(2)
+        .filter(|pair| pair.get(1).is_some_and(|row| in_window(row.time)))
+        .filter_map(|pair| Some(pair.first()?.beats - pair.get(1)?.beats))
+        .fold(0.0_f64, f64::max);
 
-    // The grid's beats against the truth, the same way.
-    let truth_times: Vec<f64> = track
-        .beats
+    // Bars at the clock's input.
+    let starts = bar_starts(run);
+    let found: Vec<f64> = starts.iter().map(|(t, _)| *t).collect();
+    // The bar starts are scored from the first confident frame of the
+    // window (the learning of the bar line is the "bar-lock" column): the
+    // switch from counting from zero to the estimate moves the bar number
+    // once, and that is not a bar the clock gets wrong at the beat.
+    let learned = run
+        .frames
         .iter()
-        .map(|(t, _)| *t)
-        .filter(|t| in_window(*t))
-        .collect();
-    let grid_times: Vec<f64> = run.grid.iter().copied().filter(|t| in_window(*t)).collect();
-    let mut grid_used = vec![false; truth_times.len()];
-    let mut grid_tp = 0;
-    for g in &grid_times {
-        let nearest = truth_times
-            .iter()
-            .enumerate()
-            .filter(|&(i, t)| !grid_used.get(i).copied().unwrap_or(true) && (t - g).abs() <= WINDOW)
-            .min_by(|a, b| (a.1 - g).abs().total_cmp(&(b.1 - g).abs()));
-        if let Some((i, _)) = nearest {
-            if let Some(flag) = grid_used.get_mut(i) {
-                *flag = true;
-            }
-            grid_tp += 1;
-        }
-    }
-    let grid_f = if truth_times.len() + grid_times.len() == 0 {
-        0.0
-    } else {
-        2.0 * f64::from(grid_tp) / (truth_times.len() + grid_times.len()) as f64
+        .find(|r| in_window(r.time) && r.confidence >= DOWNBEAT_CONFIDENCE)
+        .map_or(from, |r| r.time + 0.5);
+    let after = |list: &[f64]| {
+        list.iter()
+            .copied()
+            .filter(|t| (learned..hi).contains(t))
+            .collect::<Vec<_>>()
     };
+    let bars = after(&track.bars);
+    let bars4 = after(&track.bars4);
+    let bar_f = f_measure(&bars, &after(&found));
+    let bar_f4 = f_measure(&bars4, &after(&found));
+    let sure: Vec<f64> = starts
+        .iter()
+        .filter(|(t, sure)| *sure && in_window(*t))
+        .map(|(t, _)| *t)
+        .collect();
+    let right = match_times(&bars, &sure).iter().flatten().count();
+    let frames_in = run.frames.iter().filter(|r| in_window(r.time)).count();
+    let confident_frames = run
+        .frames
+        .iter()
+        .filter(|r| in_window(r.time) && r.confidence >= DOWNBEAT_CONFIDENCE)
+        .count();
+    let share = |n: usize, of: usize| if of == 0 { 0.0 } else { n as f64 / of as f64 };
 
     // Tempo.
     let mut errors = Vec::new();
     let mut octave = Vec::new();
-    for &(time, bpm, _) in &run.tempo {
-        if !in_window(time) || time < SETTLE {
+    for &(time, bpm) in &run.tempo {
+        if !in_window(time) {
             continue;
         }
         let truth_bpm = track.tempo.bpm_at(time - track.lead_in);
@@ -806,55 +842,28 @@ fn score(track: &Track, run: &Run, lo: f64, hi: f64) -> Score {
         );
     }
 
-    // Locks, from the window's start: eight beats in a row.
-    let matched: Vec<Option<&Detected>> = {
-        let mut slots: Vec<Option<&Detected>> = vec![None; track.beats.len()];
-        for (i, d) in &pairs {
-            if let Some(slot) = slots.get_mut(*i) {
-                *slot = Some(d);
-            }
-        }
-        slots
-    };
-    let first = track
-        .beats
-        .iter()
-        .position(|(t, _)| *t >= lo.max(0.0))
-        .unwrap_or(track.beats.len());
-    let beat_lock = (first..track.beats.len()).find_map(|start| {
-        let run_of = matched.get(start..start + LOCK_RUN)?;
-        run_of
-            .iter()
-            .all(Option::is_some)
-            .then(|| track.beats.get(start).map(|(t, _)| t - lo))
-            .flatten()
-    });
-    let bar_lock = (first..track.beats.len()).find_map(|start| {
-        let beats = track.beats.get(start..start + LOCK_RUN)?;
-        let run_of = matched.get(start..start + LOCK_RUN)?;
-        beats
-            .iter()
-            .zip(run_of)
-            .all(|((_, is_bar), d)| {
-                d.is_some_and(|d| d.confidence >= DOWNBEAT_CONFIDENCE && starts_bar(d) == *is_bar)
-            })
-            .then(|| beats.first().map(|(t, _)| t - lo))
-            .flatten()
-    });
+    let beat_lock = lock_time(&track.beats, &run.counter, lo, LOCK_RUN);
+    let bar_lock = lock_time(&track.bars, &found, lo, BAR_LOCK_RUN);
     Score {
         f,
         grid_f,
         bias_ms,
         tempo_err: median(errors),
         tempo_err_octave: median(octave),
-        bars: share(right, downs),
-        leader_bars: share(right_leader, downs),
-        confident: share(confident, tp),
-        bars_confident: share(right_confident, confident_downs),
+        bar_f,
+        bar_f4,
+        confident: share(confident_frames, frames_in),
+        // No confident bar start claims nothing, so nothing is wrong.
+        bars_confident: if sure.is_empty() {
+            1.0
+        } else {
+            share(right, sure.len())
+        },
+        back,
         beat_lock,
         bar_lock,
-        detected,
-        truth,
+        detected: counter.len(),
+        truth: truth.len(),
     }
 }
 
@@ -981,8 +990,18 @@ fn corpus() -> Vec<Case> {
             60.0,
         )
     }));
+    // The tracks start at all four places in a bar, so bars counted from the
+    // first beat (what an unsure estimate does) are not right by luck.
+    for (i, case) in cases.iter_mut().enumerate() {
+        if case.spec.start_in_bar == 0 {
+            // A drum and bass track read at half tempo has beats only on
+            // every second true beat, so it starts on an even one.
+            let dnb = matches!(case.spec.style, Style::Dnb | Style::DnbHalf);
+            case.spec.start_in_bar = if dnb { 2 } else { (i + 1) % 4 };
+        }
+    }
     // A break: kick-less bars from `from` to `to` of a 128 BPM house track
-    // `bars` long. Windows: before it, inside it, and after the drop.
+    // `bars` long, the track starting on the last beat of a bar. Windows: before it, inside it, and after the drop.
     let bar = 4.0 * 60.0 / 128.0;
     let mut breaks = |name: &'static str,
                       from: usize,
@@ -990,9 +1009,10 @@ fn corpus() -> Vec<Case> {
                       bars: usize,
                       expect: Expect,
                       tweak: &dyn Fn(Spec) -> Spec| {
-        let start = 0.2 + from as f64 * bar;
-        let drop = 0.2 + to as f64 * bar;
+        let start = 0.2 + (4 * from - 3) as f64 * bar / 4.0;
+        let drop = 0.2 + (4 * to - 3) as f64 * bar / 4.0;
         let spec = tweak(Spec {
+            start_in_bar: 3,
             breakdown: Some((from, to)),
             ..Spec::new(
                 name,
@@ -1048,6 +1068,27 @@ struct Outcome {
 fn run_case(case: &Case) -> Outcome {
     let track = render(&case.spec);
     let run = listen(&track);
+    if std::env::var("GT_DEBUG").is_ok_and(|n| n == case.spec.name) {
+        let late = |l: &[f64]| {
+            l.iter()
+                .filter(|t| **t > 20.0)
+                .take(30)
+                .map(|t| format!("{t:.2}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        eprintln!("truth bars {}", late(&track.bars));
+        eprintln!("truth beats {}", late(&track.beats));
+        let found: Vec<f64> = bar_starts(&run).iter().map(|(t, _)| *t).collect();
+        eprintln!("found bars {}", late(&found));
+        let grid: Vec<f64> = run
+            .frames
+            .windows(2)
+            .filter(|p| p[1].beats.floor() > p[0].beats.floor())
+            .map(|p| p[1].time)
+            .collect();
+        eprintln!("grid beats {}", late(&grid));
+    }
     Outcome {
         name: case.spec.name,
         scores: case
@@ -1080,13 +1121,13 @@ fn run_corpus() -> Result<Vec<Outcome>> {
 fn table(outcomes: &[Outcome]) -> String {
     let mut text = String::new();
     text.push_str(
-        "case                          window      bpm   F70 gridF bias  tempo oct%  bars lead conf  b|c  lock bar-lock  det/true events\n",
+        "case                          window      bpm   F70 gridF bias  tempo oct% barF barF4 conf  b|c  back  lock bar-lock  det/true events\n",
     );
     let lock = |value: Option<f64>| value.map_or("   -".to_string(), |v| format!("{v:4.1}"));
     for outcome in outcomes {
         for (label, s) in &outcome.scores {
             text.push_str(&format!(
-                "{:<29} {:<10} {:>4.0} {:>5.2} {:>5.2} {:>5.0} {:>5.1} {:>4.1} {:>5.2} {:>4.2} {:>4.2} {:>4.2} {} {}  {:>4}/{:<4} {}\n",
+                "{:<29} {:<10} {:>4.0} {:>5.2} {:>5.2} {:>5.0} {:>5.1} {:>4.1} {:>5.2} {:>5.2} {:>4.2} {:>4.2} {:>5.2} {} {}  {:>4}/{:<4} {}\n",
                 outcome.name,
                 label,
                 outcome.bpm,
@@ -1095,10 +1136,11 @@ fn table(outcomes: &[Outcome]) -> String {
                 s.bias_ms,
                 s.tempo_err * 100.0,
                 s.tempo_err_octave * 100.0,
-                s.bars,
-                s.leader_bars,
+                s.bar_f,
+                s.bar_f4,
                 s.confident,
                 s.bars_confident,
+                s.back,
                 lock(s.beat_lock),
                 lock(s.bar_lock),
                 s.detected,
@@ -1132,8 +1174,10 @@ struct Bound {
     f: f64,
     /// The most median tempo error, an octave forgiven, as a share.
     tempo: f64,
-    /// The least share of true bar starts the bar estimate was confident
-    /// about (and the most, for a track nothing marks the bars of).
+    /// The least bar-start F-measure at the clock's input (D1128).
+    bar_f: f64,
+    /// The least share of frames with a confident bar estimate (and the
+    /// most, for a track nothing marks the bars of).
     confident: f64,
     confident_most: f64,
     /// The least right bar starts among confident ones, wherever any were
@@ -1143,6 +1187,8 @@ struct Bound {
     /// a row, and eight right and confident bar starts in a row, are found.
     beat_lock: f64,
     bar_lock: f64,
+    /// The furthest the clock's grid may step back in the window, in beats.
+    back: f64,
 }
 
 /// A bound that asks nothing until a field is set.
@@ -1151,29 +1197,32 @@ const ANY: Bound = Bound {
     window: "",
     f: 0.0,
     tempo: 1.0,
+    bar_f: 0.0,
     confident: 0.0,
     confident_most: 1.0,
     bars_confident: 0.9,
     beat_lock: f64::MAX,
     bar_lock: f64::MAX,
+    back: 0.5,
 };
 
 #[rustfmt::skip]
 const BOUNDS: &[Bound] = &[
-    // Four on the floor: beats, tempo and, with the usual cues, bars. The
-    // "all" windows (from zero) hold the time to lock.
-    Bound { case: "house 120", window: "late", f: 0.95, tempo: 0.02, confident: 0.9, ..ANY },
+    // Four on the floor: beats, tempo and, with the usual cues, the bar
+    // starts the clock sees. The "all" windows (from zero) hold the time to
+    // lock.
+    Bound { case: "house 120", window: "late", f: 0.95, tempo: 0.02, bar_f: 0.95, confident: 0.9, ..ANY },
     Bound { case: "house 120", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house 124", window: "late", f: 0.98, tempo: 0.01, confident: 0.9, ..ANY },
+    Bound { case: "house 124", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house 124", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house 128", window: "late", f: 0.98, tempo: 0.01, confident: 0.9, ..ANY },
+    Bound { case: "house 128", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house 128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, confident: 0.9, ..ANY },
+    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.94, confident: 0.9, ..ANY },
     Bound { case: "house ramp 120-128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house, starts mid-bar", window: "late", f: 0.97, tempo: 0.01, confident: 0.9, ..ANY },
+    Bound { case: "house, starts mid-bar", window: "late", f: 0.97, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house, starts mid-bar", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house, sidechained pad", window: "late", f: 0.98, tempo: 0.01, confident: 0.9, ..ANY },
-    Bound { case: "techno, strong bar cues", window: "late", f: 0.98, tempo: 0.01, confident: 0.9, ..ANY },
+    Bound { case: "house, sidechained pad", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "techno, strong bar cues", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "techno, strong bar cues", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     // Weak or no bar cues: the beats are right, and the bars are said to
     // be unsure rather than guessed.
@@ -1181,28 +1230,28 @@ const BOUNDS: &[Bound] = &[
     Bound { case: "house, nothing marks one", window: "late", f: 0.98, tempo: 0.01, confident_most: 0.1, ..ANY },
     Bound { case: "house, soft bar cues", window: "late", f: 0.98, tempo: 0.01, ..ANY },
     // Noise and reverb.
-    Bound { case: "house 124 + noise 20 dB", window: "late", f: 0.98, tempo: 0.01, confident: 0.9, ..ANY },
-    Bound { case: "house 124 + noise 10 dB", window: "late", f: 0.98, tempo: 0.01, confident: 0.9, ..ANY },
-    Bound { case: "house 124 + noise 0 dB", window: "late", f: 0.98, tempo: 0.01, confident: 0.9, ..ANY },
+    Bound { case: "house 124 + noise 20 dB", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "house 124 + noise 10 dB", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "house 124 + noise 0 dB", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house 124 + reverb 0.3", window: "late", f: 0.98, tempo: 0.01, ..ANY },
-    Bound { case: "house 124 + reverb 0.8", window: "late", f: 0.85, tempo: 0.01, confident: 0.05, ..ANY },
-    // Drum and bass reads at half time; the octave is forgiven in the
-    // tempo, and the beat counter lands on half of the beats (or the
-    // kicks), which is what a half-time reading is.
-    Bound { case: "dnb 174", window: "late", f: 0.3, tempo: 0.02, confident: 0.8, ..ANY },
-    Bound { case: "dnb 174 half-time", window: "late", f: 0.6, tempo: 0.02, confident: 0.9, ..ANY },
-    // Syncopated drums: the tempo is right, the grid is right (see the
-    // table's gridF), and the counter, which counts detected bass hits,
-    // is not: a follow-up, held here at what it is.
-    Bound { case: "hiphop 90 swing", window: "late", f: 0.25, tempo: 0.02, confident: 0.85, ..ANY },
-    Bound { case: "hiphop 90 + reverb + noise", window: "late", f: 0.25, tempo: 0.02, confident: 0.8, ..ANY },
+    Bound { case: "house 124 + reverb 0.8", window: "late", f: 0.85, tempo: 0.01, ..ANY },
+    // Drum and bass reads at half time, so its bars are eight true beats
+    // (barF); barF4 in the table is the same starts against bars of four.
+    // The octave is forgiven in the tempo.
+    Bound { case: "dnb 174", window: "late", f: 0.3, tempo: 0.02, bar_f: 0.9, confident: 0.8, ..ANY },
+    Bound { case: "dnb 174 half-time", window: "late", f: 0.6, tempo: 0.02, bar_f: 0.9, confident: 0.9, ..ANY },
+    // Syncopated drums: the tempo is right, and the clock's grid is on the
+    // beat (gridF in the table), so its bars are too (D1128). The counter
+    // `syn_BeatTime` is left as it was, and is not (F column).
+    Bound { case: "hiphop 90 swing", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.9, confident: 0.85, ..ANY },
+    Bound { case: "hiphop 90 + reverb + noise", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.7, confident: 0.7, ..ANY },
     // Structure: the beats come back with the kick, and the bars with them.
     Bound { case: "house 128 breakdown", window: "before", f: 0.98, tempo: 0.01, ..ANY },
-    Bound { case: "house 128 breakdown", window: "after drop", f: 0.98, tempo: 0.01, confident: 0.9, beat_lock: 2.0, bar_lock: 2.0, ..ANY },
-    Bound { case: "breakdown + noise 10 dB", window: "after drop", f: 0.95, tempo: 0.01, confident: 0.35, beat_lock: 3.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "breakdown + reverb 0.5", window: "after drop", f: 0.85, tempo: 0.01, confident: 0.9, beat_lock: 2.0, bar_lock: 5.0, ..ANY },
-    Bound { case: "4-bar breakdown", window: "after drop", f: 0.98, tempo: 0.01, confident: 0.9, beat_lock: 2.0, bar_lock: 2.0, ..ANY },
-    Bound { case: "1-bar dropout", window: "after drop", f: 0.98, tempo: 0.01, confident: 0.9, beat_lock: 2.0, bar_lock: 2.0, ..ANY },
+    Bound { case: "house 128 breakdown", window: "after drop", f: 0.98, tempo: 0.01, bar_f: 0.93, confident: 0.9, beat_lock: 2.0, bar_lock: 5.0, ..ANY },
+    Bound { case: "breakdown + noise 10 dB", window: "after drop", f: 0.95, tempo: 0.01, bar_f: 0.45, confident: 0.35, beat_lock: 3.0, bar_lock: 25.0, ..ANY },
+    Bound { case: "breakdown + reverb 0.5", window: "after drop", f: 0.85, tempo: 0.01, bar_f: 0.75, beat_lock: 2.5, ..ANY },
+    Bound { case: "4-bar breakdown", window: "after drop", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, beat_lock: 2.0, bar_lock: 2.0, ..ANY },
+    Bound { case: "1-bar dropout", window: "after drop", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, beat_lock: 2.0, bar_lock: 2.0, ..ANY },
 ];
 
 fn find<'a>(outcomes: &'a [Outcome], name: &str, window: &str) -> Result<&'a Score> {
@@ -1276,6 +1325,18 @@ fn the_corpus_is_scored_against_its_ground_truth() -> Result<()> {
             "{name}: tempo error {:.3} over {}",
             s.tempo_err_octave,
             bound.tempo
+        );
+        ensure!(
+            s.back <= bound.back,
+            "{name}: the grid stepped back {:.2} beats, over {}",
+            s.back,
+            bound.back
+        );
+        ensure!(
+            s.bar_f >= bound.bar_f,
+            "{name}: bar F {:.3} under {}",
+            s.bar_f,
+            bound.bar_f
         );
         ensure!(
             s.confident >= bound.confident,

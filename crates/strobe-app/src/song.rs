@@ -75,7 +75,9 @@ impl SongWatch {
             // Live frames ignore the time: they are the analyser's latest.
             Source::Live => {
                 let frame = audio.frame_at(0.0);
-                let beat = self.reader.read(&frame.scalars, frame.downbeat);
+                let beat = self
+                    .reader
+                    .read(&frame.scalars, frame.grid_beats, frame.downbeat);
                 self.detector
                     .step(dt, frame.energy[0], beat.bpm, beat.confidence)
             }

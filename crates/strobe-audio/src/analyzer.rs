@@ -43,6 +43,7 @@ use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
 use crate::bands::{BAND_COUNT, BandLayout};
+use crate::clockgrid::ClockGrid;
 use crate::downbeat::{BANDS, Downbeat};
 use crate::frame::{AudioFrame, Layout};
 use crate::onset::BeatPicker;
@@ -146,6 +147,14 @@ const CURVED_TIME_GAIN: f32 = 4.0;
 /// highs are left out so a hat pattern at 8th or 16th notes does not pull
 /// the estimate to double time.
 const ONSET_WEIGHTS: [f32; BAND_COUNT] = [0.6, 0.3, 0.1, 0.0];
+
+/// Weights of each band's hit strength in the clock grid's phase: the
+/// tempo's, with the highs counted a little, since hats and shakers mark the
+/// beat where the drums leave it open (D1128).
+const CLOCK_ONSET_WEIGHTS: [f32; BAND_COUNT] = [0.5, 0.3, 0.2, 0.0];
+
+/// Seconds between a real onset and its detection.
+const CLOCK_LATENCY: f32 = 0.03;
 
 /// The published tempo confidence below which the beat grid is not fed to
 /// the downbeat estimate: the grid is still finding the beat.
@@ -285,12 +294,10 @@ pub struct Analyzer {
     rng: u32,
     /// Beat-locked phase.
     grid: BeatGrid,
-    /// Which grid beat starts a bar (D233).
+    /// The grid the playlist clock counts bars on (D1128).
+    clock_grid: ClockGrid,
+    /// Which clock-grid beat starts a bar (D233).
     downbeat: Downbeat,
-    /// The beat counter minus the grid's beat number at the last detected
-    /// beat: turns the estimate's grid offset into the counter's, which is
-    /// what `syn_BeatTime` and the playlist clock count.
-    counter_lead: i64,
     /// Whether hops feed the downbeat estimate (the grid is following).
     downbeat_live: bool,
     /// The published tempo while the grid last followed the music, or 0 once
@@ -391,8 +398,8 @@ impl Analyzer {
             random: Logistic::at(0.0),
             rng: 0x9E37_79B9,
             grid: BeatGrid::default(),
+            clock_grid: ClockGrid::default(),
             downbeat: Downbeat::new(),
-            counter_lead: 0,
             downbeat_live: false,
             downbeat_tempo: 0.0,
             frame_hops: 0,
@@ -522,6 +529,7 @@ impl Analyzer {
     pub fn tap(&mut self, now: f64) {
         self.tempo.tap(now);
         self.grid.on_tap();
+        self.clock_grid.on_tap();
     }
 
     /// Moves the tempo by `delta` BPM and holds it, overriding the
@@ -540,6 +548,7 @@ impl Analyzer {
     /// outside clock's Start or Song Position (P-20).
     pub fn sync_beat_in_bar(&mut self, beat_in_bar: f64) {
         self.grid.set_phase(beat_in_bar);
+        self.clock_grid.set_phase(beat_in_bar);
     }
 
     /// Hands the tempo back to the automatic estimator.
@@ -705,11 +714,22 @@ impl Analyzer {
         // kick would read the same) and the four band levels.
         if self.downbeat_live {
             let ahead = self.frame_hops as f32 * self.hop_dt * self.bpm / 60.0;
+            let clock_onset: f32 = CLOCK_ONSET_WEIGHTS
+                .iter()
+                .enumerate()
+                .map(|(band, w)| w * hit.get(band + 1).copied().unwrap_or(0.0))
+                .sum();
+            self.clock_grid.hear(
+                clock_onset,
+                f64::from(ahead),
+                f64::from(self.hop_dt * self.bpm / 60.0),
+                f64::from(CLOCK_LATENCY * self.bpm / 60.0),
+            );
             let bands: [f32; BANDS] = std::array::from_fn(|band| {
                 self.pending.level.get(band + 1).copied().unwrap_or(0.0)
             });
             self.downbeat
-                .observe(self.grid.beats() + f64::from(ahead), rms[1], bands);
+                .observe(self.clock_grid.beats() + f64::from(ahead), rms[1], bands);
         }
         self.frame_hops += 1;
     }
@@ -738,8 +758,10 @@ impl Analyzer {
         self.gate += (if active { 1.0 } else { 0.0 } - self.gate) * blend(dt, GATE_TAU);
         if active {
             self.grid.advance(dt, self.bpm);
+            self.clock_grid.advance(dt, self.bpm);
         } else {
             self.grid.unlock();
+            self.clock_grid.reset();
             self.downbeat.reset();
             self.tempo.silence();
         }
@@ -750,15 +772,22 @@ impl Analyzer {
         // if the tempo it counted at wandered, its beat numbers no longer
         // mean the beats the estimate was taught on. The estimate is given
         // up on then, and learned again once the grid follows (D1124); a
-        // break the tempo rode out keeps it.
-        if self.downbeat_live {
-            self.downbeat_tempo = self.bpm;
-        } else if self.downbeat_tempo > 0.0
-            && (self.bpm - self.downbeat_tempo).abs() > DOWNBEAT_TEMPO_DRIFT * self.downbeat_tempo
-        {
+        // break the tempo rode out keeps it. The same when the live tempo
+        // jumps an octave between two frames' smoothing: the grid's beats
+        // are then twice as long or half as long (D1128).
+        let drifted = self.downbeat_tempo > 0.0
+            && (self.bpm - self.downbeat_tempo).abs() > DOWNBEAT_TEMPO_DRIFT * self.downbeat_tempo;
+        if drifted {
             self.downbeat.reset();
-            self.downbeat_tempo = 0.0;
+            self.clock_grid.reset();
         }
+        self.downbeat_tempo = if self.downbeat_live {
+            self.bpm
+        } else if drifted {
+            0.0
+        } else {
+            self.downbeat_tempo
+        };
         self.bpm += (self.tempo.bpm() - self.bpm) * blend(dt, BPM_TAU);
         let confidence_target = if active { self.tempo.confidence() } else { 0.0 };
         self.confidence
@@ -776,7 +805,6 @@ impl Analyzer {
             let value = self.next_random();
             self.random.retarget(value);
             self.grid.on_beat(self.bpm);
-            self.counter_lead = self.beat_count as i64 - self.grid.beats().round() as i64;
         } else {
             self.on_beat *= decay(dt, ONBEAT_TAU);
         }
@@ -845,10 +873,11 @@ impl Analyzer {
         } else {
             self.pending.energy
         };
-        self.frame.downbeat = self.downbeat.estimate().map_or([0.0; 2], |bar| {
-            let offset = (i64::from(bar.offset) + self.counter_lead).rem_euclid(4);
-            [offset as f32, bar.confidence]
-        });
+        self.frame.grid_beats = self.clock_grid.beats();
+        self.frame.downbeat = self
+            .downbeat
+            .estimate()
+            .map_or([0.0; 2], |bar| [f32::from(bar.offset), bar.confidence]);
         for (slot, signal) in self.frame.scalars.iter_mut().zip(&self.signals) {
             *slot = match *signal {
                 Signal::Level(c) => channel(&self.out_level, c),
