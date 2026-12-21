@@ -694,6 +694,24 @@ impl Culprits {
     }
 }
 
+/// The scene a playlist's live cue is playing and the output frame it began
+/// at, for [`Preparing::suspects_while_playing`] (D1125). The app notes a cue
+/// when it has been drawn once, so a hang inside the cue's first frame finds
+/// nothing noted: the live cue comes from the show's clock and counts as
+/// begun now, so every earlier preparation of that scene is behind it.
+#[must_use]
+pub fn playing_cue(
+    live: Option<&str>,
+    noted: Option<(&str, u64)>,
+    now_frame: u64,
+) -> Option<(String, u64)> {
+    let live = live?;
+    Some(match noted {
+        Some((name, frame)) if name == live => (name.to_string(), frame),
+        Some(_) | None => (live.to_string(), now_frame),
+    })
+}
+
 /// The background jobs that put a scene on the GPU without playing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
@@ -2146,6 +2164,82 @@ mod tests {
             culprits.blame_among(&left, Some("04"), true, Some(ResetStatus::Unknown)),
             Blame::Playing { quarantined: true },
             "the second loss is the playing scene's, and quarantines it"
+        );
+    }
+
+    #[test]
+    fn a_hang_inside_the_cues_first_frame_is_the_playing_scenes_with_its_preparation_entry_left() {
+        // The T480 log (D1125): the precompile's entries are still there,
+        // fenced and never signalled; cue 1 starts and hangs inside its first
+        // frame, before the app has noted it; then the reload hangs the same
+        // way. Neither loss is "compiled for a playlist".
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        for scene in ["04", "01", "05"] {
+            preparing.begin(Job::Playlist, scene);
+            preparing.end(Job::Playlist, scene, 1, at(0, base));
+            preparing.fenced(scene);
+        }
+        let noted = None;
+        let cue = playing_cue(Some("04"), noted, 3);
+        assert_eq!(
+            cue,
+            Some(("04".to_string(), 3)),
+            "the clock's cue counts as begun now"
+        );
+        let (suspects, began) = preparing.suspects_while_playing(
+            3,
+            at(520, base),
+            cue.as_ref().map(|(name, frame)| (name.as_str(), *frame)),
+        );
+        let names: Vec<&str> = suspects.iter().map(|(_, name)| *name).collect();
+        assert_eq!(
+            names,
+            ["01", "05"],
+            "04's preparation entry is not a suspect"
+        );
+        assert!(began, "and the playing scene is counted");
+        let mut culprits = Culprits::default();
+        assert!(
+            matches!(
+                culprits.blame_among(&suspects, Some("04"), true, Some(ResetStatus::Unknown)),
+                Blame::Several { .. }
+            ),
+            "01 and 05 stay unresolved"
+        );
+        assert!(
+            !culprits.lost_while_playing("04", Some(ResetStatus::Unknown)),
+            "the first loss counts for 04"
+        );
+        // After the reload, one at a time: only 04 was prepared, then played.
+        let mut again = Preparing::default();
+        again.begin(Job::Playlist, "04");
+        again.end(Job::Playlist, "04", 12, at(0, base));
+        again.fenced("04");
+        let cue = playing_cue(Some("04"), None, 14);
+        let (left, began) = again.suspects_while_playing(
+            14,
+            at(10, base),
+            cue.as_ref().map(|(name, frame)| (name.as_str(), *frame)),
+        );
+        assert!(
+            left.is_empty() && began,
+            "nothing is being compiled: {left:?}"
+        );
+        assert_eq!(
+            culprits.blame_among(&left, Some("04"), true, Some(ResetStatus::Unknown)),
+            Blame::Playing { quarantined: true },
+            "the second loss is the playing scene's and quarantines it"
+        );
+        assert_eq!(
+            playing_cue(Some("04"), Some(("04", 2)), 9),
+            Some(("04".to_string(), 2)),
+            "a noted cue keeps its frame"
+        );
+        assert_eq!(
+            playing_cue(None, Some(("04", 2)), 9),
+            None,
+            "no live cue, none"
         );
     }
 

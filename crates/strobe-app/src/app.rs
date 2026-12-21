@@ -2413,14 +2413,31 @@ impl Running {
         // with its GPU work maybe in flight, before the one playing.
         // The playing cue's scene is not one of them: its preparation ended
         // before its first draw, and a loss since is its own (D1125).
-        let playing_cue = self
-            .playing_started
+        // A hang inside the cue's first frame stops the loop before the app
+        // has noted the cue (`sync_playing`), so the live cue comes from the
+        // show's clock, which has started it by then.
+        let live_cue = self
+            .stack
+            .show
             .as_ref()
-            .filter(|(name, _)| scene.as_deref() == Some(name.as_str()))
-            .map(|(name, began)| (name.as_str(), *began));
-        let (suspects_now, playing_began) =
-            self.preparing
-                .suspects_while_playing(self.output_frames, started, playing_cue);
+            .filter(|_| self.ready_frames.is_some())
+            .and_then(|show| show.clock().current().and_then(|cue| show.cue_scene(cue)))
+            .map(str::to_string);
+        let playing_cue = crate::recovery::playing_cue(
+            live_cue.as_deref(),
+            self.playing_started
+                .as_ref()
+                .map(|(name, frame)| (name.as_str(), *frame)),
+            self.output_frames,
+        );
+        let blame_scene = live_cue.clone().or_else(|| scene.clone());
+        let (suspects_now, playing_began) = self.preparing.suspects_while_playing(
+            self.output_frames,
+            started,
+            playing_cue
+                .as_ref()
+                .map(|(name, began)| (name.as_str(), *began)),
+        );
         let suspects: Vec<(Job, String)> = suspects_now
             .into_iter()
             .map(|(job, name)| (job, name.to_string()))
@@ -2437,7 +2454,7 @@ impl Running {
             .collect();
         let blame = self.culprits.blame_among(
             &suspect_refs,
-            scene.as_deref(),
+            blame_scene.as_deref(),
             // A playlist's live cue is the playing scene too: a loss with
             // nothing prepared before it is its own, and counts (D1125).
             true,
@@ -2446,7 +2463,7 @@ impl Running {
         let mut culprit = matches!(blame, Blame::Playing { quarantined: true });
         if playing_began
             && !suspects.is_empty()
-            && let Some(name) = scene.as_deref()
+            && let Some(name) = blame_scene.as_deref()
         {
             // Others are still unresolved, so nobody was blamed above; the
             // playing scene still lost the context with them, and counts.
@@ -2456,7 +2473,7 @@ impl Running {
         }
         if culprit
             && reload_running
-            && let Some(name) = scene.as_deref()
+            && let Some(name) = blame_scene.as_deref()
         {
             // The show is loaded again below: the cue that took the context
             // down is passed over, with words that say it was playing.
