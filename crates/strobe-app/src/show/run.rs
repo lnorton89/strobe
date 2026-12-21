@@ -66,9 +66,9 @@ use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse};
 use strobe_playlist::{
-    AudioEventKind, ClockConfig, ClockEvent, ClockState, Command, Placement, Playlist,
-    PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline, TimelineConfig,
-    TransitionKind,
+    AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, DurationSpec, Length,
+    Placement, Playlist, PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline,
+    TimelineConfig, TransitionKind,
 };
 
 /// Whether `new` has the same look as `old`, the cue that was live before a
@@ -403,6 +403,12 @@ pub fn is_compile_failure(reason: &str) -> bool {
     SkipKind::of(reason) == SkipKind::Compile
 }
 
+/// The beat the playlist clock hears at `time` on the show's clock.
+fn beat_now(reader: &BeatReader, audio: &mut AudioInput, time: f32) -> BeatInfo {
+    let frame = audio.frame_at(time);
+    reader.read(&frame.scalars, frame.grid_beats, frame.downbeat)
+}
+
 /// The session being warmed.
 struct Warm {
     scene: SceneRef,
@@ -488,11 +494,26 @@ pub struct Show {
     /// The cue that was live when the playlist was replaced, so the restore
     /// can leave the live scene alone if the save did not change that cue.
     carried: Option<ResolvedCue>,
+    /// How long that cue is written to be and the length it drew (D1141).
+    drawn: Option<(DurationSpec, Length)>,
     /// The point to restore is from an earlier version of this playlist.
     lenient: bool,
     /// The playlist was replaced after it had ended, so the new version
     /// starts ended too rather than from its first cue (D670).
     stay_ended: bool,
+    /// The cue that was last on in the playlist that had ended (D1141).
+    ended_at: Option<ResumePoint>,
+    /// The cue chosen to play next when the playlist was replaced, as a
+    /// position in the new one (D1141).
+    queued: Option<ResumePoint>,
+    /// Blackout was switched by hand since the point to restore was saved,
+    /// so what it says about blackout is old (D1141).
+    blackout_touched: bool,
+    /// The show was put back where a saved or carried point says, rather than
+    /// started ([`Self::resumed`]).
+    resumed: bool,
+    /// [`strobe_playlist::file_key`] of `source`, saved with every point.
+    file_key: Option<u64>,
     writer: Option<ResumeWriter>,
     /// Compile everything but do not start: the show is staged behind the
     /// one still playing and begins at [`Show::start_now`] (U-17).
@@ -547,6 +568,7 @@ impl Show {
         let timeline = Timeline::from_playlist(&playlist, &TimelineConfig::default());
         let clock = PlaylistClock::new(timeline, ClockConfig::default());
         let watch = source.as_deref().map(|path| Watch::new(watch::stamp(path)));
+        let file_key = source.as_deref().map(strobe_playlist::file_key);
         let mut show = Self {
             source,
             base,
@@ -575,8 +597,14 @@ impl Show {
             waiting: None,
             resume_in: resume,
             carried: None,
+            drawn: None,
             lenient: false,
             stay_ended: false,
+            ended_at: None,
+            queued: None,
+            blackout_touched: false,
+            resumed: false,
+            file_key,
             writer,
             hold_start: false,
             save: SaveTimer::new(),
@@ -630,8 +658,14 @@ impl Show {
                 other => other,
             })
             .collect();
-        // A scene that cannot be found is failed now, without a compile.
-        for slot in 0..cache.len() {
+        // A scene that cannot be found is failed now, without a compile. One
+        // compiled already needs nothing from the disk any more: a folder
+        // renamed, or a drive pulled, since the load does not take it off a
+        // show that is playing it (D1141).
+        for slot in (0..cache.len())
+            .filter(|slot| cache.is_pending(*slot))
+            .collect::<Vec<_>>()
+        {
             let (Some(scene), Some(Err(reason))) =
                 (cache.scene(slot).cloned(), self.resolved.get(slot))
             else {
@@ -705,6 +739,19 @@ impl Show {
     /// The authored playlist.
     pub fn playlist(&self) -> &Playlist {
         &self.playlist
+    }
+
+    /// Whether the show has no picture of its own yet: it is compiling and no
+    /// cue has started. An edit to a playlist that is playing compiles too,
+    /// with its scene still on the output, and is not waiting (D1141).
+    pub fn waiting_to_begin(&self) -> bool {
+        self.phase != Phase::Ready && self.active_scene.is_none()
+    }
+
+    /// Whether the show picked up from a saved position rather than starting
+    /// at its first cue or on its schedule.
+    pub fn resumed(&self) -> bool {
+        self.resumed
     }
 
     /// The clock, for the transport and the LIST pane to read.
@@ -916,6 +963,20 @@ impl Show {
             && (self.precompile_stopped || self.cache.next_pending().is_none())
             && self.in_flight.is_empty()
             && self.customs.iter().all(|custom| custom.done)
+    }
+
+    /// This is the show that was playing, loaded again after a lost context
+    /// and not another run of it (D1141): it goes back to its position even
+    /// if it has an anchor, and blackout and hold are what the operator last
+    /// made them, also while it compiles.
+    pub fn carry_on(&mut self) {
+        if let Some(point) = self.resume_in {
+            self.lenient = true;
+            self.clock.set_blackout(point.blackout);
+            if point.held {
+                self.clock.hold();
+            }
+        }
     }
 
     /// Starts a held show: it takes the resume point the old one left and
@@ -1220,21 +1281,45 @@ impl Show {
             "{}",
             tally.summary(&self.playlist.name, self.compiles_baseline)
         );
-        let resume = self.resume_in.take();
+        let resume = self.pending_point();
+        self.resume_in = None;
+        self.blackout_touched = false;
+        // Where a cue counted in bars is put back depends on how long a bar
+        // is now, not at the fallback tempo (D1141).
+        self.clock
+            .hear(&beat_now(&self.reader, env.audio, self.show_time.seconds()));
+        if let Some((written, length)) = self.drawn.take()
+            && let Some(point) = resume.as_ref()
+            && self
+                .clock
+                .authored(point.section, point.cue)
+                .and_then(|index| self.clock.timeline().cues().get(index))
+                .is_some_and(|cue| cue.resolved.duration == written)
+        {
+            self.clock.keep_length(length);
+        }
         let outcome = start::plan(
             &mut self.clock,
             resume.as_ref(),
             f64::from(env.date[3]),
             self.lenient,
+            self.file_key,
         );
         self.lenient = false;
+        self.resumed = matches!(outcome, Start::Resumed { .. });
+        self.requeue();
+        let ended_at = self.ended_at.take();
         // An edit made after the show ended (the last scene stays up) is not
         // a restart: a fresh clock would cut to the first cue. The schedule
         // of an anchored playlist still decides, and a jump still brings the
         // show back (D670).
         if std::mem::take(&mut self.stay_ended) && outcome == Start::Fresh {
-            self.clock
-                .apply_placement(&Placement::Finished { seconds_over: 0.0 });
+            match ended_at {
+                Some(point) => self.clock.end_after(&point),
+                None => self
+                    .clock
+                    .apply_placement(&Placement::Finished { seconds_over: 0.0 }),
+            }
             // It was said when it ended, and the resume point cleared then.
             self.ended_noted = true;
             log::info!("playlist: it had ended before the edit, and stays ended");
@@ -1279,6 +1364,33 @@ impl Show {
         }
     }
 
+    /// The point to restore, saying what blackout and hold are now: the
+    /// operator can switch both while the scenes compile, and a restore that
+    /// went by the point alone would light a room that was just blacked out
+    /// (D1141).
+    fn pending_point(&self) -> Option<ResumePoint> {
+        self.resume_in.map(|mut point| {
+            if self.lenient || self.blackout_touched {
+                point.blackout = self.clock.is_blackout();
+            }
+            if self.lenient {
+                point.held = self.clock.is_held();
+            }
+            point
+        })
+    }
+
+    /// The cue chosen to play next is chosen on the new clock too (D1141).
+    fn requeue(&mut self) {
+        if let Some(index) = self
+            .queued
+            .take()
+            .and_then(|point| self.clock.authored(point.section, point.cue))
+        {
+            self.clock.play_next(index);
+        }
+    }
+
     /// Swaps in a new version of the playlist (a file reload, or a
     /// generated section). Compiled scenes are kept and only new ones are
     /// compiled; the show returns to where it was (leniently: the playlist
@@ -1298,13 +1410,32 @@ impl Show {
         }
         // An edit above the live cue shifts its authored position, so the
         // point is carried to where that cue now is (D432).
-        let point = self
+        let follow = |point: ResumePoint| point.follow(&self.playlist, &playlist);
+        let point = self.clock.resume_point().or_else(|| self.pending_point());
+        // Blackout and hold belong to the operator, not to the version of
+        // the playlist (D433, D1141).
+        let (blackout, held) = point
+            .map_or((self.clock.is_blackout(), self.clock.is_held()), |point| {
+                (point.blackout, point.held)
+            });
+        let point = point.map(follow);
+        self.ended_at = self.clock.last_point().or(self.ended_at).map(follow);
+        let queued = self
             .clock
-            .resume_point()
-            .or_else(|| self.resume_in.take())
-            .map(|point| point.follow(&self.playlist, &playlist));
+            .queued_cue()
+            .and_then(|index| self.clock.timeline().cues().get(index))
+            .map(|cue| ResumePoint {
+                section: cue.resolved.section,
+                cue: cue.resolved.cue,
+                ..ResumePoint::default()
+            });
+        self.queued = queued.or(self.queued).map(follow);
+        // An edit that sets another start time asks for the schedule; any
+        // other leaves the show where it is.
+        let rescheduled = playlist.anchor.is_some() && playlist.anchor != self.playlist.anchor;
         if let Some(live) = self.clock.current_cue() {
             self.carried = Some(live.resolved.clone());
+            self.drawn = Some((live.resolved.duration.clone(), self.clock.length()));
         }
         // Scenes in flight go back to the cache so they can be kept.
         if let Some(out) = self.outgoing.take() {
@@ -1319,20 +1450,18 @@ impl Show {
         self.composited = false;
         let mut old = std::mem::replace(&mut self.cache, SceneCache::new(Vec::new()));
         let timeline = Timeline::from_playlist(&playlist, &TimelineConfig::default());
-        let held = self.clock.is_held();
         // `|=`: a second edit made while the first is still compiling has a
         // fresh, idle clock to look at.
         self.stay_ended |= self.ended();
         self.clock = PlaylistClock::new(timeline, ClockConfig::default());
-        // A held cue stays held through an edit: the operator let go of
-        // nothing (D433).
         if held {
             self.clock.hold();
         }
+        self.clock.set_blackout(blackout);
         self.playlist = playlist;
         self.rebuild_tables(library, Some(&mut old));
         self.waiting = None;
-        self.resume_in = point;
+        self.resume_in = point.filter(|_| !rescheduled);
         self.lenient = true;
         self.ended_noted = false;
         self.end_grace.cancel();
@@ -1366,12 +1495,14 @@ impl Show {
             dt
         };
         self.show_time.advance(wall);
+        let frame = env.audio.frame_at(self.show_time.seconds());
+        let beat = self
+            .reader
+            .read(&frame.scalars, frame.grid_beats, frame.downbeat);
+        let [whole, bass] = frame.energy;
+        // Before the anchor starts a cue whose length may be in bars.
+        self.clock.hear(&beat);
         if !self.pace_anchor(env) {
-            let frame = env.audio.frame_at(self.show_time.seconds());
-            let beat = self
-                .reader
-                .read(&frame.scalars, frame.grid_beats, frame.downbeat);
-            let [whole, bass] = frame.energy;
             self.clock.tick(f64::from(wall), &beat);
             self.hear(wall, whole, bass);
         }
@@ -1924,11 +2055,19 @@ impl Show {
         {
             writer.clear();
         }
-        if let Some(point) = self.save.tick(f64::from(dt), self.clock.resume_point())
+        if let Some(point) = self.save.tick(f64::from(dt), self.point_to_save())
             && let Some(writer) = &self.writer
         {
             writer.save(point);
         }
+    }
+
+    /// Where playback is, with the file it is in.
+    fn point_to_save(&self) -> Option<ResumePoint> {
+        self.clock.resume_point().map(|point| ResumePoint {
+            file: self.file_key,
+            ..point
+        })
     }
 
     /// Resizes what the show renders at the full size: the active scene is
@@ -1984,6 +2123,9 @@ impl Show {
             log::info!("playlist: hold ignored; no cue is playing yet");
             return false;
         }
+        if self.phase == Phase::Compiling && command == Command::ToggleBlackout {
+            self.blackout_touched = true;
+        }
         self.clock.apply(command)
     }
 
@@ -2022,18 +2164,25 @@ impl Show {
             .parent()
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         self.watch = Some(Watch::new(watch::stamp(&path)));
+        self.file_key = Some(strobe_playlist::file_key(&path));
         self.source = Some(path);
     }
 
     // ---- ending ------------------------------------------------------------
 
     /// What a reload after a lost context needs: the playlist, where it was
-    /// loaded from and where playback was.
+    /// loaded from and where playback was. For a playlist that has ended that
+    /// is the end of its last cue, whose scene was still on the output:
+    /// with no position the reload would play the show from the top (D1141).
     pub fn reload_spec(&self) -> (Option<PathBuf>, Playlist, Option<ResumePoint>) {
         (
             self.source.clone(),
             self.playlist.clone(),
-            self.clock.resume_point().or(self.resume_in),
+            self.clock
+                .resume_point()
+                .or_else(|| self.clock.last_point())
+                .or_else(|| self.pending_point())
+                .or(self.ended_at),
         )
     }
 
@@ -2050,7 +2199,7 @@ impl Show {
     pub fn finish(&mut self) {
         if let Some(writer) = self.writer.take() {
             if !self.ended()
-                && let Some(point) = self.clock.resume_point()
+                && let Some(point) = self.point_to_save()
             {
                 writer.save(point);
             }
@@ -2139,6 +2288,36 @@ mod tests {
         assert!(
             show.command(Command::ToggleBlackout),
             "other commands are untouched"
+        );
+    }
+
+    #[test]
+    fn a_show_compiling_an_edit_is_not_waiting_to_begin() {
+        // The staged deck lets go of the output while a show waits (D975).
+        let mut show = show_of(&["edited-unit-test-a"]);
+        assert!(show.waiting_to_begin(), "its first compile: no picture yet");
+        // As it is once a cue has started.
+        show.active_scene = Some(SceneRef::Library("edited-unit-test-a".into()));
+        show.phase = Phase::Ready;
+        let mut edited = show.playlist().clone();
+        if let Some(section) = edited.sections.first_mut() {
+            section
+                .cues
+                .push(Cue::new(SceneRef::Library("edited-unit-test-b".into())));
+        }
+        let library = Library {
+            dir: PathBuf::from("no-library"),
+            folders: Vec::new(),
+            entries: ["edited-unit-test-a", "edited-unit-test-b"]
+                .iter()
+                .map(|name| crate::library::Entry::new((*name).to_string(), PathBuf::from(*name)))
+                .collect(),
+        };
+        show.replace_playlist(edited, &library);
+        assert_eq!(show.phase(), Phase::Compiling, "it compiles the new scene");
+        assert!(
+            !show.waiting_to_begin(),
+            "with its scene still on the output: a staged scene stays over it"
         );
     }
 

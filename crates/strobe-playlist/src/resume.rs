@@ -21,7 +21,7 @@
 //! identity, and editing a duration does not.
 //!
 //! The file is TOML, five lines, safe to read by eye (and, when they say
-//! something, `extend`, `blackout`, `held` and `scene` after them):
+//! something, `extend`, `blackout`, `held`, `scene` and `file` after them):
 //!
 //! ```toml
 //! identity = "1d0b8b7d3c5a6f21"
@@ -65,6 +65,23 @@ pub struct ResumePoint {
     /// [`scene_key`] of the cue's scene, so a resume can find the cue again
     /// in a playlist whose cues changed (D889). `None` in an older file.
     pub scene: Option<u64>,
+    /// [`file_key`] of the playlist's file, so a cue is looked for by its
+    /// scene only in an edited version of the same playlist and not in
+    /// another one that has the scene too (D1142). `None` in an older file
+    /// and for a playlist with no file.
+    pub file: Option<u64>,
+}
+
+/// A stable hash of a playlist file's path, for [`ResumePoint::file`]. The
+/// path is made absolute, and its case ignored where the file system does.
+pub fn file_key(path: &Path) -> u64 {
+    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = full.to_string_lossy();
+    if cfg!(windows) {
+        scene_key(&text.to_lowercase())
+    } else {
+        scene_key(&text)
+    }
 }
 
 /// A stable hash of a scene reference's text (FNV-1a), for finding a cue
@@ -122,6 +139,8 @@ struct Raw {
     held: bool,
     #[serde(default)]
     scene: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
 }
 
 impl ResumePoint {
@@ -143,6 +162,9 @@ impl ResumePoint {
         }
         if let Some(scene) = self.scene {
             text.push_str(&format!("scene = \"{scene:016x}\"\n"));
+        }
+        if let Some(file) = self.file {
+            text.push_str(&format!("file = \"{file:016x}\"\n"));
         }
         text
     }
@@ -171,13 +193,14 @@ impl ResumePoint {
                 raw.extend
             )));
         }
-        let scene = match raw.scene {
-            Some(text) => Some(
-                u64::from_str_radix(text.trim(), 16)
-                    .map_err(|_| fail(format!("\"{text}\" is not a scene key (16 hex digits)")))?,
-            ),
-            None => None,
+        let key = |text: Option<String>, what: &str| match text {
+            Some(text) => u64::from_str_radix(text.trim(), 16)
+                .map(Some)
+                .map_err(|_| fail(format!("\"{text}\" is not a {what} key (16 hex digits)"))),
+            None => Ok(None),
         };
+        let scene = key(raw.scene, "scene")?;
+        let file = key(raw.file, "file")?;
         Ok(Self {
             identity,
             section: raw.section as usize,
@@ -188,6 +211,7 @@ impl ResumePoint {
             blackout: raw.blackout,
             held: raw.held,
             scene,
+            file,
         })
     }
 
@@ -315,12 +339,13 @@ mod tests {
             blackout: true,
             held: true,
             scene: Some(0xfeed_beef),
+            file: Some(0xcafe),
             ..point()
         };
         let text = full.to_toml();
         assert!(
             text.contains(
-                "extend = 60.0\nblackout = true\nheld = true\nscene = \"00000000feedbeef\""
+                "extend = 60.0\nblackout = true\nheld = true\nscene = \"00000000feedbeef\"\nfile = \"000000000000cafe\""
             ),
             "layout: {text}"
         );

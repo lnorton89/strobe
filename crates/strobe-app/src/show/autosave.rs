@@ -85,6 +85,18 @@ pub fn write(playlist: Playlist, source: PathBuf) -> Option<JoinHandle<()>> {
     }
 }
 
+/// Writes the unsaved edits of `show`, if it is `dirty` and has a file, at
+/// once and on this thread: the show is ending, so there is no frame to hold
+/// and a restart may come before a thread would have written (D1142).
+pub fn keep(show: &super::Show, dirty: bool) {
+    let Some(source) = show.source().filter(|_| dirty) else {
+        return;
+    };
+    if let Err(error) = strobe_playlist::file::write_autosave(show.playlist(), source) {
+        log::warn!("could not keep the playlist's unsaved edits: {error}");
+    }
+}
+
 /// Removes the autosave beside `source`. A small file, so no thread.
 pub fn clear(source: &Path) {
     if let Err(error) = strobe_playlist::file::clear_autosave(source) {
@@ -132,6 +144,41 @@ mod tests {
             (29 * 60..=30 * 60).contains(&waited),
             "a full thirty seconds after the edit, not since start-up: {waited} frames"
         );
+    }
+
+    #[test]
+    fn a_show_that_ends_with_unsaved_edits_leaves_them_to_be_recovered() -> Result<()> {
+        // Another playlist dropped on the window ten seconds after an edit:
+        // the thirty-second timer never came due.
+        let dir = std::env::temp_dir().join(format!("strobe-autokeep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let source = dir.join("show.toml");
+        strobe_playlist::file::save(&Playlist::new("show"), &source)?;
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let mut edited = Playlist::new("show");
+        let mut section = Section::new("s");
+        section.cues.push(Cue::new(SceneRef::Library("b".into())));
+        edited.sections.push(section);
+        let library = crate::library::Library {
+            dir: dir.clone(),
+            folders: Vec::new(),
+            entries: Vec::new(),
+        };
+        let show =
+            crate::show::Show::new(Some(source.clone()), edited.clone(), &library, None, None);
+        keep(&show, false);
+        assert!(
+            strobe_playlist::file::recoverable(&source).is_none(),
+            "nothing unsaved, nothing kept"
+        );
+        keep(&show, true);
+        assert_eq!(
+            strobe_playlist::file::recoverable(&source),
+            Some(edited),
+            "the edits are offered back"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]
