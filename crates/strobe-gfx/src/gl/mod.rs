@@ -2516,6 +2516,11 @@ impl Gl {
     /// before it.
     pub fn fence(&self) -> Result<Fence, String> {
         let raw = self.create_fence()?;
+        // Submitted now, on the context that made it: some drivers (the
+        // T480's Intel one) leave the commands before a fence unsubmitted
+        // until the next swap, and a zero-timeout poll that asks for a flush
+        // does not always get one (D1125).
+        self.flush();
         Ok(Fence {
             gl: self.clone(),
             raw,

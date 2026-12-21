@@ -23,6 +23,7 @@
 //! | `lose-context-guilty@60` | As `lose-context@60`, but the driver says the scene's own work caused the reset (`GL_GUILTY_CONTEXT_RESET`), so the playing scene is quarantined at once and not reloaded into the new context (R-11). Run it twice under one `STROBE_DIAG_DIR` to see the second start not reopen the scene. |
 //! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass, a playlist's precompile, or a scene loaded to play: by hand, at start-up, for a cue or staged, D1113), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Options follow the name after `=`, joined with `+`: `guilty`, `innocent` or `unknown` is what the driver says about the reset (default: it says nothing at all, as the RX 580's native driver does; `unknown` is a driver that answers "unknown context reset", as every real hang on the T480 did, D1116), and `once` fires only the first time, and `late<N>` (`innocent+late3`) has the driver report the loss only after N scenes have been prepared since this one began, when several are prepared before its status is read, as a real reset is seen late (D1115); without it the loss is read right after this scene's own preparation. `after<ms>` (`innocent+after2500`) has the GPU hang instead: the scene's fence does not signal and the loss is reported that many milliseconds after its preparation ended, with no frames needed, as Windows reports a hang after about two seconds (D1116). Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is left alone by background preparation after the first loss and quarantined after the second (D1061). With `=innocent` nobody is blamed, and at the second loss `glow` is left out for the run, whatever is preparing or loading it (D1113). |
 //! | `freeze-preparing:glow` | The frame loop blocks for good, as `freeze@N` does and a reset is taken as confirmed, when `glow` begins to be prepared, so the stall watchdog's restart can be seen naming `glow` and not the scene playing (D1064). First process of a restart chain only. |
+//! | `lose-context-playing:glow` | The context dies at the first full-size frame of `glow` once it plays (a playlist's cue starting, or a scene loaded by hand), after whatever was prepared before it, as a hang of the playing scene does. The same options as `lose-context-preparing` (`=guilty`, `=innocent`, `=unknown`, `+once`) say what the driver reports (D1125). |
 //! | `thumbnails@30` | After 30 output frames the thumbnail pass is queued for every scene without a picture, as the library's "Make thumbnails" button does. Fires once. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
@@ -77,6 +78,9 @@ pub struct Faults {
     guilty: bool,
     /// Scenes whose preparation loses the context when it begins.
     lose_preparing: Vec<PreparingLoss>,
+    /// Scenes whose first full-size frame loses the context, as a hang of the
+    /// playing scene does right after a precompile (D1125).
+    lose_playing: Vec<PreparingLoss>,
     /// Scenes whose preparation freezes the frame loop for good.
     freeze_preparing: Vec<String>,
     /// The output-frame count at which the thumbnail pass is queued.
@@ -130,6 +134,9 @@ impl Faults {
             } else if let Some(scene) = item.strip_prefix("lose-context-preparing:") {
                 faults.lose_preparing.push(preparing_loss(scene, item)?);
                 after_lose = false;
+            } else if let Some(scene) = item.strip_prefix("lose-context-playing:") {
+                faults.lose_playing.push(preparing_loss(scene, item)?);
+                after_lose = false;
             } else if let Some(scene) = item.strip_prefix("freeze-preparing:") {
                 if scene.trim().is_empty() {
                     return Err(format!("`{item}`: name the scene to freeze on"));
@@ -161,7 +168,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], freeze-preparing:<scene>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -174,6 +181,7 @@ impl Faults {
     pub fn is_empty(&self) -> bool {
         self.lose_at.is_empty()
             && self.lose_preparing.is_empty()
+            && self.lose_playing.is_empty()
             && self.freeze_preparing.is_empty()
             && self.thumbnails_at.is_none()
             && self.fail_rebuild.is_empty()
@@ -224,7 +232,20 @@ impl Faults {
     /// be asked would (D1115).
     #[must_use]
     pub fn has_preparing_loss(&self) -> bool {
-        !self.lose_preparing.is_empty()
+        !self.lose_preparing.is_empty() || !self.lose_playing.is_empty()
+    }
+
+    /// Whether the context should die now because the scene called `name`
+    /// has just begun to play, at its first full-size frame
+    /// (`lose-context-playing:`): `Some(status)` when it should. As for
+    /// preparing, it fires every time unless `once`.
+    pub fn lose_while_playing(&mut self, name: &str) -> Option<Option<ResetStatus>> {
+        let loss = self
+            .lose_playing
+            .iter_mut()
+            .find(|loss| loss.scene == name && !(loss.once && loss.fired))?;
+        loss.fired = true;
+        Some(loss.status)
     }
 
     /// How many preparations after `name`'s own the injected loss is read
@@ -309,6 +330,12 @@ impl Faults {
                     )
                     | None => "",
                 }
+            ));
+        }
+        for loss in &self.lose_playing {
+            parts.push(format!(
+                "lose the context at the first frame of {} playing",
+                loss.scene
             ));
         }
         for scene in &self.freeze_preparing {
@@ -565,6 +592,33 @@ mod tests {
         assert!(
             Faults::parse("lose-context-preparing:").is_err(),
             "a scene is named"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_playing_loss_fires_for_its_scene_and_says_what_the_driver_says() -> Result<()> {
+        let mut faults =
+            Faults::parse("lose-context-playing:a=unknown+once,lose-context-playing:b")
+                .map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "it is a fault");
+        assert!(
+            faults.has_preparing_loss(),
+            "the app reads the status for it"
+        );
+        assert_eq!(
+            faults.lose_while_playing("a"),
+            Some(Some(ResetStatus::Unknown)),
+            "named, with the status"
+        );
+        assert_eq!(faults.lose_while_playing("a"), None, "once");
+        assert_eq!(faults.lose_while_playing("b"), Some(None), "no word");
+        assert_eq!(faults.lose_while_playing("b"), Some(None), "every time");
+        assert_eq!(faults.lose_while_playing("c"), None, "not another");
+        assert_eq!(
+            faults.lose_while_preparing("a"),
+            None,
+            "and it is not a preparing loss"
         );
         Ok(())
     }

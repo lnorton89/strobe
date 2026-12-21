@@ -2315,6 +2315,39 @@ fn the_downsample_keeps_the_pictures_orientation_and_average() -> Result<()> {
 }
 
 #[test]
+fn a_fence_made_after_a_frame_signals_with_no_swap_and_no_finish() -> Result<()> {
+    // The T480 left the work before a fence unsubmitted until the next swap
+    // (D1125): `Gl::fence` flushes on the context that made it, so polling
+    // alone is enough, however many frames go by.
+    let shader = "vec4 renderMain() { return vec4(1.0, 0.0, 0.0, 1.0); }";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder("{}", shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [16, 16], Options::default())?;
+        render_frame(&mut player, &controls, 0);
+        let fence = gl.fence().map_err(anyhow::Error::msg)?;
+        let started = std::time::Instant::now();
+        let mut signalled = false;
+        while started.elapsed() < std::time::Duration::from_secs(5) {
+            if gl.fence_status(&fence) == strobe_gfx::gl::FenceStatus::Signaled {
+                signalled = true;
+                break;
+            }
+        }
+        assert!(
+            signalled,
+            "{api:?}: the fence never signalled by polling alone"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_busy_gpu_costs_freshness_never_a_stall_and_the_ring_recovers() -> Result<()> {
     let shader = "vec4 renderMain() { return vec4(FRAMECOUNT / 64.0, 0.0, 0.0, 1.0); }";
     for api in BOTH {

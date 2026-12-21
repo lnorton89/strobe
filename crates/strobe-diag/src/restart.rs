@@ -85,6 +85,10 @@ pub const QUARANTINE_ENV: &str = "STROBE_QUARANTINE";
 /// its words stay true.
 pub const SET_ASIDE_ENV: &str = "STROBE_SET_ASIDE";
 
+/// Of the scenes set aside after a lost context, the ones that were playing
+/// when it was lost and not being prepared (D1125), comma-separated.
+pub const SET_ASIDE_PLAYING_ENV: &str = "STROBE_SET_ASIDE_PLAYING";
+
 /// Set to `1` on a replacement: the reset that ended its predecessor was
 /// confirmed, so a freeze soon after the start stands on that
 /// confirmation ([`STANDING_WINDOW`]).
@@ -335,6 +339,7 @@ impl World for System {
             .env(PREV_RESET_ENV, "1")
             .env(QUARANTINE_ENV, quarantine.join(","))
             .env(SET_ASIDE_ENV, set_aside().join(","))
+            .env(SET_ASIDE_PLAYING_ENV, set_aside_playing().join(","))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -427,6 +432,44 @@ pub fn quarantine_after_lost_context(name: &str) {
     if !aside.iter().any(|scene| scene == name) {
         aside.push(name.to_string());
     }
+}
+
+/// Scenes set aside after a lost context while they were playing.
+static SET_ASIDE_PLAYING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// As [`quarantine_after_lost_context`], for a scene that was playing when
+/// the context was lost and not being prepared: its words say so (D1125).
+pub fn quarantine_while_playing(name: &str) {
+    quarantine_after_lost_context(name);
+    let mut aside = SET_ASIDE_PLAYING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !aside.iter().any(|scene| scene == name) {
+        aside.push(name.to_string());
+    }
+}
+
+/// The set-aside scenes that were playing, from this process and from the
+/// ones before it.
+pub fn set_aside_playing() -> Vec<String> {
+    let mut scenes: Vec<String> = std::env::var(SET_ASIDE_PLAYING_ENV)
+        .map(|text| parse_scene_list(&text))
+        .unwrap_or_default();
+    let aside = SET_ASIDE_PLAYING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for scene in aside.iter() {
+        if !scenes.contains(scene) {
+            scenes.push(scene.clone());
+        }
+    }
+    scenes
+}
+
+/// Whether `name` was set aside after the context was lost while it was
+/// playing ([`quarantine_while_playing`]).
+pub fn is_set_aside_while_playing(name: &str) -> bool {
+    is_set_aside(name) && set_aside_playing().iter().any(|scene| scene == name)
 }
 
 /// The quarantined scenes that were set aside after a lost context, from
@@ -677,6 +720,23 @@ mod tests {
         );
         assert!(is_set_aside(ASIDE), "set aside after a lost context");
         assert!(!is_set_aside(HUNG), "a scene frozen on is a hang, not that");
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_set_aside_while_playing_is_told_from_one_set_aside_while_prepared() -> Result<()> {
+        const PLAYED: &str = "restart-unit-test-played";
+        const PREPARED: &str = "restart-unit-test-prepared";
+        quarantine_while_playing(PLAYED);
+        quarantine_after_lost_context(PREPARED);
+        assert!(
+            is_set_aside(PLAYED) && is_set_aside_while_playing(PLAYED),
+            "it was playing"
+        );
+        assert!(
+            is_set_aside(PREPARED) && !is_set_aside_while_playing(PREPARED),
+            "this one was being prepared"
+        );
         Ok(())
     }
 

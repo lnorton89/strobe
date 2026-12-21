@@ -143,7 +143,7 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     };
     if sources.is_empty() {
         bail!(
-            "no debug information found under target/release; build in release first, or pass --symbols"
+            "no debug information found under target/release or target/release-fast; build one first, or pass --symbols"
         );
     }
 
@@ -204,28 +204,55 @@ fn file_symbols(dump_syms: &Path, source: &Path, store: &Path) -> Result<PathBuf
     Ok(target)
 }
 
-/// The PDBs a release build leaves behind, or the unstripped binaries on a
-/// platform without PDBs.
+/// Where the PDBs are, in order of preference: a release build's, then a
+/// `release-fast` build's.
+const PDB_DIRS: [[&str; 3]; 2] = [
+    [
+        "target/x86_64-pc-windows-msvc/release",
+        "target/release",
+        "target/release/examples",
+    ],
+    [
+        "target/x86_64-pc-windows-msvc/release-fast",
+        "target/release-fast",
+        "target/release-fast/examples",
+    ],
+];
+
+/// The `.pdb` files directly in `dir`; none when it does not exist.
+fn pdbs_in(dir: &Path) -> Result<Vec<PathBuf>> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry
+            .with_context(|| format!("listing {}", dir.display()))?
+            .path();
+        if path.extension() == Some(OsStr::new("pdb")) {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// The PDBs a release build leaves behind (or, failing that, a
+/// `release-fast` build), or the unstripped binaries on a platform without
+/// PDBs.
 fn default_symbol_sources() -> Result<Vec<PathBuf>> {
     // A packaged build is built with `--target` (release.yml), so its PDB
     // is under the target triple, not `target/release` (T480 Task 21).
-    let dirs = [
-        Path::new("target/x86_64-pc-windows-msvc/release"),
-        Path::new("target/release"),
-        Path::new("target/release/examples"),
-    ];
+    // The optimised-and-incremental profile the app is iterated with (D487)
+    // leaves its PDB under `release-fast`: looked at only when a release
+    // build has left none, so a crash of a `release-fast` run symbolicates
+    // without `--symbols`.
     let mut pdbs = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries {
-            let path = entry
-                .with_context(|| format!("listing {}", dir.display()))?
-                .path();
-            if path.extension() == Some(OsStr::new("pdb")) {
-                pdbs.push(path);
-            }
+    for dirs in PDB_DIRS {
+        for dir in dirs {
+            pdbs.extend(pdbs_in(Path::new(dir))?);
+        }
+        if !pdbs.is_empty() {
+            break;
         }
     }
     if !pdbs.is_empty() {
@@ -274,6 +301,24 @@ fn cargo_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_fast_build_is_looked_in_only_after_the_release_one() -> Result<()> {
+        let [release, fast] = PDB_DIRS;
+        assert!(
+            release.iter().all(|dir| !dir.contains("release-fast")),
+            "release first: {release:?}"
+        );
+        assert!(
+            fast.iter().all(|dir| dir.contains("release-fast")),
+            "release-fast second: {fast:?}"
+        );
+        assert!(
+            pdbs_in(Path::new("target/no-such-profile"))?.is_empty(),
+            "a folder that is not there has none"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_pdb_module_files_under_its_pdb_name_with_a_sym_extension() -> Result<()> {

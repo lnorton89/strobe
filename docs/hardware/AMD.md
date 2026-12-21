@@ -889,3 +889,15 @@ context was lost while it was being prepared", the summary "3 scene(s)
 compiled, 0 failed to compile, 1 set aside after a lost context", and each
 healthy status read logs the scenes it clears with their fence times
 ("01-aurora-gradient (3 ms)"). Nothing says it failed to compile or hung the GPU.
+
+### A loss at the playing scene's first frame (D1125, 2026-12-20)
+
+`STROBE_FAULT=lose-context-playing:01-aurora-gradient=unknown` with the
+four-cue playlist, after the precompile: the first loss has no suspects (the
+four scenes were read healthy before cue 1 drew), so cue 1's scene is the
+playing one and counts; the show loads again, the second loss quarantines it
+("01-aurora-gradient was playing when the context was lost ... its cue is
+passed over"), and from then on the cue reads "set aside after the graphics
+context was lost while it was playing" and the summary "3 scene(s) compiled,
+0 failed to compile, 1 set aside after a lost context". The T480's real hang
+is the case this stands for; its stack and a run of the fix are still to come.
