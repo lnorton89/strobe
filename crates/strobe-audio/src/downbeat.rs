@@ -64,8 +64,10 @@
 /// Beats in a bar.
 pub const BEATS_PER_BAR: usize = 4;
 
-/// Bands in the profile (the analyser's four, bass first).
-pub const BANDS: usize = 4;
+/// Bins in the profile: log-spaced groups of FFT bins from about 45 Hz to
+/// 3 kHz, lowest first (D1129). Four band levels cannot see a bass note move
+/// from one pitch to the next inside the bass band.
+pub const BANDS: usize = 16;
 
 /// Time constant of the slots' memory, in beats (eight bars).
 pub const TAU_BEATS: f32 = 32.0;
@@ -359,8 +361,13 @@ mod tests {
         }
     }
 
+    /// Spreads four levels (bass first) over the profile's bins.
+    fn wide(four: [f32; 4]) -> [f32; BANDS] {
+        std::array::from_fn(|bin| four.get(bin * 4 / BANDS).copied().unwrap_or(0.0))
+    }
+
     fn flat(_: i64) -> [f32; BANDS] {
-        [0.5, 0.4, 0.3, 0.2]
+        wide([0.5, 0.4, 0.3, 0.2])
     }
 
     #[test]
@@ -395,9 +402,9 @@ mod tests {
         // Even kicks; the harmony moves every four beats starting at beat 2.
         let bands = |beat: i64| {
             if (beat - 2).div_euclid(4) % 2 == 0 {
-                [0.5, 0.6, 0.2, 0.2]
+                wide([0.5, 0.6, 0.2, 0.2])
             } else {
-                [0.5, 0.2, 0.6, 0.2]
+                wide([0.5, 0.2, 0.6, 0.2])
             }
         };
         feed(&mut downbeat, 0, 64, |_| 0.8, bands);

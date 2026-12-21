@@ -822,16 +822,17 @@ fn score(track: &Track, run: &Run, lo: f64, hi: f64) -> Score {
         .iter()
         .find(|r| in_window(r.time) && r.confidence >= DOWNBEAT_CONFIDENCE)
         .map_or(from, |r| r.time + 0.5);
-    let after = |list: &[f64]| {
+    // A true bar a hair past the window's end still has its start inside it.
+    let near = |list: &[f64]| {
         list.iter()
             .copied()
-            .filter(|t| (learned..hi).contains(t))
+            .filter(|t| (learned..hi + WINDOW).contains(t))
             .collect::<Vec<_>>()
     };
-    let bars = after(&track.bars);
-    let bars4 = after(&track.bars4);
-    let bar_f = f_measure(&bars, &after(&found));
-    let bar_f4 = f_measure(&bars4, &after(&found));
+    let bars = near(&track.bars);
+    let bars4 = near(&track.bars4);
+    let bar_f = f_measure(&bars, &near(&found));
+    let bar_f4 = f_measure(&bars4, &near(&found));
     let sure: Vec<f64> = starts
         .iter()
         .filter(|(t, sure)| *sure && in_window(*t) && *t >= learned)
@@ -1194,6 +1195,22 @@ fn run_case(case: &Case) -> Outcome {
             .map(|p| p[1].time)
             .collect();
         eprintln!("grid beats {}", late(&grid));
+        let sure: Vec<String> = bar_starts(&run)
+            .iter()
+            .filter(|(t, _)| *t > 5.0 && *t < 30.0)
+            .map(|(t, c)| format!("{t:.2}{}", if *c { "*" } else { "" }))
+            .collect();
+        eprintln!("starts {}", sure.join(" "));
+        eprintln!(
+            "bars {}",
+            track
+                .bars
+                .iter()
+                .filter(|t| **t > 5.0 && **t < 30.0)
+                .map(|t| format!("{t:.2}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
     }
     Outcome {
         name: case.spec.name,
@@ -1296,6 +1313,9 @@ struct Bound {
     bar_lock: f64,
     /// The furthest the clock's grid may step back in the window, in beats.
     back: f64,
+    /// The most the median of the grid's whole beats may lead or lag the
+    /// true beat, in ms (P-26).
+    lag_ms: f64,
 }
 
 /// A bound that asks nothing until a field is set.
@@ -1311,6 +1331,7 @@ const ANY: Bound = Bound {
     beat_lock: f64::MAX,
     bar_lock: f64::MAX,
     back: 1e-9,
+    lag_ms: 25.0,
 };
 
 #[rustfmt::skip]
@@ -1324,7 +1345,7 @@ const BOUNDS: &[Bound] = &[
     Bound { case: "house 124", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     Bound { case: "house 128", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house 128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
-    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.97, confident: 0.9, ..ANY },
+    Bound { case: "house ramp 120-128", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.97,  confident: 0.9, ..ANY },
     Bound { case: "house ramp 120-128", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     Bound { case: "house, starts mid-bar", window: "late", f: 0.97, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house, starts mid-bar", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
@@ -1333,7 +1354,17 @@ const BOUNDS: &[Bound] = &[
     Bound { case: "techno, strong bar cues", window: "all", beat_lock: 5.0, bar_lock: 25.0, ..ANY },
     // Weak or no bar cues: the beats are right, and the bars are said to
     // be unsure rather than guessed.
-    Bound { case: "techno 135", window: "late", f: 0.98, tempo: 0.01, ..ANY },
+    // Weak cues, on the finer profile (D1129): a stab and a bass note a third
+    // as loud are enough for a confident bar line, and a right one.
+    Bound { case: "techno 135", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    // Held out (P-26), scored once after the tuning: other keys, kicks,
+    // noise seeds and tempos.
+    Bound { case: "held-out techno 128 D", window: "late", f: 0.98, tempo: 0.02, bar_f: 0.95, confident: 0.9, ..ANY },
+    Bound { case: "held-out techno 142 F#", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "held-out techno 121 weak", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "held-out house 118 low", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
+    Bound { case: "held-out hip hop 84", window: "late", f: 0.25, tempo: 0.02, bar_f: 0.98, confident: 0.75, ..ANY },
+    Bound { case: "held-out techno 134 noisy", window: "late", f: 0.98, tempo: 0.01, bar_f: 0.98, confident: 0.9, ..ANY },
     Bound { case: "house, nothing marks one", window: "late", f: 0.98, tempo: 0.01, confident_most: 0.1, ..ANY },
     Bound { case: "house, soft bar cues", window: "late", f: 0.98, tempo: 0.01, ..ANY },
     // Noise and reverb.
@@ -1432,6 +1463,12 @@ fn the_corpus_is_scored_against_its_ground_truth() -> Result<()> {
             "{name}: tempo error {:.3} over {}",
             s.tempo_err_octave,
             bound.tempo
+        );
+        ensure!(
+            s.grid_lag_ms.abs() < bound.lag_ms,
+            "{name}: the grid is {:.1} ms from the beat, over {}",
+            s.grid_lag_ms,
+            bound.lag_ms
         );
         ensure!(
             s.back <= bound.back,

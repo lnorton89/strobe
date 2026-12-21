@@ -148,4 +148,5 @@ IDs given here; a gap with no ID is by design, with its decision named.
   are scored on 24 generated tracks with known beats
   (`tests/ground_truth.rs`); none has been measured on real music (backlog
   P-01, P-02, M-05). The playlist clock counts bars on `clockgrid`'s own
-  grid, carried as `AudioFrame::grid_beats`, not on `syn_BeatTime` (D1128).
+  grid, carried as `AudioFrame::grid_beats`, not on `syn_BeatTime` (D1128);
+  the bar estimate's change cue reads sixteen log-spaced bins (D1129).
