@@ -167,6 +167,12 @@ const CLOCKS: [(&str, bool); 8] = [
     ("syn_BPMTwitcher", true),
 ];
 
+/// Where `syn_BeatTime` and `syn_BPMTwitcher` sit in [`CLOCKS`]: the second
+/// carries the beat grid across a change of source, and with it the frame's
+/// `grid_beats` the playlist clock counts bars on (D1128).
+const BEAT_CLOCK: usize = 6;
+const GRID_CLOCK: usize = 7;
+
 /// The app's audio input and its settings.
 pub struct AudioInput {
     /// Whether capture was asked for at all (`--audio synthetic` says no).
@@ -594,9 +600,18 @@ impl AudioInput {
             (Source::Live, Some(capture)) => {
                 capture.snapshot_into(&mut self.frame);
                 self.carry_clocks(Source::Live);
+                self.frame.grid_beats += self.grid_offset();
             }
             (Source::Live | Source::Synthetic, _) => {
                 strobe_scene::synthetic::fill(time, &mut self.frame.scalars);
+                // Its grid is the beat counter: one a beat, evenly (D330).
+                self.frame.grid_beats = self
+                    .clock_slots
+                    .get(BEAT_CLOCK)
+                    .copied()
+                    .flatten()
+                    .and_then(|slot| self.frame.scalars.get(slot))
+                    .map_or(0.0, |beats| f64::from(*beats));
                 // The synthetic track has no song structure (D226).
                 self.frame.energy = [0.0; 2];
                 self.frame.downbeat = [0.0; 2];
@@ -619,8 +634,17 @@ impl AudioInput {
                     ambient.calm(time, &mut self.frame);
                 }
                 self.carry_clocks(Source::Synthetic);
+                self.frame.grid_beats += self.grid_offset();
             }
         }
+    }
+
+    /// The whole beats the grid carries on across a change of source: the
+    /// offset of `syn_BPMTwitcher`, which follows the grid.
+    fn grid_offset(&self) -> f64 {
+        self.clock_offsets
+            .get(GRID_CLOCK)
+            .map_or(0.0, |offset| f64::from(*offset))
     }
 
     /// Replaces `self.frame` with the one from `delay` seconds ago, when a

@@ -29,6 +29,8 @@
 //! | [`generate`] | the Generate dialog's form and the library snapshot |
 
 pub mod autosave;
+#[cfg(test)]
+mod bar_cue_tests;
 pub mod beat;
 pub mod cache;
 pub mod controls;

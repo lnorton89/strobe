@@ -305,7 +305,9 @@ IDs given here; a gap with no ID is by design, with its decision named.
   T480 (the transition demo, Task 14; media per cue, Task 26). Audio-event
   advance is built (drops and breakdowns, D226; song changes, D237) and so
   are the scene transitions a song change drives (D489); all are tested on
-  synthetic audio only, not yet on real music (backlog P-01, M-05). NDI and Spout
+  synthetic audio only, not yet on real music (backlog P-01, P-02, M-05); the
+  clock counts bars on the analyser's own beat grid, not on `syn_BeatTime`
+  (D1128, `show::bar_cue_tests`). NDI and Spout
   output are built and verified on LIGHTNING (backlog M-06); the playlist
   precompile and the launch prerender compile in the background (D859, backlog
   G-08).
