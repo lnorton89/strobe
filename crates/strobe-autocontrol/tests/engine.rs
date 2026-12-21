@@ -491,138 +491,114 @@ fn every_shadertoy_fixture_gets_controls_in_both_dialects_or_a_documented_reason
     Ok(())
 }
 
-/// How many tests share the library: one test held every scene, ran for
-/// about three minutes on CI's llvmpipe and set the Linux job's length on
-/// its own (D854). Shards run in parallel under nextest.
-const LIBRARY_SHARDS: usize = 15;
+/// How many library scenes have a test of their own. One test held every
+/// scene and ran for about three minutes on CI's llvmpipe (D854); fifteen
+/// shards of two were then the longest tests of the Linux job, each over
+/// a minute, uneven by what its scenes were. A test for each scene lets the
+/// runner start the heaviest first and fill the cores with the rest (D1134).
+const LIBRARY_TESTS: usize = 29;
 
-/// The most library scenes one shard may hold. Three or four of the heavy
-/// ones together run into nextest's five minute limit on CI, which reads as
-/// a hang, so a library that outgrows its shards says so instead (D854).
-const SCENES_PER_SHARD: usize = 2;
+/// A test for each library scene, by its place in `scenes/` in name order.
+macro_rules! library_scene_tests {
+    ($($name:ident => $index:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() -> Result<()> {
+                library_scene($index)
+            }
+        )+
+        const _: () = {
+            let indices = [$($index),+];
+            assert!(
+                indices.len() == LIBRARY_TESTS,
+                "LIBRARY_TESTS counts the tests below"
+            );
+            let mut i = 0;
+            while i < indices.len() {
+                assert!(indices[i] == i, "the library tests are in order");
+                i += 1;
+            }
+        };
+    };
+}
 
-#[test]
-fn library_scenes_shard_0_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(0)
+library_scene_tests! {
+    library_scene_00_gets_controls_in_both_dialects => 0,
+    library_scene_01_gets_controls_in_both_dialects => 1,
+    library_scene_02_gets_controls_in_both_dialects => 2,
+    library_scene_03_gets_controls_in_both_dialects => 3,
+    library_scene_04_gets_controls_in_both_dialects => 4,
+    library_scene_05_gets_controls_in_both_dialects => 5,
+    library_scene_06_gets_controls_in_both_dialects => 6,
+    library_scene_07_gets_controls_in_both_dialects => 7,
+    library_scene_08_gets_controls_in_both_dialects => 8,
+    library_scene_09_gets_controls_in_both_dialects => 9,
+    library_scene_10_gets_controls_in_both_dialects => 10,
+    library_scene_11_gets_controls_in_both_dialects => 11,
+    library_scene_12_gets_controls_in_both_dialects => 12,
+    library_scene_13_gets_controls_in_both_dialects => 13,
+    library_scene_14_gets_controls_in_both_dialects => 14,
+    library_scene_15_gets_controls_in_both_dialects => 15,
+    library_scene_16_gets_controls_in_both_dialects => 16,
+    library_scene_17_gets_controls_in_both_dialects => 17,
+    library_scene_18_gets_controls_in_both_dialects => 18,
+    library_scene_19_gets_controls_in_both_dialects => 19,
+    library_scene_20_gets_controls_in_both_dialects => 20,
+    library_scene_21_gets_controls_in_both_dialects => 21,
+    library_scene_22_gets_controls_in_both_dialects => 22,
+    library_scene_23_gets_controls_in_both_dialects => 23,
+    library_scene_24_gets_controls_in_both_dialects => 24,
+    library_scene_25_gets_controls_in_both_dialects => 25,
+    library_scene_26_gets_controls_in_both_dialects => 26,
+    library_scene_27_gets_controls_in_both_dialects => 27,
+    library_scene_28_gets_controls_in_both_dialects => 28,
 }
 
 #[test]
-fn library_scenes_shard_1_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(1)
-}
-
-#[test]
-fn library_scenes_shard_2_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(2)
-}
-
-#[test]
-fn library_scenes_shard_3_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(3)
-}
-
-#[test]
-fn library_scenes_shard_4_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(4)
-}
-
-#[test]
-fn library_scenes_shard_5_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(5)
-}
-
-#[test]
-fn library_scenes_shard_6_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(6)
-}
-
-#[test]
-fn library_scenes_shard_7_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(7)
-}
-
-#[test]
-fn library_scenes_shard_8_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(8)
-}
-
-#[test]
-fn library_scenes_shard_9_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(9)
-}
-
-#[test]
-fn library_scenes_shard_10_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(10)
-}
-
-#[test]
-fn library_scenes_shard_11_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(11)
-}
-
-#[test]
-fn library_scenes_shard_12_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(12)
-}
-
-#[test]
-fn library_scenes_shard_13_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(13)
-}
-
-#[test]
-fn library_scenes_shard_14_get_controls_in_both_dialects() -> Result<()> {
-    library_shard(14)
-}
-
-#[test]
-fn the_library_fits_its_shards() -> Result<()> {
+fn every_library_scene_has_its_own_test() -> Result<()> {
     let scenes = library_scenes()?.len();
     assert!(
-        scenes <= LIBRARY_SHARDS * SCENES_PER_SHARD,
-        "{scenes} library scenes are more than {LIBRARY_SHARDS} shards of {SCENES_PER_SHARD}: \
-         raise LIBRARY_SHARDS and add a `library_scenes_shard_N` test for each new one"
+        scenes <= LIBRARY_TESTS,
+        "{scenes} library scenes are more than the {LIBRARY_TESTS} tests: add a \
+         `library_scene_NN_gets_controls_in_both_dialects` line to `library_scene_tests!` \
+         for each new one and raise LIBRARY_TESTS"
     );
     Ok(())
 }
 
-/// Every `LIBRARY_SHARDS`th library scene from `shard`, with its controls
-/// stripped, gets controls in both dialects, and the same ones in each.
-fn library_shard(shard: usize) -> Result<()> {
+/// The library scene at `index`, with its controls stripped, gets controls
+/// in both dialects, and the same ones in each.
+fn library_scene(index: usize) -> Result<()> {
     let options = Options::default();
+    let Some(dir) = library_scenes()?.into_iter().nth(index) else {
+        // The library is smaller than its tests: nothing to check here, and
+        // `every_library_scene_has_its_own_test` is what notices the other way.
+        return Ok(());
+    };
+    let name = strobe_scene::load::folder_title(&dir);
+    let folder = strip_controls(&dir, &name)?;
     let mut outcomes = Vec::new();
-    let mut ran_any = false;
-    for dir in library_scenes()?
-        .into_iter()
-        .skip(shard)
-        .step_by(LIBRARY_SHARDS)
-    {
-        let name = strobe_scene::load::folder_title(&dir);
-        let folder = strip_controls(&dir, &name)?;
-        let mut kept_by_dialect = Vec::new();
-        for api in BOTH {
-            let Some((generated, outcome)) = run_scene(&folder, api, &options)? else {
-                continue;
-            };
-            ran_any = true;
-            assert!(
-                !generated.report.kept.is_empty(),
-                "{name} ({api:?}): a library scene must get at least one control; {}",
-                generated.report.detail()
-            );
-            kept_by_dialect.push(generated.report.kept.clone());
-            outcomes.push(outcome);
-        }
-        if let [desktop, gles] = &kept_by_dialect[..] {
-            assert_eq!(
-                desktop, gles,
-                "{name}: both dialects keep the same controls"
-            );
-        }
+    let mut kept_by_dialect = Vec::new();
+    for api in BOTH {
+        let Some((generated, outcome)) = run_scene(&folder, api, &options)? else {
+            continue;
+        };
+        assert!(
+            !generated.report.kept.is_empty(),
+            "{name} ({api:?}): a library scene must get at least one control; {}",
+            generated.report.detail()
+        );
+        kept_by_dialect.push(generated.report.kept.clone());
+        outcomes.push(outcome);
     }
-    if ran_any {
-        write_results(&format!("results-library-{shard}"), &outcomes)?;
+    if let [desktop, gles] = &kept_by_dialect[..] {
+        assert_eq!(
+            desktop, gles,
+            "{name}: both dialects keep the same controls"
+        );
+    }
+    if !outcomes.is_empty() {
+        write_results(&format!("results-library-{index:02}"), &outcomes)?;
     }
     Ok(())
 }

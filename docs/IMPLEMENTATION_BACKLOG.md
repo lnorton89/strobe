@@ -251,7 +251,7 @@
 - **Acceptance:** tag fixtures round-trip; old scenes remain valid; generator selection is deterministic with a seed and reports why a scene was selected/skipped.
 
 ### U-09 Responsive desktop behaviour and UI performance
-- **Status:** In progress. Narrow windows fixed (D260), and re-checked on the T480 (Task 38): BLACKOUT is visible at every size, no text overlaps, and the one leftover (the rail's SET entry half under the transport at 1024x640) is fixed. The T480's resize run (Task 35) had found the Controls pane over BLACKOUT, the toolbar and title bar overlapping, and the portrait transport drawn over itself. All of it reproduces and is fixed headless at the same logical sizes. Two tests now hold at every size in every state: `nothing_is_painted_over_blackout_at_any_size` and `no_text_is_drawn_over_other_text_at_any_size`. `STROBE_UI_SHOTS` paints every state as PNGs without a window. On the T480 (2026-12-17, [T480.md](hardware/T480.md#u-06-and-u-09-by-hand-2026-12-17-commit-b50a4a8)): snap, title-bar drag, maximise over the taskbar and DPI changes while running all pass, and the UI costs 1.02 ms of layout a pass. Left: a second monitor and its removal; GNOME Wayland.
+- **Status:** In progress. Narrow windows fixed (D260), and re-checked on the T480 (Task 38): BLACKOUT is visible at every size, no text overlaps, and the one leftover (the rail's SET entry half under the transport at 1024x640) is fixed. The T480's resize run (Task 35) had found the Controls pane over BLACKOUT, the toolbar and title bar overlapping, and the portrait transport drawn over itself. All of it reproduces and is fixed headless at the same logical sizes. Two tests now hold at every size in every state: `nothing_is_painted_over_blackout_at_size_NN` (a test for each size, D1134) and `no_text_is_drawn_over_other_text_at_size_NN`. `STROBE_UI_SHOTS` paints every state as PNGs without a window. On the T480 (2026-12-17, [T480.md](hardware/T480.md#u-06-and-u-09-by-hand-2026-12-17-commit-b50a4a8)): snap, title-bar drag, maximise over the taskbar and DPI changes while running all pass, and the UI costs 1.02 ms of layout a pass. Left: a second monitor and its removal; GNOME Wayland.
 - **Work:** test custom title-bar drag, Aero Snap, resize, DPI changes, maximised undecorated window/taskbar interactions, multi-monitor changes, output monitor removal, and GNOME Wayland. Measure UI frame cost and separate Preview GPU cost on T480.
 - **Acceptance:** documented results on T480 and TORNADO; no focus theft or lost fullscreen state; output assignment changes do not destroy the active scene; UI work does not cause visible render-time regression.
 
@@ -298,7 +298,7 @@
 - **Priority and effort:** P1, S.
 - **Evidence:** with `--blackout` at 1366x768 the only signs are the transport button turning solid red ("BLACKOUT ON", about 130x36 px) and a thin red frame with a small pill on the preview, which still shows the full bright picture; the title bar still reads "Output hidden" and has no blackout chip. From two metres the control window looks live.
 - **Work:** none left.
-- **Acceptance:** a shell test that with blackout on the title bar paints the chip and the preview is drawn dimmed, at every size `nothing_is_painted_over_blackout_at_any_size` covers.
+- **Acceptance:** a shell test that with blackout on the title bar paints the chip and the preview is drawn dimmed, at every size `nothing_is_painted_over_blackout_at_size_NN` (a test for each size, D1134) covers.
 
 ### U-15 Hint text and Daylight's chips reach 4.5:1
 - **Status:** Done (#261, D902, 2026-12-18; review 2026-12-18). `text_faint` is derived to read at 4.5:1 on app, panel, raised, hover and selection in every theme, Daylight's accent and warning are darkened so chip text passes, and new theme tests assert both.
@@ -375,7 +375,7 @@
 - **Priority and effort:** P2, M.
 - **Evidence:** `ui/theme.rs` fixes the text sizes per density, `ui/transport.rs` draws the NOW and NEXT captions at a literal 10 pt, and no setting drives the zoom factor. On a 13-inch laptop in a dark booth the readouts cannot be enlarged.
 - **Work:** none left.
-- **Acceptance:** the at-any-size shell tests (`nothing_is_painted_over_blackout_at_any_size`, `no_text_is_drawn_over_other_text_at_any_size`) pass at 125% and 150%.
+- **Acceptance:** the at-any-size shell tests (`nothing_is_painted_over_blackout_at_size_NN` (a test for each size, D1134), `no_text_is_drawn_over_other_text_at_size_NN`) pass at 125% and 150%.
 
 ### U-26 The side panel keeps six controls in view at 1366x768
 - **Status:** Done (#266, D924, 2026-12-18; review 2026-12-18). A short side panel gives the preview less room and folds the FAV row into Presets; the FAV-in-reach shell test now expects the fold below 1080p.
@@ -1448,6 +1448,7 @@
   - the manual items the harness lists, by a person at a show machine: fullscreen and back, and audio unplug and replug (with R-03). A playlist and `lose-context@60` passed on the mini PC (2026-11-04 and 05, `hardware/MINIPC.md`), and v0.3.0's own zip passed `cargo xtask rc` on LIGHTNING behind the approval gate (2026-11-05, D548, `hardware/AMD.md`);
   - nextest, decided in D1133 (2026-12-21) from 28 Windows runs of `cargo test` and 130 of nextest, 14 Linux runs of `cargo test` against 16 of nextest, and 18 Windows JUnit files: it stays what CI tests with on Windows (test phase 116.5 to 63.5 s, -46 %, p < 0.001) and Linux (216.2 to 176.5 s, -18 %, not significant), macOS stays on `cargo test`, and the Linux job now uploads its JUnit (`linux-timings`); no per-test Linux times exist before that, and no same-commit Windows pair of `cargo test` and nextest;
   - coverage of the capture worker's reopen loop, the capture device and the MIDI ports, which need a device (R-01, P-04); the protocol gaps the coverage read found are tests now (D544);
+  - the test phase doubled between 2 and 21 Dec (Windows 69 to 144 s, Linux 177 to 332 s); the two strobe-app layout sweeps and the 15 autocontrol library shards were the longest tests, and are now a test for each size and each scene (D1134). Left: `every_state_draws_at_every_size_without_overflowing_the_window` and `tab_walks_every_view_and_each_stop_is_named_and_ringed` are the same kind of sweep (22 s and 16 s on Windows CI) and the next to split; the CI times after the change are in the pull request;
   - the decisions index stays lexical (D539): a decision is listed under a crate only if it writes that crate's name.
   - v0.5.0's own archives passed `cargo xtask rc` on LIGHTNING behind the approval gate (2026-11-27, `hardware/AMD.md`), as v0.3.0's had (D548); fullscreen, audio replug and a playlist play-through were not part of that run.
   - v0.6.0's own archives passed the same way on LIGHTNING and on the mini PC (2026-12-11), `lose-context@60` included by hand on both; fullscreen, audio replug and a playlist play-through are still a person's checks.
