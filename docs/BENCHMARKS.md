@@ -459,6 +459,7 @@ See `hardware/T480.md`. ThinkPad T480 (UHD 620), native GL, `release-fast`, 27-l
 | one-texel targets (D1119, bad10cc8) | 229.9 ms | 59.4 ms |
 | finals one texel, the prime timed (D1121, d9e94fe7) | 81.0 ms | 59.5 ms |
 | files read on a worker (D1122, #353) | 63.3 ms | 44.8 ms |
+| text built once, lookups spread, the helper's binary handed back (D1123, #354 at 3c90bef1) | 37.4 ms | 33.1 ms |
 
 The finish in steps (D1117) and zero mip levels (D1118) took the 1080p five-pass scene's `player finish` from 46 to 57 ms to 0.0 ms behind the show; the first try at steps alone was worse (243 and 263 ms gaps, single allocates of 97 and 55 ms that wait for the show's queued GPU work), which is why D1119 builds nothing big behind a show. Showing a prepared scene by hand (12 to 23 ms for its real targets) is quicker than an unprepared load. Two cold gaps of about 50 ms remain, under investigation in #354 (open). The 81.0 and 63.3 ms rows differ by one cold disk read (`begin: read 51.0 ms`).
 

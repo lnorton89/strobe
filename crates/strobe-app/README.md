@@ -328,7 +328,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   screenshots here, not yet on the machines they are for: the test card on a real projector (backlog M-11), the cue keys
   after a click in a real window (backlog U-13), the thumbnail pass on the
   T480 (backlog G-15: the library prepared behind a show has a worst cold gap
-  of 63.3 ms there, two of about 50 ms are left, D1117 to D1122), and the
+  of 37.4 ms there and none over 100 ms, D1117 to D1123), and the
   open-while-playing changeover in a real window (backlog U-17; its test is
   `tests/show.rs`, `App::commit_incoming` has none). The second live slot (D974 to D977) mixes over a running playlist and has
   its own controls; its cost is measured on the RX 580 and the T480 and not

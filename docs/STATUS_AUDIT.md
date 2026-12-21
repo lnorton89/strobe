@@ -2,7 +2,7 @@
 
 [↑ Docs index](README.md)
 
-_Last reconciled: 2026-12-20 for #348 to #353 (the G-15 rows and the W-10 row); 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
+_Last reconciled: 2026-12-21 for #354 to #362 (the G-15 row and the audio-structure line); 2026-12-20 for #348 to #353 (the G-15 rows and the W-10 row); 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 
 This is an implementation handoff, not a claim that every platform path
@@ -622,8 +622,9 @@ checked and not committed. Interaction was driven with xdotool.
   and drops, a downbeat estimate that moves the bar lines when sure, and
   song changes from a gap or a new tempo. Evidence: `strobe-audio`
   `events`, `downbeat`, `song` and `behaviour` tests (synthetic kicks at
-  several tempos and phases), and the playlist clock's tests. Not yet: real
-  music.
+  several tempos and phases), and the playlist clock's tests; the bar
+  estimate and the event detector are also scored on 24 generated tracks with
+  known beats (D1124, `tests/ground_truth.rs`). Not yet: real music.
 - [x] Scene transitions on a song change (D489): `HARD_TRANSITIONS` jump and
   `SMOOTH_TRANSITIONS` fade (exponentially since D703; hard ones may repeat), with or without a playlist, and the
   `new_song` command. Evidence: `strobe_scene::transition` and `song` tests,
@@ -1313,9 +1314,13 @@ here.
   RX 580 with parallel compile switched off, and the T480 re-run is owed
   (G-15, #310). Re-run 2026-12-20 behind 27-leviathan with the library cold:
   worst gap 229.9 ms (one-texel targets, D1119), 81.0 ms (D1121), 63.3 ms
-  (D1122, the scene's files read on a worker); warm 59.5 and 44.8 ms
-  (`hardware/T480.md`, BENCHMARKS.md). Two cold gaps of about 50 ms remain
-  (#354, open), so this stays unticked.
+  (D1122, the scene's files read on a worker), 37.4 ms (D1123, #354: the
+  text built once, programs looked up a few a frame, the helper's binary
+  handed back; T480 at 3c90bef1); warm 59.5, 44.8 and 33.1 ms, none over
+  100 ms (`hardware/T480.md`, BENCHMARKS.md). The gaps behind a show are now
+  under 40 ms, but the acceptance is no gap over two budgets and the program
+  cache's binary reads in `ScenePlayer::begin` and `prerender_one` are still on
+  the frame thread, so this stays unticked.
 - [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
   720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms
