@@ -17,9 +17,10 @@
 //! - [`plan`]: which files, from a [`Listing`]. `diagnose.txt`, this
 //!   session's log and the one before, the newest crash report and the
 //!   settings. A minidump only when asked, and only under [`DUMP_CAP`].
-//!   A text longer than [`TEXT_CAP`] is cut to its end.
+//!   A text longer than [`TEXT_CAP`] is cut to its end, from the start of a
+//!   line: half a path or half a `token=` is not recognised as one.
 //! - [`redact`]: user names in `\Users\<name>` and `/home/<name>` paths,
-//!   IPv4 addresses (loopback stays), and the value after any
+//!   IPv4 and IPv6 addresses (loopback stays), and the value after any
 //!   `token=`, `secret=`, `password=`, `...key=` or `auth=`.
 //! - [`zip_stored`]: the zip itself, uncompressed, written here so the
 //!   bundle needs no archive crate.
@@ -141,7 +142,13 @@ fn newest_first(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<Found> {
         .filter_map(Result::ok)
         .filter(|entry| keep(&entry.file_name().to_string_lossy()))
         .filter_map(|entry| {
-            let size = entry.metadata().ok().filter(fs::Metadata::is_file)?.len();
+            // Asked of the file, not of the listing: Windows' directory entry
+            // for a file that is still open says 0 bytes, or its size when
+            // some handle last closed, and this session's log is always open.
+            let size = fs::metadata(entry.path())
+                .ok()
+                .filter(fs::Metadata::is_file)?
+                .len();
             let time = rotate::modified(&entry.path());
             Some((
                 Found {
@@ -198,7 +205,7 @@ fn is_secret_name(word: &str) -> bool {
 }
 
 /// `text` with what a stranger should not read taken out: the user name in
-/// a home path, IPv4 addresses and the values of secret-named settings.
+/// a home path, IP addresses and the values of secret-named settings.
 pub fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (index, line) in text.split('\n').enumerate() {
@@ -238,9 +245,7 @@ fn redact_user(line: &str) -> String {
         };
         let name_start = at + found + length;
         out.push_str(&line[at..name_start]);
-        let name_end = line[name_start..]
-            .find(['\\', '/', '"', '\'', ')', ','])
-            .map_or(line.len(), |end| name_start + end);
+        let name_end = name_start + user_length(&line[name_start..]);
         if name_end > name_start {
             out.push_str("<user>");
         }
@@ -249,7 +254,29 @@ fn redact_user(line: &str) -> String {
     out
 }
 
-/// Each IPv4 address but loopback and `0.0.0.0` becomes `<ip>`.
+/// The length of the user name `rest` starts with. A name may hold an
+/// apostrophe, a comma or a bracket (`O'Brien`), so those end it only when
+/// the text up to the next separator could not be one folder's name.
+fn user_length(rest: &str) -> usize {
+    const NOT_IN_A_NAME: [char; 6] = [':', '*', '?', '<', '>', '|'];
+    let separator = rest.find(['\\', '/', '"']);
+    if let Some(end) = separator
+        && !rest[..end].contains(NOT_IN_A_NAME)
+    {
+        return end;
+    }
+    let end = separator.unwrap_or(rest.len());
+    // The path ends with the name: punctuation inside a word is the name's.
+    rest[..end]
+        .char_indices()
+        .find(|(at, c)| {
+            matches!(c, '\'' | ')' | ',' | ':')
+                && !rest[at + c.len_utf8()..end].starts_with(char::is_alphanumeric)
+        })
+        .map_or(end, |(at, _)| at)
+}
+
+/// Each IP address but loopback and the unspecified ones becomes `<ip>`.
 fn redact_addresses(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
@@ -261,6 +288,19 @@ fn redact_addresses(line: &str) -> String {
             let address = &line[at..at + length];
             if address.starts_with("127.") || address == "0.0.0.0" {
                 out.push_str(address);
+            } else {
+                out.push_str("<ip>");
+            }
+            at += length;
+            continue;
+        }
+        let word_starts_here = (bytes[at].is_ascii_hexdigit() || bytes[at] == b':')
+            && (at == 0
+                || !(bytes[at - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[at - 1], b'_' | b':' | b'.')));
+        if word_starts_here && let Some((length, address)) = ipv6_at(&line[at..]) {
+            if address.is_loopback() || address.is_unspecified() {
+                out.push_str(&line[at..at + length]);
             } else {
                 out.push_str("<ip>");
             }
@@ -302,6 +342,25 @@ fn ipv4_length(text: &str) -> Option<usize> {
         Some(next) if next.is_ascii_digit() => None,
         _ => Some(at),
     }
+}
+
+/// The IPv6 address `text` starts with and its length, when the whole run of
+/// hex digits, colons and dots is one (a module path such as `a::b_c` and a
+/// time such as `12:30:45` are not).
+fn ipv6_at(text: &str) -> Option<(usize, std::net::Ipv6Addr)> {
+    let run = text
+        .find(|c: char| !(c.is_ascii_hexdigit() || matches!(c, ':' | '.')))
+        .unwrap_or(text.len());
+    if text[run..].starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    // A sentence's own full stop or colon is not the address's.
+    let run = text[..run].trim_end_matches('.').len();
+    let whole = text[..run].parse().ok().map(|address| (run, address));
+    whole.or_else(|| {
+        let run = text[..run].strip_suffix(':')?.len();
+        text[..run].parse().ok().map(|address| (run, address))
+    })
 }
 
 /// The value after `name=` becomes `<redacted>` when `name` is secret.
@@ -421,14 +480,21 @@ pub fn zip_stored(files: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
 
 // ----------------------------------------------------------------- export
 
-/// The last `bytes` of the file at `path` (all of it when it is shorter).
-fn read_end(path: &Path, bytes: u64) -> io::Result<Vec<u8>> {
+/// The last `bytes` of the file at `path` (all of it when it is shorter),
+/// and whether that left out its beginning.
+fn read_end(path: &Path, bytes: u64) -> io::Result<(Vec<u8>, bool)> {
     let mut file = fs::File::open(path)?;
-    let length = file.metadata()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(bytes)))?;
+    let start = file.metadata()?.len().saturating_sub(bytes);
+    file.seek(SeekFrom::Start(start))?;
     let mut out = Vec::new();
     file.take(bytes).read_to_end(&mut out)?;
-    Ok(out)
+    Ok((out, start > 0))
+}
+
+/// `text` from its second line on: its first was cut, perhaps inside a user
+/// name or a secret, where nothing marks what is left as one.
+fn after_first_line(text: &str) -> &str {
+    text.split_once('\n').map_or("", |(_, rest)| rest)
 }
 
 /// Reads the planned files, redacts the text, and returns the zip's bytes.
@@ -436,11 +502,14 @@ fn read_end(path: &Path, bytes: u64) -> io::Result<Vec<u8>> {
 pub fn build(entries: &[Entry]) -> io::Result<Vec<u8>> {
     let mut files = Vec::new();
     for entry in entries {
-        let Ok(raw) = read_end(&entry.path, entry.bytes) else {
+        let Ok((raw, cut)) = read_end(&entry.path, entry.bytes) else {
             continue;
         };
         let data = match entry.kind {
-            Kind::Text => redact(&String::from_utf8_lossy(&raw)).into_bytes(),
+            Kind::Text => {
+                let text = String::from_utf8_lossy(&raw);
+                redact(if cut { after_first_line(&text) } else { &text }).into_bytes()
+            }
             Kind::Dump => raw,
         };
         files.push((entry.name.clone(), data));
@@ -658,6 +727,93 @@ mod tests {
     }
 
     #[test]
+    fn a_users_name_with_punctuation_goes_whole() -> Result<()> {
+        assert_eq!(
+            redact(r"opened C:\Users\Sean O'Brien\strobe\ui.toml"),
+            r"opened C:\Users\<user>\strobe\ui.toml",
+            "an apostrophe is part of the name"
+        );
+        assert_eq!(
+            redact(r"C:\Users\Doe, Jane (work)\strobe"),
+            r"C:\Users\<user>\strobe",
+            "so are a comma and brackets"
+        );
+        assert_eq!(
+            redact(r"home is 'C:\Users\O'Brien'"),
+            r"home is 'C:\Users\<user>'",
+            "and at the end of the path"
+        );
+        assert_eq!(
+            redact(r"'C:\Users\jane', 'D:\scenes'"),
+            r"'C:\Users\<user>', 'D:\scenes'",
+            "but not the text up to the next path"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ipv6_addresses_go_but_loopback_times_and_module_paths_stay() -> Result<()> {
+        assert_eq!(
+            redact("OSC feedback: sending to [2001:db8::7]:9001, was fe80::1c2:3ff:fe04:5%eth0"),
+            "OSC feedback: sending to [<ip>]:9001, was <ip>%eth0",
+            "global and link-local"
+        );
+        assert_eq!(
+            redact("peer 2001:db8::7: timed out. Then fd00::1."),
+            "peer <ip>: timed out. Then <ip>.",
+            "a sentence's punctuation is not the address"
+        );
+        let kept = "[::1]:9000 at 12:30:45 [main] strobe_app::app: ab::cd_e 26.5.2.260413";
+        assert_eq!(redact(kept), kept, "none of these is a machine");
+        Ok(())
+    }
+
+    /// This session's log is open while the bundle is made. Windows lists an
+    /// open file with the size it had when it was last closed, 0 for a new
+    /// one, and the bundle held none of the log it was asked for.
+    #[test]
+    fn a_log_still_open_goes_in_whole() -> Result<()> {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("strobe-bundle-open-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let mut log = fs::File::create(dir.join("strobe-1.log"))?;
+        log.write_all(b"first line\nlast line\n")?;
+        log.flush()?;
+        let listing = Listing {
+            logs: newest_first(&dir, |name| name.ends_with(".log")),
+            ..Listing::default()
+        };
+        let zip = build(&plan(&listing, false))?;
+        drop(log);
+        fs::remove_dir_all(&dir)?;
+        let text = String::from_utf8_lossy(&zip);
+        assert!(
+            text.contains("first line") && text.contains("last line"),
+            "the open log is in the bundle; it was listed as {listing:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_text_cut_in_the_middle_of_a_secret_loses_that_line() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-bundle-cut-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let log = dir.join("strobe-1.log");
+        fs::write(&log, "remote token=abcdef\nkept\n")?;
+        let zip = build(&[Entry {
+            name: "log.txt".to_string(),
+            path: log,
+            kind: Kind::Text,
+            bytes: 10,
+        }])?;
+        fs::remove_dir_all(&dir)?;
+        let text = String::from_utf8_lossy(&zip);
+        assert!(!text.contains("cdef"), "half a token is still a secret");
+        assert!(text.contains("kept"), "whole lines stay");
+        Ok(())
+    }
+
+    #[test]
     fn addresses_go_but_loopback_and_versions_stay() -> Result<()> {
         assert_eq!(
             redact("paired 192.168.1.23:9000 and 10.0.0.7, host 127.0.0.1"),
@@ -727,7 +883,7 @@ mod tests {
         let log = dir.join("strobe-1.log");
         fs::write(
             &log,
-            "head line\nuser C:\\Users\\jane\\x 192.168.0.9 token=abc\n",
+            "head line, long enough\nto be cut\nuser C:\\Users\\jane\\x 192.168.0.9 token=abc\n",
         )?;
         let dump = dir.join("crash-1.dmp");
         fs::write(&dump, b"MDMP raw C:\\Users\\jane")?;
@@ -736,7 +892,7 @@ mod tests {
                 name: "log.txt".to_string(),
                 path: log.clone(),
                 kind: Kind::Text,
-                bytes: 40,
+                bytes: 60,
             },
             Entry {
                 name: "d.dmp".to_string(),
@@ -754,7 +910,7 @@ mod tests {
         let zip = build(&entries)?;
         fs::remove_dir_all(&dir)?;
         let text = String::from_utf8_lossy(&zip);
-        assert!(!text.contains("head line"), "cut to the last 40 bytes");
+        assert!(!text.contains("head line"), "cut to the last 60 bytes");
         assert!(text.contains("<user>") && text.contains("<ip>"), "redacted");
         assert!(text.contains("token=<redacted>"), "secret removed");
         assert!(text.contains("MDMP raw C:\\Users\\jane"), "a dump is raw");
