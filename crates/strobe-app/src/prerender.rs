@@ -195,6 +195,34 @@ pub fn may_step(unthrottled: bool, scene_playing: bool) -> bool {
     unthrottled || !scene_playing
 }
 
+/// How the next queued scene is prepared (D1131).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// Not now: a scene is playing and this driver links on the frame thread.
+    Wait,
+    /// Read on a worker, then handed to the link helper or the driver a few
+    /// milliseconds a frame (D859, D1117, D1122).
+    Handover,
+    /// Loaded whole on the frame thread, holding it for the compile
+    /// (`prerender_one`). Only while no scene plays, or when the gate was
+    /// lifted by `STROBE_BACKGROUND_LINKS` on purpose.
+    Blocking,
+}
+
+/// Which way the next scene goes. The blocking path is reachable only on a
+/// driver that links on the frame thread, and then only with nothing playing
+/// (or the gate lifted by name): a hidden output does not count, the control
+/// window draws on the same thread.
+pub fn route(links_off_thread: bool, gate_lifted: bool, scene_playing: bool) -> Route {
+    if links_off_thread {
+        Route::Handover
+    } else if may_step(gate_lifted, scene_playing) {
+        Route::Blocking
+    } else {
+        Route::Wait
+    }
+}
+
 /// A scene's folder being read on a worker thread (G-15, D1122): the
 /// stamp and the files, taken in that order as D542 asks. A cold read costs
 /// up to 51 ms on the T480's disk, a frame thread's whole budget three
@@ -309,6 +337,43 @@ pub fn next_step(began: Instant, ended: Instant) -> Instant {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    /// The blocking prerender (`prerender_one`) holds the frame thread for a
+    /// whole compile, so the route to it is closed while a scene plays unless
+    /// the gate was lifted by name; a driver that links off the thread never
+    /// takes it (G-15, D1131).
+    #[test]
+    fn the_blocking_prerender_runs_only_with_nothing_playing() -> Result<()> {
+        for off_thread in [false, true] {
+            for lifted in [false, true] {
+                for playing in [false, true] {
+                    let route = route(off_thread, lifted, playing);
+                    assert_eq!(
+                        route == Route::Handover,
+                        off_thread,
+                        "off the thread {off_thread}, lifted {lifted}, playing {playing}: the handover is the off-thread route"
+                    );
+                    if route == Route::Blocking {
+                        assert!(
+                            !off_thread && (!playing || lifted),
+                            "blocking with off_thread {off_thread}, lifted {lifted}, playing {playing}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            route(false, false, true),
+            Route::Wait,
+            "a show on a driver that links here: the library waits"
+        );
+        assert_eq!(
+            route(false, false, false),
+            Route::Blocking,
+            "nothing playing: it may hold the frame thread"
+        );
+        Ok(())
+    }
 
     /// A scene's files are read on the worker, never on the thread that
     /// asked: the reader is slowed to a cold disk's 60 ms and the asking

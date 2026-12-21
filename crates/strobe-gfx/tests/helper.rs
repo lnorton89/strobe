@@ -230,6 +230,117 @@ fn a_program_the_helper_stored_loads_as_a_hit_and_renders_the_same() -> Result<(
 }
 
 #[test]
+fn binaries_read_ahead_load_with_no_file_on_the_disk_and_a_miss_reads_no_file_either() -> Result<()>
+{
+    // D1131: a worker looks a scene's binaries up when it reads the scene;
+    // the frame thread loads the program from the bytes it was handed, and
+    // a program the worker found absent is not looked for again here.
+    for api in BOTH {
+        let scratch = Scratch::new("preread")?;
+        let Some(helper) = ThreadHelper::start(api, scratch.0.clone())? else {
+            continue;
+        };
+        let Some(headless) = main_context(api, &scratch.0, std::rc::Rc::new(helper))? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(GOOD)?;
+        let stored = build_and_render(gl, &caps, &scene)?;
+        let cache = gl
+            .program_cache()
+            .ok_or_else(|| anyhow!("{api:?}: the cache is on"))?;
+        let options = Options::default();
+        let fragments = ScenePlayer::prepare_fragments(&scene, caps.dialect, &options)
+            .ok_or_else(|| anyhow!("{api:?}: the passes share one source"))?;
+        let found = ScenePlayer::prepare_binaries(&cache, caps.dialect, &fragments);
+        assert!(
+            found
+                .iter()
+                .all(|one| matches!(one, strobe_gfx::progcache::Preread::Found(_))),
+            "{api:?}: the helper's binary is found by the worker's lookup, got {found:?}"
+        );
+        // The files go; only the bytes in hand remain.
+        for entry in std::fs::read_dir(&scratch.0)? {
+            std::fs::remove_file(entry?.path())?;
+        }
+        let (compiles, links) = (gl.shader_compiles(), gl.program_links());
+        let hits_before = gl.program_cache_counts().0;
+        let mut pending = ScenePlayer::begin_with(
+            gl,
+            &caps,
+            &scene,
+            [32, 18],
+            Options::default(),
+            &[],
+            strobe_gfx::Handover {
+                fragments: Some(fragments.clone()),
+                binaries: Some(found),
+                deferred: true,
+            },
+        )?;
+        pending.resolve(gl, None)?;
+        let mut player = pending.finish(gl, &caps)?;
+        assert_eq!(
+            (gl.shader_compiles(), gl.program_links()),
+            (compiles, links),
+            "{api:?}: nothing was compiled or linked here, and no helper was asked"
+        );
+        assert!(
+            gl.program_cache_counts().0 > hits_before,
+            "{api:?}: the bytes in hand loaded as a cache hit"
+        );
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        let audio = vec![0.0; SCALARS.len()];
+        player.render(&FrameInputs {
+            time: 0.0,
+            frame: 0,
+            mouse: Mouse::default(),
+            audio: &audio,
+            controls: &controls,
+            transitions: &[],
+        });
+        assert_eq!(
+            player.read_output(),
+            stored,
+            "{api:?}: the program loaded from bytes in hand draws the same"
+        );
+
+        // A lookup that found nothing is believed: a binary that appears on
+        // the disk afterwards is not read by the frame thread.
+        let absent = vec![strobe_gfx::progcache::Preread::Absent];
+        let key = cache.key(&strobe_scene::assemble::vertex(caps.dialect), &fragments[0]);
+        let bytes = strobe_gfx::progcache::Binary {
+            format: 1,
+            bytes: vec![1, 2, 3],
+        };
+        assert!(
+            cache.store(&key, &bytes),
+            "{api:?}: a stand-in file is stored"
+        );
+        let misses = gl.program_cache_counts().1;
+        let looked = gl.cached_program_with(
+            &strobe_scene::assemble::vertex(caps.dialect),
+            &fragments[0],
+            absent.into_iter().next(),
+        );
+        assert!(
+            matches!(looked, strobe_gfx::gl::CacheLookup::Miss(_)),
+            "{api:?}: an absent lookup is a miss"
+        );
+        assert!(
+            cache.load(&key).is_some(),
+            "{api:?}: and the file was not opened (a refused binary would have deleted it)"
+        );
+        assert!(
+            gl.program_cache_counts().1 > misses,
+            "{api:?}: counted as a miss"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_helper_that_fails_means_the_scene_is_built_here_and_not_stored() -> Result<()> {
     for api in BOTH {
         let scratch = Scratch::new("fail")?;

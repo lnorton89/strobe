@@ -3691,6 +3691,7 @@ fn a_deferred_hand_over_with_fragments_made_ahead_builds_the_same_player() -> Re
             &[],
             strobe_gfx::Handover {
                 fragments,
+                binaries: None,
                 deferred: true,
             },
         )?;
@@ -3728,6 +3729,7 @@ fn a_deferred_hand_over_with_fragments_made_ahead_builds_the_same_player() -> Re
             &[],
             strobe_gfx::Handover {
                 fragments: None,
+                binaries: None,
                 deferred: true,
             },
         )?
