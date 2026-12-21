@@ -3042,55 +3042,132 @@ fn blackout_shows_in_the_title_bar_and_dims_the_preview() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn nothing_is_painted_over_blackout_at_any_size() -> Result<()> {
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
-    for size in sizes {
-        for scenario in scenarios() {
-            let drawn = draw(scenario, size, 3)?;
-            let Some(index) = drawn.shapes.iter().position(|clipped| {
-                matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text().starts_with("BLACKOUT"))
-            }) else {
-                // The modal question dims everything; nothing else hides it.
-                assert!(
-                    scenario.replace,
-                    "{} at {size:?} draws no BLACKOUT button",
-                    scenario.name
-                );
-                continue;
-            };
-            let Some(button) = drawn.shapes.get(index) else {
-                continue;
-            };
-            let blackout = button
-                .shape
-                .visual_bounding_rect()
-                .intersect(button.clip_rect);
+/// Every size the sweeps below draw at: [`SIZES`], then [`SMALL_SIZES`], then
+/// [`ZOOMED_SIZES`], in that order (1280x720 is in two of them and is drawn
+/// twice, as the sweeps always did).
+const ALL_SIZES: [(f32, f32); 16] = {
+    let mut all = [(0.0, 0.0); 16];
+    let mut at = 0;
+    let mut i = 0;
+    while i < SIZES.len() {
+        all[at] = SIZES[i];
+        at += 1;
+        i += 1;
+    }
+    i = 0;
+    while i < SMALL_SIZES.len() {
+        all[at] = SMALL_SIZES[i];
+        at += 1;
+        i += 1;
+    }
+    i = 0;
+    while i < ZOOMED_SIZES.len() {
+        all[at] = ZOOMED_SIZES[i];
+        at += 1;
+        i += 1;
+    }
+    assert!(at == 16, "ALL_SIZES holds every size and no more");
+    all
+};
+
+/// One test for each size of [`ALL_SIZES`], each running `$sweep` at it, so
+/// the test runner spreads a sweep over the machine's cores instead of
+/// holding one for all of it (D1134). The list must name every index in
+/// order: the build fails when a size is added without its test.
+macro_rules! tests_at_each_size {
+    ($sweep:ident: $($name:ident => $index:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() -> Result<()> {
+                let size = ALL_SIZES
+                    .get($index)
+                    .copied()
+                    .ok_or_else(|| anyhow::anyhow!("no size {}", $index))?;
+                $sweep(size)
+            }
+        )+
+        const _: () = {
+            let indices = [$($index),+];
             assert!(
-                blackout.is_positive() && blackout.max.x <= size.0 && blackout.max.y <= size.1,
-                "{} at {size:?}: BLACKOUT is outside the window ({blackout:?})",
+                indices.len() == ALL_SIZES.len(),
+                "a test at each size of ALL_SIZES, and no more"
+            );
+            let mut i = 0;
+            while i < indices.len() {
+                assert!(indices[i] == i, "the tests at each size are in order");
+                i += 1;
+            }
+        };
+    };
+}
+
+/// Nothing is painted over BLACKOUT, in any state, at `size`. One test for
+/// each size (see [`tests_at_each_size`]).
+fn nothing_is_painted_over_blackout_at(size: (f32, f32)) -> Result<()> {
+    for scenario in scenarios() {
+        let drawn = draw(scenario, size, 3)?;
+        let Some(index) = drawn.shapes.iter().position(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text().starts_with("BLACKOUT"))
+        }) else {
+            // The modal question dims everything; nothing else hides it.
+            assert!(
+                scenario.replace,
+                "{} at {size:?} draws no BLACKOUT button",
                 scenario.name
             );
-            if scenario.replace || scenario.palette.is_some() {
-                // The modal's and the palette's scrims cover everything on
-                // purpose.
-                continue;
-            }
-            for later in drawn.shapes.iter().skip(index + 1) {
-                let rect = later
-                    .shape
-                    .visual_bounding_rect()
-                    .intersect(later.clip_rect);
-                assert!(
-                    !rect.intersects(blackout.shrink(1.0)),
-                    "{} at {size:?}: {:?} is painted over BLACKOUT at {blackout:?}",
-                    scenario.name,
-                    later.shape
-                );
-            }
+            continue;
+        };
+        let Some(button) = drawn.shapes.get(index) else {
+            continue;
+        };
+        let blackout = button
+            .shape
+            .visual_bounding_rect()
+            .intersect(button.clip_rect);
+        assert!(
+            blackout.is_positive() && blackout.max.x <= size.0 && blackout.max.y <= size.1,
+            "{} at {size:?}: BLACKOUT is outside the window ({blackout:?})",
+            scenario.name
+        );
+        if scenario.replace || scenario.palette.is_some() {
+            // The modal's and the palette's scrims cover everything on
+            // purpose.
+            continue;
+        }
+        for later in drawn.shapes.iter().skip(index + 1) {
+            let rect = later
+                .shape
+                .visual_bounding_rect()
+                .intersect(later.clip_rect);
+            assert!(
+                !rect.intersects(blackout.shrink(1.0)),
+                "{} at {size:?}: {:?} is painted over BLACKOUT at {blackout:?}",
+                scenario.name,
+                later.shape
+            );
         }
     }
     Ok(())
+}
+
+tests_at_each_size! {
+    nothing_is_painted_over_blackout_at:
+    nothing_is_painted_over_blackout_at_size_00 => 0,
+    nothing_is_painted_over_blackout_at_size_01 => 1,
+    nothing_is_painted_over_blackout_at_size_02 => 2,
+    nothing_is_painted_over_blackout_at_size_03 => 3,
+    nothing_is_painted_over_blackout_at_size_04 => 4,
+    nothing_is_painted_over_blackout_at_size_05 => 5,
+    nothing_is_painted_over_blackout_at_size_06 => 6,
+    nothing_is_painted_over_blackout_at_size_07 => 7,
+    nothing_is_painted_over_blackout_at_size_08 => 8,
+    nothing_is_painted_over_blackout_at_size_09 => 9,
+    nothing_is_painted_over_blackout_at_size_10 => 10,
+    nothing_is_painted_over_blackout_at_size_11 => 11,
+    nothing_is_painted_over_blackout_at_size_12 => 12,
+    nothing_is_painted_over_blackout_at_size_13 => 13,
+    nothing_is_painted_over_blackout_at_size_14 => 14,
+    nothing_is_painted_over_blackout_at_size_15 => 15,
 }
 
 #[test]
@@ -3132,37 +3209,36 @@ fn the_about_page_credits_people_and_lists_every_crate_when_asked() -> Result<()
     Ok(())
 }
 
-#[test]
-fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
+/// No two rows of text overlap, in any state, at `size`, unless an opaque
+/// fill painted between them covers the first. One test for each size (see
+/// [`tests_at_each_size`]).
+fn no_text_is_drawn_over_other_text_at(size: (f32, f32)) -> Result<()> {
     let mut failures = Vec::new();
-    for size in sizes {
-        for scenario in scenarios() {
-            // Enough frames for a drawer to finish fading in, and for the
-            // confirmation's 400 ms arrival (24 frames at 60 Hz).
-            let drawn = draw(scenario, size, if scenario.replace { 40 } else { 20 })?;
-            let texts = texts(&drawn);
-            for (i, (ia, a, ra)) in texts.iter().enumerate() {
-                for (ib, b, rb) in texts.iter().skip(i + 1) {
-                    let overlap = ra.intersect(*rb);
-                    if !overlap.is_positive() || overlap.area() < 4.0 {
-                        continue;
-                    }
-                    // A drawer over the preview hides the preview's own
-                    // captions on purpose: an opaque fill painted between
-                    // the two texts, over their overlap, covers the first.
-                    let covered = drawn
-                        .shapes
-                        .get(ia + 1..*ib)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|between| opaque_over(between, overlap));
-                    if !covered {
-                        failures.push(format!(
-                            "{} at {size:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}",
-                            scenario.name
-                        ));
-                    }
+    for scenario in scenarios() {
+        // Enough frames for a drawer to finish fading in, and for the
+        // confirmation's 400 ms arrival (24 frames at 60 Hz).
+        let drawn = draw(scenario, size, if scenario.replace { 40 } else { 20 })?;
+        let texts = texts(&drawn);
+        for (i, (ia, a, ra)) in texts.iter().enumerate() {
+            for (ib, b, rb) in texts.iter().skip(i + 1) {
+                let overlap = ra.intersect(*rb);
+                if !overlap.is_positive() || overlap.area() < 4.0 {
+                    continue;
+                }
+                // A drawer over the preview hides the preview's own
+                // captions on purpose: an opaque fill painted between
+                // the two texts, over their overlap, covers the first.
+                let covered = drawn
+                    .shapes
+                    .get(ia + 1..*ib)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|between| opaque_over(between, overlap));
+                if !covered {
+                    failures.push(format!(
+                        "{} at {size:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}",
+                        scenario.name
+                    ));
                 }
             }
         }
@@ -3174,6 +3250,26 @@ fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
         failures.join("\n")
     );
     Ok(())
+}
+
+tests_at_each_size! {
+    no_text_is_drawn_over_other_text_at:
+    no_text_is_drawn_over_other_text_at_size_00 => 0,
+    no_text_is_drawn_over_other_text_at_size_01 => 1,
+    no_text_is_drawn_over_other_text_at_size_02 => 2,
+    no_text_is_drawn_over_other_text_at_size_03 => 3,
+    no_text_is_drawn_over_other_text_at_size_04 => 4,
+    no_text_is_drawn_over_other_text_at_size_05 => 5,
+    no_text_is_drawn_over_other_text_at_size_06 => 6,
+    no_text_is_drawn_over_other_text_at_size_07 => 7,
+    no_text_is_drawn_over_other_text_at_size_08 => 8,
+    no_text_is_drawn_over_other_text_at_size_09 => 9,
+    no_text_is_drawn_over_other_text_at_size_10 => 10,
+    no_text_is_drawn_over_other_text_at_size_11 => 11,
+    no_text_is_drawn_over_other_text_at_size_12 => 12,
+    no_text_is_drawn_over_other_text_at_size_13 => 13,
+    no_text_is_drawn_over_other_text_at_size_14 => 14,
+    no_text_is_drawn_over_other_text_at_size_15 => 15,
 }
 
 #[test]
