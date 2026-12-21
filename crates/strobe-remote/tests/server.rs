@@ -347,6 +347,12 @@ struct Ws {
     buffer: Vec<u8>,
     /// How long to wait after every read of 4 KiB: a reader on a slow link.
     pause: Duration,
+    /// When the socket was opened, for the context of a socket error.
+    opened: Instant,
+    /// What the test is doing now ("open", "hello", "pair", ...), and how
+    /// many messages it has sent, for the same.
+    step: &'static str,
+    sent: u32,
 }
 
 /// The handshake a browser sends, with `host` and `origin` as given.
@@ -390,6 +396,9 @@ fn open_as(addr: SocketAddr, host: &str, origin: Option<&str>) -> Result<Ws> {
         stream,
         buffer: Vec::new(),
         pause: Duration::ZERO,
+        opened: Instant::now(),
+        step: "open",
+        sent: 0,
     })
 }
 
@@ -414,8 +423,25 @@ fn frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 impl Ws {
+    /// What a socket error says about where it came from: the step, how
+    /// many messages went before, how long the socket had lived, and what
+    /// the server logged (its `gone` note says why it ended a session).
+    fn lost(&self, what: &str) -> String {
+        format!(
+            "{what} at step `{}` after {} sends, {:?} after opening\nserver log:\n{}",
+            self.step,
+            self.sent,
+            self.opened.elapsed(),
+            logged()
+        )
+    }
+
     fn raw(&mut self, bytes: &[u8]) -> Result<()> {
-        self.stream.write_all(bytes)?;
+        if let Err(error) = self.stream.write_all(bytes) {
+            let context = self.lost("a send failed");
+            return Err(anyhow::Error::new(error).context(context));
+        }
+        self.sent += 1;
         Ok(())
     }
 
@@ -436,7 +462,10 @@ impl Ws {
                 {
                     0
                 }
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    let context = self.lost("a read failed");
+                    return Err(anyhow::Error::new(error).context(context));
+                }
             };
             if read == 0 {
                 return Ok(false);
@@ -524,6 +553,7 @@ impl Ws {
     }
 
     fn hello(&mut self) -> Result<()> {
+        self.step = "hello";
         self.send(&json!({"type": "hello", "protocol_version": 1}))?;
         let hello = self.json()?;
         ensure!(
@@ -542,6 +572,7 @@ fn pair(rig: &Rig) -> Result<(String, String, Ws)> {
 fn pair_as(rig: &Rig, desktop: bool) -> Result<(String, String, Ws)> {
     let mut ws = open(rig)?;
     ws.hello()?;
+    ws.step = "pair";
     let code = rig.server.open_pairing()?;
     ws.send(&json!({"type": if desktop { "pair_desktop" } else { "pair" }, "code": code}))?;
     eventually("the request to reach the desktop", || {
@@ -563,16 +594,28 @@ fn pair_as(rig: &Rig, desktop: bool) -> Result<(String, String, Ws)> {
         request.label
     );
     ensure!(rig.server.decide(request.id, true), "approved");
+    ws.step = "wait for paired";
     let paired = ws.until("paired")?;
     let client_id = paired["client_id"].as_str().context("id")?.to_string();
     let token = paired["token"].as_str().context("token")?.to_string();
+    ws.step = "wait for authenticated";
     let authenticated = ws.until("authenticated")?;
     ensure!(
         authenticated["client_id"] == client_id.as_str(),
         "{authenticated}"
     );
-    let state = ws.until("state")?;
+    // The first state can be the bridge's empty one, sent before the fake
+    // app's thread has published its own; the next one carries the scene.
+    ws.step = "wait for state";
+    let mut state = ws.until("state")?;
+    for _ in 0..50 {
+        if state["current"] == "Aurora" {
+            break;
+        }
+        state = ws.until("state")?;
+    }
     ensure!(state["current"] == "Aurora", "the app's state: {state}");
+    ws.step = "paired";
     Ok((client_id, token, ws))
 }
 
@@ -2061,6 +2104,30 @@ fn a_paired_client_over_its_rate_is_told_busy_and_stays_connected() -> Result<()
     }
     // Still connected: after a pause to refill, a ping is answered, and the
     // replies so far include busy.
+    std::thread::sleep(Duration::from_millis(1200));
+    let seen = until_pong(&mut phone)?;
+    assert!(
+        seen.iter().any(|kind| kind == "error"),
+        "told it is over its rate: {seen:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_paired_client_that_catches_up_after_a_stall_is_busy_not_dropped() -> Result<()> {
+    // A phone whose radio stalls delivers its queued messages at once. Far
+    // more than the burst arrives in a moment, five times over: each time
+    // the phone is told busy and the session stays (L-13, D1138).
+    let rig = rig()?;
+    let (_, _, mut phone) = pair(&rig)?;
+    let act =
+        json!({"type":"act","request_id":"f","act":{"kind":"meta","key":"master","value":0.5}});
+    for _ in 0..5_u32 {
+        std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..60_u32 {
+            phone.send(&act)?;
+        }
+    }
     std::thread::sleep(Duration::from_millis(1200));
     let seen = until_pong(&mut phone)?;
     assert!(
