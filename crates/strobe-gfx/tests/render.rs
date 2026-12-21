@@ -3699,10 +3699,17 @@ fn a_deferred_hand_over_with_fragments_made_ahead_builds_the_same_player() -> Re
             !pending.ready(gl),
             "{api:?}: nothing is handed over until resolve says so"
         );
+        // On a driver that compiles in parallel a program is linked on a
+        // later call, once its compile is done (D1132), so this polls.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut calls = 0;
         while !pending.resolve(gl, Some(std::time::Duration::ZERO))? {
             calls += 1;
-            anyhow::ensure!(calls < 10, "{api:?}: resolve never finished");
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "{api:?}: resolve never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(
             calls >= 2,
