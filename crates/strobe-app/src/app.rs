@@ -5691,31 +5691,10 @@ impl Running {
     }
 
     /// The staged playlist is ready: the old show ends (saving where it
-    /// was) and the new one starts.
+    /// was) and the new one starts. The order is
+    /// [`show::changeover::commit`]'s, which a test drives.
     fn commit_incoming(&mut self, show: Show, path: &Path) {
-        self.drop_show();
-        let resume = self.resume_point();
-        self.pending_targets = resume
-            .as_ref()
-            .and_then(|_| show::controls::load(&show::resume::controls_path(&self.data_dir)));
-        let writer = self
-            .resume_enabled
-            .then(|| show::resume::ResumeWriter::start(show::resume::path(&self.data_dir)));
-        self.adopt_playlist_file(path);
-        self.run_marker.no_scene();
-        let name = show.name().to_string();
-        self.stack.show = Some(show);
-        self.last_cue = None;
-        self.playing_started = None;
-        self.settle_since = None;
-        self.settle_warned = false;
-        self.ready_frames = None;
-        self.playlist_ui.forget_cues();
-        self.pending_cue_import.playlist_changed();
-        self.cancel_loading();
-        self.run_show(|show, env| show.start_now(resume, writer, env));
-        log::info!("playlist \"{name}\" took over");
-        self.say(Tone::Info, format!("Playlist \"{name}\" is playing."));
+        show::changeover::commit(self, show, path);
     }
 
     /// Starts compiling and playing `playlist`.
@@ -5737,13 +5716,7 @@ impl Running {
             show.progress().total
         );
         self.stack.show = Some(show);
-        self.last_cue = None;
-        self.playing_started = None;
-        self.settle_since = None;
-        self.settle_warned = false;
-        self.ready_frames = None;
-        self.playlist_ui.forget_cues();
-        self.pending_cue_import.playlist_changed();
+        self.reset_show_state();
         // The playlist plays its own cues: a scene still loading by hand is
         // not wanted any more.
         self.cancel_loading();
@@ -5757,6 +5730,12 @@ impl Running {
         if let Some(mut show) = self.stack.show.take() {
             show.finish();
         }
+        self.reset_show_state();
+    }
+
+    /// Forgets what belonged to the show that was playing: its cue, its
+    /// clock marks, its cue cards and a cue import in progress.
+    fn reset_show_state(&mut self) {
         self.last_cue = None;
         self.playing_started = None;
         self.settle_since = None;
@@ -11040,6 +11019,60 @@ fn slow_show_note(shown: Duration) -> Option<String> {
             shown.as_millis()
         )
     })
+}
+
+impl show::changeover::Host for Running {
+    fn end_old_show(&mut self) {
+        self.drop_show();
+    }
+
+    fn resume_point(&self) -> Option<ResumePoint> {
+        Running::resume_point(self)
+    }
+
+    fn load_resume_controls(&mut self, resume: &Option<ResumePoint>) {
+        self.pending_targets = resume
+            .as_ref()
+            .and_then(|_| show::controls::load(&show::resume::controls_path(&self.data_dir)));
+    }
+
+    fn resume_writer(&self) -> Option<show::resume::ResumeWriter> {
+        self.resume_enabled
+            .then(|| show::resume::ResumeWriter::start(show::resume::path(&self.data_dir)))
+    }
+
+    fn adopt_playlist_file(&mut self, path: &Path) {
+        Running::adopt_playlist_file(self, path);
+    }
+
+    fn no_scene(&mut self) {
+        self.run_marker.no_scene();
+    }
+
+    fn install(&mut self, show: Show) {
+        self.stack.show = Some(show);
+    }
+
+    fn reset_show_state(&mut self) {
+        Running::reset_show_state(self);
+    }
+
+    fn cancel_loading(&mut self) {
+        Running::cancel_loading(self);
+    }
+
+    fn start_now(
+        &mut self,
+        resume: Option<ResumePoint>,
+        writer: Option<show::resume::ResumeWriter>,
+    ) {
+        self.run_show(|show, env| show.start_now(resume, writer, env));
+    }
+
+    fn announce(&mut self, name: &str) {
+        log::info!("playlist \"{name}\" took over");
+        self.say(Tone::Info, format!("Playlist \"{name}\" is playing."));
+    }
 }
 
 #[cfg(test)]

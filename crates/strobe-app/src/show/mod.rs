@@ -16,6 +16,7 @@
 //! |---|---|
 //! | [`beat`] | `BeatInfo` from an audio frame's scalars |
 //! | [`cache`] | one slot per distinct scene; precompile progress |
+//! | [`changeover`] | a staged playlist taking over from the one playing (U-17) |
 //! | [`resolve`] | scene references to folders; control overrides to bank writes |
 //! | [`start`] | wall clock, then resume point, then the first cue |
 //! | [`resume`] | the resume file, written off the frame loop |
@@ -33,6 +34,7 @@ pub mod autosave;
 mod bar_cue_tests;
 pub mod beat;
 pub mod cache;
+pub mod changeover;
 pub mod controls;
 pub mod edit;
 pub mod generate;
