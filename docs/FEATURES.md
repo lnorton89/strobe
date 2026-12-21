@@ -150,10 +150,12 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 - **`28-paper-theatre`** is a toy theatre of layered cut card (soft shadows,
   paper fibre, parallax); a drop folds the set flat and pops up forest, city,
   sea or desert.
-- **`29-cymatic-macro`** is water shaken into a standing wave and seen from a
-  hair above it: black glossy ridges whose edges split light into rainbows,
-  one sharp band and soft spectral bokeh either side, and a droplet crown on
-  the splash button.
+- **`29-cymatic-macro`** is slow-motion macro of water shaken into a standing
+  wave under split light: black glossy liquid, thick banded rainbow strokes,
+  one sharp band and soft spectral bokeh either side. It has five looks
+  (ripples, rings from a central drop, a honeycomb of cells, flooded bands and
+  vertical streaks) that cycle with a slow crossfade every few bars or can be
+  picked, and a glass droplet on a stalk on the splash button.
 
 ![Twelve of Strobe's own scenes, rendered by strobe-bench](images/hero-scenes.jpg)
 
