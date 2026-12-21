@@ -582,6 +582,9 @@ impl Stack {
         // Shown only now: AccessKit's adapter has to see the window first.
         control.window().set_visible(true);
         let control_visible = opening.elapsed();
+        if let Some(note) = slow_show_note(control_visible.saturating_sub(ui_made)) {
+            log::warn!("{note}");
+        }
         if let Some(fullscreen) = layout.fullscreen.clone() {
             output.window().set_fullscreen(Some(fullscreen));
         }
@@ -11002,10 +11005,49 @@ mod cue_import_tests {
     }
 }
 
+/// How long showing the control window may take before the log says so.
+/// Normally 3 to 8 ms, on every machine measured.
+const SLOW_SHOW: Duration = Duration::from_millis(100);
+
+/// The line for a control window that took long to show, or `None`.
+///
+/// After a real GPU reset the T480's `set_visible(true)` took 487, 491 and
+/// 500 ms, and never at start-up. Nothing of ours waits on that call: it is
+/// winit's `SetWindowPos`, which on Windows sends the window its show, size
+/// and paint messages before it returns, and the display driver and the
+/// compositor answer them. The few 500 ms constants in this file belong to
+/// other loops. So the cost is named for what it is and left alone: moving
+/// the call would only move the same wait onto the first frame of the
+/// recovered show (D1127).
+fn slow_show_note(shown: Duration) -> Option<String> {
+    (shown >= SLOW_SHOW).then(|| {
+        format!(
+            "Windows took {} ms to show the control window. Nothing of ours waits there: the \
+             call is the operating system's, and the display driver and the compositor can \
+             be slow to answer it right after a GPU reset (it is 3 to 8 ms at start-up).",
+            shown.as_millis()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_control_window_that_took_500_ms_to_show_is_named_and_a_normal_one_is_not() -> Result<()> {
+        assert!(
+            slow_show_note(Duration::from_millis(8)).is_none(),
+            "the usual 3 to 8 ms says nothing"
+        );
+        let note = slow_show_note(Duration::from_millis(500)).unwrap_or_default();
+        assert!(
+            note.contains("500 ms") && note.contains("GPU reset"),
+            "the T480's 500 ms is named with its likely cause: {note}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_mapped_deck_position_becomes_the_decks_fader_action() -> Result<()> {
