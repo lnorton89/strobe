@@ -480,8 +480,8 @@ checked and not committed. Interaction was driven with xdotool.
   over BLACKOUT, overlapping toolbar and title bar, and a garbled portrait
   transport; D260 fixes them). Evidence: in every scenario at every size,
   including 683x427, 533x400, 427x320 and 320x533 points,
-  `nothing_is_painted_over_blackout_at_any_size` and
-  `no_text_is_drawn_over_other_text_at_any_size` pass, and so does the
+  `the_layout_holds_at_size_NN` (a test for each size, D1136) and
+  `the_layout_holds_at_size_NN` pass, and so does the
   overflow test. Headless PNGs (`STROBE_UI_SHOTS`) were read by eye. Not
   yet re-checked on the T480 itself.
 - [x] 1280x720: the browser and the inspector do not both open; the preview
@@ -668,7 +668,7 @@ checked and not committed. Interaction was driven with xdotool.
   control window's tree on LIGHTNING.
 - [x] The control window drawn with Material 3 widgets from the
   egui-material3 fork in Strobe's theme colours (D710). Evidence: the
-  shell tests at every size, `no_text_is_drawn_over_other_text_at_any_size`
+  shell tests at every size, `the_layout_holds_at_size_NN`
   among them. Not yet: a person's look on the T480.
 - [x] The UI rebuilt from a screenshot review (2026-10-23 to 2026-10-26,
   docs/UI_REVIEW.md, D464-D484): one form grammar for every pane, Settings

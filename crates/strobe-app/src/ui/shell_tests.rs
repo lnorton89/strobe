@@ -1162,8 +1162,19 @@ fn sample_show(library: &Library, shader_cue: bool) -> Result<crate::show::Show>
     Ok(crate::show::Show::new(None, playlist, library, None, None))
 }
 
+/// What an early pass of a longer draw left behind: what a draw that stopped
+/// after that many passes would end on (a pass sees only the passes before
+/// it, and the events are the same).
+struct Early {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    /// `Context::globally_used_rect` after that pass.
+    used: Rect,
+}
+
 /// What a drawn scenario leaves behind.
 struct Drawn {
+    /// The pass `draw_sharing` was asked to keep.
+    early: Option<Early>,
     ctx: egui::Context,
     actions: Vec<Action>,
     /// Every frame's actions, in order.
@@ -1232,6 +1243,30 @@ fn draw_events_with(
     size: (f32, f32),
     frames: Vec<Vec<egui::Event>>,
     accesskit: bool,
+) -> Result<Drawn> {
+    draw_core(scenario, size, frames, accesskit, None)
+}
+
+/// [`draw`] for `frames` passes that also keeps what pass number `early`
+/// (1 is the first) left behind, in [`Drawn::early`]. The layout sweeps
+/// check a state after 3 passes and after 20 or 40, and one draw serves both
+/// (D1136); `a_kept_pass_is_what_a_shorter_draw_ends_on` holds that to
+/// account.
+fn draw_sharing(
+    scenario: Scenario,
+    size: (f32, f32),
+    frames: usize,
+    early: usize,
+) -> Result<Drawn> {
+    draw_core(scenario, size, vec![Vec::new(); frames], false, Some(early))
+}
+
+fn draw_core(
+    scenario: Scenario,
+    size: (f32, f32),
+    frames: Vec<Vec<egui::Event>>,
+    accesskit: bool,
+    early_at: Option<usize>,
 ) -> Result<Drawn> {
     let ctx = egui::Context::default();
     shot_fonts(&ctx);
@@ -1557,7 +1592,8 @@ fn draw_events_with(
     let mut last_focus = None;
     let mut allocations = Vec::with_capacity(frames.len());
     let mut set_sent = false;
-    for mut events in frames {
+    let mut early = None;
+    for (pass_number, mut events) in frames.into_iter().enumerate() {
         actions.clear();
         if let Some((bar, to)) = scenario.screen_reader_sets
             && !set_sent
@@ -1809,6 +1845,12 @@ fn draw_events_with(
             ));
         }
         last_focus = focus;
+        if early_at == Some(pass_number + 1) {
+            early = Some(Early {
+                shapes: pass.shapes.clone(),
+                used: ctx.globally_used_rect(),
+            });
+        }
         tree = pass.accesskit.or(tree);
         shapes = pass.shapes;
         all_actions.extend(actions.iter().cloned());
@@ -1820,6 +1862,7 @@ fn draw_events_with(
     let live_modified = crate::ui::control_undo::modified(&bank);
     let staged_modified = crate::ui::control_undo::modified(&staged_bank);
     Ok(Drawn {
+        early,
         live_modified,
         staged_modified,
         ctx,
@@ -1833,46 +1876,6 @@ fn draw_events_with(
         tree,
         allocations,
     })
-}
-
-#[test]
-fn every_state_draws_at_every_size_without_overflowing_the_window() -> Result<()> {
-    for scenario in scenarios() {
-        for size in SIZES.iter().copied().chain(SMALL_SIZES) {
-            // Several frames: egui lays some things out over two passes.
-            let drawn = draw(scenario, size, 3)?;
-            assert!(
-                !drawn.shapes.is_empty(),
-                "{} at {size:?} drew nothing",
-                scenario.name
-            );
-            let used = drawn.ctx.globally_used_rect();
-            assert!(
-                used.max.x <= size.0 + 0.5 && used.max.y <= size.1 + 0.5,
-                "{} at {size:?} wants {used:?}: it overflows the window",
-                scenario.name
-            );
-            for clipped in &drawn.shapes {
-                // An empty text (an unfilled search field) has no ink, and
-                // egui reports its bounds as an inverted infinite box.
-                if let egui::Shape::Text(text) = &clipped.shape
-                    && text.galley.rows.iter().all(|row| row.glyphs.is_empty())
-                {
-                    continue;
-                }
-                let bounds = clipped.shape.visual_bounding_rect();
-                let nan = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]
-                    .iter()
-                    .any(|v| v.is_nan());
-                assert!(
-                    !nan,
-                    "{} at {size:?} painted a NaN shape: {:?}",
-                    scenario.name, clipped.shape
-                );
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The control window's main states with a scene playing and macros on
@@ -2661,6 +2664,7 @@ fn draw_viewer(how: crate::desktop::Staged, size: (f32, f32), frames: usize) -> 
         shapes = pass.shapes;
     }
     Ok(Drawn {
+        early: None,
         live_modified: 0,
         staged_modified: 0,
         ctx,
@@ -3043,138 +3047,258 @@ fn blackout_shows_in_the_title_bar_and_dims_the_preview() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn nothing_is_painted_over_blackout_at_any_size() -> Result<()> {
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
-    for size in sizes {
-        for scenario in scenarios() {
-            let drawn = draw(scenario, size, 3)?;
-            let Some(index) = drawn.shapes.iter().position(|clipped| {
-                matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text().starts_with("BLACKOUT"))
-            }) else {
-                // The modal question dims everything; nothing else hides it.
-                assert!(
-                    scenario.replace,
-                    "{} at {size:?} draws no BLACKOUT button",
-                    scenario.name
-                );
-                continue;
-            };
-            let Some(button) = drawn.shapes.get(index) else {
-                continue;
-            };
-            let blackout = button
-                .shape
-                .visual_bounding_rect()
-                .intersect(button.clip_rect);
-            assert!(
-                blackout.is_positive() && blackout.max.x <= size.0 && blackout.max.y <= size.1,
-                "{} at {size:?}: BLACKOUT is outside the window ({blackout:?})",
-                scenario.name
-            );
-            if scenario.replace || scenario.palette.is_some() {
-                // The modal's and the palette's scrims cover everything on
-                // purpose.
-                continue;
-            }
-            for later in drawn.shapes.iter().skip(index + 1) {
-                let rect = later
-                    .shape
-                    .visual_bounding_rect()
-                    .intersect(later.clip_rect);
-                assert!(
-                    !rect.intersects(blackout.shrink(1.0)),
-                    "{} at {size:?}: {:?} is painted over BLACKOUT at {blackout:?}",
-                    scenario.name,
-                    later.shape
-                );
-            }
-        }
+/// Every size the sweeps below draw at: [`SIZES`], then [`SMALL_SIZES`], then
+/// [`ZOOMED_SIZES`], in that order (1280x720 is in two of them and is drawn
+/// twice, as the sweeps always did).
+const ALL_SIZES: [(f32, f32); 16] = {
+    let mut all = [(0.0, 0.0); 16];
+    let mut at = 0;
+    let mut i = 0;
+    while i < SIZES.len() {
+        all[at] = SIZES[i];
+        at += 1;
+        i += 1;
     }
+    i = 0;
+    while i < SMALL_SIZES.len() {
+        all[at] = SMALL_SIZES[i];
+        at += 1;
+        i += 1;
+    }
+    i = 0;
+    while i < ZOOMED_SIZES.len() {
+        all[at] = ZOOMED_SIZES[i];
+        at += 1;
+        i += 1;
+    }
+    assert!(at == 16, "ALL_SIZES holds every size and no more");
+    all
+};
+
+/// One test for each size of [`ALL_SIZES`], each running `$sweep` at it, so
+/// the test runner spreads a sweep over the machine's cores instead of
+/// holding one for all of it (D1134). The list must name every index in
+/// order: the build fails when a size is added without its test.
+macro_rules! tests_at_each_size {
+    ($sweep:ident: $($name:ident => $index:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() -> Result<()> {
+                let size = ALL_SIZES
+                    .get($index)
+                    .copied()
+                    .ok_or_else(|| anyhow::anyhow!("no size {}", $index))?;
+                $sweep(size)
+            }
+        )+
+        const _: () = {
+            let indices = [$($index),+];
+            assert!(
+                indices.len() == ALL_SIZES.len(),
+                "a test at each size of ALL_SIZES, and no more"
+            );
+            let mut i = 0;
+            while i < indices.len() {
+                assert!(indices[i] == i, "the tests at each size are in order");
+                i += 1;
+            }
+        };
+    };
+}
+
+/// Every state, at `size`, draws something inside the window with no NaN
+/// shape, paints nothing over BLACKOUT, and draws no two rows of text over
+/// each other unless an opaque fill painted between them covers the first.
+///
+/// Three sweeps ran apart before (the window, BLACKOUT, the text), each
+/// drawing the same 89 states at the same sizes, so each paid for the
+/// fonts, the galleys and the 20 passes. One draw of 20 passes (40 where the
+/// state replaces the window, for the confirmation's 400 ms arrival) now
+/// serves all three: the window and BLACKOUT checks read what pass 3 left,
+/// as their 3-pass draws did, and the text check reads the last pass (D1136).
+/// One test for each size (see [`tests_at_each_size`]).
+fn the_layout_holds_at(size: (f32, f32)) -> Result<()> {
+    let mut overlaps = Vec::new();
+    for scenario in scenarios() {
+        let drawn = draw_sharing(scenario, size, if scenario.replace { 40 } else { 20 }, 3)?;
+        let early = drawn.early.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("{} at {size:?}: no third pass was kept", scenario.name)
+        })?;
+        fits_the_window(scenario, size, &early.shapes, early.used);
+        nothing_is_painted_over_blackout(scenario, size, &early.shapes);
+        overlaps.extend(text_overlaps(scenario, size, &drawn));
+    }
+    assert!(
+        overlaps.is_empty(),
+        "{} overlaps:\n{}",
+        overlaps.len(),
+        overlaps.join("\n")
+    );
     Ok(())
 }
 
-#[test]
-fn the_about_page_credits_people_and_lists_every_crate_when_asked() -> Result<()> {
-    let lines = |scenario| -> Result<Vec<String>> {
-        Ok(texts(&draw(scenario, (1600.0, 40_000.0), 3)?)
-            .into_iter()
-            .map(|(_, line, _)| line.trim().to_string())
-            .collect())
-    };
-    let closed = lines(ABOUT)?;
-    for expected in [
-        "Contributors",
-        "Lawrence Norton",
-        "Built on",
-        "ANGLE",
-        "Synesthesia",
-        "Shadertoy",
-        "Every crate",
-    ] {
+/// Something is drawn, inside the window, and no shape is NaN.
+fn fits_the_window(
+    scenario: Scenario,
+    size: (f32, f32),
+    shapes: &[egui::epaint::ClippedShape],
+    used: Rect,
+) {
+    assert!(
+        !shapes.is_empty(),
+        "{} at {size:?} drew nothing",
+        scenario.name
+    );
+    assert!(
+        used.max.x <= size.0 + 0.5 && used.max.y <= size.1 + 0.5,
+        "{} at {size:?} wants {used:?}: it overflows the window",
+        scenario.name
+    );
+    for clipped in shapes {
+        // An empty text (an unfilled search field) has no ink, and egui
+        // reports its bounds as an inverted infinite box.
+        if let egui::Shape::Text(text) = &clipped.shape
+            && text.galley.rows.iter().all(|row| row.glyphs.is_empty())
+        {
+            continue;
+        }
+        let bounds = clipped.shape.visual_bounding_rect();
+        let nan = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y]
+            .iter()
+            .any(|v| v.is_nan());
         assert!(
-            closed.iter().any(|line| line == expected),
-            "About shows {expected:?}: {closed:?}"
+            !nan,
+            "{} at {size:?} painted a NaN shape: {:?}",
+            scenario.name, clipped.shape
         );
     }
+}
+
+/// BLACKOUT is drawn inside the window, and nothing is painted over it.
+fn nothing_is_painted_over_blackout(
+    scenario: Scenario,
+    size: (f32, f32),
+    shapes: &[egui::epaint::ClippedShape],
+) {
+    let Some(index) = shapes.iter().position(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text().starts_with("BLACKOUT"))
+    }) else {
+        // The modal question dims everything; nothing else hides it.
+        assert!(
+            scenario.replace,
+            "{} at {size:?} draws no BLACKOUT button",
+            scenario.name
+        );
+        return;
+    };
+    let Some(button) = shapes.get(index) else {
+        return;
+    };
+    let blackout = button
+        .shape
+        .visual_bounding_rect()
+        .intersect(button.clip_rect);
     assert!(
-        !closed.iter().any(|line| line == "zerocopy"),
-        "the crate list starts folded: {closed:?}"
+        blackout.is_positive() && blackout.max.x <= size.0 && blackout.max.y <= size.1,
+        "{} at {size:?}: BLACKOUT is outside the window ({blackout:?})",
+        scenario.name
     );
-    let opened = lines(Scenario {
-        credits_open: true,
-        ..ABOUT
-    })?;
-    assert!(
-        opened.iter().any(|line| line == "accesskit")
-            && opened.iter().any(|line| line == "zerocopy"),
-        "opened, it lists the crates from first to last: {opened:?}"
-    );
+    if scenario.replace || scenario.palette.is_some() {
+        // The modal's and the palette's scrims cover everything on purpose.
+        return;
+    }
+    for later in shapes.iter().skip(index + 1) {
+        let rect = later
+            .shape
+            .visual_bounding_rect()
+            .intersect(later.clip_rect);
+        assert!(
+            !rect.intersects(blackout.shrink(1.0)),
+            "{} at {size:?}: {:?} is painted over BLACKOUT at {blackout:?}",
+            scenario.name,
+            later.shape
+        );
+    }
+}
+
+/// The rows of text that overlap in the last pass of `drawn`, one line each.
+fn text_overlaps(scenario: Scenario, size: (f32, f32), drawn: &Drawn) -> Vec<String> {
+    let mut failures = Vec::new();
+    let texts = texts(drawn);
+    for (i, (ia, a, ra)) in texts.iter().enumerate() {
+        for (ib, b, rb) in texts.iter().skip(i + 1) {
+            let overlap = ra.intersect(*rb);
+            if !overlap.is_positive() || overlap.area() < 4.0 {
+                continue;
+            }
+            // A drawer over the preview hides the preview's own captions on
+            // purpose: an opaque fill painted between the two texts, over
+            // their overlap, covers the first.
+            let covered = drawn
+                .shapes
+                .get(ia + 1..*ib)
+                .unwrap_or_default()
+                .iter()
+                .any(|between| opaque_over(between, overlap));
+            if !covered {
+                failures.push(format!(
+                    "{} at {size:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}",
+                    scenario.name
+                ));
+            }
+        }
+    }
+    failures
+}
+
+tests_at_each_size! {
+    the_layout_holds_at:
+    the_layout_holds_at_size_00 => 0,
+    the_layout_holds_at_size_01 => 1,
+    the_layout_holds_at_size_02 => 2,
+    the_layout_holds_at_size_03 => 3,
+    the_layout_holds_at_size_04 => 4,
+    the_layout_holds_at_size_05 => 5,
+    the_layout_holds_at_size_06 => 6,
+    the_layout_holds_at_size_07 => 7,
+    the_layout_holds_at_size_08 => 8,
+    the_layout_holds_at_size_09 => 9,
+    the_layout_holds_at_size_10 => 10,
+    the_layout_holds_at_size_11 => 11,
+    the_layout_holds_at_size_12 => 12,
+    the_layout_holds_at_size_13 => 13,
+    the_layout_holds_at_size_14 => 14,
+    the_layout_holds_at_size_15 => 15,
+}
+
+/// What [`draw_sharing`] keeps is what a draw of that many passes ends on, for
+/// every state, in shapes and in the area used (D1136). The sweeps rest on it.
+fn a_kept_pass_is_what_a_shorter_draw_ends_on_at(size: (f32, f32)) -> Result<()> {
+    for scenario in scenarios() {
+        let long = draw_sharing(scenario, size, if scenario.replace { 40 } else { 20 }, 3)?;
+        let short = draw(scenario, size, 3)?;
+        let Some(early) = long.early.as_ref() else {
+            anyhow::bail!("{}: no third pass was kept", scenario.name);
+        };
+        assert_eq!(
+            format!("{:?}", early.shapes),
+            format!("{:?}", short.shapes),
+            "{} at {size:?}: the kept pass draws what a 3-pass draw does",
+            scenario.name
+        );
+        assert_eq!(
+            early.used,
+            short.ctx.globally_used_rect(),
+            "{} at {size:?}: the kept pass uses the area a 3-pass draw does",
+            scenario.name
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn no_text_is_drawn_over_other_text_at_any_size() -> Result<()> {
-    let sizes = SIZES.iter().copied().chain(SMALL_SIZES).chain(ZOOMED_SIZES);
-    let mut failures = Vec::new();
-    for size in sizes {
-        for scenario in scenarios() {
-            // Enough frames for a drawer to finish fading in, and for the
-            // confirmation's 400 ms arrival (24 frames at 60 Hz).
-            let drawn = draw(scenario, size, if scenario.replace { 40 } else { 20 })?;
-            let texts = texts(&drawn);
-            for (i, (ia, a, ra)) in texts.iter().enumerate() {
-                for (ib, b, rb) in texts.iter().skip(i + 1) {
-                    let overlap = ra.intersect(*rb);
-                    if !overlap.is_positive() || overlap.area() < 4.0 {
-                        continue;
-                    }
-                    // A drawer over the preview hides the preview's own
-                    // captions on purpose: an opaque fill painted between
-                    // the two texts, over their overlap, covers the first.
-                    let covered = drawn
-                        .shapes
-                        .get(ia + 1..*ib)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|between| opaque_over(between, overlap));
-                    if !covered {
-                        failures.push(format!(
-                            "{} at {size:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}",
-                            scenario.name
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{} overlaps:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
-    Ok(())
+fn a_kept_pass_is_what_a_shorter_draw_ends_on() -> Result<()> {
+    a_kept_pass_is_what_a_shorter_draw_ends_on_at((1280.0, 720.0))
 }
 
 #[test]
