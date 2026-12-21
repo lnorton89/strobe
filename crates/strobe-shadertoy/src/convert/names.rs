@@ -182,15 +182,39 @@ const WINDOWS_DEVICES: [&str; 24] = [
     "COM8", "COM9", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// The part of an id a folder name keeps.
+fn id_in_name(id: &str) -> String {
+    id.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(MAX_ID_IN_NAME)
+        .collect()
+}
+
+/// How [`folder_name`] ends for `id`, whatever the title: `-<id>.synScene`.
+pub(super) fn folder_ending(id: &str) -> String {
+    format!("-{}.synScene", id_in_name(id))
+}
+
+/// Whether `relative` (a path inside a scene folder, `/`-separated) is one
+/// the converter writes itself, so an old one is stale after a new import
+/// and anything else in the folder is a person's (D1149). A texture is not
+/// listed: which files are textures depends on the shader.
+pub(super) fn is_generated_file(relative: &str) -> bool {
+    let lower = relative.to_ascii_lowercase();
+    lower == IMAGE_FILE
+        || lower == "scene.json"
+        || lower == "shadertoy.json"
+        || lower == CLOCK_FILE
+        || (0..4).any(|letter| lower == buffer_file(letter))
+        || lower
+            .strip_prefix("images/")
+            .is_some_and(is_generated_image)
+}
+
 /// `<slug>-<id>.synScene`, or whichever half exists.
 pub(super) fn folder_name(title: &str, id: Option<&str>) -> String {
     let slug = slug(title);
-    let id = id.map(|id| {
-        id.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(MAX_ID_IN_NAME)
-            .collect::<String>()
-    });
+    let id = id.map(id_in_name);
     let stem = match (slug.is_empty(), id.as_deref()) {
         (true, None | Some("")) => "shadertoy".to_string(),
         (true, Some(id)) => format!("shadertoy-{id}"),

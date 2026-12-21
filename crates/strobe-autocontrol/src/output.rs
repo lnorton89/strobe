@@ -219,8 +219,29 @@ pub fn write_scene(
     generated: &Generated,
     replace: bool,
 ) -> Result<PathBuf, OutputError> {
-    let name = output_name(source);
-    let destination = library.join(&name);
+    write_scene_to(
+        source,
+        &library.join(output_name(source)),
+        generated,
+        replace,
+    )
+}
+
+/// [`write_scene`] with the new scene's folder given, for a caller that
+/// must not land on an earlier result (D1150).
+pub fn write_scene_to(
+    source: &Path,
+    destination: &Path,
+    generated: &Generated,
+    replace: bool,
+) -> Result<PathBuf, OutputError> {
+    let destination = destination.to_path_buf();
+    let (Some(library), Some(name)) = (destination.parent(), destination.file_name()) else {
+        return Err(io_error(&destination)(io::Error::from(
+            io::ErrorKind::InvalidInput,
+        )));
+    };
+    let name = name.to_string_lossy();
     let same = match (fs::canonicalize(source), fs::canonicalize(&destination)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,

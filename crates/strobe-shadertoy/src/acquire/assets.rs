@@ -194,6 +194,11 @@ pub fn download(
     out
 }
 
+/// Whether `bytes` is a PNG or a JPEG by its signature, as a download must be.
+pub fn is_texture(bytes: &[u8]) -> bool {
+    check(bytes).is_ok()
+}
+
 /// Whether `bytes` is a texture: a PNG or a JPEG by its signature. That
 /// refuses an empty answer, a web page (a bot check, a captive portal) and
 /// a JSON error body alike, on a download and on a cache hit (D921).

@@ -431,6 +431,11 @@ pub(crate) fn is_generated_image(file: &str) -> bool {
     names::is_generated_image(file)
 }
 
+/// How the folder of an import of shader `id` ends, whatever its title was.
+pub(crate) fn folder_ending(id: &str) -> String {
+    names::folder_ending(id)
+}
+
 /// Converts `shader`. See the module docs for what comes out.
 pub fn convert(shader: &Shader, options: &Options) -> Result<Converted, ConvertError> {
     let plan = plan::build(shader, options)?;

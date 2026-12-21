@@ -15,7 +15,7 @@
 //! A crash leaves at worst a `.name.importing` folder, which the next
 //! import of the same scene clears.
 
-use super::Converted;
+use super::{Converted, names};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -108,43 +108,44 @@ fn fill(converted: &Converted, staging: &Path) -> Result<(), WriteError> {
 }
 
 /// Copies what the user added to the scene at `old` into `staging` before
-/// the swap (D919): the `presets/` folder, the scene's `TAGS` and
-/// `IMAGE_PATH` (members of `scene.json`) and the picture file, and any
-/// other file or folder the fresh import has no counterpart for. The
-/// converter's own output (`*.glsl`, `*.json`, `images/`) is never carried:
-/// the new import brings those.
+/// the swap (D919, D1149): every file, at any depth, that the converter does
+/// not write itself ([`names::is_generated_file`]) and the fresh import has
+/// no file of the same name for, and the scene's `TAGS` and `IMAGE_PATH`
+/// (members of `scene.json`) with the picture file. A hidden entry at the
+/// top is not carried.
 fn carry_over(old: &Path, staging: &Path) -> Result<(), WriteError> {
     let entries = fs::read_dir(old).map_err(io("read", old))?;
     for entry in entries {
         let entry = entry.map_err(io("read", old))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let lower = name.to_ascii_lowercase();
-        let ours = name.starts_with('.')
-            || lower == "images"
-            || lower.ends_with(".glsl")
-            || lower.ends_with(".json");
-        let destination = staging.join(&name);
-        if ours || destination.exists() {
-            continue;
+        if !name.starts_with('.') {
+            carry_tree(&entry.path(), &staging.join(entry.file_name()), &name)?;
         }
-        copy_tree(&entry.path(), &destination)?;
     }
     carry_scene_members(old, staging);
     Ok(())
 }
 
-/// Copies a file, or a folder and everything under it.
-fn copy_tree(from: &Path, to: &Path) -> Result<(), WriteError> {
+/// Copies the file `from`, `relative` inside its scene, or the folder and
+/// everything under it, leaving out what the converter writes and never
+/// writing over a file already at `to`.
+fn carry_tree(from: &Path, to: &Path, relative: &str) -> Result<(), WriteError> {
     if from.is_dir() {
-        fs::create_dir_all(to).map_err(io("create", to))?;
         for entry in fs::read_dir(from).map_err(io("read", from))? {
             let entry = entry.map_err(io("read", from))?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            let name = entry.file_name();
+            let inside = format!("{relative}/{}", name.to_string_lossy());
+            carry_tree(&entry.path(), &to.join(&name), &inside)?;
         }
-        Ok(())
-    } else {
-        fs::copy(from, to).map(|_| ()).map_err(io("copy", from))
+        return Ok(());
     }
+    if names::is_generated_file(relative) || to.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(io("create", parent))?;
+    }
+    fs::copy(from, to).map(|_| ()).map_err(io("copy", from))
 }
 
 /// Puts the old `scene.json`'s `TAGS` and `IMAGE_PATH` into the new one,

@@ -35,7 +35,9 @@ pub mod http;
 pub mod key;
 pub mod rest;
 
-pub use assets::{AssetCache, CACHE_DIR, DownloadFailure, Downloaded, download, sha256_hex};
+pub use assets::{
+    AssetCache, CACHE_DIR, DownloadFailure, Downloaded, download, is_texture, sha256_hex,
+};
 pub use fetch::{
     API_TIMEOUT, ASSET_TIMEOUT, BASE_ENV, DEFAULT_BASE, Endpoints, Fetch, FetchError, Limits,
     MAX_ASSET_BYTES, MAX_SHADER_BYTES, redact_key,

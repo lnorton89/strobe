@@ -323,13 +323,20 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
         original_json: Some(text.to_string()),
         half_precision_buffers: options.half_precision_buffers,
     };
+    let mut converted = convert::convert(
+        &shader,
+        &convert_options(options.local_assets.clone(), false),
+    )?;
     // An earlier import of this shader keeps its folder, whatever the
     // author has retitled it since (D921).
     let earlier = shader
         .info
         .id
         .as_deref()
-        .and_then(|id| earlier_import(options.library, id));
+        .and_then(|id| earlier_import(options.library, id, &converted.folder_name));
+    if let Some(folder) = &earlier {
+        converted.folder_name.clone_from(folder);
+    }
     let convert_now = |assets: BTreeMap<String, Vec<u8>>, strict: bool| {
         convert::convert(&shader, &convert_options(assets, strict)).map(|mut converted| {
             if let Some(folder) = &earlier {
@@ -338,7 +345,6 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
             converted
         })
     };
-    let mut converted = convert_now(options.local_assets.clone(), false)?;
 
     let target = options.library.join(&converted.folder_name);
     let existed = target.exists();
@@ -361,12 +367,18 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
     let mut assets = options.local_assets.clone();
     // A Replace starts from the textures the old copy already has, so a
     // re-import offline, or while the site refuses, never trades working
-    // textures for black (D919).
+    // textures for black (D919). A file that is not an image (a wifi page
+    // saved as one before D921) is asked for again, and only stands in when
+    // that fails (D1149).
+    let mut suspect = BTreeMap::new();
     if existed {
-        let kept = kept_textures(&target)?;
         let before = assets.len();
-        for (file, bytes) in kept {
-            assets.entry(file).or_insert(bytes);
+        for (file, bytes) in kept_textures(&target)? {
+            if crate::acquire::is_texture(&bytes) {
+                assets.entry(file).or_insert(bytes);
+            } else {
+                suspect.insert(file, bytes);
+            }
         }
         if assets.len() > before {
             converted = convert_now(assets.clone(), false)?;
@@ -382,6 +394,9 @@ pub fn import_json(text: &str, options: &ImportOptions<'_>) -> Result<Imported, 
         );
         failures = got.failures;
         assets.extend(got.assets);
+    }
+    for (file, bytes) in suspect {
+        assets.entry(file).or_insert(bytes);
     }
     // Convert again when there is something new to bind, or to enforce
     // `strict_assets` against what is still missing.
@@ -469,19 +484,40 @@ fn kept_textures(old: &Path) -> Result<BTreeMap<String, Vec<u8>>, ImportError> {
 }
 
 /// The folder in `library` that is an earlier import of the Shadertoy
-/// shader `id`, whatever its name: the one named for the shader's current
-/// title first, then the first by name. `None` for a new shader.
-fn earlier_import(library: &Path, id: &str) -> Option<String> {
-    let mut found: Vec<String> = std::fs::read_dir(library)
+/// shader `id`, or `None` for a new shader.
+///
+/// A copy of an import keeps its `SOURCE`, so more than one folder can name
+/// the shader, and a Replace must not land on a copy (D1149). In order: the
+/// folder this import would be given (`folder`), one the importer named for
+/// the id under an earlier title, then any other, which is an import the
+/// person renamed. The generated-controls copy (`<name>-auto.synScene`) is
+/// never taken for the import. Ties go to the first by name.
+fn earlier_import(library: &Path, id: &str, folder: &str) -> Option<String> {
+    /// What `strobe_autocontrol::output_name` ends a generated copy with.
+    const GENERATED_COPY: &str = "-auto.synScene";
+    let named_for_id = convert::folder_ending(id);
+    let rank = |name: &str| {
+        if name == folder {
+            Some(0)
+        } else if name.ends_with(&named_for_id) {
+            Some(1)
+        } else if name.ends_with(GENERATED_COPY) {
+            None
+        } else {
+            Some(2)
+        }
+    };
+    let mut found: Vec<(u8, String)> = std::fs::read_dir(library)
         .ok()?
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name.ends_with(".synScene") && !name.starts_with('.'))
-        .filter(|name| not_an_import_of(&library.join(name), Some(id)).is_none())
+        .filter_map(|name| Some((rank(&name)?, name)))
+        .filter(|(_, name)| not_an_import_of(&library.join(name), Some(id)).is_none())
         .collect();
     found.sort();
-    found.into_iter().next()
+    found.into_iter().next().map(|(_, name)| name)
 }
 
 /// Why the existing folder `dir` is not an earlier import of the shader
@@ -784,6 +820,154 @@ mod tests {
             scene.contains("\"dark\"") && scene.contains("thumb.png"),
             "tags and picture path survive: {scene}"
         );
+        std::fs::remove_dir_all(&library)?;
+        Ok(())
+    }
+
+    /// Adds an earlier import's folder under `name`, with `mark` in its shader.
+    fn copy_import(from: &Path, library: &Path, name: &str, mark: &str) -> Result<PathBuf> {
+        let to = library.join(name);
+        std::fs::create_dir_all(&to)?;
+        std::fs::copy(from.join("scene.json"), to.join("scene.json"))?;
+        std::fs::write(to.join("main.glsl"), mark)?;
+        Ok(to)
+    }
+
+    #[test]
+    fn a_replace_takes_the_import_and_leaves_the_copies_made_of_it() -> Result<()> {
+        // A copy of an import keeps its SOURCE, so it names the same shader.
+        // The generated-controls copy sorts before the import itself (`-` is
+        // before `.`), and so may a copy a person made.
+        let library = scratch("copies")?;
+        let first = import_json(SINGLE, &ImportOptions::offline(&library))?;
+        let stem = first
+            .folder
+            .strip_suffix(".synScene")
+            .unwrap_or_default()
+            .to_string();
+        let copies = [
+            copy_import(&first.dir, &library, &format!("{stem}-auto.synScene"), "g")?,
+            copy_import(&first.dir, &library, "aaa mine.synScene", "m")?,
+        ];
+        let replace = |name: Option<&str>| {
+            import_json(
+                SINGLE,
+                &ImportOptions {
+                    replace: true,
+                    name: name.map(str::to_string),
+                    ..ImportOptions::offline(&library)
+                },
+            )
+        };
+        // Under its own title, and once its author has retitled it.
+        for name in [None, Some("A new title")] {
+            let again = replace(name)?;
+            assert_eq!(again.dir, first.dir, "{name:?}: the import is replaced");
+            for (copy, mark) in copies.iter().zip(["g", "m"]) {
+                assert_eq!(
+                    std::fs::read_to_string(copy.join("main.glsl"))?,
+                    mark,
+                    "{name:?}: {} is left as it was",
+                    copy.display()
+                );
+            }
+        }
+        // With the import gone, the generated copy alone is not taken for it.
+        std::fs::remove_dir_all(&first.dir)?;
+        std::fs::remove_dir_all(&copies[1])?;
+        let fresh = import_json(SINGLE, &ImportOptions::offline(&library))?;
+        assert_eq!(fresh.dir, first.dir, "a new import, nothing to ask");
+        std::fs::remove_dir_all(&library)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_replace_keeps_every_file_the_person_added() -> Result<()> {
+        let library = scratch("own-files")?;
+        let dir = import_json(SINGLE, &ImportOptions::offline(&library))?.dir;
+        let own = [
+            "images/logo.png",
+            "images/set/one.png",
+            "passes/extra.glsl",
+            "helpers.glsl",
+            "notes.json",
+        ];
+        for file in own {
+            let path = dir.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, "mine")?;
+        }
+        // What an older version of the shader left: its own Buffer B.
+        std::fs::write(dir.join("passes/buffer_b.glsl"), "stale")?;
+        import_json(
+            SINGLE,
+            &ImportOptions {
+                replace: true,
+                ..ImportOptions::offline(&library)
+            },
+        )?;
+        for file in own {
+            assert_eq!(
+                std::fs::read_to_string(dir.join(file)).unwrap_or_default(),
+                "mine",
+                "{file} survives the replace"
+            );
+        }
+        assert!(
+            !dir.join("passes/buffer_b.glsl").exists(),
+            "the converter's own stale file does not"
+        );
+        std::fs::remove_dir_all(&library)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_replace_fetches_a_texture_that_was_never_an_image() -> Result<()> {
+        // Before D921 a captive portal's page was saved as the texture.
+        // "Import again" is what the app advises, so it must mend that.
+        let library = scratch("portal")?;
+        let cache_dir = scratch("portal-cache")?;
+        let jpeg = vec![0xff, 0xd8, 0xff, 7];
+        let answer = |answer| Fake {
+            answer,
+            hits: RefCell::new(0),
+        };
+        let endpoints = Endpoints::new("http://mock.test");
+        let cache = AssetCache::new(&cache_dir);
+        let import = |fetch: &Fake, replace| {
+            import_json(
+                MISSING_TEXTURE,
+                &ImportOptions {
+                    replace,
+                    downloader: Some(Downloader {
+                        fetch,
+                        endpoints: &endpoints,
+                        cache: &cache,
+                    }),
+                    ..ImportOptions::offline(&library)
+                },
+            )
+        };
+        let done = import(&answer(Ok(jpeg.clone())), false)?;
+        let texture = std::fs::read_dir(done.dir.join("images"))?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| !convert::is_generated_image(&name.to_string_lossy()))
+            })
+            .ok_or_else(|| anyhow::anyhow!("no texture was written"))?;
+        let page = b"<html>Sign in to the wifi</html>";
+        std::fs::remove_dir_all(&cache_dir)?;
+        // While the site refuses, the file stays as it was.
+        std::fs::write(&texture, page)?;
+        import(&answer(Err(FetchError::Status { status: 403 })), true)?;
+        assert_eq!(std::fs::read(&texture)?, page, "kept, not lost");
+        let mended = import(&answer(Ok(jpeg.clone())), true)?;
+        assert_eq!(std::fs::read(&texture)?, jpeg, "fetched again");
+        assert_eq!(mended.textures_missing, 0, "nothing pending");
         std::fs::remove_dir_all(&library)?;
         Ok(())
     }
