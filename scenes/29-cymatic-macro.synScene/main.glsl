@@ -269,7 +269,7 @@ vec3 domeLayer(vec2 x, float ph, float cell, float r0, float rv, float seed, flo
 // slope toward the key light falls in a narrow band, the spectrum running across
 // the band. g is the surface slope (about 1 on a steep flank), s0 where the band
 // starts, bw its width in slope, lm its intensity.
-vec3 liquid(vec2 g, float s0, float bw, float coc, float lm) {
+vec3 liquid(vec2 g, float s0, float bw, float coc, float lm, float halo) {
     vec3 n = normalize(vec3(-g * 0.7, 1.0));
     vec3 r = vec3(2.0 * n.z * n.xy, 2.0 * n.z * n.z - 1.0);
     float soft = 0.04 + 0.16 * coc;
@@ -284,7 +284,7 @@ vec3 liquid(vec2 g, float s0, float bw, float coc, float lm) {
     col += vec3(1.0, 0.98, 0.95) * lamp * 1.6 / (1.0 + coc * coc * 2.0);
     float t = (dot(g, LIGHT) - s0) / (bw * (1.0 + 1.3 * coc));
     col += (fringe(t) + 0.7 * fringe(t - 1.25)) * lm * 1.25;
-    col += fringe(t * 0.3 + 0.1) * lm * 0.2 * glow;
+    col += fringe(t * 0.3 + 0.1) * lm * 0.2 * glow * halo;
     col += vec3(1.0, 0.95, 0.85) * exp(-pow(t / 0.1, 2.0)) * 0.3 * min(lm, 1.0) / (1.0 + coc * 2.0);
     return col;
 }
@@ -305,7 +305,7 @@ vec3 rippleLook(vec2 p, float T, float ph, float turn, float bass, float coc) {
     float s0 = mix(0.1, 0.8, n1);
     float bw = mix(0.3, 0.7, spread);
     float lm = (0.7 + 0.9 * vnoise(x * 0.7 + 17.0)) * mix(0.5, 1.3, patch1);
-    vec3 col = liquid(g, s0, bw, coc, lm);
+    vec3 col = liquid(g, s0, bw, coc, lm, 1.0);
     return col;
 }
 
@@ -333,10 +333,10 @@ vec3 ringsLook(vec2 p, float T, float ph, float turn, float bass, float coc) {
     float s0 = mix(0.25, 0.7, vnoise(q * 2.0 + 20.0));
     float lm = 0.45 + 0.9 * smoothstep(0.15, 0.45, vnoise(q * 4.0 + 11.0 + vec2(0.0, T * 0.02)));
     float lum = 1.0 - smoothstep(0.45, 0.6, r);
-    vec3 inner = liquid(g, s0, mix(0.3, 0.6, spread), coc, lm * lum);
+    vec3 inner = liquid(g, s0, mix(0.3, 0.6, spread), coc, lm * lum, 1.0);
     // The glass wall: a dark slope facing in, with a bright rim line.
     vec2 gw = -rh * 1.4 + vec2(0.0, 0.3 * (vnoise(q * 3.0) - 0.5));
-    vec3 outer = liquid(gw, 9.0, 1.0, coc * 0.5, 0.0);
+    vec3 outer = liquid(gw, 9.0, 1.0, coc * 0.5, 0.0, 0.0);
     float wall = smoothstep(Rd - 0.004, Rd + 0.004, r0);
     vec3 col = mix(inner, outer, wall);
     float rimL = exp(-pow((r0 - Rd) / 0.004, 2.0));
@@ -383,9 +383,9 @@ vec4 voro(vec2 p, float cs, float jit, out vec2 cen) {
     return vec4(sqrt(d1) * cs, (sqrt(d2) - sqrt(d1)) * cs, bid);
 }
 
-// Glossy refractive bubbles on the same liquid model: each cell is a dome whose
-// slope steepens to a rounded wall, so the rainbow lights where that slope faces
-// the key light (mottled through the interior, bright along the wall), with
+// Glossy refractive bubbles on the liquid model: each cell is a dome, its
+// interior mostly blue and cyan with warm accents (the hue follows the dome's
+// slope toward the key light), warm along the walls, white caustic seams, and
 // black liquid across the top and bottom.
 vec3 cellsLook(vec2 p, float T, float ph, float turn, float bass, float coc) {
     float cs = 0.17 / (pitch / 1.3);
@@ -399,18 +399,23 @@ vec3 cellsLook(vec2 p, float T, float ph, float turn, float bass, float coc) {
     float m = 0.8 * vnoise(p * 1.4 + 2.0 + vec2(0.0, T * 0.01)) + 0.45 * (1.0 - 2.0 * abs(p.y + 0.03));
     float fill = smoothstep(0.4, 0.7, m);
     float w = v.y;
-    float wall = 1.0 - smoothstep(0.0, 0.05 + 0.03 * coc, w);
-    vec2 dir = rel / max(length(rel), 1e-3);
+    float wall = 1.0 - smoothstep(0.0, 0.025 + 0.02 * coc, w);
     vec2 mot = vec2(vnoise(pw * 9.0 + 3.0), vnoise(pw * 9.0 + 17.0)) - 0.5;
-    vec2 g = rel * 1.0 + mot * 1.9 + dir * wall * 2.2 * amp;
-    g *= mix(0.3, 1.0, fill);
-    float s0 = -0.9 + 1.2 * hid + 0.4 * sin(ph + hid * 6.28);
-    float bw = mix(1.2, 1.9, spread);
-    float lm = fill * (0.85 + 0.5 * vnoise(pw * 5.0));
-    vec3 col = liquid(g, s0, bw, coc, lm);
-    // Bright caustic along the wall.
+    vec2 g = (rel * 0.9 + mot * 2.4) * mix(0.3, 1.0, fill);
+    vec3 col = liquid(g, 9.0, 1.0, coc, 0.0, 0.0) * mix(1.0, 0.6, fill);
+    // Hue from the slope: blue and cyan inside, yellow and orange in the odd
+    // cell, red to yellow toward the wall.
+    float a = dot(g, LIGHT);
+    float t = 0.6 + 0.2 * a * mix(0.6, 1.0, spread) + 0.22 * (hid - 0.5) - wall * (0.3 + 0.2 * smoothstep(-0.5, 0.5, a));
+    t -= 0.24 * step(0.92, hid) * (1.0 - wall);
+    float lm = fill * (0.85 + 0.4 * vnoise(pw * 5.0)) * (1.0 + 0.3 * amp - 0.3);
+    col += fringe(clamp(t, 0.07, 0.8)) * lm * 0.95 * (0.8 + 0.4 * smoothstep(-0.8, 0.6, -dot(rel, LIGHT)));
+    vec2 hq = rel - vec2(-0.22, 0.26);
+    col += vec3(1.0, 0.97, 0.92) * exp(-dot(hq, hq) / 0.012) * 0.4 * fill;
     float core = exp(-pow((w - 0.012) / (0.008 + 0.01 * coc), 2.0));
-    col += vec3(1.0, 0.97, 0.9) * core * (0.25 + 0.75 * fill) * 0.8 * smoothstep(-0.6, 0.6, dot(-dir, LIGHT));
+    float flank = exp(-pow((w - 0.03) / (0.012 + 0.01 * coc), 2.0));
+    col += vec3(1.0, 0.97, 0.9) * core * (0.3 + 0.7 * fill) * 0.9;
+    col += fringe(0.12 + 0.3 * smoothstep(0.0, 0.05, w)) * flank * 0.3 * fill;
     return col;
 }
 
@@ -431,42 +436,43 @@ vec3 bandsLook(vec2 p, float T, float ph, float turn, float bass, float coc) {
 
 // ------------------------------------------------------------- streaks
 
-// Fine glassy ridges, stretched and leaning, on the liquid model: an anisotropic
-// height of a few near-vertical wave trains, the colour banding running
-// diagonally across them, small clear droplets on black at the foot.
+// Fine glassy ridges, stretched, curved and leaning, on the liquid model: an
+// anisotropic height of a few near-vertical wave trains running most of the
+// frame's height, the full spectrum banding diagonally across them, small clear
+// droplets on black at the foot.
 vec3 streaksLook(vec2 p, float T, float ph, float turn, float bass, float coc) {
     float amp = amplitude * (0.8 + 0.5 * bass);
-    float lam = 0.045 / (pitch / 1.3);
+    float lam = 0.036 / (pitch / 1.3);
     vec2 x = p + vec2(0.0, T * 0.01);
-    float lean = 0.3 + 0.15 * sin(ph * 0.3) + 0.2 * (vnoise(vec2(p.y * 2.0, 5.0)) - 0.5);
+    float lean = 0.28 * sin(p.y * 2.2 + 0.2 * ph) + 0.2 * (vnoise(vec2(p.y * 1.5, 5.0)) - 0.5) + 0.12;
     float gx = 0.0;
     float gy = 0.0;
     for (int i = 0; i < 4; i++) {
         float fi = float(i);
         float k = TAU / (lam * (1.0 + 0.45 * sin(fi * 2.7 + 0.8)));
-        float att = exp(-pow(k * coc * 0.012, 2.0));
-        float wob = 3.0 * (vnoise(vec2(p.x * 14.0 + fi * 9.0, p.y * 3.0 + fi)) - 0.5) * warp;
-        float arg = k * (x.x + lean * x.y) + wob + fi * 1.9;
-        float env = 0.5 + 0.9 * vnoise(vec2(p.x * 18.0 + fi * 5.0, p.y * 2.5 + 3.0 * fi));
-        float s = -sin(arg) * (0.8 - 0.1 * fi) * env * att * (0.6 + 0.4 * cos(ph * (1.0 + 0.2 * fi) + fi));
+        float att = exp(-pow(k * coc * 0.0035, 2.0));
+        float wob = 5.0 * (vnoise(vec2(p.x * 7.0 + fi * 9.0, p.y * 1.3 + fi)) - 0.5) * warp;
+        float arg = k * (x.x + lean * 0.25 * x.y) + wob + fi * 1.9;
+        float env = 0.6 + 0.8 * vnoise(vec2(p.x * 12.0 + fi * 5.0, p.y * 0.9 + 3.0 * fi));
+        float s = -sin(arg) * (0.8 - 0.1 * fi) * env * att * (0.7 + 0.3 * cos(ph * (1.0 + 0.2 * fi) + fi));
         gx += s;
-        gy += s * 0.1;
+        gy += s * 0.12;
     }
-    vec2 g = vec2(gx, gy) * amp * 1.7;
-    float foot = smoothstep(-0.36, -0.12, p.y + 0.05 * (vnoise(vec2(p.x * 3.0, 5.0)) - 0.5));
-    g *= mix(0.2, 1.0, foot);
-    float s0 = -0.2 + 0.6 * (0.5 + 0.5 * sin(p.y * 3.5 + p.x * 1.8 + 0.5 * ph));
-    float bw = mix(0.5, 1.0, spread);
-    float lm = foot * (0.8 + 0.6 * vnoise(vec2(p.x * 6.0, p.y * 1.5 + 9.0)));
-    vec3 col = liquid(g, s0, bw, coc, lm);
+    vec2 g = vec2(gx, gy) * amp * 1.9;
+    float foot = smoothstep(-0.4, -0.27, p.y + 0.04 * (vnoise(vec2(p.x * 3.0, 5.0)) - 0.5));
+    g *= mix(0.15, 1.0, foot);
+    float s0 = -1.3 + 1.2 * sin(p.y * 5.5 + p.x * 2.2 + 0.5 * ph) + 0.6 * (vnoise(vec2(p.x * 4.0, p.y * 1.5)) - 0.5);
+    float bw = mix(1.0, 1.7, spread);
+    float lm = foot * (0.8 + 0.5 * vnoise(vec2(p.x * 6.0, p.y * 1.2 + 9.0))) * smoothstep(0.15, 0.6, length(g));
+    vec3 col = liquid(g, s0, bw, coc, lm, 0.0);
     // Clear droplets on the black: outlines with a glint, mostly transparent.
-    vec2 oc = vec2(p.x / 0.11, (p.y + 0.4) / 0.07);
+    vec2 oc = vec2(p.x / 0.11, (p.y + 0.43) / 0.07);
     vec2 oid = floor(oc);
     float oh = _hash12(oid + 5.0);
     vec2 od = (fract(oc) - vec2(0.5 + 0.2 * (oh - 0.5), 0.5)) * vec2(0.11, 0.07);
     float ol = length(od * vec2(1.0, 1.7));
     float orad = 0.012 + 0.012 * oh;
-    float on = step(0.78, oh) * (1.0 - smoothstep(-0.3, -0.2, p.y));
+    float on = step(0.78, oh) * (1.0 - smoothstep(-0.36, -0.3, p.y));
     col += vec3(0.8, 0.88, 1.0) * (exp(-pow((ol - orad) / 0.0022, 2.0)) * 0.7 + exp(-dot(od - vec2(-0.3, 0.3) * orad, od - vec2(-0.3, 0.3) * orad) / 0.000004) * 1.2) * on;
     return col;
 }
