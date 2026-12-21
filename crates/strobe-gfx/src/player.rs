@@ -2846,7 +2846,8 @@ impl PendingPlayer {
             }
         }
         // The links, for the programs whose compile the driver has done.
-        // With no budget nothing was deferred, so this has nothing to do.
+        // With no budget a program an earlier budgeted call left compiling is
+        // linked at once, finished or not: the caller waits for the result.
         let Some(vertex) = self.vertex.as_ref() else {
             return Ok(!self.has_waiting());
         };
@@ -2862,7 +2863,7 @@ impl PendingPlayer {
             let Build::Compiled(fragment) = &started.build else {
                 continue;
             };
-            if !gl.shader_finished(fragment) {
+            if budget.is_some() && !gl.shader_finished(fragment) {
                 continue;
             }
             let pass = started.pass;

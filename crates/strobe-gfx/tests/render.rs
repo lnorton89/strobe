@@ -3725,6 +3725,37 @@ fn a_deferred_hand_over_with_fragments_made_ahead_builds_the_same_player() -> Re
                 "{api:?}: frame {frame} of a deferred build is the whole build's"
             );
         }
+        // One budgeted call, then `finish` at once: whatever it left with the
+        // driver compiling is linked without waiting for a poll (D1132).
+        let mut half = ScenePlayer::begin_with(
+            gl,
+            &caps,
+            &scene,
+            [32, 18],
+            Options::default(),
+            &[],
+            strobe_gfx::Handover {
+                fragments: ScenePlayer::prepare_fragments(
+                    &scene,
+                    caps.dialect,
+                    &Options::default(),
+                ),
+                binaries: None,
+                deferred: true,
+            },
+        )?;
+        let _ = half.resolve(gl, Some(std::time::Duration::ZERO))?;
+        let mut half = half.finish(gl, &caps)?;
+        let mut fresh = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        for frame in 0..3 {
+            render_one(&mut fresh, &controls, frame, false);
+            render_one(&mut half, &controls, frame, false);
+            assert_eq!(
+                fresh.read_output(),
+                half.read_output(),
+                "{api:?}: frame {frame} after one budgeted resolve and a finish is the whole build's"
+            );
+        }
         // Never resolved, the build still finishes: `advance` hands the
         // programs over together.
         let mut unresolved = ScenePlayer::begin_with(
