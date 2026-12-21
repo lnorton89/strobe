@@ -2066,18 +2066,50 @@ impl Running {
         }
         let scene = self.stack.session.as_ref().map(|s| s.name.clone());
         let mut lost = failures::context_lost(&rebuild, self.stack.gfx.backend(), scene.as_deref());
-        let suspects = self.preparing.suspects(self.output_frames, Instant::now());
-        if !suspects.is_empty() {
-            let text = suspects
-                .iter()
-                .map(|(job, name)| format!("{name} (being {})", job.doing()))
-                .collect::<Vec<_>>()
-                .join(", ");
+        // A cue that has begun is playing, not being compiled, whatever its
+        // precompile left behind (D1125).
+        let (_, playing_cue) = self.live_playing_cue();
+        let (suspects, playing_began) = self.preparing.suspects_while_playing(
+            self.output_frames,
+            Instant::now(),
+            playing_cue
+                .as_ref()
+                .map(|(name, began)| (name.as_str(), *began)),
+        );
+        let text = crate::recovery::loss_cause_text(
+            &suspects,
+            playing_cue
+                .as_ref()
+                .filter(|_| playing_began)
+                .map(|(name, _)| name.as_str()),
+        );
+        if let Some(text) = text {
             lost = lost.detail("preparing", text);
         }
         failure::report(lost);
         self.stack.gfx.gl().mark_lost();
         self.rebuild = Some(rebuild);
+    }
+
+    /// The playlist's live cue, from the show's clock (a hang inside the
+    /// cue's first frame stops the loop before [`Self::sync_playing`] has
+    /// noted it), and with the frame it began at (D1125).
+    fn live_playing_cue(&self) -> (Option<String>, Option<(String, u64)>) {
+        let live = self
+            .stack
+            .show
+            .as_ref()
+            .filter(|_| self.ready_frames.is_some())
+            .and_then(|show| show.clock().current().and_then(|cue| show.cue_scene(cue)))
+            .map(str::to_string);
+        let playing = crate::recovery::playing_cue(
+            live.as_deref(),
+            self.playing_started
+                .as_ref()
+                .map(|(name, frame)| (name.as_str(), *frame)),
+            self.output_frames,
+        );
+        (live, playing)
     }
 
     /// Ends the run through the existing failure path (a log record and
@@ -2413,23 +2445,7 @@ impl Running {
         // with its GPU work maybe in flight, before the one playing.
         // The playing cue's scene is not one of them: its preparation ended
         // before its first draw, and a loss since is its own (D1125).
-        // A hang inside the cue's first frame stops the loop before the app
-        // has noted the cue (`sync_playing`), so the live cue comes from the
-        // show's clock, which has started it by then.
-        let live_cue = self
-            .stack
-            .show
-            .as_ref()
-            .filter(|_| self.ready_frames.is_some())
-            .and_then(|show| show.clock().current().and_then(|cue| show.cue_scene(cue)))
-            .map(str::to_string);
-        let playing_cue = crate::recovery::playing_cue(
-            live_cue.as_deref(),
-            self.playing_started
-                .as_ref()
-                .map(|(name, frame)| (name.as_str(), *frame)),
-            self.output_frames,
-        );
+        let (live_cue, playing_cue) = self.live_playing_cue();
         let blame_scene = live_cue.clone().or_else(|| scene.clone());
         let (suspects_now, playing_began) = self.preparing.suspects_while_playing(
             self.output_frames,

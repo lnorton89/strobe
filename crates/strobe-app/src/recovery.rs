@@ -712,6 +712,23 @@ pub fn playing_cue(
     })
 }
 
+/// The `preparing` detail of a context-lost report: the playing cue's scene
+/// first, as playing, then each scene still being prepared or in flight.
+/// `None` when there is nothing to say (D1125).
+#[must_use]
+pub fn loss_cause_text(suspects: &[(Job, &str)], playing: Option<&str>) -> Option<String> {
+    let mut parts: Vec<String> = playing
+        .map(|name| format!("{name} (playing)"))
+        .into_iter()
+        .collect();
+    parts.extend(
+        suspects
+            .iter()
+            .map(|(job, name)| format!("{name} (being {})", job.doing())),
+    );
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 /// The background jobs that put a scene on the GPU without playing it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
@@ -2241,6 +2258,24 @@ mod tests {
             None,
             "no live cue, none"
         );
+    }
+
+    #[test]
+    fn the_loss_cause_line_says_playing_for_a_cue_that_began() {
+        let text = loss_cause_text(&[(Job::Playlist, "01"), (Job::Playlist, "05")], Some("04"));
+        assert_eq!(
+            text.as_deref(),
+            Some(
+                "04 (playing), 01 (being compiled for a playlist), 05 (being compiled for a playlist)"
+            ),
+            "the playing cue is not a compile"
+        );
+        assert_eq!(
+            loss_cause_text(&[], Some("04")).as_deref(),
+            Some("04 (playing)"),
+            "alone"
+        );
+        assert_eq!(loss_cause_text(&[], None), None, "nothing to say");
     }
 
     #[test]
