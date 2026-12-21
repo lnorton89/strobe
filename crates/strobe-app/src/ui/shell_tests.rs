@@ -1705,6 +1705,7 @@ fn draw_events_with(
                 channels: strobe_audio::capture::ChannelPick::All,
                 delay: &mut delay,
                 tempo_source: crate::audio::TempoSource::Audio,
+                tempo_reading: strobe_audio::TempoReading::Auto,
                 midi_bpm: None,
             },
             script: script.as_ref(),
@@ -4375,7 +4376,7 @@ fn opening_the_audio_page_refreshes_the_device_list_once() -> Result<()> {
         "the page asks for the list when it opens, and not again while it stays open"
     );
     let lines: Vec<String> = texts(&drawn).into_iter().map(|(_, l, _)| l).collect();
-    for wanted in ["Channels", "Audio sync", "Tempo source"] {
+    for wanted in ["Channels", "Audio sync", "Tempo source", "Tempo reading"] {
         assert!(
             lines.iter().any(|line| line == wanted),
             "{wanted:?} is drawn: {lines:?}"

@@ -7932,6 +7932,10 @@ impl Running {
                     self.audio.set_tempo_source(source);
                     self.ui_state.audio.tempo_source = source.key().to_string();
                 }
+                Action::SetTempoReading(reading) => {
+                    self.audio.set_tempo_reading(reading);
+                    self.ui_state.audio.tempo_reading = reading.key().to_string();
+                }
                 Action::RefreshAudioDevices => self.audio.refresh_devices(),
                 Action::SetReactivity(gain) => self.audio.set_reactivity(gain),
                 Action::SetAudioSpeed(gain) => self.audio.set_speed(gain),

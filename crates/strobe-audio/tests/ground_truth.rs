@@ -42,7 +42,7 @@ use std::f64::consts::TAU;
 
 use anyhow::{Result, anyhow, ensure};
 use strobe_audio::events::{Event, EventDetector};
-use strobe_audio::{Analyzer, AudioFrame, offline};
+use strobe_audio::{Analyzer, AudioFrame, TempoReading, offline};
 
 /// Sample rate of the corpus.
 const RATE: u32 = 48_000;
@@ -609,7 +609,13 @@ fn clock_beats(frame: &AudioFrame) -> f64 {
 
 /// Pushes a track through the analyser and the event detector.
 fn listen(track: &Track) -> Run {
+    listen_with(track, TempoReading::Auto)
+}
+
+/// The same with a tempo reading chosen (P-25).
+fn listen_with(track: &Track, reading: TempoReading) -> Run {
     let mut analyzer = Analyzer::new(RATE);
+    analyzer.set_tempo_reading(reading);
     let mut detector = EventDetector::default();
     let mut run = Run {
         counter: Vec::new(),
@@ -1513,5 +1519,64 @@ fn the_corpus_is_scored_against_its_ground_truth() -> Result<()> {
             bound.bar_lock
         );
     }
+    Ok(())
+}
+
+/// The median published tempo of `run` from 20 s on.
+fn late_bpm(run: &Run) -> f64 {
+    median(
+        run.tempo
+            .iter()
+            .filter(|(t, _)| *t >= 20.0)
+            .map(|(_, bpm)| f64::from(*bpm))
+            .collect(),
+    )
+}
+
+/// The tempo reading (P-25, D1130): automatic is what it always was, and a
+/// chosen octave holds on both drum and bass tracks at both readings.
+#[test]
+fn the_chosen_tempo_octave_holds_on_drum_and_bass() -> Result<()> {
+    let cases = corpus();
+    let mut report = String::from("tempo reading, median BPM from 20 s\n");
+    let mut failures = Vec::new();
+    for name in [
+        "dnb 174",
+        "dnb 174 half-time",
+        "house 124",
+        "hiphop 90 swing",
+        "techno 135",
+    ] {
+        let case = cases
+            .iter()
+            .find(|c| c.spec.name == name)
+            .ok_or_else(|| anyhow!("no case {name}"))?;
+        let track = render(&case.spec);
+        let truth = case.spec.tempo.bpm_at(30.0);
+        let mut line = format!("{name:<20} true {truth:>5.0}");
+        for reading in TempoReading::ALL {
+            let bpm = late_bpm(&listen_with(&track, reading));
+            line.push_str(&format!("  {:<7} {bpm:>6.1}", reading.key()));
+            let dnb = name.starts_with("dnb");
+            let (want, held) = match reading {
+                TempoReading::Auto => (truth, !dnb || (bpm - truth / 2.0).abs() < 0.03 * truth),
+                TempoReading::Faster => (truth, (bpm - truth).abs() < 0.03 * truth),
+                TempoReading::Slower => (truth / 2.0, (bpm - truth / 2.0).abs() < 0.03 * truth),
+            };
+            // Drum and bass must hold the chosen octave; the others are
+            // reported (a clear tempo stays where it is: not asked to move).
+            let must = dnb || reading == TempoReading::Auto;
+            if must && !held {
+                failures.push(format!(
+                    "{name} {}: {bpm:.1}, wanted {want:.1}",
+                    reading.key()
+                ));
+            }
+        }
+        report.push_str(&line);
+        report.push('\n');
+    }
+    eprintln!("{report}");
+    ensure!(failures.is_empty(), "{}", failures.join("; "));
     Ok(())
 }

@@ -385,6 +385,8 @@ pub struct ImportPref {
 pub struct AudioPref {
     /// [`crate::audio::TempoSource::key`]; empty is the audio.
     pub tempo_source: String,
+    /// [`strobe_audio::TempoReading::key`]; empty is automatic (P-25).
+    pub tempo_reading: String,
     /// Per device, by [`crate::audio::choice_key`].
     pub devices: BTreeMap<String, DevicePref>,
 }

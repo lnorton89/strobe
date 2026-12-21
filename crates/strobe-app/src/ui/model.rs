@@ -249,6 +249,8 @@ pub enum Action {
     SetAudioDelay(f32),
     /// Take the tempo from here (P-20).
     SetTempoSource(crate::audio::TempoSource),
+    /// Prefer this octave of the tempo (P-25).
+    SetTempoReading(strobe_audio::TempoReading),
     /// Register a tap-tempo tap.
     TapTempo,
     /// A new song started, says the operator (D489).
@@ -441,6 +443,8 @@ pub struct AudioPanel<'a> {
     pub delay: &'a mut f32,
     /// Where the tempo comes from (P-20).
     pub tempo_source: crate::audio::TempoSource,
+    /// Which octave of the tempo is preferred (P-25).
+    pub tempo_reading: strobe_audio::TempoReading,
     /// The tempo a MIDI clock is sending, if one is (P-20).
     pub midi_bpm: Option<f32>,
 }

@@ -26,6 +26,7 @@ use crate::audio::GAIN;
 use crate::audio::{MAX_DELAY, TempoSource};
 use crate::icon::Icon;
 use crate::palette::Palette;
+use strobe_audio::TempoReading;
 use strobe_audio::capture::{ChannelPick, DeviceChoice, DeviceInfo, DeviceKind};
 
 /// The widest the device picker gets, in points.
@@ -45,6 +46,8 @@ pub const CHANNELS: &str = "Channels";
 pub const SYNC: &str = "Audio sync";
 /// The tempo source row's title.
 pub const TEMPO_SOURCE: &str = "Tempo source";
+/// The tempo reading row's title (P-25).
+pub const TEMPO_READING: &str = "Tempo reading";
 
 /// How many channels the picker offers: eight covers the interfaces a
 /// laptop show meets.
@@ -205,6 +208,30 @@ pub fn show(
                 actions.push(Action::SetTempoSource(chosen));
             }
         });
+        group.row(
+            Row::new(TEMPO_READING).description(
+                "Music that pulses at 87 can also be felt at 174. Automatic picks the one a \
+                 person would tap; the others lean to the faster or slower reading when the \
+                 music supports both. Tap tempo and a MIDI clock still win.",
+            ),
+            |ui| {
+                let options = TempoReading::ALL.map(|reading| (reading, reading.label()));
+                let mut chosen = audio.tempo_reading;
+                let width = ui.available_width().min(PICKER_WIDTH);
+                if widgets::select(
+                    ui,
+                    "tempo-reading",
+                    TEMPO_READING,
+                    &mut chosen,
+                    &options,
+                    width,
+                )
+                .changed()
+                {
+                    actions.push(Action::SetTempoReading(chosen));
+                }
+            },
+        );
         let tempo = format!("{:.1} BPM", audio.bpm);
         group.row(
             Row::new(TEMPO)
