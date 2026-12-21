@@ -1156,6 +1156,13 @@
 - **Work:** none left.
 - **Acceptance:** `service` tests: a stable address gives at most one resolve in five minutes; with a resolver that sleeps 3 s, `stop()` returns within 100 ms.
 
+### L-26 A paired phone's socket aborted once in a test, cause unknown
+- **Status:** Open (D1138, 2026-12-21). Seen once: run 50890636777, attempt 1, Windows job, `strobe-remote` `a_paired_client_over_its_rate_is_told_busy_and_stays_connected` failed 0.62 s in with a bare `os error 10053`; the rerun of the same commit passed. Which call failed is not known.
+- **Priority and effort:** P3, S.
+- **Evidence:** every way the server ends a paired session was read and none was found that fits (a paired client over its rate gets `busy`, never a close; a stalled sender's burst is pinned by `a_paired_client_that_catches_up_after_a_stall_is_busy_not_dropped`); about 1,200 runs of the test and 48 of the whole binary under CPU load on Windows did not reproduce it. It may be the runner's TCP stack, or a path not yet seen.
+- **Work:** none until it recurs. The `Ws` helper in `tests/server.rs` now names the step, the sends so far, the time since opening and the server's captured log (with the session's `gone` note) in every socket error. The next failure shows who closed the socket.
+- **Acceptance:** the next occurrence names who closed the socket, and the cause is fixed or shown to be the runner's.
+
 ## Epic W — The website's shader sandbox
 
 ### W-01 Sandbox parity with the app
