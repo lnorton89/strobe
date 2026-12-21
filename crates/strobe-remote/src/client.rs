@@ -11,6 +11,7 @@
 //! Pairing and bearer tokens travel in message bodies, never URLs or logs.
 
 use crate::server::ws::{self, Message, Reader};
+use crate::timed::Timed;
 use crate::{ClientMessage, ServerMessage};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -97,7 +98,7 @@ impl Connection {
                 return Err(invalid("Desktop handshake exceeded its limit"));
             }
             let mut byte = [0_u8; 1];
-            match stream.read(&mut byte) {
+            match Timed(&stream).read(&mut byte) {
                 Ok(0) => return Err(invalid("Host closed during handshake")),
                 Ok(_) => head.push(byte[0]),
                 Err(error)
@@ -240,7 +241,7 @@ impl Connection {
         if self.feed.is_some() {
             return Ok(());
         }
-        let mut stream = self.stream.try_clone()?;
+        let stream = self.stream.try_clone()?;
         stream.set_read_timeout(Some(Duration::from_millis(100)))?;
         let reader = std::mem::replace(&mut self.reader, Reader::server(0));
         let feed = Feed {
@@ -264,7 +265,7 @@ impl Connection {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     }
-                    match reader.read(&mut stream) {
+                    match reader.read(&mut Timed(&stream)) {
                         Ok(Some(message)) => {
                             queue
                                 .lock()
@@ -314,7 +315,7 @@ impl Connection {
                 .unwrap_or_else(PoisonError::into_inner)
                 .pop_front()
                 .map_or(Ok(None), |item| item.map(Some)),
-            None => self.reader.read(&mut self.stream),
+            None => self.reader.read(&mut Timed(&self.stream)),
         }
     }
 

@@ -43,6 +43,10 @@ const WAKE: Duration = Duration::from_millis(50);
 /// The largest UDP payload (65535 minus the IP and UDP headers).
 const MAX_DATAGRAM: usize = 65_507;
 
+/// Windows' `WSAEMSGSIZE`: a datagram is longer than the buffer it was
+/// peeked into, which is to say that one is there.
+const MESSAGE_SIZE: i32 = 10040;
+
 /// Where the listener gets its sockets. The real one is UDP; the tests'
 /// scripts errors a network only gives at the wrong moment.
 pub(crate) trait Transport {
@@ -85,6 +89,17 @@ impl Transport for Udp {
 
 impl Datagrams for UdpSocket {
     fn receive(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        // Wait with a peek, then read (D1143). On Windows a datagram that
+        // arrives as the timeout of a plain `recv_from` runs out is taken
+        // off the socket and reported as a timeout, so it is lost: a cue
+        // sent at the wrong microsecond never ran. A peek takes nothing, and
+        // the read after it returns at once.
+        if let Some(first) = buffer.get_mut(..1)
+            && let Err(error) = self.peek_from(first)
+            && !(cfg!(windows) && error.raw_os_error() == Some(MESSAGE_SIZE))
+        {
+            return Err(error);
+        }
         self.recv_from(buffer).map(|(length, _from)| length)
     }
 
@@ -602,6 +617,67 @@ mod tests {
             .map_err(|_| anyhow!("the listener was still sleeping off its backoff"))?;
         if let Some(thread) = rig.thread.take() {
             let _ = thread.join();
+        }
+        Ok(())
+    }
+
+    /// One sender whose datagrams land all around the 1 ms timeout of a real
+    /// socket, for `run`: how many were sent and how many were received.
+    fn race(seed: u64, run: Duration) -> Result<(u32, u32)> {
+        let mut socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_read_timeout(Some(Duration::from_millis(1)))?;
+        let to = socket.local_addr()?;
+        let sending = std::thread::spawn(move || -> io::Result<u32> {
+            let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let end = Instant::now() + run;
+            let mut random = seed;
+            let mut sent = 0_u32;
+            while Instant::now() < end {
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let due = Instant::now() + Duration::from_micros(400 + (random >> 40) % 2_400);
+                while Instant::now() < due {
+                    std::thread::yield_now();
+                }
+                from.send_to(&sent.to_le_bytes(), to)?;
+                sent += 1;
+            }
+            Ok(sent)
+        });
+        // Reads on for a moment after the sender, for what is still queued.
+        let end = Instant::now() + run + Duration::from_millis(500);
+        let mut buffer = [0_u8; 64];
+        let mut got = 0_u32;
+        while Instant::now() < end {
+            match socket.receive(&mut buffer) {
+                Ok(length) => {
+                    anyhow::ensure!(length == 4, "a whole datagram, not {length} bytes");
+                    got += 1;
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let sent = sending
+            .join()
+            .map_err(|_| anyhow!("the sender panicked"))??;
+        Ok((sent, got))
+    }
+
+    #[test]
+    fn a_datagram_that_arrives_as_the_wait_runs_out_is_not_lost() -> Result<()> {
+        // With a plain timed `recv_from` Windows loses nearly one in a
+        // hundred of these (D1143); elsewhere it always passes.
+        let run = Duration::from_secs(if cfg!(windows) { 4 } else { 1 });
+        let races: Vec<_> = (1..=4_u64)
+            .map(|seed| std::thread::spawn(move || race(seed * 7_919, run)))
+            .collect();
+        for one in races {
+            let (sent, got) = one.join().map_err(|_| anyhow!("a race panicked"))??;
+            assert!(sent > 0, "datagrams were sent");
+            assert_eq!(got, sent, "every datagram sent was received");
         }
         Ok(())
     }

@@ -63,6 +63,7 @@ use crate::bridge::{Answer, Pending, Watch};
 use crate::clients::{Device, TrustedRefusal};
 use crate::pairing::{Decision, Origin, Refusal};
 use crate::show::{Act, HostEntry};
+use crate::timed::Timed;
 use crate::trust::{Challenge, Verdict};
 use crate::{
     ClientMessage, ErrorCode, PROTOCOL_VERSION, RemoteCommand, ServerMessage, decode_client,
@@ -114,19 +115,14 @@ impl Inbox {
 
 /// Reads `stream` until the inbox is stopped or the connection ends,
 /// putting each message in the inbox and waking the session.
-fn read_into(
-    mut reader: Reader,
-    mut stream: TcpStream,
-    inbox: &Inbox,
-    wake: &crate::desktop::Wake,
-) {
+fn read_into(mut reader: Reader, stream: TcpStream, inbox: &Inbox, wake: &crate::desktop::Wake) {
     while !inbox.stopped() {
         if inbox.lock().len() >= INBOX_MAX {
             // The session is behind: let it catch up before reading more.
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
-        match reader.read(&mut stream) {
+        match reader.read(&mut Timed(&stream)) {
             Ok(Some(message)) => {
                 inbox.lock().push_back(Ok(message));
                 wake.notify();
@@ -147,7 +143,7 @@ const MAX_FAILURES: u32 = 5;
 /// Serves one connection to the end.
 pub(super) fn serve(mut stream: TcpStream, shared: &Shared, conn: u64, peer: SocketAddr) {
     let deadline = Instant::now() + shared.limits.handshake_timeout;
-    let head = match http::read_head(&mut stream, deadline) {
+    let head = match http::read_head(&mut Timed(&stream), deadline) {
         Ok(head) => head,
         Err(HeadError::Closed) => return,
         Err(HeadError::TooLarge) => {
@@ -399,7 +395,7 @@ fn linger(stream: &mut TcpStream) {
     let mut sink = [0_u8; 4096];
     let mut total = 0;
     while total < BYTES && Instant::now() < until {
-        match stream.read(&mut sink) {
+        match Timed(stream).read(&mut sink) {
             Ok(0) => break,
             Ok(read) => total += read,
             Err(error) if http::timed_out(&error) => {}
@@ -729,7 +725,7 @@ impl<'a> Session<'a> {
                     .pop_front()
                     .map_or(Ok(None), |item| item.map(Some))
             }
-            None => self.reader.read(&mut self.stream),
+            None => self.reader.read(&mut Timed(&self.stream)),
         };
         match read {
             Ok(Some(message)) => {
