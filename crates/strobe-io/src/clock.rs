@@ -70,8 +70,20 @@ impl ClockTracker {
         }
     }
 
-    /// One clock tick.
+    /// One clock tick. After a gap long enough that the clock was gone, the
+    /// count starts again: ticks from before a pause without a Stop (a cable
+    /// pulled from the mixer, a sequencer that just went quiet) would be
+    /// averaged with the ones after it, and 128 BPM would come back as 11
+    /// for two beats.
     pub fn tick(&mut self, now: Instant) {
+        let newest = match self.ticks.len() {
+            0 => None,
+            count => self.ticks.get((self.next + count - 1) % count),
+        };
+        if newest.is_some_and(|newest| now.saturating_duration_since(*newest) > LOST_AFTER) {
+            self.ticks.clear();
+            self.next = 0;
+        }
         if self.ticks.len() <= WINDOW {
             self.ticks.push(now);
         } else if let Some(slot) = self.ticks.get_mut(self.next) {
@@ -263,6 +275,28 @@ mod tests {
         shared.byte(&device, CONTINUE, now);
         assert_eq!(shared.take_sync(), None, "Continue keeps the phase");
         assert!(shared.running(), "but it does run");
+    }
+
+    #[test]
+    fn a_clock_that_pauses_without_a_stop_comes_back_at_its_own_tempo() -> Result<()> {
+        // Before the ring is full, just full, and wrapped at every place.
+        for before in 1..=WINDOW * 2 + 3 {
+            let mut tracker = ClockTracker::default();
+            let end = feed(&mut tracker, Instant::now(), 128.0, before);
+            let mut at = end + Duration::from_secs(10);
+            for _ in 0..TICKS_PER_BEAT * 4 {
+                tracker.byte(CLOCK, at);
+                if let Some(bpm) = tracker.bpm(at) {
+                    assert!(
+                        (bpm - 128.0).abs() < 0.3,
+                        "read {bpm} after {before} ticks and a ten second pause"
+                    );
+                }
+                at += Duration::from_secs_f32(60.0 / 128.0 / TICKS_PER_BEAT as f32);
+            }
+            assert!(tracker.bpm(at).is_some(), "and there is a tempo again");
+        }
+        Ok(())
     }
 
     #[test]

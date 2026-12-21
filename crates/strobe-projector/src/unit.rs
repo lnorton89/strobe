@@ -21,7 +21,9 @@
 //! - **Fallback.** A unit configured with `"fallback": "ntcontrol"` (the
 //!   Panasonic) tries NTCONTROL when PJLink is unusable on it: a wrong
 //!   password, an unsupported command, a refused or silent port. ERR3 is an
-//!   answer, not a broken PJLink, so it never falls back.
+//!   answer, not a broken PJLink, so it never falls back. A power command
+//!   whose answer was lost is not sent a second time over NTCONTROL when
+//!   the unit reads as already switched (D1147).
 //! - **Waiting.** `--wait` polls every [`Timing::poll_interval`] until the
 //!   state is reached, for up to [`Timing::wait_timeout`] (300 s: the
 //!   PT-DZ6700 cools for about 172 s). The PT-DZ6700 reports on the moment
@@ -318,7 +320,21 @@ impl Unit {
         self.via.set(Via::NtControl);
         match call {
             Call::Power => nt.power(),
-            Call::SetPower(on) => nt.set_power(on).map(|()| String::new()),
+            Call::SetPower(on) => {
+                // PJLink may have failed after the unit took the command (a
+                // lost answer), and a second one would reach it while it
+                // warms or cools. NTCONTROL reads such a unit as already in
+                // the state it was sent to (D1147).
+                let already = nt.power()? == if on { "1" } else { "0" };
+                if already {
+                    log::info!(
+                        "{}: the unit took the PJLink command; not sent again",
+                        self.key
+                    );
+                    return Ok(String::new());
+                }
+                nt.set_power(on).map(|()| String::new())
+            }
         }
     }
 

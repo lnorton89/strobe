@@ -43,7 +43,6 @@ const RESCAN: std::time::Duration = std::time::Duration::from_secs(2);
 struct Undelivered(Arc<Mutex<Vec<Arc<str>>>>);
 
 impl Undelivered {
-    #[cfg(any(feature = "midi", test))]
     fn push(&self, key: &str) {
         if let Ok(mut keys) = self.0.lock()
             && !keys.iter().any(|k| k.as_ref() == key)
@@ -109,14 +108,25 @@ impl Sender {
         })
     }
 
-    /// Queues every message in `out` (which it empties) without waiting.
+    /// Queues every message in `out` (which it empties) without waiting. A
+    /// device whose message found the queue full is reported by
+    /// [`Self::take_undelivered`]: the frame has marked the value as shown,
+    /// and a pad or a motor fader would otherwise stay wrong until its
+    /// control next moved.
     pub fn send(&self, out: &mut Vec<MidiOut>) {
         for message in out.drain(..) {
-            match self.jobs.try_send(Job::Send(message)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+            let refused = match self.jobs.try_send(Job::Send(message)) {
+                Ok(()) => continue,
+                Err(TrySendError::Full(job)) => job,
+                // The thread is gone: nothing would take a second try.
+                Err(TrySendError::Disconnected(_)) => {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
+                    continue;
                 }
+            };
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            if let Job::Send(message) = refused {
+                self.undelivered.push(&message.device);
             }
         }
     }
@@ -325,6 +335,35 @@ mod tests {
         assert_eq!(sender.dropped(), 0, "ten fit in the queue");
         // Nothing can be opened for that key, so nothing is waited on.
         drop(sender);
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_that_found_the_queue_full_has_its_device_sent_again() -> Result<()> {
+        // A thread stuck in a slow driver: nothing takes from the queue.
+        let (jobs, _stuck) = sync_channel(1);
+        let sender = Sender {
+            jobs,
+            dropped: Arc::new(AtomicU64::new(0)),
+            undelivered: Undelivered::default(),
+            thread: None,
+        };
+        let value = |device: &str, value| MidiOut {
+            device: Arc::from(device),
+            bytes: [0xB0, 7, value],
+        };
+        sender.send(&mut vec![value("pads", 1)]);
+        let mut again = Vec::new();
+        sender.take_undelivered(&mut again);
+        assert!(again.is_empty(), "the first one fitted: {again:?}");
+        sender.send(&mut vec![value("faders", 2), value("faders", 3)]);
+        sender.take_undelivered(&mut again);
+        assert_eq!(sender.dropped(), 2, "both were dropped");
+        assert_eq!(
+            again.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+            ["faders"],
+            "the frame is told to send that device's values again"
+        );
         Ok(())
     }
 
