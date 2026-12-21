@@ -3699,10 +3699,17 @@ fn a_deferred_hand_over_with_fragments_made_ahead_builds_the_same_player() -> Re
             !pending.ready(gl),
             "{api:?}: nothing is handed over until resolve says so"
         );
+        // On a driver that compiles in parallel a program is linked on a
+        // later call, once its compile is done (D1132), so this polls.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut calls = 0;
         while !pending.resolve(gl, Some(std::time::Duration::ZERO))? {
             calls += 1;
-            anyhow::ensure!(calls < 10, "{api:?}: resolve never finished");
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "{api:?}: resolve never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(
             calls >= 2,
@@ -3716,6 +3723,37 @@ fn a_deferred_hand_over_with_fragments_made_ahead_builds_the_same_player() -> Re
                 whole.read_output(),
                 resolved.read_output(),
                 "{api:?}: frame {frame} of a deferred build is the whole build's"
+            );
+        }
+        // One budgeted call, then `finish` at once: whatever it left with the
+        // driver compiling is linked without waiting for a poll (D1132).
+        let mut half = ScenePlayer::begin_with(
+            gl,
+            &caps,
+            &scene,
+            [32, 18],
+            Options::default(),
+            &[],
+            strobe_gfx::Handover {
+                fragments: ScenePlayer::prepare_fragments(
+                    &scene,
+                    caps.dialect,
+                    &Options::default(),
+                ),
+                binaries: None,
+                deferred: true,
+            },
+        )?;
+        let _ = half.resolve(gl, Some(std::time::Duration::ZERO))?;
+        let mut half = half.finish(gl, &caps)?;
+        let mut fresh = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        for frame in 0..3 {
+            render_one(&mut fresh, &controls, frame, false);
+            render_one(&mut half, &controls, frame, false);
+            assert_eq!(
+                fresh.read_output(),
+                half.read_output(),
+                "{api:?}: frame {frame} after one budgeted resolve and a finish is the whole build's"
             );
         }
         // Never resolved, the build still finishes: `advance` hands the
