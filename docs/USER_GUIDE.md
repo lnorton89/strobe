@@ -203,6 +203,14 @@ Scenes react to sound through the default **recording** device.
 - To react to what the computer plays rather than a microphone, enable
   *Stereo Mix* (Sound control panel > Recording, show disabled devices)
   or use a loopback device, and choose it in Settings > Audio.
+- **Settings > Audio > Tempo reading** says which octave of the tempo to
+  prefer when music can be felt at two speeds, such as drum and bass at 87
+  or 174 BPM. *Automatic* picks the one a person would tap; *Prefer the
+  faster reading* or *Prefer the slower reading* leans the other way when
+  the music supports both, and can double or halve other music (a 90 BPM
+  hip hop track as 180, a 124 BPM house track as 62). Use it when a track
+  sits at the wrong speed and tapping the tempo each time is a nuisance;
+  Tap tempo and a MIDI clock still win.
 - `--audio synthetic` forces the built-in pattern, for testing without
   sound.
 - `--audio ambient` is the built-in pattern with no beat: hits and beat
