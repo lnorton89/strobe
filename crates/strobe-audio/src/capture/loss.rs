@@ -212,18 +212,20 @@ fn bass(capture: &Capture) -> f32 {
     capture.latest().scalar("syn_BassLevel").unwrap_or(0.0)
 }
 
-/// Whether the worker publishes a new frame every pass: holding each one
-/// stops its allocation being reused, so a new pointer is a new frame.
+/// Whether the worker keeps publishing: four times in a row a frame newer
+/// than the one held turns up within a second. Holding each frame stops its
+/// allocation being reused, so a different pointer is a new frame. It asks
+/// that frames arrive, not how often: the pass is 10 ms, and a loaded runner
+/// that starves the worker for a few passes must not read as a stuck one,
+/// which is what counting new frames in a fixed 240 ms did (D1137).
 fn frames_keep_coming(capture: &Capture) -> bool {
-    let mut held = Vec::new();
-    for _ in 0..8 {
-        held.push(capture.latest());
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    held.windows(2)
-        .filter(|pair| !Arc::ptr_eq(&pair[0], &pair[1]))
-        .count()
-        >= 6
+    (0..4).all(|_| {
+        let held = capture.latest();
+        wait_until(Duration::from_secs(1), "a newer frame", || {
+            !Arc::ptr_eq(&held, &capture.latest())
+        })
+        .is_ok()
+    })
 }
 
 #[test]
