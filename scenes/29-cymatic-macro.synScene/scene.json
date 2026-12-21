@@ -1,0 +1,191 @@
+{
+  "TITLE": "Cymatic Macro",
+  "IMAGE_PATH": "thumbnail.png",
+  "CREDIT": "Strobe, inspired by slow-motion macro footage of cymatic water patterns",
+  "LICENSE": "MIT",
+  "DESCRIPTION": "Water in a glass tray shaken into a standing wave, seen from a hair above the surface: a black liquid of glossy ridges whose edges split light into rainbows, sharp in one band and melting into spectral bokeh either side. Kicks push the wave's phase, bass raises the crests, mids shift the pattern, highs sparkle in the diffraction, and splash throws a droplet crown up. Procedural, with no pictures to load.",
+  "PASSES": [
+    {
+      "TARGET": "clock",
+      "WIDTH": 2,
+      "HEIGHT": 1,
+      "FLOAT": true,
+      "DOUBLE_BUFFER": true,
+      "WRAP": "clamp",
+      "FILTER": "nearest",
+      "FULL_PRECISION": true
+    }
+  ],
+  "CONTROLS": [
+    {
+      "NAME": "speed",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 3,
+      "DEFAULT": 1,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Pace of the slow-motion drift and the standing wave's breathing. At zero the water holds still.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "pitch",
+      "TYPE": "slider smooth",
+      "MIN": 0.8,
+      "MAX": 2.6,
+      "DEFAULT": 1.3,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Frequency of the wave: higher is a finer scatter of ridges and streaks (a finer wave train rides at three times it). 1.3 is the shot's own scale.",
+      "UI_GROUP": "wave"
+    },
+    {
+      "NAME": "lattice",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 1,
+      "DEFAULT": 0.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How ordered the wave pattern is: 0 is the footage's chaotic interference of five wave trains, 1 a regular hexagonal lattice of three.",
+      "UI_GROUP": "wave"
+    },
+    {
+      "NAME": "amplitude",
+      "TYPE": "slider smooth",
+      "MIN": 0.3,
+      "MAX": 1.6,
+      "DEFAULT": 1,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Height of the crests. Low is glassy and calm, high is tall steep ridges with more highlight.",
+      "UI_GROUP": "wave"
+    },
+    {
+      "NAME": "warp",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 1,
+      "DEFAULT": 1.0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How organic the ridges are. At zero the lattice is perfectly regular.",
+      "UI_GROUP": "wave"
+    },
+    {
+      "NAME": "droplets",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 1,
+      "DEFAULT": 0.6,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How many droplet domes bulge from the surface. At zero there are none.",
+      "UI_GROUP": "wave"
+    },
+    {
+      "NAME": "focus",
+      "TYPE": "slider smooth",
+      "MIN": -0.4,
+      "MAX": 0.3,
+      "DEFAULT": -0.15,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Where the sharp band of the focal plane lies on the frame, from the bottom up.",
+      "UI_GROUP": "lens"
+    },
+    {
+      "NAME": "dof",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1.5,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Depth of field: how fast the foreground and distance melt into soft colour and bokeh discs. At zero everything is sharp.",
+      "UI_GROUP": "lens"
+    },
+    {
+      "NAME": "view",
+      "TYPE": "dropdown",
+      "LABELS": [
+        "macro low",
+        "top-view rings",
+        "edges only"
+      ],
+      "VALUES": [
+        0,
+        1,
+        2
+      ],
+      "DEFAULT": 0,
+      "DESCRIPTION": "The low macro view, the tank seen from above with its disc of rainbow rings, or only the RGB edge lines on black.",
+      "UI_GROUP": "wave"
+    },
+    {
+      "NAME": "splash",
+      "TYPE": "bang counter smooth",
+      "PARAMS": 0.04,
+      "DESCRIPTION": "Throws a droplet crown of black liquid up at a new spot in the focal band; it rises, rings spread and it settles away to nothing.",
+      "UI_GROUP": "motion"
+    },
+    {
+      "NAME": "spread",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 1,
+      "DEFAULT": 0.5,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How far the diffraction splits across a highlight. At zero the lines are white-hot and narrow, at one a full spectrum fans out beside the core.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "hue",
+      "TYPE": "slider smooth",
+      "MIN": -0.5,
+      "MAX": 0.5,
+      "DEFAULT": 0,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Turns the whole spectrum around the colour wheel.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "dome_color",
+      "TYPE": "color smooth",
+      "DEF_COLOR": [
+        0.3,
+        0.5,
+        1.0
+      ],
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "glow",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 1,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "The soft bloom around the highlights. At zero they are hard thin lines.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "brightness",
+      "TYPE": "slider smooth",
+      "MIN": 0.4,
+      "MAX": 1.6,
+      "DEFAULT": 1,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "Overall brightness.",
+      "UI_GROUP": "color"
+    },
+    {
+      "NAME": "reactivity",
+      "TYPE": "slider smooth",
+      "MIN": 0,
+      "MAX": 2,
+      "DEFAULT": 0.8,
+      "PARAMS": 0.03,
+      "DESCRIPTION": "How strongly the music moves the water. At zero the scene ignores it.",
+      "UI_GROUP": "audio"
+    }
+  ],
+  "TAGS": [
+    "macro",
+    "water",
+    "diffraction",
+    "audio-reactive"
+  ]
+}
