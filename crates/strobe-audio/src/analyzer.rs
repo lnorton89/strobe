@@ -151,6 +151,10 @@ const ONSET_WEIGHTS: [f32; BAND_COUNT] = [0.6, 0.3, 0.1, 0.0];
 /// the downbeat estimate: the grid is still finding the beat.
 const DOWNBEAT_MIN_TEMPO_CONFIDENCE: f32 = 0.3;
 
+/// How far the published tempo may wander, as a share, while the grid has
+/// lost the music before the downbeat estimate is given up on.
+const DOWNBEAT_TEMPO_DRIFT: f32 = 0.03;
+
 /// Tempo smoothing time constant for the published BPM.
 const BPM_TAU: f32 = 0.4;
 /// Confidence smoothing time constant.
@@ -289,6 +293,9 @@ pub struct Analyzer {
     counter_lead: i64,
     /// Whether hops feed the downbeat estimate (the grid is following).
     downbeat_live: bool,
+    /// The published tempo while the grid last followed the music, or 0 once
+    /// the estimate has been given up on (D1124).
+    downbeat_tempo: f32,
     /// Hops run so far in this `analyze` call, to place each hop on the
     /// grid between frames.
     frame_hops: u32,
@@ -387,6 +394,7 @@ impl Analyzer {
             downbeat: Downbeat::new(),
             counter_lead: 0,
             downbeat_live: false,
+            downbeat_tempo: 0.0,
             frame_hops: 0,
             bpm: BPM_DEFAULT,
             confidence: Follower::default(),
@@ -738,6 +746,19 @@ impl Analyzer {
         // Only a grid that follows the music says anything about bars; the
         // next frame's hops feed the estimate if this one's does.
         self.downbeat_live = active && self.confidence.value > DOWNBEAT_MIN_TEMPO_CONFIDENCE;
+        // A grid that has lost the music (a breakdown) keeps counting, and
+        // if the tempo it counted at wandered, its beat numbers no longer
+        // mean the beats the estimate was taught on. The estimate is given
+        // up on then, and learned again once the grid follows (D1124); a
+        // break the tempo rode out keeps it.
+        if self.downbeat_live {
+            self.downbeat_tempo = self.bpm;
+        } else if self.downbeat_tempo > 0.0
+            && (self.bpm - self.downbeat_tempo).abs() > DOWNBEAT_TEMPO_DRIFT * self.downbeat_tempo
+        {
+            self.downbeat.reset();
+            self.downbeat_tempo = 0.0;
+        }
         self.bpm += (self.tempo.bpm() - self.bpm) * blend(dt, BPM_TAU);
         let confidence_target = if active { self.tempo.confidence() } else { 0.0 };
         self.confidence
