@@ -75,18 +75,18 @@ pub const RESTARTS_ENV: &str = "STROBE_RESTARTS";
 pub const REPLACES_ENV: &str = "STROBE_REPLACES_PID";
 
 /// The scenes the previous processes of a restart chain were playing when
-/// they froze, comma-separated. The replacement does not load them from
+/// they froze, a line each ([`parse_scene_list`]). The replacement does not load them from
 /// the command line, the last session or a playlist cue (D983).
 pub const QUARANTINE_ENV: &str = "STROBE_QUARANTINE";
 
 /// Of the quarantined scenes, the ones set aside after a lost graphics
-/// context while they were prepared (D1060), comma-separated. The others
+/// context while they were prepared (D1060), a line each. The others
 /// were frozen on, which is a hang. A replacement is told which is which, so
 /// its words stay true.
 pub const SET_ASIDE_ENV: &str = "STROBE_SET_ASIDE";
 
 /// Of the scenes set aside after a lost context, the ones that were playing
-/// when it was lost and not being prepared (D1125), comma-separated.
+/// when it was lost and not being prepared (D1125), a line each.
 pub const SET_ASIDE_PLAYING_ENV: &str = "STROBE_SET_ASIDE_PLAYING";
 
 /// Set to `1` on a replacement: the reset that ended its predecessor was
@@ -337,9 +337,12 @@ impl World for System {
             .env(RESTARTS_ENV, restarts.to_string())
             .env(REPLACES_ENV, std::process::id().to_string())
             .env(PREV_RESET_ENV, "1")
-            .env(QUARANTINE_ENV, quarantine.join(","))
-            .env(SET_ASIDE_ENV, set_aside().join(","))
-            .env(SET_ASIDE_PLAYING_ENV, set_aside_playing().join(","))
+            .env(QUARANTINE_ENV, write_scene_list(quarantine))
+            .env(SET_ASIDE_ENV, write_scene_list(&set_aside()))
+            .env(
+                SET_ASIDE_PLAYING_ENV,
+                write_scene_list(&set_aside_playing()),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -390,9 +393,25 @@ fn uptime() -> Duration {
     STARTED.get_or_init(std::time::Instant::now).elapsed()
 }
 
-/// The scene names a list in `text` holds: comma-separated, trimmed, empty
-/// items dropped.
+/// `names` as a replacement's environment carries them: each ends with a
+/// line break, which no scene folder can hold. They used to be joined with
+/// commas, and `Red, Green` came out as two scenes that do not exist, so the
+/// scene that froze the show was loaded again.
+fn write_scene_list(names: &[String]) -> String {
+    names.iter().map(|name| format!("{name}\n")).collect()
+}
+
+/// The scene names a list in `text` holds, empty items dropped: a line each
+/// as [`write_scene_list`] writes them, or comma-separated and trimmed as a
+/// person sets one by hand.
 pub fn parse_scene_list(text: &str) -> Vec<String> {
+    if text.contains('\n') {
+        return text
+            .split('\n')
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
     text.split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
@@ -1021,6 +1040,22 @@ mod tests {
             "two names"
         );
         assert!(parse_scene_list("").is_empty(), "none");
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_with_a_comma_in_its_name_reaches_the_replacement_whole() -> Result<()> {
+        for names in [
+            vec!["Red, Green".to_string()],
+            vec!["Red, Green".to_string(), "01-aurora".to_string()],
+            Vec::new(),
+        ] {
+            assert_eq!(
+                parse_scene_list(&write_scene_list(&names)),
+                names,
+                "what one process hands on is what the next one reads"
+            );
+        }
         Ok(())
     }
 
