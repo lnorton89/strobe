@@ -88,6 +88,13 @@ audio hardware is required. On Linux the default build links ALSA through
 `cpal`, so it needs the ALSA development headers; `--no-default-features`
 avoids that.
 
+`tests/ground_truth.rs` generates 24 tracks (kick, clap, hat, bass, chord and
+pad voices, a tempo map, noise and reverb, breakdowns) with known beat and
+bar times, runs them through `Analyzer` and `EventDetector`, prints the
+scores as a table (`cargo test -p strobe-audio --test ground_truth --
+--nocapture`) and holds each case to bounds. Nothing is committed: the audio
+is arithmetic, the same every run (D1124).
+
 ## Design notes
 
 - **Two clocks** (D20): spectral analysis runs on audio time (one step per
@@ -132,8 +139,12 @@ IDs given here; a gap with no ID is by design, with its decision named.
   [`OPEN_QUESTIONS.md`](../../docs/OPEN_QUESTIONS.md), backlog C-07): raw
   linear 0 to Nyquist, juiced log 30 Hz to 16 kHz, trail index 0 newest.
 - The downbeat estimate (`downbeat`, D233) says which beat starts a bar
-  from each beat's bass energy and band-profile rise, with a confidence
-  that stays near zero when every beat sounds alike. The song detector
-  (`song`, D237) hears a gap or a held new tempo, and the event detector
-  (`events`, D226) hears drops and breakdowns. All three are tested on
-  synthetic audio, not yet on real music (backlog P-01, P-02, M-05).
+  from each beat's bass rise (D1124: its rise from the beat before, not its
+  level) and band-profile rise, with a confidence that stays near zero when
+  every beat sounds alike; it is given up when the grid loses the music and
+  its tempo wanders. The song detector (`song`, D237) hears a gap or a held
+  new tempo, and the event detector (`events`, D226) hears drops and
+  breakdowns. All three are tested on synthetic audio and the bars and events
+  are scored on 24 generated tracks with known beats
+  (`tests/ground_truth.rs`); none has been measured on real music (backlog
+  P-01, P-02, M-05), and the corpus's three findings are P-24 to P-26.
