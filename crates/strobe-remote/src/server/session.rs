@@ -700,18 +700,7 @@ impl<'a> Session<'a> {
 
     /// One read (or tick), then the timers and the state push.
     fn step(&mut self) -> Result<(), End> {
-        if self.shared.stopping() {
-            return Err(End::Close(close::GOING_AWAY, "the remote was switched off"));
-        }
-        if self.shared.evicted(self.conn) {
-            return Err(End::Close(
-                close::POLICY,
-                "too many connections from this address",
-            ));
-        }
-        if self.shared.revoked(self.conn) {
-            return Err(End::Close(close::POLICY, "revoked on the desktop"));
-        }
+        self.ordered_out()?;
         let read = match &self.inbox {
             Some(inbox) => {
                 // A drawn session waits here, for a message from the reader
@@ -729,10 +718,15 @@ impl<'a> Session<'a> {
         };
         match read {
             Ok(Some(message)) => {
+                // The read may have waited a whole tick, and a revoke in
+                // that time comes before what the client sent (D1144).
+                self.ordered_out()?;
                 self.heard = Instant::now();
                 self.shared.heard(self.conn);
                 if self.spend()? {
                     self.message(message)?;
+                } else {
+                    self.release_over_rate(&message)?;
                 }
             }
             Ok(None) => {}
@@ -749,6 +743,24 @@ impl<'a> Session<'a> {
         }
         self.timers()?;
         self.push_state()?;
+        Ok(())
+    }
+
+    /// Whether this connection has been told to end: the remote stopped, a
+    /// newer connection took its place, or its client was revoked.
+    fn ordered_out(&self) -> Result<(), End> {
+        if self.shared.stopping() {
+            return Err(End::Close(close::GOING_AWAY, "the remote was switched off"));
+        }
+        if self.shared.evicted(self.conn) {
+            return Err(End::Close(
+                close::POLICY,
+                "too many connections from this address",
+            ));
+        }
+        if self.shared.revoked(self.conn) {
+            return Err(End::Close(close::POLICY, "revoked on the desktop"));
+        }
         Ok(())
     }
 
@@ -809,7 +821,10 @@ impl<'a> Session<'a> {
     /// Takes one token from the bucket. A paired client over its rate gets
     /// `busy` (at most once a second) and `Ok(false)`: its message is
     /// dropped and the connection stays, so two faders moved at once do not
-    /// disconnect the phone (L-13). Anyone not yet paired is closed.
+    /// disconnect the phone (L-13). The desktop holding the lease waits for
+    /// its token instead: its messages carry the ends of presses and typed
+    /// text, and one dropped would leave a button down on the host (D1144).
+    /// Anyone not yet paired is closed.
     fn spend(&mut self) -> Result<bool, End> {
         let limits = &self.shared.limits;
         // The desktop holding the lease sends its edits as they happen
@@ -825,6 +840,15 @@ impl<'a> Session<'a> {
             .as_secs_f64();
         self.bucket.last = now;
         self.bucket.tokens = (self.bucket.tokens + elapsed * rate).min(burst);
+        if self.bucket.tokens < 1.0 && self.desktop_open {
+            // A few milliseconds at the lease holder's rate. What it sends
+            // meanwhile waits in the socket, which slows it down.
+            let short = Duration::try_from_secs_f64((1.0 - self.bucket.tokens) / rate)
+                .unwrap_or(limits.tick);
+            std::thread::sleep(short.min(limits.tick));
+            self.bucket.last = Instant::now();
+            self.bucket.tokens = 1.0;
+        }
         if self.bucket.tokens < 1.0 {
             if matches!(self.phase, Phase::Authenticated(_)) {
                 if now.saturating_duration_since(self.bucket.last_busy) >= Duration::from_secs(1) {
@@ -845,11 +869,56 @@ impl<'a> Session<'a> {
         Ok(true)
     }
 
+    /// A message dropped because its phone is over its rate still lets go of
+    /// a pad that phone holds (D1144): the page sends a release once, so one
+    /// dropped would leave the macro held on the host for the rest of the
+    /// connection. Each needs an earlier press that was within the rate.
+    fn release_over_rate(&mut self, message: &Message) -> Result<(), End> {
+        if self.held_macros.is_empty() {
+            return Ok(());
+        }
+        let Message::Text(text) = message else {
+            return Ok(());
+        };
+        let Ok(ClientMessage::Act {
+            request_id,
+            act: Act::Macro { id, down: false },
+        }) = decode_client(text)
+        else {
+            return Ok(());
+        };
+        if self.let_go(id) {
+            return self.send_result(request_id, true, None);
+        }
+        Ok(())
+    }
+
+    /// Lets go of pad `id` if this connection holds it; whether it did.
+    fn let_go(&mut self, id: u32) -> bool {
+        let Some(at) = self.held_macros.iter().position(|held| *held == id) else {
+            return false;
+        };
+        self.held_macros.swap_remove(at);
+        self.shared.remote.let_go_pad(id);
+        true
+    }
+
     fn timers(&mut self) -> Result<(), End> {
         let limits = &self.shared.limits;
         let now = Instant::now();
         if now.saturating_duration_since(self.heard) >= limits.idle_timeout {
             return Err(End::Close(close::GOING_AWAY, "idle"));
+        }
+        // A phone that vanished with a pad down is not holding it (D1144).
+        // The connection itself is given the full idle time to come back.
+        if !self.held_macros.is_empty()
+            && now.saturating_duration_since(self.heard) >= limits.dead_hold
+        {
+            log::info!(
+                "remote: {} went silent holding a pad; the pad is released",
+                self.peer
+            );
+            self.release_macros();
         }
         match self.phase.clone() {
             Phase::Hello | Phase::Unauthenticated => {
@@ -1944,10 +2013,8 @@ impl<'a> Session<'a> {
                 // refused for a full queue, and it lets the pad go only
                 // when no other phone holds it.
                 if let Some((id, false)) = held
-                    && self.held_macros.contains(&id)
+                    && self.let_go(id)
                 {
-                    self.held_macros.retain(|held| *held != id);
-                    self.shared.remote.let_go_pad(id);
                     return self.send_result(request_id, true, None);
                 }
                 // A release from a phone that never held the pad, while

@@ -283,6 +283,24 @@ mod tests {
     }
 
     #[test]
+    fn a_pads_release_is_sent_whatever_the_link_looks_like() {
+        // `act()` refuses a tap while bytes wait in the socket or the link is
+        // quiet (L-12). A release refused so left the macro held (D1144).
+        let release = HTML
+            .split_once("function releaseMacro() {")
+            .and_then(|(_, rest)| rest.split_once("heldMacro = null;"))
+            .map_or("", |(body, _)| body);
+        assert!(
+            release.contains("send({ type: \"act\"") && release.contains("down: false"),
+            "the release goes straight to the socket: {release}"
+        );
+        assert!(
+            !release.contains(" act({"),
+            "and not through the check for a slow link: {release}"
+        );
+    }
+
+    #[test]
     fn a_tap_of_tempo_carries_the_phones_own_time() {
         assert!(
             HTML.contains("body.at_ms = event.timeStamp"),

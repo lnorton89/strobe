@@ -38,6 +38,8 @@ check), and a connection that came through the configured proxy is not
 counted by the per-address failure limiter: its pairing request is keyed by
 connection, so proxied phones wait and are denied one by one. A release from
 a phone that does not hold a pad is ignored while another holds it (D856).
+A phone's own release is never refused for its rate or a slow link, and a phone
+silent for 6 s with a pad down lets go of it (D1144).
 
 **Desktop-to-desktop control (D275):** the same listener also supports a
 native Strobe controller that mirrors the complete host control window,

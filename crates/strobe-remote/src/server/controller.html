@@ -1852,7 +1852,13 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   var heldMacro = null;
   function releaseMacro() {
     if (!heldMacro) { return; }
-    act({ kind: "macro", id: Number(heldMacro.getAttribute("data-macro")), down: false });
+    // Not through act(), which refuses a slow link: a release that is not
+    // sent leaves the macro held on the host. A late one is still right, and
+    // if the socket has gone the host lets go by itself (D1144).
+    if (live) {
+      send({ type: "act", request_id: "r" + nextRequest, act: { kind: "macro", id: Number(heldMacro.getAttribute("data-macro")), down: false } });
+      nextRequest += 1;
+    }
     heldMacro.classList.remove("held");
     heldMacro.setAttribute("aria-pressed", "false");
     heldMacro = null;

@@ -1849,6 +1849,152 @@ fn a_release_from_a_phone_that_never_held_the_pad_leaves_it_held() -> Result<()>
     Ok(())
 }
 
+/// How many times the app was told to let go of pad `id`.
+fn releases_of(rig: &Rig, id: u32) -> usize {
+    rig.acts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|act| **act == Act::Macro { id, down: false })
+        .count()
+}
+
+#[test]
+fn a_pad_let_go_while_the_phone_is_over_its_rate_is_released() -> Result<()> {
+    // One thumb on a pad, the other on a fader: the fader spends the budget
+    // and the pad's release is the message over it. The page sends a release
+    // once, so dropping it held the macro until the phone left (D1144).
+    let rig = rig()?;
+    let (_, _, mut phone) = pair(&rig)?;
+    phone
+        .send(&json!({"type":"act","request_id":"p","act":{"kind":"macro","id":7,"down":true}}))?;
+    phone.until("command_result")?;
+    for _ in 0..40 {
+        phone.send(
+            &json!({"type":"act","request_id":"f","act":{"kind":"meta","key":"master","value":0.5}}),
+        )?;
+    }
+    phone.until("error")?;
+    phone.send(
+        &json!({"type":"act","request_id":"up","act":{"kind":"macro","id":7,"down":false}}),
+    )?;
+    eventually("the pad to be released", || releases_of(&rig, 7) == 1)?;
+    // The phone is told, and is still over its rate for anything else.
+    loop {
+        let answer = phone.until("command_result")?;
+        if answer["request_id"] == "up" {
+            assert_eq!(answer["accepted"], true, "answered: {answer}");
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pad_held_by_a_phone_that_fell_silent_is_released_before_the_idle_close() -> Result<()> {
+    // A phone out of range closes nothing, and its connection is kept for
+    // the idle timeout. Its pad is not (D1144). The same phone back on a new
+    // connection can then play the pad: the dead one no longer counts as
+    // another finger on it.
+    let rig = rig_with(
+        Limits {
+            dead_hold: Duration::from_millis(400),
+            ..limits()
+        },
+        Clients::in_memory(),
+    )?;
+    let (_, token, mut gone) = pair(&rig)?;
+    gone.send(&json!({"type":"act","request_id":"p","act":{"kind":"macro","id":7,"down":true}}))?;
+    gone.until("command_result")?;
+    eventually("the silent phone's pad", || releases_of(&rig, 7) == 1)?;
+    assert_eq!(
+        rig.server.connections().len(),
+        1,
+        "the connection itself is still open"
+    );
+    let (_, mut back) = authenticate(&rig, &token)?;
+    for down in [true, false] {
+        back.send(
+            &json!({"type":"act","request_id":"b","act":{"kind":"macro","id":7,"down":down}}),
+        )?;
+        back.until("command_result")?;
+    }
+    eventually("the pad played again", || releases_of(&rig, 7) == 2)?;
+    // A phone that pings while it holds one keeps it.
+    back.send(&json!({"type":"act","request_id":"h","act":{"kind":"macro","id":7,"down":true}}))?;
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(100));
+        back.send(&json!({"type":"ping"}))?;
+    }
+    assert_eq!(releases_of(&rig, 7), 2, "a phone still there holds its pad");
+    drop(gone);
+    Ok(())
+}
+
+#[test]
+fn the_lease_holder_over_its_rate_is_slowed_and_loses_no_input() -> Result<()> {
+    // After a stalled link a controller's queued input arrives at once. A
+    // message dropped then can be the end of a press, and the host's button
+    // stays down (D1144).
+    use strobe_remote::desktop::Input;
+    let rig = rig_with(
+        Limits {
+            desktop_rate_per_second: 100.0,
+            desktop_burst: 10.0,
+            ..limits()
+        },
+        Clients::in_memory(),
+    )?;
+    rig.desktop.enable(true);
+    let (_, _, mut owner) = pair_as(&rig, true)?;
+    owner.send(&json!({"type":"desktop_open"}))?;
+    eventually("the owner's lease", || rig.desktop.active())?;
+    let mut started = Vec::new();
+    rig.desktop.drain(&mut started);
+    for step in 0..60_u32 {
+        owner.send(&json!({"type":"desktop_input","events":[{
+            "kind":"button","x":0.5,"y":0.5,"button":0,"down":step % 2 == 0,
+            "modifiers":{"alt":false,"ctrl":false,"shift":false,"mac_cmd":false}
+        }]}))?;
+    }
+    let mut events = Vec::new();
+    let all = eventually("every press and release", || {
+        rig.desktop.drain(&mut events);
+        events.len() >= 60
+    });
+    ensure!(all.is_ok(), "only {} of 60 arrived", events.len());
+    for (step, event) in events.iter().enumerate() {
+        ensure!(
+            matches!(event, Input::Button { down, .. } if *down == (step % 2 == 0)),
+            "in order, event {step}: {event:?}"
+        );
+    }
+    assert!(rig.desktop.active(), "and it keeps the lease");
+    Ok(())
+}
+
+#[test]
+fn nothing_a_client_sends_after_it_was_revoked_is_run() -> Result<()> {
+    // The session is waiting in a read when the operator revokes it, for up
+    // to a tick. What arrives in that wait used to run (D1144). A long tick
+    // makes the wait certain.
+    let rig = rig_with(
+        Limits {
+            tick: Duration::from_secs(1),
+            ..limits()
+        },
+        Clients::in_memory(),
+    )?;
+    let (id, _, mut phone) = pair(&rig)?;
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(rig.server.revoke(&id), "it was paired");
+    phone.send(&json!({"type":"act","request_id":"late","act":{"kind":"scene","index":1}}))?;
+    assert_eq!(phone.closed()?, 1008, "closed as revoked");
+    let acts = rig.acts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(acts.is_empty(), "and nothing ran: {acts:?}");
+    Ok(())
+}
+
 #[test]
 fn behind_the_proxy_one_phones_failures_do_not_block_another() -> Result<()> {
     let proxied = rig_on(
