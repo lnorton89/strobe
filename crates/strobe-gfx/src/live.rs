@@ -10,12 +10,16 @@
 
 //! Live sources for `syn_Media` (backlog M-04, D528).
 //!
-//! A capture thread [`Mailbox::put`]s each new picture; the render thread
-//! [`Mailbox::take`]s the newest at most once a frame and uploads it into
-//! one reused texture. A picture not taken by the time the next arrives is
-//! dropped and counted, so a slow frame never queues lag behind it. The
-//! render thread hands each buffer back with [`Mailbox::give_back`], so
-//! neither side allocates once both have one.
+//! A capture thread [`Mailbox::put`]s each new picture; each player reads
+//! the [`Mailbox::newest`] at most once a frame and uploads it into one
+//! reused texture of its own. The picture stays in the mailbox until the next
+//! replaces it, so several players of one source (both scenes of a
+//! crossfade, the two eyes of a headset) each see every picture, and one that
+//! joins late sees the picture there is (D1145). A picture nobody read by the
+//! time the next arrives is dropped and counted, so a slow frame never queues
+//! lag behind it. A player hands its loan back with [`Mailbox::give_back`],
+//! and a replaced picture's bytes are filled again, so no picture's bytes are
+//! allocated once the source is running.
 //!
 //! A source is named in a media request as `camera:<name>`, `spout:<name>`
 //! or `ndi:<name>` ([`strobe_scene::live`], D575). The player does not know
@@ -57,15 +61,20 @@ pub struct LiveFrame {
 pub struct LiveStats {
     /// Pictures the source put.
     pub put: u64,
-    /// Pictures replaced before the render thread took them.
+    /// Pictures replaced before any player read them.
     pub dropped: u64,
-    /// Pictures taken.
+    /// Pictures read, counted once for each player that read one.
     pub taken: u64,
 }
 
 #[derive(Debug, Default)]
 struct Slot {
-    fresh: Option<LiveFrame>,
+    /// The newest picture, kept until the next so every player can read it.
+    latest: Option<Arc<LiveFrame>>,
+    /// Counts the pictures put; a player compares it with the last it read.
+    serial: u64,
+    /// Whether any player has read `latest`.
+    read: bool,
     spare: Option<Vec<u8>>,
     /// Set by a failure, cleared by the next picture.
     failed: bool,
@@ -75,6 +84,23 @@ struct Slot {
     /// No one shows this any more; the capture is stopping.
     retired: bool,
     stats: LiveStats,
+}
+
+impl Slot {
+    /// Keeps `frame`'s bytes to be filled again, unless a player still has it
+    /// on loan (its [`Mailbox::give_back`] keeps them then).
+    fn recycle(&mut self, frame: Arc<LiveFrame>) {
+        if let Ok(frame) = Arc::try_unwrap(frame) {
+            self.spare = Some(frame.rgba);
+        }
+    }
+
+    /// Lets go of the newest picture.
+    fn forget_latest(&mut self) {
+        if let Some(old) = self.latest.take() {
+            self.recycle(old);
+        }
+    }
 }
 
 /// The one-picture hand-over between a capture thread and the render thread.
@@ -109,7 +135,7 @@ impl Mailbox {
         WeakMailbox(Arc::downgrade(&self.0))
     }
 
-    /// A buffer to fill, reused when the render thread has given one back.
+    /// A buffer to fill: a replaced picture's, once there is one.
     pub fn buffer(&self) -> Vec<u8> {
         self.with(|slot| slot.spare.take()).unwrap_or_default()
     }
@@ -138,9 +164,7 @@ impl Mailbox {
                         "the source is sending damaged pictures".to_string(),
                     ));
                 }
-                if let Some(old) = slot.fresh.take() {
-                    slot.spare = Some(old.rgba);
-                }
+                slot.forget_latest();
                 slot.spare = Some(frame.rgba);
             });
             return;
@@ -149,40 +173,48 @@ impl Mailbox {
             slot.stats.put += 1;
             slot.failed = false;
             slot.reason = None;
-            if let Some(old) = slot.fresh.replace(frame) {
-                slot.stats.dropped += 1;
-                slot.spare = Some(old.rgba);
+            slot.serial += 1;
+            if let Some(old) = slot.latest.replace(Arc::new(frame)) {
+                if !slot.read {
+                    slot.stats.dropped += 1;
+                }
+                slot.recycle(old);
             }
+            slot.read = false;
         });
     }
 
     /// Says the source stopped, why, and what the person is told (the
     /// failure record's action): the picture reads black until the next
-    /// [`Self::put`]. Drops a picture not yet taken.
+    /// [`Self::put`]. Drops the picture there was.
     pub fn fail(&self, why: String, action: String) {
         self.with(|slot| {
             slot.failed = true;
             slot.reason = Some((why, action));
-            if let Some(old) = slot.fresh.take() {
-                slot.spare = Some(old.rgba);
-            }
+            slot.forget_latest();
         });
     }
 
-    /// Takes the newest picture, if one arrived since the last take.
-    pub fn take(&self) -> Option<LiveFrame> {
+    /// The newest picture on loan, if it is not the one `seen` stands for;
+    /// `seen` is the caller's own (0 before the first) and moves on to it.
+    /// Other players of this source still get the same picture (D1145).
+    pub fn newest(&self, seen: &mut u64) -> Option<Arc<LiveFrame>> {
         self.with(|slot| {
-            let frame = slot.fresh.take();
-            if frame.is_some() {
-                slot.stats.taken += 1;
+            if slot.serial == *seen {
+                return None;
             }
-            frame
+            let frame = slot.latest.clone()?;
+            *seen = slot.serial;
+            slot.read = true;
+            slot.stats.taken += 1;
+            Some(frame)
         })
     }
 
-    /// Returns a buffer for the source to fill again.
-    pub fn give_back(&self, rgba: Vec<u8>) {
-        self.with(|slot| slot.spare = Some(rgba));
+    /// Ends the loan of a picture [`Self::newest`] lent, keeping its bytes
+    /// for the source to fill again if it has been replaced meanwhile.
+    pub fn give_back(&self, frame: Arc<LiveFrame>) {
+        self.with(|slot| slot.recycle(frame));
     }
 
     /// Whether the source is in a failure (black until its next picture).
@@ -255,31 +287,62 @@ mod tests {
     #[test]
     fn the_newest_picture_wins_and_buffers_come_back() {
         let mailbox = Mailbox::new();
+        let mut seen = 0;
         mailbox.put(frame(1));
         mailbox.put(frame(2));
-        let taken = mailbox.take();
-        assert_eq!(taken.as_ref().map(|f| f.width), Some(2), "the newest");
-        assert!(mailbox.take().is_none(), "taken once");
         assert_eq!(mailbox.buffer().len(), 4, "the dropped one's buffer");
-        if let Some(taken) = taken {
-            mailbox.give_back(taken.rgba);
+        let lent = mailbox.newest(&mut seen);
+        assert_eq!(lent.as_ref().map(|f| f.width), Some(2), "the newest");
+        assert!(mailbox.newest(&mut seen).is_none(), "read once");
+        // Replaced while it is on loan: its bytes come back with the loan.
+        mailbox.put(frame(3));
+        assert_eq!(mailbox.buffer().capacity(), 0, "still on loan");
+        if let Some(lent) = lent {
+            mailbox.give_back(lent);
         }
         assert_eq!(mailbox.buffer().len(), 8, "the shown one's buffer");
         let stats = mailbox.stats();
         assert_eq!(
             (stats.put, stats.dropped, stats.taken),
-            (2, 1, 1),
+            (3, 1, 1),
             "{stats:?}"
         );
     }
 
     #[test]
+    fn every_reader_gets_every_picture() {
+        let mailbox = Mailbox::new();
+        let (mut one, mut two) = (0, 0);
+        for width in 1..4 {
+            mailbox.put(frame(width));
+            for (which, seen) in [("one", &mut one), ("two", &mut two)] {
+                let lent = mailbox.newest(seen);
+                assert_eq!(lent.as_ref().map(|f| f.width), Some(width), "{which}");
+                if let Some(lent) = lent {
+                    mailbox.give_back(lent);
+                }
+            }
+        }
+        let mut late = 0;
+        assert_eq!(
+            mailbox.newest(&mut late).map(|f| f.width),
+            Some(3),
+            "one that joins late gets the picture there is"
+        );
+        assert_eq!(mailbox.stats().dropped, 0, "none went unread");
+    }
+
+    #[test]
     fn a_failure_holds_until_the_next_picture_and_is_told_once() {
         let mailbox = Mailbox::new();
+        let mut seen = 0;
         mailbox.put(frame(1));
         mailbox.fail("unplugged".to_string(), "replug it".to_string());
         assert!(mailbox.failed(), "black now");
-        assert!(mailbox.take().is_none(), "the stale picture went");
+        assert!(
+            mailbox.newest(&mut seen).is_none(),
+            "the stale picture went"
+        );
         assert_eq!(
             mailbox.take_reason(),
             Some(("unplugged".to_string(), "replug it".to_string())),
@@ -294,6 +357,7 @@ mod tests {
     #[test]
     fn a_hundred_malformed_pictures_are_one_report_and_never_shown() {
         let mailbox = Mailbox::new();
+        let mut seen = 0;
         mailbox.put(frame(2));
         let mut reports = 0;
         let bad = || LiveFrame {
@@ -304,7 +368,10 @@ mod tests {
         };
         for _ in 0..100 {
             mailbox.put(bad());
-            assert!(mailbox.take().is_none(), "a bad picture is never newest");
+            assert!(
+                mailbox.newest(&mut seen).is_none(),
+                "a bad picture is never newest"
+            );
             if mailbox.take_reason().is_some() {
                 reports += 1;
             }
@@ -313,7 +380,7 @@ mod tests {
         assert!(mailbox.failed(), "black while bad");
         mailbox.put(frame(2));
         assert!(!mailbox.failed(), "a sound picture recovers");
-        assert!(mailbox.take().is_some(), "and is shown");
+        assert!(mailbox.newest(&mut seen).is_some(), "and is shown");
         mailbox.put(bad());
         assert!(
             mailbox.take_reason().is_some(),

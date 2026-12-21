@@ -315,7 +315,10 @@ mod tests {
             let a = sources.open(source(kind, NAME));
             let b = sources.open(source(kind, NAME));
             b.put(LiveFrame::default());
-            assert!(a.take().is_some(), "{kind}: both players share one mailbox");
+            assert!(
+                a.newest(&mut 0).is_some(),
+                "{kind}: both players share one mailbox"
+            );
             drop((a, b));
             // Only the capture's own clone is left: it retires within a tick,
             // and the registry no longer hands it out.
@@ -343,8 +346,8 @@ mod tests {
         let camera = sources.open(source(Kind::Camera, "Feed"));
         let spout = sources.open(source(Kind::Spout, "Feed"));
         spout.put(LiveFrame::default());
-        assert!(camera.take().is_none(), "the camera was not fed");
-        assert!(spout.take().is_some(), "the sender was");
+        assert!(camera.newest(&mut 0).is_none(), "the camera was not fed");
+        assert!(spout.newest(&mut 0).is_some(), "the sender was");
     }
 
     #[test]

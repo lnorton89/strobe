@@ -66,15 +66,29 @@ impl LiveSources for Fake {
     }
 }
 
-/// The capture side of the source of `kind` called `name`.
-fn capture(kind: Kind, name: &str) -> Mailbox {
+/// This process's sources, installed the first time they are asked for.
+fn sources() -> &'static Fake {
     static SOURCES: std::sync::OnceLock<Arc<Fake>> = std::sync::OnceLock::new();
-    let sources = SOURCES.get_or_init(|| {
+    SOURCES.get_or_init(|| {
         let fake = Arc::new(Fake::default());
         strobe_gfx::live::install(fake.clone());
         fake
-    });
-    sources.open(Source { kind, name })
+    })
+}
+
+/// The capture side of the source of `kind` called `name`.
+fn capture(kind: Kind, name: &str) -> Mailbox {
+    sources().open(Source { kind, name })
+}
+
+/// Drops the sources' own clone of camera `name`'s mailbox, which the app's
+/// registry never holds (it keeps a weak one).
+fn forget(name: &str) {
+    sources()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&(Kind::Camera, name.to_string()));
 }
 
 /// The capture side of camera `name`.
@@ -290,6 +304,93 @@ fn a_spout_sender_and_an_ndi_source_show_as_type_3_by_their_own_kind() -> Result
                 "{api:?} {kind}: said once: {problems:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// Two players show one camera (both scenes of a crossfade, the two eyes of
+/// a headset): both show every picture, whichever polls first (D1145).
+#[test]
+fn two_players_of_one_camera_both_show_every_picture() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = scene()?;
+        let name = format!("Shared {api:?}");
+        let capture = camera(&name);
+        let make = || -> Result<ScenePlayer> {
+            let mut player = ScenePlayer::new(gl, &caps, &scene, [SIZE, SIZE], Options::default())?;
+            player.choose_media(Some(MediaRequest::for_path(
+                strobe_scene::camera::path_for(&name),
+            )));
+            Ok(player)
+        };
+        let (mut first, mut second) = (make()?, make()?);
+        for frame in 0..6 {
+            let color = if frame % 2 == 0 { RED } else { GREEN };
+            capture.put(picture(color, color));
+            for (which, player) in [("first", &mut first), ("second", &mut second)] {
+                let px = pixel(&render(player, &scene, frame)?, 1, 1)?;
+                assert!(
+                    near(px, [color[0], color[1], 191, 255]),
+                    "{api:?} frame {frame}: the {which} player shows {px:?}, not {color:?}"
+                );
+            }
+        }
+        // One that joins later shows the picture there is, not black until
+        // the source sends another (a Spout sender that is paused).
+        let mut late = make()?;
+        let px = pixel(&render(&mut late, &scene, 6)?, 1, 1)?;
+        assert!(
+            near(px, [0, 255, 191, 255]),
+            "{api:?}: the late one: {px:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A scene parked in the library's cache lets go of media chosen for it: the
+/// camera closes when nothing shows it, chosen pictures leave video memory,
+/// and the scene does not come back showing a choice since withdrawn (D1146).
+#[test]
+fn a_parked_player_lets_go_of_media_chosen_for_it() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = scene()?;
+        let name = format!("Parked {api:?}");
+        let capture = camera(&name);
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [SIZE, SIZE], Options::default())?;
+        let empty = gl.live_objects();
+        player.choose_media(Some(MediaRequest::for_path(
+            strobe_scene::camera::path_for(&name),
+        )));
+        capture.put(picture(RED, RED));
+        render(&mut player, &scene, 0)?;
+        assert!(gl.live_objects() > empty, "{api:?}: the picture's texture");
+        player.release_targets();
+        assert_eq!(gl.live_objects(), empty, "{api:?}: and it is freed");
+        assert!(
+            player.media_is_scenes_own(),
+            "{api:?}: the choice went with it: {:?}",
+            player.media_request()
+        );
+        // The registry of this test's sources holds one clone beside ours, so
+        // the player's is the only other that could keep the capture open.
+        forget(&name);
+        assert!(
+            capture.retire_if_unshown(),
+            "{api:?}: a parked scene still holds the camera open"
+        );
+        player.reallocate([SIZE, SIZE])?;
+        let px = pixel(&render(&mut player, &scene, 1)?, 1, 1)?;
+        assert!(near(px, [0, 0, 0, 255]), "{api:?}: no media again: {px:?}");
     }
     Ok(())
 }
