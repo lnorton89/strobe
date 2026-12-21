@@ -41,6 +41,13 @@ const HEADER: usize = 4 + 4 + 8 + 8 + 8;
 /// The file extension, so pruning touches nothing else in the folder.
 const EXTENSION: &str = "spb";
 
+/// The extension of a file still being written.
+const TEMPORARY: &str = "tmp";
+
+/// A temporary untouched this long was left by a process that died: a store
+/// writes a few megabytes at most.
+const ABANDONED: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// How much the folder may hold before the oldest files go.
 pub const DEFAULT_CAP_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -235,7 +242,15 @@ impl ProgramCache {
             return false;
         }
         let path = self.path(key);
-        let temporary = self.dir.join(format!("{key}.tmp"));
+        // A name of this store's own: a second Strobe, or the app beside its
+        // link helper, may be storing the same key now, and one shared name
+        // let each truncate or rename away what the other was writing.
+        static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temporary = self.dir.join(format!(
+            "{key}.{}-{}.{TEMPORARY}",
+            std::process::id(),
+            STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let written = fs::File::create(&temporary)
             .and_then(|mut file| {
                 file.write_all(&encode(binary, key))?;
@@ -270,26 +285,48 @@ impl ProgramCache {
         self.files().iter().map(|(_, size, _)| size).sum()
     }
 
-    /// The cache files: path, size, last change.
-    fn files(&self) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    /// The cache files.
+    fn files(&self) -> Vec<Listed> {
+        self.scan().0
+    }
+
+    /// The cache files, and the temporaries of stores under way or cut off,
+    /// in one listing of the folder.
+    fn scan(&self) -> (Vec<Listed>, Vec<Listed>) {
+        let (mut files, mut temporaries) = (Vec::new(), Vec::new());
         let Ok(entries) = fs::read_dir(&self.dir) else {
-            return Vec::new();
+            return (files, temporaries);
         };
-        entries
-            .filter_map(Result::ok)
-            .filter(|entry| entry.path().extension().is_some_and(|e| e == EXTENSION))
-            .filter_map(|entry| {
-                let meta = entry.metadata().ok()?;
-                let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                Some((entry.path(), meta.len(), when))
-            })
-            .collect()
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let list = if path.extension().is_some_and(|e| e == EXTENSION) {
+                &mut files
+            } else if is_temporary(&path) {
+                &mut temporaries
+            } else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            list.push((path, meta.len(), when));
+        }
+        (files, temporaries)
     }
 
     /// Deletes the oldest files until the folder is within the cap, never
-    /// the one just written.
+    /// the one just written, and the temporaries a crash left behind, which
+    /// the cap does not count.
     fn prune(&self, keep: &Path) {
-        let mut files = self.files();
+        let (mut files, temporaries) = self.scan();
+        for (path, _, when) in temporaries {
+            // A time in the future is not old: it is left for a later run.
+            if when.elapsed().is_ok_and(|age| age >= ABANDONED) {
+                // One that will not delete is tried again by the next store.
+                let _ = fs::remove_file(path);
+            }
+        }
         let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
         if total <= self.cap_bytes {
             return;
@@ -307,6 +344,24 @@ impl ProgramCache {
             }
         }
     }
+}
+
+/// A file in the folder: path, size, last change.
+type Listed = (PathBuf, u64, std::time::SystemTime);
+
+/// Whether `path` is named as a store names its temporary: a key, then
+/// anything (nothing before each store had a name of its own), then
+/// [`TEMPORARY`].
+fn is_temporary(path: &Path) -> bool {
+    const KEY_DIGITS: usize = 32;
+    path.extension().is_some_and(|e| e == TEMPORARY)
+        && path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.split('.').next())
+            .is_some_and(|key| {
+                key.len() == KEY_DIGITS && key.bytes().all(|b| b.is_ascii_hexdigit())
+            })
 }
 
 /// The file's bytes for `binary` under `key`.
@@ -524,6 +579,76 @@ mod tests {
         cache.clear();
         assert!(cache.load(&key).is_none(), "cache file cleared");
         assert!(other.exists(), "a stranger's file left alone");
+        Ok(())
+    }
+
+    /// Two processes (a second Strobe, or the app and its link helper) that
+    /// store one program at once both succeed, and a reader never finds half
+    /// a file: each writes under a temporary name of its own.
+    #[test]
+    fn stores_of_one_key_at_once_all_succeed_and_never_tear() -> Result<()> {
+        const ROUNDS: usize = 60;
+        const WRITERS: usize = 4;
+        let scratch = Scratch::new("at-once");
+        let cache = cache(&scratch);
+        let key = cache.key("v", "f");
+        let whole = binary(3, 200_000);
+        assert!(cache.store(&key, &whole), "stored once");
+        let start = std::sync::Barrier::new(WRITERS);
+        let (refused, torn) = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..WRITERS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let (mut refused, mut torn) = (0, 0);
+                        for _ in 0..ROUNDS {
+                            start.wait();
+                            refused += usize::from(!cache.store(&key, &whole));
+                            // Read without `load`, which deletes a torn file.
+                            torn += usize::from(
+                                fs::read(cache.path(&key))
+                                    .is_ok_and(|data| parse(&data, &key).is_none()),
+                            );
+                        }
+                        (refused, torn)
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .filter_map(|writer| writer.join().ok())
+                .fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1))
+        });
+        assert_eq!((refused, torn), (0, 0), "stores refused, files torn");
+        Ok(())
+    }
+
+    /// A temporary left by a process that died is removed by a later store,
+    /// one still being written is not, and neither is anybody else's file.
+    #[test]
+    fn a_store_removes_temporaries_a_crash_left_and_no_others() -> Result<()> {
+        let scratch = Scratch::new("stale");
+        let cache = cache(&scratch);
+        let key = cache.key("v", "f");
+        assert!(cache.store(&key, &binary(1, 16)), "stored");
+        let other = cache.key("v", "other");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        let leave = |name: &str, old: bool| -> Result<PathBuf> {
+            let path = scratch.0.join(name);
+            let file = fs::File::create(&path)?;
+            if old {
+                file.set_modified(long_ago)?;
+            }
+            Ok(path)
+        };
+        let before_names = leave(&format!("{other}.tmp"), true)?;
+        let crashed = leave(&format!("{other}.7-3.tmp"), true)?;
+        let writing = leave(&format!("{other}.8-1.tmp"), false)?;
+        let theirs = leave("notes.tmp", true)?;
+        assert!(cache.store(&key, &binary(2, 16)), "stored again");
+        assert!(!before_names.exists(), "an older Strobe's leftover is gone");
+        assert!(!crashed.exists(), "a crashed store's leftover is gone");
+        assert!(writing.exists(), "one being written now stays");
+        assert!(theirs.exists(), "a stranger's file stays");
         Ok(())
     }
 }
