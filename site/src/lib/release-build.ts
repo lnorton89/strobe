@@ -27,3 +27,19 @@ export function buildRelease(): Release {
   })();
   return cached;
 }
+
+/**
+ * The release this build compared the checkout with, and the scenes in it.
+ * Undefined when the build could not tell (no tag in the checkout).
+ */
+export function releasedScenes(): { tag: string; slugs: ReadonlySet<string> } | undefined {
+  const { tag } = buildRelease();
+  if (!tag) return undefined;
+  try {
+    const { scenes } = JSON.parse(readFileSync(RELEASE_FILE, "utf8")) as { scenes?: unknown };
+    if (!Array.isArray(scenes)) return undefined;
+    return { tag, slugs: new Set(scenes.filter((slug) => typeof slug === "string")) };
+  } catch {
+    return undefined;
+  }
+}

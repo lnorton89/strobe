@@ -19,6 +19,7 @@ export default async function CompatibilityPage() {
       icon={CompatibilityIcon}
       title="What works, where, and the evidence."
       lede="A type, a parser or a UI control existing is never enough for “Supported”. Where a feature depends on real hardware or real music and the only evidence is synthetic, it says **Unverified**."
+      file="docs/COMPATIBILITY.md"
       source={linkRepoFile(
         "This page is `docs/COMPATIBILITY.md`, rendered at build time. `docs/STATUS_AUDIT.md` is the evidence log, and it wins where the two disagree.",
         "docs/COMPATIBILITY.md",

@@ -88,7 +88,7 @@ export function Action({
     );
   }
   return (
-    <Link href={href} className={classes}>
+    <Link prefetch={false} href={href} className={classes}>
       {content}
     </Link>
   );
@@ -136,7 +136,7 @@ export function ArrowLink({
     );
   }
   return (
-    <Link href={href} className={classes}>
+    <Link prefetch={false} href={href} className={classes}>
       {content}
     </Link>
   );

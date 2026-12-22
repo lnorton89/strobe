@@ -2,22 +2,25 @@ import type { Metadata } from "next";
 import ActivityFeed from "@/components/ActivityFeed";
 import Disclosure from "@/components/Disclosure";
 import DocBody from "@/components/DocBody";
+import { InlineMarkdown } from "@/components/Markdown";
 import PageHeader from "@/components/PageHeader";
+import { UntilNextRelease } from "@/components/Release";
 import Reveal from "@/components/Reveal";
 import SectionHeading from "@/components/SectionHeading";
-import { ArrowLink, SourceNote } from "@/components/ui";
-import { GitHubIcon, GuideIcon, RoadmapIcon } from "@/components/brand/icons";
+import { ArrowLink, GridFill, SourceNote } from "@/components/ui";
+import { DownloadIcon, GitHubIcon, GuideIcon, RoadmapIcon } from "@/components/brand/icons";
 import { CONTAINER } from "@/lib/constants";
 import { COMMITS_URL, fetchCommits } from "@/lib/github";
 import { isShallow, readGitLog } from "@/lib/git-log";
 import { pageMetadata } from "@/lib/og/metadata";
+import { buildRelease } from "@/lib/release-build";
 import { readPageContent } from "@/lib/page-content";
 import { linkRepoFile, readRepoDoc, splitRoadmap } from "@/lib/repo-docs";
 
 export const metadata: Metadata = pageMetadata("/roadmap/", {
   title: "Roadmap",
   description:
-    "Strobe's roadmap: what is implemented and on which machine it was verified, what is in flight, what comes next, and the known gaps, with the repository's recent activity.",
+    "Strobe's roadmap: what the next release adds, what comes after it, what is verified and on which machine, the known gaps, and the repository's recent activity.",
 });
 
 const JUMP =
@@ -37,6 +40,7 @@ export default async function RoadmapPage() {
     fetchCommits({ timeoutMs: 5000, revalidateSeconds: 900 }),
   ]);
   const { body, updated } = splitRoadmap(document);
+  const next = content.items("next-release");
 
   /*
    * The history the section's windows are measured against, read from the
@@ -69,15 +73,42 @@ export default async function RoadmapPage() {
         section="Roadmap"
         note={updated ? `docs/ROADMAP.md · updated ${updated}` : "docs/ROADMAP.md"}
         icon={RoadmapIcon}
-        title="What is built, and where it was proved."
+        title="What is built, and what comes next."
         lede={content.block("lede")}
       />
 
       <nav aria-label="On this page" className={`${CONTAINER} flex flex-wrap gap-x-8 gap-y-3 pt-8`}>
+        <UntilNextRelease tag={buildRelease().tag}>
+          <a href="#next-release" className={JUMP}>Next release</a>
+        </UntilNextRelease>
         <a href="#now" className={JUMP}>Now</a>
-        <a href="#next-in-priority-order" className={JUMP}>Next</a>
+        <a href="#next-in-priority-order" className={JUMP}>After that</a>
         <a href="#known-gaps-in-what-exists" className={JUMP}>Known gaps</a>
       </nav>
+
+      <UntilNextRelease tag={buildRelease().tag}>
+        <section className={`${CONTAINER} pt-14`}>
+          <SectionHeading
+            id="next-release"
+            title="In the next release"
+            note="Built and merged, not in the download yet"
+            icon={DownloadIcon}
+          />
+          <div className="rule-grid mt-9 grid sm:grid-cols-2 lg:grid-cols-4">
+            {next.map(({ slug, title, body: text }) => (
+              <div key={slug} className="bg-panel flex flex-col gap-2 p-6">
+                <h3 className="text-text text-[16px] leading-snug font-semibold tracking-[-0.01em]">
+                  {title}
+                </h3>
+                <div className="text-secondary text-[14.5px] leading-[1.6] text-pretty">
+                  <InlineMarkdown>{text}</InlineMarkdown>
+                </div>
+              </div>
+            ))}
+            <GridFill count={next.length} columns={{ base: 1, sm: 2, lg: 4 }} />
+          </div>
+        </section>
+      </UntilNextRelease>
 
       <section className={`${CONTAINER} pt-14`}>
         <SectionHeading
