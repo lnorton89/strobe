@@ -550,6 +550,7 @@ impl ScenePlayer {
                 None
             };
             pass_program.push(started.len());
+            let target = target_format(&def, index, caps, options.float_precision);
             let handed = if handover.deferred {
                 // Looked up in the cache and handed over later, a few at a
                 // time (`PendingPlayer::resolve`): each costs the frame
@@ -561,6 +562,7 @@ impl ScenePlayer {
                     user_code: scene.shader_for(index).to_string(),
                     file: scene.file_for(index).to_string(),
                     pass: index,
+                    target,
                 }
             } else {
                 start_program(
@@ -571,6 +573,7 @@ impl ScenePlayer {
                     scene.shader_for(index).to_string(),
                     scene.file_for(index).to_string(),
                     index,
+                    target,
                     preread,
                     false,
                 )?
@@ -586,6 +589,7 @@ impl ScenePlayer {
             );
             started.push(handed);
         }
+        let made_new = started.iter().any(Started::is_made_new);
         Ok(PendingPlayer {
             scene: scene.clone(),
             def,
@@ -598,6 +602,9 @@ impl ScenePlayer {
             vertex_source: Rc::from(vertex_src.as_str()),
             started,
             pass_program,
+            made_new,
+            clock: crate::gl::prime::now().map(|begun| Clock { begun, taken: None }),
+            failed: None,
             pictures: spawn_pictures(scene),
             staged: None,
             trace: None,
@@ -1835,14 +1842,7 @@ impl ScenePlayer {
                 owes_target: false,
             });
         }
-        let precision = if pass.full_precision {
-            FloatPrecision::Full
-        } else {
-            self.options.float_precision
-        };
-        let format = self
-            .caps
-            .pass_format(pass.float, precision, pass.filter == Filter::Nearest);
+        let format = target_format(&self.def, index, &self.caps, self.options.float_precision);
         let sampling = sampling_for(pass.wrap, pass.filter);
         // A pass whose program samples its own target reads what it is
         // writing, which GL leaves undefined: NVIDIA returns the previous
@@ -2518,6 +2518,12 @@ pub struct PendingPlayer {
     assembly: Assembly,
     /// Build every pass target one texel in size ([`Self::probe_sizes`]).
     probe_sizes: bool,
+    /// A program of it was not in the cache.
+    made_new: bool,
+    /// Since when it is built; `None` in a browser, which has no clock here.
+    clock: Option<Clock>,
+    /// What [`Self::ready_to_draw`] found wrong, for the next step to tell.
+    failed: Option<PlayerError>,
     /// How long the driver has gone without finishing a program.
     silence: crate::silence::Silence,
 }
@@ -2771,6 +2777,51 @@ impl std::fmt::Debug for PendingPlayer {
     }
 }
 
+/// How long a scene somebody asked for is left to settle after a build of
+/// `took`: a fifth of it, at most two seconds. On ANGLE-D3D11 the driver held a
+/// first draw for 3 to 15% of the link's time (T480: 289 ms after 9.1 s, 866 ms
+/// after 6.1 s; RX 580: 240 ms after 3.2 s). The show plays on meanwhile, so a
+/// fifth longer to wait is better than a picture that stops.
+fn asked_settle(took: std::time::Duration) -> std::time::Duration {
+    (took / 5).min(std::time::Duration::from_secs(2))
+}
+
+/// When a build began, and when the last of its programs was taken from the
+/// driver ([`finish_program`]). What a driver does after the link is waited
+/// for from there and not from the link: nothing says it starts earlier
+/// (D1178).
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    begun: std::time::Instant,
+    taken: Option<std::time::Instant>,
+}
+
+impl Clock {
+    /// A program was taken at `now`, with `left` still with the driver.
+    fn took(&mut self, now: std::time::Instant, left: usize) {
+        if left == 0 && self.taken.is_none() {
+            self.taken = Some(now);
+        }
+    }
+
+    /// How long the build took, once its last program was taken.
+    fn build(&self) -> Option<std::time::Duration> {
+        self.taken
+            .map(|taken| taken.saturating_duration_since(self.begun))
+    }
+
+    /// Whether [`asked_settle`] has passed at `now` since the last program was
+    /// taken.
+    fn settled(&self, now: std::time::Instant) -> bool {
+        match (self.taken, self.build()) {
+            (Some(taken), Some(build)) => {
+                now.saturating_duration_since(taken) >= asked_settle(build)
+            }
+            (None, _) | (_, None) => false,
+        }
+    }
+}
+
 impl PendingPlayer {
     /// Whether every program is compiled and linked, so [`Self::finish`]
     /// will not wait on the driver. A poll, cheap enough for once a frame.
@@ -2780,6 +2831,97 @@ impl PendingPlayer {
             .as_ref()
             .is_none_or(std::thread::JoinHandle::is_finished)
             && self.started.iter().all(|started| started.finished(gl))
+    }
+
+    /// [`Self::ready`], for a scene somebody asked for that is drawn as soon
+    /// as it is built.
+    ///
+    /// Behind a live picture, on a driver that goes on after the link
+    /// ([`crate::gl::FirstDraw::Settles`]), a scene with a program new to it
+    /// has its programs taken first, one a call, and is given
+    /// [`asked_settle`] from the last one: its first draw would hold the show
+    /// for what the driver still has to do (D1178). A program that turns out
+    /// not to link is told by the next [`Self::advance`] or [`Self::finish`].
+    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps) -> bool {
+        if !self.ready(gl) {
+            return false;
+        }
+        if !self.made_new || !gl.settles() || self.failed.is_some() {
+            return true;
+        }
+        if !self.started.is_empty() {
+            if let Err(error) = self.take_program(gl, caps) {
+                self.failed = Some(error);
+                return true;
+            }
+            return false;
+        }
+        match (self.clock, crate::gl::prime::now()) {
+            (Some(clock), Some(now)) => clock.settled(now),
+            (None, _) | (_, None) => true,
+        }
+    }
+
+    /// Takes the finished programs from the driver, as many as fit `budget`
+    /// (at least one), for a host that waits before the first draw by itself:
+    /// how long the build took once the last is taken, `None` before. Only
+    /// once [`Self::ready`].
+    pub fn take_programs(
+        &mut self,
+        gl: &Gl,
+        caps: &Caps,
+        budget: std::time::Duration,
+    ) -> Result<Option<std::time::Duration>, PlayerError> {
+        let watch = Watch::start();
+        while !self.started.is_empty() {
+            self.take_program(gl, caps)?;
+            if watch.ms() >= budget.as_secs_f64() * 1000.0 {
+                break;
+            }
+        }
+        Ok(self.build_time())
+    }
+
+    /// How long the build took until its last program was taken from the
+    /// driver; `None` while one is not. Zero where there is no clock.
+    pub fn build_time(&self) -> Option<std::time::Duration> {
+        if !self.started.is_empty() {
+            return None;
+        }
+        Some(
+            self.clock
+                .and_then(|clock| clock.build())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Takes the next program from the driver: how its link went, its
+    /// locations, its samplers' units.
+    fn take_program(&mut self, gl: &Gl, caps: &Caps) -> Result<(), PlayerError> {
+        if self.started.is_empty() {
+            return Ok(());
+        }
+        let program = self.started.remove(0);
+        let compiled = finish_program(
+            gl,
+            caps,
+            &self.def,
+            &self.extras,
+            self.vertex.as_ref(),
+            program,
+        )?;
+        self.assembly.finished.push(Rc::new(compiled));
+        if let (Some(clock), Some(now)) = (self.clock.as_mut(), crate::gl::prime::now()) {
+            clock.took(now, self.started.len());
+            if let Some(build) = clock.build() {
+                log::debug!(
+                    "{}: its last program was taken {:.0} ms after the build began",
+                    self.def.title,
+                    build.as_secs_f64() * 1000.0
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Whether the driver has finished none of the programs it still has for
@@ -3077,6 +3219,9 @@ impl PendingPlayer {
     }
 
     fn step_with(&mut self, gl: &Gl, caps: &Caps, lap: &mut Lap) -> Result<bool, PlayerError> {
+        if let Some(error) = self.failed.take() {
+            return Err(error);
+        }
         // A host that did not call `resolve` gets every program handed over
         // together, so a helper still links them side by side.
         if self.has_waiting() {
@@ -3085,16 +3230,7 @@ impl PendingPlayer {
             return Ok(false);
         }
         if !self.started.is_empty() {
-            let program = self.started.remove(0);
-            let compiled = finish_program(
-                gl,
-                caps,
-                &self.def,
-                &self.extras,
-                self.vertex.as_ref(),
-                program,
-            )?;
-            self.assembly.finished.push(Rc::new(compiled));
+            self.take_program(gl, caps)?;
             lap.mark("programs");
             return Ok(false);
         }
@@ -3168,6 +3304,7 @@ impl PendingPlayer {
                 user_code,
                 file,
                 pass,
+                target,
                 build,
                 ..
             } = waiting;
@@ -3186,10 +3323,20 @@ impl PendingPlayer {
                 user_code,
                 file,
                 pass,
+                target,
                 preread,
                 budget.is_some(),
             )?;
+            self.made_new |= handed.is_made_new();
+            // One binary a call on ANGLE: the T480's driver crashed once,
+            // on a thread of its own, while a second was loaded right behind
+            // a first. That the two are connected is a guess (D1178).
+            let spaced = matches!(handed.build, Build::Cached(_))
+                && gl.first_draw() == crate::gl::FirstDraw::Settles;
             self.started.insert(at, handed);
+            if spaced && budget.is_some() {
+                break;
+            }
             if let Some(budget) = budget
                 && watch.ms() >= budget.as_secs_f64() * 1000.0
             {
@@ -3236,6 +3383,13 @@ impl PendingPlayer {
         Ok(!self.has_waiting())
     }
 
+    /// Whether one of its programs was not in the cache and is made by this
+    /// build, so the driver may still have it to finish at its first draw
+    /// (D1178). Known once [`Self::resolve`] has said `true`.
+    pub fn made_new(&self) -> bool {
+        self.made_new
+    }
+
     /// Makes every pass target one texel, in its real format, filter and
     /// buffering, for a scene prepared behind a show and parked (D1119): the
     /// driver specialises a program by those, a big allocation behind a
@@ -3271,9 +3425,16 @@ struct Started {
     /// The file it came from.
     file: String,
     pass: usize,
+    /// The format of the target it draws into.
+    target: Format,
 }
 
 impl Started {
+    /// Whether it is being made, not found in the cache.
+    fn is_made_new(&self) -> bool {
+        !matches!(self.build, Build::Cached(_) | Build::Waiting(_))
+    }
+
     /// Whether finishing it will not wait.
     fn finished(&self, gl: &Gl) -> bool {
         let withheld = matches!(self.build, Build::Driver { .. }) && gl.withholds(&self.source);
@@ -3337,6 +3498,22 @@ impl Build {
     }
 }
 
+/// The format pass `index` draws into: the final pass's frame is 8-bit, the
+/// others' what the pass and the driver allow.
+fn target_format(def: &SceneDef, index: usize, caps: &Caps, float: FloatPrecision) -> Format {
+    match def.passes.get(index).filter(|_| index != def.final_pass()) {
+        Some(pass) => {
+            let precision = if pass.full_precision {
+                FloatPrecision::Full
+            } else {
+                float
+            };
+            caps.pass_format(pass.float, precision, pass.filter == Filter::Nearest)
+        }
+        None => Format::Rgba8,
+    }
+}
+
 /// Hands one pass program to the driver: its fragment shader is compiled
 /// and linked with `vertex`, and nothing waits for either (D555).
 #[expect(
@@ -3351,6 +3528,7 @@ fn start_program(
     user_code: String,
     file: String,
     pass: usize,
+    target: Format,
     preread: Option<crate::progcache::Preread>,
     defer_link: bool,
 ) -> Result<Started, PlayerError> {
@@ -3369,6 +3547,7 @@ fn start_program(
                 user_code,
                 file,
                 pass,
+                target,
             });
         }
         CacheLookup::Miss(key) => Some(key),
@@ -3396,7 +3575,7 @@ fn start_program(
         // cache key there is nowhere for the helper to put the binary.
         None => match &store_key {
             Some(key) => Build::Helper {
-                ticket: gl.submit_link(key, vertex_source, &source),
+                ticket: gl.submit_link(key, vertex_source, &source, target),
                 key: key.clone(),
                 vertex_source: Rc::from(vertex_source),
                 background: gl.linking_in_background(),
@@ -3415,6 +3594,7 @@ fn start_program(
         user_code,
         file,
         pass,
+        target,
     })
 }
 
@@ -3434,6 +3614,7 @@ fn finish_program(
         user_code,
         file,
         pass,
+        target: _,
     } = started;
     let failed = |failure: LinkFailure| match failure {
         LinkFailure::Fragment(log) => PlayerError::Program {
@@ -4017,6 +4198,41 @@ mod tests {
             }
         }
         (per_frame, seen)
+    }
+
+    #[test]
+    fn the_settle_begins_after_the_last_program_of_the_scene_was_taken() -> anyhow::Result<()> {
+        let Some(begun) = crate::gl::prime::now() else {
+            return Ok(());
+        };
+        let at = |secs| begun + std::time::Duration::from_secs(secs);
+        let mut clock = Clock { begun, taken: None };
+        clock.took(at(5), 2);
+        clock.took(at(6), 1);
+        assert_eq!(clock.build(), None, "one is still with the driver");
+        assert!(!clock.settled(at(600)), "however long ago they were linked");
+        clock.took(at(10), 0);
+        assert_eq!(
+            clock.build(),
+            Some(std::time::Duration::from_secs(10)),
+            "all"
+        );
+        assert!(!clock.settled(at(11)), "a second after the last");
+        assert!(clock.settled(at(12)), "a fifth of the ten after it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_asked_for_settles_a_fifth_longer_and_two_seconds_at_most() {
+        let ms = std::time::Duration::from_millis;
+        for (link, held) in [(9077, 289), (6095, 867), (3200, 240)] {
+            assert!(
+                asked_settle(ms(link)) > ms(held),
+                "{link} ms of linking held a first draw {held} ms (D1178)"
+            );
+        }
+        assert_eq!(asked_settle(ms(60_000)), ms(2000), "nobody waits long");
+        assert_eq!(asked_settle(ms(0)), ms(0), "nothing was built");
     }
 
     #[test]

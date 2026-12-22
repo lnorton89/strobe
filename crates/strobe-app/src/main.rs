@@ -70,6 +70,15 @@ fn main() -> ExitCode {
     // worker) logs on its own and leaves the show's logs and crash reports
     // alone (R-15).
     let session = strobe_diag::init_as(diagnose::role_of(std::env::args_os()));
+    if std::env::var_os("STROBE_NEW_SHADERS").is_some_and(|value| value == "1") {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |now| now.as_millis() as u32);
+        strobe_scene::assemble::make_new_to_the_driver(seed);
+        log::warn!(
+            "STROBE_NEW_SHADERS: every scene's programs are new to the graphics driver in this run (a measurement, D1178)"
+        );
+    }
     // A replacement for a Strobe that a driver reset froze (R-07, D983) waits
     // for it to end before it opens a window or a port.
     strobe_diag::restart::wait_for_predecessor();

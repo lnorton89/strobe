@@ -20,9 +20,15 @@
 //! does not stall the show. So on a program-cache miss the player hands the
 //! sources to [`Host`], which sends them down a pipe to a child of this
 //! executable (`--link-helper`); the child links on its own hidden window's
-//! context, never draws with the program and never presents, and stores the
-//! binary in the cache folder; the frame thread then loads it as an
-//! ordinary cache hit.
+//! context, never presents, and stores the binary in the cache folder; the
+//! frame thread then loads it as an ordinary cache hit.
+//!
+//! A native driver that does compile in the background may still finish a
+//! program only at its first draw, with every frame behind it waiting (up to
+//! 1.4 s, D1178). There the helper prepares the library and also makes that
+//! draw, with no pixel in it, and the next start finds the result. ANGLE gets
+//! no helper: its driver finishes a program by itself, and a binary another
+//! process made can hold a running show for half a second to load.
 //!
 //! - **Transport:** length-prefixed [`postcard`] frames on the child's
 //!   stdin and stdout. No sockets, so no firewall surface. The frame thread
@@ -53,6 +59,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use strobe_gfx::gl::Format;
 use strobe_gfx::helper::{Answer, LinkHelper, Reply, Request, Ticket};
 
 /// The flag that makes the executable a link helper.
@@ -92,7 +99,14 @@ pub struct Limits {
     /// (its ticket was dropped, the scene was replaced) before that link is
     /// cut short by killing the helper. No death is counted.
     pub abandoned: Duration,
+    /// How long a helper with nothing to do is kept; the next job starts
+    /// another. `None` keeps it for the run.
+    pub idle: Option<Duration>,
 }
+
+/// [`Limits::idle`] where the show can do without it for a third of a second:
+/// it holds 115 to 160 MB on the RX 580 (D1178).
+pub const IDLE: Duration = Duration::from_secs(60);
 
 /// The manager's thread wakes at least once a second; this much longer than
 /// it asked for is a machine that was asleep.
@@ -105,6 +119,7 @@ impl Default for Limits {
             delivery: Duration::from_secs(10),
             linking: Duration::from_secs(120),
             abandoned: Duration::from_secs(5),
+            idle: None,
         }
     }
 }
@@ -112,6 +127,37 @@ impl Default for Limits {
 /// The biggest frame either end accepts, so a damaged length is refused
 /// rather than allocated.
 const MAX_FRAME: usize = 64 * 1024 * 1024;
+
+/// A target's format, as it goes down the pipe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    /// 8 bits a channel.
+    Rgba8,
+    /// 16-bit float.
+    Rgba16f,
+    /// 32-bit float.
+    Rgba32f,
+}
+
+impl Target {
+    /// `None` for a format no scene's pass draws into.
+    fn of(format: Format) -> Option<Self> {
+        match format {
+            Format::Rgba8 => Some(Self::Rgba8),
+            Format::Rgba16f => Some(Self::Rgba16f),
+            Format::Rgba32f => Some(Self::Rgba32f),
+            Format::R8 => None,
+        }
+    }
+
+    fn format(self) -> Format {
+        match self {
+            Self::Rgba8 => Format::Rgba8,
+            Self::Rgba16f => Format::Rgba16f,
+            Self::Rgba32f => Format::Rgba32f,
+        }
+    }
+}
 
 /// What the app tells the helper.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +172,9 @@ pub enum Down {
         vertex: String,
         /// The fragment source.
         fragment: String,
+        /// What it draws into, when the helper is to make its first draw
+        /// (D1178).
+        first_draw: Option<Target>,
     },
 }
 
@@ -344,6 +393,7 @@ impl Host {
             asked: VecDeque::new(),
             background: VecDeque::new(),
             in_flight: None,
+            worked: Instant::now(),
         };
         // Without its thread the host answers every job as failed.
         if std::thread::Builder::new()
@@ -478,6 +528,8 @@ struct Manager {
     asked: VecDeque<Pending>,
     background: VecDeque<Pending>,
     in_flight: Option<InFlight>,
+    /// When there was last something for the helper to do.
+    worked: Instant,
 }
 
 impl Manager {
@@ -535,6 +587,18 @@ impl Manager {
     /// delivered, one that is still linking, and one nobody wants any more
     /// that is holding up one somebody does.
     fn check_limits(&mut self) {
+        if self.in_flight.is_some() || !self.asked.is_empty() || !self.background.is_empty() {
+            self.worked = Instant::now();
+        } else if self.conn.is_some()
+            && self
+                .limits
+                .idle
+                .is_some_and(|idle| self.worked.elapsed() > idle)
+        {
+            log::info!("link helper: nothing to do; ended until there is");
+            self.end_helper();
+            return;
+        }
         let undelivered = self
             .in_flight
             .as_ref()
@@ -890,6 +954,7 @@ impl Manager {
             key: next.request.key.clone(),
             vertex: next.request.vertex.clone(),
             fragment: next.request.fragment.clone(),
+            first_draw: next.request.first_draw.and_then(Target::of),
         };
         let written = encode_frame(&job).is_ok_and(|bytes| {
             self.conn
@@ -1015,7 +1080,7 @@ pub fn serve<R, W, L, E>(
 where
     R: Read + Send + 'static,
     W: Write,
-    L: FnMut(&str, &str, &str) -> Result<(), Failure>,
+    L: FnMut(&str, &str, &str, Option<Format>) -> Result<(), Failure>,
     E: FnOnce() + Send + 'static,
 {
     write_frame(
@@ -1045,8 +1110,9 @@ where
             key,
             vertex,
             fragment,
+            first_draw,
         } = job;
-        let (answer, fatal) = match link(&key, &vertex, &fragment) {
+        let (answer, fatal) = match link(&key, &vertex, &fragment, first_draw.map(Target::format)) {
             Ok(()) => (
                 Up::Done {
                     id,
@@ -1099,21 +1165,22 @@ pub fn run(backend: &str, dir: &std::path::Path) -> bool {
             &mine,
             std::io::stdin(),
             std::io::stdout(),
-            |key, vertex, fragment| {
-                gl.link_for_cache(key, vertex, fragment).map_err(|note| {
-                    // Asked once, after a failure only: a lost context is
-                    // reported once and then reads as fine again.
-                    let status = gl.reset_status();
-                    let fatal = !matches!(
-                        status,
-                        strobe_gfx::gl::ResetStatus::NoError
-                            | strobe_gfx::gl::ResetStatus::Unsupported
-                    );
-                    if fatal {
-                        log::error!("link helper: its context was reset ({status:?}); ending");
-                    }
-                    Failure { note, fatal }
-                })
+            |key, vertex, fragment, first_draw| {
+                gl.link_for_cache(key, vertex, fragment, first_draw)
+                    .map_err(|note| {
+                        // Asked once, after a failure only: a lost context is
+                        // reported once and then reads as fine again.
+                        let status = gl.reset_status();
+                        let fatal = !matches!(
+                            status,
+                            strobe_gfx::gl::ResetStatus::NoError
+                                | strobe_gfx::gl::ResetStatus::Unsupported
+                        );
+                        if fatal {
+                            log::error!("link helper: its context was reset ({status:?}); ending");
+                        }
+                        Failure { note, fatal }
+                    })
             },
             || std::process::exit(0),
         );
@@ -1301,7 +1368,7 @@ mod tests {
                     identity,
                     helper_reader,
                     helper_writer,
-                    |key, _, _| -> Result<(), Failure> {
+                    |key, _, _, _| -> Result<(), Failure> {
                         if let Ok(mut seen) = seen.lock() {
                             seen.push(key.to_string());
                         }
@@ -1347,6 +1414,7 @@ mod tests {
             vertex: "v".to_string(),
             fragment: "f".to_string(),
             background,
+            first_draw: None,
             cache: None,
         }
     }
@@ -1376,12 +1444,49 @@ mod tests {
     }
 
     #[test]
+    fn a_helper_with_nothing_to_do_ends_and_the_next_job_starts_another() -> anyhow::Result<()> {
+        let (connector, rig) = rig(vec![Mode::Good]);
+        let limits = Limits {
+            idle: Some(Duration::from_millis(100)),
+            ..Limits::default()
+        };
+        let host = Host::with_limits(connector, ME.to_string(), limits);
+        assert_eq!(
+            answer(host.submit(request("a", true))),
+            Answer::Stored,
+            "the first"
+        );
+        assert!(ended(&rig, Duration::from_secs(20)), "ended once idle");
+        assert!(host.available(), "not given up on");
+        assert_eq!(
+            answer(host.submit(request("b", false))),
+            Answer::Stored,
+            "and again"
+        );
+        assert_eq!(rig.connects.load(Ordering::SeqCst), 2, "by a second helper");
+        Ok(())
+    }
+
+    #[test]
+    fn every_format_a_pass_draws_into_survives_the_pipe() {
+        for format in [Format::Rgba8, Format::Rgba16f, Format::Rgba32f] {
+            assert_eq!(
+                Target::of(format).map(Target::format),
+                Some(format),
+                "the helper draws into what the show will"
+            );
+        }
+        assert_eq!(Target::of(Format::R8), None, "no pass draws into it");
+    }
+
+    #[test]
     fn frames_round_trip_and_damaged_ones_are_refused() -> anyhow::Result<()> {
         let job = Down::Job {
             id: 7,
             key: "k".to_string(),
             vertex: "v".to_string(),
             fragment: "f".to_string(),
+            first_draw: Some(Target::Rgba16f),
         };
         let mut bytes = Vec::new();
         write_frame(&mut bytes, &job)?;
@@ -1456,6 +1561,7 @@ mod tests {
                     since: ago,
                     sent: Some(ago),
                 }),
+                worked: ago,
             };
             if told {
                 manager.woke(slept);
@@ -1733,6 +1839,7 @@ mod tests {
             delivery: Duration::from_millis(200),
             linking: Duration::from_millis(200),
             abandoned: Duration::from_secs(60),
+            idle: None,
         }
     }
 
@@ -2051,7 +2158,7 @@ mod tests {
                 ME,
                 helper_reader,
                 helper_writer,
-                |key, _, _| {
+                |key, _, _, _| {
                     Err(Failure {
                         note: "lost".to_string(),
                         fatal: key == "fatal",
@@ -2069,6 +2176,7 @@ mod tests {
                     key: key.to_string(),
                     vertex: String::new(),
                     fragment: String::new(),
+                    first_draw: None,
                 },
             )?;
             assert!(
@@ -2097,7 +2205,7 @@ mod tests {
                 ME,
                 helper_reader,
                 helper_writer,
-                |_, _, _| Ok(()),
+                |_, _, _, _| Ok(()),
                 move || {
                     flag.store(true, Ordering::SeqCst);
                 },

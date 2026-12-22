@@ -25,7 +25,7 @@
 use crate::audio::AudioInput;
 use crate::library::{Entry, Source};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The scene time rendered before the frame is taken, in seconds.
@@ -59,6 +59,10 @@ pub fn sound() -> AudioInput {
 /// How long a scene's media may take to show something before its run-up
 /// starts without it: a camera nobody plugged in, a video on a slow disk.
 pub const MEDIA_WAIT: Duration = Duration::from_secs(5);
+
+/// How many scenes may be built ahead while a driver finishes their programs
+/// behind a show (D1178). They hold no targets yet.
+pub const SETTLING: usize = 4;
 
 /// GPU time after which a scene is left without a picture (D1177).
 pub const GIVE_UP_GPU: Duration = Duration::from_secs(12);
@@ -223,6 +227,22 @@ impl Queue {
         let next = self.pending.pop_front();
         self.current.clone_from(&next);
         next
+    }
+
+    /// [`Self::take_next`], passing over the folders that have to wait
+    /// (`waits`), which keep their place.
+    pub fn take_next_but(&mut self, waits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        let at = self.pending.iter().position(|dir| !waits(dir))?;
+        let next = self.pending.remove(at);
+        self.current.clone_from(&next);
+        next
+    }
+
+    /// Puts the current folder back to wait, behind the others.
+    pub fn postpone(&mut self) {
+        if let Some(dir) = self.current.take() {
+            self.pending.push_back(dir);
+        }
     }
 
     /// The current folder is finished, picture or not. When nothing is
@@ -422,6 +442,47 @@ mod tests {
             gpu.refresh();
         }
         gpu
+    }
+
+    #[test]
+    fn a_scene_that_has_to_wait_lets_the_others_go_first() -> anyhow::Result<()> {
+        let mut queue = Queue::default();
+        queue.add(["new", "seen", "other"].map(PathBuf::from));
+        let waits = |dir: &Path| dir == Path::new("new");
+        assert_eq!(
+            queue.take_next_but(waits),
+            Some(PathBuf::from("seen")),
+            "passed over"
+        );
+        queue.postpone();
+        assert_eq!(queue.progress(), Some((0, 3)), "put back, not counted done");
+        assert_eq!(
+            queue.take_next_but(waits),
+            Some(PathBuf::from("other")),
+            "on"
+        );
+        queue.finish();
+        assert_eq!(
+            queue.take_next_but(waits),
+            Some(PathBuf::from("seen")),
+            "again"
+        );
+        queue.finish();
+        assert_eq!(
+            queue.take_next_but(waits),
+            None,
+            "only the waiting one is left"
+        );
+        assert!(
+            queue.is_busy() && !queue.is_rendering(),
+            "and it still waits"
+        );
+        assert_eq!(
+            queue.take_next_but(|_| false),
+            Some(PathBuf::from("new")),
+            "until it may"
+        );
+        Ok(())
     }
 
     #[test]

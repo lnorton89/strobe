@@ -183,6 +183,31 @@ pub struct Request<'a> {
     pub extra: &'a [(String, ExtraType)],
 }
 
+/// The line that takes the scene's colour, with [`make_new_to_the_driver`]'s
+/// offset when there is one.
+fn colour_line(offset: Option<f32>) -> String {
+    match offset {
+        None => "    strobe_FragColor = renderMain();\n".to_string(),
+        Some(offset) => format!("    strobe_FragColor = renderMain() + vec4({offset:e});\n"),
+    }
+}
+
+/// [`make_new_to_the_driver`]'s offset.
+static NEW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+/// Makes every fragment text assembled from here on one that no driver has
+/// seen, for a measurement (D1178): the driver keeps what it compiled in a
+/// store of its own, so a scene drawn once on a machine is never cold there
+/// again, whatever Strobe's cache holds. `seed` has to differ from run to
+/// run; it becomes a constant of at most a ten-thousandth added to the
+/// colour, too little to see and nothing a compiler may drop. Once per
+/// process; a second call changes nothing.
+pub fn make_new_to_the_driver(seed: u32) {
+    let offset = (seed % 1_000_000 + 1) as f32 * 1.0e-10;
+    // A second call is refused: the first run's texts are out already.
+    let _ = NEW.set(offset);
+}
+
 /// Assembles one fragment shader.
 pub fn fragment(request: &Request<'_>) -> String {
     let Request {
@@ -355,7 +380,7 @@ pub fn fragment(request: &Request<'_>) -> String {
     if !hoisted.is_empty() {
         let _ = writeln!(out, "#line 5 {}", source::EPILOGUE);
     }
-    out.push_str("    strobe_FragColor = renderMain();\n");
+    out.push_str(&colour_line(NEW.get().copied()));
     // The output is opaque, as Synesthesia's and Shadertoy's are: a final
     // pass that returns alpha 0 still shows its colour (D192). Buffer passes
     // keep their alpha, which scenes use as a fourth data channel.
@@ -659,6 +684,20 @@ mod tests {
 
     /// The text built once for every pass is, for each, the very text
     /// [`fragment`] builds for that pass alone (D1123), in both dialects.
+    #[test]
+    fn an_offset_makes_another_text_and_a_run_without_one_is_as_it_was() {
+        assert_eq!(
+            colour_line(None),
+            "    strobe_FragColor = renderMain();\n",
+            "the text every cache key is made of"
+        );
+        assert_eq!(
+            colour_line(Some(2.5e-6)),
+            "    strobe_FragColor = renderMain() + vec4(2.5e-6);\n",
+            "a constant GLSL reads as a float"
+        );
+    }
+
     #[test]
     fn the_passes_text_built_once_is_byte_identical_to_each_built_alone() -> Result<()> {
         let scene = SceneDef::parse(

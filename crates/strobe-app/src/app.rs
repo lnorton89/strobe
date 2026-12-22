@@ -135,6 +135,7 @@ use crate::mouse::{Button, MouseTracker};
 use crate::onair::{OnAir, Told, recovered_text};
 use crate::outwindow::{Change, OutWindow};
 use crate::perf::{self, Performance};
+use crate::prerender::FirstTime;
 use crate::prerender::{self, Prerender, Stamp};
 use crate::recovery::{
     Blame, Decision, Event, Job, OnAirBlame, Preparing, Rebuild, Recovery, Surface,
@@ -164,6 +165,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use strobe_diag::context;
 use strobe_diag::failure::{self, Failure, Subsystem};
+use strobe_gfx::gl::FirstDraw;
 use strobe_gfx::slices::SliceTimer;
 use strobe_gfx::{
     Backend, Blend, Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard,
@@ -504,6 +506,9 @@ struct Stack {
     /// The browser's preview: a second, small player for a scene that is
     /// not live. Owns GL objects, so it sits before the context.
     preview: Option<Session>,
+    /// The scene being built for the preview (D1178). Owns GL objects, so it
+    /// sits before the context.
+    preview_loading: Option<PreviewLoading>,
     /// How the preview is drawn without holding up the show, and which
     /// session that was measured on (D1177).
     preview_steps: Option<(u64, Behind)>,
@@ -520,6 +525,12 @@ struct Stack {
     /// (G-15), with its name. Owns GL objects, so it sits before the
     /// context.
     thumbnail_loading: Option<ThumbnailLoading>,
+    /// Scenes built for theirs that wait for their first draw. They own GL
+    /// objects too.
+    thumbnails_settling: Vec<Settling>,
+    /// Scenes no longer wanted whose programs the driver may still be at, and
+    /// until when they are kept (D1178).
+    resting: Vec<(Session, Instant)>,
     /// Pictures the GPU is copying for the library (D1177). They own GL
     /// objects, so they sit before the context.
     shots: Vec<snapshot::Shot>,
@@ -689,8 +700,11 @@ impl Stack {
             prerendered: Prerender::default(),
             thumbnail: None,
             thumbnail_loading: None,
+            thumbnails_settling: Vec::new(),
+            resting: Vec::new(),
             shots: Vec::new(),
             preview_steps: None,
+            preview_loading: None,
             show: None,
             incoming: None,
             compositor,
@@ -735,8 +749,11 @@ impl Stack {
             prerendered,
             thumbnail,
             thumbnail_loading,
+            thumbnails_settling,
+            resting,
             shots,
             preview_steps,
+            preview_loading,
             show,
             incoming,
             compositor,
@@ -775,8 +792,11 @@ impl Stack {
             drop(prerendered);
             drop(thumbnail);
             drop(thumbnail_loading);
+            drop(thumbnails_settling);
+            drop(resting);
             drop(shots);
             drop(preview_steps);
+            drop(preview_loading);
             drop(compositor);
             drop(deck_mix);
             drop(post);
@@ -797,8 +817,11 @@ impl Stack {
             drop(prerendered);
             drop(thumbnail);
             drop(thumbnail_loading);
+            drop(thumbnails_settling);
+            drop(resting);
             drop(shots);
             drop(preview_steps);
+            drop(preview_loading);
             drop(compositor);
             drop(deck_mix);
             drop(post);
@@ -934,6 +957,13 @@ struct Carried {
     start: PerfStart,
 }
 
+/// A scene being built for the preview.
+struct PreviewLoading {
+    /// Its library row when it was asked for.
+    index: usize,
+    pending: session::PendingSession,
+}
+
 /// A scene being built for its thumbnail (G-15).
 struct ThumbnailLoading {
     pending: session::PendingSession,
@@ -942,6 +972,14 @@ struct ThumbnailLoading {
     /// Behind a show the next target is made once the GPU is done with the
     /// last one (D1177).
     made: SliceTimer,
+    /// Its programs are taken, and it was asked whether it waits.
+    settled: bool,
+}
+
+/// A thumbnail's scene whose programs the driver is finishing (D1178).
+struct Settling {
+    loading: ThumbnailLoading,
+    until: Instant,
 }
 
 /// A scene being rendered for its thumbnail (D547).
@@ -1013,6 +1051,8 @@ struct Running {
     /// When the thumbnail job may load its next scene, by the same rule
     /// (D547, D550).
     thumbnail_next: Instant,
+    /// Scenes whose first draw waits (D1178).
+    undrawn: prerender::Undrawn,
     /// Whether the thumbnail pass has said it is waiting for an idle
     /// output, so the log hears it once.
     thumbnail_waiting: bool,
@@ -1867,6 +1907,7 @@ impl Running {
             prerender_next: Instant::now(),
             thumbnail_next: Instant::now(),
             thumbnail_waiting: false,
+            undrawn: prerender::Undrawn::default(),
             prerender_began: None,
             prerender_waiting: false,
             reading: None,
@@ -3612,7 +3653,10 @@ impl Running {
         self.drain_imports();
         self.pump_batch();
         self.step_pack();
+        self.stack.gfx.gl().picture_is_live(self.picture_is_live());
         self.step_prerender(now);
+        self.draw_undrawn(now);
+        self.end_rest(now);
         self.step_thumbnails();
         self.store_pictures();
         self.poll_generate();
@@ -4550,8 +4594,8 @@ impl Running {
         let gl = self.stack.gfx.gl();
         if !self
             .loading
-            .as_ref()
-            .is_some_and(|loading| loading.pending.ready(gl))
+            .as_mut()
+            .is_some_and(|loading| loading.pending.ready_to_draw(gl, self.stack.gfx.caps()))
         {
             // Asked for, so it is waited for; but the library behind it is not
             // kept waiting as well (D1164).
@@ -4972,6 +5016,8 @@ impl Running {
         // The operator's media, else the default preset's, else the
         // scene's own (D217, D223).
         session.choose_media(self.media_override.as_deref());
+        // It is drawn from the next frame on.
+        self.undrawn.drawn(&entry.dir);
         // The operator's output settings carry over (D207).
         if let Some(old) = self.stack.session.as_ref() {
             let taken = session.meta.carry_unchanged_from(&old.meta);
@@ -5345,7 +5391,7 @@ impl Running {
         self.stack.gfx.gl().link_in_background(false);
         match begun {
             Ok(mut pending) => {
-                if prerender::probe_sizes(self.output_shown() && self.stack.session.is_some()) {
+                if prerender::probe_sizes(self.picture_is_live()) {
                     pending.probe_sizes();
                 }
                 log::debug!(
@@ -5462,6 +5508,13 @@ impl Running {
             .map(|entry| entry.name.clone())
             .unwrap_or_default();
         let began = Instant::now();
+        // Its first draw waits for a moment with no show to hold where that
+        // is what it would do (D1178).
+        let first = if early.is_none() {
+            self.first_time(&dir, &pending)
+        } else {
+            FirstTime::Now
+        };
         let finished = match early {
             Some(error) => Err(error),
             None => pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps()),
@@ -5469,9 +5522,18 @@ impl Running {
         match finished {
             Ok(mut session) => {
                 let finished_ms = began.elapsed().as_secs_f64() * 1000.0;
-                session.prime_background(&mut self.audio, self.start_time);
+                if first == FirstTime::Now {
+                    session.prime_background(&mut self.audio, self.start_time);
+                } else {
+                    self.hold_first_draw(&dir, first);
+                    log::debug!("prerender: {name}: its first draw waits, {first:?} (D1178)");
+                }
                 let primed_ms = began.elapsed().as_secs_f64() * 1000.0;
-                session.player.release_targets();
+                if first == FirstTime::Now {
+                    // One that waits keeps its one-texel targets (D1119) for
+                    // that draw.
+                    session.player.release_targets();
+                }
                 let released_ms = began.elapsed().as_secs_f64() * 1000.0;
                 // What the GPU still had to do for the prime, when asked.
                 let gpu = prerender::prime_finish().then(|| {
@@ -5505,6 +5567,71 @@ impl Running {
         self.prep_end(Job::Prerender, &name);
         self.prerender_next = prerender::next_step(began, Instant::now());
         self.note_prerender_step();
+    }
+
+    /// Whether there is a picture that a stall would hold: a scene playing on
+    /// a shown output, or going out over Spout or NDI from a hidden one.
+    fn picture_is_live(&self) -> bool {
+        self.stack.session.is_some() && (self.output_shown() || self.share.active())
+    }
+
+    /// [`prerender::first_time`] for `pending`, the scene in `dir`, whose
+    /// programs are taken.
+    fn first_time(&self, dir: &Path, pending: &session::PendingSession) -> FirstTime {
+        let gl = self.stack.gfx.gl();
+        prerender::first_time(
+            gl.first_draw(),
+            pending.made_new() || self.undrawn.holds(dir),
+            self.picture_is_live(),
+            pending.build_time().unwrap_or_default(),
+        )
+    }
+
+    /// The scene in `dir` waits for its first draw as `first` says.
+    fn hold_first_draw(&mut self, dir: &Path, first: FirstTime) {
+        let at = match first {
+            FirstTime::Settled(settle) => Instant::now().checked_add(settle),
+            FirstTime::Now | FirstTime::Quiet => None,
+        };
+        self.undrawn.hold(dir, at);
+    }
+
+    /// Makes the first draws that waited, one a turn: those that have settled
+    /// behind the show, and the others once no picture is live (D1178).
+    fn draw_undrawn(&mut self, now: Instant) {
+        let live = self.picture_is_live();
+        if self.stack.show.is_some()
+            || self.pending_load.is_some()
+            || self.loading.is_some()
+            || (!live && (now < self.prerender_next || self.stack.prerendering.is_some()))
+            || self.rebuild.is_some()
+            || self.screenshot.is_some()
+        {
+            return;
+        }
+        let Some(dir) = self.undrawn.take_next(now, live) else {
+            return;
+        };
+        let stamp = prerender::stamp(&dir);
+        let Some(mut session) = self.stack.prerendered.take(&dir, stamp) else {
+            // Shown meanwhile, or changed: its load draws it.
+            return;
+        };
+        if !self.make_current(Surface::Output) {
+            return;
+        }
+        let name = session.name.clone();
+        self.prep_begin(Job::Prerender, &name);
+        session.prime_background(&mut self.audio, self.start_time);
+        session.player.release_targets();
+        log::debug!("prerender: {name}: its first draw is made (D1178)");
+        if let Some(stamp) = stamp {
+            self.stack.prerendered.park(dir, session, stamp);
+        }
+        self.prep_end(Job::Prerender, &name);
+        if !live {
+            self.prerender_next = prerender::next_step(now, Instant::now());
+        }
     }
 
     /// Lets go of the scene being prerendered when the driver has gone two
@@ -5707,8 +5834,10 @@ impl Running {
             return;
         }
         let size = self.preview_size();
+        // The one being built was for an earlier click: the last one wins.
+        self.cancel_preview_loading();
         self.prep_begin(Job::Load, &entry.name);
-        let loaded = Session::load(
+        let begun = Session::begin(
             self.stack.gfx.gl(),
             self.stack.gfx.caps(),
             &entry.dir,
@@ -5717,8 +5846,72 @@ impl Running {
             self.start_time,
             &mut self.audio,
         );
-        self.prep_end(Job::Load, &entry.name);
-        match loaded {
+        match begun {
+            Ok(pending) => {
+                self.stack.preview_loading = Some(PreviewLoading { index, pending });
+                self.poll_preview_loading();
+            }
+            Err(error) => {
+                self.prep_end(Job::Load, &entry.name);
+                self.preview_failed(index, &entry, &error);
+            }
+        }
+    }
+
+    /// Lets go of a preview that is still being built.
+    fn cancel_preview_loading(&mut self) {
+        if let Some(loading) = self.stack.preview_loading.take() {
+            let name = loading.pending.name().to_string();
+            drop(loading);
+            self.prep_end(Job::Load, &name);
+        }
+    }
+
+    /// Puts the scene being built for the preview in its place once the
+    /// driver, or the link helper, is done with it: the show and the preview
+    /// there was go on until then (D1178).
+    fn poll_preview_loading(&mut self) {
+        if self.stack.preview_loading.is_none() || !self.make_current(Surface::Control) {
+            return;
+        }
+        let gl = self.stack.gfx.gl();
+        let caps = self.stack.gfx.caps();
+        let live = self.output_shown() && self.stack.session.is_some();
+        let blocking = !gl.links_off_thread();
+        let Some(PreviewLoading { pending, .. }) = self.stack.preview_loading.as_mut() else {
+            return;
+        };
+        if !blocking && !pending.ready_to_draw(gl, caps) {
+            return;
+        }
+        let built = if pending.stage_pictures(gl) {
+            let budget = if live {
+                behind::LIVE_BUILD
+            } else {
+                behind::IDLE_STEP
+            };
+            pending.advance(gl, caps, budget)
+        } else {
+            Ok(false)
+        };
+        if matches!(built, Ok(false)) {
+            return;
+        }
+        let Some(PreviewLoading { index, pending }) = self.stack.preview_loading.take() else {
+            return;
+        };
+        let name = pending.name().to_string();
+        let found = pending_entry(&self.library.entries, index, pending.dir());
+        let finished = match built {
+            Ok(_) => pending.finish(gl, caps),
+            Err(error) => Err(session::LoadError::from(error)),
+        };
+        self.prep_end(Job::Load, &name);
+        // Found by folder: a rescan meanwhile may have moved it.
+        let Some((index, entry)) = found else {
+            return;
+        };
+        match finished {
             Ok(mut session) => {
                 // What it will show on air, decoded while it is staged, so
                 // a move of the fader brings no picture in late (D1157).
@@ -5727,22 +5920,33 @@ impl Running {
                 self.deck.reset();
                 self.deck_sized = false;
                 self.deck_drawn = false;
-                self.stack.preview = Some(session);
+                let [width, height] = session.player.requested_size();
+                if let Some(old) = self.stack.preview.replace(session) {
+                    self.rest(old);
+                }
                 self.preview_index = Some(index);
                 self.preview_clock = Instant::now();
                 self.set_health(index, Health::Ready);
-                log::info!("Previewing {} ({}x{})", entry.name, size[0], size[1]);
+                log::info!("Previewing {} ({width}x{height})", entry.name);
             }
-            Err(error) => {
-                failure::report(failures::scene_load(
-                    &entry.name,
-                    &entry.dir,
-                    &error,
-                    self.stack.session.is_some(),
-                ));
-                self.scene_failed(index, &entry.name, &error.to_string());
-            }
+            Err(error) => self.preview_failed(index, &entry, &error),
         }
+    }
+
+    /// The scene asked for as a preview does not load.
+    fn preview_failed(
+        &mut self,
+        index: usize,
+        entry: &crate::library::Entry,
+        error: &session::LoadError,
+    ) {
+        failure::report(failures::scene_load(
+            &entry.name,
+            &entry.dir,
+            error,
+            self.stack.session.is_some(),
+        ));
+        self.scene_failed(index, &entry.name, &error.to_string());
     }
 
     /// The size the staged scene renders at while it is only shown in the
@@ -5756,7 +5960,10 @@ impl Running {
 
     /// Throws the preview away.
     fn close_preview(&mut self) {
-        self.stack.preview = None;
+        self.cancel_preview_loading();
+        if let Some(old) = self.stack.preview.take() {
+            self.rest(old);
+        }
         self.preview_index = None;
         self.controls_staged = false;
         self.deck.reset();
@@ -7627,6 +7834,7 @@ impl Running {
         if self.culprits.prepare_stopped() && self.thumbnails.is_busy() {
             // Preparing has reset the driver too often this run (D1060).
             self.thumbnails.cancel();
+            self.stack.thumbnails_settling.clear();
             return;
         }
         if !self.thumbnails.is_busy()
@@ -7681,7 +7889,6 @@ impl Running {
                 }
                 return;
             }
-            self.thumbnail_waiting = false;
             if self.culprits.one_at_a_time()
                 && self.preparing.busy(self.output_frames, Instant::now())
             {
@@ -7753,8 +7960,16 @@ impl Running {
                 rendering.run.done,
                 spent.as_secs_f64() * 1000.0
             );
+            let asked = Instant::now();
             self.shoot_thumbnail(&rendering.session);
-            return self.end_rendering(rendering);
+            let shot = asked.elapsed();
+            self.end_rendering(rendering);
+            log::debug!(
+                "thumbnail: {name}: its picture was asked for in {:.1} ms, and the scene let go of in {:.1} ms",
+                shot.as_secs_f64() * 1000.0,
+                asked.elapsed().saturating_sub(shot).as_secs_f64() * 1000.0
+            );
+            return;
         }
         let perf = &self.stack.perf;
         let budget = behind::step_budget(live.is_some(), perf.budget_ms(), perf.gpu_ms());
@@ -7786,9 +8001,47 @@ impl Running {
     /// A thumbnail's scene goes, picture or not.
     fn end_rendering(&mut self, rendering: Rendering) {
         let name = rendering.session.name.clone();
-        drop(rendering);
+        self.rest(rendering.session);
         self.prep_end(Job::Thumbnail, &name);
         self.thumbnails.finish();
+    }
+
+    /// Lets go of a scene that may have been drawn for the first time a moment
+    /// ago. On a driver that goes on with its programs by itself they are kept
+    /// for [`prerender::SETTLE`] first: deleting one it is not done with may
+    /// wait for it (D1178).
+    fn rest(&mut self, mut session: Session) {
+        if self.stack.gfx.gl().first_draw() == FirstDraw::Settles && self.picture_is_live() {
+            session.player.release_targets();
+            self.stack
+                .resting
+                .push((session, Instant::now() + prerender::SETTLE));
+        }
+    }
+
+    /// Lets one scene a turn go that has rested, or that nobody's picture
+    /// waits for any more.
+    fn end_rest(&mut self, now: Instant) {
+        let live = self.picture_is_live();
+        let Some(at) = self
+            .stack
+            .resting
+            .iter()
+            .position(|(_, until)| !live || *until <= now)
+        else {
+            return;
+        };
+        if !self.make_current(Surface::Output) {
+            return;
+        }
+        let (session, _) = self.stack.resting.remove(at);
+        let name = session.name.clone();
+        let began = Instant::now();
+        drop(session);
+        log::debug!(
+            "{name}: let go of after its rest in {:.1} ms (D1178)",
+            began.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     /// Loads the next queued scene at the thumbnail's size, to be rendered
@@ -7797,9 +8050,45 @@ impl Running {
     /// shaders are handed over and [`Self::poll_thumbnail_loading`] takes
     /// it from there.
     fn start_thumbnail(&mut self) {
-        let Some(dir) = self.thumbnails.take_next() else {
+        let (now, picture) = (Instant::now(), self.picture_is_live());
+        let (settling, undrawn) = (&self.stack.thumbnails_settling, &self.undrawn);
+        let next = self.thumbnails.take_next_but(|dir| {
+            if !picture {
+                return false;
+            }
+            match settling
+                .iter()
+                .find(|held| held.loading.pending.dir() == dir)
+            {
+                Some(held) => now < held.until,
+                None => undrawn.holds(dir) || settling.len() >= thumbnails::SETTLING,
+            }
+        });
+        let Some(dir) = next else {
+            // Only scenes that have to wait are left.
+            if settling.is_empty() && !std::mem::replace(&mut self.thumbnail_waiting, true) {
+                log::info!(
+                    "thumbnail: waiting for the output to be hidden or idle: this graphics driver holds the picture while it finishes a scene it has not drawn before (D1178)"
+                );
+                self.say(
+                    Tone::Info,
+                    "The pictures of new scenes are made once the output is hidden: this graphics card would stop the show for them.",
+                );
+            }
             return;
         };
+        if let Some(at) = self
+            .stack
+            .thumbnails_settling
+            .iter()
+            .position(|held| held.loading.pending.dir() == dir)
+        {
+            let loading = self.stack.thumbnails_settling.remove(at).loading;
+            self.prep_begin(Job::Thumbnail, &loading.name);
+            self.stack.thumbnail_loading = Some(loading);
+            return;
+        }
+        self.thumbnail_waiting = false;
         let Some(name) = self
             .library
             .entries
@@ -7869,6 +8158,7 @@ impl Running {
                     name,
                     sound,
                     made: SliceTimer::new(self.stack.gfx.gl(), self.stack.gfx.caps()),
+                    settled: false,
                 });
             }
             Err(error) => {
@@ -7879,10 +8169,35 @@ impl Running {
         }
     }
 
+    /// The scene being built for its thumbnail waits for its first draw, and
+    /// the next one goes on: with its programs while the driver finishes
+    /// them, or from the start again in a quiet moment (D1178).
+    fn hold_thumbnail(&mut self, first: FirstTime) {
+        let Some(loading) = self.stack.thumbnail_loading.take() else {
+            return;
+        };
+        let name = loading.name.clone();
+        log::debug!("thumbnail: {name}: its first draw waits, {first:?} (D1178)");
+        match first {
+            FirstTime::Settled(settle) => self.stack.thumbnails_settling.push(Settling {
+                loading,
+                until: Instant::now() + settle,
+            }),
+            FirstTime::Now | FirstTime::Quiet => {
+                let dir = loading.pending.dir().to_path_buf();
+                drop(loading);
+                self.hold_first_draw(&dir, first);
+            }
+        }
+        self.prep_end(Job::Thumbnail, &name);
+        self.thumbnails.postpone();
+    }
+
     /// Builds the thumbnail's scene, a few milliseconds a frame: its programs
     /// handed over, then polled until the driver is done with them, then its
     /// pictures, programs and targets (D1117, D1123).
     fn poll_thumbnail_loading(&mut self) {
+        let picture = self.picture_is_live();
         let live = self.live_frame().is_some();
         let budget = if live {
             behind::LIVE_BUILD
@@ -7890,7 +8205,12 @@ impl Running {
             behind::IDLE_STEP
         };
         let gl = self.stack.gfx.gl();
-        let Some(ThumbnailLoading { pending, made, .. }) = self.stack.thumbnail_loading.as_mut()
+        let Some(ThumbnailLoading {
+            pending,
+            made,
+            settled,
+            ..
+        }) = self.stack.thumbnail_loading.as_mut()
         else {
             return;
         };
@@ -7904,6 +8224,28 @@ impl Running {
         gl.link_in_background(true);
         let resolved = pending.resolve(gl, budget);
         gl.link_in_background(false);
+        let mut resolved = resolved;
+        if matches!(resolved, Ok(true)) && pending.ready(gl) && !*settled {
+            // Waited for from the moment the last program is taken and not
+            // from its link: the T480's ANGLE goes on only then (D1178).
+            match pending.take_programs(gl, self.stack.gfx.caps(), budget) {
+                Ok(None) => return,
+                Ok(Some(took)) => {
+                    *settled = true;
+                    let first = prerender::first_time(
+                        gl.first_draw(),
+                        pending.made_new() || self.undrawn.holds(pending.dir()),
+                        picture,
+                        took,
+                    );
+                    if first != FirstTime::Now {
+                        self.hold_thumbnail(first);
+                        return;
+                    }
+                }
+                Err(error) => resolved = Err(error),
+            }
+        }
         let built = match resolved {
             Err(error) => Err(error),
             Ok(true) if pending.ready(gl) => {
@@ -11029,6 +11371,7 @@ impl Running {
             self.apply(&mut actions);
             // A load the driver was compiling may be ready now (D555).
             self.poll_loading();
+            self.poll_preview_loading();
             self.poll_preparation();
             // Now that "preparing" has been on screen, start the load. Where
             // the driver compiles in the background it finishes in a later
@@ -11393,13 +11736,13 @@ fn enable_program_cache(gfx: &WindowedContext) {
     }
 }
 
-/// The executable to start as the link helper, when this run uses one: the
-/// driver links on the calling thread, `STROBE_NO_LINK_HELPER` is not set and
-/// this process knows its own path. It decides the program cache's keys too
+/// The executable to start as the link helper, when this run uses one: not
+/// on ANGLE with background compiles, where it only costs (D1178),
+/// `STROBE_NO_LINK_HELPER` is not set and this process knows its own path. It decides the program cache's keys too
 /// (D1058), so it must give the same answer when asked before the cache is
 /// opened and after.
 fn link_helper_exe(gfx: &WindowedContext) -> Option<PathBuf> {
-    if gfx.gl().compiles_in_parallel() {
+    if gfx.gl().first_draw() == FirstDraw::Settles {
         return None;
     }
     if std::env::var_os("STROBE_NO_LINK_HELPER").is_some() {
@@ -11417,12 +11760,14 @@ fn link_helper_exe(gfx: &WindowedContext) -> Option<PathBuf> {
     }
 }
 
-/// Starts the link helper (G-15, D996) on a driver that links on the calling
-/// thread and keeps program binaries: a child process of this executable
-/// that links scene programs on a context of its own and stores their
-/// binaries in the program cache, so the output and the control window keep
-/// drawing while a scene builds. A driver with background compiles (D555)
-/// needs none, and a cache that is off leaves nowhere to put the binaries.
+/// Starts the link helper (G-15, D996) on a driver that keeps program
+/// binaries: a child process of this executable that links scene programs on
+/// a context of its own and stores their binaries in the program cache, so
+/// the output and the control window keep drawing while a scene builds. On a
+/// native driver that compiles in the background (D555) it prepares only the
+/// library, and also makes each program's first draw, which is where such a
+/// driver may finish it (D1178). None on ANGLE, which finishes by itself. A
+/// cache that is off leaves nowhere to put the binaries.
 /// The helper starts on its first job. `STROBE_NO_LINK_HELPER=1` turns it
 /// off, and the binaries this context makes are stored as before.
 fn start_link_helper(gfx: &WindowedContext) {
@@ -11443,15 +11788,30 @@ fn start_link_helper(gfx: &WindowedContext) {
         Backend::Angle => "angle",
     };
     let dialect = format!("{:?}", gfx.caps().dialect);
-    let host = crate::link_helper::Host::new(
+    let host = crate::link_helper::Host::with_limits(
         crate::link_helper::process_connector(exe, backend, dir),
         crate::link_helper::identity(&gl.driver_identity(), &dialect),
+        crate::link_helper::Limits {
+            // Where it takes every link (D1056) the next one must not wait
+            // for it to start.
+            idle: (gl.first_draw() != FirstDraw::Ready).then_some(crate::link_helper::IDLE),
+            ..crate::link_helper::Limits::default()
+        },
     );
-    // A binary this presenting context made is not kept on such a driver
-    // (D996), whether or not the helper turns out to work.
-    gl.set_helper_mode(true);
+    let library_only = gl.first_draw() == FirstDraw::OwnProcess;
+    // A binary this presenting context made is not kept where the helper
+    // makes them all (D996), whether or not it turns out to work.
+    gl.set_helper_mode(!library_only);
+    gl.helper_for_library_only(library_only);
     gl.attach_link_helper(std::rc::Rc::new(host));
-    log::info!("link helper: scene programs link in a helper process (G-15)");
+    log::info!(
+        "link helper: {} link in a helper process (G-15, D1178)",
+        if library_only {
+            "the programs of scenes prepared ahead"
+        } else {
+            "scene programs"
+        }
+    );
 }
 
 /// What became of `--playlist` at launch.

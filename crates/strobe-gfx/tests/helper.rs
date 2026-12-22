@@ -12,10 +12,10 @@
 //! Link helper tests on headless GL (Mesa llvmpipe on CI, skipped where
 //! there is no context unless `STROBE_REQUIRE_HEADLESS_GL` is set).
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
-use strobe_gfx::gl::Gl;
+use strobe_gfx::gl::{FirstDraw, Format, Gl};
 use strobe_gfx::helper::{self, Answer, LinkHelper, Reply, Request, Ticket};
 use strobe_gfx::{
     Api, Blend, Caps, Compositor, FrameInputs, Headless, Mouse, Options, ScenePlayer,
@@ -114,11 +114,15 @@ impl ThreadHelper {
             // The test stopped waiting if this fails.
             let _ = ready.send(true);
             while let Ok((request, reply)) = inbox.recv() {
-                let answer =
-                    match gl.link_for_cache(&request.key, &request.vertex, &request.fragment) {
-                        Ok(()) => Answer::Stored,
-                        Err(_) => Answer::Failed,
-                    };
+                let answer = match gl.link_for_cache(
+                    &request.key,
+                    &request.vertex,
+                    &request.fragment,
+                    request.first_draw,
+                ) {
+                    Ok(()) => Answer::Stored,
+                    Err(_) => Answer::Failed,
+                };
                 reply.send(answer);
             }
         });
@@ -645,6 +649,216 @@ fn the_librarys_preparation_never_builds_on_the_frame_thread_when_the_helper_giv
                 "{api:?}/{answer:?}: nothing was compiled or linked on the frame thread"
             );
         }
+    }
+    Ok(())
+}
+
+/// A helper that keeps what each request says it draws into, and fails it.
+#[derive(Default)]
+struct Asked(std::cell::RefCell<Vec<Option<Format>>>);
+
+impl LinkHelper for Asked {
+    fn submit(&self, request: Request) -> Ticket {
+        self.0.borrow_mut().push(request.first_draw);
+        let (ticket, reply) = helper::ticket();
+        reply.send(Answer::Failed);
+        ticket
+    }
+}
+
+#[test]
+fn a_helper_is_told_what_each_program_draws_into_where_a_first_draw_finishes_it() -> Result<()> {
+    // D1178: only on a driver that compiles in the background, and in the
+    // format the pass has.
+    let mut scene = folder(
+        "vec4 renderMain() { return PASSINDEX == 0 ? vec4(0.5) : vec4(texture(a, _uv).rgb, 1.0); }",
+    )?;
+    scene.def = SceneDef::parse(
+        r#"{ "PASSES": [ {"TARGET": "a", "WIDTH": 8, "HEIGHT": 8, "FLOAT": true} ] }"#,
+        "first-draw",
+    )?;
+    for api in BOTH {
+        for blocking in [false, true] {
+            let Some(mut headless) = context(api)? else {
+                continue;
+            };
+            if blocking {
+                headless.gl_mut().force_blocking_compile();
+            }
+            let gl = headless.gl();
+            let caps = Caps::from_info(gl.info());
+            let dir = Scratch::new(&format!("asked-{api:?}-{blocking}"))?;
+            if !gl.enable_program_cache(dir.0.clone(), DIALECT) {
+                strobe_gfx::skip::note(format_args!("{api:?}: no program binaries here"));
+                continue;
+            }
+            let asked = std::rc::Rc::new(Asked::default());
+            gl.attach_link_helper(asked.clone());
+            let pending = strobe_gfx::ScenePlayer::begin(
+                gl,
+                &caps,
+                &scene,
+                [32, 18],
+                Options::default(),
+                &[],
+            )?;
+            assert!(
+                pending.made_new(),
+                "{api:?}: nothing of it was in the cache"
+            );
+            let expected = match gl.first_draw() {
+                FirstDraw::Ready | FirstDraw::Settles => vec![None, None],
+                FirstDraw::OwnProcess => vec![
+                    Some(caps.pass_format(true, Options::default().float_precision, false)),
+                    Some(Format::Rgba8),
+                ],
+            };
+            assert_eq!(*asked.0.borrow(), expected, "{api:?}, blocking {blocking}");
+            assert!(
+                !blocking || gl.first_draw() == FirstDraw::Ready,
+                "{api:?}: a driver that links on the calling thread is done then"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scene_asked_for_settles_behind_a_live_picture_and_binaries_load_one_a_call() -> Result<()> {
+    // D1178: ANGLE's driver goes on after the link without saying so. This
+    // context stands in for it where it compiles in the background.
+    let mut scene = folder(
+        "vec4 renderMain() { return PASSINDEX == 0 ? vec4(0.5) : vec4(texture(a, _uv).rgb, 1.0); }",
+    )?;
+    scene.def = SceneDef::parse(
+        r#"{ "PASSES": [ {"TARGET": "a", "WIDTH": 8, "HEIGHT": 8} ] }"#,
+        "settle",
+    )?;
+    let Some(headless) = context(Api::Gles30)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    if gl.first_draw() != FirstDraw::Settles {
+        strobe_gfx::skip::note(format_args!("this GLES context compiles in no background"));
+        return Ok(());
+    }
+    let caps = Caps::from_info(gl.info());
+    let dir = Scratch::new("settle")?;
+    if !gl.enable_program_cache(dir.0.clone(), DIALECT) {
+        strobe_gfx::skip::note(format_args!("no program binaries here"));
+        return Ok(());
+    }
+    let begin = |deferred: bool| {
+        ScenePlayer::begin_with(
+            gl,
+            &caps,
+            &scene,
+            [32, 18],
+            Options::default(),
+            &[],
+            strobe_gfx::Handover {
+                deferred,
+                ..Default::default()
+            },
+        )
+    };
+    gl.picture_is_live(true);
+    let began = std::time::Instant::now();
+    let mut pending = begin(false)?;
+    // The driver has all the time it needs to link; the settling is a fifth of
+    // what the build took, so it is a while even here.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut taken = None;
+    while !pending.ready_to_draw(gl, &caps) {
+        if taken.is_none() && pending.build_time().is_some() {
+            taken = Some(std::time::Instant::now());
+        }
+        anyhow::ensure!(began.elapsed().as_secs() < 60, "it never became ready");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // The settle begins after the last program of the scene was taken, however
+    // long ago it was linked.
+    let build = pending.build_time().context("a program was not taken")?;
+    let waited = taken.context("it did not wait once they were")?.elapsed();
+    assert!(
+        build.as_millis() >= 500,
+        "taken after that sleep: {build:?}"
+    );
+    assert!(
+        waited + std::time::Duration::from_millis(50) >= build / 5,
+        "{waited:?} after a build of {build:?}"
+    );
+    pending.finish(gl, &caps)?;
+
+    // Now both programs are in the cache: nothing is new, so nothing waits,
+    // and a budgeted build takes one of them a call.
+    let mut again = begin(true)?;
+    let long = Some(std::time::Duration::from_secs(60));
+    assert!(!again.resolve(gl, long)?, "one of the two");
+    assert!(again.resolve(gl, long)?, "then the other");
+    assert!(
+        !again.made_new() && again.ready_to_draw(gl, &caps),
+        "nothing to settle"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_helper_for_the_library_is_not_asked_for_what_somebody_waits_for() -> Result<()> {
+    for api in BOTH {
+        let dir = Scratch::new(&format!("library-only-{api:?}"))?;
+        let Some(headless) = main_context(api, &dir.0, std::rc::Rc::new(Asked::default()))? else {
+            continue;
+        };
+        let gl = headless.gl();
+        assert!(gl.has_link_helper(), "{api:?}: everything, as on the T480");
+        gl.helper_for_library_only(true);
+        assert!(!gl.has_link_helper(), "{api:?}: built here");
+        gl.link_in_background(true);
+        assert!(gl.has_link_helper(), "{api:?}: but the library goes to it");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_first_draw_shades_nothing_so_a_shader_that_never_ends_returns() -> Result<()> {
+    // D1178, and why D996 drew with nothing in the helper: a one-pixel draw
+    // of a shader whose uniforms were not set hung the GPU. RENDERSIZE is 0
+    // here, so a single fragment of this one would never end.
+    let shader = "vec4 renderMain() {\n\
+                      float x = 0.0;\n\
+                      while (x < 1.0) { x += RENDERSIZE.x * 0.001; }\n\
+                      return vec4(x);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let dir = Scratch::new(&format!("endless-{api:?}"))?;
+        if !gl.enable_program_cache(dir.0.clone(), DIALECT) {
+            strobe_gfx::skip::note(format_args!("{api:?}: no program binaries here"));
+            continue;
+        }
+        let scene = folder(shader)?;
+        let texts =
+            strobe_gfx::ScenePlayer::prepare_fragments(&scene, caps.dialect, &Options::default())
+                .ok_or_else(|| anyhow::anyhow!("no text"))?;
+        let vertex = strobe_scene::assemble::vertex(caps.dialect);
+        let cache = gl
+            .program_cache()
+            .ok_or_else(|| anyhow::anyhow!("no cache"))?;
+        for text in &texts {
+            let key = cache.key(&vertex, text);
+            for format in [Format::Rgba8, Format::Rgba16f] {
+                gl.link_for_cache(&key, &vertex, text, Some(format))
+                    .map_err(anyhow::Error::msg)?;
+            }
+            assert!(cache.load(&key).is_some(), "{api:?}: and it is stored");
+        }
+        assert!(!gl.scissor_enabled(), "{api:?}: nothing of it is left set");
+        assert_eq!(gl.error(), None, "{api:?}: no GL error");
     }
     Ok(())
 }

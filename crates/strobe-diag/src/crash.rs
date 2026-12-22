@@ -431,7 +431,35 @@ fn run_monitor(name: &str) {
         .unwrap_or_else(PoisonError::into_inner)
         .finish(&dir);
     if let Some(notice) = notice {
-        notify::notify(&notice);
+        tell(notice, NOTICE_PATIENCE);
+    }
+}
+
+/// How long the monitor waits for the notifier. The program it watched is
+/// gone and the report is written, so nothing may keep it: a monitor that
+/// waited for somebody to dismiss a box stayed for as long as nobody did,
+/// holding `strobe.exe` against an update (T480, D1178).
+const NOTICE_PATIENCE: Duration = Duration::from_secs(10);
+
+/// Hands `notice` to the notifier and returns once it has it, or after
+/// `patience` if it does not come back. The caller is about to end the
+/// process, and the notifier's thread with it.
+fn tell(notice: CrashNotice, patience: Duration) {
+    let (told, done) = mpsc::channel();
+    let telling = std::thread::Builder::new()
+        .name("strobe-monitor-notice".to_string())
+        .spawn(move || {
+            notify::notify(&notice);
+            // Nobody waits any more after the patience.
+            told.send(()).ok();
+        });
+    match telling {
+        Ok(_) => {
+            if done.recv_timeout(patience).is_err() {
+                write_stderr("strobe crash monitor: the notifier did not come back; leaving");
+            }
+        }
+        Err(error) => write_stderr(&format!("strobe crash monitor: no notice: {error}")),
     }
 }
 

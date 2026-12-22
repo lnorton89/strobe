@@ -329,15 +329,20 @@ fn is_running(pid: u32) -> bool {
                     .any(|word| word == pid.to_string())
             })
             .unwrap_or(false)
-    } else {
+    } else if cfg!(target_os = "linux") {
         Path::new(&format!("/proc/{pid}")).exists()
+    } else {
+        // macOS has no `/proc`; `ps` fails for a process that is gone.
+        Command::new("ps")
+            .args(["-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|output| output.status.success())
     }
 }
 
 /// An unattended run's monitor leaves once it has written the report: no
 /// process is left behind to pile up after each crash and lock the program
-/// file against an update. (A watched run's monitor stays while its notice
-/// box is up, on purpose.)
+/// file against an update.
 #[test]
 fn the_monitor_exits_after_a_crash_once_its_report_is_written() -> Result<()> {
     for mode in ["abort", "overflow"] {
@@ -367,6 +372,37 @@ fn the_monitor_exits_after_a_crash_once_its_report_is_written() -> Result<()> {
             "{mode}: the monitor was still running 8 s after the crash"
         );
     }
+    Ok(())
+}
+
+/// A watched run's monitor leaves too, though the notifier never comes back,
+/// as one that waits for a message box nobody clicks: on the T480 one stayed
+/// after a driver crash until it was ended by hand (D1178).
+#[test]
+fn a_notice_nobody_dismisses_does_not_keep_the_monitor() -> Result<()> {
+    let dir = scratch("monitor-notice");
+    let crashes = run_demo_with("overflow", &dir, &[("STROBE_DEMO_NOTIFY_HOLD_MS", "45000")])?;
+    let report = wait_for(&crashes, "txt");
+    let pid: u32 = fs::read_to_string(dir.join("monitor.pid"))?
+        .trim()
+        .parse()?;
+    let started = Instant::now();
+    while is_running(pid) && started.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let gone = !is_running(pid);
+    // A monitor that waited is gone too once the notifier is done, but says
+    // nothing.
+    let told = dir.join("notified").exists();
+    let trouble = fs::read_to_string(crashes.join("monitor.log")).unwrap_or_default();
+    fs::remove_dir_all(&dir).ok();
+    report?;
+    assert!(gone, "the monitor was still there after a minute");
+    assert!(told, "the notice was raised first");
+    assert!(
+        trouble.contains("did not come back"),
+        "it says why it left: {trouble}"
+    );
     Ok(())
 }
 

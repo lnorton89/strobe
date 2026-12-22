@@ -56,9 +56,10 @@ with a `timed out` row (D955).
 | `STROBE_GL_TRACE` | Records where the renderer binds, draws, clears, blits and reads: the framebuffer (0 is the window's) and viewport of each, once per distinct event, under the log target `gl_trace`, with a count summary (`strobe-bench` prints it at the end). `1` turns it on; a number caps the distinct events kept. The first time each viewport is set it is read back from the driver and a mismatch warns, which shows a driver clamping it. Off by default and free when off; for a machine that renders black (D296). `strobe-bench --probe` is the companion. |
 | `STROBE_GL_NO_PRIME=1` | Skip the once-per-context prime: the 16x16 draw every GL context makes when it is created, because AMD's WGL driver drops draws into targets over 16384 pixels until a context has drawn into a small one (D311). For checking whether a driver still needs it; expect black offscreen frames on the mini PC's Vega 3 with it set. `STROBE_LOG=strobe_gfx=debug` shows the prime's `GL prime: ... landed in N us` line. |
 | `STROBE_NO_PARALLEL_COMPILE=1` | Make the context report no `KHR_parallel_shader_compile`, as the T480's native driver does, so the path that links on the frame thread (D994) or in the link helper (D1056) can be measured on a driver that has the extension. |
+| `STROBE_NEW_SHADERS=1` | Make every scene's programs new to the graphics driver in this run (D1178). See "A truly cold run" below. |
 | `STROBE_PRIME_FINISH=1` | After each library scene's prime (the one-pixel first draw behind a show, D1097) wait for the GPU and log how long it needed: the `prerender: <scene>: the driver was done` line then ends `then the GPU needed N ms`, next to `prime N ms` (the frame thread's own time). For telling a driver's work at a program's first draw from the frame thread's. A diagnostic: the wait is itself a stall. |
 | `STROBE_BACKGROUND_LINKS=1` | Lift the gate (D994) whatever the driver and the helper: prepare the library (prerender, thumbnails) while a scene plays. With a working link helper the gate is lifted by itself (D1095), so this is for measuring a driver with no helper (`STROBE_NO_LINK_HELPER=1`) or a helper that has turned itself off. |
-| `STROBE_NO_LINK_HELPER=1` | Do not start the link helper (D1056): a driver without background compiles then links scenes on the frame thread and stores the binaries it makes, as before. The helper is only used on such a driver, with the program cache on. The log says `link helper:` once at start, and `logs/helper-link-helper-*.log` is its own log. |
+| `STROBE_NO_LINK_HELPER=1` | Do not start the link helper (D1056, D1178): a driver without background compiles then links scenes on the frame thread, a native one with them compiles as it does for a scene asked for, and nothing makes a program's first draw ahead. ANGLE with background compiles has no helper anyway. The helper runs with the program cache on. The log says `link helper:` once at start, and `logs/helper-link-helper-*.log` is its own log. |
 | `STROBE_FAULT` | Fault injection, to exercise context-loss recovery without a broken driver. See below. |
 | `STROBE_FINISH_AFTER_SWAP` | Whether the output waits (`glFinish`) for each swap to complete, so switching the context to the control window does not (D221). Unset: only after the control window has been seen waiting (NVIDIA, windowed output), and not while a fullscreen output covers it. `1`: always. `0`: never. |
 | `STROBE_NO_CRASH_MONITOR=1` | Do not start the crash monitor process or attach the native crash handler. Use it under a debugger. |
@@ -66,6 +67,25 @@ with a `timed out` row (D955).
 | `STROBE_REQUIRE_HEADLESS_GL=1` | Make the headless-GL tests fail instead of skip when no EGL device exists. CI's Linux job sets it. |
 | `STROBE_GLSL_PATH` | A path list of extra folders the scene `#include` search looks in, after the including file's folder and the scene folder and before Synesthesia's own `lib` and user `glsl` folders, when it is installed. |
 | `STROBE_DUMP_GLSL=<dir>` | Write each pass's assembled fragment shader to `<dir>` when a scene loads, as `<title>.<dialect>.pass<N>.frag` (dialect `glsl330`, `glsl410` or `es300`). Use it to compare what the desktop and ANGLE drivers are given. A failed write is a log warning. |
+
+### A truly cold run
+
+Two caches stand between a scene and a compile, and only one is Strobe's:
+
+| Cache | Where | Made cold by |
+|---|---|---|
+| Strobe's program binaries | `shader-cache` in the data folder | a new folder (`STROBE_DIAG_DIR`), or `STROBE_NO_PROGRAM_CACHE=1` |
+| The graphics driver's own | the driver's folder, shared by every run | programs it has not seen: `STROBE_NEW_SHADERS=1` |
+
+The driver keeps what it compiled for good, so a scene drawn once on a machine is never cold
+there again, whatever Strobe's cache holds. A run "with a cold cache" that only had a
+new data folder measured the driver's cache: D1132 missed stalls of up to 1.4 s that way
+(D1178). `STROBE_NEW_SHADERS=1` adds a constant to every scene's colour, too small to see
+and different in each run, so every program is new to both. Never delete the driver's folder
+for a measurement: it is shared by every program on the machine.
+
+A measurement of a first start needs `STROBE_NEW_SHADERS=1`. One of a second start needs the
+same programs twice, so run without it.
 
 ### A frozen frame loop, and an exit with no report
 

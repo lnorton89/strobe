@@ -35,6 +35,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+use strobe_gfx::gl::FirstDraw;
 
 /// What a scene folder holds, enough to tell that it changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +170,75 @@ impl<T> Prerender<T> {
     /// Scenes in the last plan.
     pub fn total(&self) -> usize {
         self.total
+    }
+}
+
+/// When a scene may be drawn for the first time (D1178).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstTime {
+    /// Now: the driver is done with it, or there is no picture to hold.
+    Now,
+    /// After this long, which the driver takes to finish it by itself.
+    Settled(Duration),
+    /// Once no picture is live.
+    Quiet,
+}
+
+/// The least a scene prepared behind a show is left to settle. The longest
+/// a driver was seen to need is 0.9 s, but it has the programs of the scenes
+/// before it to finish too.
+pub const SETTLE: Duration = Duration::from_secs(5);
+
+/// When a scene with a program that is `new` to this machine may be drawn,
+/// with a picture `live` that a stall would hold, after a build of `took`.
+///
+/// ANGLE's driver finishes a program by itself after the link and says
+/// nothing ([`FirstDraw::Settles`]), so it gets as long again as the build
+/// took. One that finishes it at the draw ([`FirstDraw::OwnProcess`]) holds
+/// every frame of the show for it, up to 1.4 s on an RX 580.
+pub fn first_time(first_draw: FirstDraw, new: bool, live: bool, took: Duration) -> FirstTime {
+    if !(new && live) {
+        return FirstTime::Now;
+    }
+    match first_draw {
+        FirstDraw::Ready => FirstTime::Now,
+        FirstDraw::Settles => FirstTime::Settled(took.max(SETTLE)),
+        FirstDraw::OwnProcess => FirstTime::Quiet,
+    }
+}
+
+/// The scenes prepared in this run with a program that was new to the
+/// machine and that this process has not drawn yet, each with the moment it
+/// has settled, or `None` when it waits for a quiet one (D1178).
+#[derive(Debug, Default)]
+pub struct Undrawn(std::collections::BTreeMap<PathBuf, Option<Instant>>);
+
+impl Undrawn {
+    /// `dir`'s scene waits for its first draw, until `at` or a quiet moment.
+    pub fn hold(&mut self, dir: &Path, at: Option<Instant>) {
+        self.0.insert(dir.to_path_buf(), at);
+    }
+
+    /// `dir`'s scene is drawn.
+    pub fn drawn(&mut self, dir: &Path) {
+        self.0.remove(dir);
+    }
+
+    /// Whether `dir`'s scene waits.
+    pub fn holds(&self, dir: &Path) -> bool {
+        self.0.contains_key(dir)
+    }
+
+    /// The next to draw at `now`, no longer waiting: any with no picture
+    /// `live`, else one that has settled.
+    pub fn take_next(&mut self, now: Instant, live: bool) -> Option<PathBuf> {
+        let dir = self
+            .0
+            .iter()
+            .find(|(_, at)| !live || at.is_some_and(|at| at <= now))
+            .map(|(dir, _)| dir.clone())?;
+        self.0.remove(&dir);
+        Some(dir)
     }
 }
 
@@ -336,6 +406,73 @@ pub fn next_step(began: Instant, ended: Instant) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_new_to_the_machine_is_not_drawn_at_once_behind_a_show() -> anyhow::Result<()> {
+        use FirstDraw::{OwnProcess, Ready, Settles};
+        let secs = Duration::from_secs;
+        assert_eq!(
+            first_time(OwnProcess, true, true, secs(1)),
+            FirstTime::Quiet,
+            "it would hold the show whenever it comes"
+        );
+        assert_eq!(
+            first_time(Settles, true, true, secs(1)),
+            FirstTime::Settled(SETTLE),
+            "the driver gets a while"
+        );
+        assert_eq!(
+            first_time(Settles, true, true, secs(9)),
+            FirstTime::Settled(secs(9)),
+            "and longer for a long build"
+        );
+        assert_eq!(
+            first_time(Ready, true, true, secs(1)),
+            FirstTime::Now,
+            "done with the link"
+        );
+        for driver in [OwnProcess, Settles, Ready] {
+            for (new, live) in [(true, false), (false, true), (false, false)] {
+                assert_eq!(
+                    first_time(driver, new, live, secs(1)),
+                    FirstTime::Now,
+                    "{driver:?}: nothing to hold, or the driver has it"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_scene_is_drawn_when_it_has_settled_or_no_picture_is_live() -> anyhow::Result<()> {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(5);
+        let (a, b) = (Path::new("a"), Path::new("b"));
+        let mut undrawn = Undrawn::default();
+        undrawn.hold(a, None);
+        undrawn.hold(b, Some(later));
+        assert_eq!(undrawn.take_next(now, true), None, "neither yet");
+        assert_eq!(
+            undrawn.take_next(later, true),
+            Some(b.to_path_buf()),
+            "settled"
+        );
+        assert_eq!(
+            undrawn.take_next(later, true),
+            None,
+            "the other never, live"
+        );
+        assert!(undrawn.holds(a) && !undrawn.holds(b), "one waits on");
+        assert_eq!(
+            undrawn.take_next(now, false),
+            Some(a.to_path_buf()),
+            "quiet now"
+        );
+        undrawn.hold(b, None);
+        undrawn.drawn(b);
+        assert_eq!(undrawn.take_next(now, false), None, "shown meanwhile");
+        Ok(())
+    }
     use anyhow::Result;
 
     /// The blocking prerender (`prerender_one`) holds the frame thread for a

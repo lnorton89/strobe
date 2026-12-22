@@ -806,7 +806,7 @@ fn prepare_eyes(gpu: &mut VrGpu, live: &Session, gl: &Gl, caps: &Caps, size: [i3
     }
     // The old players go before the new ones are finished.
     gpu.eyes = None;
-    let building = match gpu.building.take() {
+    let mut building = match gpu.building.take() {
         Some(building) if building.dir == live.dir && building.size == size => building,
         stale => {
             drop(stale);
@@ -836,7 +836,11 @@ fn prepare_eyes(gpu: &mut VrGpu, live: &Session, gl: &Gl, caps: &Caps, size: [i3
             }
         }
     };
-    if !building.players.iter().all(|pending| pending.ready(gl)) {
+    if !building
+        .players
+        .iter_mut()
+        .all(|pending| pending.ready_to_draw(gl, caps))
+    {
         gpu.building = Some(building);
         return;
     }
