@@ -354,6 +354,35 @@ fn a_device_that_fails_the_moment_it_opens_is_not_a_reopen_loop() -> Result<()> 
 }
 
 #[test]
+fn a_device_that_keeps_failing_as_it_opens_is_not_called_live() -> Result<()> {
+    let bus = Bus::new(Card {
+        fails_on_open: true,
+        ..plugged()
+    });
+    let capture = start(&bus)?;
+    // Three tries are over within half a second; from then every look, in
+    // the pauses between tries too, finds it said.
+    std::thread::sleep(Duration::from_millis(1200));
+    for _ in 0..40 {
+        let state = capture.state();
+        assert_ne!(
+            state,
+            CaptureState::Running,
+            "nothing is heard from it, so it is not live"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let said = capture.status().last_error.unwrap_or_default();
+    assert!(said.contains("fails as soon as"), "and it says why: {said}");
+    // It stops failing: once a stream has lasted, it is live again.
+    bus.with(|card| card.fails_on_open = false);
+    wait_until(Duration::from_secs(15), "the device is live again", || {
+        capture.state() == CaptureState::Running && capture.status().last_error.is_none()
+    })?;
+    Ok(())
+}
+
+#[test]
 fn choosing_another_device_while_none_is_open_opens_it_without_a_restart() -> Result<()> {
     let bus = Bus::new(Card {
         only: Some("usb-2".to_owned()),
