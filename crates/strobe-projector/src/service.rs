@@ -99,6 +99,8 @@ pub struct Service {
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// What the page answers with, to close it the moment it is stopped.
+    shared: Arc<Shared>,
 }
 
 impl Service {
@@ -124,6 +126,7 @@ impl Service {
         let thread = {
             let state = Arc::clone(&state);
             let stop = Arc::clone(&stop);
+            let shared = Arc::clone(&shared);
             thread::Builder::new()
                 .name("projector-service".into())
                 .spawn(move || supervise(&shared, resolve, local, &state, &stop))
@@ -142,6 +145,7 @@ impl Service {
             state,
             stop,
             thread,
+            shared,
         }
     }
 
@@ -158,6 +162,9 @@ impl Service {
     /// window's thread. The supervisor closes the page as soon as it
     /// notices; [`Service::shutdown`] waits for that.
     pub fn stop(&mut self) {
+        // First: the listener may stay up for as long as an address lookup
+        // takes, and must answer nothing in that time (D1199).
+        self.shared.close();
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
@@ -446,6 +453,7 @@ mod tests {
             config: Arc::new(RwLock::new(config)),
             audit: Audit::none(),
             timing: Timing::default(),
+            closed: Arc::default(),
         })
     }
 
@@ -506,6 +514,38 @@ mod tests {
             .clone();
         assert_eq!(password, second.api.password, "kept");
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_service_answers_nothing_whatever_its_listener_is_doing() -> Result<()> {
+        // The supervisor is held in a lookup, as it is for up to 40 s when
+        // `tailscale` or PowerShell hangs; a listener it had started before
+        // would still be accepting.
+        static HOLD: AtomicBool = AtomicBool::new(true);
+        fn resolve(_: &Config) -> (Option<Ipv4Addr>, Kind) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while HOLD.load(Ordering::Acquire) && Instant::now() < end {
+                thread::sleep(Duration::from_millis(5));
+            }
+            (None, Kind::Wifi)
+        }
+        let shared = shared("stage-left");
+        let mut service = Service::start_with(Arc::clone(&shared), resolve);
+        let head = crate::server::http::read_head(
+            &mut "GET /api/units HTTP/1.1\r\nAuthorization: Bearer stage-left\r\n\r\n".as_bytes(),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let peer = std::net::IpAddr::V4(Ipv4Addr::new(203, 0, 113, 81));
+        let before = crate::server::handle(&head, peer, &shared).status;
+        service.stop();
+        let state = service.state();
+        let after = crate::server::handle(&head, peer, &shared).status;
+        HOLD.store(false, Ordering::Release);
+        assert_eq!(before, 200, "it answered while it was on");
+        assert_eq!(state, State::Stopped, "it says Off at once");
+        assert_eq!(after, 503, "and from then it takes nothing");
         Ok(())
     }
 

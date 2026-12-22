@@ -434,6 +434,7 @@ impl Projectors {
                 config: Arc::clone(&self.config),
                 audit: self.audit.clone(),
                 timing: self.timing,
+                closed: Arc::default(),
             });
             self.service = Some(Service::start(shared));
         }

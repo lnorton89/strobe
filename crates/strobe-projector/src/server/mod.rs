@@ -119,9 +119,26 @@ pub struct Shared {
     pub audit: Audit,
     /// The power sequence's timings.
     pub timing: Timing,
+    /// The page was switched off ([`Self::close`]).
+    pub closed: Arc<AtomicBool>,
 }
 
 impl Shared {
+    /// Switches the page off for good: from now every request is refused,
+    /// and a power command still waiting out a cool-down is not sent. The
+    /// listener closes when its supervisor gets to it, which can be many
+    /// seconds later if it is in the middle of an address lookup; what the
+    /// operator was told is "Off", so nothing is taken from this moment
+    /// (D1199).
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Self::close`] was called.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
     /// A copy of the configuration as it is now.
     pub fn config(&self) -> Config {
         self.config
@@ -134,7 +151,10 @@ impl Shared {
     fn units(&self, config: &Config, target: &str) -> Result<Vec<Unit>, config::ConfigError> {
         Ok(unit::units_for(config, target)?
             .into_iter()
-            .map(|unit| unit.with_timing(self.timing))
+            .map(|unit| {
+                unit.with_timing(self.timing)
+                    .with_cancel(Arc::clone(&self.closed))
+            })
             .collect())
     }
 }
@@ -244,6 +264,9 @@ fn status_route(path: &str) -> Option<&str> {
 /// The reply to `head` from `peer`. Power and status block while the
 /// projectors answer.
 pub fn handle(head: &Head, peer: IpAddr, shared: &Shared) -> Reply {
+    if shared.is_closed() {
+        return Reply::json(503, &json!({"error": "the projector page is switched off"}));
+    }
     let source = peer.to_string();
     let path = head.path();
     let config = shared.config();
@@ -540,6 +563,7 @@ mod tests {
             config: Arc::new(RwLock::new(config)),
             audit: Audit::none(),
             timing: Timing::default(),
+            closed: Arc::default(),
         }
     }
 
@@ -626,6 +650,24 @@ mod tests {
             "every wait the page names is {promise}"
         );
         assert!(PAGE.contains(&promise), "and it names one");
+    }
+
+    #[test]
+    fn a_page_that_was_switched_off_takes_nothing_more() -> Result<()> {
+        let peer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 80));
+        let shared = shared();
+        let power = format!("POST /api/power/sony/on HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}");
+        let units = format!("GET /api/units HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}");
+        assert_eq!(request_from(peer, &units, &shared)?.status, 200, "open");
+        shared.close();
+        for text in [&power, &units, &"GET / HTTP/1.1".to_string()] {
+            assert_eq!(
+                request_from(peer, text, &shared)?.status,
+                503,
+                "refused, with the right password too: {text}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
