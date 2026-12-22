@@ -112,3 +112,5 @@ IDs given here; a gap with no ID is by design, with its decision named.
   design (D573).
 - Alpha is carried in the frame and in BGRA, but nothing produces a
   non-opaque picture yet, by design until an output reads it (D248).
+- With a frame-rate cap, a blackout reaches an NDI receiver two of the sender's
+  frames late (backlog M-13).

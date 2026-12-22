@@ -45,6 +45,29 @@ which backend proved a claim.
 
 ### In flight
 
+- **In test on the T480, not merged (2026-12-22).** A real GPU hang in the
+  playing scene with the output hidden stops the show there with no error
+  (#399, backlog R-07): #403 is the fix, and #409, on top of it, blames a scene
+  that hangs while it fades out. A display that is already off holds the output
+  to about 20 fps (#392, backlog R-23): #401 wakes it. Each is decided by a run
+  on the T480; none has had one.
+- **Fixes from a review of every part (#377 to #410, D1141 to D1174,
+  2026-12-21 to 2026-12-22).** A show: an edit or a lost context no longer
+  changes blackout, hold, the staged scene or the cue; another playlist opens
+  at its first cue; a woken anchored show goes back to its schedule; bars keep
+  to the music across a tempo jump, a change of source and a MIDI clock.
+  Controllers and the network: held buttons are let go on unplug, a macro held
+  from a phone is always let go, timed reads on Windows lose no data, and a
+  projector is not commanded twice. Scenes and imports: a Replace keeps what a
+  person added, a deeply nested shader no longer ends Strobe, large passes
+  share one memory budget, a compile that never finishes sets its scene aside.
+  Logs, the support bundle, the website's content policy and its pages, and CI
+  have their fixes too. Checked by tests, and where a decision says so on an
+  RX 580; the backlog's entries say what still needs a machine or a person.
+- **The T480 on 2026-12-21 (#392, #399).** A four-hour soak over 116 scenes ran
+  with no context lost and flat memory (backlog P-03), the frame's floor is 0.5
+  to 1.1 ms (G-16), and the five scenes of D1151 and D1152 are 20 to 49% faster
+  there (BENCHMARKS.md, `hardware/T480.md`).
 - **A show walked through (D1153, D1154).** The staged deck's strip is under
   every view, the preview says OUTPUT HIDDEN while nobody sees the output, Back
   returns from a wrong scene, and a playlist can be built from a card's menu
@@ -77,8 +100,9 @@ which backend proved a claim.
   other buffers for neither (a "Half-float buffers" switch in the import pane
   keeps them half for a slow machine; on the T480 the 32-bit feedback buffer costs 0.4 to 1.0 ms, 23 to 37%). An
   import that reads `iMouse` gets Shadertoy's held position and click pulse
-  and a Mouse pad and Click toggle that drive it. `strobe-forge make` retries a
-  429, 5xx or 529 three times, prints and logs the tokens billed, stops at
+  and a Mouse pad and Click toggle that drive it. `strobe-forge make` retries
+  three times only what cannot have been billed (429, 503, 529 or never
+  connected, D1168), prints and logs the tokens billed, stops at
   `--max-tokens`, clamps `--rounds` to 8 and refuses a non-empty `--out`
   without `--overwrite`.
 - **The 2026-12-18 review's batches are merged (#251 to #282, D881-D974).**
@@ -117,7 +141,7 @@ which backend proved a claim.
   the T480 ran 63 picture cue changes with no hitch). Needs code: the features
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
-- **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1123, #348 to #354, #358).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). The two cold gaps of about 50 ms that were left are closed by #354 (D1123): a scene's source text is built once and on the read worker, its programs are looked up in the cache a few a frame, and the link helper hands back the binary it wrote; the worst gap is now 37.4 ms cold and 33.1 ms warm, with none over 100 ms, at the price of about 6 s more to prepare the library cold (51.5 s against 45.5 s; `hardware/T480.md`). G-15 stays In progress for the program cache's binary reads in `ScenePlayer::begin` and the blocking `prerender_one` path. R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
+- **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1123, #348 to #354, #358).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). The two cold gaps of about 50 ms that were left are closed by #354 (D1123): a scene's source text is built once and on the read worker, its programs are looked up in the cache a few a frame, and the link helper hands back the binary it wrote; the worst gap is now 37.4 ms cold and 33.1 ms warm, with none over 100 ms, at the price of about 6 s more to prepare the library cold (51.5 s against 45.5 s; `hardware/T480.md`). Since D1131 a prepared scene's binaries are read on the read worker, and G-15 is Built: a T480 thumbnail-pass log is owed. R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
 - **A GPU that stops without a word (2026-12-21, D1170).** R-07: with the output
   window hidden, a real hang on the T480's native driver left the show dead for
   good: no frame ran, and only a frame's end read the reset status. The event
@@ -125,12 +149,12 @@ which backend proved a claim.
   and starts a replacement when no context can be rebuilt. Driven on the RX 580
   with `STROBE_FAULT=stuck-gpu@N` and `silent-loss@N`; the T480's real hang
   (`tools/gpu-hang`) is still to be run.
-- **A hang while a scene plays, bars measured on generated music, and scene 29 (2026-12-20 to 2026-12-21, D1124 to D1127, #356, #357, #359 to #361).** R-07, R-22: a lost context with nothing else in flight is the playing scene's in a playlist too (the first loss counts against it, a second or a guilty one quarantines it), the first cue waits (at most 5 s, `SETTLE_HOLD`) for the fences of what was prepared before it, and a scene set aside while it played says so (D1125); the T480 ran a real hang of a scene's 1x1 prime and carried on (one loss, the scene quarantined at it, a 1.95 s freeze, recovery 1057 ms), and a control window that takes 100 ms or more to show after a reset is logged by name, the 500 ms there being Windows' (D1127). P-01, P-02: `strobe-audio`'s `tests/ground_truth.rs` scores the beat, downbeat and event detectors on 24 generated tracks with known beats; the bar estimate now reads the bass's rise into a beat, not its level, and gives itself up when the grid loses the music and its tempo wanders (D1124): every house, ramp, mid-bar, noise and sidechain case is confident and right, none is confidently wrong. Real music is still unmeasured, and the corpus left three open items for the owner (backlog P-24 to P-26). The library has 29 scenes: 29-cymatic-macro, slow-motion macro of water shaken into standing waves, with five looks and a crossfade between them (D854, D1126).
+- **A hang while a scene plays, bars measured on generated music, and scene 29 (2026-12-20 to 2026-12-21, D1124 to D1127, #356, #357, #359 to #361).** R-07, R-22: a lost context with nothing else in flight is the playing scene's in a playlist too (the first loss counts against it, a second or a guilty one quarantines it), the first cue waits (at most 5 s, `SETTLE_HOLD`) for the fences of what was prepared before it, and a scene set aside while it played says so (D1125); the T480 ran a real hang of a scene's 1x1 prime and carried on (one loss, the scene quarantined at it, a 1.95 s freeze, recovery 1057 ms), and a control window that takes 100 ms or more to show after a reset is logged by name, the 500 ms there being Windows' (D1127). P-01, P-02: `strobe-audio`'s `tests/ground_truth.rs` scores the beat, downbeat and event detectors on 24 generated tracks with known beats; the bar estimate now reads the bass's rise into a beat, not its level, and gives itself up when the grid loses the music and its tempo wanders (D1124): every house, ramp, mid-bar, noise and sidechain case is confident and right, none is confidently wrong. Real music is still unmeasured, and the three items the corpus left (backlog P-24 to P-26) are Done (D1128 to D1130), corrected by D1155, with P-27 open. The library has 29 scenes: 29-cymatic-macro, slow-motion macro of water shaken into standing waves, with five looks and a crossfade between them (D854, D1126).
 - **The slowest library scenes, faster (2026-12-21, D1151, D1152).** G-16: scenes
   19 to 22 and 29 do their repeated work once (sines turned on by a fixed angle,
   motes listed for each 2x2 block, open air marched once for each 4x4 block, the
   fringe read from a strip). On an RX 580 at 1080p they take 0.63 to 0.86 of the old
-  time (BENCHMARKS.md); the T480's figures are owed.
+  time, and on the T480 0.51 to 0.78 (BENCHMARKS.md).
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
   describes the live preview and the self-reconnect and has a command-line
   table; every crate README must have its gaps section; `docs/README.md`
@@ -1011,7 +1035,8 @@ never per frame.
 - The performer-facing UI is at stage 1 plus the Playlist pane (D157), the MAP pane (D177) and the Editor (D204), with named layouts (D215) and density (D220); little of it has been used on the T480 by a person with real input.
 - Context-loss recovery is verified under Xvfb and on real WGL on the T480
   with injected losses: native rebuild, ANGLE fail-over and give-up (Task 8,
-  D66). A real driver reset has not been seen there yet (bug 1).
+  D66). Real driver resets have been seen there since; with the output hidden
+  one stops the show on native GL (backlog R-07, #403 in test).
 - The bench feeds `syn_Spectrum` and `syn_LevelTrail` from the synthetic
   track (D496), and does not run scripts. `11-script-orbits` drives controls
   instead (D62).

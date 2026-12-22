@@ -162,3 +162,5 @@ IDs given here; a gap with no ID is by design, with its decision named.
   accepted as aliases where they mean the same (D234; R23, was Q23).
 - A macro's range and colour are edited in the Mappings view (D210); a macro can
   glide (D227) and have a key, which it holds like a button (D228).
+- A CC 39 learned beside a 14-bit CC 7 raises no conflict (read from the code,
+  backlog P-30).

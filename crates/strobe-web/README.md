@@ -92,3 +92,5 @@ IDs given here; a gap with no ID is by design, with its decision named.
   (D1030). The governor has not run on a weak GPU (backlog W-10).
 - Saved scenes, accounts and a gallery are left out by design: the sandbox
   has no server, and a scene lives in the browser, a link or a zip (D524).
+- One very large message from a scene's script is copied into the page before
+  it can be measured (D1169, backlog W-11).
