@@ -1385,7 +1385,11 @@ here.
   A Spout receiver on the RX 580 got changing pictures at the output's size
   meanwhile (`hardware/AMD.md`).
 - [ ] The same when Win+D, Alt+Tab or an elevation prompt minimises a fullscreen
-  output, and what an NDI receiver gets while it is minimised (D1176): not tried.
+  output (D1176): not tried.
+- [x] What an NDI receiver gets while the output is minimised (D1176, 133b1ed5,
+  2026-12-22): on the RX 580, a receiver on the same PC got the output's size at 58
+  to 59 frames a second for 92 s, every sampled picture different
+  (`hardware/AMD.md`). A receiver on another computer was not tried.
 - [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
   native, output hidden and shown, the first loss names both scenes and sets
   nobody aside, the second sets aside the one that hangs, and its healthy
