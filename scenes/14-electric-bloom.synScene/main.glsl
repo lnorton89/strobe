@@ -1,5 +1,5 @@
 // Electric Bloom: original procedural floral scene for Strobe, rebuilt from
-// the owner's floral reference (the image itself is not bundled).
+// a floral reference (the image itself is not bundled).
 //
 // Three depth layers of inked, glowing flowers over black, back to front:
 // small dim ones far away, mid-sized ones, and a few big soft foreground
