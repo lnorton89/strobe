@@ -1203,9 +1203,14 @@ struct Running {
     /// Held as the scene's folder, not its library index: a rescan between
     /// the request and the load renumbers the library.
     pending_load: Option<std::path::PathBuf>,
-    /// Holds off sleep and the screen saver while the output is fullscreen
-    /// (D556). Kept across a context rebuild: the output stays up.
+    /// Holds off sleep and the screen saver while a show is up (D556,
+    /// D1167). Kept across a context rebuild: the output stays up.
     awake: crate::awake::KeepAwake,
+    /// Wakes a display that is off while `awake` is held (D1167).
+    display: crate::display_wake::Display,
+    /// When a phone last sent a command, which makes a windowed output a
+    /// show for a while (D1167).
+    phone_commanded: Option<Instant>,
     /// A hand load whose shaders the driver is still compiling (D555). The
     /// scene before it plays on until [`Self::poll_loading`] finds it ready.
     loading: Option<Loading>,
@@ -1660,6 +1665,7 @@ impl Running {
         if strobe_diag::restart::restarts() > 0 {
             previous.streak = previous.streak.min(1);
         }
+        let faults = Faults::from_env();
         let opened = stack.output.window().inner_size();
         let opened_size = [opened.width, opened.height];
         let output_place = stack.output.window().outer_position().ok();
@@ -1690,6 +1696,8 @@ impl Running {
             prerender_resume: None,
             pending_load: None,
             awake: crate::awake::KeepAwake::default(),
+            display: crate::display_wake::Display::new(faults.display_off()),
+            phone_commanded: None,
             loading: None,
             load_failure: None,
             notice: None,
@@ -1846,7 +1854,7 @@ impl Running {
             silenced: None,
             output_drive: ControlDrive::with_patience(OUTPUT_PATIENCE),
             recovery,
-            faults: Faults::from_env(),
+            faults,
             context_dead: false,
             report_watch: None,
             injected_status: None,
@@ -3723,8 +3731,7 @@ impl Running {
         // Fullscreen can change with the console unseen (F11 on the output,
         // a controller, a monitor arriving), and the request follows it.
         let fullscreen = self.stack.output.window().fullscreen().is_some();
-        let sharing = self.share.active();
-        self.awake.follow(fullscreen, sharing);
+        self.keep_awake(fullscreen, now);
         self.pointer
             .follow(self.stack.output.window(), fullscreen, Instant::now());
         let compiling = self
@@ -3743,6 +3750,40 @@ impl Running {
         if compiling && self.rebuild.is_none() && self.make_current(surface) {
             self.compile_show_step();
         }
+    }
+
+    /// Holds off sleep while a show is up, and wakes a display that is off
+    /// for it (D556, D1167).
+    fn keep_awake(&mut self, fullscreen: bool, now: Instant) {
+        // A screenshot run is not a show: it sends no input to the machine.
+        let live = self.screenshot.is_none();
+        let shown = self.output_shown();
+        let playlist = live && self.stack.show.as_ref().is_some_and(|show| !show.ended());
+        let elsewhere = live
+            && crate::awake::run_from_elsewhere(
+                self.lan.desktop_controlled(),
+                self.phone_commanded,
+                now,
+            );
+        let uses = crate::awake::Uses {
+            fullscreen,
+            shown,
+            sharing: self.share.active(),
+            playlist,
+            elsewhere,
+        };
+        self.awake.follow(uses);
+        self.display.follow(
+            now,
+            uses.wakes_for().filter(|_| live && self.awake.holding()),
+            crate::display_wake::Pace {
+                shown: shown && live,
+                fps: self.stats.fps(),
+                period_ms: self.stack.perf.budget_ms(),
+                gpu_ms: self.stack.perf.gpu_ms(),
+                cpu_ms: self.stats.cpu_ms(),
+            },
+        );
     }
 
     /// Whether nobody can see the control window: the fullscreen output
@@ -8820,6 +8861,7 @@ impl Running {
             let Some(incoming) = self.lan.next_command() else {
                 break;
             };
+            self.phone_commanded = Some(now);
             let answer = match &incoming.order {
                 Order::Command(command) => self.lan_command(*command, situation, incoming.at),
                 Order::Act(act) => self.lan_act(act),
@@ -10230,8 +10272,7 @@ impl Running {
         self.audio.refresh_status(now);
         // Sleep and the screen saver wait while the show is up (D556).
         let fullscreen = self.stack.output.window().fullscreen().is_some();
-        let sharing = self.share.active();
-        self.awake.follow(fullscreen, sharing);
+        self.keep_awake(fullscreen, now);
         self.pointer
             .follow(self.stack.output.window(), fullscreen, Instant::now());
         if self
@@ -10494,6 +10535,7 @@ impl Running {
                 gpu_ms: self.stack.perf.gpu_ms(),
                 budget_ms: self.stack.perf.budget_ms(),
                 scale: self.render_scale,
+                display: self.display.reading(),
             },
             picking: self.picker.busy(),
             import: ImportPanel {

@@ -24,12 +24,14 @@ and the `--diagnose` system report.
   process calls it. It also does not upload anything.
 - **Holds the other `unsafe`.** `src/native.rs` contains the unsafe call
   that builds the crash handler's callback (D41) and, on Windows,
-  `SetThreadExecutionState` (D556) and `SystemParametersInfoW` for the
-  reduced-motion setting (D715), each a leaf under the same rules as
+  `SetThreadExecutionState` (D556), the display's state, the session's lock
+  and the `SendInput` that wakes a display (D1167), and
+  `SystemParametersInfoW` for the reduced-motion setting (D715), each a leaf under the same rules as
   `strobe-gfx/src/gl/`.
 - **Keeps a show awake.** `power::AwakeRequest` holds the system and display
-  awake until it is dropped; the app holds one while the output is
-  fullscreen (D556). Windows only for now.
+  awake until it is dropped; the app holds one while a show is up (D556,
+  D1167). `display_power` tells it when the display is off all the same, and
+  wakes it. Windows only for now.
 
 ## Main types / entry points
 
@@ -47,6 +49,7 @@ and the `--diagnose` system report.
 | `paths` | `base_dir()`, `logs_dir()`, `crashes_dir()`, `sockets_dir()`. |
 | `accessibility` | `reduced_motion()`: whether the system asks for less motion (Windows' "Show animations" setting; `defaults` on macOS and `gsettings` on Linux, D986; D715). |
 | `power` | `AwakeRequest`: keeps the system and display awake while held (D556). |
+| `display_power` | `DisplayWatch::state()`: whether the display is on, as Windows reports it; `session()`: whether it is locked or remote; `nudge()`: a mouse event that moves nothing, to wake a display (D1167). |
 | `report`, `clock`, `system` | The crash report's text and files, process uptime and UTC stamps, and the machine facts (OS, CPU, RAM) the reports carry. |
 | `buildinfo` | Version, git hash (from `build.rs`), dirty flag, target and profile. |
 

@@ -250,7 +250,8 @@ the page's one context, a step at a time (D558).
 All GL `unsafe` lives in `strobe-gfx/src/gl/`. Three files outside it hold
 the only other unsafe: `strobe-diag/src/native.rs` (the call that installs
 the native crash handler, D41, Windows' power request that keeps a
-fullscreen show awake, D556, and the reduced-motion query, D715), and
+show awake, D556, the display's state and the event that wakes it, D1167, and
+the reduced-motion query, D715), and
 `strobe-output/src/spout.rs` and `spout_receive.rs` (the Spout library's
 vtable, D571). `strobe-conventions` allows exactly those four places
 (`unsafe_boundary::ALLOWED`).

@@ -57,9 +57,14 @@ screen until you ask.
 - **Show output** (the monitor button under the panel's preview, or the
   button on the preview while the output is hidden), or **F11**, shows the
   output. Use **Settings > Output > Monitor** to put it on the
-  projector, then F11 for fullscreen. While the output is fullscreen,
-  Windows does not sleep, turn the display off or start the screen saver;
-  out of fullscreen, its own power settings apply again.
+  projector, then F11 for fullscreen. During a show,
+  Windows does not sleep, turn the display off or start the screen saver,
+  and Strobe wakes a display that is already off. A show is the output
+  fullscreen or shared over Spout or NDI, a playlist playing on a shown
+  output, or someone running Strobe from a phone (until an hour after the
+  last command) or another computer. An output that is minimised wakes no
+  display by itself. Otherwise Windows' own power settings
+  apply.
 - The window is Synesthesia's three columns. The **rail** on the left
   switches the main view: **Library** (the scene library, the default),
   **Controls** (the playing scene's controls at full size), **Import** (a
