@@ -1,4 +1,4 @@
-// Acid Mirror: original procedural interpretation of the owner's mirrored
+// Acid Mirror: original procedural interpretation of a mirrored
 // liquid-paint video (https://www.youtube.com/watch?v=DE5lQ1FN8zY).
 //
 // Three passes, as TouchDesigner does it: a DOUBLE_BUFFER feedback pass

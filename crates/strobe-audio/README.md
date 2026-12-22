@@ -147,7 +147,9 @@ IDs given here; a gap with no ID is by design, with its decision named.
   breakdowns. All three are tested on synthetic audio and the bars and events
   are scored on 24 generated tracks with known beats
   (`tests/ground_truth.rs`); none has been measured on real music (backlog
-  P-01, P-02, M-05). The playlist clock counts bars on `clockgrid`'s own
+  P-01, P-02, M-05). Some generated patterns (a rock beat with no bass line,
+  a one-drop, drum and bass at the app's call rate) are still read confidently
+  and wrong (D1155, backlog P-27). The playlist clock counts bars on `clockgrid`'s own
   grid, carried as `AudioFrame::grid_beats`, not on `syn_BeatTime` (D1128);
   the bar estimate's change cue reads sixteen log-spaced bins (D1129); `TempoReading` leans the
   tempo to the faster or slower octave (D1130).

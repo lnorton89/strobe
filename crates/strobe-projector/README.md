@@ -76,7 +76,9 @@ parsers and checks they never panic (D539).
   from standby. Left on the real units: the reboot check, Settings >
   Projectors and the phone page (backlog L-09).
 - The NTCONTROL fallback has never switched a real unit, in either
-  language (backlog L-09).
+  language (backlog L-09). Before it sends, it reads the unit's state so a
+  command is not sent twice; that a warming PT-DZ6700 reads as on there is
+  assumed, not watched (D1147, backlog L-09).
 - One command at a time per unit holds within a process; Strobe and the
   headless service are two processes and can each command a unit at once
   (backlog L-09).
