@@ -168,9 +168,12 @@ impl ShowControl {
         Ok(text)
     }
 
-    /// Reads a file's text, keeping what parses.
+    /// Reads a file's text, keeping what parses. A byte-order mark at the
+    /// start is not text: Windows PowerShell and older Notepads write one
+    /// when a person saves the file, and JSON has no place for it (D1186).
     pub fn from_text(text: &str) -> Loaded {
         let mut loaded = Loaded::default();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let value: serde_json::Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(error) => {
@@ -453,6 +456,20 @@ mod tests {
         );
         let again = ShowControl::from_text(&loaded.config.to_text()?);
         assert_eq!(again.config, loaded.config, "a save and a load keep it");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_saved_with_a_byte_order_mark_keeps_everything() -> Result<()> {
+        // What Windows PowerShell's `Set-Content -Encoding UTF8` and an older
+        // Notepad write when a person edits the file by hand.
+        let config = sample();
+        let loaded = ShowControl::from_text(&format!("\u{feff}{}", config.to_text()?));
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(
+            loaded.config, config,
+            "the mappings, macros, favs and keys are all read"
+        );
         Ok(())
     }
 

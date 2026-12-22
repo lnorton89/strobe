@@ -1,0 +1,38 @@
+{
+  "projectors": {
+    "panasonic": {
+      "name": "Panasonic PT-DZ6700",
+      "vendor": "panasonic",
+      "ip": "192.168.50.11",
+      "protocol": "pjlink",
+      "pjlink_password": "pjpass",
+      "fallback": "ntcontrol",
+      "ntcontrol_user": "admin9",
+      "ntcontrol_password": "ntpass",
+      "mac": "00:11:22:33:44:55",
+      "pjlink_port": 14352,
+      "ntcontrol_port": 11024
+    },
+    "sony": {
+      "name": "Sony VPL",
+      "ip": "192.168.50.12",
+      "protocol": "pjlink",
+      "pjlink_password": ""
+    }
+  },
+  "network": {
+    "wifi_alias": "WLAN",
+    "ethernet_alias": "Projectors",
+    "ethernet_ip": "192.168.50.1",
+    "projector_subnet": "192.168.50.0/24"
+  },
+  "api": {
+    "bind": "auto",
+    "port": 8791,
+    "password": "sixsix"
+  },
+  "strobe": {
+    "enabled": true,
+    "serve_web": true
+  }
+}

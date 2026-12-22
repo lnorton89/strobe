@@ -60,6 +60,11 @@ the standing facts, and change one only when it moved:
 - ANGLE is pinned: name its version/commit (scripts/native-deps.json) and say
   whether it changed. `--gl angle-d3d11` and friends are the fallback for a
   broken WGL driver.
+- How to move: the zip unpacks into a folder named for its version, so
+  `user-scenes` (own scenes, Shadertoy imports) and each shipped scene's
+  `presets` folder have to be copied from the old folder; the settings in
+  `%LOCALAPPDATA%\strobe` are read where they are (USER_GUIDE, "Updating to a
+  new version"). Say what does not survive going back to the version before.
 - The settings, playlist or scene-format changes that need a step from the
   user, and anything removed or renamed (a breaking commit leads the changelog
   below; say here what to do about it). "Nothing to do" is a fine answer.

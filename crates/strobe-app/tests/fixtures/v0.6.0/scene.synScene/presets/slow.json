@@ -1,0 +1,20 @@
+{
+  "name": "slow",
+  "channels": {
+    "scene": true,
+    "meta": true,
+    "media": true
+  },
+  "scene": {
+    "pos": [
+      0.1,
+      0.9
+    ],
+    "speed": 0.25
+  },
+  "meta_format": 2,
+  "meta": {
+    "hue": 0.5
+  },
+  "media": "loops/rain.png"
+}
