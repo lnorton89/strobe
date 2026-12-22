@@ -86,9 +86,11 @@ const MAX_PLATFORM: usize = 32;
 /// The file format's version.
 const FILE_VERSION: u32 = 1;
 
-/// One paired client as stored.
+/// One paired client as stored. A key this version does not know is
+/// ignored, so a file a newer Strobe wrote still pairs its phones here
+/// (D1186): v0.6.0 refused such a file whole, and going back to it from a
+/// version that had added a key un-paired every phone.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 struct Record {
     /// Explicitly approved for full desktop UI access. Older records and
     /// ordinary phone pairings remain limited to performance commands.
@@ -156,7 +158,6 @@ impl fmt::Debug for Record {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct File {
     version: u32,
     clients: Vec<Record>,
@@ -353,48 +354,52 @@ impl Clients {
                 Vec::new(),
                 Some(format!("cannot read {}: {error}", path.display())),
             ),
-            Ok(text) => match serde_json::from_str::<File>(&text) {
-                Ok(file) if file.version == FILE_VERSION => {
-                    let total = file.clients.len();
-                    // A desktop grant is never saved; one in the file was not
-                    // written by this version, and is not honoured.
-                    let mut records: Vec<Record> = file
-                        .clients
-                        .into_iter()
-                        .filter(|record| valid(record) && !record.desktop)
-                        .collect();
-                    records.truncate(MAX_PAIRED);
-                    for record in &mut records {
-                        tidy(record);
+            // A byte-order mark is not text: an editor that saved the file
+            // with one must not un-pair every phone (D1186).
+            Ok(text) => {
+                match serde_json::from_str::<File>(text.strip_prefix('\u{feff}').unwrap_or(&text)) {
+                    Ok(file) if file.version == FILE_VERSION => {
+                        let total = file.clients.len();
+                        // A desktop grant is never saved; one in the file was not
+                        // written by this version, and is not honoured.
+                        let mut records: Vec<Record> = file
+                            .clients
+                            .into_iter()
+                            .filter(|record| valid(record) && !record.desktop)
+                            .collect();
+                        records.truncate(MAX_PAIRED);
+                        for record in &mut records {
+                            tidy(record);
+                        }
+                        let dropped = total - records.len();
+                        let problem = (dropped > 0).then(|| {
+                            format!(
+                                "{} has {dropped} damaged entries; they must pair again",
+                                path.display()
+                            )
+                        });
+                        (records, problem)
                     }
-                    let dropped = total - records.len();
-                    let problem = (dropped > 0).then(|| {
-                        format!(
-                            "{} has {dropped} damaged entries; they must pair again",
-                            path.display()
+                    Ok(_) | Err(_) => {
+                        let aside = path.with_extension("json.bad");
+                        // The message says what really happened to the bad file:
+                        // if it could not be moved, the next save overwrites it.
+                        let fate = match std::fs::rename(&path, &aside) {
+                            Ok(()) => format!("was moved to {}", aside.display()),
+                            Err(error) => format!(
+                                "could not be moved aside ({error}) and will be replaced at the next save"
+                            ),
+                        };
+                        (
+                            Vec::new(),
+                            Some(format!(
+                                "{} could not be read and {fate}; every remote must pair again",
+                                path.display(),
+                            )),
                         )
-                    });
-                    (records, problem)
+                    }
                 }
-                Ok(_) | Err(_) => {
-                    let aside = path.with_extension("json.bad");
-                    // The message says what really happened to the bad file:
-                    // if it could not be moved, the next save overwrites it.
-                    let fate = match std::fs::rename(&path, &aside) {
-                        Ok(()) => format!("was moved to {}", aside.display()),
-                        Err(error) => format!(
-                            "could not be moved aside ({error}) and will be replaced at the next save"
-                        ),
-                    };
-                    (
-                        Vec::new(),
-                        Some(format!(
-                            "{} could not be read and {fate}; every remote must pair again",
-                            path.display(),
-                        )),
-                    )
-                }
-            },
+            }
         };
         (
             Self(Arc::new(Mutex::new(Store {
@@ -1065,6 +1070,42 @@ mod tests {
             .context("a paired phone survives a restart")?;
         assert_eq!(auth.client_id, id, "as the same client");
         assert_eq!(restarted.list().len(), 1, "listed");
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_byte_order_mark_or_a_newer_key_does_not_unpair_the_phones() -> Result<()> {
+        let dir = scratch("marked");
+        let (clients, _) = Clients::load(&dir);
+        let (id, token) = clients.pair("phone")?;
+        drop(clients);
+        let path = dir.join(CLIENTS_FILE);
+        let saved = std::fs::read_to_string(&path)?;
+
+        // Saved again by an editor that starts the file with U+FEFF.
+        std::fs::write(&path, format!("\u{feff}{saved}"))?;
+        let (marked, problem) = Clients::load(&dir);
+        assert!(problem.is_none(), "{problem:?}");
+        assert!(marked.contains(&id), "the phone is still paired");
+        assert!(
+            !dir.join("remote-clients.json.bad").exists(),
+            "and the file was not set aside"
+        );
+        drop(marked);
+
+        // Written by a later Strobe that keeps something more per phone and
+        // per file.
+        let mut value: serde_json::Value = serde_json::from_str(&saved)?;
+        value["later"] = serde_json::json!(true);
+        value["clients"][0]["something_new"] = serde_json::json!("x");
+        std::fs::write(&path, serde_json::to_string(&value)?)?;
+        let (newer, problem) = Clients::load(&dir);
+        assert!(problem.is_none(), "{problem:?}");
+        assert!(
+            newer.authenticate(token.expose()).is_some(),
+            "the phone's token still works"
+        );
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }

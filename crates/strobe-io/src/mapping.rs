@@ -345,7 +345,7 @@ impl Mapping {
     /// clicks is not also a 14-bit pair.
     pub fn incoming(&mut self, source: &Source, signal: Signal) -> Option<Signal> {
         let controller = matches!(self.source, Source::MidiCc { .. });
-        if self.wide && controller && !self.encoder.is_relative() {
+        if self.is_pair() {
             return self.incoming_wide(source, signal);
         }
         if !self.source.matches(source) {
@@ -365,27 +365,32 @@ impl Mapping {
         })
     }
 
+    /// Whether this row reads two controllers as one 14-bit value.
+    fn is_pair(&self) -> bool {
+        self.wide && matches!(self.source, Source::MidiCc { .. }) && !self.encoder.is_relative()
+    }
+
+    /// Whether `source` is the second controller of this row's 14-bit pair.
+    pub fn has_second(&self, source: &Source) -> bool {
+        self.is_pair() && self.source.overlaps_above(LSB_OFFSET, source)
+    }
+
+    /// Whether one message could move both this row and one on `source`,
+    /// which reads a second controller too if it is a `pair` (P-30).
+    pub(crate) fn shares(&self, source: &Source, pair: bool) -> bool {
+        self.source.overlaps(source)
+            || self.has_second(source)
+            || (pair && source.overlaps_above(LSB_OFFSET, &self.source))
+    }
+
     fn incoming_wide(&mut self, source: &Source, signal: Signal) -> Option<Signal> {
         let Signal::Analog(x) = signal else {
             return None;
         };
-        let Source::MidiCc {
-            device,
-            channel,
-            controller,
-        } = &self.source
-        else {
-            return None;
-        };
         let raw = seven_bit(x);
-        let least = Source::MidiCc {
-            device: device.clone(),
-            channel: *channel,
-            controller: controller.saturating_add(LSB_OFFSET),
-        };
         if self.source.matches(source) {
             self.runtime.msb = raw;
-        } else if least.matches(source) {
+        } else if self.source.overlaps_above(LSB_OFFSET, source) {
             self.runtime.lsb = raw;
         } else {
             return None;
@@ -490,17 +495,27 @@ fn clamp01(x: f32) -> f32 {
 }
 
 /// The index of an enabled mapping other than `except` whose source
-/// overlaps `source`, if there is one.
+/// overlaps `source`, if there is one. A 14-bit row holds the controller 32
+/// above its own as well. `except` is the row that has `source` or is learning
+/// it: if that row is a 14-bit one, its second controller counts too.
 pub fn find_conflict(
     mappings: &[Mapping],
     source: &Source,
     except: Option<usize>,
 ) -> Option<usize> {
+    let pair = pairs(mappings, except);
     mappings
         .iter()
         .enumerate()
-        .find(|(i, m)| Some(*i) != except && m.enabled && m.source.overlaps(source))
+        .find(|(i, m)| Some(*i) != except && m.enabled && m.shares(source, pair))
         .map(|(i, _)| i)
+}
+
+/// Whether row `at` would read a control change as a 14-bit pair: it keeps its
+/// options when it learns another source.
+pub(crate) fn pairs(mappings: &[Mapping], at: Option<usize>) -> bool {
+    at.and_then(|i| mappings.get(i))
+        .is_some_and(|m| m.wide && !m.encoder.is_relative())
 }
 
 /// For each mapping, whether another enabled mapping answers to an
@@ -706,6 +721,36 @@ mod tests {
             vec![true, true, false],
             "the two that share CC 1"
         );
+    }
+
+    #[test]
+    fn a_14_bit_pair_conflicts_on_its_second_controller() {
+        let mut pair = Mapping::new(cc(Some("pad"), 7), Target::control("zoom"));
+        pair.wide = true;
+        let list = vec![pair, mapping(39), mapping(38)];
+        assert_eq!(
+            conflicting(&list),
+            vec![true, true, false],
+            "CC 39 of any device is the pair's second half"
+        );
+        for source in [cc(Some("pad"), 39), cc(None, 39)] {
+            assert_eq!(find_conflict(&list, &source, None), Some(0), "{source:?}");
+        }
+        assert_eq!(
+            find_conflict(&list, &cc(Some("other"), 39), None),
+            Some(1),
+            "another device's CC 39 is not the pair's"
+        );
+        let mut encoder = list.clone();
+        encoder[0].encoder = Encoder::TwosComplement;
+        assert_eq!(
+            conflicting(&encoder),
+            vec![false, false, false],
+            "a knob set to clicks reads one controller"
+        );
+        let mut two = vec![list[0].clone(), list[0].clone()];
+        two[1].source = cc(None, 39);
+        assert_eq!(conflicting(&two), vec![true, true], "two pairs that meet");
     }
 
     #[test]

@@ -79,6 +79,8 @@ const MAX_TEXT = 4000;
 /** Uniforms a script may create, and control writes one frame may ask for. */
 const MAX_UNIFORMS = 1024;
 const MAX_WRITES = 4096;
+/** Characters of a whole message, as the worker measures it (D1181). */
+const MAX_MESSAGE = 2_000_000;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -122,12 +124,20 @@ function readWrite(value: unknown): ControlWrite | undefined {
 }
 
 /**
- * A message from the script worker, or undefined when it is not one. The
- * scene's script shares the worker with its host and can post to the page
- * itself, so nothing it sends is taken as given: the parts that are used are
- * read out one by one into a new object (D1169).
+ * A message from the script worker, or undefined when it is not one. It is
+ * JSON text, measured before it was sent (D1181). The scene's script shares
+ * the worker with its host and can change what the host writes, so nothing in
+ * it is taken as given: the parts that are used are read out one by one into
+ * a new object (D1169).
  */
-export function readFromWorker(value: unknown): FromWorker | undefined {
+export function readFromWorker(text: unknown): FromWorker | undefined {
+  if (typeof text !== "string" || text.length > MAX_MESSAGE) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
   if (!isObject(value)) return undefined;
   const console = list(value.console, MAX_LINES, readLine);
   if (console === undefined) return undefined;

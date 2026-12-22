@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "osc": {
+    "enabled": true,
+    "port": 9100,
+    "all_interfaces": true,
+    "builtin": false,
+    "feedback": true,
+    "feedback_host": "192.168.1.40",
+    "feedback_port": 9101
+  },
+  "midi": {
+    "enabled": false,
+    "disabled_devices": [
+      "Thru",
+      "loopMIDI Port"
+    ],
+    "feedback": true
+  },
+  "mappings": [
+    {
+      "name": "Speed fader",
+      "source": {
+        "kind": "midi_cc",
+        "device": "nanoKONTROL2",
+        "channel": 1,
+        "controller": 0
+      },
+      "target": {
+        "kind": "control",
+        "name": "speed"
+      },
+      "range": [
+        0.2,
+        0.8
+      ],
+      "curve": "linear",
+      "invert": true,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.3,
+      "enabled": true
+    },
+    {
+      "source": {
+        "kind": "midi_note",
+        "channel": 10,
+        "note": 36
+      },
+      "target": {
+        "kind": "command",
+        "id": "toggle_blackout"
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "momentary",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": true
+    },
+    {
+      "source": {
+        "kind": "midi_note",
+        "channel": 10,
+        "note": 37
+      },
+      "target": {
+        "kind": "meta",
+        "name": "hue"
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": true
+    },
+    {
+      "source": {
+        "kind": "midi_pitch_bend",
+        "channel": 2
+      },
+      "target": {
+        "kind": "control",
+        "name": "pos",
+        "component": 1
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": true
+    },
+    {
+      "source": {
+        "kind": "midi_program",
+        "channel": 3,
+        "program": 5
+      },
+      "target": {
+        "kind": "cue",
+        "number": 2
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": true
+    },
+    {
+      "source": {
+        "kind": "osc",
+        "address": "/lights/1"
+      },
+      "target": {
+        "kind": "fav_slot",
+        "slot": 3
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": false
+    },
+    {
+      "source": {
+        "kind": "osc",
+        "address": "/p"
+      },
+      "target": {
+        "kind": "preset",
+        "name": "slow"
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": true
+    },
+    {
+      "source": {
+        "kind": "osc",
+        "address": "/m"
+      },
+      "target": {
+        "kind": "macro",
+        "id": 1
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": true
+    },
+    {
+      "source": {
+        "kind": "osc",
+        "address": "/a"
+      },
+      "target": {
+        "kind": "action",
+        "verb": "random",
+        "bank": "scene",
+        "group": "Motion"
+      },
+      "range": [
+        0.0,
+        1.0
+      ],
+      "curve": "linear",
+      "invert": false,
+      "button": "toggle",
+      "takeover": "pickup",
+      "threshold": 0.5,
+      "enabled": true
+    }
+  ],
+  "macros": {
+    "macros": [
+      {
+        "id": 1,
+        "name": "Speed",
+        "target": {
+          "kind": "control",
+          "name": "speed"
+        },
+        "aliases": [
+          "rate",
+          "tempo"
+        ],
+        "pinned": false,
+        "enabled": false,
+        "range": [
+          0.1,
+          0.9
+        ],
+        "color": 3,
+        "glide": 0.5,
+        "key": "Q"
+      },
+      {
+        "id": 2,
+        "name": "Hue",
+        "target": {
+          "kind": "meta",
+          "name": "hue"
+        },
+        "pinned": true,
+        "enabled": true
+      }
+    ],
+    "next_id": 2
+  },
+  "favs": {
+    "slots": [
+      {
+        "scene": "04-voronoi",
+        "preset": "slow"
+      },
+      null,
+      {
+        "scene": "07-reaction-diffusion"
+      },
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hotkeys": {
+    "next_scene": "N",
+    "toggle_blackout": "Ctrl+B"
+  }
+}
