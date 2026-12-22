@@ -2,7 +2,7 @@
 
 [↑ Docs index](README.md)
 
-_Last reconciled: 2026-12-21 for #354 to #362 (the G-15 row and the audio-structure line); 2026-12-20 for #348 to #353 (the G-15 rows and the W-10 row); 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
+_Last reconciled: 2026-12-22 for #363 to #410 (the section before the regression traps, and the rows it corrects); 2026-12-21 for #354 to #362 (the G-15 row and the audio-structure line); 2026-12-20 for #348 to #353 (the G-15 rows and the W-10 row); 2026-12-18 for the review's first batches (#251 to #267, the section after P2, below); 2026-12-18 for D872-D876, D879 and D880 (the entries after the phone page, below); 2026-12-16 for D859-D868's entries (the playlist precompile, below); 2026-12-05 for D700-D715's entries; 2026-10-13 against the current roadmap and the comprehensive
 [implementation backlog](IMPLEMENTATION_BACKLOG.md). The evidence entries below retain their original dates and machine context; do not interpret this reconciliation date as a fresh rerun of every test._
 
 This is an implementation handoff, not a claim that every platform path
@@ -277,8 +277,10 @@ Linux and llvmpipe cannot prove any of these:
   - The log grew 2.9 KB a minute.
   - 60 fps, with 0 to 4 late frames a minute.
 
-  Not yet: the same on the T480's iGPU, whose earlier 30-minute run (Task
-  17) held one scene. A driver message repeated every frame can no longer
+  On the T480's iGPU a four-hour run over 116 scenes (2026-12-21, master
+  d07b7c69, #392, [hardware/T480.md](hardware/T480.md)) had no crash and no
+  context loss, with memory and handles flat after the start; it was stopped by
+  killing the process, so it has no closing summary. A driver message repeated every frame can no longer
   grow the log by five lines a second: five full lines, then one summary a
   minute (D422; `gl::debug` tests, a simulated four-hour flood); a real
   driver doing so has not been seen.
@@ -403,8 +405,9 @@ Diagnostics are not recovery. The bounded state machine is built (D66):
 - [x] At least one real Windows attempt documented. On the T480 (Task 8),
   an injected loss recovered on native in 181 ms and failed over to ANGLE
   in 171 ms, and the give-up path ended cleanly
-  ([hardware/T480.md](hardware/T480.md), bug 1). No real driver reset has
-  been observed yet: bug 1 no longer reproduces.
+  ([hardware/T480.md](hardware/T480.md), bug 1). Bug 1 no longer
+  reproduces; real driver resets have been seen since (R-07, below), and one
+  kind of them is not recovered.
 
 ## P1: Linux
 
@@ -1318,9 +1321,9 @@ here.
   text built once, programs looked up a few a frame, the helper's binary
   handed back; T480 at 3c90bef1); warm 59.5, 44.8 and 33.1 ms, none over
   100 ms (`hardware/T480.md`, BENCHMARKS.md). The gaps behind a show are now
-  under 40 ms, but the acceptance is no gap over two budgets and the program
-  cache's binary reads in `ScenePlayer::begin` and `prerender_one` are still on
-  the frame thread, so this stays unticked.
+  under 40 ms (before D1131 moved a prepared scene's cache reads off the frame
+  thread), but the acceptance is no gap over two budgets through a thumbnail
+  pass, which has not been run on the T480 since, so this stays unticked.
 - [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
   720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms
@@ -1352,9 +1355,10 @@ here.
 - [x] The update notice (R-19, D1001): `strobe --check-for-updates`, one
   request a person starts; `strobe-app` `update` tests the parse, the
   comparison and the line printed.
-- [ ] The T480's floor (G-16, D933): `strobe-bench --floor`, the five scenes
-  BENCHMARKS.md lacks (it lists the seven heaviest, 2026-12-19), and `cargo
-  xtask perfrun` at the desk.
+- [x] The T480's floor and the five scenes the October sweep lacked (G-16,
+  D933, 2026-12-21, master d07b7c69, #392): 0.5 to 1.1 ms a frame; scenes 18 to
+  22 and 29 timed at 720p and 1080p (BENCHMARKS.md, `hardware/T480.md`).
+- [ ] `cargo xtask perfrun` at the T480's desk (G-16).
 - [x] A real GPU reset (R-07, D983, D984, #301): `hardware/AMD.md` has the
   RX 580's real event-4101 runs on both backends, before and after, with a
   playlist handed on past the scene that froze. On the T480's UHD 620
@@ -1366,6 +1370,49 @@ here.
   stuck scene quarantined at it, no second loss, cue 1 skipped on both loops,
   a 1.95 s freeze, recovery 1057 ms (922 ms of it opening the context, 500 ms
   of that showing the control window: logged by name since D1127).
+
+## P1: merged after the review, #363 to #410
+
+Each change has tests in CI. These boxes are for what ran on a real machine, and
+what one still owes; the backlog's entries say what each change was.
+
+- [ ] A real GPU hang while a scene plays with the output hidden (R-07): it
+  stops the show on the T480's native GL (UHD 620, 2026-12-21, master de45d3c2,
+  #399, `hardware/T480.md`), with no loss, no recovery and no log line after one
+  stall. Shown, or on ANGLE-D3D11, it recovers. The fix, #403, is not merged and
+  has run only on injected faults on the RX 580.
+- [ ] A hang while a scene fades out (R-07): #409, not merged; injected losses on
+  the RX 580 only.
+- [ ] A display already off (R-23): on the T480 it holds the output to about 18
+  to 23 fps (2026-12-21, #392). The fix, #401, is not merged, and waking a
+  display that is really off has not been run.
+- [x] The slowest library scenes on the T480 (D1151, D1152, #391, #399): at
+  1080p native, scenes 19 to 22 are 34 to 49% faster and 29 is 22% faster, three
+  runs each, the GPU at 92 to 96 C (BENCHMARKS.md).
+- [ ] First-load compile of those scenes: on the T480, 19's about doubled and
+  22's is about 1.6 times longer (BENCHMARKS.md).
+- [x] An anchored show after a suspended process (D1165): on Windows, a release
+  build suspended for 40 s went to its scheduled cue and an unanchored one
+  stayed (the decision and #407 do not name the machine).
+- [ ] A real sleep (D1165); Linux and macOS do not count it (P-29).
+- [x] The stack a recovery needs (D1166): measured on the RX 580; the shipping
+  build had about 100 KB of 1 MB to spare and now has 8 MB.
+- [x] The save dialog (D1172, #405): driven on the RX 580 desktop, Windows 10, through cancel, a
+  folder with no write access, an existing file and names with and without an
+  ending.
+- [ ] A person has seen the save dialog open in front of Strobe.
+- [x] A compile that never completes (D1164): with `STROBE_FAULT=never-compiles`
+  on the RX 580 the scene was set aside at 122.9 s and the other 115 were ready.
+- [ ] The same with a real stuck driver, a hand load and the thumbnail pass.
+- [ ] MIDI: the releases on unplug (D1161), the clock's lost ticks (D1163) and
+  its bar (D1155) on a real controller (P-04).
+- [ ] Projector power: that a warming PT-DZ6700 reads as on over NTCONTROL
+  (D1147, L-09).
+- [ ] Bars on real music (P-01, P-02, P-27): D1155's figures are generated
+  tracks only.
+- [ ] The desktop remote across two machines with #377 and #393 on both (L-11).
+- [ ] The sandbox's microphone and audio files with a real microphone on the
+  deployed site, after #388.
 
 ## Regression traps
 

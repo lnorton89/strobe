@@ -151,4 +151,8 @@ IDs given here; a gap with no ID is by design, with its decision named.
   synthetic track, not a microphone, so frames stay a pure function of time.
 - Not built for macOS yet: `strobe-gfx` has no CGL provider (D55; backlog
   G-07).
-- The T480's floor (`--floor`), and the five library scenes its sweep lacks still need a session on that laptop (backlog G-16); scene 07 has `sim_steps` and costs 2.3 ms there.
+- The T480's floor (`--floor`, 0.5 to 1.1 ms) and the five library scenes its
+  October sweep lacked are measured (2026-12-21,
+  [`BENCHMARKS.md`](../../docs/BENCHMARKS.md)); left there is `cargo xtask
+  perfrun` at the desk (backlog G-16). Scene 07 has `sim_steps` and costs
+  2.3 ms there.

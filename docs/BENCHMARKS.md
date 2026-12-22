@@ -69,6 +69,9 @@ GPUs.
 
 ### 2026-12-21: the five slowest scenes before and after #391 on the ThinkPad T480 (UHD 620)
 
+The change is D1151 (scenes 19, 21, 22 and 29) and D1152 (scene 20); the RX
+580's figures are under "the library's slowest scenes (D1151, D1152)" below.
+
 One `--release` bench binary, built at #391's head `9c88a7f6` (measured before it
 merged), timed the scenes of its merge base `de45d3c2` (through `--library`)
 against the head's: `--context window --gl native --frames 120 --warmup 90
@@ -2218,6 +2221,8 @@ control's extremes and combinations of them, on native GL, D3D11 and a
 lopsided headset view: 19 8/255, 21 3, 22 1, 29 4. Scene 20's differences are single
 pixels on rims and vein edges, up to 194 (D1152).
 
-The ThinkPad T480's figures are owed. Before this change its means at 1080p were
+The ThinkPad T480 was measured afterwards, before and after with one binary
+(under Results, "before and after #391"). In an earlier run, before this change,
+its means at 1080p were
 36.6 (19), 28.4 (20), 31.1 (21), 36.6 (22) and 20.3 ms (29), and at 720p 16.3,
 12.8, 13.8, 16.3 and 8.9.
