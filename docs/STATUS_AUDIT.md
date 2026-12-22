@@ -1393,6 +1393,10 @@ here.
   meanwhile (`hardware/AMD.md`).
 - [ ] The same when Win+D, Alt+Tab or an elevation prompt minimises a fullscreen
   output, and what an NDI receiver gets while it is minimised (D1176): not tried.
+- [ ] On the T480 (D1182, D1183): a real hang in the browser's preview, twice, with
+  the live scene playing on and never set aside; and on ANGLE-D3D11 with
+  `STROBE_NEW_SHADERS=1`, no gap over 100 ms while scenes are gone past quickly, by
+  load and by preview. Injected losses and the same requests pass on the RX 580.
 - [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
   native, output hidden and shown, the first loss names both scenes and sets
   nobody aside, the second sets aside the one that hangs, and its healthy

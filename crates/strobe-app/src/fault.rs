@@ -26,6 +26,8 @@
 //! | `lose-context-playing:glow` | The context dies at the first full-size frame of `glow` once it plays (a playlist's cue starting, or a scene loaded by hand), after whatever was prepared before it, as a hang of the playing scene does. The same options as `lose-context-preparing` (`=guilty`, `=innocent`, `=unknown`, `+once`) say what the driver reports (D1125). |
 //! | `never-compiles:text` | The driver never says it has finished a program whose shader holds `text`, as a stuck compiler thread would: with a scene's title in it, that scene is set aside from preparation after two minutes and the ones behind it are still prepared (D1164). A program from the program cache is not compiled, so start with an empty one (`STROBE_NO_PROGRAM_CACHE=1`). |
 //! | `thumbnails@30` | After 30 output frames the thumbnail pass is queued for every scene without a picture, as the library's "Make thumbnails" button does. Fires once. |
+//! | `lose-context-previewing:glow` | The context dies when `glow`, open in the library's preview, has been drawn there, as a scene that hangs in its preview does. The options of `lose-context-playing` apply (D1182). |
+//! | `ask@300=load:glow` | After 300 output frames `glow` is asked for as a click on it does. Also `preview:<scene>` (its preview is opened), `playlist:<file>` (a playlist is opened) and `rescan` (the library is listed again). May be given several times; each fires once. With these a request can be put in the middle of any background work without a hand at the machine (D1182). |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
 //! | `hang@120` | After 120 output frames the frame loop freezes for fifteen seconds (a sleep in the scene frame), so the stall watchdog's log line, its minidump and its recovery line can be checked without a broken driver (R-13). Fires once. |
@@ -70,6 +72,19 @@ struct PreparingLoss {
     after: Option<std::time::Duration>,
 }
 
+/// Something a person does, put at a frame (`ask@N=`, D1182).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// The scene of this name is asked for.
+    Load(String),
+    /// Its preview is opened.
+    Preview(String),
+    /// This playlist file is opened.
+    Playlist(String),
+    /// The library is listed again.
+    Rescan,
+}
+
 /// The faults in force.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Faults {
@@ -85,6 +100,11 @@ pub struct Faults {
     lose_playing: Vec<PreparingLoss>,
     /// Scenes that lose the context each time they fade out (D1175).
     lose_fading: Vec<PreparingLoss>,
+    /// Scenes that lose the context when they are drawn in the preview
+    /// (D1182).
+    lose_previewing: Vec<PreparingLoss>,
+    /// What a person asks for, and at which output frame, not yet asked.
+    asked: Vec<(u64, Asked)>,
     /// Scenes whose preparation freezes the frame loop for good.
     freeze_preparing: Vec<String>,
     /// Text of the shaders whose compile never completes (D1164).
@@ -171,6 +191,12 @@ impl Faults {
             } else if let Some(scene) = item.strip_prefix("lose-context-fading:") {
                 faults.lose_fading.push(preparing_loss(scene, item)?);
                 after_lose = false;
+            } else if let Some(scene) = item.strip_prefix("lose-context-previewing:") {
+                faults.lose_previewing.push(preparing_loss(scene, item)?);
+                after_lose = false;
+            } else if let Some(text) = item.strip_prefix("ask@") {
+                faults.asked.push(asked(text, item)?);
+                after_lose = false;
             } else if let Some(scene) = item.strip_prefix("freeze-preparing:") {
                 if scene.trim().is_empty() {
                     return Err(format!("`{item}`: name the scene to freeze on"));
@@ -219,7 +245,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], lose-context-fading:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame>, crash@<frame> or display-off"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], lose-context-fading:<scene>[=guilty|innocent|unknown|once], lose-context-previewing:<scene>[=guilty|innocent|unknown|once], ask@<frame>=<load:scene|preview:scene|playlist:file|rescan>, freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame>, crash@<frame> or display-off"
                 ));
             }
         }
@@ -234,6 +260,8 @@ impl Faults {
             && self.lose_preparing.is_empty()
             && self.lose_playing.is_empty()
             && self.lose_fading.is_empty()
+            && self.lose_previewing.is_empty()
+            && self.asked.is_empty()
             && self.freeze_preparing.is_empty()
             && self.never_compiles.is_none()
             && self.thumbnails_at.is_none()
@@ -302,6 +330,26 @@ impl Faults {
         !self.lose_preparing.is_empty()
             || !self.lose_playing.is_empty()
             || !self.lose_fading.is_empty()
+            || !self.lose_previewing.is_empty()
+    }
+
+    /// Whether the context should die now because the scene called `name` was
+    /// drawn in the preview (`lose-context-previewing:`), as for
+    /// [`Self::lose_while_playing`] (D1182).
+    pub fn lose_while_previewing(&mut self, name: &str) -> Option<Option<ResetStatus>> {
+        let loss = self
+            .lose_previewing
+            .iter_mut()
+            .find(|loss| loss.scene == name && !(loss.once && loss.fired))?;
+        loss.fired = true;
+        Some(loss.status)
+    }
+
+    /// What a person is to ask for now, with `frames` output frames so far
+    /// (`ask@N=`). Each item is given once.
+    pub fn asked_due(&mut self, frames: u64) -> Option<Asked> {
+        let at = self.asked.iter().position(|(at, _)| *at <= frames)?;
+        Some(self.asked.remove(at).1)
     }
 
     /// Whether the context should die now because the scene called `name` is
@@ -424,6 +472,15 @@ impl Faults {
                 "lose the context whenever {} fades out",
                 loss.scene
             ));
+        }
+        for loss in &self.lose_previewing {
+            parts.push(format!(
+                "lose the context when {} is drawn in the preview",
+                loss.scene
+            ));
+        }
+        for (frame, what) in &self.asked {
+            parts.push(format!("{what:?} is asked for after output frame {frame}"));
         }
         for scene in &self.freeze_preparing {
             parts.push(format!(
@@ -591,6 +648,23 @@ fn stuck_gpu(text: &str, item: &str) -> Result<(u64, Silence), String> {
     Ok((frame_number(frame, item)?, Silence::Stuck { late, timers }))
 }
 
+/// `<frame>=<what>` of an `ask@` item.
+fn asked(text: &str, item: &str) -> Result<(u64, Asked), String> {
+    let (frame, what) = text.split_once('=').unwrap_or((text, ""));
+    let asked = match what.split_once(':').unwrap_or((what, "")) {
+        ("load", scene) if !scene.is_empty() => Asked::Load(scene.to_string()),
+        ("preview", scene) if !scene.is_empty() => Asked::Preview(scene.to_string()),
+        ("playlist", file) if !file.is_empty() => Asked::Playlist(file.to_string()),
+        ("rescan", "") => Asked::Rescan,
+        _ => {
+            return Err(format!(
+                "`{item}`: ask for load:<scene>, preview:<scene>, playlist:<file> or rescan"
+            ));
+        }
+    };
+    Ok((frame_number(frame, item)?, asked))
+}
+
 fn frame_number(text: &str, item: &str) -> Result<u64, String> {
     text.parse()
         .map_err(|_| format!("`{item}`: `{text}` is not a frame number"))
@@ -659,6 +733,39 @@ mod tests {
                 Some(Some(ResetStatus::Unknown)),
                 "fade {fade}: like a scene that hangs at the same place each time"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_person_asks_for_is_read_and_asked_once() -> Result<()> {
+        let mut faults = Faults::parse(
+            "ask@9=playlist:C:/shows/a.strobelist, ask@5=load:Deep Field, ask@5=rescan, \
+             lose-context-previewing:glow=guilty+once",
+        )
+        .map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "in force");
+        assert_eq!(faults.asked_due(4), None, "not yet");
+        assert_eq!(
+            faults.asked_due(5),
+            Some(Asked::Load("Deep Field".to_string())),
+            "a name may hold a space"
+        );
+        assert_eq!(faults.asked_due(5), Some(Asked::Rescan), "one at a time");
+        assert_eq!(faults.asked_due(5), None, "each once");
+        assert_eq!(
+            faults.asked_due(20),
+            Some(Asked::Playlist("C:/shows/a.strobelist".to_string())),
+            "a path keeps its colon"
+        );
+        assert_eq!(
+            faults.lose_while_previewing("glow"),
+            Some(Some(ResetStatus::Guilty)),
+            "with the driver's word"
+        );
+        assert_eq!(faults.lose_while_previewing("glow"), None, "once");
+        for bad in ["ask@5", "ask@x=rescan", "ask@5=load:", "ask@5=dance:glow"] {
+            assert!(Faults::parse(bad).is_err(), "refused: {bad}");
         }
         Ok(())
     }
