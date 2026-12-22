@@ -139,6 +139,11 @@ pub struct Performance {
     period_ms: Option<f32>,
     /// Whether the output's swap waits for vertical blank.
     vsync: bool,
+    /// Frame results read from the timer so far, plausible or not: the
+    /// GPU's own word that it finished something (D1170).
+    results: u64,
+    /// `STROBE_FAULT` `stuck-gpu`: no result is ever ready.
+    stuck: bool,
 }
 
 impl Performance {
@@ -158,6 +163,8 @@ impl Performance {
             pinned: None,
             period_ms: None,
             vsync: false,
+            results: 0,
+            stuck: false,
             last_note: None,
         }
     }
@@ -330,7 +337,11 @@ impl Performance {
     /// Reads whatever results are ready (never waiting) and feeds them to
     /// the controller. Returns the last scale change, if any.
     pub fn poll(&mut self, now: Instant) -> Option<ScaleChange> {
+        if self.stuck {
+            return None;
+        }
         let timer = self.timer.as_mut()?;
+        let owed = timer.in_flight();
         let mut samples = [0.0_f32; strobe_gfx::timing::SLOTS];
         let mut count = 0;
         timer.poll(|ms| {
@@ -339,6 +350,8 @@ impl Performance {
                 count += 1;
             }
         });
+        let read = owed.saturating_sub(timer.in_flight());
+        self.results += u64::try_from(read).unwrap_or(0);
         let mut change = None;
         for ms in samples.iter().take(count).copied() {
             change = self.feed(ms, now).or(change);
@@ -354,6 +367,32 @@ impl Performance {
         self.timer
             .as_ref()
             .is_some_and(|timer| timer.in_flight() >= strobe_gfx::timing::SLOTS)
+    }
+
+    /// Whether the GPU still owes the result of a frame.
+    pub fn waiting(&self) -> bool {
+        self.timer
+            .as_ref()
+            .is_some_and(|timer| timer.in_flight() > 0)
+    }
+
+    /// Frame results read so far on this context.
+    pub fn results(&self) -> u64 {
+        self.results
+    }
+
+    /// Stops timing on a context whose results never come (D1170): the scale
+    /// is the manual one from here, and a hidden output no longer waits for
+    /// the timers.
+    pub fn stop_timing(&mut self) {
+        self.timer = None;
+        self.measurable = false;
+        self.gpu_ms = None;
+    }
+
+    /// `STROBE_FAULT` `stuck-gpu`: no result is ready from here on.
+    pub fn stick(&mut self) {
+        self.stuck = true;
     }
 
     /// Takes one GPU time sample at `now`.

@@ -24,6 +24,7 @@
 //! | one or two failed frames in a row on a window | [`Decision::RetryNextFrame`] |
 //! | **three** failed frames in a row on one window | rebuild |
 //! | the driver reports a reset (guilty, innocent, unknown) | rebuild **now** |
+//! | the GPU stopped and the driver said nothing ([`crate::gpuwatch`], D1170) | rebuild **now**, with no reset status |
 //! | a rebuild, with no other native rebuild in the last 60 s | rebuild on the same backend |
 //! | a second native rebuild within 60 s, `--gl auto` | **fail over** to ANGLE |
 //! | a failed native rebuild, `--gl auto` | **fail over** to ANGLE |
@@ -148,6 +149,14 @@ pub enum Event<'a> {
         /// The driver's answer.
         status: ResetStatus,
     },
+    /// The GPU stopped working and the driver has not reported it
+    /// ([`crate::gpuwatch`], D1170).
+    Silent {
+        /// Which window's surface it was noticed on.
+        window: Surface,
+        /// How it is known.
+        evidence: &'a str,
+    },
     /// `window` drew and swapped without error.
     Presented(Surface),
     /// A rebuild finished. `error` is `None` when `backend` is up.
@@ -179,6 +188,13 @@ pub enum Cause {
         count: u32,
         /// The last error text.
         error: String,
+    },
+    /// The GPU stopped working and the driver did not report it (D1170).
+    Silent {
+        /// Which window's surface it was noticed on.
+        window: Surface,
+        /// How it is known.
+        evidence: String,
     },
     /// The previous rebuild failed.
     FailedRebuild {
@@ -213,6 +229,7 @@ impl fmt::Display for Cause {
                 count,
                 error,
             } => write!(f, "{count} failed {window} frames in a row: {error}"),
+            Self::Silent { evidence, .. } => f.write_str(evidence),
             Self::FailedRebuild { backend, error } => {
                 write!(f, "rebuilding on {backend} failed: {error}")
             }
@@ -224,7 +241,9 @@ impl Cause {
     /// The window the loss was noticed on, if the cause names one.
     pub fn window(&self) -> Option<Surface> {
         match self {
-            Self::Reset { window, .. } | Self::FailedFrames { window, .. } => Some(*window),
+            Self::Reset { window, .. }
+            | Self::FailedFrames { window, .. }
+            | Self::Silent { window, .. } => Some(*window),
             Self::FailedRebuild { .. } => None,
         }
     }
@@ -233,7 +252,7 @@ impl Cause {
     pub fn reset_status(&self) -> Option<ResetStatus> {
         match self {
             Self::Reset { status, .. } => Some(*status),
-            Self::FailedFrames { .. } | Self::FailedRebuild { .. } => None,
+            Self::FailedFrames { .. } | Self::Silent { .. } | Self::FailedRebuild { .. } => None,
         }
     }
 
@@ -242,6 +261,7 @@ impl Cause {
         match self {
             Self::Reset { error, .. } => error.as_deref(),
             Self::FailedFrames { error, .. } | Self::FailedRebuild { error, .. } => Some(error),
+            Self::Silent { .. } => None,
         }
     }
 }
@@ -374,6 +394,13 @@ impl Recovery {
                 },
             ),
             Event::Reset { .. } => Decision::Continue,
+            Event::Silent { window, evidence } => self.rebuild(
+                now,
+                Cause::Silent {
+                    window,
+                    evidence: evidence.to_string(),
+                },
+            ),
             Event::Rebuilt {
                 backend,
                 error: None,
@@ -1424,6 +1451,44 @@ mod tests {
             },
             "the cause keeps the failed call that prompted the query"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_silent_loss_rebuilds_at_once_and_blames_the_playing_scene_by_the_second() -> Result<()> {
+        let start = Instant::now();
+        let mut recovery = Recovery::new(GlChoice::Auto, Backend::Native);
+        let mut culprits = Culprits::default();
+        for (after, backend, quarantined) in
+            [(0, Backend::Native, false), (20, Backend::Angle, true)]
+        {
+            let decision = recovery.handle(
+                start + Duration::from_secs(after),
+                Event::Silent {
+                    window: Surface::Control,
+                    evidence: "the GPU has finished nothing for 8 s",
+                },
+            );
+            let Decision::Rebuild(rebuild) = decision else {
+                anyhow::bail!("a rebuild, not {decision:?}");
+            };
+            assert_eq!(rebuild.backend, backend, "the loss at {after} s");
+            assert_eq!(
+                rebuild.cause.reset_status(),
+                None,
+                "the driver said nothing"
+            );
+            assert_eq!(
+                rebuild.cause.window(),
+                Some(Surface::Control),
+                "where it was noticed"
+            );
+            assert_eq!(
+                culprits.blame(None, Some("hangs"), true, rebuild.cause.reset_status()),
+                Blame::Playing { quarantined },
+                "as a loss with no status always is (D1061)"
+            );
+        }
         Ok(())
     }
 

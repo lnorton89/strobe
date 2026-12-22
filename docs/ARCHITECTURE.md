@@ -315,6 +315,12 @@ seen, because the control window's preview paints the scene's output texture
   all four GPU timer slots are still waiting (`Performance::backlogged`),
   which bounds the queue to four frames when the context has a timer.
 
+Before either, each turn of the loop looks at whether the GPU is still
+finishing work (`Running::watch_gpu`, `app::gpuwatch`, D1170): a hidden output
+whose timers never answer again draws no frame, so nothing at a frame's end can
+be relied on to notice. The loop wakes at least once a second whatever the two
+schedules say.
+
 Everything below runs on the event-loop thread, in this order; worker
 threads only ever hand values *to* it.
 
@@ -583,12 +589,17 @@ A projector must never go dark because one driver call failed (D66).
   owning type (`Program`, `Texture`, `Framebuffer`, `Shader`, `TimerQuery`,
   `VertexArray`) skips its delete on drop when it is set, and egui's painter is
   abandoned rather than destroyed. The driver frees a destroyed context.
+- **A loss nobody reports** (`strobe-app/src/gpuwatch.rs`, D1170): checked once
+  a turn of the event loop, not once a frame. Nothing finished for 8 s, or a
+  small draw that does not land after a turn of 2 s or more, is a loss without
+  a reset status.
 - **Policy** (`strobe-app/src/recovery.rs`): a pure state machine, fed
   failures, reset statuses, successes, rebuild results and time. Three failed
   frames on a window, or any reset report, mean rebuild; a second native
   rebuild within 60 s, or a failed native rebuild, means ANGLE (only when
   `--gl auto`); ANGLE failing too, or more than four rebuilds in 60 s, means
-  give up through the normal failure dialog.
+  give up: a replacement process, three at most, then the normal failure
+  dialog (D1170).
 - **Rebuild** (`Running::recover`, run from `App::settle` where the
   `ActiveEventLoop` is available): mark lost, drop the session, timers, egui,
   **both windows** and the context, in that order (WGL sets a window's pixel

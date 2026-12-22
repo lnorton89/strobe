@@ -1,0 +1,14 @@
+name = "GPU hang probe: hang"
+loop_mode = "loop"
+
+[defaults]
+duration = "25s"
+advance = "timer"
+
+[[sections]]
+name = "Hang"
+cues = [
+  { scene = "zz_gpu_hang" },
+  { scene = "01-aurora-gradient" },
+  { scene = "02-plasma-pulse" },
+]
