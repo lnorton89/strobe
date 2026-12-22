@@ -22,6 +22,7 @@
 //! | [`resume`] | the resume file, written off the frame loop |
 //! | [`controls`] | the active scene's control targets in the resume file (P-12) |
 //! | [`autosave`] | unsaved playlist edits, kept beside the file (D943) |
+//! | [`saving`] | where a save goes, and what is said about it (D1172) |
 //! | [`run`] | [`Show`]: the precompile, the frame, warm-up and transitions |
 //! | [`view`] | timeline rows for the LIST pane |
 //! | [`edit`] | cue edits by authored position |
@@ -42,6 +43,7 @@ pub mod paste;
 pub mod resolve;
 pub mod resume;
 pub mod run;
+pub mod saving;
 pub mod start;
 pub mod view;
 pub mod watch;

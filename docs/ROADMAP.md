@@ -48,8 +48,9 @@ which backend proved a claim.
 - **A show walked through (D1153, D1154).** The staged deck's strip is under
   every view, the preview says OUTPUT HIDDEN while nobody sees the output, Back
   returns from a wrong scene, and a playlist can be built from a card's menu
-  and saved through a dialog. The save dialog itself is still to be used by a
-  person on Windows.
+  and saved through a dialog, which was driven on Windows through cancel, a
+  folder with no write access, an existing file and names with no ending or
+  another (D1172). A person has still to see that it opens in front of Strobe.
 - **The rest of the UI items (D968 to D971).** Ctrl+Z undoes the controls
   (the ring of five, a preset or fav recall, and with none left the scene a
   hand load replaced); the active preset shows a dot and a Revert button

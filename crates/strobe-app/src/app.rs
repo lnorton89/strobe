@@ -1182,6 +1182,8 @@ struct Running {
     /// Other Strobes on the LAN, looked for while Settings shows Remote
     /// (D468).
     lan_scan: LanScan,
+    /// Which playlist the save dialog was opened for (D1172).
+    save_asked: show::saving::Asked,
     /// The file or folder dialog a Browse button opened (D470).
     picker: crate::picker::Picker,
     /// The Spout and NDI senders this run has open (D570).
@@ -1657,6 +1659,7 @@ impl Running {
             projectors: crate::projectors::Projectors::new(&data_dir, cli.screenshot.is_none()),
             desktop_controller,
             lan_scan: LanScan::default(),
+            save_asked: show::saving::Asked::default(),
             picker: crate::picker::Picker::default(),
             share: crate::output::Sharing::new(),
             #[cfg(feature = "vr")]
@@ -5857,6 +5860,7 @@ impl Running {
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
+        self.save_asked.playlist_changed();
     }
 
     /// [`Self::drop_show`], saying why.
@@ -6276,16 +6280,13 @@ impl Running {
         ));
     }
 
-    /// Writes the playlist to its file, or to the path in the field.
+    /// Writes the playlist to its own file. One without a file is saved
+    /// through the dialog ([`Self::save_playlist_as`]).
     fn save_playlist(&mut self) {
         let Some(show) = self.stack.show.as_mut() else {
             return;
         };
-        let target = show.source().map(Path::to_path_buf).or_else(|| {
-            let typed = self.playlist_ui.path.trim();
-            (!typed.is_empty()).then(|| PathBuf::from(typed))
-        });
-        let Some(target) = target else {
+        let Some(target) = show.source().map(Path::to_path_buf) else {
             self.playlist_ui.status = Some((
                 true,
                 "It has no file yet: press Save on the computer running the show and choose one."
@@ -6293,27 +6294,31 @@ impl Running {
             ));
             return;
         };
-        match strobe_playlist::file::save(show.playlist(), &target) {
-            Ok(()) => {
-                show.set_source(target.clone());
-                show.accept_file();
-                self.playlist_ui.dirty = false;
-                self.playlist_ui.external_change = None;
-                // The edits are in the file now; the net under them goes.
-                self.playlist_ui.recovery = None;
-                show::autosave::clear(&target);
-                self.playlist_ui.status = Some((false, format!("Saved {}", target.display())));
-                log::info!("playlist saved to {}", target.display());
+        show::saving::write(show, &mut self.playlist_ui, &target);
+    }
+
+    /// Writes the playlist to the file chosen in the save dialog (D1154),
+    /// if it is still the playlist that was asked about (D1172).
+    fn save_playlist_as(&mut self, chosen: &Path) {
+        let same = self.save_asked.answered();
+        let Some(show) = self.stack.show.as_mut().filter(|_| same) else {
+            self.playlist_ui.status = Some((
+                true,
+                "Not saved: another playlist was opened, or this one was unloaded, while the \
+                 save dialog was up."
+                    .to_string(),
+            ));
+            return;
+        };
+        match show::saving::target(chosen) {
+            Ok(target) => {
+                if show::saving::write(show, &mut self.playlist_ui, &target) {
+                    let text = target.display().to_string();
+                    self.ui_state.remember_playlist(&text);
+                    self.playlist_ui.path = text;
+                }
             }
-            Err(error) => {
-                failure::report(
-                    Failure::new(Subsystem::Playlist, "save")
-                        .path(&target)
-                        .message(&error)
-                        .action("the playlist was not written"),
-                );
-                self.playlist_ui.status = Some((true, error.to_string()));
-            }
+            Err(why) => self.playlist_ui.status = Some((true, why)),
         }
     }
 
@@ -8105,6 +8110,9 @@ impl Running {
                         | crate::picker::Purpose::DropFolder
                         | crate::picker::Purpose::TrustFile => None,
                     };
+                    if purpose == crate::picker::Purpose::SavePlaylist && !self.picker.busy() {
+                        self.save_asked.open();
+                    }
                     self.picker.open(purpose, start);
                 }
                 Action::ConfirmReplace => {
@@ -10995,13 +11003,7 @@ impl Running {
                     None => self.actions.push(Action::LoadPlaylist(text)),
                 }
             }
-            crate::picker::Purpose::SavePlaylist => {
-                self.playlist_ui.path.clone_from(&text);
-                self.save_playlist();
-                if (self.stack.show.as_ref()).is_some_and(|show| show.source().is_some()) {
-                    self.ui_state.remember_playlist(&text);
-                }
-            }
+            crate::picker::Purpose::SavePlaylist => self.save_playlist_as(path),
             crate::picker::Purpose::Shadertoy => {
                 self.import_state.text.clone_from(&text);
                 self.actions.push(Action::Import(text));

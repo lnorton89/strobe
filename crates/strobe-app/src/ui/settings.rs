@@ -111,6 +111,20 @@ impl SettingsPage {
         Self::About,
     ];
 
+    /// Every page this build has, in the order the list shows them: no VR
+    /// page in a build without the headset code, where every control on it
+    /// is dead (D1172).
+    pub fn listed() -> impl Iterator<Item = Self> {
+        Self::listed_with(crate::vr_settings::BUILT)
+    }
+
+    /// [`Self::listed`], for a build with VR (`vr`) or without.
+    fn listed_with(vr: bool) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(move |page| vr || *page != Self::Vr)
+    }
+
     /// The page's name, in the list and as its title.
     pub const fn title(self) -> &'static str {
         match self {
@@ -129,9 +143,7 @@ impl SettingsPage {
     /// The page named `key`, its title in lower case (`--open-pane
     /// settings:audio`).
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|page| page.title().eq_ignore_ascii_case(key))
+        Self::listed().find(|page| page.title().eq_ignore_ascii_case(key))
     }
 
     /// The page's icon in the list.
@@ -553,8 +565,14 @@ type Hit = (SettingsPage, &'static str);
 
 /// Every row `query` matches, in page order.
 fn search(query: &str) -> impl Iterator<Item = Hit> + '_ {
+    search_with(query, crate::vr_settings::BUILT)
+}
+
+/// [`search`], for a build with VR (`vr`) or without.
+fn search_with(query: &str, vr: bool) -> impl Iterator<Item = Hit> + '_ {
     let rows = INDEX
         .iter()
+        .filter(move |entry| vr || entry.page != SettingsPage::Vr)
         .filter(move |entry| matches(query, &[entry.title, entry.words, entry.page.title()]))
         .map(|entry| (entry.page, entry.title));
     let commands = CommandId::ALL
@@ -626,8 +644,7 @@ fn search_field(ui: &mut Ui, theme: &Palette, query: &mut String) {
 
 /// The narrow layout's page picker.
 fn page_picker(ui: &mut Ui, settings: &mut SettingsUi) {
-    let options: Vec<(SettingsPage, &str)> = SettingsPage::ALL
-        .into_iter()
+    let options: Vec<(SettingsPage, &str)> = SettingsPage::listed()
         .map(|page| (page, page.title()))
         .collect();
     // Leaves the search field the rest of the row (it sat at zero width when
@@ -651,7 +668,7 @@ fn page_picker(ui: &mut Ui, settings: &mut SettingsUi) {
 fn nav_list(ui: &mut Ui, theme: &Palette, settings: &mut SettingsUi) {
     let query = settings.query.trim();
     if query.is_empty() {
-        for page in SettingsPage::ALL {
+        for page in SettingsPage::listed() {
             if nav_item(
                 ui,
                 theme,
@@ -2477,14 +2494,30 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_build_without_vr_draws_the_page_and_says_why_it_does_nothing() {
-        let ctx = egui::Context::default();
-        let state = VrUi::from_saved(VrPref::default(), false);
-        let drawn = draw_vr(&ctx, Vec::new(), &state, &mut Vec::new());
+    fn a_build_without_vr_has_no_vr_page_and_search_finds_none() {
         assert!(
-            drawn.iter().any(|(text, _)| text.contains("--features vr")),
-            "the reason is on the page: {drawn:?}"
+            SettingsPage::listed_with(true).eq(SettingsPage::ALL),
+            "a VR build has every page"
         );
+        assert!(
+            SettingsPage::listed_with(false).all(|page| page != SettingsPage::Vr),
+            "no page of dead controls"
+        );
+        assert_eq!(
+            SettingsPage::listed_with(false).count(),
+            SettingsPage::ALL.len() - 1,
+            "and only that one goes"
+        );
+        for query in ["vr", "headset", "openxr", "dome"] {
+            assert!(
+                search_with(query, false).all(|(page, _)| page != SettingsPage::Vr),
+                "{query:?} leads to no missing page"
+            );
+            assert!(
+                search_with(query, true).any(|(page, _)| page == SettingsPage::Vr),
+                "{query:?} finds it in a VR build"
+            );
+        }
     }
 
     #[test]

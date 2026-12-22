@@ -50,7 +50,7 @@ impl Purpose {
     /// The dialog for this purpose, starting in `start` when given.
     fn dialog(self, start: Option<&PathBuf>) -> rfd::FileDialog {
         let mut dialog = rfd::FileDialog::new();
-        if let Some(start) = start.filter(|dir| dir.is_dir()) {
+        if let Some(start) = start.and_then(starting_folder) {
             dialog = dialog.set_directory(start);
         }
         match self {
@@ -82,28 +82,28 @@ impl Purpose {
     }
 }
 
+/// The folder a dialog starts in, in full. Windows' dialog ignores a relative
+/// one without a word and opens in Documents (D1172). `None` for a folder
+/// that is not there: the system's own choice then.
+fn starting_folder(start: &PathBuf) -> Option<PathBuf> {
+    start
+        .is_dir()
+        .then(|| std::path::absolute(start).ok())
+        .flatten()
+}
+
 /// Shows `purpose`'s dialog and waits for it: a path, or `None` if it was
 /// cancelled.
 fn ask(purpose: Purpose, start: Option<&PathBuf>) -> Option<PathBuf> {
     let dialog = purpose.dialog(start);
     if purpose == Purpose::SavePlaylist {
-        // The system asks before it hands back a file that exists.
-        dialog.save_file().map(with_toml)
+        // The system asks before it hands back a file that exists; the name
+        // is settled by `show::saving::target`.
+        dialog.save_file()
     } else if purpose.folder() {
         dialog.pick_folder()
     } else {
         dialog.pick_file()
-    }
-}
-
-/// `path` as a playlist file: `.toml` is added to a name typed without it.
-/// A name with another ending keeps it, so what is written is what the
-/// system asked about.
-fn with_toml(path: PathBuf) -> PathBuf {
-    if path.extension().is_some() {
-        path
-    } else {
-        path.with_extension("toml")
     }
 }
 
@@ -192,16 +192,19 @@ mod tests {
     }
 
     #[test]
-    fn a_playlist_saved_without_an_ending_is_a_toml() {
-        assert_eq!(
-            with_toml(PathBuf::from("friday")),
-            PathBuf::from("friday.toml"),
-            "added"
+    fn a_dialog_starts_in_a_whole_path_or_nowhere() {
+        // The crate's own folder is where its tests run.
+        let found = starting_folder(&PathBuf::from("src"));
+        assert!(
+            found
+                .as_ref()
+                .is_some_and(|dir| dir.is_absolute() && dir.is_dir()),
+            "a relative folder in full: {found:?}"
         );
         assert_eq!(
-            with_toml(PathBuf::from("friday.toml")),
-            PathBuf::from("friday.toml"),
-            "not twice"
+            starting_folder(&PathBuf::from("no-such-folder")),
+            None,
+            "one that is not there is left to the system"
         );
     }
 
