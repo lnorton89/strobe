@@ -329,8 +329,14 @@ fn is_running(pid: u32) -> bool {
                     .any(|word| word == pid.to_string())
             })
             .unwrap_or(false)
-    } else {
+    } else if cfg!(target_os = "linux") {
         Path::new(&format!("/proc/{pid}")).exists()
+    } else {
+        // macOS has no `/proc`; `ps` fails for a process that is gone.
+        Command::new("ps")
+            .args(["-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|output| output.status.success())
     }
 }
 

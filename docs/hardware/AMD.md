@@ -921,6 +921,13 @@ output ran at half the refresh in this session, as D1139 describes. A build from
 2026-12-19 did the same in runs taken in turn with this one (400 frames in 12.4
 to 13.4 s for both), so it is not from this change.
 
-**NDI was not checked.** Its sender and receiver open the network, and the builds
-under test sat at paths with no firewall rule, so Windows would have asked. What an
-NDI receiver gets from a minimised output is not measured on any machine.
+**NDI, checked later the same day** (133b1ed5, `release-fast`, native, a windowed
+960x540 output playing `playlists/perfrun.toml`). A receiver built on
+`strobe_output::NdiReceiver`, on the same PC, compared the pixels of two frames
+every 2 s. While the output was minimised, for 92 s and through seven cue changes,
+it got 960x540 at 58 to 59 frames a second, and each sample differed from the
+one before by a mean of 1.7 to 76 of 255; the smallest are a slow scene, which gave
+1.8 to 1.9 with the output shown too. No frame was missing at the minimise or the
+restore. Strobe's own lines: 59.2 fps, 0 missed, worst gap 21.1 ms in the minute
+inside it. Not covered: a receiver on another computer. No firewall rule allows
+these builds in from the network, and one PC does not need it.
