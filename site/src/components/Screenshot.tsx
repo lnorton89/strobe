@@ -11,6 +11,8 @@ import Window from "@/components/Window";
  */
 export default function Screenshot({
   src,
+  srcSet,
+  sizes,
   alt,
   width,
   height,
@@ -20,6 +22,9 @@ export default function Screenshot({
   className,
 }: {
   src: string;
+  /** The same picture at other widths, and how wide it is drawn. */
+  srcSet?: string;
+  sizes?: string;
   alt: string;
   width: number;
   height: number;
@@ -37,6 +42,8 @@ export default function Screenshot({
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={src}
+        srcSet={srcSet}
+        sizes={sizes}
         alt={alt}
         width={width}
         height={height}

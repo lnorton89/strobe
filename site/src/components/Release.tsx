@@ -14,6 +14,7 @@ import {
   writeCachedRelease,
   type Release,
 } from "@/lib/release";
+import { REPO_URL } from "@/lib/site";
 
 /*
  * Everything on the site that names the release (lib/release.ts explains why it
@@ -93,6 +94,37 @@ export function ReleaseName() {
 export function CurrentReleaseSentence() {
   const { tag } = useContext(ReleaseContext);
   return tag ? <span data-release>{tag} is the current release. </span> : null;
+}
+
+/**
+ * Something true of the checkout but not of the download yet (D1173). It shows
+ * while `tag`, the release this build was compared with, is still the current
+ * one: once a newer release is out the browser takes it away, with no deploy.
+ */
+export function UntilNextRelease({ tag, children }: { tag?: string; children: ReactNode }) {
+  const release = useContext(ReleaseContext);
+  return tag !== undefined && release.tag === tag ? children : null;
+}
+
+/** What a rendered repository document describes, and where the released copy is. */
+export function DocVersionNote({ source }: { source: string }) {
+  const { tag } = useContext(ReleaseContext);
+  if (!tag) return null;
+  return (
+    <p className="border-hairline bg-panel text-secondary border px-5 py-4 text-[14.5px] leading-[1.6]">
+      This page follows the newest code, so it can describe something your download does not have yet.{" "}
+      <a
+        href={`${REPO_URL}/blob/${tag}/${source}`}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-release
+        className="text-accent-text hover:text-text underline underline-offset-[3px]"
+      >
+        Read it as it was in {tag}
+      </a>
+      .
+    </p>
+  );
 }
 
 /**

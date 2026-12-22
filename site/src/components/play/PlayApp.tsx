@@ -26,6 +26,7 @@
  *   What it hands back is a text scene like any other.
  */
 
+import Link from "next/link";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodeEditor, { type LineError } from "@/components/play/CodeEditor";
 import Disclosure from "@/components/Disclosure";
@@ -231,6 +232,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   const [playing, setPlaying] = useState(true);
   const [autoCompile, setAutoCompile] = useState(true);
   const [audioMode, setAudioMode] = useState<AudioMode>("synthetic");
+  /** Somebody came by a shared link: the page says what they are looking at. */
+  const [visitor, setVisitor] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /** What the scene names that is not here: a picture, cube face or MEDIA picture not added. */
   const [notes, setNotes] = useState<string[]>([]);
@@ -332,6 +335,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       // not stored until they edit it, so a friend's link never replaces
       // their autosaved work (W-06).
       if (first) fromAddress.current = first;
+      if (first && !slug) setVisitor(true);
       first ??= readStored() ?? BLANK;
       if (cancelled) return;
       if (compileWasUnfinished() && first !== BLANK) {
@@ -1201,7 +1205,7 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
   }
 
   return (
-    <div className="grid min-h-[calc(100dvh-4rem)] grid-cols-1 border-t border-hairline lg:h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+    <div className={`grid min-h-[calc(100dvh-4rem)] grid-cols-1 border-t border-hairline lg:h-[calc(100dvh-4rem)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] ${visitor ? "lg:grid-rows-[auto_minmax(0,1fr)]" : "lg:grid-rows-[minmax(0,1fr)]"}`}>
       {fromImage !== "unmounted" ? (
         <Suspense fallback={null}>
           <FromImagePanel
@@ -1211,6 +1215,36 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             onSignedIn={showFromImage}
           />
         </Suspense>
+      ) : null}
+      {visitor ? (
+        <aside
+          aria-label="About this shared scene"
+          data-testid="play-visitor"
+          className="bg-panel border-hairline flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-3 py-2.5 text-[14px] leading-snug lg:col-span-2"
+        >
+          <p className="text-bright min-w-0 flex-1 basis-64">
+            Someone shared this scene with you. It moves with sound: let it hear yours, move its
+            controls, or change its code. The one they made stays as it is.
+          </p>
+          <button type="button" className={BUTTON} onClick={() => void chooseAudio("mic")}>
+            Use my microphone
+          </button>
+          <Link
+            href="/"
+            prefetch={false}
+            className="text-accent-text hover:text-text underline underline-offset-[3px]"
+          >
+            What is Strobe?
+          </Link>
+          <button
+            type="button"
+            aria-label="Hide this note"
+            onClick={() => setVisitor(false)}
+            className="text-label hover:text-text px-1"
+          >
+            ×
+          </button>
+        </aside>
       ) : null}
       {/* The picture, its transport, its controls. */}
       <section className="flex min-h-0 flex-col border-hairline lg:border-r" aria-label="Preview">
@@ -1394,7 +1428,8 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       </section>
 
       {/* The files. */}
-      <section className="flex min-h-[70vh] flex-col lg:min-h-0" aria-label="Editor">
+      {/* On a phone the editor scrolls inside itself; at its full length a scene put everything under it many screens down. */}
+      <section className="flex h-[80svh] min-h-96 flex-col lg:h-auto lg:min-h-0" aria-label="Editor">
         <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2">
           <label className="sr-only" htmlFor="play-title">
             Scene name

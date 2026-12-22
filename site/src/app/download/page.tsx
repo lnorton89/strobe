@@ -105,7 +105,7 @@ export default async function DownloadPage() {
               <Prose>{content.block("linux")}</Prose>
               <Prose className="mt-6">{content.block("linux-runtime")}</Prose>
               <ArrowLink href={README_LINUX} external className="mt-6">
-                Linux packages in the README
+                Linux packages, in the build guide
               </ArrowLink>
             </div>
             <ShellBlock

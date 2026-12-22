@@ -187,6 +187,8 @@ struct Scenario {
     panes: &'static [Pane],
     /// The library card with keyboard focus, by library index (D291).
     focus_card: Option<usize>,
+    /// The graphics card has stopped twice and Strobe recovered (D1175).
+    recovered: bool,
     /// Three recent playlists, one with a long path (D481).
     recent: bool,
     /// The Settings page, where the scenario's other state does not decide
@@ -271,6 +273,7 @@ const BASE: Scenario = Scenario {
     cards: crate::ui::browser::CardSize::Medium,
     panes: &[Pane::Inspector, Pane::Browser],
     focus_card: None,
+    recovered: false,
     recent: false,
     settings_page: None,
     map_open: false,
@@ -683,6 +686,12 @@ fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "diagnostics",
+            panes: &[Pane::Diagnostics],
+            ..BASE
+        },
+        Scenario {
+            name: "diagnostics after two recoveries",
+            recovered: true,
             panes: &[Pane::Diagnostics],
             ..BASE
         },
@@ -1569,6 +1578,22 @@ fn draw_core(
         authored: false,
         read_only: false,
     };
+    let recoveries: Vec<(String, String)> = if scenario.recovered {
+        use crate::onair::{Told, recovered_text};
+        let scene = || "a-scene-with-a-long-name-for-a-narrow-pane".to_string();
+        vec![
+            (
+                "21:04".to_string(),
+                recovered_text(&Told::Once(scene()), 0.4, true),
+            ),
+            (
+                "21:05".to_string(),
+                recovered_text(&Told::SetAside(scene()), 0.3, true),
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
     let lan_view = sample_lan(scenario.lan, scenario.desktop_access);
     let mut lan_address = String::new();
     let projector_view = crate::projectors::ProjectorView::default();
@@ -1674,6 +1699,7 @@ fn draw_core(
             preview_paused: scenario.preview_paused,
             remote_controlled: scenario.controlled,
             warnings: crate::ui::model::WarningsPanel::default(),
+            recoveries: &recoveries,
             scene_preview: scenario.previewing.then_some(ScenePreview {
                 index: 2,
                 name: "03-scene-2",
@@ -2945,6 +2971,33 @@ fn texts(drawn: &Drawn) -> Vec<(usize, String, Rect)> {
 }
 
 /// [`texts`] of some shapes.
+#[test]
+fn diagnostics_keeps_every_recovery_and_says_nothing_without_one() -> Result<()> {
+    let said = |recovered| -> Result<Vec<String>> {
+        let drawn = draw(
+            Scenario {
+                name: "recoveries",
+                recovered,
+                panes: &[Pane::Diagnostics],
+                ..BASE
+            },
+            (1366.0, 768.0),
+            3,
+        )?;
+        Ok(texts(&drawn).into_iter().map(|(_, text, _)| text).collect())
+    };
+    let with = said(true)?.join("\n");
+    for needle in ["GRAPHICS CARD", "21:04", "21:05"] {
+        assert!(with.contains(needle), "missing `{needle}` in:\n{with}");
+    }
+    let without = said(false)?.join("\n");
+    assert!(
+        !without.contains("GRAPHICS CARD"),
+        "a run without one has no such card"
+    );
+    Ok(())
+}
+
 fn texts_of(shapes: &[egui::epaint::ClippedShape]) -> Vec<(usize, String, Rect)> {
     let icon = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c) || c >= '\u{F0000}';
     let mut out = Vec::new();

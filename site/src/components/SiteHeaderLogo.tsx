@@ -12,6 +12,7 @@ import Wordmark from "@/components/brand/Wordmark";
 export default function SiteHeaderLogo() {
   return (
     <Link
+      prefetch={false}
       href="/"
       aria-label="Strobe — home"
       className="flex items-center gap-3 focus-visible:outline-offset-4"

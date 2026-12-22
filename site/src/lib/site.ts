@@ -35,7 +35,7 @@ export const TAGLINE = "A VJ engine for audio-reactive GLSL scenes";
 
 /** The site's meta description. */
 export const DESCRIPTION =
-  "Strobe is a VJ engine in Rust. It plays Synesthesia scenes unchanged, imports Shadertoy shaders and runs shows from playlists, on OpenGL 3.3 with ANGLE as the fallback. Source-available; for testing, not yet for production.";
+  "Strobe is a fast VJ engine: live visuals that move with your music, on a projector or LED wall. It plays Synesthesia scenes, imports Shadertoy shaders and runs playlists. Try it in your browser.";
 
 /** The footer's one line about the project. */
 export const SUMMARY =

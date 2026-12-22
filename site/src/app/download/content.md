@@ -6,7 +6,8 @@ Wayland. macOS does not run yet. Strobe is for testing, not yet for production.
 <!-- @windows -->
 
 Unzip it anywhere you can write to, for example `C:\Strobe`, and double-click
-`strobe.exe`. There is no installer and nothing goes in the registry.
+`strobe.exe`. There is no installer and nothing goes in the registry. Click a scene to
+play it, and press **F11** to put it fullscreen on the output.
 
 Windows SmartScreen may warn about an unrecognised app the first time: choose
 *More info*, then *Run anyway*.
@@ -20,9 +21,8 @@ The app.
 ### libEGL.dll, libGLESv2.dll, d3dcompiler_47.dll
 
 ANGLE: OpenGL ES on Direct3D 11, for machines whose OpenGL driver is broken.
-They are built from Google's ANGLE source at a pinned commit, are checked
-against pinned hashes when the release is built, and are covered by
-`LICENSE.angle.txt` beside them. Keep them next to `strobe.exe`.
+They are checked against pinned hashes when the release is built, and their
+licence is in a file beside them. Keep them next to `strobe.exe`.
 
 ### vulkan-1.dll
 
@@ -35,7 +35,7 @@ senders. Its licence is in `LICENSE.spout.txt`.
 
 ### scenes\
 
-The twenty-nine original scenes that ship with Strobe.
+Strobe's own scenes, each a folder you can open and change.
 
 ### README.md, LICENSE
 
@@ -60,8 +60,8 @@ too old.
 <!-- @linux-runtime -->
 
 A minimal server or container also needs the libraries Strobe opens at run time:
-EGL and GL, and the X11 or Wayland client libraries. The README lists them, with
-Fedora and Arch equivalents.
+EGL and GL, and the X11 or Wayland client libraries. The build guide lists them,
+with Fedora and Arch equivalents.
 
 <!-- @nix -->
 

@@ -85,6 +85,54 @@ export function summariseScene(
   };
 }
 
+/**
+ * A description as a visitor reads it: without the note on which benchmark tier
+ * a scene is (the card's facts line has that) or the decision behind it.
+ */
+export function cardDescription(description: string): string {
+  return description
+    .replace(/^Made for VR's immersive mode(?: \(D\d+\))?: (\w)/, (_, first: string) =>
+      first.toUpperCase(),
+    )
+    .replace(/\s*Benchmark tier \d\b[^.]*\.?/i, "")
+    .replace(/\s*\((?:D\d+(?:, )?)+\)/g, "")
+    .trim();
+}
+
+export type SceneGroup = { id: string; title: string; note: string; scenes: SceneSummary[] };
+
+/**
+ * The library in the order a visitor wants it, not the order it was made: the
+ * show pieces first, newest first, then the scenes made for VR, then the ladder
+ * that measures a GPU. Every scene lands in exactly one group.
+ */
+export function groupScenes(scenes: readonly SceneSummary[]): SceneGroup[] {
+  const isVr = (scene: SceneSummary) => scene.tags.includes("vr");
+  const isTiered = (scene: SceneSummary) => scene.tier !== undefined;
+  return [
+    {
+      id: "show-pieces",
+      title: "Show pieces",
+      note: "Built for a set, newest first",
+      scenes: scenes.filter((scene) => !isVr(scene) && !isTiered(scene)).reverse(),
+    },
+    {
+      id: "vr",
+      title: "Made for VR",
+      note: "They play on a flat screen too",
+      scenes: scenes.filter(isVr),
+    },
+    {
+      id: "load-ladder",
+      title: "The load ladder",
+      note: "Light to heavy, tier 1 to 5: what a GPU can hold",
+      scenes: scenes
+        .filter((scene) => !isVr(scene) && isTiered(scene))
+        .sort((a, b) => (a.tier ?? 0) - (b.tier ?? 0)),
+    },
+  ].filter((group) => group.scenes.length > 0);
+}
+
 /** Every scene in scenes/, in folder order (which is the library's order). */
 export async function readScenes(): Promise<SceneSummary[]> {
   const entries = await readdir(SCENES_DIR, { withFileTypes: true });

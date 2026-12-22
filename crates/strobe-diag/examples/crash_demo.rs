@@ -59,6 +59,7 @@ fn main() {
         let kind = match notice.kind {
             CrashKind::Panic => "panic",
             CrashKind::Native => "native crash",
+            CrashKind::Frozen => "frozen show",
         };
         eprintln!(
             "NOTIFIER ({kind}): {}\n  report: {:?}\n  dump:   {:?}",

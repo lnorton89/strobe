@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import PageHeader from "@/components/PageHeader";
+import { UntilNextRelease } from "@/components/Release";
 import Reveal from "@/components/Reveal";
 import SceneCard from "@/components/SceneCard";
 import SectionHeading from "@/components/SectionHeading";
@@ -8,19 +9,21 @@ import { GridFill, Prose, SourceNote } from "@/components/ui";
 import { ScenesIcon, ShellIcon } from "@/components/brand/icons";
 import { CONTAINER } from "@/lib/constants";
 import { pageMetadata } from "@/lib/og/metadata";
-import { readScenes } from "@/lib/scenes";
+import { releasedScenes } from "@/lib/release-build";
+import { groupScenes, readScenes } from "@/lib/scenes";
 import { DEFAULT_BRANCH, REPO_URL } from "@/lib/site";
 
 export const metadata: Metadata = pageMetadata("/scenes/", {
   title: "Scenes",
   description:
-    "The original scenes that ship with Strobe: benchmark tiers from a gradient to volumetric clouds, a script.js physics scene, and audio-reactive show pieces.",
+    "Original audio-reactive scenes for Strobe: a black hole, a jellyfish, ink in water, liquid chrome and more. Pick one and it plays in your browser, nothing to install.",
 });
 
 export default async function ScenesPage() {
   const scenes = await readScenes();
-  const tiered = scenes.filter((scene) => scene.tier !== undefined);
-  const tiers = new Set(tiered.map((scene) => scene.tier));
+  const groups = groupScenes(scenes);
+  const released = releasedScenes();
+  const newer = released ? scenes.filter((scene) => !released.slugs.has(scene.slug)).length : 0;
 
   return (
     <article className="pb-28">
@@ -28,20 +31,50 @@ export default async function ScenesPage() {
         section="Scenes"
         note={`${scenes.length} scenes · scenes/ in the repository`}
         icon={ScenesIcon}
-        title="The scene library."
-        lede={`Strobe ships with ${scenes.length} original scenes. ${tiered.length} of them span ${tiers.size} benchmark tiers of GPU load, the set \`strobe-bench\` times on every machine, and the rest are a scripted physics scene and audio-reactive pieces. Each thumbnail is a frame of the scene it names. Pick one to open it in the browser sandbox.`}
+        title="Pick a scene and it plays."
+        lede={`${scenes.length} original scenes that move with sound. Pick one and it opens here in your browser, with its controls and its code; nothing to install.`}
       />
 
-      <section className={`${CONTAINER} pt-14`}>
-        <div className="rule-grid grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {scenes.map((scene, index) => (
-            <Reveal key={scene.slug} delay={Math.min((index % 4) * 0.03, 0.12)} className="flex">
-              <SceneCard scene={scene} detailed />
-            </Reveal>
+      <div className={`${CONTAINER} pt-8`}>
+        {newer > 0 ? (
+          <UntilNextRelease tag={released?.tag}>
+            <p className="text-secondary mb-6 max-w-[80ch] text-[15px] leading-[1.65]">
+              All of them play in the browser. The current download has {scenes.length - newer}; the{" "}
+              {newer} marked <span className="text-accent-text font-mono text-[12px]">NEXT RELEASE</span>{" "}
+              come with the next one.
+            </p>
+          </UntilNextRelease>
+        ) : null}
+        <nav aria-label="Scene groups" className="flex flex-wrap gap-x-8 gap-y-3">
+          {groups.map((group) => (
+            <a
+              key={group.id}
+              href={`#${group.id}`}
+              className="text-accent-text hover:text-text panel-hover text-[13px] font-semibold tracking-widest uppercase underline decoration-1 underline-offset-4"
+            >
+              {group.title} ({group.scenes.length})
+            </a>
           ))}
-          <GridFill count={scenes.length} columns={{ base: 1, sm: 2, lg: 3, xl: 4 }} />
-        </div>
-      </section>
+        </nav>
+      </div>
+
+      {groups.map((group) => (
+        <section key={group.id} className={`${CONTAINER} pt-14`}>
+          <SectionHeading id={group.id} title={group.title} note={group.note} />
+          <div className="rule-grid mt-8 grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {group.scenes.map((scene, index) => (
+              <Reveal key={scene.slug} delay={Math.min((index % 4) * 0.03, 0.12)} className="flex">
+                <SceneCard
+                  scene={scene}
+                  detailed
+                  newSince={released && !released.slugs.has(scene.slug) ? released.tag : undefined}
+                />
+              </Reveal>
+            ))}
+            <GridFill count={group.scenes.length} columns={{ base: 1, sm: 2, lg: 3, xl: 4 }} />
+          </div>
+        </section>
+      ))}
 
       <section className={`${CONTAINER} pt-24`}>
         <SectionHeading title="A scene is a folder" note=".synScene" icon={ShellIcon} />

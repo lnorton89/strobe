@@ -1,4 +1,4 @@
-// Neon Ribbon Flow: original procedural interpretation of the owner's Lethal
+// Neon Ribbon Flow: original procedural interpretation of a Lethal
 // Larry-style video. Broad translucent neon ribbons that twist and cross in
 // depth, with iridescent cross-sections, glossy crests and soft bloom.
 //

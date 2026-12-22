@@ -100,6 +100,10 @@
 //! current then) and at most once a second as a health check, never every
 //! frame, and never after a failed `make_current` (the context may not be
 //! current, and a GL call without one can fault in the driver).
+//! A GPU that stops without a call failing or the driver reporting it is
+//! noticed by [`Running::watch_gpu`], once a turn of the event loop and not
+//! once a frame ([`crate::gpuwatch`], D1170).
+//!
 //! `STROBE_FAULT` ([`crate::fault`]) injects a loss to test all of this.
 //!
 //! ## Shutdown order
@@ -120,15 +124,19 @@ use crate::failures;
 use crate::fault::{self, Faults};
 use crate::generate;
 use crate::gldebug;
+use crate::gpuwatch::{Ask, GpuWatch, Look, Verdict};
 use crate::import::{self, Input, Outcome};
 use crate::intake;
 use crate::lan::{self, Lan, Situation};
 use crate::library::{Health, Library, Listed, Synesthesia};
 use crate::localtime::LocalDate;
 use crate::mouse::{Button, MouseTracker};
+use crate::onair::{OnAir, Told, recovered_text};
 use crate::perf::{self, Performance};
 use crate::prerender::{self, Prerender, Stamp};
-use crate::recovery::{Blame, Decision, Event, Job, Preparing, Rebuild, Recovery, Surface};
+use crate::recovery::{
+    Blame, Decision, Event, Job, OnAirBlame, Preparing, Rebuild, Recovery, Surface,
+};
 use crate::remote::{Overrides, Remote};
 use crate::screenshot::{Screenshot, Target};
 use crate::session::{self, Session};
@@ -136,8 +144,8 @@ use crate::show::{self, Env, Phase, Show, Step};
 use crate::snapshot;
 use crate::song::SongWatch;
 use crate::stats::{
-    ControlDrive, ControlPacer, ControlStep, ControlTimes, FinishMode, FrameStats, PaceChange,
-    PerfWindow, SampleFacts, SwapPolicy,
+    ControlDrive, ControlPacer, ControlStep, ControlTimes, FinishMode, FrameStats, OUTPUT_PATIENCE,
+    PaceChange, PerfWindow, SampleFacts, SwapPolicy,
 };
 use crate::thumbnails;
 use crate::ui::UserEvent;
@@ -246,6 +254,9 @@ pub struct App {
     scan_error: Option<String>,
     running: Option<Running>,
     failure: Option<String>,
+    /// Whether the failure is a graphics context that was lost and could not
+    /// be brought back, which a new process may do better (D1170).
+    beyond_recovery: bool,
     /// Whether the windows ever opened, so a later failure is reported as
     /// the app stopping rather than as a failed start.
     started: bool,
@@ -269,6 +280,7 @@ impl App {
             scan_error,
             running: None,
             failure: None,
+            beyond_recovery: false,
             started: false,
         }
     }
@@ -276,6 +288,12 @@ impl App {
     /// Why the app stopped early, if it did.
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
+    }
+
+    /// Whether the app stopped because a lost graphics context could not be
+    /// rebuilt in this process.
+    pub fn beyond_recovery(&self) -> bool {
+        self.beyond_recovery
     }
 
     /// Whether the windows opened before any failure.
@@ -291,6 +309,12 @@ impl App {
             return;
         };
         if let Some(failure) = running.failure.take() {
+            self.beyond_recovery = running.beyond_recovery;
+            if self.beyond_recovery {
+                // Closing can hang in the driver too: the watchdog then
+                // knows what it is looking at (D1170).
+                strobe_diag::stall::enter(strobe_diag::stall::Phase::Recovery);
+            }
             self.failure = Some(failure);
             event_loop.exit();
         } else if let Some(rebuild) = running.rebuild.take() {
@@ -300,6 +324,7 @@ impl App {
             match running.recover(event_loop, rebuild) {
                 Ok(running) => self.running = Some(running),
                 Err(message) => {
+                    self.beyond_recovery = true;
                     self.failure = Some(message);
                     event_loop.exit();
                 }
@@ -845,6 +870,25 @@ struct HungGpu {
     status: Option<strobe_gfx::gl::ResetStatus>,
 }
 
+/// An injected GPU that stopped without a word (`STROBE_FAULT` `stuck-gpu`
+/// and `silent-loss`, D1170). It goes with the context.
+struct Silenced {
+    since: Instant,
+    how: fault::Silence,
+}
+
+/// A fence behind a frame every second, on a context without timer queries,
+/// so that something says whether the GPU finishes frames (D1170).
+#[derive(Default)]
+struct Pulse {
+    fence: Option<strobe_gfx::gl::Fence>,
+    sent: Option<Instant>,
+    /// Fences that signalled.
+    done: u64,
+    /// Fences are no use on this context.
+    off: bool,
+}
+
 /// The scene that was playing when the context was lost.
 struct Resume {
     /// Its index in the library.
@@ -1006,6 +1050,26 @@ struct Running {
     output_frames: u64,
     start_time: f32,
     failure: Option<String>,
+    /// The failure is a lost context that could not be rebuilt.
+    beyond_recovery: bool,
+    /// Notices a GPU that stopped without a word (D1170).
+    gpu_watch: GpuWatch,
+    /// The scenes on the output lately, for a loss that finds two (D1175).
+    on_air: OnAir,
+    /// Every recovery of this run, when and in the operator's words (D1175).
+    recoveries: Vec<(String, String)>,
+    /// When the last recovery's banner went up: a playlist's own banners wait
+    /// for it (D1175).
+    recovered_at: Option<Instant>,
+    /// `lose-context-fading:` has been asked about the fade that is running.
+    fade_faulted: bool,
+    /// The frame fence of a context without timer queries.
+    pulse: Pulse,
+    /// An injected silent loss in force.
+    silenced: Option<Silenced>,
+    /// Runs the shown output's frames when Windows stops painting it, as
+    /// `control_drive` does the control window's (D1170).
+    output_drive: ControlDrive,
 
     /// What to do about failed frames and resets.
     recovery: Recovery,
@@ -1758,6 +1822,15 @@ impl Running {
             snap: crate::screenshot::Snap::from_env(),
             output_frames: 0,
             failure: None,
+            beyond_recovery: false,
+            gpu_watch: GpuWatch::default(),
+            on_air: OnAir::default(),
+            recoveries: Vec::new(),
+            recovered_at: None,
+            fade_faulted: false,
+            pulse: Pulse::default(),
+            silenced: None,
+            output_drive: ControlDrive::with_patience(OUTPUT_PATIENCE),
             recovery,
             faults,
             context_dead: false,
@@ -2098,8 +2171,184 @@ impl Running {
         if !self.stack.gfx.robust() || !gl.has_reset_status() || !self.recovery.poll_due(now) {
             return false;
         }
-        let status = gl.reset_status();
+        let status = self.injected_word().unwrap_or_else(|| gl.reset_status());
         self.act_on_reset(now, surface, status)
+    }
+
+    /// What the driver of an injected silent loss answers when asked for the
+    /// reset status: nothing yet, or the reset it reports late.
+    fn injected_word(&self) -> Option<strobe_gfx::gl::ResetStatus> {
+        let silenced = self.silenced.as_ref()?;
+        let late = match silenced.how {
+            fault::Silence::Stuck { late, .. } => late,
+            fault::Silence::Lost => None,
+        };
+        Some(
+            if late.is_some_and(|late| silenced.since.elapsed() >= late) {
+                strobe_gfx::gl::ResetStatus::Unknown
+            } else {
+                strobe_gfx::gl::ResetStatus::NoError
+            },
+        )
+    }
+
+    /// `STROBE_FAULT` `stuck-gpu@N` and `silent-loss@N`: from here the GPU
+    /// does nothing more for this context and nobody says so (D1170).
+    fn silence(&mut self, how: fault::Silence) {
+        log::warn!(
+            "{}: the GPU stops without a word after {} output frames ({how:?})",
+            fault::ENV,
+            self.output_frames
+        );
+        match how {
+            fault::Silence::Stuck { timers, .. } => {
+                if !timers {
+                    self.stack.perf.stop_timing();
+                }
+                self.stack.perf.stick();
+            }
+            fault::Silence::Lost => {
+                strobe_diag::stall::enter(strobe_diag::stall::Phase::Swap);
+                std::thread::sleep(fault::STUCK_SWAP);
+            }
+        }
+        self.silenced = Some(Silenced {
+            since: Instant::now(),
+            how,
+        });
+    }
+
+    /// Whether the GPU owes a frame's result, and how many have come.
+    fn gpu_look(&self) -> Look {
+        Look {
+            waiting: self.stack.perf.waiting() || self.pulse.fence.is_some(),
+            done: self.stack.perf.results() + self.pulse.done,
+            fences: self.prep_fences.len(),
+            showing: self.stack.output.window().inner_size().width > 0
+                && self.stack.output.window().inner_size().height > 0
+                && (self.stack.session.is_some()
+                    || self
+                        .stack
+                        .show
+                        .as_ref()
+                        .is_some_and(|show| show.phase() == Phase::Ready)),
+            drawn: self.output_frames,
+        }
+    }
+
+    /// Reads the frame fence of a context without timer queries.
+    fn read_pulse(&mut self) {
+        let stuck = matches!(
+            self.silenced,
+            Some(Silenced {
+                how: fault::Silence::Stuck { .. },
+                ..
+            })
+        );
+        if stuck {
+            return;
+        }
+        if let Some(fence) = self.pulse.fence.as_ref()
+            && self.stack.gfx.gl().fence_status(fence) == strobe_gfx::gl::FenceStatus::Signaled
+        {
+            self.pulse.fence = None;
+            self.pulse.done += 1;
+        }
+    }
+
+    /// After a frame on a context without timer queries: reads the last
+    /// fence, and queues another once a second.
+    fn step_pulse(&mut self, now: Instant) {
+        if self.stack.perf.has_timer() || self.pulse.off {
+            return;
+        }
+        self.read_pulse();
+        if self.pulse.fence.is_none()
+            && self
+                .pulse
+                .sent
+                .is_none_or(|sent| now.saturating_duration_since(sent) >= Duration::from_secs(1))
+        {
+            self.pulse.sent = Some(now);
+            self.pulse.fence = self.stack.gfx.gl().fence().ok();
+        }
+    }
+
+    /// Once a turn of the event loop, frame or no frame: has the GPU stopped
+    /// without anyone saying so ([`crate::gpuwatch`], D1170)? Arithmetic
+    /// until work has waited a second with none finished, or the loop was
+    /// held for two.
+    fn watch_gpu(&mut self, now: Instant) {
+        let look = self.gpu_look();
+        let Some(ask) = self.gpu_watch.turn(now, look) else {
+            return;
+        };
+        let surface = if self.output_visible {
+            Surface::Output
+        } else {
+            Surface::Control
+        };
+        // A failure here is the policy's to count, like any other.
+        if !self.make_current(surface) {
+            return;
+        }
+        // An output that draws nothing reads no results either: they may
+        // have been ready all along.
+        if let Some(change) = self.stack.perf.poll(now) {
+            self.scale_changed(&change);
+        }
+        self.read_pulse();
+        let status = self.injected_word().or_else(|| {
+            let gl = self.stack.gfx.gl();
+            (self.stack.gfx.robust() && gl.has_reset_status()).then(|| gl.reset_status())
+        });
+        let look = self.gpu_look();
+        let gl = self.stack.gfx.gl().clone();
+        let silenced = self.silenced.is_some();
+        let verdict = self.gpu_watch.judge(ask, look, status, || {
+            // It waits for the GPU: a wait that never ends is a lost context
+            // to the watchdog.
+            strobe_diag::stall::enter(strobe_diag::stall::Phase::Recovery);
+            let lands = !silenced && draws_land(&gl);
+            strobe_diag::stall::enter(strobe_diag::stall::Phase::Housekeeping);
+            lands
+        });
+        match verdict {
+            Verdict::Fine => {
+                if ask == Ask::Quiet && look.waiting {
+                    log::debug!(
+                        "the GPU has finished no frame for {:.1} s; the driver says {}",
+                        self.gpu_watch.quiet_for().as_secs_f64(),
+                        status.map_or_else(|| "nothing".to_string(), |status| status.to_string())
+                    );
+                }
+            }
+            Verdict::Reset(status) => {
+                self.act_on_reset(now, surface, status);
+            }
+            Verdict::Silent(evidence) => {
+                log::error!("{evidence}: taking the graphics context as lost (D1170)");
+                match self.recovery.handle(
+                    now,
+                    Event::Silent {
+                        window: surface,
+                        evidence: &evidence,
+                    },
+                ) {
+                    Decision::Rebuild(rebuild) => self.begin_rebuild(rebuild),
+                    Decision::GiveUp(reason) => self.give_up(&reason),
+                    Decision::Continue | Decision::RetryNextFrame => {}
+                }
+            }
+            Verdict::ResultsUseless => {
+                log::warn!(
+                    "the GPU draws, and its frame timings never arrive on this driver: going on \
+                     without them (D1170)"
+                );
+                self.stack.perf.stop_timing();
+                self.pulse.off = self.pulse.fence.take().is_some();
+            }
+        }
     }
 
     /// Records the loss and asks [`App::settle`] to rebuild. The `Gl` is
@@ -2171,6 +2420,7 @@ impl Running {
                 .action("giving up; the app stops"),
         );
         self.stack.gfx.gl().mark_lost();
+        self.beyond_recovery = true;
         self.failure = Some(format!(
             "The graphics context was lost and could not be recovered.\n{reason}"
         ));
@@ -2514,6 +2764,7 @@ impl Running {
     /// policy says so, the next backend), and puts the show back. See the
     /// module docs for the steps. An `Err` is the final failure message.
     fn recover(mut self, event_loop: &ActiveEventLoop, first: Rebuild) -> Result<Self, String> {
+        strobe_diag::stall::beat(strobe_diag::stall::Phase::Recovery);
         let started = Instant::now();
         let before = self.stack.gfx.backend();
         let scene = self.stack.session.as_ref().map(|s| s.name.clone());
@@ -2542,7 +2793,6 @@ impl Running {
         // A scene the driver blames for the loss, or that has lost the
         // context twice, is not loaded into the new one (R-11): it would
         // only take the new context down too.
-        let culprit_at = self.playing;
         // Whom to blame (D1060): the scene being prepared, or just prepared
         // with its GPU work maybe in flight, before the one playing.
         // The playing cue's scene is not one of them: its preparation ended
@@ -2581,6 +2831,10 @@ impl Running {
             .iter()
             .map(|(job, name)| (*job, name.as_str()))
             .collect();
+        // A fade has two scenes on the GPU, and a staged scene mixed in one
+        // more: the playing one is not looked at alone then (D1175).
+        let on_air = self.on_air.at_loss(blame_scene.as_deref());
+        let fading = on_air.len() > 1 && stuck.is_none();
         // A playlist's live cue is the playing scene too: a loss with
         // nothing prepared before it is its own, and counts (D1125).
         let blame = match suspect_refs.as_slice() {
@@ -2590,6 +2844,13 @@ impl Running {
                 true,
                 first.cause.reset_status(),
             ),
+            // Several scenes on the output and nothing being prepared: they
+            // are judged together below (D1175).
+            [] if fading
+                && first.cause.reset_status() != Some(strobe_gfx::gl::ResetStatus::Innocent) =>
+            {
+                Blame::Nobody
+            }
             _ => self.culprits.blame_among(
                 &suspect_refs,
                 blame_scene.as_deref(),
@@ -2598,7 +2859,14 @@ impl Running {
             ),
         };
         let mut culprit = matches!(blame, Blame::Playing { quarantined: true });
-        if playing_began
+        let on_air_blame = if fading && (suspects.is_empty() || playing_began) {
+            self.culprits
+                .lost_on_air(&on_air, first.cause.reset_status())
+        } else {
+            OnAirBlame::Nobody
+        };
+        if !fading
+            && playing_began
             && !suspects.is_empty()
             && let Some(name) = blame_scene.as_deref()
         {
@@ -2608,14 +2876,25 @@ impl Running {
                 .culprits
                 .lost_while_playing(name, first.cause.reset_status());
         }
-        if culprit
-            && reload_running
-            && let Some(name) = blame_scene.as_deref()
-        {
+        // Whoever is set aside for this loss: the playing scene, or one that
+        // was on the output with it.
+        let set_aside = match &on_air_blame {
+            OnAirBlame::SetAside(name) => Some(name.clone()),
+            OnAirBlame::Nobody | OnAirBlame::Several(_) => blame_scene.clone().filter(|_| culprit),
+        };
+        culprit = set_aside.is_some() && set_aside == blame_scene;
+        if let OnAirBlame::Several(names) = &on_air_blame {
+            log::warn!(
+                "{} were on the output together when the context was lost: it cannot be put \
+                 down to one of them, and none is set aside (D1175)",
+                names.join(" and ")
+            );
+        }
+        if reload_running && let Some(name) = set_aside.as_deref() {
             // The show is loaded again below: the cue that took the context
             // down is passed over, with words that say it was playing.
             log::warn!(
-                "{name} was playing when the context was lost, twice or by the driver's word: it is set aside and its cue is passed over"
+                "{name} was on the output when the context was lost, twice or by the driver's word: it is set aside and its cue is passed over"
             );
             strobe_diag::restart::quarantine_while_playing(name);
         }
@@ -2649,9 +2928,34 @@ impl Running {
                 || (suspect.as_ref().is_some_and(|(_, hit)| hit == name)
                     && strobe_diag::restart::is_quarantined(name))
         });
+        // What the operator is told (D1175): whoever is set aside, before
+        // whoever is only suspected.
+        let told = match (&set_aside, &on_air_blame, &blame) {
+            (Some(name), _, _) => Told::SetAside(name.clone()),
+            (None, OnAirBlame::Several(names), _) => Told::Several(names.clone()),
+            (None, OnAirBlame::Nobody | OnAirBlame::SetAside(_), blame) => match blame {
+                Blame::Playing { .. } => blame_scene.clone().map_or(Told::Nobody, Told::Once),
+                Blame::Prepared { .. } | Blame::Several { .. }
+                    if playing_began
+                        && first.cause.reset_status()
+                            != Some(strobe_gfx::gl::ResetStatus::Innocent) =>
+                {
+                    blame_scene.clone().map_or(Told::Nobody, Told::Once)
+                }
+                Blame::Prepared {
+                    scene, quarantined, ..
+                } => Told::MadeReady {
+                    scene: scene.clone(),
+                    set_aside: *quarantined || strobe_diag::restart::is_left_out(scene),
+                },
+                Blame::Innocent { .. } | Blame::Several { .. } | Blame::Nobody => Told::Nobody,
+            },
+        };
         // What was being prepared died with the context.
         self.preparing.clear();
         self.prep_fences.clear();
+        self.pulse = Pulse::default();
+        self.silenced = None;
         self.hung_gpu = None;
         self.pending_loss = None;
         self.publish_preparing();
@@ -2694,6 +2998,9 @@ impl Running {
 
         let mut attempt = first;
         let (stack, done) = loop {
+            // Each attempt has the watchdog's patience to itself; one that
+            // never comes back is a lost context to it (D1170).
+            strobe_diag::stall::beat(strobe_diag::stall::Phase::Recovery);
             let backend = attempt.backend;
             log::info!(
                 "rebuilding the GL context on {}{}",
@@ -2762,6 +3069,8 @@ impl Running {
             }
         };
 
+        // The context is up; what follows may compile scenes for a while.
+        strobe_diag::stall::beat(strobe_diag::stall::Phase::Load);
         let opened_at = started.elapsed();
         let now = Instant::now();
         let mut running = Self {
@@ -2779,6 +3088,10 @@ impl Running {
             next_control: now,
             // The old control window's unanswered request died with it.
             control_drive: ControlDrive::default(),
+            output_drive: ControlDrive::with_patience(OUTPUT_PATIENCE),
+            gpu_watch: GpuWatch::default(),
+            on_air: OnAir::default(),
+            fade_faulted: false,
             // So did both windows' focus; the new ones report their own.
             output_focused: false,
             control_focused: false,
@@ -2835,12 +3148,18 @@ impl Running {
             // better than the scene that just took the context down.
             running.playing = None;
         }
-        if culprit && let (Some(index), Some(name)) = (culprit_at, scene.as_deref()) {
+        if let Some(name) = set_aside.as_deref()
+            && let Some(index) = running
+                .library
+                .entries
+                .iter()
+                .position(|entry| entry.name == name)
+        {
             running.set_health(
                 index,
-                Health::Failed(format!(
-                    "it made the GPU context fail, so {name} was not reloaded"
-                )),
+                Health::Failed(
+                    "it made the graphics card stop, so it is set aside for this run".to_string(),
+                ),
             );
         }
         let reloaded = match carried.playing {
@@ -2879,45 +3198,17 @@ impl Running {
             back.as_deref(),
             playlist_name.as_deref(),
         ));
-        running.notice = Some(Notice {
-            tone: if (reloaded || scene.is_none() || reload_running)
-                && !culprit
-                && prepared_note.is_none()
-            {
-                Tone::Info
-            } else {
-                Tone::Warning
-            },
-            text: format!(
-                "The graphics context was lost and rebuilt on {} in {} ms{}.{}",
-                failures::backend_label(running.stack.gfx.backend()),
-                elapsed.as_millis(),
-                match (&scene, reloaded) {
-                    (Some(name), true) => format!("; {name} is playing again"),
-                    (Some(_), false) if reload_running => format!(
-                        "; playlist \"{}\" is loading again and carries on from where it was",
-                        playlist_name.as_deref().unwrap_or_default()
-                    ),
-                    (Some(name), false) if culprit => format!(
-                        "; {name} caused it and is not loaded again{}",
-                        back_note(back.as_deref())
-                    ),
-                    (Some(name), false) if playing_out => format!(
-                        "; {name} is left out for this run and not loaded again{}",
-                        back_note(back.as_deref())
-                    ),
-                    (Some(name), false) => format!("; {name} could not be reloaded"),
-                    (None, _) => String::new(),
-                },
-                prepared_note.as_deref().unwrap_or_default()
-            ),
-            since: Instant::now(),
-            offer: None,
-        });
-        if let Some(notice) = running.notice.as_ref() {
-            let (tone, text) = (notice.tone, notice.text.clone());
-            running.warnings.record(tone, &text);
+        if let Some(note) = prepared_note.as_deref() {
+            log::info!("recovery:{note}");
         }
+        let mut text = recovered_text(&told, elapsed.as_secs_f64(), reload_running);
+        if !reloaded && !reload_running && scene.is_some() {
+            text.push_str(&match back.as_deref() {
+                Some(back) => format!(" {back}, the scene before it, is on the output again."),
+                None => " The output is black: pick a scene.".to_string(),
+            });
+        }
+        running.told_of_recovery(text);
         log::info!(
             "Output recovered on {} in {} ms{}",
             failures::backend_label(running.stack.gfx.backend()),
@@ -2938,6 +3229,70 @@ impl Running {
         // The prerendered scenes died with the context too.
         running.plan_prerender();
         Ok(running)
+    }
+
+    /// Tells the operator of a recovery (D1175): on the banner, counted in the
+    /// title bar until it is seen, and kept in Diagnostics for the run.
+    fn told_of_recovery(&mut self, text: String) {
+        /// A show that recovers more often than this has said enough.
+        const KEPT: usize = 20;
+        log::warn!("told the operator: {text}");
+        let seconds = self.local_date.now()[3] as u32;
+        if self.recoveries.len() >= KEPT {
+            self.recoveries.remove(0);
+        }
+        self.recoveries.push((
+            format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60),
+            text.clone(),
+        ));
+        self.say(Tone::Warning, text);
+        self.recovered_at = self.notice.as_ref().map(|notice| notice.since);
+    }
+
+    /// After a frame: which scenes it put on the output, for a loss that finds
+    /// more than one (D1175), and who has got past the point of an earlier one.
+    fn note_on_air(&mut self) {
+        let frame = self.output_frames;
+        let stack = &self.stack;
+        let live = stack
+            .session
+            .as_ref()
+            .map(|session| (session.name.as_str(), session.time()));
+        let leaving = stack.show.as_ref().and_then(Show::fading_out).or_else(|| {
+            stack
+                .hand_fade
+                .as_ref()
+                .map(|fade| (fade.old.name.as_str(), fade.old.time()))
+        });
+        let staged = stack
+            .preview
+            .as_ref()
+            .filter(|_| self.deck_drawn)
+            .map(|staged| (staged.name.as_str(), staged.time()));
+        // Only a GPU that is finishing frames says that a scene got past.
+        let clearing =
+            self.culprits.suspects_on_air() && self.gpu_watch.quiet_for() < Duration::from_secs(1);
+        for (name, clock) in [live, leaving, staged].into_iter().flatten() {
+            self.on_air.drawn(name, clock, frame);
+            if clearing {
+                self.culprits.survived(name, clock);
+            }
+        }
+        self.on_air.end_frame(frame);
+        let fault = match leaving {
+            Some((name, _)) if !std::mem::replace(&mut self.fade_faulted, true) => {
+                self.faults.lose_while_fading(name)
+            }
+            Some(_) => None,
+            None => {
+                self.fade_faulted = false;
+                None
+            }
+        };
+        if let Some(status) = fault {
+            log::warn!("{}: the context is lost during a fade", fault::ENV);
+            self.realize_injected(status);
+        }
     }
 
     /// Puts the scene that was on the output before the playing one back,
@@ -3129,7 +3484,12 @@ impl Running {
             // `App::settle` runs right after this and rebuilds.
             return now;
         }
+        self.watch_gpu(now);
+        if self.rebuild.is_some() || self.failure.is_some() {
+            return now;
+        }
         self.control_drive.pass();
+        self.output_drive.pass();
         if let Some(shot) = self.screenshot.as_mut()
             && shot.give_up_control(now)
         {
@@ -3166,6 +3526,28 @@ impl Running {
                     } else {
                         OUTPUT_PERIOD
                     };
+                // Windows can stop painting the output as it does the
+                // control window (D290): its frames then run from here, so
+                // that the show goes on and a lost context is noticed.
+                if !unpaintable {
+                    match self.output_drive.due(now) {
+                        ControlStep::Request => {}
+                        ControlStep::TakeOver { waited, times } => {
+                            if times == 1 {
+                                log::warn!(
+                                    "output window: no paint from Windows for {} ms; the event \
+                                     loop runs its frames until one comes (D1170)",
+                                    waited.as_millis()
+                                );
+                            }
+                            self.redraw_output();
+                        }
+                        ControlStep::RunHere => self.redraw_output(),
+                    }
+                    if self.rebuild.is_some() {
+                        return Instant::now();
+                    }
+                }
             } else {
                 // A hidden window may never be sent `RedrawRequested`, and
                 // there is no swap to pace on, so the scene frame runs from
@@ -3249,7 +3631,7 @@ impl Running {
                 }
             }
         }
-        self.next_output.min(self.next_control)
+        next_wake(Instant::now(), self.next_output, self.next_control)
     }
 
     /// Whether the control window is minimised, so a frame of it would draw
@@ -3641,6 +4023,7 @@ impl Running {
             log::info!("output window occluded: {occluded}");
         } else if matches!(event, WindowEvent::RedrawRequested) {
             if is_output {
+                self.output_drive.painted(Instant::now());
                 self.redraw_output();
             } else if is_control {
                 if self.control_drive.painted(Instant::now()) {
@@ -4466,7 +4849,13 @@ impl Running {
             .ui_state
             .manual_change
             .blend()
-            .filter(|_| self.stack.show.is_none() && !committed);
+            .filter(|_| self.stack.show.is_none() && !committed)
+            .filter(|_| {
+                self.stack
+                    .session
+                    .as_ref()
+                    .is_none_or(|old| !self.culprits.apart(&old.name, &session.name))
+            });
         let outgoing = self.stack.session.replace(session);
         match (outgoing, blend) {
             (Some(old), Some(blend))
@@ -5550,14 +5939,23 @@ impl Running {
             log::info!("blackout {}", if on { "on" } else { "off" });
         }
         if let Some(notice) = report.notice {
-            self.say(
-                if notice.warning {
-                    Tone::Warning
-                } else {
-                    Tone::Info
-                },
-                notice.text,
-            );
+            let tone = if notice.warning {
+                Tone::Warning
+            } else {
+                Tone::Info
+            };
+            // "Resumed ..." and "Cue 1 was skipped" are how a playlist comes
+            // back after a recovery: they must not take the banner that says
+            // there was one (D1175).
+            let recovered = self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| Some(notice.since) == self.recovered_at);
+            if recovered {
+                self.warnings.record(tone, &notice.text);
+            } else {
+                self.say(tone, notice.text);
+            }
         }
     }
 
@@ -5810,6 +6208,7 @@ impl Running {
             None,
         );
         show.hold_start();
+        show.keep_apart(self.culprits.kept_apart());
         let steps = show.progress().total;
         log::info!("playlist \"{name}\" staged behind the one playing: {steps} step(s) to compile");
         self.stack.incoming = Some(Incoming {
@@ -5868,6 +6267,8 @@ impl Running {
             "playlist \"{name}\": {cues} cue(s), {} step(s) to compile before it plays",
             show.progress().total
         );
+        let mut show = show;
+        show.keep_apart(self.culprits.kept_apart());
         self.stack.show = Some(show);
         self.show_blackout();
         self.reset_show_state();
@@ -9001,6 +9402,9 @@ impl Running {
             );
             fault::hang();
         }
+        if let Some(how) = self.faults.silence_due(self.output_frames) {
+            self.silence(how);
+        }
         // The first process of a restart chain only: the replacement of a
         // frozen Strobe starts with the same environment and must not freeze
         // again at the same frame.
@@ -9242,10 +9646,12 @@ impl Running {
         }
         if begun {
             change = self.stack.perf.end(started);
+            self.step_pulse(started);
         }
         if let Some(change) = change {
             self.scale_changed(&change);
         }
+        self.note_on_air();
         self.output_frames += 1;
         context::note_frame(self.output_frames);
         let shot_frames = self.shot_frames();
@@ -10023,6 +10429,7 @@ impl Running {
                 summary: &f.summary,
                 kept,
             }),
+            recoveries: &self.recoveries,
             warnings: crate::ui::model::WarningsPanel {
                 unseen: self.warnings.unseen(),
                 latest: self.warnings.latest(),
@@ -10425,6 +10832,22 @@ fn show_transport<'a>(
         back: None,
         browsed: false,
     }
+}
+
+/// When the event loop wakes next if nothing happens: for the earlier of the
+/// two windows' frames, and within a second whatever they say, so that
+/// no state of theirs can put a show to sleep and [`Running::watch_gpu`]'s
+/// clock runs on (D1170).
+fn next_wake(now: Instant, output: Instant, control: Instant) -> Instant {
+    /// Twice the slowest a covered control window redraws.
+    const LONGEST_SLEEP: Duration = Duration::from_secs(1);
+    output.min(control).min(now + LONGEST_SLEEP)
+}
+
+/// Whether the GPU still does what this context asks of it: a small draw read
+/// back, twice before the answer is no. It waits for the GPU (D1170).
+fn draws_land(gl: &strobe_gfx::gl::Gl) -> bool {
+    (0..2).any(|_| strobe_gfx::gl::prime::run(gl).is_ok_and(|primed| primed.landed))
 }
 
 /// Time between scene frames while the output window is hidden: one refresh
@@ -11857,6 +12280,27 @@ mod tests {
                 ..reachable
             }),
             "nor can a minimised one"
+        );
+    }
+
+    #[test]
+    fn the_loop_never_sleeps_longer_than_a_second() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(
+            next_wake(now, now + ms(16), now + ms(33)),
+            now + ms(16),
+            "the output's frame is next"
+        );
+        assert_eq!(
+            next_wake(now, now + ms(3_600_000), now + ms(500)),
+            now + ms(500),
+            "the control window's"
+        );
+        assert_eq!(
+            next_wake(now, now + ms(3_600_000), now + ms(3_600_000)),
+            now + ms(1000),
+            "neither is due for an hour: the loop turns all the same"
         );
     }
 

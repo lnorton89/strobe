@@ -221,15 +221,36 @@ fn main() -> ExitCode {
     // A frozen frame loop is logged and dumped (R-13); the loop's first beat
     // arms it, and a shutdown disarms it, since closing can be slow.
     strobe_diag::stall::start();
+    let screenshot = cli.screenshot.is_some();
     let outcome = run(cli);
     strobe_diag::stall::disarm();
     strobe_diag::logger::flush(FLUSH_TIMEOUT);
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Stopped { error, after_start }) => {
+        Err(Stopped {
+            error,
+            after_start,
+            beyond_recovery,
+        }) => {
+            let mut message = format!("{error:#}");
+            // A context this process could not bring back: another process may
+            // (D1170). Not for a screenshot, whose caller waits for this one.
+            if beyond_recovery && !screenshot {
+                use strobe_diag::restart::{Outcome, System, after_failed_recovery};
+                match after_failed_recovery(&System) {
+                    Outcome::Relaunched => {
+                        strobe_diag::logger::flush(FLUSH_TIMEOUT);
+                        return ExitCode::FAILURE;
+                    }
+                    Outcome::ExitedForLauncher => {}
+                    Outcome::Stayed(why) | Outcome::ReplacementFailed(why) => {
+                        message.push_str(&format!("\n\n{why}."));
+                    }
+                }
+            }
             report_failure(
                 Subsystem::Context,
-                &format!("{error:#}"),
+                &message,
                 after_start,
                 session.log_file.as_deref(),
                 !(after_start && quiet_stop),
@@ -357,12 +378,15 @@ fn generate_worker(cli: &cli::Cli) -> Option<generate::WorkerArgs> {
 struct Stopped {
     error: anyhow::Error,
     after_start: bool,
+    /// The graphics context was lost and could not be rebuilt.
+    beyond_recovery: bool,
 }
 
 fn run(cli: cli::Cli) -> Result<(), Stopped> {
     let before_start = |error: anyhow::Error| Stopped {
         error,
         after_start: false,
+        beyond_recovery: false,
     };
     let library_dir = library::resolve(&cli.library);
     let (library, scan_error) = match library::Library::scan(&library_dir) {
@@ -385,11 +409,16 @@ fn run(cli: cli::Cli) -> Result<(), Stopped> {
         .run_app(&mut app)
         .context("the event loop failed");
     let after_start = app.started();
-    looped.map_err(|error| Stopped { error, after_start })?;
+    looped.map_err(|error| Stopped {
+        error,
+        after_start,
+        beyond_recovery: false,
+    })?;
     match app.failure() {
         Some(message) => Err(Stopped {
             error: anyhow::anyhow!("{message}"),
             after_start,
+            beyond_recovery: app.beyond_recovery(),
         }),
         None => Ok(()),
     }

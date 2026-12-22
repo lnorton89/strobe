@@ -53,6 +53,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         .id_salt("diagnostics-page")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            recoveries(ui, model, theme);
             cards(ui, model, theme);
             needs_work(ui, model, theme, actions);
             support(ui, model, theme);
@@ -152,6 +153,28 @@ fn input_level(live: bool, rms: f32) -> String {
     } else {
         format!("{dbfs:.0} dBFS")
     }
+}
+
+/// The times the graphics card stopped and Strobe recovered, the newest first,
+/// in the words the banner used (D1175). The banner is gone after some seconds;
+/// this stays for the run. Nothing at all on a run without one.
+fn recoveries(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
+    if model.recoveries.is_empty() {
+        return;
+    }
+    let facts: Vec<(&str, String)> = model
+        .recoveries
+        .iter()
+        .rev()
+        .map(|(at, text)| (at.as_str(), text.clone()))
+        .collect();
+    card(
+        ui,
+        theme,
+        "Graphics card",
+        Some((Tone::Warning, "recovered")),
+        &facts,
+    );
 }
 
 /// The subsystem cards: renderer and script, audio and output, two to a row

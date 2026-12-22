@@ -34,8 +34,12 @@ time rather than keeping copies:
   each visit (`src/components/Release.tsx`), so a release published since the last
   deploy shows up with no code edit and no deploy. Nothing in the site's source
   names a version; `tests/unit/hardcoded.test.ts` fails if one appears.
-- **The frame times on the home page** are read from `docs/BENCHMARKS.md`
-  (`src/lib/benchmarks.ts`).
+- **What the download does not have yet** (D1173): the same script lists the scenes
+  at the release's tag, so build from a clone with tags. `UntilNextRelease`
+  (`src/components/Release.tsx`) shows its content only until a newer release is out;
+  the roadmap page's `@next-release` block is the list to edit as features land.
+- **The frame times on the home page** are read from the performance table in the
+  repository's `README.md` (`src/lib/benchmarks.ts`, D1174).
 
 - **`/guide/`, `/compatibility/`, `/architecture/` and `/roadmap/`** render
   `docs/USER_GUIDE.md`, `docs/COMPATIBILITY.md`, `docs/ARCHITECTURE.md` and
@@ -44,9 +48,9 @@ time rather than keeping copies:
 - **`/scenes/`** is built from `scenes/*.synScene/scene.json`
   (`src/lib/scenes.ts`). A scene added to the repository appears on the next
   build.
-- **Images** (the scene thumbnails, the screenshots in `docs/images/` and the
+- **Images** (the scene thumbnails, the pictures in `docs/images/` and the
   icon PNGs from `assets/brand/`) are copied, with thumbnails re-encoded to 640 px
-  WebP, into the git-ignored `public/generated/` by `scripts/sync-assets.mjs`,
+  WebP and the home page's screenshot to three widths, into the git-ignored `public/generated/` by `scripts/sync-assets.mjs`,
   which runs before `dev` and `build`.
 - **Social cards** are rendered by [Metaplate](https://github.com/freeknet/metaplate)
   into `public/<route>/og-image.jpg` before `dev` and `build`

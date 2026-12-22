@@ -964,6 +964,9 @@ pub struct Model<'a> {
     pub notice: Option<NoticePanel<'a>>,
     /// Warnings that stay until acknowledged (U-24).
     pub warnings: WarningsPanel<'a>,
+    /// Each time the graphics card stopped and Strobe recovered: when, and
+    /// what was said, oldest first (D1175).
+    pub recoveries: &'a [(String, String)],
     /// What the file hovering over the window would do if dropped (D218).
     pub drop_hint: Option<&'a str>,
     /// The transport strip.

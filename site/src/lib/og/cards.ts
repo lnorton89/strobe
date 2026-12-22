@@ -24,10 +24,10 @@ export type CardCopy = {
 export const CARDS: Record<ExportedRoute, CardCopy> = {
   "/": {
     eyebrow: "VJ engine",
-    title: "A VJ engine for audio-reactive GLSL scenes.",
-    description: "Plays Synesthesia scenes unchanged, imports Shadertoy shaders, runs playlists.",
-    alt: "Strobe, a VJ engine for audio-reactive GLSL scenes, beside a frame of its Electric Bloom scene.",
-    scene: "14-electric-bloom",
+    title: "Live visuals that move with your music.",
+    description: "A fast VJ engine. Plays Synesthesia scenes, imports Shadertoy, runs playlists.",
+    alt: "Strobe, live visuals that move with your music, beside a frame of its Event Horizon scene, a black hole.",
+    scene: "26-event-horizon",
   },
   "/download/": {
     eyebrow: "Download",
@@ -45,10 +45,10 @@ export const CARDS: Record<ExportedRoute, CardCopy> = {
   },
   "/scenes/": {
     eyebrow: "Scene library",
-    title: "The scene library.",
-    description: "Original scenes, from a drifting gradient to raymarched clouds.",
-    alt: "Strobe's scene library, beside a frame of its Voronoi Glass scene.",
-    scene: "04-voronoi-glass",
+    title: "Pick a scene and it plays.",
+    description: "Original scenes that move with sound, playing in your browser.",
+    alt: "Strobe's scene library, beside a frame of its Leviathan scene, a glowing jellyfish.",
+    scene: "27-leviathan",
   },
   "/play/": {
     eyebrow: "Play",
@@ -73,8 +73,8 @@ export const CARDS: Record<ExportedRoute, CardCopy> = {
   },
   "/roadmap/": {
     eyebrow: "Roadmap",
-    title: "What is built, and where it was proved.",
-    description: "What is implemented, on which machine it was checked, and what comes next.",
+    title: "What is built, and what comes next.",
+    description: "The next release, the work after it, and which machine each part was checked on.",
     alt: "Strobe's roadmap, beside a frame of its Aurora Gradient scene.",
     scene: "01-aurora-gradient",
   },

@@ -40,6 +40,9 @@ pub enum CrashKind {
     /// An access violation, stack overflow, abort or similar, caught by
     /// the native handler.
     Native,
+    /// Not a crash: the show is frozen or dead and Strobe cannot bring it
+    /// back by itself (D1170). Nothing was written for it.
+    Frozen,
 }
 
 /// What the notifier is told.

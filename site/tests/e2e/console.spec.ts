@@ -49,7 +49,7 @@ test("the fonts are served from this origin, under their licences", async ({ pag
   });
   await page.goto("/");
   await page.evaluate(() => document.fonts.ready);
-  expect([...origins]).toEqual(["http://localhost:4173"]);
+  expect([...origins]).toEqual([new URL(page.url()).origin]);
 
   for (const font of ["inter", "jetbrains-mono", "space-grotesk"]) {
     const licence = await request.get(`/generated/fonts/${font}-LICENSE.txt`);
