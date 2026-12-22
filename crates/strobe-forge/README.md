@@ -100,7 +100,9 @@ sent unless `--overwrite` (which also clears the old `rounds/`). A request
 that is turned away (429, 503 or 529) or cannot connect is tried again three
 times, after the provider's `retry-after` or 2, 4 and 8 seconds. One that was
 sent and got no whole answer (a wait that ran out, a dropped connection, a 500
-or 502) is not: it may have been billed, and the error says so (D1168). The tokens
+or 502) is not: it may have been billed, and the error says so (D1168). No
+redirect is followed, so the key goes only to the provider's own address
+(D1195). The tokens
 the provider billed are printed and written to `forge-log.md`, and
 `--max-tokens` (input and output together) stops further repairs and rounds
 once reached; the scene that stands is still written (D937).
