@@ -1063,6 +1063,18 @@ impl Gl {
         }
     }
 
+    /// Limits every draw from now on to the box `[x, y, width, height]`, until
+    /// [`Self::plain_state`] turns the scissor test off again: a slice of a
+    /// full-screen pass (D1177).
+    pub fn scissor_to(&self, [x, y, width, height]: [i32; 4]) {
+        // SAFETY: current-context invariant; a negative size is a GL error,
+        // not undefined behaviour, and the values are plain integers.
+        unsafe {
+            self.raw.enable(glow::SCISSOR_TEST);
+            self.raw.scissor(x, y, width, height);
+        }
+    }
+
     fn disable(&self, cap: u32) {
         // SAFETY: current-context invariant.
         unsafe { self.raw.disable(cap) }

@@ -1223,11 +1223,14 @@ impl Show {
     ) -> StepReport {
         let failure_text = match loaded {
             Ok(mut session) => {
-                // One draw at 1x1 makes the driver do its deferred work
-                // (Mesa's llvmpipe and several Windows drivers finish a
-                // program on its first draw), so it is not left for the
-                // first cue.
-                session.prime(env.audio, env.start_time);
+                // One draw makes the driver do its deferred work (Mesa's
+                // llvmpipe and several Windows drivers finish a program on
+                // its first draw), so it is not left for the first cue. One
+                // pixel a pass: a playlist is also opened behind one that is
+                // playing, and a pass of a literal size draws at that size
+                // even here (D1097, D1177). `unpark` starts every pass from
+                // black.
+                session.prime_background(env.audio, env.start_time);
                 self.check_cue_presets(&scene, &session);
                 log::info!(
                     "playlist: compiled {} ({}/{}) in {:.0} ms",

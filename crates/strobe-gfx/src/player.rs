@@ -44,7 +44,8 @@ use crate::gl::{
 };
 use crate::helper::{Answer, Ticket};
 use crate::media::Media;
-use crate::readback::FinalPassReader;
+use crate::readback::{FinalPassReader, PictureRead};
+use crate::slices::{Pacer, next_box};
 use std::path::Path;
 use std::rc::Rc;
 use strobe_scene::SceneFolder;
@@ -245,6 +246,9 @@ struct PassState {
     /// pass's, contents and current buffer included, in
     /// [`adopt_unchanged`] (D287).
     awaiting_adoption: bool,
+    /// It is double-buffered and its second target is still to be made: a
+    /// build in steps makes one a step (D1177).
+    owes_target: bool,
 }
 
 /// A scene, compiled and ready to render.
@@ -316,6 +320,29 @@ pub struct ScenePlayer {
     /// neither the new size nor the old could be had: whether it had a
     /// readback, for the rebuild that succeeds to make again.
     starved: Option<bool>,
+    /// How far a frame drawn in slices has got ([`ScenePlayer::render_slices`]);
+    /// `None` between frames.
+    slicing: Option<Slicing>,
+}
+
+/// How [`ScenePlayer::allocate_pass`] makes a pass's targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Making {
+    /// All of them, at the pass's size.
+    Whole,
+    /// The first, one texel in size with `probe` (D1119), for a build in
+    /// steps.
+    Step { probe: bool },
+}
+
+/// Where the next slice of a frame goes (D1177).
+#[derive(Debug, Clone, Copy, Default)]
+struct Slicing {
+    pass: usize,
+    /// The next box's corner in the pass's target.
+    at: [i32; 2],
+    /// The pass is drawn and its mip levels are due.
+    mips: bool,
 }
 
 /// What the audio texture upload path keeps between frames.
@@ -813,6 +840,7 @@ impl ScenePlayer {
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
             starved: None,
+            slicing: None,
             alias_samplers,
         };
         Ok((player, programs))
@@ -1294,6 +1322,7 @@ impl ScenePlayer {
         let readback = self.new_readback(render_size)?;
         // Nothing below can fail, so a failed allocation left the player as
         // it was. A pass whose size did not change keeps its targets (D287).
+        self.slicing = None;
         adopt_unchanged(&mut self.passes, &mut passes);
         self.requested = requested;
         self.render_size = render_size;
@@ -1327,6 +1356,8 @@ impl ScenePlayer {
         let old_size = self.render_size;
         let had_readback = self.starved.unwrap_or(self.readback.is_some());
         let programs: Vec<_> = self.passes.iter().map(|p| Rc::clone(&p.program)).collect();
+        // A frame half drawn is started over.
+        self.slicing = None;
         // The big targets go now; the two final targets are small beside
         // them and are swapped on success.
         self.passes = Vec::new();
@@ -1372,6 +1403,7 @@ impl ScenePlayer {
                 size: render_size,
                 mipmap: false,
                 awaiting_adoption: false,
+                owes_target: false,
             })
             .collect()
     }
@@ -1420,6 +1452,7 @@ impl ScenePlayer {
     /// scene parked, and come back showing a choice since withdrawn. The host
     /// chooses again when it shows the scene ([`Self::choose_media`]).
     pub fn release_targets(&mut self) {
+        self.slicing = None;
         if !self.media_is_scenes_own() {
             // Dropped before the scene's own is asked for: a replacement
             // waits for its first picture, and nothing polls a parked scene.
@@ -1577,6 +1610,7 @@ impl ScenePlayer {
                 self.gl.generate_mipmaps(&target.texture);
             }
         }
+        self.slicing = None;
         self.render_size = render_size;
         self.requested = requested;
         self.finals = finals;
@@ -1717,14 +1751,16 @@ impl ScenePlayer {
                 render_size,
                 previous,
                 restart,
-                false,
+                Making::Whole,
             )?);
         }
         Ok(passes)
     }
 
     /// One pass's state: its targets allocated and cleared, or adopted from
-    /// `previous` at a resize. The unit a build in steps takes (D1117).
+    /// `previous` at a resize. As a step only the first of two, the rest by
+    /// [`Self::allocate_owed`]: the units a build in steps takes (D1117,
+    /// D1177).
     fn allocate_pass(
         &self,
         index: usize,
@@ -1732,7 +1768,7 @@ impl ScenePlayer {
         render_size: [i32; 2],
         previous: &[PassState],
         restart: &[bool],
-        probe: bool,
+        making: Making,
     ) -> Result<PassState, PlayerError> {
         let last = self.def.final_pass();
         let Some(pass) = self.def.passes.get(index) else {
@@ -1748,13 +1784,14 @@ impl ScenePlayer {
                 size: render_size,
                 mipmap: false,
                 awaiting_adoption: false,
+                owes_target: false,
             });
         }
         // A probe build (D1119) makes every target one texel: the format,
         // filter and buffering are what the driver specialises a program for,
         // and the targets are rebuilt at their real size before the scene is
         // shown (`reallocate`).
-        let size = if probe {
+        let size = if matches!(making, Making::Step { probe: true }) {
             [1, 1]
         } else {
             let max_edge = texture_limit(&self.caps);
@@ -1787,6 +1824,7 @@ impl ScenePlayer {
                 size,
                 mipmap: pass.filter == Filter::Mipmap,
                 awaiting_adoption: true,
+                owes_target: false,
             });
         }
         let precision = if pass.full_precision {
@@ -1821,7 +1859,11 @@ impl ScenePlayer {
         } else {
             1
         };
-        let targets = (0..count)
+        let now = match making {
+            Making::Whole => count,
+            Making::Step { .. } => 1,
+        };
+        let targets = (0..now)
             .map(|_| new_target(&self.gl, size, format, sampling))
             .collect::<Result<Vec<_>, _>>()
             .map_err(PlayerError::Resource)?;
@@ -1832,7 +1874,28 @@ impl ScenePlayer {
             size,
             mipmap: pass.filter == Filter::Mipmap,
             awaiting_adoption: false,
+            owes_target: now < count,
         })
+    }
+
+    /// Whether the pass allocated last still lacks its second target.
+    fn owes_target(&self) -> bool {
+        self.passes.last().is_some_and(|pass| pass.owes_target)
+    }
+
+    /// Makes that second target, like the first.
+    fn allocate_owed(&mut self) -> Result<(), PlayerError> {
+        let index = self.passes.len().saturating_sub(1);
+        if let (Some(state), Some(pass)) = (self.passes.last_mut(), self.def.passes.get(index))
+            && let Some(first) = state.targets.first()
+        {
+            let sampling = sampling_for(pass.wrap, pass.filter);
+            let second = new_target(&self.gl, state.size, first.texture.format(), sampling)
+                .map_err(PlayerError::Resource)?;
+            state.targets.push(second);
+            state.owes_target = false;
+        }
+        Ok(())
     }
 
     /// Renders every pass for one frame.
@@ -1852,7 +1915,110 @@ impl ScenePlayer {
         self.draw(inputs, true);
     }
 
+    /// Draws on with one frame, as much of it as `pacer` grants this step,
+    /// and `true` once it is finished; the first call after a finished frame
+    /// starts the next. The caller passes the same `inputs` until then. The
+    /// frame is bit for bit the one [`Self::render`] draws, each pass under
+    /// a scissor box that moves over it, so work behind a playing scene never
+    /// queues more than the show has room for, whatever size the scene's
+    /// passes are (D1177). What the player shows ([`Self::output_texture`])
+    /// is the last finished frame. [`Self::render`] or a resize in between
+    /// drops the half-drawn frame.
+    pub fn render_slices(&mut self, inputs: &FrameInputs<'_>, pacer: &mut Pacer) -> bool {
+        let mut at = match self.slicing.take() {
+            Some(at) => at,
+            None => {
+                self.poll_media();
+                Slicing::default()
+            }
+        };
+        let gl = self.gl.clone();
+        gl.plain_state();
+        gl.bind_vertex_array(&self.vao);
+        let area = |[width, height]: [i32; 2]| width.max(0) as u64 * height.max(0) as u64;
+        let mut out_of_budget = false;
+        while at.pass < self.passes.len() && !out_of_budget {
+            let (draws, mips) = Pacer::units_of(at.pass);
+            tell_pass(u32::try_from(at.pass).ok());
+            if !at.mips {
+                let Some(size) = self.bind_pass(&gl, at.pass, inputs) else {
+                    at = Slicing {
+                        pass: at.pass + 1,
+                        ..Slicing::default()
+                    };
+                    continue;
+                };
+                let [width, height] = size;
+                let total = area(size);
+                while at.at[1] < height {
+                    let left = total
+                        - (area([width, at.at[1]]) + area([at.at[0], (height - at.at[1]).min(8)]));
+                    let granted = pacer.grant(draws, left, total);
+                    if granted == 0 {
+                        out_of_budget = true;
+                        break;
+                    }
+                    let slice = next_box(size, at.at, granted);
+                    let [x, y, w, h] = slice;
+                    gl.scissor_to(slice);
+                    gl.draw_fullscreen_triangle();
+                    at.at = if x + w >= width {
+                        [0, y + h]
+                    } else {
+                        [x + w, y]
+                    };
+                    pacer.drew(draws, area([w, h]), at.at[1] >= height);
+                }
+                self.unbind_pass(&gl, at.pass);
+                if out_of_budget {
+                    break;
+                }
+                at.mips = true;
+            }
+            if self
+                .passes
+                .get(at.pass)
+                .is_some_and(|pass| pass.mipmap && !pass.targets.is_empty())
+            {
+                // Built whole or not at all: a step that already holds work
+                // leaves them to the next.
+                let total = self.passes.get(at.pass).map_or(0, |pass| area(pass.size));
+                if pacer.holds_work() && pacer.grant(mips, total, total) < total {
+                    out_of_budget = true;
+                    break;
+                }
+                pacer.drew(mips, total, true);
+            }
+            self.pass_drawn(&gl, at.pass, true);
+            at = Slicing {
+                pass: at.pass + 1,
+                ..Slicing::default()
+            };
+        }
+        tell_pass(None);
+        gl.plain_state();
+        if out_of_budget {
+            gl.bind_framebuffer(None);
+            self.slicing = Some(at);
+            return false;
+        }
+        self.frame_drawn(&gl);
+        true
+    }
+
+    /// Whether a frame begun by [`Self::render_slices`] is not finished.
+    pub fn mid_frame(&self) -> bool {
+        self.slicing.is_some()
+    }
+
+    /// The number of passes, the final one included: what a [`Pacer`] for
+    /// this player is made for.
+    pub fn pass_count(&self) -> usize {
+        self.passes.len()
+    }
+
     fn draw(&mut self, inputs: &FrameInputs<'_>, probe: bool) {
+        self.slicing = None;
         self.poll_media();
         let gl = self.gl.clone();
         gl.plain_state();
@@ -1860,71 +2026,90 @@ impl ScenePlayer {
             gl.scissor_to_one_pixel();
         }
         gl.bind_vertex_array(&self.vao);
-        let last = self.passes.len().saturating_sub(1);
-        let flush = self.caps.flush_between_passes;
-
         for index in 0..self.passes.len() {
-            let Some(pass) = self.passes.get(index) else {
-                continue;
-            };
-            let (write_fbo, size) = if index == last {
-                let write = 1 - self.final_current;
-                (&self.finals[write].fbo, self.render_size)
-            } else {
-                let write = if pass.targets.len() == 2 {
-                    1 - pass.current
-                } else {
-                    0
-                };
-                let Some(target) = pass.targets.get(write) else {
-                    continue;
-                };
-                (&target.fbo, pass.size)
-            };
             tell_pass(u32::try_from(index).ok());
-            gl.bind_framebuffer(Some(write_fbo));
-            gl.viewport(size[0], size[1]);
-
-            let program = &pass.program;
-            gl.use_program(&program.program);
-            self.set_uniforms(&gl, program, index, size, inputs);
-            for (source, unit) in &program.samplers {
-                let texture = self.sampler_texture(*source, inputs.time);
-                gl.bind_unit(*unit, texture);
-            }
-            for (unit, j, k) in &program.alias_units {
-                if let Some(sampler) = self.alias_samplers.get(*j).and_then(|row| row.get(*k)) {
-                    gl.bind_sampler(*unit, sampler);
-                }
+            if self.bind_pass(&gl, index, inputs).is_none() {
+                continue;
             }
             gl.draw_fullscreen_triangle();
-            for (unit, _, _) in &program.alias_units {
-                gl.unbind_sampler(*unit);
-            }
-            // ANGLE over Vulkan can let the next pass sample this one's
-            // target before the draw has landed (D1065).
-            if flush && index != last {
-                gl.flush();
-            }
-
-            if index == last {
-                self.final_current = 1 - self.final_current;
-            } else if let Some(pass) = self.passes.get_mut(index) {
-                if pass.targets.len() == 2 {
-                    pass.current = 1 - pass.current;
-                }
-                if pass.mipmap
-                    && !probe
-                    && let Some(target) = pass.targets.get(pass.current)
-                {
-                    gl.generate_mipmaps(&target.texture);
-                }
-            }
+            self.unbind_pass(&gl, index);
+            self.pass_drawn(&gl, index, !probe);
         }
         tell_pass(None);
         if probe {
             gl.plain_state();
         }
+        self.frame_drawn(&gl);
+    }
+
+    /// Binds what pass `index` draws with: its target, program, uniforms and
+    /// textures. Its size, or `None` when it has no target to draw into.
+    fn bind_pass(&self, gl: &Gl, index: usize, inputs: &FrameInputs<'_>) -> Option<[i32; 2]> {
+        let pass = self.passes.get(index)?;
+        let (write_fbo, size) = if index + 1 == self.passes.len() {
+            let write = 1 - self.final_current;
+            (&self.finals[write].fbo, self.render_size)
+        } else {
+            let write = if pass.targets.len() == 2 {
+                1 - pass.current
+            } else {
+                0
+            };
+            (&pass.targets.get(write)?.fbo, pass.size)
+        };
+        gl.bind_framebuffer(Some(write_fbo));
+        gl.viewport(size[0], size[1]);
+
+        let program = &pass.program;
+        gl.use_program(&program.program);
+        self.set_uniforms(gl, program, index, size, inputs);
+        for (source, unit) in &program.samplers {
+            let texture = self.sampler_texture(*source, inputs.time);
+            gl.bind_unit(*unit, texture);
+        }
+        for (unit, j, k) in &program.alias_units {
+            if let Some(sampler) = self.alias_samplers.get(*j).and_then(|row| row.get(*k)) {
+                gl.bind_sampler(*unit, sampler);
+            }
+        }
+        Some(size)
+    }
+
+    /// Takes the pass's sampler objects off their units again.
+    fn unbind_pass(&self, gl: &Gl, index: usize) {
+        if let Some(pass) = self.passes.get(index) {
+            for (unit, _, _) in &pass.program.alias_units {
+                gl.unbind_sampler(*unit);
+            }
+        }
+    }
+
+    /// Pass `index` is drawn from edge to edge: what it wrote is what is
+    /// read from here, with its mip levels when `mips`.
+    fn pass_drawn(&mut self, gl: &Gl, index: usize, mips: bool) {
+        let last = index + 1 == self.passes.len();
+        // ANGLE over Vulkan can let the next pass sample this one's
+        // target before the draw has landed (D1065).
+        if self.caps.flush_between_passes && !last {
+            gl.flush();
+        }
+        if last {
+            self.final_current = 1 - self.final_current;
+        } else if let Some(pass) = self.passes.get_mut(index) {
+            if pass.targets.len() == 2 {
+                pass.current = 1 - pass.current;
+            }
+            if pass.mipmap
+                && mips
+                && let Some(target) = pass.targets.get(pass.current)
+            {
+                gl.generate_mipmaps(&target.texture);
+            }
+        }
+    }
+
+    /// The frame is finished.
+    fn frame_drawn(&mut self, gl: &Gl) {
         gl.bind_framebuffer(None);
         if let Some(readback) = self.readback.as_mut() {
             readback.capture(&self.finals[self.final_current].fbo);
@@ -2058,6 +2243,14 @@ impl ScenePlayer {
         self.gl.clear([0.0, 0.0, 0.0, 1.0]);
         self.gl
             .blit_to_default(&self.output().fbo, self.render_size, [x, y, x + dw, y + dh]);
+    }
+
+    /// Starts reading the finished frame back without waiting for the GPU:
+    /// poll the answer once a frame (D1177). For a picture taken while a
+    /// scene plays, where [`Self::read_output`] would wait for every frame
+    /// queued before it.
+    pub fn start_reading_output(&self) -> Result<PictureRead, String> {
+        PictureRead::start(&self.gl, &self.output().fbo, self.render_size)
     }
 
     /// Reads the finished frame back as RGBA8, top row first.
@@ -2612,6 +2805,11 @@ impl PendingPlayer {
     /// is in. [`Self::finish`] uploads anything left, so a host that never
     /// calls this behaves as before. Cube maps go up whole in `finish`.
     pub fn stage_pictures(&mut self, gl: &Gl, budget: usize) -> bool {
+        // The player has them already. Asked again, this would decode every
+        // picture a second time, on this thread (D1177).
+        if self.assembly.player.is_some() {
+            return true;
+        }
         self.stage(gl, budget, false)
     }
 
@@ -2901,6 +3099,11 @@ impl PendingPlayer {
         let Some(player) = self.assembly.player.as_mut() else {
             return Ok(true);
         };
+        if player.owes_target() {
+            player.allocate_owed()?;
+            lap.mark("pass targets");
+            return Ok(false);
+        }
         let index = player.passes.len();
         if index < player.def.passes.len() {
             let Some(program) = self.assembly.programs.get(index).cloned() else {
@@ -2915,11 +3118,13 @@ impl PendingPlayer {
                 player.render_size,
                 &[],
                 &[],
-                self.probe_sizes,
+                Making::Step {
+                    probe: self.probe_sizes,
+                },
             )?;
             player.passes.push(state);
             lap.mark("pass targets");
-            if player.passes.len() == player.def.passes.len() {
+            if player.passes.len() == player.def.passes.len() && !player.owes_target() {
                 player.note_float_passes(caps);
                 return Ok(true);
             }

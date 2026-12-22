@@ -297,6 +297,66 @@ impl FinalPassReader {
     }
 }
 
+/// One picture on its way from the GPU, read back once (D1177).
+#[derive(Debug)]
+pub struct PictureRead {
+    gl: Gl,
+    buffer: Buffer,
+    fence: Fence,
+    size: [i32; 2],
+}
+
+impl PictureRead {
+    /// Queues the copy of `source`, `size` pixels of RGBA8, and returns.
+    pub(crate) fn start(gl: &Gl, source: &Framebuffer, size: [i32; 2]) -> Result<Self, String> {
+        let [width, height] = size;
+        let bytes = width.max(0) as usize * height.max(0) as usize * 4;
+        let buffer = gl.pack_buffer(bytes)?;
+        gl.read_pixels_into(source, &buffer, width, height)?;
+        Ok(Self {
+            gl: gl.clone(),
+            buffer,
+            fence: gl.fence()?,
+            size,
+        })
+    }
+
+    /// The picture's size.
+    pub fn size(&self) -> [i32; 2] {
+        self.size
+    }
+
+    /// The pixels as RGBA8, **bottom row first**, once the GPU has copied
+    /// them; `None` until then. Never waits.
+    pub fn poll(&self) -> Option<Result<Vec<u8>, String>> {
+        match self.gl.fence_status(&self.fence) {
+            FenceStatus::Pending => None,
+            FenceStatus::Failed => Some(Err("the graphics driver lost the picture".to_string())),
+            FenceStatus::Signaled => {
+                let [width, height] = self.size;
+                let mut pixels = vec![0; width.max(0) as usize * height.max(0) as usize * 4];
+                Some(if self.gl.read_buffer(&self.buffer, &mut pixels) {
+                    Ok(pixels)
+                } else {
+                    Err("the graphics driver would not map the picture".to_string())
+                })
+            }
+        }
+    }
+}
+
+/// `pixels`, RGBA8 rows `width` wide, with the last row first: what
+/// [`PictureRead`] gives turned the way pictures are stored. On whatever
+/// thread stores it.
+pub fn upright(pixels: &[u8], width: u32) -> Vec<u8> {
+    let row = (width as usize * 4).max(1);
+    let mut upright = Vec::with_capacity(pixels.len());
+    for line in pixels.chunks_exact(row).rev() {
+        upright.extend_from_slice(line);
+    }
+    upright
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

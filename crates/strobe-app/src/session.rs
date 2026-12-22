@@ -79,6 +79,7 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use strobe_diag::failure;
 use strobe_gfx::gl::Gl;
+use strobe_gfx::slices::Pacer;
 use strobe_gfx::{
     AudioTextures, Caps, FrameInputs, Handover, Mouse, Options, PendingPlayer, PlayerError,
     ScenePlayer,
@@ -434,6 +435,10 @@ pub struct Session {
     /// Mouse pad and Click controls that can drive it (I-14). `None` for
     /// a scene without them, whose `_mouse` is the pointer as it is.
     import_mouse: Option<ImportMouse>,
+    /// The pointer of the frame being drawn in slices, and the sound's
+    /// values it began with ([`Session::advance_slices`]).
+    sliced: Option<Mouse>,
+    sliced_audio: Vec<f32>,
 }
 
 /// What a Shadertoy import needs to turn the pointer and its controls into
@@ -640,6 +645,8 @@ impl Session {
             folder: scene,
             import_clock: strobe_shadertoy::convert::ImportClock::default(),
             import_mouse: None,
+            sliced: None,
+            sliced_audio: Vec::new(),
         };
         session.import_mouse = session
             .controls
@@ -1041,10 +1048,81 @@ impl Session {
         date: [f32; 4],
         probe: bool,
     ) {
-        let mouse = self.import_pointer(mouse);
+        self.sliced = None;
         self.time.advance(dt);
+        let audio = audio.frame_at(self.time.seconds());
+        let mouse = self.step_frame(dt, audio, mouse, date);
+        let inputs = FrameInputs {
+            time: self.time.seconds(),
+            frame: self.frame,
+            mouse,
+            audio: &audio.scalars,
+            controls: &self.controls,
+            transitions: self.transitions.values(),
+        };
+        if probe {
+            self.player.render_probe(&inputs);
+        } else {
+            self.player.render(&inputs);
+        }
+        self.frame += 1;
+        self.report_asset_problems();
+    }
+
+    /// Draws on with one frame, as much of it as `pacer` grants this step
+    /// ([`ScenePlayer::render_slices`]), and `true` once it is finished
+    /// (D1177). The scene moves on by `dt` when a frame begins and not again
+    /// until it is finished, so the frames are the ones [`Self::advance`]
+    /// draws with the same `dt`s.
+    pub fn advance_slices(
+        &mut self,
+        dt: f32,
+        audio: &mut AudioInput,
+        mouse: Mouse,
+        date: [f32; 4],
+        pacer: &mut Pacer,
+    ) -> bool {
+        if !self.player.mid_frame() || self.sliced.is_none() {
+            self.time.advance(dt);
+            let audio = audio.frame_at(self.time.seconds());
+            let mouse = self.step_frame(dt, audio, mouse, date);
+            // Kept: the sound has moved on when the frame's last slice is
+            // drawn.
+            let mut scalars = std::mem::take(&mut self.sliced_audio);
+            scalars.clear();
+            scalars.extend_from_slice(&audio.scalars);
+            self.sliced_audio = scalars;
+            self.sliced = Some(mouse);
+        }
+        let inputs = FrameInputs {
+            time: self.time.seconds(),
+            frame: self.frame,
+            mouse: self.sliced.unwrap_or_default(),
+            audio: &self.sliced_audio,
+            controls: &self.controls,
+            transitions: self.transitions.values(),
+        };
+        if !self.player.render_slices(&inputs, pacer) {
+            return false;
+        }
+        self.sliced = None;
+        self.frame += 1;
+        self.report_asset_problems();
+        true
+    }
+
+    /// Moves everything but the clock and the picture on by `dt`: the script,
+    /// the controls, and what the player is told of the sound. Returns the
+    /// pointer as this scene takes it.
+    fn step_frame(
+        &mut self,
+        dt: f32,
+        audio: &strobe_audio::AudioFrame,
+        mouse: Mouse,
+        date: [f32; 4],
+    ) -> Mouse {
+        let mouse = self.import_pointer(mouse);
         let time = self.time.seconds();
-        let audio = audio.frame_at(time);
         if let Some(run) = self.script.as_mut() {
             run.frame(
                 dt,
@@ -1099,21 +1177,7 @@ impl Session {
             level_trail: &audio.level_trail,
             shadertoy: Some(&audio.shadertoy),
         });
-        let inputs = FrameInputs {
-            time,
-            frame: self.frame,
-            mouse,
-            audio: &audio.scalars,
-            controls: &self.controls,
-            transitions: self.transitions.values(),
-        };
-        if probe {
-            self.player.render_probe(&inputs);
-        } else {
-            self.player.render(&inputs);
-        }
-        self.frame += 1;
-        self.report_asset_problems();
+        mouse
     }
 
     /// A number no other session in this process has (D761).
@@ -1377,6 +1441,63 @@ mod tests {
             std::env::temp_dir().join(format!("strobe-session-mouse-{tag}-{}", std::process::id()));
         let dir = strobe_shadertoy::convert::write(&converted, &library, true)?;
         Ok(TempScene(library.join(dir.file_name().unwrap_or_default())))
+    }
+
+    #[test]
+    fn a_scene_moves_on_once_a_frame_however_many_steps_it_is_drawn_in() -> anyhow::Result<()> {
+        use strobe_gfx::slices::{Budget, Cost};
+        let scene = mouse_import("slices")?;
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow::anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut audio = AudioInput::new(false);
+        let mut load = || {
+            Session::load(gl, &caps, &scene.0, "start", [64, 64], 0.0, &mut audio)
+                .map_err(|e| anyhow::anyhow!("load failed: {e}"))
+        };
+        let (mut whole, mut sliced) = (load()?, load()?);
+        let mut pacer = Pacer::new(sliced.player.pass_count());
+        let budget = Budget {
+            gpu: std::time::Duration::from_micros(1),
+            probe: 256,
+            first: 256,
+        };
+        for _ in 0..3 {
+            whole.advance(0.1, &mut audio, Mouse::default(), [0.0; 4]);
+            let mut steps = 0;
+            loop {
+                pacer.begin(budget);
+                let done =
+                    sliced.advance_slices(0.1, &mut audio, Mouse::default(), [0.0; 4], &mut pacer);
+                pacer.took(Cost::Measured(budget.gpu));
+                steps += 1;
+                if done {
+                    break;
+                }
+                anyhow::ensure!(steps < 1000, "never finished");
+            }
+            assert!(steps > 2, "in more than one step: {steps}");
+            assert!(
+                (whole.time() - sliced.time()).abs() < 1e-6,
+                "one frame's time, not one a step: {} and {}",
+                whole.time(),
+                sliced.time()
+            );
+            assert_eq!(whole.frame, sliced.frame, "and one frame");
+            assert_eq!(
+                whole.player.read_output(),
+                sliced.player.read_output(),
+                "the same picture"
+            );
+        }
+        Ok(())
     }
 
     #[test]

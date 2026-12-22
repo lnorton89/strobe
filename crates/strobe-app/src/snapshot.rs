@@ -4,7 +4,7 @@
 //               written as thumbnail.jpg in the scene folder, and named in
 //               scene.json's IMAGE_PATH.
 //
-// Dependencies: image; strobe-scene (json_edit)
+// Dependencies: image; strobe-scene (json_edit); strobe-gfx (readback)
 // ============================================================================
 
 //! "Use this frame as the thumbnail" (backlog U-06, D222).
@@ -19,9 +19,16 @@
 //!
 //! Both files are written to a temporary name and renamed into place, so a
 //! failure leaves the scene as it was.
+//!
+//! Nothing of it holds the show (D1177): the GPU copies the frame when it
+//! gets there ([`Shot`]), and the shrinking, the encoding and the writing,
+//! which waits for the disk, are done on [`Writer`]'s thread.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use strobe_gfx::readback::{PictureRead, upright};
 
 /// The thumbnail's file name in the scene folder.
 pub const FILE: &str = "thumbnail.jpg";
@@ -31,6 +38,108 @@ pub const SIZE: [u32; 2] = [320, 180];
 
 /// JPEG quality: small files, no visible blocking at this size.
 const QUALITY: u8 = 85;
+
+/// Whose picture it is, and who asked.
+#[derive(Debug, Clone)]
+pub struct Subject {
+    /// The scene's folder.
+    pub dir: PathBuf,
+    /// The scene's name.
+    pub name: String,
+    /// The operator asked for it, and is told how it went.
+    pub by_hand: bool,
+}
+
+/// A frame on its way from the GPU.
+#[derive(Debug)]
+pub struct Shot {
+    /// Whose picture it is.
+    pub subject: Subject,
+    /// The copy.
+    pub read: PictureRead,
+}
+
+/// What became of a picture.
+#[derive(Debug)]
+pub struct Saved {
+    /// Whose picture it is.
+    pub subject: Subject,
+    /// Where it was written, or why it was not.
+    pub result: Result<PathBuf, String>,
+}
+
+/// A frame to store: its subject, size, and pixels with the bottom row
+/// first.
+type Frame = (Subject, [u32; 2], Vec<u8>);
+
+/// [`Writer`]'s thread and its two channels.
+type Worker = (Sender<Frame>, Receiver<Saved>, JoinHandle<()>);
+
+/// Stores pictures one after the other on a thread of its own, started at
+/// the first. Dropping it waits for those already handed over.
+#[derive(Debug, Default)]
+pub struct Writer {
+    worker: Option<Worker>,
+}
+
+impl Writer {
+    /// Hands a frame over: RGBA8, `size`, **bottom row first**, as
+    /// [`PictureRead::poll`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// When no thread could be started, or it ended.
+    pub fn store(
+        &mut self,
+        subject: Subject,
+        size: [u32; 2],
+        pixels: Vec<u8>,
+    ) -> Result<(), String> {
+        let (frames, _, _) = match self.worker.take() {
+            Some(worker) => self.worker.insert(worker),
+            None => self.worker.insert(start_writer()?),
+        };
+        frames
+            .send((subject, size, pixels))
+            .map_err(|_| "the thread that writes pictures ended".to_string())
+    }
+
+    /// The next picture that is done, if one is. Never waits.
+    pub fn poll(&self) -> Option<Saved> {
+        self.worker
+            .as_ref()
+            .and_then(|(_, saved, _)| saved.try_recv().ok())
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if let Some((frames, _, thread)) = self.worker.take() {
+            drop(frames);
+            if thread.join().is_err() {
+                log::error!("thumbnail: the thread that writes pictures ended badly");
+            }
+        }
+    }
+}
+
+/// Starts [`Writer`]'s thread.
+fn start_writer() -> Result<Worker, String> {
+    let (frames, jobs) = channel::<Frame>();
+    let (done, saved) = channel();
+    let thread = std::thread::Builder::new()
+        .name("strobe-pictures".to_string())
+        .spawn(move || {
+            for (subject, size, pixels) in jobs {
+                let result = save(&subject.dir, size, upright(&pixels, size[0]));
+                if done.send(Saved { subject, result }).is_err() {
+                    return;
+                }
+            }
+        })
+        .map_err(|error| format!("no thread to write it on: {error}"))?;
+    Ok((frames, saved, thread))
+}
 
 /// Writes `pixels` (RGBA8, `size`, top row first) as the thumbnail of the
 /// scene in `dir` and points its `IMAGE_PATH` at it. Returns the picture's
@@ -93,6 +202,45 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_picture_is_stored_upright_on_another_thread() -> Result<()> {
+        let scratch = crate::library::fake::Scratch::new("snapshot-writer")?;
+        std::fs::write(scratch.0.join("scene.json"), "{}\n")?;
+        // Bottom row first: red below, blue above.
+        let mut pixels = [255_u8, 0, 0, 255].repeat(8 * 4);
+        pixels.extend([0_u8, 0, 255, 255].repeat(8 * 4));
+        let mut writer = Writer::default();
+        assert!(writer.poll().is_none(), "nothing yet, and no thread");
+        let subject = Subject {
+            dir: scratch.0.clone(),
+            name: "glow".to_string(),
+            by_hand: true,
+        };
+        writer
+            .store(subject, [8, 8], pixels)
+            .map_err(anyhow::Error::msg)?;
+        let began = std::time::Instant::now();
+        let saved = loop {
+            if let Some(saved) = writer.poll() {
+                break saved;
+            }
+            anyhow::ensure!(began.elapsed().as_secs() < 30, "never stored");
+            std::thread::yield_now();
+        };
+        assert!(saved.subject.by_hand, "it says who asked");
+        let path = saved.result.map_err(anyhow::Error::msg)?;
+        let picture = image::open(path)?.to_rgb8();
+        let (top, bottom) = (
+            picture.get_pixel(4, 0),
+            picture.get_pixel(4, picture.height() - 1),
+        );
+        assert!(
+            top.0[2] > 200 && bottom.0[0] > 200,
+            "upright: {top:?} over {bottom:?}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_frame_becomes_the_thumbnail_and_the_scene_names_it() -> Result<()> {

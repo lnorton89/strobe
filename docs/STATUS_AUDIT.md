@@ -1323,7 +1323,10 @@ here.
   100 ms (`hardware/T480.md`, BENCHMARKS.md). The gaps behind a show are now
   under 40 ms (before D1131 moved a prepared scene's cache reads off the frame
   thread), but the acceptance is no gap over two budgets through a thumbnail
-  pass, which has not been run on the T480 since, so this stays unticked.
+  pass. Run there on 2026-12-22 (91fcbb1d) it failed: 116 to 199 gaps over
+  33.3 ms, worst 35.4 s, two driver resets in four runs. D1177 fixes the cause
+  (RX 580: 1 gap of 34 to 40 ms where there were 31 to 49 and one of 4.6 to
+  7.7 s); this stays unticked until the T480 repeats the runs.
 - [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
   720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms

@@ -18,9 +18,9 @@
 //!
 //! The Library's thumbnail button queues every scene that wants one
 //! ([`wanting`]); a finished Shadertoy import queues the new scene. The app
-//! works the [`Queue`] one scene at a time, [`FRAMES_PER_STEP`] frames a
-//! step, so the output keeps drawing in between; a scene's compile still
-//! blocks for its step, as a prerender's does (D542).
+//! works the [`Queue`] one scene at a time, in steps no longer than the
+//! show has GPU time for ([`crate::behind`], D1177), so the output keeps
+//! drawing in between.
 
 use crate::library::{Entry, Source};
 use std::collections::VecDeque;
@@ -36,57 +36,96 @@ pub const DT: f32 = 1.0 / 30.0;
 /// The most frames rendered in one step of the app's loop.
 pub const FRAMES_PER_STEP: u32 = 15;
 
-/// What one step may spend while a scene is live on a visible output
-/// (G-15, D939): a quarter of a 60 fps frame, so the output's own frame
-/// still fits in the other three quarters on a machine that has the time.
-pub const LIVE_STEP_BUDGET: Duration = Duration::from_millis(4);
+/// GPU time a scene's run-up may take in all before it is shortened: a scene
+/// that costs more a frame than this allows for [`frames`] of them gets
+/// fewer, further apart (D1177).
+pub const RUN_UP_GPU: Duration = Duration::from_secs(4);
 
-/// What one step may spend while the output is hidden or shows nothing.
-pub const IDLE_STEP_BUDGET: Duration = Duration::from_millis(30);
+/// GPU time after which a scene is left without a picture (D1177).
+pub const GIVE_UP_GPU: Duration = Duration::from_secs(12);
 
 /// Frames a scene needs after its first when it reads no earlier frame:
 /// two, so the driver has finished what it defers to the first draw.
 pub const STATELESS_FRAMES: u32 = 2;
 
-/// How many frames to render in one step: as many as fit in `budget` at
-/// `frame_cost` (what the step's first frame took), at least one so a slow
-/// machine still gets there, never more than [`FRAMES_PER_STEP`] or `left`.
-pub fn frames_in_step(budget: Duration, frame_cost: Duration, left: u32) -> u32 {
-    let fit = if frame_cost.is_zero() {
-        FRAMES_PER_STEP
-    } else {
-        let whole = budget.as_nanos() / frame_cost.as_nanos();
-        u32::try_from(whole).unwrap_or(FRAMES_PER_STEP)
-    };
-    fit.clamp(1, FRAMES_PER_STEP).min(left)
-}
-
-/// Renders one step of the run-up: calls `draw` for a frame, then for as
-/// many more as fit in `budget` by `spent`, the time since the step began,
-/// asked again after every frame (D1096). The count from the first frame's
-/// cost ([`frames_in_step`]) is only the most it will try: a scene whose
-/// first frame is cheap and whose later ones are not would otherwise run all
-/// of them in one go. (This was thought to be the T480's 400 ms gap; it was
-/// not, that was the prime, D1097.) At least one frame is drawn, so a slow machine still gets there.
-/// Returns how many frames were drawn; it allocates nothing.
+/// Draws one step of the run-up: calls `draw`, which draws on with a frame
+/// and says whether it finished it, until the step may hold no more GPU work
+/// (`draw` says no), `left` frames are drawn, or the calls themselves have
+/// taken `budget` of this thread's time by `spent`, asked after every frame
+/// (D1096). What `draw` queues is bounded by [`crate::behind`], not here: a
+/// clock on this thread does not see what the GPU will take (D1177).
+/// Returns how many frames were finished; it allocates nothing.
 pub fn run_step(
     budget: Duration,
     left: u32,
     mut spent: impl FnMut() -> Duration,
-    mut draw: impl FnMut(),
+    mut draw: impl FnMut() -> bool,
 ) -> u32 {
-    let mut drawn = 0;
-    let mut cap = left.min(1);
-    while drawn < cap {
-        draw();
-        drawn += 1;
-        if drawn == 1 {
-            cap = frames_in_step(budget, spent(), left);
-        } else if spent() >= budget {
+    let mut finished = 0;
+    while finished < left.min(FRAMES_PER_STEP) && draw() {
+        finished += 1;
+        if spent() >= budget {
             break;
         }
     }
-    drawn
+    finished
+}
+
+/// The rest of a scene's run-up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunUp {
+    /// Frames still to draw.
+    pub left: u32,
+    /// Frames drawn.
+    pub done: u32,
+    /// Scene time from one to the next.
+    pub dt: f32,
+    /// Whether the clock runs up to the picture, or already stands there.
+    running: bool,
+}
+
+impl RunUp {
+    /// The run-up [`run_up`] asks for.
+    pub fn new(left: u32, jumped: bool) -> Self {
+        Self {
+            left,
+            done: 0,
+            dt: DT,
+            running: !jumped,
+        }
+    }
+
+    /// Counts frames drawn.
+    pub fn drew(&mut self, frames: u32) {
+        self.left = self.left.saturating_sub(frames);
+        self.done += frames;
+    }
+
+    /// Fits the rest to what the GPU has `spent` on the frames so far: a
+    /// scene too dear for all of them within [`RUN_UP_GPU`] gets as many as
+    /// fit, at least one more, with the same scene time over fewer steps.
+    /// `false` when it has had [`GIVE_UP_GPU`] and is still not there.
+    pub fn fit(&mut self, spent: Duration) -> bool {
+        if self.left == 0 {
+            return true;
+        }
+        if spent >= GIVE_UP_GPU {
+            return false;
+        }
+        if self.done == 0 || spent.is_zero() {
+            return true;
+        }
+        let frame = spent.as_secs_f32() / self.done as f32;
+        let room = RUN_UP_GPU.saturating_sub(spent).as_secs_f32();
+        let fit = ((room / frame) as u32).max(1);
+        if fit < self.left {
+            if self.running {
+                self.dt *= self.left as f32 / fit as f32;
+            }
+            self.left = fit;
+        }
+        true
+    }
 }
 
 /// Whether the next scene may be loaded now. A load on a driver that links
@@ -261,103 +300,207 @@ mod tests {
         Ok(())
     }
 
+    /// A GPU that works through its queue after the calls that filled it have
+    /// returned, and an output that puts a frame of `show` ms into it at each
+    /// refresh. One turn of the loop is one refresh.
+    struct LateGpu {
+        now: f64,
+        free_at: f64,
+        show: f64,
+        worst_gap: f64,
+        turns: u32,
+    }
+
+    const REFRESH: f64 = 1000.0 / 60.0;
+
+    impl LateGpu {
+        fn new(show: f64) -> Self {
+            Self {
+                now: 0.0,
+                free_at: 0.0,
+                show,
+                worst_gap: 0.0,
+                turns: 0,
+            }
+        }
+
+        fn queue(&mut self, ms: f64) {
+            self.free_at = self.free_at.max(self.now) + ms;
+        }
+
+        /// The show's next frame: it is on the screen at the refresh after
+        /// the GPU has worked through what is before it.
+        fn refresh(&mut self) {
+            self.queue(self.show);
+            let shown = (self.free_at.max(self.now + REFRESH) / REFRESH).ceil() * REFRESH;
+            // The swap holds the loop until then.
+            self.worst_gap = self.worst_gap.max(shown - self.now);
+            self.now = shown;
+            self.turns += 1;
+        }
+    }
+
+    /// A scene of three passes of 1920x1080 pixels at `ns` nanoseconds each,
+    /// drawn for its whole run-up under the rule.
+    fn paced(show: f64, ns: f64) -> anyhow::Result<LateGpu> {
+        use strobe_gfx::slices::{Cost, Pacer};
+        const PIXELS: u64 = 1920 * 1080;
+        let mut gpu = LateGpu::new(show);
+        let mut pacer = Pacer::new(3);
+        let mut run = RunUp::new(frames(), false);
+        let (mut pass, mut from) = (0_usize, 0_u64);
+        let mut in_flight: Option<(f64, f64)> = None;
+        while run.left > 0 {
+            anyhow::ensure!(gpu.turns < 100_000, "it never ends");
+            if let Some((_, took)) = in_flight.take_if(|(done, _)| *done <= gpu.now) {
+                pacer.took(Cost::Measured(Duration::from_secs_f64(took / 1000.0)));
+                if !run.fit(pacer.spent()) {
+                    break;
+                }
+            }
+            if crate::behind::may_queue(in_flight.is_some(), None, None) {
+                pacer.begin(crate::behind::step_budget(true, 16.6, Some(show as f32)));
+                let mut step = 0.0;
+                let finished = run_step(
+                    Duration::MAX,
+                    run.left,
+                    || Duration::ZERO,
+                    || {
+                        while pass < 3 {
+                            // A player's own units: a pass, then its mips.
+                            let unit = pass * 2;
+                            let area = pacer.grant(unit, PIXELS - from, PIXELS);
+                            if area == 0 {
+                                return false;
+                            }
+                            step += area as f64 * ns / 1.0e6;
+                            from += area;
+                            pacer.drew(unit, area, from == PIXELS);
+                            if from == PIXELS {
+                                from = 0;
+                                pass += 1;
+                            }
+                        }
+                        pass = 0;
+                        true
+                    },
+                );
+                run.drew(finished);
+                gpu.queue(step);
+                in_flight = Some((gpu.free_at, step));
+            }
+            gpu.refresh();
+        }
+        Ok(gpu)
+    }
+
+    /// The rule before D1177: as many frames as fit 4 ms of this thread's
+    /// time, which queueing a frame takes next to none of.
+    fn by_the_clock(show: f64, ns: f64) -> LateGpu {
+        let mut gpu = LateGpu::new(show);
+        let mut left = frames();
+        while left > 0 {
+            let drawn = run_step(Duration::from_millis(4), left, || Duration::ZERO, || true);
+            gpu.queue(f64::from(drawn) * 3.0 * 1920.0 * 1080.0 * ns / 1.0e6);
+            left -= drawn;
+            gpu.refresh();
+        }
+        gpu
+    }
+
     #[test]
-    fn a_step_renders_what_fits_the_budget_and_at_least_one_frame() -> anyhow::Result<()> {
-        let ms = Duration::from_millis;
-        assert_eq!(frames_in_step(ms(4), ms(1), 90), 4, "four 1 ms frames");
-        assert_eq!(
-            frames_in_step(ms(4), ms(40), 90),
-            1,
-            "a slow frame still goes"
-        );
-        assert_eq!(frames_in_step(ms(30), ms(1), 90), FRAMES_PER_STEP, "capped");
-        assert_eq!(
-            frames_in_step(ms(4), ms(1), 2),
-            2,
-            "never past what is left"
-        );
-        assert_eq!(
-            frames_in_step(ms(4), Duration::ZERO, 90),
-            FRAMES_PER_STEP,
-            "free"
-        );
-        assert_eq!(frames_in_step(ms(4), ms(1), 0), 0, "nothing left");
+    fn a_scene_far_too_heavy_for_the_gpu_leaves_no_gap_over_two_refreshes() -> anyhow::Result<()> {
+        // 400 ms a frame, behind scenes of 2, 6 and 12 ms a frame.
+        for show in [2.0, 6.0, 12.0] {
+            let before = by_the_clock(show, 64.0);
+            assert!(
+                before.worst_gap > 5000.0,
+                "the old rule freezes the show for seconds, or this test shows nothing: {:.0} ms",
+                before.worst_gap
+            );
+            let after = paced(show, 64.0)?;
+            assert!(
+                after.worst_gap < 2.0 * REFRESH + 0.01,
+                "behind {show} ms: a gap of {:.1} ms",
+                after.worst_gap
+            );
+        }
         Ok(())
     }
 
-    /// A clock that moves by what each frame costs.
-    fn stepped(costs: &[u64], budget_ms: u64, left: u32) -> (u32, u64, u64) {
-        use std::cell::Cell;
-        let (now, index, hash) = (Cell::new(0_u64), Cell::new(0_usize), Cell::new(0_u64));
-        let drawn = run_step(
-            Duration::from_millis(budget_ms),
-            left,
-            || Duration::from_millis(now.get()),
+    #[test]
+    fn a_scene_too_dear_for_its_run_up_gets_fewer_frames_over_the_same_time() -> anyhow::Result<()>
+    {
+        let mut cheap = RunUp::new(frames(), false);
+        cheap.drew(1);
+        assert!(cheap.fit(Duration::from_millis(40)), "goes on");
+        assert_eq!((cheap.left, cheap.dt), (89, DT), "40 ms a frame: all of it");
+
+        let mut dear = RunUp::new(frames(), false);
+        dear.drew(1);
+        assert!(dear.fit(Duration::from_millis(400)), "goes on");
+        assert_eq!(dear.left, 9, "4 s at 400 ms a frame, one drawn");
+        let reached = DT + dear.dt * dear.left as f32;
+        assert!(
+            (reached - RENDER_SECONDS).abs() < 0.01,
+            "the picture is still of three seconds in: {reached}"
+        );
+
+        let mut still = RunUp::new(STATELESS_FRAMES, true);
+        still.drew(1);
+        assert!(
+            still.fit(Duration::from_secs(5)),
+            "one more, whatever it costs"
+        );
+        assert_eq!(
+            (still.left, still.dt),
+            (1, DT),
+            "its clock already stands there"
+        );
+        assert!(!still.fit(GIVE_UP_GPU), "until it has had its share");
+        let mut never = RunUp::new(frames(), false);
+        assert!(never.fit(Duration::from_secs(1)), "not one frame yet");
+        assert!(!never.fit(GIVE_UP_GPU), "and it is given up");
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_stops_at_its_frames_its_time_or_when_no_more_fits() -> anyhow::Result<()> {
+        let ms = Duration::from_millis;
+        assert_eq!(
+            run_step(ms(30), 90, || Duration::ZERO, || true),
+            FRAMES_PER_STEP,
+            "capped"
+        );
+        assert_eq!(
+            run_step(ms(30), 2, || Duration::ZERO, || true),
+            2,
+            "what is left"
+        );
+        assert_eq!(run_step(ms(30), 0, || Duration::ZERO, || true), 0, "none");
+        let mut calls = 0;
+        let some = run_step(
+            ms(30),
+            90,
+            || Duration::ZERO,
             || {
-                let cost = costs.get(index.get()).copied().unwrap_or(1);
-                now.set(now.get() + cost);
-                // The picture: each frame folds in its own number.
-                hash.set(
-                    hash.get()
-                        .wrapping_mul(31)
-                        .wrapping_add(index.get() as u64 + 1),
-                );
-                index.set(index.get() + 1);
+                calls += 1;
+                calls < 4
             },
         );
-        (drawn, now.get(), hash.get())
-    }
-
-    #[test]
-    fn a_step_stops_when_later_frames_cost_more_than_the_first() -> anyhow::Result<()> {
-        // A cheap first frame, then 40 ms ones: the first-frame estimate
-        // alone would run all fifteen (600 ms).
-        let mut costs = vec![1];
-        costs.extend(std::iter::repeat_n(40, 80));
-        let (drawn, spent, _) = stepped(&costs, 4, 90);
-        assert!(
-            drawn <= 2 && spent <= 41,
-            "at most the first and one slow frame, drew {drawn} in {spent} ms"
+        assert_eq!(some, 3, "the fourth did not fit");
+        // Scripts and uploads are this thread's time (D1096).
+        let clock = std::cell::Cell::new(0);
+        let slow = run_step(
+            ms(4),
+            90,
+            || ms(clock.get()),
+            || {
+                clock.set(clock.get() + 3);
+                true
+            },
         );
-        let (drawn, _, _) = stepped(&[100], 4, 90);
-        assert_eq!(drawn, 1, "a slow machine still draws one");
-        let (drawn, _, _) = stepped(&[], 4, 0);
-        assert_eq!(drawn, 0, "nothing left");
-        Ok(())
-    }
-
-    /// The whole run-up in steps of `budget_ms`: a hash of the frames drawn,
-    /// in order (what the picture is a function of), and how many steps.
-    fn whole_run_up(costs: &[u64], budget_ms: u64) -> anyhow::Result<(u64, u32)> {
-        let (mut left, mut index, mut steps, mut hash) = (frames(), 0_usize, 0, 0_u64);
-        while left > 0 {
-            let rest = costs.get(index..).unwrap_or_default();
-            let (drawn, _, _) = stepped(rest, budget_ms, left);
-            anyhow::ensure!(drawn > 0, "a step made no progress");
-            for i in 0..drawn as usize {
-                hash = hash.wrapping_mul(31).wrapping_add((index + i) as u64 + 1);
-            }
-            index += drawn as usize;
-            left -= drawn;
-            steps += 1;
-        }
-        Ok((hash, steps))
-    }
-
-    #[test]
-    fn the_run_up_in_steps_draws_the_same_frames_as_in_one_go() -> anyhow::Result<()> {
-        let costs: Vec<u64> = (0..90).map(|i| 1 + (i % 7) * 6).collect();
-        // A budget no step reaches: only the per-step frame cap splits it.
-        let (whole, few) = whole_run_up(&costs, 1_000_000)?;
-        let (stepped_hash, many) = whole_run_up(&costs, 4)?;
-        assert_eq!(
-            stepped_hash, whole,
-            "the same frames in the same order, so the same picture"
-        );
-        assert!(
-            many > few,
-            "the live budget took more steps, {many} against {few}"
-        );
+        assert_eq!(slow, 2, "3 ms a frame in 4 ms");
         Ok(())
     }
 
