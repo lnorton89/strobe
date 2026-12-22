@@ -67,6 +67,60 @@ GPUs.
 
 ## Results
 
+### 2026-12-21: the T480's floor, the five scenes the October sweep lacks, Cymatic Macro, and a four-hour soak (G-16, P-03)
+
+ThinkPad T480 (UHD 620, driver 30.0.101.1122), a `--release` build of master
+`d07b7c69`, mains power, High performance plan. The details, the soak's recipe
+and its hourly table are in [hardware/T480.md](hardware/T480.md).
+
+**The floor** (`strobe-bench --floor --size 1280x720 --context window`; of three
+runs, the one whose whole frame is the middle value; ms per frame):
+
+| Part | Native | ANGLE-D3D11 |
+|---|---:|---:|
+| Driver round trip (`glFinish`, nothing queued) | 0.009 | 0.124 |
+| Queueing the frame's calls (16x16) | 0.005 | 0.004 |
+| Waiting for the GPU to drain each frame | 0.544 | 0.155 |
+| The picture's own size (720p less 16x16) | 0.141 | 0.260 |
+| Audio textures' upload | 0.064 | 0.010 |
+| The whole bench frame | 1.023 | 0.519 |
+
+The floor is now 0.5 to 1.1 ms a frame, most of it native's per-frame drain at
+`glFinish`. The 3 to 4 ms of the 2026-10-27 sweep below did not show: scene 01,
+4.76 ms at 720p then, was 0.72 to 0.88 ms with today's bench and 0.84 to 1.20 ms
+with the October commit's bench (`26b7d44`) rebuilt and run today with October's
+settings. So the code is not the cause; what differed in October (power plan, GPU
+clocks or temperature) was not recorded and is not established.
+
+**Scenes, native, mean ms a frame** (120 timed frames after 90 warm-up, one run):
+
+| Scene | 720p | 1080p |
+|---|---:|---:|
+| 01-aurora-gradient | 0.81 | 1.12 |
+| 18-vr-neon-horizon | 4.95 | 10.79 |
+| 19-vr-orbital-nebula | 16.31 | 36.60 |
+| 20-vr-gyroid-temple | 12.82 | 28.42 |
+| 21-vr-laser-hall | 13.78 | 31.10 |
+| 22-vr-aurora-fjord | 16.32 | 36.57 |
+| 29-cymatic-macro | 8.89 | 20.27 |
+
+On ANGLE-D3D11, Cymatic Macro is 9.42 ms at 720p and 20.27 ms at 1080p. It fits a
+60 Hz frame on this GPU at 720p, not at 1080p (about 49 fps).
+
+**Four hours over the whole library (P-03).** 116 scenes in 30 to 60 s cues,
+synthetic audio, windowed output in front, a 1-pixel mouse nudge every 30 s to
+keep the display awake. No context lost, no scene set aside, memory flat after
+the first ten minutes (working set 2493 to 2642 MiB, handles 1492 to 1493).
+Median 58.8 to 59.3 fps each hour; 3.7% of frames late, all in heavy imported
+scenes (a night city at about 2.5 fps is the worst). The GPU zone read 95 to
+96 °C most of the time, so it probably ran throttled for much of it.
+
+**A display that is off throttles the output.** With the display off, scene 01
+ran at 17.5 to 23 fps, windowed, fullscreen and with a Spout share alike; with
+it on, 60.0 fps whichever window was in front; one mouse event brought it back.
+G-16's earlier reading of 30 fps in an unattended session is likely the same
+effect (not re-captured).
+
 ### 2026-12-20: 23-liquid-chrome on the ThinkPad T480 (UHD 620), before and after D1085 and D1086
 
 Native GL, `strobe-bench --context window --gl native --filter <scene>`, median
