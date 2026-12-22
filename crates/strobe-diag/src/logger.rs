@@ -21,7 +21,11 @@
 //!
 //! No file or console I/O happens on the logging thread. A writer thread
 //! drains the channel, writes the session file, and flushes whenever it
-//! catches up. If the channel is full (the disk stalled) lines are counted
+//! catches up. A line at warning or above is flushed the moment it is
+//! written and then synced to the disk, so that neither a kill nor a power
+//! cut loses it (D1171); the sync is the writer's wait, never the caller's.
+//! Lines mirrored to stderr go through a thread of their own: a pipe nobody
+//! reads blocks its writer for good, and used to stop the file with it. If the channel is full (the disk stalled) lines are counted
 //! and dropped, and the writer reports the count when it resumes, rather
 //! than stalling a frame. [`flush`] is the synchronous escape hatch the
 //! crash paths use: it asks the writer to flush and waits, with a timeout.
@@ -103,6 +107,8 @@ impl LoggerConfig {
 
 enum Message {
     Line(Arc<str>),
+    /// A line at warning or above: on the disk at once (D1171).
+    Urgent(Arc<str>),
     /// A line for the file only, never mirrored to stderr.
     FileLine(Arc<str>),
     /// Flush, then send the number back: it tells the crash flush's
@@ -166,6 +172,7 @@ impl std::fmt::Debug for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Line(_) => f.write_str("Line"),
+            Self::Urgent(_) => f.write_str("Urgent"),
             Self::FileLine(_) => f.write_str("FileLine"),
             Self::Flush(_, number) => write!(f, "Flush({number})"),
         }
@@ -392,7 +399,11 @@ impl Log for Logger {
             record.target(),
             &record.args().to_string(),
         );
-        self.push(text.into());
+        if record.level() <= Level::Warn {
+            self.push_as(text.into(), Message::Urgent);
+        } else {
+            self.push(text.into());
+        }
     }
 
     fn flush(&self) {
@@ -558,6 +569,53 @@ impl SessionFile {
         // The logger cannot log its own failure; the next write tries again.
         self.file.flush().ok();
     }
+
+    /// Puts what was flushed on the disk itself, past the system's cache,
+    /// for a power cut (D1171). Tens of milliseconds on a slow disk.
+    fn sync(&mut self) {
+        // As for a flush: there is nowhere to say that it failed.
+        self.file.get_ref().sync_data().ok();
+    }
+}
+
+/// The least time between two syncs while warnings pour in without a pause,
+/// so that a flood of them is not held to the disk's pace.
+const SYNC_PERIOD: Duration = Duration::from_millis(250);
+
+/// Lines that may wait for stderr before new ones are left out of it. The
+/// file has them all.
+const STDERR_DEPTH: usize = 1024;
+
+/// What the stderr thread is sent.
+enum Mirror {
+    Line(Arc<str>),
+    Flush(SyncSender<u64>, u64),
+}
+
+/// Starts the thread that mirrors lines to stderr (D1171). `out` is made on
+/// that thread, so tests can give it a writer that blocks.
+fn spawn_mirror<W: Write>(
+    out: impl FnOnce() -> W + Send + 'static,
+) -> std::io::Result<SyncSender<Mirror>> {
+    let (tx, rx) = sync_channel::<Mirror>(STDERR_DEPTH);
+    std::thread::Builder::new()
+        .name("strobe-log-stderr".to_string())
+        .spawn(move || {
+            let mut out = out();
+            for message in rx {
+                match message {
+                    Mirror::Line(text) => {
+                        writeln!(out, "{text}").ok();
+                    }
+                    Mirror::Flush(ack, number) => {
+                        // Everything before it has been written. The flusher
+                        // may have stopped waiting, which changes nothing.
+                        ack.try_send(number).ok();
+                    }
+                }
+            }
+        })?;
+    Ok(tx)
 }
 
 fn spawn_writer(
@@ -565,59 +623,121 @@ fn spawn_writer(
     stderr: bool,
     dropped: Arc<AtomicU64>,
 ) -> std::io::Result<SyncSender<Message>> {
+    let mirror = if stderr {
+        Some(spawn_mirror(std::io::stderr)?)
+    } else {
+        None
+    };
+    spawn_writer_to(file, mirror, dropped)
+}
+
+fn spawn_writer_to(
+    file: Option<SessionFile>,
+    mirror: Option<SyncSender<Mirror>>,
+    dropped: Arc<AtomicU64>,
+) -> std::io::Result<SyncSender<Message>> {
     let (tx, rx) = sync_channel(CHANNEL_DEPTH);
     std::thread::Builder::new()
         .name("strobe-log".to_string())
-        .spawn(move || writer_loop(&rx, file, stderr, &dropped))?;
+        .spawn(move || Writer { file, mirror }.run(&rx, &dropped))?;
     Ok(tx)
 }
 
-fn writer_loop(
-    rx: &Receiver<Message>,
-    mut file: Option<SessionFile>,
-    stderr: bool,
-    dropped: &AtomicU64,
-) {
-    while let Ok(first) = rx.recv() {
-        let mut next = Some(first);
-        while let Some(message) = next.take() {
-            handle(message, file.as_mut(), stderr);
-            next = rx.try_recv().ok();
-        }
-        let lost = dropped.swap(0, Ordering::Relaxed);
-        if lost > 0 {
-            let note = format!("diag: {lost} log lines dropped while the writer was behind");
-            handle(Message::Line(note.into()), file.as_mut(), stderr);
-        }
-        if let Some(file) = file.as_mut() {
-            file.flush();
-        }
-    }
+/// The writer thread's state.
+struct Writer {
+    file: Option<SessionFile>,
+    mirror: Option<SyncSender<Mirror>>,
 }
 
-fn handle(message: Message, file: Option<&mut SessionFile>, stderr: bool) {
-    match message {
-        Message::Line(text) => {
-            if let Some(file) = file {
-                file.line(&text);
+impl Writer {
+    fn run(mut self, rx: &Receiver<Message>, dropped: &AtomicU64) {
+        let mut synced: Option<Instant> = None;
+        while let Ok(first) = rx.recv() {
+            let mut next = Some(first);
+            let mut unsynced = false;
+            while let Some(message) = next.take() {
+                unsynced |= self.handle(message);
+                if unsynced && synced.is_none_or(|at| at.elapsed() >= SYNC_PERIOD) {
+                    self.sync();
+                    synced = Some(Instant::now());
+                    unsynced = false;
+                }
+                next = rx.try_recv().ok();
             }
-            if stderr {
-                writeln!(std::io::stderr(), "{text}").ok();
+            let lost = dropped.swap(0, Ordering::Relaxed);
+            if lost > 0 {
+                let note = format!("diag: {lost} log lines dropped while the writer was behind");
+                self.handle(Message::Line(note.into()));
             }
-        }
-        Message::FileLine(text) => {
-            if let Some(file) = file {
-                file.line(&text);
-            }
-        }
-        Message::Flush(ack, number) => {
-            if let Some(file) = file {
+            if let Some(file) = self.file.as_mut() {
                 file.flush();
             }
-            // The flusher stopped waiting, or an ack is already waiting
-            // for it (the crash flush's channel is reused); the flush
-            // happened anyway, and this must never block the writer.
-            ack.try_send(number).ok();
+            if unsynced {
+                self.sync();
+                synced = Some(Instant::now());
+            }
+        }
+    }
+
+    fn sync(&mut self) {
+        if let Some(file) = self.file.as_mut() {
+            file.sync();
+        }
+    }
+
+    /// Writes one message; returns whether it should be synced to the disk.
+    fn handle(&mut self, message: Message) -> bool {
+        match message {
+            Message::Line(text) => {
+                self.line(&text);
+                self.mirror(text);
+                false
+            }
+            Message::Urgent(text) => {
+                self.line(&text);
+                if let Some(file) = self.file.as_mut() {
+                    file.flush();
+                }
+                self.mirror(text);
+                true
+            }
+            Message::FileLine(text) => {
+                self.line(&text);
+                false
+            }
+            Message::Flush(ack, number) => {
+                if let Some(file) = self.file.as_mut() {
+                    file.flush();
+                }
+                // stderr answers once it has written what came before; when
+                // it is stuck the file is flushed all the same, so say so.
+                let ack = match self
+                    .mirror
+                    .as_ref()
+                    .map(|mirror| mirror.try_send(Mirror::Flush(ack.clone(), number)))
+                {
+                    Some(Ok(())) => return false,
+                    Some(Err(_)) | None => ack,
+                };
+                // The flusher stopped waiting, or an ack is already waiting
+                // for it (the crash flush's channel is reused); the flush
+                // happened anyway, and this must never block the writer.
+                ack.try_send(number).ok();
+                false
+            }
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        if let Some(file) = self.file.as_mut() {
+            file.line(text);
+        }
+    }
+
+    fn mirror(&self, text: Arc<str>) {
+        if let Some(mirror) = &self.mirror {
+            // A stderr that is stuck or behind misses lines; the file does not.
+            mirror.try_send(Mirror::Line(text)).ok();
         }
     }
 }
@@ -733,7 +853,7 @@ mod tests {
                         let _ = ack.send(number);
                         return;
                     }
-                    Message::Line(_) | Message::FileLine(_) => {}
+                    Message::Line(_) | Message::Urgent(_) | Message::FileLine(_) => {}
                 }
             }
         });
@@ -747,6 +867,129 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("strobe-diag-test-{}-{name}", std::process::id()))
+    }
+
+    /// A stderr nobody reads: the first write never returns.
+    struct Blocked;
+
+    impl Write for Blocked {
+        fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
+            loop {
+                std::thread::park();
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Waits for `done`, up to five seconds.
+    fn eventually(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn a_stderr_nobody_reads_does_not_stop_the_session_file() -> Result<()> {
+        let dir = scratch("blocked-stderr");
+        let (file, path) = open_session_file(&dir)?;
+        let sink = spawn_writer_to(
+            Some(SessionFile::new(file, MAX_FILE_BYTES)),
+            Some(spawn_mirror(|| Blocked)?),
+            Arc::new(AtomicU64::new(0)),
+        )?;
+        // More than stderr's own queue holds, so both its thread and its
+        // queue are stuck.
+        for number in 0..STDERR_DEPTH + 10 {
+            sink.send(Message::Line(format!("line {number}").into()))?;
+        }
+        sink.send(Message::Urgent("frame loop stalled for 3 s".into()))?;
+        let reached = eventually(|| {
+            fs::read_to_string(&path).is_ok_and(|text| text.contains("frame loop stalled"))
+        });
+        assert!(reached, "the file goes on while stderr is stuck");
+        assert!(
+            request_flush(&sink, Duration::from_secs(5)),
+            "and a flush is still answered"
+        );
+        drop(sink);
+        fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    #[test]
+    fn a_warning_is_in_the_file_while_other_lines_keep_coming() -> Result<()> {
+        let dir = scratch("urgent");
+        let (file, path) = open_session_file(&dir)?;
+        let mut writer = Writer {
+            file: Some(SessionFile::new(file, MAX_FILE_BYTES)),
+            mirror: None,
+        };
+        assert!(
+            !writer.handle(Message::Line("ordinary".into())),
+            "an ordinary line asks for no sync"
+        );
+        assert!(
+            !fs::read_to_string(&path)?.contains("ordinary"),
+            "an ordinary line waits for the writer to catch up"
+        );
+        assert!(
+            writer.handle(Message::Urgent("a warning".into())),
+            "a warning asks for a sync"
+        );
+        let text = fs::read_to_string(&path)?;
+        assert!(
+            text.contains("ordinary") && text.contains("a warning"),
+            "a warning takes what came before it to the file at once: {text}"
+        );
+        fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    /// What a line costs the thread that logs it: run by hand, `cargo test
+    /// -p strobe-diag --release -- --ignored --nocapture the_cost` (D1171).
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn the_cost_of_a_line_on_the_logging_thread() -> Result<()> {
+        let dir = scratch("cost");
+        let logger = Logger::new(LoggerConfig {
+            filter: Filter::parse("info", LevelFilter::Info),
+            dir: Some(dir.clone()),
+            stderr: false,
+            max_file_bytes: MAX_FILE_BYTES,
+        });
+        for level in [Level::Info, Level::Warn] {
+            let mut times: Vec<Duration> = (0..400)
+                .map(|number| {
+                    std::thread::sleep(Duration::from_millis(2));
+                    let began = Instant::now();
+                    logger.log(
+                        &Record::builder()
+                            .level(level)
+                            .target("strobe_app::app")
+                            .args(format_args!("line {number} of a measurement"))
+                            .build(),
+                    );
+                    began.elapsed()
+                })
+                .collect();
+            times.sort_unstable();
+            println!(
+                "{level}: median {:?}, 99th {:?}, worst {:?}",
+                times.get(200),
+                times.get(396),
+                times.last()
+            );
+        }
+        assert!(logger.flush_within(Duration::from_secs(5)), "flushed");
+        fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     fn memory_logger(spec: &str) -> Logger {
@@ -827,7 +1070,7 @@ mod tests {
                             drop((ack, number));
                         }
                     },
-                    Message::Line(_) | Message::FileLine(_) => {}
+                    Message::Line(_) | Message::Urgent(_) | Message::FileLine(_) => {}
                 }
             }
         });
