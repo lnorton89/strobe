@@ -589,7 +589,7 @@ impl ScenePlayer {
             );
             started.push(handed);
         }
-        let made_new = started.iter().any(Started::new);
+        let made_new = started.iter().any(Started::is_made_new);
         Ok(PendingPlayer {
             scene: scene.clone(),
             def,
@@ -3191,7 +3191,7 @@ impl PendingPlayer {
                 preread,
                 budget.is_some(),
             )?;
-            self.made_new |= handed.new();
+            self.made_new |= handed.is_made_new();
             self.started.insert(at, handed);
             if let Some(budget) = budget
                 && watch.ms() >= budget.as_secs_f64() * 1000.0
@@ -3287,7 +3287,7 @@ struct Started {
 
 impl Started {
     /// Whether it is being made, not found in the cache.
-    fn new(&self) -> bool {
+    fn is_made_new(&self) -> bool {
         !matches!(self.build, Build::Cached(_) | Build::Waiting(_))
     }
 

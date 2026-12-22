@@ -204,6 +204,7 @@ static NEW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
 /// process; a second call changes nothing.
 pub fn make_new_to_the_driver(seed: u32) {
     let offset = (seed % 1_000_000 + 1) as f32 * 1.0e-10;
+    // A second call is refused: the first run's texts are out already.
     let _ = NEW.set(offset);
 }
 

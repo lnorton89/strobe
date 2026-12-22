@@ -5583,6 +5583,7 @@ impl Running {
             Ok(()) => {
                 session.prime_background(&mut self.audio, self.start_time);
                 session.player.release_targets();
+                log::debug!("prerender: {name}: its first draw is made (D1178)");
                 if let Some(stamp) = stamp {
                     self.stack.prerendered.park(dir, session, stamp);
                 }

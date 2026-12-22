@@ -153,7 +153,9 @@ until you change it, it follows Windows' *Show animations in Windows*.
   frame (D547), to a fixed piece of music of Strobe's own and not to what
   you play (D1177). Its tooltip shows the progress, the output keeps
   drawing, and it waits while a playlist is loaded. While a scene plays
-  the pass takes only the time the show leaves, so it is slower then. A
+  the pass takes only the time the show leaves, so it is slower then, and on
+  some graphics cards scenes the computer has never drawn wait until the
+  output is hidden (D1178). A
   scene far too heavy for the graphics card gets no picture and Strobe
   says so (D1177). A dull frame can be replaced with *Use frame as
   picture*.
