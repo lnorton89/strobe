@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./policy";
 import { NAV_ROUTES, ROUTES } from "./routes";
 
 test("the header marks the current section", async ({ page }) => {

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./policy";
 
 /*
  * A lost WebGL context (D559, backlog W-02). WEBGL_lose_context takes the

@@ -30,7 +30,7 @@ Answer with exactly two tagged blocks and nothing else:
 scene.json keys: TITLE, DESCRIPTION, TAGS, PASSES, CONTROLS.
 Controls: 8 to 16, each {"NAME", "TYPE", "UI_GROUP", "DESCRIPTION", ...}. TYPE is "slider smooth" (MIN, MAX, DEFAULT, "PARAMS": 0.03), "dropdown" (LABELS, VALUES, DEFAULT as an index; read it with float(name)), "color smooth" ("DEF_COLOR": [r, g, b]), or "bang counter smooth" ("PARAMS": 0.04; one, named as a verb). A control has a uniform of its name automatically. Names are snake_case and must not be a GLSL word or built-in. Each description says what the control does and what zero means. Always include speed (0-3, default 1), reactivity (0-2, default 0.8), glow, brightness, and a color control per colour.
 
-main.glsl defines vec4 renderMain(), with: _uv (0..1), _uvc (centred, y from -0.5 to 0.5, aspect kept), _xy (pixels), RENDERSIZE, TIME, PASSINDEX, and the audio floats syn_BassLevel, syn_MidLevel, syn_HighLevel, syn_Level (0..1), syn_BassHits (a kick's decay), syn_BeatTime, syn_BPMConfidence. Library: _hash12(vec2), _hash22(vec2), _fbm(vec2, int), _noise, _smin. Declare no uniforms and no #version.
+main.glsl defines vec4 renderMain(), with: _uv (0..1), _uvc (centred, y from -0.5 to 0.5, aspect kept), _xy (pixels), RENDERSIZE, TIME, PASSINDEX, and the audio floats syn_BassLevel, syn_MidLevel, syn_HighLevel, syn_Level (0..1), syn_BassHits (a kick's decay), syn_BeatTime, syn_BPMConfidence. Library: _hash12(vec2), _hash22(vec2), _fbm(vec2, float octaves), _noise, _smin. Declare no uniforms and no #version.
 
 It must compile as both GLSL 330 and GLSL ES 3.00: every float literal has a point, no implicit int to float, no shadowing of built-ins (sign, cross, mix) and no name starting with gl_ or _.
 

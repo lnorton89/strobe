@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./policy";
 
 /*
  * From image in the sandbox (D560), on the real engine: a picture goes in, the

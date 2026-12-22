@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./policy";
 import { preparePage } from "./prepare";
 import { ROUTES } from "./routes";
 
