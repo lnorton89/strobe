@@ -40,8 +40,8 @@ use egui_material3::MaterialDialog;
 use egui_material3::dialog::{DialogCloseReason, DialogType};
 
 /// The dialog's width: wide enough for a sentence naming a scene without
-/// wrapping mid-name, narrow enough to read as a dialog rather than a page.
-const CARD_WIDTH: f32 = 420.0;
+/// wrapping mid-name and for three answers in a row (D1153), narrow enough to read as a dialog rather than a page.
+const CARD_WIDTH: f32 = 460.0;
 
 /// The id the dialog is shown under: one at a time, so one id.
 const DIALOG_ID: &str = "strobe-confirmation";
@@ -113,10 +113,14 @@ pub fn draw(ctx: &egui::Context, theme: &Palette, question: &Confirmation) -> Op
         dialog = dialog.text_action(other, || {});
     }
     let confirm = if question.other.is_some() { 2 } else { 1 };
-    let response = dialog
-        .filled_action(&question.confirm, || {})
-        .destructive(question.destructive)
-        .show(ctx);
+    // Material 3 sets a destructive confirm as a text button in the error
+    // colour. The same colour on the accent's fill could not be read (D1153).
+    dialog = if question.destructive {
+        dialog.destructive_action(&question.confirm, || {})
+    } else {
+        dialog.filled_action(&question.confirm, || {})
+    };
+    let response = dialog.show(ctx);
     match response.close_reason {
         Some(DialogCloseReason::Action(at)) if at == confirm => answer = Some(Answer::Confirm),
         Some(DialogCloseReason::Action(1)) => answer = Some(Answer::Other),
