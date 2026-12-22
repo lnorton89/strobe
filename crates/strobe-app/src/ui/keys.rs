@@ -345,6 +345,7 @@ pub fn run(command: CommandId, model: &mut Model<'_>, actions: &mut Vec<Action>)
         CommandId::TapTempo => actions.push(Action::TapTempo),
         CommandId::NewSong => actions.push(Action::NewSong),
         CommandId::UndoControls => actions.push(Action::UndoControls),
+        CommandId::BackToScene => actions.push(Action::BackToScene),
         CommandId::FocusBrowserSearch => {
             // From the Controls view of a scene with a filter, Ctrl+F is
             // that filter (U-21); anywhere else it is the library's search.

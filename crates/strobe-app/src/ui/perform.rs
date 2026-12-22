@@ -24,7 +24,7 @@
 //! |---|---|
 //! | no scene | "No scene playing" with a button that opens the library |
 //! | loading | the name of the scene being prepared, with a spinner |
-//! | playing | the picture, a `LIVE` badge |
+//! | playing | the picture, a `LIVE` badge; `OUTPUT HIDDEN` in its place while nobody else sees it |
 //! | blackout | the picture, a danger border, a `BLACKOUT` badge: the output is dark but the operator can still see the scene |
 //! | output hidden | a chip that says the picture is preview-only, with a button to show the output |
 //! | scene failed | a banner above the picture; the old scene keeps playing |
@@ -345,6 +345,7 @@ fn badges(
     actions: &mut Vec<Action>,
     offer: bool,
 ) -> Option<Rect> {
+    let unseen = model.output_unseen();
     let badge = egui::Rect::from_min_size(
         rect.left_top() + Vec2::splat(SPACE_SM),
         Vec2::new(rect.width() - SPACE_SM * 2.0, 24.0),
@@ -357,6 +358,15 @@ fn badges(
                     Icon::Blackout,
                     "BLACKOUT: the output is dark",
                     theme.danger,
+                    Some(theme.app),
+                );
+            } else if unseen {
+                // Not LIVE: nobody but the operator sees it (D1153).
+                widgets::status_chip_over(
+                    ui,
+                    Icon::Output,
+                    "OUTPUT HIDDEN",
+                    theme.warning,
                     Some(theme.app),
                 );
             } else {
@@ -377,7 +387,10 @@ fn badges(
             // the smallest, so the row never runs past the picture (U-09).
             const FULL: f32 = 420.0;
             const SHORT: f32 = 240.0;
-            let words = if rect.width() >= FULL {
+            let words = if unseen && !model.transport.blackout {
+                // The badge at the top has said it.
+                None
+            } else if rect.width() >= FULL {
                 Some("Output hidden: this is the preview")
             } else if rect.width() >= SHORT {
                 Some("Output hidden")

@@ -9,10 +9,11 @@
 
 //! The second live slot's strip (D974).
 //!
-//! It is drawn under the live preview in PLAY only while a scene is staged,
-//! so a Perform screen with nothing staged is the screen it always was. The
-//! picture is the staged scene's own output texture (as the browser's
-//! preview card shows it); the words say what is not yet on the output and
+//! It is drawn along the bottom of the main view, whichever view that is,
+//! only while a scene is staged (D1153): part of a staged scene can be on
+//! the output, and the way to finish or undo that must not depend on the
+//! page. With nothing staged every view is the view it always was. The
+//! picture is the staged scene's own output texture; the words say what is not yet on the output and
 //! how far the fader has brought it in. The fader and Take act on the
 //! output; Eject throws the staged scene away.
 
@@ -26,8 +27,22 @@ use egui::{CornerRadius, Sense, Stroke, Ui, Vec2};
 /// The strip's height, picture included.
 pub const HEIGHT: f32 = 104.0;
 
-/// The live picture's least height with the strip under it.
+/// The strip's height without its picture and words, in a short window.
+const SHORT_HEIGHT: f32 = 48.0;
+
+/// The main view's least height with the whole strip under it: a window
+/// that leaves less gets the short one.
+const MIN_MAIN: f32 = 200.0;
+
+/// The main view's least height with the short strip under it.
 const MIN_LIVE: f32 = 120.0;
+
+/// Below this width the strip leaves its picture out, so the fader and the
+/// verbs keep their room.
+const WITH_PICTURE: f32 = 560.0;
+
+/// Below this width Eject is its icon alone.
+const WITH_WORDS: f32 = 400.0;
 
 /// What the fader's end says it is: the live scene.
 const LIVE_END: &str = "LIVE";
@@ -36,18 +51,22 @@ const LIVE_END: &str = "LIVE";
 const STAGED_END: &str = "STAGED";
 
 /// The strip, when a scene is staged. A bottom panel of the surface, so the
-/// live preview takes what it leaves.
+/// main view takes what it leaves. A short window gets the fader and the
+/// verbs alone.
 pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec<Action>) {
     let Some(staged) = model.scene_preview else {
         return;
     };
-    // Too short a surface keeps the live picture and leaves the strip out.
-    if ui.available_height() < HEIGHT + MIN_LIVE {
+    let room = ui.available_height();
+    let short = room < HEIGHT + MIN_MAIN;
+    // Too short a surface even for that keeps the main view.
+    if short && room < SHORT_HEIGHT + MIN_LIVE {
         return;
     }
+    let pictured = !short && ui.available_width() >= WITH_PICTURE;
     let deck = model.deck;
     egui::Panel::bottom("deck")
-        .exact_size(HEIGHT)
+        .exact_size(if short { SHORT_HEIGHT } else { HEIGHT })
         .resizable(false)
         .show_separator_line(false)
         .frame(
@@ -58,35 +77,46 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 .inner_margin(theme::margin(SPACE_SM)),
         )
         .show(ui, |ui| {
+            if short {
+                fader_row(ui, model, theme, actions, staged.index);
+                return;
+            }
             ui.horizontal(|ui| {
-                let height = HEIGHT - SPACE_SM * 2.0 - 2.0;
-                let width = height * staged.image.aspect.clamp(0.5, 3.0);
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(2), theme::rgb(theme.app));
-                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 1.0), egui::pos2(1.0, 0.0));
-                ui.painter().image(
-                    staged.image.texture,
-                    rect,
-                    uv,
-                    egui::Color32::from_white_alpha(255),
-                );
-                ui.add_space(SPACE_XS);
+                if pictured {
+                    picture(ui, theme, staged.image);
+                    ui.add_space(SPACE_XS);
+                }
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         widgets::chip(ui, "STAGED", theme.info, theme.text_on_accent);
                         ui.label(egui::RichText::new(staged.name).strong());
                     });
-                    ui.label(
-                        egui::RichText::new(status_line(&deck))
-                            .small()
-                            .color(theme::rgb(theme.text_muted)),
-                    );
+                    // One line, or it would push the fader out of the strip.
+                    let status = egui::RichText::new(status_line(&deck))
+                        .small()
+                        .color(theme::rgb(theme.text_muted));
+                    ui.add(egui::Label::new(status).truncate());
                     ui.add_space(SPACE_XS);
                     fader_row(ui, model, theme, actions, staged.index);
                 });
             });
         });
+}
+
+/// The staged scene's own output, at the strip's height.
+fn picture(ui: &mut Ui, theme: &Palette, image: super::model::Preview) {
+    let height = HEIGHT - SPACE_SM * 2.0 - 2.0;
+    let width = height * image.aspect.clamp(0.5, 3.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), theme::rgb(theme.app));
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 1.0), egui::pos2(1.0, 0.0));
+    ui.painter().image(
+        image.texture,
+        rect,
+        uv,
+        egui::Color32::from_white_alpha(255),
+    );
 }
 
 /// What the strip says about the staged scene and the output.
@@ -117,6 +147,7 @@ fn fader_row(
     let deck = model.deck;
     // The end labels go first when the strip is narrow.
     let labelled = ui.available_width() >= 460.0;
+    let worded = ui.available_width() >= WITH_WORDS;
     ui.horizontal(|ui| {
         if labelled {
             ui.label(
@@ -126,8 +157,15 @@ fn fader_row(
                     .color(theme::rgb(theme.text_muted)),
             );
         }
+        // What the rest of the row takes: the staged end's label, the
+        // gap, Take, Controls and Eject, which is its icon when narrow.
+        let verbs = match (labelled, worded) {
+            (true, _) => 330.0,
+            (false, true) => 270.0,
+            (false, false) => 225.0,
+        };
         let mut value = deck.mix;
-        ui.spacing_mut().slider_width = (ui.available_width() - 240.0).clamp(40.0, 360.0);
+        ui.spacing_mut().slider_width = (ui.available_width() - verbs).clamp(40.0, 360.0);
         let response = ui
             .add_enabled(
                 deck.can_mix && !deck.taking,
@@ -184,10 +222,13 @@ fn fader_row(
         {
             actions.push(Action::DeckControls(pointed));
         }
-        if widgets::button(ui, theme, Some(Icon::Close), "Eject")
-            .on_hover_text("Throw the staged scene away. The output is unchanged.")
-            .clicked()
-        {
+        const EJECT: &str = "Eject: throw the staged scene away. The live scene stays.";
+        let eject = if worded {
+            widgets::button(ui, theme, Some(Icon::Close), "Eject").on_hover_text(EJECT)
+        } else {
+            widgets::icon_button(ui, theme, Icon::Close, EJECT)
+        };
+        if eject.clicked() {
             actions.push(Action::ClosePreview);
         }
     });

@@ -635,8 +635,8 @@ fn macros_group(
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(
-                            "No macros yet. Pin a control from the Controls pane, or use Add \
-                             below. Until then the strip under the preview shows the scene's \
+                            "No macros yet. Right-click a control and pin it, or press Add... \
+                             above. Until then the strip along the bottom shows the scene's \
                              first controls.",
                         )
                         .font(theme::description_font())
@@ -745,7 +745,7 @@ fn macros_group(
                     Icon::Star,
                     if pinned { "Pinned" } else { "Pin" },
                     pinned,
-                    "Pinned macros are on the strip under the preview",
+                    "Pinned macros are on the strip along the bottom",
                 )
                 .clicked()
                 {
@@ -1113,7 +1113,7 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
     // Colour: an identity for the card, from the theme's series.
     let mut colour = found.color;
     group.row(
-        Row::new("Colour").description("The card's colour on the strip under the preview."),
+        Row::new("Colour").description("The card's colour on the strip along the bottom."),
         |ui| {
             // Right to left: the swatches last first, then "none".
             for index in (0..strobe_io::macros::COLOURS).rev() {
@@ -1706,7 +1706,7 @@ fn add_rows(
     if can_macro {
         rows.toggle(
             Row::new("Pin it as a macro too").description(
-                "A macro is a card on the strip under the preview; it stays there when the \
+                "A macro is a card on the strip along the bottom; it stays there when the \
                  scene changes.",
             ),
             &mut form.as_macro,

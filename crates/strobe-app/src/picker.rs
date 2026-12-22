@@ -33,6 +33,9 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 pub enum Purpose {
     /// A playlist file, opened as soon as it is chosen.
     Playlist,
+    /// Where a playlist with no file yet is saved (D1154), written as soon
+    /// as it is chosen.
+    SavePlaylist,
     /// An exported Shadertoy `.json`, imported as soon as it is chosen.
     Shadertoy,
     /// One of the library's other scene folders (D538), added at once.
@@ -54,6 +57,10 @@ impl Purpose {
             Self::Playlist => dialog
                 .set_title("Open a playlist")
                 .add_filter("Strobe playlist", &["toml"]),
+            Self::SavePlaylist => dialog
+                .set_title("Save the playlist")
+                .set_file_name("playlist.toml")
+                .add_filter("Strobe playlist", &["toml"]),
             Self::Shadertoy => dialog
                 .set_title("Import a Shadertoy export")
                 .add_filter("Shadertoy export", &["json"]),
@@ -70,7 +77,7 @@ impl Purpose {
     const fn folder(self) -> bool {
         match self {
             Self::SceneFolder | Self::DropFolder => true,
-            Self::Playlist | Self::Shadertoy | Self::TrustFile => false,
+            Self::Playlist | Self::SavePlaylist | Self::Shadertoy | Self::TrustFile => false,
         }
     }
 }
@@ -79,10 +86,24 @@ impl Purpose {
 /// cancelled.
 fn ask(purpose: Purpose, start: Option<&PathBuf>) -> Option<PathBuf> {
     let dialog = purpose.dialog(start);
-    if purpose.folder() {
+    if purpose == Purpose::SavePlaylist {
+        // The system asks before it hands back a file that exists.
+        dialog.save_file().map(with_toml)
+    } else if purpose.folder() {
         dialog.pick_folder()
     } else {
         dialog.pick_file()
+    }
+}
+
+/// `path` as a playlist file: `.toml` is added to a name typed without it.
+/// A name with another ending keeps it, so what is written is what the
+/// system asked about.
+fn with_toml(path: PathBuf) -> PathBuf {
+    if path.extension().is_some() {
+        path
+    } else {
+        path.with_extension("toml")
     }
 }
 
@@ -160,9 +181,28 @@ mod tests {
             Purpose::DropFolder.folder(),
             "the drop folder is a folder too"
         );
-        for purpose in [Purpose::Playlist, Purpose::Shadertoy, Purpose::TrustFile] {
+        for purpose in [
+            Purpose::Playlist,
+            Purpose::SavePlaylist,
+            Purpose::Shadertoy,
+            Purpose::TrustFile,
+        ] {
             assert!(!purpose.folder(), "{purpose:?} picks a file");
         }
+    }
+
+    #[test]
+    fn a_playlist_saved_without_an_ending_is_a_toml() {
+        assert_eq!(
+            with_toml(PathBuf::from("friday")),
+            PathBuf::from("friday.toml"),
+            "added"
+        );
+        assert_eq!(
+            with_toml(PathBuf::from("friday.toml")),
+            PathBuf::from("friday.toml"),
+            "not twice"
+        );
     }
 
     #[test]

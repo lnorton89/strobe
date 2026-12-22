@@ -653,8 +653,13 @@ fn health(
         .on_hover_text("BLACKOUT: the output is dark. Press B to bring it back.");
     }
 
+    // An output nobody sees is a warning, and keeps its words in a compact
+    // bar: in a show it is the first thing to know (D1153).
+    let unseen = model.output_unseen();
     let output_level = if model.output_visible {
         Level::Good
+    } else if unseen {
+        Level::Warn
     } else {
         Level::Quiet
     };
@@ -665,7 +670,7 @@ fn health(
         &readouts.output,
         output_level,
         "Output window. Click to open Settings.",
-        text,
+        text || (unseen && always),
     )
     .is_some_and(|r| r.clicked())
     {

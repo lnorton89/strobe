@@ -14,14 +14,15 @@
 //! show or lose edits. They call [`load`], [`quit`], [`load_playlist`] or
 //! [`unload_playlist`], which either pushes the action or leaves a pending
 //! question in the UI state for the shell's one modal. The answer comes back
-//! through [`answer`], which pushes the action that was held (or, for a
-//! scene load, a preview instead).
+//! through [`answer`], which pushes the action that was held, or, for a
+//! scene load, a preview when that is what was pressed. Escape and the
+//! cancelling button do nothing at all (D1153).
 //!
 //! A question costs one extra click, never more, and **blackout never asks**.
 //! MIDI, OSC, the LAN remote and cues do not pass through here at all: they
 //! go straight to the app.
 
-use super::modal::Confirmation;
+use super::modal::{Answer, Confirmation};
 use super::model::{Action, Model};
 
 /// What waits for an answer.
@@ -97,6 +98,7 @@ pub fn quit(model: &mut Model<'_>, actions: &mut Vec<Action>) {
             ),
             confirm: "Quit".to_string(),
             cancel: "Keep running".to_string(),
+            other: None,
             destructive: true,
         },
     });
@@ -124,7 +126,8 @@ pub fn load(model: &mut Model<'_>, actions: &mut Vec<Action>, index: usize) {
                    touching the show."
                 .to_string(),
             confirm: "Load, end the playlist".to_string(),
-            cancel: "Preview".to_string(),
+            cancel: "Keep the playlist".to_string(),
+            other: Some("Preview".to_string()),
             destructive: true,
         },
     });
@@ -157,7 +160,8 @@ pub fn recall_fav(model: &mut Model<'_>, actions: &mut Vec<Action>, slot: usize)
                    Preview shows the scene without touching the show."
                 .to_string(),
             confirm: "Load, end the playlist".to_string(),
-            cancel: "Preview".to_string(),
+            cancel: "Keep the playlist".to_string(),
+            other: Some("Preview".to_string()),
             destructive: true,
         },
     });
@@ -246,20 +250,21 @@ fn discard_question(title: &str, confirm: &str, dirty: bool) -> Confirmation {
         body: body.to_string(),
         confirm: confirm.to_string(),
         cancel: "Cancel".to_string(),
+        other: None,
         destructive: true,
     }
 }
 
 /// Takes the answer to the pending question and pushes what follows from it.
-pub fn answer(model: &mut Model<'_>, actions: &mut Vec<Action>, yes: bool) {
+pub fn answer(model: &mut Model<'_>, actions: &mut Vec<Action>, answer: Answer) {
     let Some(ask) = model.ui.asking.take() else {
         return;
     };
-    match (ask.pending, yes) {
-        (Pending::Load(index), true) => actions.push(Action::Load(index)),
-        (Pending::Load(index), false) => actions.push(Action::Preview(index)),
-        (Pending::RecallFav(slot), true) => actions.push(Action::RecallFav(slot)),
-        (Pending::RecallFav(slot), false) => {
+    match (ask.pending, answer) {
+        (Pending::Load(index), Answer::Confirm) => actions.push(Action::Load(index)),
+        (Pending::Load(index), Answer::Other) => actions.push(Action::Preview(index)),
+        (Pending::RecallFav(slot), Answer::Confirm) => actions.push(Action::RecallFav(slot)),
+        (Pending::RecallFav(slot), Answer::Other) => {
             let scene = model
                 .remote
                 .remote
@@ -277,21 +282,17 @@ pub fn answer(model: &mut Model<'_>, actions: &mut Vec<Action>, yes: bool) {
                 actions.push(Action::Preview(index));
             }
         }
-        (Pending::NewPlaylist(names), true) => actions.push(Action::NewPlaylistFrom(names)),
-        (Pending::NewPlaylistView(source), true) => {
+        (Pending::NewPlaylist(names), Answer::Confirm) => {
+            actions.push(Action::NewPlaylistFrom(names))
+        }
+        (Pending::NewPlaylistView(source), Answer::Confirm) => {
             actions.push(Action::NewPlaylistFromView(source));
         }
-        (Pending::Quit, true) => actions.push(Action::Quit),
-        (Pending::LoadPlaylist(path), true) => actions.push(Action::LoadPlaylist(path)),
-        (Pending::UnloadPlaylist, true) => actions.push(Action::UnloadPlaylist),
-        (
-            Pending::Quit
-            | Pending::LoadPlaylist(_)
-            | Pending::UnloadPlaylist
-            | Pending::NewPlaylist(_)
-            | Pending::NewPlaylistView(_),
-            false,
-        ) => {}
+        (Pending::Quit, Answer::Confirm) => actions.push(Action::Quit),
+        (Pending::LoadPlaylist(path), Answer::Confirm) => actions.push(Action::LoadPlaylist(path)),
+        (Pending::UnloadPlaylist, Answer::Confirm) => actions.push(Action::UnloadPlaylist),
+        // Kept as it is. Only the two loads have another way to answer.
+        (_, Answer::Cancel | Answer::Other) => {}
     }
 }
 

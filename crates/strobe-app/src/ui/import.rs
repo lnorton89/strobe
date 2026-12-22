@@ -419,6 +419,7 @@ pub fn replace_question(model: &Model<'_>) -> Option<super::modal::Confirmation>
         body: REPLACE_BODY.to_string(),
         confirm: "Replace scene".to_string(),
         cancel: "Keep existing".to_string(),
+        other: None,
         destructive: true,
     })
 }

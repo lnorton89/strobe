@@ -75,7 +75,7 @@
 use super::icon as icons;
 use super::model::{Action, Model, PlaylistSource};
 use super::tags;
-use super::theme::{self, SPACE_MD, SPACE_SM, SPACE_XS};
+use super::theme::{self, SPACE_SM, SPACE_XS};
 use super::widgets;
 use crate::icon::Icon;
 use crate::library::{Health, HealthFilter, SortKey};
@@ -187,13 +187,6 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         });
         ui.add_space(SPACE_XS);
     }
-    if let Some(preview) = model.scene_preview {
-        if let Some(index) = preview_card(ui, theme, preview, model.playing, actions) {
-            super::guard::load(model, actions, index);
-        }
-        ui.add_space(SPACE_SM);
-    }
-
     if model.library.entries.is_empty() {
         empty_library(ui, model, theme, actions);
         return;
@@ -1252,6 +1245,7 @@ fn card(
         CornerRadius::same(u8::MAX),
     );
     widgets::name_by_card(ui, &dots_response, "More for", &entry.name);
+    let show_loaded = model.playlist.show.is_some();
     let mut menu_choice = None;
     let mut menu = |ui: &mut Ui| {
         if playing {
@@ -1272,6 +1266,16 @@ fn card(
             menu_choice = Some(Menu::Star);
             ui.close();
         }
+        // The one-handed way to build a show: no Ctrl key to hold (D1154).
+        let cue_label = if show_loaded {
+            "Add to playlist"
+        } else {
+            "New playlist from this scene"
+        };
+        if widgets::menu_item(ui, None, cue_label, true).clicked() {
+            menu_choice = Some(Menu::Cue);
+            ui.close();
+        }
         if widgets::menu_item(ui, None, "Open in Editor", true).clicked() {
             menu_choice = Some(Menu::Edit);
             ui.close();
@@ -1289,6 +1293,14 @@ fn card(
         Some(Menu::Star) => model.ui.browser.toggle_favourite(&entry.name),
         Some(Menu::Edit) => actions.push(Action::OpenEditor(Some(entry.name.clone()))),
         Some(Menu::Copy) => actions.push(Action::CopyToLibrary(entry.dir.clone())),
+        Some(Menu::Cue) => {
+            let names = vec![entry.name.clone()];
+            actions.push(if show_loaded {
+                Action::AddScenesToPlaylist(names)
+            } else {
+                Action::NewPlaylistFrom(names)
+            });
+        }
         None => {}
     }
 
@@ -1354,6 +1366,7 @@ enum Menu {
     Star,
     Edit,
     Copy,
+    Cue,
 }
 
 /// What a card's second line says.
@@ -1446,68 +1459,6 @@ fn byline(ui: &mut Ui, theme: &Palette, line: &Line<'_>, x: f32, band: Rect, wid
         galley,
         theme::rgb(colour),
     );
-}
-
-/// The card above the grid that shows the previewed scene: its picture at
-/// the left, the words and the verbs beside it.
-fn preview_card(
-    ui: &mut Ui,
-    theme: &Palette,
-    preview: super::model::ScenePreview<'_>,
-    playing: Option<usize>,
-    actions: &mut Vec<Action>,
-) -> Option<usize> {
-    let mut load_preview = None;
-    egui::Frame::new()
-        .fill(theme::rgb(theme.raised))
-        .stroke(Stroke::new(1.0, theme::rgb(theme.info)))
-        .corner_radius(CornerRadius::same(CARD_RADIUS))
-        .inner_margin(theme::margin(SPACE_SM))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            // The picture a third of the width, never taller than a card.
-            let width = (ui.available_width() / 3.0).clamp(96.0, 240.0);
-            let height = width / preview.image.aspect.max(0.1);
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(2), theme::rgb(theme.app));
-                let uv = Rect::from_min_max(egui::pos2(0.0, 1.0), egui::pos2(1.0, 0.0));
-                ui.painter().image(
-                    preview.image.texture,
-                    rect,
-                    uv,
-                    egui::Color32::from_white_alpha(255),
-                );
-                ui.add_space(SPACE_XS);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        widgets::chip(ui, "STAGED", theme.info, theme.text_on_accent);
-                        ui.label(egui::RichText::new(preview.name).strong());
-                    });
-                    ui.label(
-                        egui::RichText::new("Not live. The output and the controls are unchanged.")
-                            .small()
-                            .color(theme::rgb(theme.text_muted)),
-                    );
-                    ui.add_space(SPACE_XS);
-                    ui.horizontal_wrapped(|ui| {
-                        if playing != Some(preview.index)
-                            && widgets::primary_button(ui, theme, "Load this scene").clicked()
-                        {
-                            load_preview = Some(preview.index);
-                        }
-                        if widgets::button(ui, theme, Some(Icon::Close), "Close preview").clicked()
-                        {
-                            actions.push(Action::ClosePreview);
-                        }
-                    });
-                });
-            });
-        });
-    // Keep the module's wider gap in use for the band under the card.
-    ui.add_space(SPACE_MD - SPACE_SM);
-    load_preview
 }
 
 /// The part of a picture `image` pixels big that fills an area `area`

@@ -196,12 +196,13 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
             // A drawer opens below the banners, so it never covers them
             // (U-09).
             below_banners = ui.cursor().top();
+            // The staged scene's strip is under every view (D1153).
+            deck::show(ui, model, &theme, actions);
             match arrangement.main {
                 None => {
                     let side_shown = arrangement.side.is_some();
                     perform::toolbar(ui, model, &theme, actions, side_shown);
                     ui.add_space(SPACE_XS);
-                    deck::show(ui, model, &theme, actions);
                     perform::preview(ui, model, &theme, actions, side_shown);
                 }
                 Some(pane) => main_view(ui, pane, model, &theme, actions),
@@ -231,7 +232,7 @@ pub fn show(ui: &mut Ui, shell: &mut ShellState, model: &mut Model<'_>, actions:
         if asking_now {
             guard::answer(model, actions, answer);
         } else {
-            actions.push(if answer {
+            actions.push(if answer == modal::Answer::Confirm {
                 Action::ConfirmReplace
             } else {
                 Action::CancelReplace

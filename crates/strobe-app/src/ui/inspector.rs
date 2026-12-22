@@ -78,6 +78,7 @@ use crate::generate::{Kept, Outcome, Review, Summary};
 use crate::icon::Icon;
 use crate::palette::Palette;
 use crate::script::ScriptState;
+use crate::workspace::Pane;
 use egui::{Sense, Ui, Vec2};
 use strobe_io::target::BankId;
 use strobe_scene::control::{ControlBank, ControlKind};
@@ -231,9 +232,7 @@ pub fn show(
                         );
                     }
                     if widgets::button(ui, theme, Some(Icon::Editor), "Open in Editor")
-                        .on_hover_text(
-                            "The scene's files, with Save and Save and reload (the EDIT view)",
-                        )
+                        .on_hover_text("The scene's files, with Save and Save and reload")
                         .clicked()
                     {
                         actions.push(Action::OpenEditor(None));
@@ -392,6 +391,10 @@ pub fn show(
                     } else {
                         "Pick a scene to see its controls."
                     };
+                    // The library is already beside the panel: the button would
+                    // do nothing (D1154).
+                    let there = ui_state.panes.shown_in(crate::workspace::Dock::Main)
+                        == Some(Pane::Browser);
                     widgets::empty_state_with(
                         ui,
                         theme,
@@ -399,8 +402,10 @@ pub fn show(
                         "No scene playing",
                         detail,
                         |ui| {
-                            if widgets::primary_button(ui, theme, "Open library").clicked() {
-                                ui_state.panes.open(crate::workspace::Pane::Browser);
+                            if !there
+                                && widgets::primary_button(ui, theme, "Open library").clicked()
+                            {
+                                ui_state.panes.open(Pane::Browser);
                             }
                         },
                     );
@@ -1222,15 +1227,10 @@ fn sweep_row(
     let mut choice = None;
     let narrowable = bank.defs().len() >= FILTER_FROM;
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            egui::RichText::new(state.control_changed.1.as_str())
-                .small()
-                .color(theme::rgb(colour)),
-        );
         // One button; its menu is built only while it is open, so the row
         // costs a label and a button a frame.
-        let more = widgets::button(ui, theme, None, "Sweep")
-            .on_hover_text("Reset all, Randomise all, or Undo the last sweep");
+        let more = widgets::button(ui, theme, None, "All controls")
+            .on_hover_text("Reset all, Randomise all, or Undo");
         widgets::button_menu(&more, |ui| {
             if widgets::menu_item(ui, None, "Reset all", true).clicked() {
                 choice = Some(Sweep::Reset);
@@ -1240,11 +1240,18 @@ fn sweep_row(
                 choice = Some(Sweep::Random);
                 ui.close();
             }
-            if widgets::menu_item(ui, None, "Undo the last sweep", can).clicked() {
+            if widgets::menu_item(ui, None, "Undo", can).clicked() {
                 choice = Some(Sweep::Undo);
                 ui.close();
             }
         });
+        // After the button, whose height sets the row's, so the words sit
+        // level with it.
+        ui.label(
+            egui::RichText::new(state.control_changed.1.as_str())
+                .small()
+                .color(theme::rgb(colour)),
+        );
         if narrowable
             && widgets::tool_button(
                 ui,

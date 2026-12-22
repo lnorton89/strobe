@@ -405,7 +405,7 @@ fn tab_bar(
     let mut tabs = egui_material3::MaterialTabs::secondary(&mut index).id_salt("side-tabs");
     let tooltip = |tab: SideTab| {
         if controls_in_main && tab == SideTab::Controls {
-            "Controls: shown large in the main view now. Switch it to Scenes to have them here."
+            "Controls: shown large in the main view now. Open another view to have them here."
         } else {
             tab.tooltip()
         }
@@ -450,7 +450,7 @@ fn playlist_tab(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &m
             theme,
             Icon::Playlist,
             "No playlist loaded",
-            "Open Playlist to load a file or generate a show. Without one, Next and Previous step through the library.",
+            "Open Playlist to load or build one. Without one, Next and Previous step through the library.",
             |ui| {
                 open = widgets::button(ui, theme, Some(Icon::Playlist), "Open Playlist").clicked();
             },
