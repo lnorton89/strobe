@@ -155,6 +155,11 @@ which backend proved a claim.
   initializer moved into `main` again, which the array rule of #398 stopped and ANGLE refused;
   Plasma Pulse passes the flash rule (D1189). A shader with one expression of 400,000 terms
   overflows the stack inside Mesa's compiler; that is the driver's, and nothing here stops it.
+  One difference from v0.6.0 is left as it is: a mipmapped scene picture's smaller levels are
+  cut on the decoding thread since G-10 and no longer by `glGenerateMipmap`, and they differ from
+  the driver's by up to 3 steps in 255 (measured on an RX 580, whose own levels round down). Of
+  45 scenes of an installed Synesthesia library that draw without their scripts, 39 are
+  identical to v0.6.0 and the 6 that differ all read such a picture small.
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
   files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
   loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is
