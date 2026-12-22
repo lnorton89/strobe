@@ -1,0 +1,41 @@
+name: CI rerun
+
+# When GitHub gives a CI job no runner it cancels it after 15 minutes, with
+# no step run, and `ci-ok` rightly fails. It happened to about a quarter of
+# the macOS jobs on 2026-12-21. This runs those jobs again and nothing else
+# (D1162). `workflow_run` uses this file as it is on master, checks master
+# out, and never runs a pull request's code.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-rerun-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    name: run again what never got a runner
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    # Three more attempts, each up to 15 minutes of waiting and a macOS job.
+    timeout-minutes: 120
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Through `env`: a branch's name is its author's text.
+      - name: Look, and run again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: scripts/ci-rerun.sh

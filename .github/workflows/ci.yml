@@ -75,6 +75,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       site: ${{ steps.diff.outputs.site }}
       package: ${{ steps.diff.outputs.package }}
+      macos: ${{ steps.diff.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" != "pull_request" ]; then
-            { echo "code=true"; echo "site=true"; echo "package=true"; } >> "$GITHUB_OUTPUT"; exit 0
+            { echo "code=true"; echo "site=true"; echo "package=true"; echo "macos=true"; } >> "$GITHUB_OUTPUT"; exit 0
           fi
           # What each verdict means, and why a path counts, is in the script;
           # strobe-conventions' `workflow_scripts` tests run it (D1148).
@@ -265,22 +266,10 @@ jobs:
       # compiler fails the build here rather than shipping a bare exe.
       # The `lint` lane's Windows half: PSScriptAnalyzer over the tracked
       # PowerShell scripts, under the PowerShell 5.1 that runs them (D541).
-      # The pinned package straight from the gallery, checked by hash, into
-      # 5.1's per-user module folder: about 2 s where Install-Module's
-      # NuGet bootstrap took 108 (D544).
+      # The script pins it by hash and retries a failed download (D1162).
       - name: Install PSScriptAnalyzer
         shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ProgressPreference = 'SilentlyContinue'
-          $zip = Join-Path $env:RUNNER_TEMP 'psscriptanalyzer.zip'
-          Invoke-WebRequest -UseBasicParsing https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/1.25.0 -OutFile $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
-          if ($hash -ne '14E634C828EB98EFB9F40B2918BA90F139ED5ECCDF663A2A747736D996995D60') { throw "PSScriptAnalyzer 1.25.0 has SHA-256 $hash, not the pinned one" }
-          $modules = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules\PSScriptAnalyzer\1.25.0'
-          Expand-Archive $zip -DestinationPath $modules -Force
-          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0
-          (Get-Module PSScriptAnalyzer).Version.ToString()
+        run: ./scripts/install-script-analyzer.ps1
       - name: Lint, check, test, build and package
         shell: bash
         env:
@@ -314,7 +303,10 @@ jobs:
   macos:
     name: macos (the portable crates)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # GitHub is short of macOS runners and cancels a job it finds none for
+    # (D1162), so this asks only when the job could notice the change.
+    # Master always does.
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     # macOS is a later target, so its lanes are two-tier (xtask holds the
@@ -521,6 +513,11 @@ jobs:
             false) site=skipped ;;
             *) echo "The changes job gave no site verdict, so nothing can be judged."; exit 1 ;;
           esac
+          case $(jq -r '.changes.outputs.macos // ""' <<<"$NEEDS") in
+            true) macos=success ;;
+            false) macos=skipped ;;
+            *) echo "The changes job gave no macOS verdict, so nothing can be judged."; exit 1 ;;
+          esac
           fail=0
           expect() {
             got=$(jq -r --arg j "$1" '.[$j].result' <<<"$NEEDS")
@@ -537,7 +534,7 @@ jobs:
           expect changelog success
           expect docs "$docs"
           expect windows "$platform"
-          expect macos "$platform"
+          expect macos "$macos"
           expect linux "$platform"
           expect site "$site"
           exit "$fail"
