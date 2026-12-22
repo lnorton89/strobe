@@ -44,6 +44,7 @@
 
 use crate::directives::Branches;
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// The identifier being rewritten.
 const PASSINDEX: &str = "PASSINDEX";
@@ -112,7 +113,7 @@ pub fn pow_as_strobe_pow(source: &str) -> Cow<'_, str> {
     if !source.contains("pow") {
         return Cow::Borrowed(source);
     }
-    let rewritten = rewrite_pows(source, &const_macro_bodies(source));
+    let rewritten = rewrite_pows(source, &const_macro_bodies(source), MAX_NESTED_POWS);
     if rewritten == source {
         Cow::Borrowed(source)
     } else {
@@ -162,7 +163,7 @@ fn const_macro_bodies(source: &str) -> Vec<std::ops::Range<usize>> {
     }
     // The words of every `const` declaration: from `const` to the `;` or
     // brace that ends it, or the `)` that closes a `const` parameter.
-    let mut named: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut named: HashSet<&str> = HashSet::new();
     let mut i = 0;
     while let Some(&byte) = bytes.get(i) {
         if !is_word(byte) {
@@ -223,8 +224,12 @@ fn const_macro_bodies(source: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// [`pow_as_strobe_pow`] on any span of code, recursing into arguments;
-/// the `pow`s whose start is inside one of `keep` stay as written.
-fn rewrite_pows(source: &str, keep: &[std::ops::Range<usize>]) -> String {
+/// the `pow`s whose start is inside one of `keep` stay as written, as do
+/// those more than `levels` deep.
+fn rewrite_pows(source: &str, keep: &[std::ops::Range<usize>], levels: usize) -> String {
+    if levels == 0 {
+        return source.to_owned();
+    }
     const POW: &str = "pow";
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len() + 16);
@@ -271,15 +276,15 @@ fn rewrite_pows(source: &str, keep: &[std::ops::Range<usize>]) -> String {
             out.push_str(source.get(copied..start).unwrap_or_default());
             if driver_agrees(base, exponent) {
                 out.push_str(source.get(start..=open).unwrap_or_default());
-                out.push_str(&rewrite_pows(base, &[]));
+                out.push_str(&rewrite_pows(base, &[], levels - 1));
                 out.push(',');
-                out.push_str(&rewrite_pows(exponent, &[]));
+                out.push_str(&rewrite_pows(exponent, &[], levels - 1));
                 out.push(')');
             } else {
                 out.push_str("strobe_pow(");
-                out.push_str(&rewrite_pows(base, &[]));
+                out.push_str(&rewrite_pows(base, &[], levels - 1));
                 out.push(',');
-                out.push_str(&rewrite_pows(exponent, &[]));
+                out.push_str(&rewrite_pows(exponent, &[], levels - 1));
                 out.push(')');
             }
             i = close + 1;
@@ -334,6 +339,11 @@ fn two_arguments(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     }
     None
 }
+
+/// How many `pow`s inside one another are rewritten: each is a stack frame
+/// and a copy of its arguments, and the source is a stranger's. Deeper ones
+/// stay as written.
+const MAX_NESTED_POWS: usize = 64;
 
 /// Whether every driver gives `pow(base, exponent)` the same value, so it
 /// is left as `pow`: the base is a plain unsigned literal, or the exponent
@@ -525,7 +535,9 @@ const VALUE_TYPES: [&str; 19] = [
 /// source declares (optionally with a precision qualifier) is touched,
 /// including a declaration of several names; `const`, `uniform` and arrays
 /// are left as they are. The `= expression` is blanked to spaces with its
-/// newlines kept, so no line moves.
+/// newlines kept, so no line moves. One that an initializer left behind reads
+/// (`float w[2] = float[2](a, b);`) keeps its expression and is assigned again
+/// in `main`: blanked, the array was made from globals with no value yet.
 pub fn hoist_global_initializers(
     source: &str,
     mut branches: Branches,
@@ -533,6 +545,8 @@ pub fn hoist_global_initializers(
     let bytes = source.as_bytes();
     let structs = struct_names(source);
     let mut found: Vec<(usize, usize, Hoisted)> = Vec::new();
+    // The words of the initializers that stay where they are.
+    let mut read_early: HashSet<&str> = HashSet::new();
     let mut depth = 0_usize;
     let mut statement = 0;
     let mut i = 0;
@@ -572,7 +586,11 @@ pub fn hoist_global_initializers(
                 }
             }
             b';' if depth == 0 => {
-                found.extend(global_initializers(source, &structs, statement, i));
+                let moved = global_initializers(source, &structs, statement, i);
+                if moved.is_empty() && has_initializer(bytes, statement, i) {
+                    read_early.extend(words(source, statement, i));
+                }
+                found.extend(moved);
                 statement = i + 1;
             }
             _ => {}
@@ -582,10 +600,15 @@ pub fn hoist_global_initializers(
     if found.is_empty() {
         return (Cow::Borrowed(source), Vec::new());
     }
+    let stay = read_before_main(source, &found, read_early);
     let mut rewritten = String::with_capacity(source.len());
     let mut copied = 0;
     let mut hoisted = Vec::with_capacity(found.len());
-    for (equals, end, hoist) in found {
+    for ((equals, end, hoist), stays) in found.into_iter().zip(stay) {
+        if stays {
+            hoisted.push(hoist);
+            continue;
+        }
         rewritten.push_str(source.get(copied..equals).unwrap_or_default());
         for blanked in source.get(equals..end).unwrap_or_default().chars() {
             rewritten.push(if blanked == '\n' { '\n' } else { ' ' });
@@ -595,6 +618,40 @@ pub fn hoist_global_initializers(
     }
     rewritten.push_str(source.get(copied..).unwrap_or_default());
     (Cow::Owned(rewritten), hoisted)
+}
+
+/// Which of `found`'s initializers something that stays reads, `read` being
+/// the words of what stays, directly or through another of them.
+fn read_before_main<'a>(
+    source: &'a str,
+    found: &[(usize, usize, Hoisted)],
+    mut read: HashSet<&'a str>,
+) -> Vec<bool> {
+    let mut stay = vec![false; found.len()];
+    loop {
+        let mut changed = false;
+        for ((equals, end, hoist), stays) in found.iter().zip(&mut stay) {
+            let name = hoist.assignment.split(' ').next().unwrap_or_default();
+            if !*stays && read.contains(name) {
+                *stays = true;
+                changed = true;
+                read.extend(words(source, *equals, *end));
+            }
+        }
+        if !changed {
+            return stay;
+        }
+    }
+}
+
+/// The names and numbers in `source[from..end]`, comments left out.
+fn words(source: &str, from: usize, end: usize) -> impl Iterator<Item = &str> {
+    let mut at = from;
+    std::iter::from_fn(move || {
+        let (start, stop) = next_token(source.as_bytes(), at, end)?;
+        at = stop;
+        source.get(start..stop)
+    })
 }
 
 /// Whether only spaces or tabs precede `index` on its line.
@@ -1240,6 +1297,19 @@ mod branch_tests {
     use super::*;
 
     #[test]
+    fn a_global_an_array_is_made_from_keeps_its_value_and_is_assigned_again() {
+        let source =
+            "float a = x;\nfloat b = a * 2.0;\nfloat w[2] = float[2](b, 1.0);\nfloat c = y;\n";
+        let (code, hoisted) = hoist_global_initializers(source, Branches::default());
+        assert_eq!(
+            code,
+            "float a = x;\nfloat b = a * 2.0;\nfloat w[2] = float[2](b, 1.0);\nfloat c    ;\n",
+            "b is read by the array and a by b; c by neither"
+        );
+        assert_eq!(hoisted.len(), 3, "and all three are assigned in main");
+    }
+
+    #[test]
     fn a_dead_branch_is_neither_hoisted_nor_rewritten() {
         let source = "#ifdef KODELIFE\nfloat beam = 3.5 * x;\nuniform float u = 1.0;\n  #endif\nfloat live = 2.0 * x;\n";
         let (_, hoisted) = hoist_global_initializers(source, Branches::default());
@@ -1258,5 +1328,15 @@ mod branch_tests {
             ),
             "nor is its uniform rewritten"
         );
+    }
+
+    /// Nested calls are a stack frame each: a file of them must not end the
+    /// process.
+    #[test]
+    fn pows_nested_past_any_real_shaders_depth_are_left_alone() {
+        const DEEP: usize = 20_000;
+        let source = format!("float a = {}x{};", "pow(".repeat(DEEP), ", y)".repeat(DEEP));
+        let out = pow_as_strobe_pow(&source);
+        assert!(out.ends_with(';'), "it comes back");
     }
 }

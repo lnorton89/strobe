@@ -302,9 +302,18 @@ impl Branches {
             .find("//")
             .map_or(condition, |cut| condition.get(..cut).unwrap_or(condition))
             .trim();
-        if let Some(negated) = condition.strip_prefix('!') {
-            return self.evaluate(negated).map(|value| !value);
+        // Counted, not one call for each: the file is a stranger's.
+        let mut rest = condition;
+        let mut negated = false;
+        while let Some(inner) = rest.strip_prefix('!') {
+            negated = !negated;
+            rest = inner.trim_start();
         }
+        self.decide(rest).map(|value| value != negated)
+    }
+
+    /// The value of a condition with no `!` before it.
+    fn decide(&self, condition: &str) -> Option<bool> {
         if let Some(value) = number(condition) {
             return Some(value != 0);
         }
@@ -411,6 +420,15 @@ mod branch_tests {
             vec!["b", "d"],
             "KODELIFE is not defined, GL_ES is on ES, M is defined by then"
         );
+    }
+
+    #[test]
+    fn negations_are_counted_however_many_there_are() {
+        let source = format!(
+            "#if {}1\na\n#endif\n#if ! !1\nb\n#endif\n",
+            "!".repeat(100_001)
+        );
+        assert_eq!(kept(&source, Branches::default()), vec!["b"], "odd, even");
     }
 
     #[test]

@@ -755,9 +755,11 @@ const ASSIGNMENT: [&str; 11] = [
 /// preamble declares as 2D textures one texel tall.
 const ONE_DIMENSIONAL: [&str; 2] = ["syn_Spectrum", "syn_LevelTrail"];
 
-/// How deep expressions and macro expansions may nest before the walker
-/// gives up.
-const MAX_DEPTH: u32 = 200;
+/// How deep statements, expressions and macro expansions may nest before the
+/// walker gives up. Each level is stack, about 3 KiB of it in an optimised
+/// build, and the source is a stranger's. The deepest of the 118 scenes
+/// Strobe and Synesthesia ship is 18.
+const MAX_DEPTH: u32 = 64;
 
 /// Types the statements and expressions in one token range.
 struct Walker<'s> {
@@ -868,6 +870,13 @@ impl<'s> Walker<'s> {
     }
 
     fn statement(&mut self) -> Parsed<()> {
+        self.deeper()?;
+        self.statement_here()?;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn statement_here(&mut self) -> Parsed<()> {
         if self.eat("{") {
             self.scopes.push(HashMap::new());
             while !self.is("}") {
@@ -885,13 +894,15 @@ impl<'s> Walker<'s> {
         }
         match self.word() {
             Some("if") => {
-                self.at += 1;
-                self.condition()?;
-                self.statement()?;
-                if self.eat_word("else") {
+                // An `else if` chain is a list here, not nesting.
+                while self.eat_word("if") {
+                    self.condition()?;
                     self.statement()?;
+                    if !self.eat_word("else") {
+                        return Ok(());
+                    }
                 }
-                Ok(())
+                self.statement()
             }
             Some("for") => self.for_loop(),
             Some("while") => {
@@ -1061,7 +1072,9 @@ impl<'s> Walker<'s> {
             return Ok(target);
         };
         self.at += 1;
+        self.deeper()?;
         let value = self.assignment()?;
+        self.depth -= 1;
         let end = value.end;
         match *op {
             "=" => {
@@ -1085,9 +1098,11 @@ impl<'s> Walker<'s> {
         if !self.eat("?") {
             return Ok(condition);
         }
+        self.deeper()?;
         let yes = self.assignment()?;
         self.expect(":")?;
         let no = self.assignment()?;
+        self.depth -= 1;
         let (yes, no) = self.balance(yes, no);
         let ty = if yes.ty == no.ty { yes.ty } else { Ty::Unknown };
         if matches!(ty, Ty::Sampler(_)) {
@@ -1122,17 +1137,24 @@ impl<'s> Walker<'s> {
         }
     }
 
-    fn binary(&mut self, level: usize) -> Parsed<Expr> {
-        let Some(ops) = BINARY.get(level) else {
-            return self.multiplicative();
-        };
-        let mut left = self.binary(level + 1)?;
-        while let Some(op) = ops.iter().find(|op| self.is(op)) {
+    /// Operators of [`BINARY`] from level `loosest` up, by precedence
+    /// climbing: a stack frame for each operator that binds tighter than the
+    /// one before it, not one for every level of every operand.
+    fn binary(&mut self, loosest: usize) -> Parsed<Expr> {
+        let mut left = self.multiplicative()?;
+        loop {
+            let found = BINARY
+                .iter()
+                .enumerate()
+                .skip(loosest)
+                .find_map(|(level, ops)| Some((level, *ops.iter().find(|op| self.is(op))?)));
+            let Some((level, op)) = found else {
+                return Ok(left);
+            };
             self.at += 1;
             let right = self.binary(level + 1)?;
             left = self.combine(op, left, right);
         }
-        Ok(left)
     }
 
     fn multiplicative(&mut self) -> Parsed<Expr> {
