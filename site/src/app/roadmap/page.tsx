@@ -13,14 +13,16 @@ import { CONTAINER } from "@/lib/constants";
 import { COMMITS_URL, fetchCommits } from "@/lib/github";
 import { isShallow, readGitLog } from "@/lib/git-log";
 import { pageMetadata } from "@/lib/og/metadata";
-import { buildRelease } from "@/lib/release-build";
+import { nextListTag } from "@/lib/release";
+import { releasedScenes } from "@/lib/release-build";
+import { readScenes } from "@/lib/scenes";
 import { readPageContent } from "@/lib/page-content";
 import { linkRepoFile, readRepoDoc, splitRoadmap } from "@/lib/repo-docs";
 
 export const metadata: Metadata = pageMetadata("/roadmap/", {
   title: "Roadmap",
   description:
-    "Strobe's roadmap: what the next release adds, what comes after it, what is verified and on which machine, the known gaps, and the repository's recent activity.",
+    "Strobe's roadmap: what is built, what comes next, what is verified and on which machine, the known gaps, and the repository's recent activity.",
 });
 
 const JUMP =
@@ -41,6 +43,18 @@ export default async function RoadmapPage() {
   ]);
   const { body, updated } = splitRoadmap(document);
   const next = content.items("next-release");
+  /*
+   * The list is written by hand, so it says which release it is ahead of by
+   * naming a scene it promises: once a release ships that scene, a build
+   * leaves the list out instead of calling the download's own features
+   * "not in the download yet" (D1196). A name that is no scene would keep
+   * the list up for good, so it fails the build.
+   */
+  const until = content.block("next-release-until").trim();
+  if (!(await readScenes()).some((scene) => scene.slug === until)) {
+    throw new Error(`roadmap/content.md: @next-release-until names ${until}, which is not a scene in scenes/`);
+  }
+  const ahead = nextListTag(until, releasedScenes());
 
   /*
    * The history the section's windows are measured against, read from the
@@ -78,7 +92,7 @@ export default async function RoadmapPage() {
       />
 
       <nav aria-label="On this page" className={`${CONTAINER} flex flex-wrap gap-x-8 gap-y-3 pt-8`}>
-        <UntilNextRelease tag={buildRelease().tag}>
+        <UntilNextRelease tag={ahead}>
           <a href="#next-release" className={JUMP}>Next release</a>
         </UntilNextRelease>
         <a href="#now" className={JUMP}>Now</a>
@@ -86,7 +100,7 @@ export default async function RoadmapPage() {
         <a href="#known-gaps-in-what-exists" className={JUMP}>Known gaps</a>
       </nav>
 
-      <UntilNextRelease tag={buildRelease().tag}>
+      <UntilNextRelease tag={ahead}>
         <section className={`${CONTAINER} pt-14`}>
           <SectionHeading
             id="next-release"

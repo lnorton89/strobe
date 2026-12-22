@@ -125,6 +125,8 @@ struct Rig<'a> {
     audio: AudioInput,
     /// The wall clock's time of day, local seconds since midnight.
     seconds_of_day: f32,
+    /// The day of October 2026 it is.
+    day: f32,
 }
 
 impl<'a> Rig<'a> {
@@ -139,6 +141,7 @@ impl<'a> Rig<'a> {
             compositor,
             audio: AudioInput::new(false),
             seconds_of_day: 0.0,
+            day: 10.0,
         })
     }
 
@@ -152,7 +155,7 @@ impl<'a> Rig<'a> {
             full_size: SIZE,
             start_time: 0.0,
             mouse: Mouse::default(),
-            date: [2026.0, 9.0, 10.0, self.seconds_of_day],
+            date: [2026.0, 9.0, self.day, self.seconds_of_day],
             media: None,
         }
     }
@@ -2874,6 +2877,148 @@ fn an_edit_that_takes_seconds_to_compile_does_not_put_the_show_behind() -> Resul
         }
         show.finish();
     }
+    Ok(())
+}
+
+/// An hour on two scenes from 22:00 every day, played once.
+fn nightly() -> Playlist {
+    let mut playlist = Playlist::new("nightly");
+    playlist.anchor = strobe_playlist::WallClockAnchor::from_hm(22, 0);
+    let mut section = Section::new("all");
+    for scene in ["red", "green"] {
+        section
+            .cues
+            .push(cue_of(scene, 1800.0, TransitionSpec::cut()));
+    }
+    playlist.sections.push(section);
+    playlist
+}
+
+const HOUR: f32 = 3600.0;
+
+impl Rig<'_> {
+    /// Frames on `day` at `hours` o'clock, and the cue that is on after them.
+    fn at(&mut self, show: &mut Show, day: f32, hours: f32) -> Option<usize> {
+        self.day = day;
+        self.seconds_of_day = hours * HOUR;
+        for _ in 0..3 {
+            self.frame(show);
+        }
+        show.clock().current()
+    }
+}
+
+#[test]
+fn an_anchored_show_that_has_ended_starts_again_the_next_day() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let library = TempLibrary::new("daily")?;
+    let mut show = Show::new(None, nightly(), &library.library, None, None);
+    rig.seconds_of_day = 22.0 * HOUR;
+    rig.load(&mut show)?;
+    assert_eq!(rig.at(&mut show, 10.0, 22.0), Some(0), "the first night");
+    // Held, then ended by hand five minutes in: its hour is not over, and it
+    // is not put back on.
+    show.command(Command::Hold);
+    show.command(Command::JumpTo(1));
+    show.command(Command::Next);
+    for (day, hours, why) in [
+        (10.0, 22.1, "ended by hand"),
+        (10.0, 22.9, "in the hour it had left"),
+        (10.0, 21.95, "the clocks went back an hour"),
+        (10.0, 22.2, "and 22:00 came a second time"),
+        (10.0, 23.5, "that night"),
+        (11.0, 0.0, "midnight"),
+        (11.0, 21.99, "the next evening"),
+    ] {
+        assert_eq!(rig.at(&mut show, day, hours), None, "{why}");
+        assert!(show.ended(), "{why}: still over");
+    }
+    assert!(show.is_on(), "and the computer is kept awake for the next");
+    assert_eq!(rig.at(&mut show, 11.0, 22.0), Some(0), "the next night");
+    assert!(show.clock().elapsed() < 1.0, "from the top");
+    assert!(!show.clock().is_held(), "last night's hold is not left on");
+    let centre = live_centre(&rig)?;
+    assert!(centre[0] > 250, "red is up: {centre:?}");
+
+    // It plays out, and the machine sleeps until the third night's show.
+    show.note_gap(1.5 * HOUR);
+    assert_eq!(rig.at(&mut show, 11.0, 23.5), None, "over by its schedule");
+    show.note_gap(23.25 * HOUR);
+    assert_eq!(rig.at(&mut show, 12.0, 22.75), Some(1), "woken in cue 2");
+    show.finish();
+
+    // One that loops, or has no anchor, is not on again once it is over.
+    let mut once = nightly();
+    once.anchor = None;
+    let mut show = Show::new(None, once, &library.library, None, None);
+    rig.load(&mut show)?;
+    rig.at(&mut show, 10.0, 22.0);
+    show.command(Command::JumpTo(1));
+    show.command(Command::Next);
+    assert_eq!(
+        rig.at(&mut show, 11.0, 22.0),
+        None,
+        "no anchor, no next day"
+    );
+    assert!(!show.is_on(), "and the computer may sleep");
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn a_cue_put_on_by_hand_is_not_cut_away_when_the_anchor_comes() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let library = TempLibrary::new("daily-hand")?;
+    // Started after its hour: it is over for the day.
+    let mut show = Show::new(None, nightly(), &library.library, None, None);
+    rig.seconds_of_day = 23.5 * HOUR;
+    rig.load(&mut show)?;
+    assert_eq!(rig.at(&mut show, 10.0, 23.5), None, "finished for today");
+    // Someone puts cue 2 on the next evening, and it is still on at 22:00.
+    show.command(Command::JumpTo(1));
+    assert_eq!(rig.at(&mut show, 11.0, 21.99), Some(1), "by hand");
+    assert_eq!(rig.at(&mut show, 11.0, 22.0), Some(1), "left alone");
+    show.command(Command::Next);
+    assert_eq!(rig.at(&mut show, 11.0, 22.3), None, "ended by hand");
+    assert_eq!(rig.at(&mut show, 12.0, 22.0), Some(0), "the night after");
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn an_ended_show_that_lost_its_context_over_a_sleep_takes_the_new_days_run() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let library = TempLibrary::new("daily-loss")?;
+    let mut show = Show::new(None, nightly(), &library.library, None, None);
+    rig.seconds_of_day = 22.0 * HOUR;
+    rig.load(&mut show)?;
+    rig.at(&mut show, 10.0, 22.0);
+    show.command(Command::JumpTo(1));
+    show.command(Command::Next);
+    assert_eq!(rig.at(&mut show, 10.0, 22.5), None, "over");
+    let run = show.daily_run();
+    let (source, playlist, point) = show.reload_spec();
+    drop(show);
+    rig.active = None;
+    let mut again = Show::new(source, playlist, &library.library, point, None);
+    again.carry_on();
+    again.follow_run(run);
+    rig.day = 11.0;
+    rig.seconds_of_day = 22.25 * HOUR;
+    rig.load(&mut again)?;
+    rig.at(&mut again, 11.0, 22.25);
+    assert_eq!(again.clock().current(), Some(0), "today's run is on");
+    assert!((again.clock().elapsed() - 900.0).abs() < 2.0, "15 min in");
+    again.finish();
     Ok(())
 }
 

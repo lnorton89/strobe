@@ -22,7 +22,7 @@
 //! - the picture is **shared** over Spout or NDI, whatever the output window
 //!   does, since a mixer or OBS is showing it somewhere;
 //! - a **playlist** is playing on an output that is shown, windowed too, until
-//!   it ends;
+//!   it ends (one that starts again at its anchor every day does not, D1179);
 //! - someone runs it **from elsewhere**: a desktop controller holds the
 //!   session, or a phone sent a command in the last hour ([`PHONE_HOLD`]).
 //!   Neither touches this machine's keyboard or mouse, so its idle timers do

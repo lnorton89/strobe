@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { expect, test, type Page } from "./policy";
 
 /*
@@ -110,6 +112,16 @@ test.describe("what is not in the download yet", () => {
     await publish(page, built.payload);
     await page.goto("/scenes/");
     await expect(marks).toHaveCount((await cards.count()) - (built.scenes?.length ?? 0));
+    // The roadmap's hand-written list names a scene it promises, and is shown
+    // only against a release that does not ship that scene (D1196).
+    const promised = /<!-- @next-release-until -->\s*(\S+)/.exec(
+      readFileSync(path.join(__dirname, "../../src/app/roadmap/content.md"), "utf8"),
+    )?.[1];
+    expect(promised, "roadmap/content.md has no @next-release-until").toBeDefined();
+    await page.goto("/roadmap/");
+    await expect(page.getByRole("heading", { name: "In the next release" })).toHaveCount(
+      built.scenes?.includes(promised ?? "") ? 0 : 1,
+    );
 
     await page.evaluate(() => window.sessionStorage.clear());
     await publish(page);

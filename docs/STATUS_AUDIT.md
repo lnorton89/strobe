@@ -1392,7 +1392,11 @@ here.
   A Spout receiver on the RX 580 got changing pictures at the output's size
   meanwhile (`hardware/AMD.md`).
 - [ ] The same when Win+D, Alt+Tab or an elevation prompt minimises a fullscreen
-  output, and what an NDI receiver gets while it is minimised (D1176): not tried.
+  output (D1176): not tried.
+- [x] What an NDI receiver gets while the output is minimised (D1176, 133b1ed5,
+  2026-12-22): on the RX 580, a receiver on the same PC got the output's size at 58
+  to 59 frames a second for 92 s, every sampled picture different
+  (`hardware/AMD.md`). A receiver on another computer was not tried.
 - [ ] On the T480 (D1182, D1183): a real hang in the browser's preview, twice, with
   the live scene playing on and never set aside; and on ANGLE-D3D11 with
   `STROBE_NEW_SHADERS=1`, no gap over 100 ms while scenes are gone past quickly, by

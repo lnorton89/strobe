@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { readFromWorker } from "../../src/lib/play/script-protocol";
+import { readFromWorker as readText } from "../../src/lib/play/script-protocol";
 
 /* What the page takes from the script worker, which a hostile script shares (D1169). */
+
+/** The message as the worker sends it: JSON text (D1181). */
+const readFromWorker = (message: unknown) => readText(JSON.stringify(message));
 
 const frame = { type: "frame", uniforms: [1, 0, 0, 0], writes: [], console: [] };
 
@@ -38,6 +41,14 @@ describe("a message from the script worker", () => {
       { type: "loaded", uniforms: [[{}, 1]], console: [] },
     ]) {
       expect(readFromWorker(bad), JSON.stringify(bad)?.slice(0, 80)).toBeUndefined();
+    }
+  });
+
+  it("is refused when it is no text, no JSON or longer than the worker sends", () => {
+    const whole = JSON.stringify(frame);
+    expect(readText(whole)).toBeDefined();
+    for (const bad of [frame, undefined, "", "{", `${whole}${" ".repeat(2_000_000)}`]) {
+      expect(readText(bad)).toBeUndefined();
     }
   });
 
