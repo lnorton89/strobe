@@ -4167,6 +4167,7 @@ fn a_frame_drawn_in_slices_is_the_frame_drawn_whole() -> Result<()> {
             gpu: Duration::from_micros(1),
             probe: 500,
             first: 700,
+            share_probes: true,
         };
         for frame in 0..4 {
             render_one(&mut whole, &controls, frame, false);

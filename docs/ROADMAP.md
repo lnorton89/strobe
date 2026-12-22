@@ -45,9 +45,6 @@ which backend proved a claim.
 
 ### In flight
 
-- **In test on the T480, not merged (2026-12-22).** A display that is already off
-  holds the output to about 20 fps (#392, backlog R-23): #401 wakes it. It is
-  decided by a run on the T480, which it has not had.
 - **Fixes from a review of every part (#377 to #410, D1141 to D1174,
   2026-12-21 to 2026-12-22).** A show: an edit or a lost context no longer
   changes blackout, hold, the staged scene or the cue; another playlist opens
@@ -71,6 +68,11 @@ which backend proved a claim.
   and saved through a dialog, which was driven on Windows through cancel, a
   folder with no write access, an existing file and names with no ending or
   another (D1172). A person has still to see that it opens in front of Strobe.
+- **A show wakes a display that is off (D1167).** Windows composes at a third
+  to a half of the refresh rate while the display is off, which the
+  keep-awake request does not change. A windowed playlist, and a show run
+  from a phone or another computer, now hold the request too. Verified on the T480
+  (R-23): woken 2.5 s after it was found off, then 60.0 fps.
 - **The rest of the UI items (D968 to D971).** Ctrl+Z undoes the controls
   (the ring of five, a preset or fav recall, and with none left the scene a
   hand load replaced); the active preset shows a dot and a Revert button
@@ -143,7 +145,9 @@ which backend proved a claim.
   the T480 it froze the output for up to 35 s and reset the driver, because
   steps were sized by a clock that does not see the GPU. Work behind a show
   now waits until the GPU is done with the last step and is drawn in slices, the
-  browser's preview too. The T480's runs are owed.
+  browser's preview too. The T480 confirms it: no reset, and one or two gaps of
+  about 50 ms in a native pass. A thumbnail is made to a fixed piece of sound, so it no
+  longer depends on the moment.
 - **A GPU that stops without a word (2026-12-21, D1170).** R-07: with the output
   window hidden, a real hang on the T480's native driver left the show dead for
   good: no frame ran, and only a frame's end read the reset status. The event

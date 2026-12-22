@@ -938,6 +938,7 @@ struct Carried {
 struct ThumbnailLoading {
     pending: session::PendingSession,
     name: String,
+    sound: AudioInput,
     /// Behind a show the next target is made once the GPU is done with the
     /// last one (D1177).
     made: SliceTimer,
@@ -949,6 +950,10 @@ struct Rendering {
     /// Draws it without holding up the show (D1177).
     steps: Behind,
     run: thumbnails::RunUp,
+    /// What it hears: not the room ([`thumbnails::sound`]).
+    sound: AudioInput,
+    /// Its media may still be on the way until then.
+    media_by: Instant,
 }
 
 /// Everything that exists once the windows are open.
@@ -1243,9 +1248,14 @@ struct Running {
     /// Held as the scene's folder, not its library index: a rescan between
     /// the request and the load renumbers the library.
     pending_load: Option<std::path::PathBuf>,
-    /// Holds off sleep and the screen saver while the output is fullscreen
-    /// (D556). Kept across a context rebuild: the output stays up.
+    /// Holds off sleep and the screen saver while a show is up (D556,
+    /// D1167). Kept across a context rebuild: the output stays up.
     awake: crate::awake::KeepAwake,
+    /// Wakes a display that is off while `awake` is held (D1167).
+    display: crate::display_wake::Display,
+    /// When a phone last sent a command, which makes a windowed output a
+    /// show for a while (D1167).
+    phone_commanded: Option<Instant>,
     /// A hand load whose shaders the driver is still compiling (D555). The
     /// scene before it plays on until [`Self::poll_loading`] finds it ready.
     loading: Option<Loading>,
@@ -1724,6 +1734,7 @@ impl Running {
         if spared {
             previous = crate::runmarker::Previous::default();
         }
+        let faults = Faults::from_env();
         let opened = stack.output.window().inner_size();
         let opened_size = [opened.width, opened.height];
         let output_place = stack.output.window().outer_position().ok();
@@ -1754,6 +1765,8 @@ impl Running {
             prerender_resume: None,
             pending_load: None,
             awake: crate::awake::KeepAwake::default(),
+            display: crate::display_wake::Display::new(faults.display_off()),
+            phone_commanded: None,
             loading: None,
             load_failure: None,
             notice: None,
@@ -1912,7 +1925,7 @@ impl Running {
             silenced: None,
             output_drive: ControlDrive::with_patience(OUTPUT_PATIENCE),
             recovery,
-            faults: Faults::from_env(),
+            faults,
             context_dead: false,
             report_watch: None,
             injected_status: None,
@@ -3794,8 +3807,7 @@ impl Running {
         // Fullscreen can change with the console unseen (F11 on the output,
         // a controller, a monitor arriving), and the request follows it.
         let fullscreen = self.stack.output.window().fullscreen().is_some();
-        let sharing = self.share.active();
-        self.awake.follow(fullscreen, sharing);
+        self.keep_awake(fullscreen, now);
         self.pointer
             .follow(self.stack.output.window(), fullscreen, Instant::now());
         let compiling = self
@@ -3814,6 +3826,40 @@ impl Running {
         if compiling && self.rebuild.is_none() && self.make_current(surface) {
             self.compile_show_step();
         }
+    }
+
+    /// Holds off sleep while a show is up, and wakes a display that is off
+    /// for it (D556, D1167).
+    fn keep_awake(&mut self, fullscreen: bool, now: Instant) {
+        // A screenshot run is not a show: it sends no input to the machine.
+        let live = self.screenshot.is_none();
+        let shown = self.output_shown();
+        let playlist = live && self.stack.show.as_ref().is_some_and(|show| !show.ended());
+        let elsewhere = live
+            && crate::awake::run_from_elsewhere(
+                self.lan.desktop_controlled(),
+                self.phone_commanded,
+                now,
+            );
+        let uses = crate::awake::Uses {
+            fullscreen,
+            shown,
+            sharing: self.share.active(),
+            playlist,
+            elsewhere,
+        };
+        self.awake.follow(uses);
+        self.display.follow(
+            now,
+            uses.wakes_for().filter(|_| live && self.awake.holding()),
+            crate::display_wake::Pace {
+                shown: shown && live,
+                fps: self.stats.fps(),
+                period_ms: self.stack.perf.budget_ms(),
+                gpu_ms: self.stack.perf.gpu_ms(),
+                cpu_ms: self.stats.cpu_ms(),
+            },
+        );
     }
 
     /// Whether nobody can see the control window: the fullscreen output
@@ -7662,6 +7708,28 @@ impl Running {
             self.stack.thumbnail = Some(rendering);
             return;
         }
+        // A picture of a scene without its media would be black where it is.
+        if rendering.run.done == 0
+            && !rendering.session.player.mid_frame()
+            && !rendering.session.player.take_media()
+            && Instant::now() < rendering.media_by
+        {
+            self.stack.thumbnail = Some(rendering);
+            return;
+        }
+        // The frames nobody sees: this thread's time only.
+        let began = Instant::now();
+        while rendering.run.skipped > 0 {
+            if began.elapsed() >= behind::LIVE_BUILD {
+                self.stack.thumbnail = Some(rendering);
+                return;
+            }
+            rendering.sound.advance(rendering.run.dt);
+            rendering
+                .session
+                .skip_frame(rendering.run.dt, &mut rendering.sound);
+            rendering.run.skipped -= 1;
+        }
         let spent = rendering.steps.spent();
         let name = rendering.session.name.clone();
         if !rendering.run.fit(spent) {
@@ -7694,15 +7762,21 @@ impl Running {
             session,
             steps,
             run,
+            sound,
+            ..
         } = &mut rendering;
-        let audio = &mut self.audio;
         steps.step(budget, live, |pacer| {
             let began = Instant::now();
             let frames = thumbnails::run_step(
                 budget.gpu,
                 run.left,
                 || began.elapsed(),
-                || session.advance_slices(run.dt, audio, Default::default(), [0.0; 4], pacer),
+                || {
+                    if !session.player.mid_frame() {
+                        sound.advance(run.dt);
+                    }
+                    session.advance_slices(run.dt, sound, Default::default(), [0.0; 4], pacer)
+                },
             );
             run.drew(frames);
         });
@@ -7774,6 +7848,7 @@ impl Running {
         };
         // Built after any scene somebody asks for meanwhile (G-15).
         self.stack.gfx.gl().link_in_background(true);
+        let mut sound = thumbnails::sound();
         let begun = read.map(session::SceneRead::deferring).and_then(|read| {
             Session::begin_read(
                 self.stack.gfx.gl(),
@@ -7783,7 +7858,7 @@ impl Running {
                 &name,
                 [w as i32, h as i32],
                 0.0,
-                &mut self.audio,
+                &mut sound,
             )
         });
         self.stack.gfx.gl().link_in_background(false);
@@ -7792,6 +7867,7 @@ impl Running {
                 self.stack.thumbnail_loading = Some(ThumbnailLoading {
                     pending,
                     name,
+                    sound,
                     made: SliceTimer::new(self.stack.gfx.gl(), self.stack.gfx.caps()),
                 });
             }
@@ -7862,7 +7938,12 @@ impl Running {
         if matches!(built, Ok(false)) {
             return;
         }
-        let Some(ThumbnailLoading { pending, name, .. }) = self.stack.thumbnail_loading.take()
+        let Some(ThumbnailLoading {
+            pending,
+            name,
+            sound,
+            ..
+        }) = self.stack.thumbnail_loading.take()
         else {
             return;
         };
@@ -7871,15 +7952,13 @@ impl Running {
             Err(error) => Err(error),
         };
         match finished {
-            Ok(mut session) => {
-                let (frames, jump) =
-                    thumbnails::run_up(session.player.reads_history(), session.is_scripted());
-                if jump {
-                    session.restart_clock(thumbnails::RENDER_SECONDS);
-                }
+            Ok(session) => {
+                let up = thumbnails::run_up(session.draws_history(), session.is_scripted());
                 self.stack.thumbnail = Some(Rendering {
                     steps: Behind::new(self.stack.gfx.gl(), self.stack.gfx.caps(), &session.player),
-                    run: thumbnails::RunUp::new(frames, jump),
+                    run: up,
+                    sound,
+                    media_by: Instant::now() + thumbnails::MEDIA_WAIT,
                     session,
                 });
             }
@@ -9079,6 +9158,7 @@ impl Running {
             let Some(incoming) = self.lan.next_command() else {
                 break;
             };
+            self.phone_commanded = Some(now);
             let answer = match &incoming.order {
                 Order::Command(command) => self.lan_command(*command, situation, incoming.at),
                 Order::Act(act) => self.lan_act(act),
@@ -10489,8 +10569,7 @@ impl Running {
         self.audio.refresh_status(now);
         // Sleep and the screen saver wait while the show is up (D556).
         let fullscreen = self.stack.output.window().fullscreen().is_some();
-        let sharing = self.share.active();
-        self.awake.follow(fullscreen, sharing);
+        self.keep_awake(fullscreen, now);
         self.pointer
             .follow(self.stack.output.window(), fullscreen, Instant::now());
         if self
@@ -10753,6 +10832,7 @@ impl Running {
                 gpu_ms: self.stack.perf.gpu_ms(),
                 budget_ms: self.stack.perf.budget_ms(),
                 scale: self.render_scale,
+                display: self.display.reading(),
             },
             picking: self.picker.busy(),
             import: ImportPanel {

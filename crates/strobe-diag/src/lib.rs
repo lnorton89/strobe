@@ -29,7 +29,7 @@
 //!
 //! [`init`] wires up the first four in the right order. The only unsafe
 //! code is in [`native`]: the crash handler's callback, and on Windows the
-//! power request and the animation setting.
+//! power request, the animation setting and waking a display that is off.
 //!
 //! ## Integration, in order
 //!
@@ -58,6 +58,7 @@ pub mod console;
 pub mod context;
 pub mod crash;
 pub mod diag;
+pub mod display_power;
 pub mod displays;
 pub mod failure;
 pub mod filter;
@@ -65,8 +66,9 @@ mod fixed;
 pub mod logger;
 #[expect(
     unsafe_code,
-    reason = "the crash handler's unsafe entry point Windows' power request and a thread's priority, and the \
-              console control handler, each a leaf (D41, D541, D556, D1055)"
+    reason = "the crash handler's unsafe entry point, Windows' power request, the display's state and wake, a \
+              thread's priority, and the console control handler, each a leaf (D41, D541, D556, \
+              D1055, D1167)"
 )]
 mod native;
 pub mod notify;

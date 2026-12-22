@@ -1142,6 +1142,14 @@ impl ScenePlayer {
         self.media.loading() || self.incoming.is_some()
     }
 
+    /// Takes what has arrived of `syn_Media` without drawing, and says
+    /// whether there is a picture of it or none to come. For a host that
+    /// draws only a few frames (a thumbnail, D1177).
+    pub fn take_media(&mut self) -> bool {
+        self.poll_media();
+        !self.reads_media || self.media_ready() || !self.media_loading()
+    }
+
     /// Takes at most one arrived picture for each media being loaded.
     fn poll_media(&mut self) {
         let gl = self.gl.clone();

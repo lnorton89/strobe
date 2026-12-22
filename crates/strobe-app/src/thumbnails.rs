@@ -4,7 +4,7 @@
 //               want one, the queue of them, and how long each is rendered
 //               before its frame is taken.
 //
-// Dependencies: std (collections, path); crate::library
+// Dependencies: std (collections, path); crate::library, crate::audio
 // ============================================================================
 
 //! Thumbnails rendered for scenes that have none (D547).
@@ -22,6 +22,7 @@
 //! show has GPU time for ([`crate::behind`], D1177), so the output keeps
 //! drawing in between.
 
+use crate::audio::AudioInput;
 use crate::library::{Entry, Source};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -40,6 +41,24 @@ pub const FRAMES_PER_STEP: u32 = 15;
 /// that costs more a frame than this allows for [`frames`] of them gets
 /// fewer, further apart (D1177).
 pub const RUN_UP_GPU: Duration = Duration::from_secs(4);
+
+/// Where in the synthetic track a run-up begins, in seconds: its last frame
+/// is just after the last beat of a four-bar phrase, with every level up.
+const SOUND_FROM: f32 = 4.55;
+
+/// The sound a thumbnail is made to: the synthetic track, moving on with
+/// the scene's own frames. Not what plays in the room, which would give a
+/// scene that counts beats one shape or eight, and a silent room a dark
+/// picture, by the moment the frame happened to be drawn (D1177).
+pub fn sound() -> AudioInput {
+    let mut sound = AudioInput::new(false);
+    sound.advance(SOUND_FROM);
+    sound
+}
+
+/// How long a scene's media may take to show something before its run-up
+/// starts without it: a camera nobody plugged in, a video on a slow disk.
+pub const MEDIA_WAIT: Duration = Duration::from_secs(5);
 
 /// GPU time after which a scene is left without a picture (D1177).
 pub const GIVE_UP_GPU: Duration = Duration::from_secs(12);
@@ -80,21 +99,12 @@ pub struct RunUp {
     pub done: u32,
     /// Scene time from one to the next.
     pub dt: f32,
-    /// Whether the clock runs up to the picture, or already stands there.
-    running: bool,
+    /// Frames still to be taken through without being drawn, before the
+    /// first.
+    pub skipped: u32,
 }
 
 impl RunUp {
-    /// The run-up [`run_up`] asks for.
-    pub fn new(left: u32, jumped: bool) -> Self {
-        Self {
-            left,
-            done: 0,
-            dt: DT,
-            running: !jumped,
-        }
-    }
-
     /// Counts frames drawn.
     pub fn drew(&mut self, frames: u32) {
         self.left = self.left.saturating_sub(frames);
@@ -119,9 +129,7 @@ impl RunUp {
         let room = RUN_UP_GPU.saturating_sub(spent).as_secs_f32();
         let fit = ((room / frame) as u32).max(1);
         if fit < self.left {
-            if self.running {
-                self.dt *= self.left as f32 / fit as f32;
-            }
+            self.dt *= self.left as f32 / fit as f32;
             self.left = fit;
         }
         true
@@ -139,15 +147,23 @@ pub fn may_load(unthrottled: bool, output_visible: bool, scene_playing: bool) ->
     unthrottled || !output_visible || !scene_playing
 }
 
-/// The frames to render after the scene loads, and whether the clock first
-/// jumps to [`RENDER_SECONDS`]: the full run-up for a scene that builds on
-/// earlier frames (or a script that does), two frames at the end time for
-/// one that does not.
-pub fn run_up(reads_history: bool, scripted: bool) -> (u32, bool) {
-    if reads_history || scripted {
-        (frames(), false)
+/// The run-up of a scene that was just loaded: every frame drawn for one
+/// that builds on earlier frames (or a script that may), and only the last
+/// [`STATELESS_FRAMES`] of them for one that does not. The others are skipped
+/// and not jumped over: a control that eases, a bang that dies away and an
+/// import's clock have a past even where the picture has none, so they are
+/// taken through every frame (`Session::skip_frame`, D1177).
+pub fn run_up(draws_history: bool, scripted: bool) -> RunUp {
+    let skipped = if draws_history || scripted {
+        0
     } else {
-        (STATELESS_FRAMES, true)
+        frames().saturating_sub(STATELESS_FRAMES)
+    };
+    RunUp {
+        left: frames() - skipped,
+        done: 0,
+        skipped,
+        dt: DT,
     }
 }
 
@@ -347,7 +363,7 @@ mod tests {
         const PIXELS: u64 = 1920 * 1080;
         let mut gpu = LateGpu::new(show);
         let mut pacer = Pacer::new(3);
-        let mut run = RunUp::new(frames(), false);
+        let mut run = run_up(true, false);
         let (mut pass, mut from) = (0_usize, 0_u64);
         let mut in_flight: Option<(f64, f64)> = None;
         while run.left > 0 {
@@ -431,12 +447,12 @@ mod tests {
     #[test]
     fn a_scene_too_dear_for_its_run_up_gets_fewer_frames_over_the_same_time() -> anyhow::Result<()>
     {
-        let mut cheap = RunUp::new(frames(), false);
+        let mut cheap = run_up(true, false);
         cheap.drew(1);
         assert!(cheap.fit(Duration::from_millis(40)), "goes on");
         assert_eq!((cheap.left, cheap.dt), (89, DT), "40 ms a frame: all of it");
 
-        let mut dear = RunUp::new(frames(), false);
+        let mut dear = run_up(true, false);
         dear.drew(1);
         assert!(dear.fit(Duration::from_millis(400)), "goes on");
         assert_eq!(dear.left, 9, "4 s at 400 ms a frame, one drawn");
@@ -446,7 +462,7 @@ mod tests {
             "the picture is still of three seconds in: {reached}"
         );
 
-        let mut still = RunUp::new(STATELESS_FRAMES, true);
+        let mut still = run_up(false, false);
         still.drew(1);
         assert!(
             still.fit(Duration::from_secs(5)),
@@ -458,7 +474,7 @@ mod tests {
             "its clock already stands there"
         );
         assert!(!still.fit(GIVE_UP_GPU), "until it has had its share");
-        let mut never = RunUp::new(frames(), false);
+        let mut never = run_up(true, false);
         assert!(never.fit(Duration::from_secs(1)), "not one frame yet");
         assert!(!never.fit(GIVE_UP_GPU), "and it is given up");
         Ok(())
@@ -524,12 +540,13 @@ mod tests {
 
     #[test]
     fn only_a_scene_with_history_needs_the_full_run_up() -> anyhow::Result<()> {
-        assert_eq!(run_up(true, false), (90, false), "feedback: three seconds");
-        assert_eq!(run_up(false, true), (90, false), "a script: three seconds");
+        let drawn = |up: RunUp| (up.skipped, up.left);
+        assert_eq!(drawn(run_up(true, false)), (0, 90), "feedback");
+        assert_eq!(drawn(run_up(false, true)), (0, 90), "a script");
         assert_eq!(
-            run_up(false, false),
-            (STATELESS_FRAMES, true),
-            "stateless: a jump"
+            drawn(run_up(false, false)),
+            (88, STATELESS_FRAMES),
+            "stateless: taken through all but the last two"
         );
         Ok(())
     }

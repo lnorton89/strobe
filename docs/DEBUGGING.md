@@ -161,6 +161,7 @@ starts a replacement of itself (three at most) that skips the scene.
 | `freeze@200` | After 200 output frames the frame loop blocks for good, as the main thread does after an AMD driver reset on a native context, and a reset is taken as confirmed. After 15 s the watchdog starts a replacement and ends this process (D983). Only the first process of a restart chain freezes. |
 | `stuck-gpu@200` | After 200 output frames the GPU "finishes" nothing more and nobody says so: no timer query or frame fence is ever ready and every call succeeds. A hidden output stops at once, as the T480's did (D1170). Expect the loss 8 s later. `=late3000`: the driver reports an unknown reset 3 s later, and the loss is read within a second of that. `=notimer`: a context without timer queries, where only the frame fence tells. Repeat the item for a second loss. |
 | `silent-loss@200` | After 200 output frames the swap is held for 5 s, and after it nothing is drawn though every query answers. The small draw after the stall finds it at once (D1170). |
+| `display-off` | The display is taken to be off for the whole run, so the wake, its log lines and the Diagnostics row can be seen on a machine in use (D1167). |
 | `crash@300` | After 300 output frames the app overflows its stack on purpose: the crash drill for the **real app**, packaged or not. It writes `crash-*.dmp` and `.txt` like `crash_demo overflow`. |
 
 A malformed value is logged and ignored. Under Xvfb with Mesa (where
@@ -230,6 +231,60 @@ window's status bar is only as fresh as that window's last paint; while the
 fullscreen output covers it, Windows hardly repaints it (the event loop
 redraws it at 2 Hz then, D290), so trust the log. To compare with an older
 run, grep the log for `perf:`.
+
+### A display that is off
+
+While the computer's display is off, Windows composes at a third to a half of
+the refresh rate, and Strobe's output and its Spout and NDI feeds with it (18
+to 23 fps on a ThinkPad T480). A show therefore wakes it (D1167), and the log
+tells the story on lines that begin `display:`:
+
+- `off while ...; waking it with a mouse event that moves nothing`, then
+  `on again, N s after it was found off`: it worked.
+- `waking it again, with the pointer moved one step and back`: the first event
+  did not.
+- `still off after two mouse events`: Strobe leaves it. Move the mouse.
+- `off, and not woken: ...`: the session is locked, over Remote Desktop, or
+  not the one on the screen.
+- `frames arrive at 21 fps of 60 while one needs only ...`: the frames are
+  slow because the display is off, not because of the scene. Diagnostics says
+  the same in its Output card.
+
+![Diagnostics with the display on, then taken to be off](images/d1167-display-row.png)
+
+A monitor or projector switched off at its own button counts as on, because
+Windows does not know.
+
+An output that is hidden or minimised wakes no display by itself; one that is
+also shared, or run from a phone or another computer, does.
+
+To check it on a machine whose display goes off by its own timeout (written for
+the T480, 30 minutes on mains). No power setting is changed and nothing is
+locked. Plug it in, unlocked, and do not touch it during the waits; 2100 is 35
+minutes in seconds, five more than the timeout.
+
+1. `powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE` only prints the timeout
+   (`0x708` is 30 minutes). If it is another, wait five minutes longer than it.
+2. Windowed playlist, display already off:
+   `Start-Sleep 2100; .\strobe.exe --playlist <show.toml> --show-output`. The
+   display must come on by itself about a second after Strobe is up. The log has
+   `keeping the computer and display awake: a playlist is playing`, a `waking it`
+   line and `on again`. **Note which event did it.** The next `perf:` line should
+   be near 60 fps, and the display still on 35 minutes later.
+3. Close it, and repeat with `--fullscreen`, then with `--spout Strobe
+   --show-output` and no playlist.
+4. An idle window: `Start-Sleep 2100; .\strobe.exe --show-output`. The display
+   must stay off, with no `waking it` line. After about ten seconds the log has
+   `frames arrive at ...`. Then send a command from a paired phone: the display
+   must come on.
+5. `powercfg /requests` in an administrator terminal lists `strobe.exe` under
+   DISPLAY and SYSTEM in steps 2 and 3, and not in step 4 before the phone.
+
+A locked session is covered by the unit tests alone.
+
+`STROBE_FAULT=display-off` plays the same path on a machine in use, with the
+display on: two events that leave the pointer where it is, the log lines, and
+the Diagnostics row.
 
 ### A desktop session that ended
 

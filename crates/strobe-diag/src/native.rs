@@ -2,11 +2,14 @@
 // Module:       strobe_diag::native
 // Description:  The only unsafe code in strobe-diag: leaf wrappers for the
 //               crash handler's callback object, Windows' power request and
-//               its animation setting, the priority of the calling thread,
+//               its animation setting, the display's power state, the
+//               session's lock state and a mouse event that wakes a display
+//               (D1167), the priority of the calling thread,
 //               the error mode of a helper, and the console control handler
 //               of a console-less release build.
 //
-// Dependencies: crash-handler; windows-sys (Windows); crate::console
+// Dependencies: crash-handler; windows-sys (Windows); crate::console,
+//               crate::display_power
 // ============================================================================
 
 //! The native unsafe leaves.
@@ -22,6 +25,9 @@
 //! `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)` is the third (D715):
 //! whether the person asked Windows for less motion
 //! ([`crate::accessibility`]).
+//! `PowerSettingRegisterNotification`, `WTSQuerySessionInformationW` and
+//! `SendInput` find a display that is off and wake it (D1167,
+//! [`crate::display_power`]).
 //!
 //! This file follows the same leaf rules as `strobe-gfx/src/gl/`: one
 //! named, private-to-the-crate, **safe** function per unsafe operation;
@@ -305,4 +311,253 @@ pub(crate) fn set_std_handle(output: bool, handle: std::os::windows::io::RawHand
     // raw handle with `into_raw_handle`), so later writes through it stay
     // valid. The call itself dereferences nothing; a refusal is a 0 return.
     unsafe { SetStdHandle(which, handle) != 0 }
+}
+
+/// A registration for the console display's state; dropping it ends it.
+#[cfg(windows)]
+#[derive(Debug)]
+pub(crate) struct DisplayRegistration(windows_sys::Win32::System::Power::HPOWERNOTIFY);
+
+#[cfg(windows)]
+impl DisplayRegistration {
+    /// Registers [`display_state_changed`]. Windows calls it once with the
+    /// current state and again on each change. An `Err` is the error code.
+    pub(crate) fn new() -> Result<Self, u32> {
+        register_display_state().map(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DisplayRegistration {
+    fn drop(&mut self) {
+        unregister_display_state(self.0);
+    }
+}
+
+/// `PowerSettingRegisterNotification(GUID_CONSOLE_DISPLAY_STATE)` with
+/// [`display_state_changed`] as the callback.
+#[cfg(windows)]
+fn register_display_state() -> Result<windows_sys::Win32::System::Power::HPOWERNOTIFY, u32> {
+    use windows_sys::Win32::System::Power::{
+        DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerSettingRegisterNotification,
+    };
+    use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows_sys::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
+    const SUBSCRIBE: DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(display_state_changed),
+        Context: std::ptr::null_mut(),
+    };
+    let setting = GUID_CONSOLE_DISPLAY_STATE;
+    let subscribe: &'static DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS = &SUBSCRIBE;
+    let mut handle: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: with DEVICE_NOTIFY_CALLBACK the recipient is documented to be a
+    // pointer to DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS; `subscribe` is one, and
+    // `'static`, so it outlives the registration whether or not the system
+    // copies it. The callback is a `'static` function with the documented
+    // signature that uses no context and touches only an atomic, so it is
+    // sound on the system's own threads. `setting` is a live local the call only
+    // reads, and `handle` a live, writable one it fills. A failure is a
+    // non-zero return, which is checked; `handle` is used only on success.
+    let code = unsafe {
+        PowerSettingRegisterNotification(
+            &raw const setting,
+            DEVICE_NOTIFY_CALLBACK,
+            std::ptr::from_ref(subscribe).cast_mut().cast(),
+            &raw mut handle,
+        )
+    };
+    if code == 0 {
+        Ok(handle as HPOWERNOTIFY)
+    } else {
+        Err(code)
+    }
+}
+
+#[cfg(windows)]
+fn unregister_display_state(handle: windows_sys::Win32::System::Power::HPOWERNOTIFY) {
+    use windows_sys::Win32::System::Power::PowerSettingUnregisterNotification;
+    // SAFETY: `handle` came from a successful registration and is ended
+    // exactly once, from its owner's `Drop`. A callback still running touches
+    // only an atomic, so it needs nothing this frees.
+    let _code = unsafe { PowerSettingUnregisterNotification(handle) };
+}
+
+/// The routine Windows calls, on a thread of its own, when the display's
+/// state changes. It hands the value to [`crate::display_power::reported`], which
+/// stores it in an atomic.
+#[cfg(windows)]
+extern "system" fn display_state_changed(
+    _context: *const core::ffi::c_void,
+    kind: u32,
+    setting: *const core::ffi::c_void,
+) -> u32 {
+    use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+    use windows_sys::Win32::UI::WindowsAndMessaging::PBT_POWERSETTINGCHANGE;
+    if kind == PBT_POWERSETTINGCHANGE
+        && let Some(change) = power_setting(setting)
+        && change.PowerSetting.data1 == GUID_CONSOLE_DISPLAY_STATE.data1
+    {
+        // The value is a little-endian DWORD of 0, 1 or 2: its first byte.
+        let [state] = change.Data;
+        crate::display_power::reported(state);
+    }
+    0
+}
+
+/// A copy of the `POWERBROADCAST_SETTING` at `setting`, or `None` for null.
+#[cfg(windows)]
+fn power_setting(
+    setting: *const core::ffi::c_void,
+) -> Option<windows_sys::Win32::System::Power::POWERBROADCAST_SETTING> {
+    use windows_sys::Win32::System::Power::POWERBROADCAST_SETTING;
+    // SAFETY: only `display_state_changed` calls this, with the pointer the
+    // system passed it for PBT_POWERSETTINGCHANGE, documented to be a
+    // POWERBROADCAST_SETTING valid for the length of the callback. The one
+    // setting registered carries a DWORD, so the whole struct (24 bytes with
+    // its padding) is readable. It is copied before the callback returns, and
+    // null is checked by `as_ref`.
+    unsafe { setting.cast::<POWERBROADCAST_SETTING>().as_ref() }.copied()
+}
+
+/// `GetSystemMetrics(SM_REMOTESESSION)`: whether this session is being shown
+/// over Remote Desktop.
+#[cfg(windows)]
+pub(crate) fn is_remote_session() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    // SAFETY: the call takes a documented index and no pointers, and has no
+    // precondition; it returns 0 for a session on the console.
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
+/// Memory the session query returned, freed when dropped.
+#[cfg(windows)]
+struct SessionInfo {
+    buffer: windows_sys::core::PWSTR,
+    bytes: u32,
+}
+
+#[cfg(windows)]
+impl Drop for SessionInfo {
+    fn drop(&mut self) {
+        free_session_info(self.buffer);
+    }
+}
+
+/// Whether this process's session is the active one, and whether it is
+/// locked (`None` when Windows does not know). `None` when it would not say
+/// anything.
+#[cfg(windows)]
+pub(crate) fn session_state() -> Option<(bool, Option<bool>)> {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSActive,
+    };
+    let level = session_level1(&session_info(&query_session()?)?);
+    let locked = match level.SessionFlags.cast_unsigned() {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    };
+    Some((level.SessionState == WTSActive, locked))
+}
+
+/// `WTSQuerySessionInformationW(WTSSessionInfoEx)` on this session.
+#[cfg(windows)]
+fn query_session() -> Option<SessionInfo> {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSQuerySessionInformationW,
+        WTSSessionInfoEx,
+    };
+    let mut buffer: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let mut bytes: u32 = 0;
+    // SAFETY: the two out-pointers are live, aligned, writable locals nothing
+    // else references; the server and session are the documented "this one"
+    // constants. A failure is a 0 return, which is checked before `buffer` is
+    // used. On success the buffer is ours to free, which `SessionInfo` does.
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &raw mut buffer,
+            &raw mut bytes,
+        )
+    };
+    (ok != 0 && !buffer.is_null()).then_some(SessionInfo { buffer, bytes })
+}
+
+/// A copy of the `WTSINFOEXW` in `info`, or `None` if it is too short.
+#[cfg(windows)]
+fn session_info(
+    info: &SessionInfo,
+) -> Option<windows_sys::Win32::System::RemoteDesktop::WTSINFOEXW> {
+    use windows_sys::Win32::System::RemoteDesktop::WTSINFOEXW;
+    if (info.bytes as usize) < std::mem::size_of::<WTSINFOEXW>() {
+        return None;
+    }
+    // SAFETY: `info` owns a non-null buffer of `bytes` readable bytes from a
+    // WTSSessionInfoEx query, documented to hold a WTSINFOEXW, and the length
+    // was just checked. The type is integers and UTF-16 arrays, for which any
+    // bytes are valid; the read makes no assumption about alignment.
+    Some(unsafe { info.buffer.cast::<WTSINFOEXW>().read_unaligned() })
+}
+
+/// The level 1 record of a `WTSINFOEXW`.
+#[cfg(windows)]
+fn session_level1(
+    info: &windows_sys::Win32::System::RemoteDesktop::WTSINFOEXW,
+) -> windows_sys::Win32::System::RemoteDesktop::WTSINFOEX_LEVEL1_W {
+    // SAFETY: the union has this one member, made of integers and arrays of
+    // integers, so any bytes are a valid value of it.
+    unsafe { info.Data.WTSInfoExLevel1 }
+}
+
+#[cfg(windows)]
+fn free_session_info(buffer: windows_sys::core::PWSTR) {
+    use windows_sys::Win32::System::RemoteDesktop::WTSFreeMemory;
+    // SAFETY: `buffer` came from a successful WTSQuerySessionInformationW and
+    // is freed exactly once, from its owner's `Drop`; nothing reads it after.
+    unsafe { WTSFreeMemory(buffer.cast()) };
+}
+
+/// Sends relative mouse `moves` as one batch of input, with no buttons.
+/// Whether Windows took all of them.
+#[cfg(windows)]
+pub(crate) fn send_mouse_moves(moves: &[(i32, i32)]) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT,
+    };
+    let inputs: Vec<INPUT> = moves
+        .iter()
+        .map(|&(dx, dy)| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: 0,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        })
+        .collect();
+    send_input(&inputs) as usize == inputs.len()
+}
+
+/// `SendInput(inputs)`: how many events were inserted.
+#[cfg(windows)]
+fn send_input(inputs: &[windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT]) -> u32 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, SendInput};
+    let (Ok(count), Ok(size)) = (
+        u32::try_from(inputs.len()),
+        i32::try_from(std::mem::size_of::<INPUT>()),
+    ) else {
+        return 0;
+    };
+    // SAFETY: the pointer and count describe the live slice `inputs`, which
+    // the call only reads, and `size` is the size of its element, as the
+    // contract asks. Its one caller fills in the mouse member that the type
+    // field names. A refusal is a count of 0, which the caller reads.
+    unsafe { SendInput(count, inputs.as_ptr(), size) }
 }

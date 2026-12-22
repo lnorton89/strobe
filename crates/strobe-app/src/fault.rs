@@ -31,6 +31,7 @@
 //! | `hang@120` | After 120 output frames the frame loop freezes for fifteen seconds (a sleep in the scene frame), so the stall watchdog's log line, its minidump and its recovery line can be checked without a broken driver (R-13). Fires once. |
 //! | `freeze@120` | After 120 output frames the frame loop blocks for good, as the main thread does in `SwapBuffers` after an AMD driver reset on a native context without robustness (R-07, D983), and a reset is taken as confirmed. After fifteen seconds the stall watchdog ends this process and starts a replacement (under `--fullscreen`, only ends it). Fires once, in the first process of a restart chain only. |
 //! | `crash@300` | After 300 output frames the process overflows its stack, so a packaged build's crash capture (minidump, report, notifier) can be checked without a debugger (R-04). A stack overflow, not `abort`: on Windows `abort` is `__fastfail`, which no handler sees. |
+//! | `display-off` | The display is taken to be off for the whole run, whatever Windows says, so the wake (two mouse events that leave the pointer where it is), its log lines and the Diagnostics row can be checked on a machine in use (D1167). Nothing turns the display off, so frames keep their rate. |
 //!
 //! Frames count presented output frames over the whole run, across
 //! rebuilds, and each `lose-context` frame fires once. Examples:
@@ -100,6 +101,8 @@ pub struct Faults {
     freeze_at: Option<u64>,
     /// GPUs that stop without a word (D1170), not yet fired.
     silent: Vec<(u64, Silence)>,
+    /// The display is taken to be off (D1167).
+    display_off: bool,
 }
 
 /// How a GPU stops without anyone saying so (D1170).
@@ -209,11 +212,14 @@ impl Faults {
             } else if let Some(frame) = item.strip_prefix("freeze@") {
                 faults.freeze_at = Some(frame_number(frame, item)?);
                 after_lose = false;
+            } else if item == "display-off" {
+                faults.display_off = true;
+                after_lose = false;
             } else if after_lose && item.bytes().all(|b| b.is_ascii_digit()) {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], lose-context-fading:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], lose-context-fading:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame>, crash@<frame> or display-off"
                 ));
             }
         }
@@ -236,6 +242,12 @@ impl Faults {
             && self.hang_at.is_none()
             && self.freeze_at.is_none()
             && self.silent.is_empty()
+            && !self.display_off
+    }
+
+    /// Whether the display is taken to be off (`display-off`, D1167).
+    pub fn display_off(&self) -> bool {
+        self.display_off
     }
 
     /// Whether the GPU should stop without a word now, with `frames` output
@@ -456,6 +468,9 @@ impl Faults {
         if let Some(frame) = self.crash_at {
             parts.push(format!("abort after output frame {frame}"));
         }
+        if self.display_off {
+            parts.push("take the display to be off".to_string());
+        }
         parts.join("; ")
     }
 }
@@ -585,6 +600,16 @@ fn frame_number(text: &str, item: &str) -> Result<u64, String> {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn display_off_is_read_and_described() -> Result<()> {
+        let faults = Faults::parse("display-off").map_err(anyhow::Error::msg)?;
+        assert!(faults.display_off(), "on");
+        assert!(!faults.is_empty(), "counts as a fault, so it is logged");
+        assert_eq!(faults.describe(), "take the display to be off", "said");
+        assert!(!Faults::default().display_off(), "off by default");
+        Ok(())
+    }
 
     #[test]
     fn a_gpu_that_stops_without_a_word_parses_and_fires_once_each() -> Result<()> {

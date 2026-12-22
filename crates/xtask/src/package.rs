@@ -1030,7 +1030,7 @@ fn imports(exe: &Path) -> Result<Vec<String>> {
 /// the crash handler link. Anything else must ship in the package or be a
 /// documented prerequisite.
 fn is_windows_dll(name: &str) -> bool {
-    const SYSTEM: [&str; 33] = [
+    const SYSTEM: [&str; 35] = [
         "combase.dll",
         "mmdevapi.dll",
         "kernel32.dll",
@@ -1064,6 +1064,10 @@ fn is_windows_dll(name: &str) -> bool {
         "mf.dll",
         "mfreadwrite.dll",
         "iphlpapi.dll",
+        // Whether the display is on, and whether the session is locked, before
+        // a show wakes it (D1167). Both are part of every Windows.
+        "powrprof.dll",
+        "wtsapi32.dll",
     ];
     let lower = name.to_ascii_lowercase();
     lower.starts_with("api-ms-win-")

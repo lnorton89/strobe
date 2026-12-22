@@ -26,6 +26,10 @@
 //!    a whole draw gives, bit for bit, and one frame of a scene that costs
 //!    400 ms can be spread over a hundred.
 //!
+//! A step can still be done long after the query says it took: the driver was
+//! finishing a program for its first draw. The query is right about the GPU, so
+//! the cost is what it says.
+//!
 //! What is not known is approached from below: a pass never drawn gets a
 //! small probe, and until it has been drawn once from edge to edge no slice
 //! is more than a sixteenth of it, since a cheap sky says nothing of the
@@ -46,6 +50,11 @@ pub struct Budget {
     /// The most pixels in one slice of a pass that has not been drawn once
     /// from edge to edge, or a sixteenth of it if that is more.
     pub first: u64,
+    /// Passes never drawn before may share a step. Not behind a show: some
+    /// drivers finish a program at its first draw, on a thread of their own
+    /// and with the queue waiting (up to 1.4 s on an RX 580, D1177). Nothing
+    /// here can split that, but no two of them meet.
+    pub share_probes: bool,
 }
 
 impl Budget {
@@ -56,6 +65,7 @@ impl Budget {
             gpu,
             probe: 1 << 14,
             first: 1 << 16,
+            share_probes: false,
         }
     }
 
@@ -66,6 +76,7 @@ impl Budget {
             gpu,
             probe: 1 << 18,
             first: 1 << 19,
+            share_probes: true,
         }
     }
 }
@@ -167,6 +178,9 @@ impl Pacer {
         let Some(rate) = known.rate else {
             // Measured apart from what is known, or neither would be.
             if self.expected > 0.0 {
+                return 0;
+            }
+            if !self.budget.share_probes && self.step.iter().any(|drawn| drawn.unit != unit) {
                 return 0;
             }
             return left.min(self.budget.probe.saturating_sub(self.unknown));
@@ -361,6 +375,25 @@ impl SliceTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn behind_a_show_no_two_programs_are_drawn_first_in_one_step() -> anyhow::Result<()> {
+        for (budget, shared) in [
+            (LIVE, false),
+            (Budget::idle(Duration::from_millis(30)), true),
+        ] {
+            let mut pacer = Pacer::new(2);
+            pacer.begin(budget);
+            assert_eq!(pacer.grant(0, 100, 100), 100, "a small pass whole");
+            pacer.drew(0, 100, true);
+            assert_eq!(
+                pacer.grant(2, 100, 100) > 0,
+                shared,
+                "the next one's first draw"
+            );
+        }
+        Ok(())
+    }
 
     const LIVE: Budget = Budget::live(Duration::from_millis(4));
 

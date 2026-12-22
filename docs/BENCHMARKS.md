@@ -88,7 +88,10 @@ large literal passes. Gaps between output frames over 33.3 ms during the pass.
 
 The browser's preview of the heaviest scene for 30 s behind 06: 136 to 138 gaps, worst
 216 ms, before; none after. The gaps left are at the making of 1920x1080 targets with mips.
-The T480's own figures from before are in the backlog (G-15); its runs with D1177 are owed.
+These runs were on a driver that had seen the programs before. On one that has not, the first
+draw of a program can hold the queue: up to 1.4 s native and 440 ms on ANGLE-D3D11 for the
+worst of the imported scenes, once per program (D1177). The T480's figures are in
+`hardware/T480.md`.
 
 ### 2026-12-21: the five slowest scenes before and after #391 on the ThinkPad T480 (UHD 620)
 

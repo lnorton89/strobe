@@ -1052,6 +1052,7 @@ impl Session {
         self.time.advance(dt);
         let audio = audio.frame_at(self.time.seconds());
         let mouse = self.step_frame(dt, audio, mouse, date);
+        self.send_sound(audio);
         let inputs = FrameInputs {
             time: self.time.seconds(),
             frame: self.frame,
@@ -1086,6 +1087,7 @@ impl Session {
             self.time.advance(dt);
             let audio = audio.frame_at(self.time.seconds());
             let mouse = self.step_frame(dt, audio, mouse, date);
+            self.send_sound(audio);
             // Kept: the sound has moved on when the frame's last slice is
             // drawn.
             let mut scalars = std::mem::take(&mut self.sliced_audio);
@@ -1111,8 +1113,39 @@ impl Session {
         true
     }
 
+    /// The sound as the textures the shaders read.
+    fn send_sound(&mut self, audio: &strobe_audio::AudioFrame) {
+        self.player.upload_audio(&AudioTextures {
+            spectrum: &audio.spectrum,
+            level_trail: &audio.level_trail,
+            shadertoy: Some(&audio.shadertoy),
+        });
+    }
+
+    /// Takes the scene through one frame of `dt` without drawing it: its
+    /// clock, controls, transitions and script are then where
+    /// [`Self::advance`] would have left them.
+    /// For a scene whose picture has no past ([`Self::draws_history`]),
+    /// the next frame drawn is the one it would have been (D1177).
+    pub fn skip_frame(&mut self, dt: f32, audio: &mut AudioInput) {
+        self.time.advance(dt);
+        let audio = audio.frame_at(self.time.seconds());
+        self.step_frame(dt, audio, Mouse::default(), [0.0; 4]);
+        self.frame += 1;
+    }
+
+    /// Whether a frame depends on the frames drawn before it:
+    /// [`ScenePlayer::reads_history`], or a shader that says `discard`,
+    /// which leaves what an earlier frame drew in that pixel.
+    pub fn draws_history(&self) -> bool {
+        self.player.reads_history()
+            || std::iter::once(&self.folder.shader)
+                .chain(&self.folder.pass_shaders)
+                .any(|source| source_discards(source))
+    }
+
     /// Moves everything but the clock and the picture on by `dt`: the script,
-    /// the controls, and what the player is told of the sound. Returns the
+    /// the controls, and what the player is told of them. Returns the
     /// pointer as this scene takes it.
     fn step_frame(
         &mut self,
@@ -1172,11 +1205,6 @@ impl Session {
         self.last_date = date;
         self.player.set_date(date);
         self.player.set_sample_rate(audio.sample_rate);
-        self.player.upload_audio(&AudioTextures {
-            spectrum: &audio.spectrum,
-            level_trail: &audio.level_trail,
-            shadertoy: Some(&audio.shadertoy),
-        });
         mouse
     }
 
@@ -1232,6 +1260,16 @@ impl Session {
             self.player.set_script_uniforms(run.values());
         }
     }
+}
+
+/// Whether `source`, its comments aside, says `discard`.
+fn source_discards(source: &str) -> bool {
+    use strobe_scene::glsl::{Kind, lex};
+    lex(source).iter().any(|token| {
+        // A macro's body is one token with its directive.
+        (token.kind == Kind::Ident && token.text == "discard")
+            || (token.kind == Kind::Directive && token.text.contains("discard"))
+    })
 }
 
 /// Hands two copies of `scene` to the driver, one per headset eye (D761,
@@ -1444,6 +1482,82 @@ mod tests {
     }
 
     #[test]
+    fn a_short_run_up_gives_the_picture_the_whole_one_does() -> anyhow::Result<()> {
+        // D1177: a scene that draws from no earlier frame gets two frames,
+        // and the picture has to be the one all ninety give. Every scene of
+        // the library, and of `STROBE_RUN_UP_LIBRARY` when it names another.
+        use crate::thumbnails::{DT, frames, run_up};
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow::anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let foreign = std::env::var_os("STROBE_RUN_UP_LIBRARY").is_some();
+        let library = std::env::var_os("STROBE_RUN_UP_LIBRARY").map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scenes"),
+            PathBuf::from,
+        );
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&library)?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|dir| dir.join("scene.json").is_file())
+            .collect();
+        dirs.sort();
+        let (mut short_ones, mut wrong) = (0, Vec::new());
+        for dir in &dirs {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy();
+            let load = || {
+                let mut audio = crate::thumbnails::sound();
+                Session::load(gl, &caps, dir, &name, [64, 36], 0.0, &mut audio)
+                    .map(|session| (session, audio))
+                    .map_err(|e| anyhow::anyhow!("{name}: {e}"))
+            };
+            let (mut short, mut sound) = match load() {
+                Ok(short) => short,
+                Err(error) if foreign => {
+                    eprintln!("left out: {error}");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let up = run_up(short.draws_history(), short.is_scripted());
+            if up.skipped == 0 {
+                continue;
+            }
+            short_ones += 1;
+            let (mut whole, mut whole_sound) = load()?;
+            for session in [&mut short, &mut whole] {
+                session.player.finish_media_loading();
+            }
+            for _ in 0..up.skipped {
+                sound.advance(up.dt);
+                short.skip_frame(up.dt, &mut sound);
+            }
+            for _ in 0..up.left {
+                sound.advance(up.dt);
+                short.advance(up.dt, &mut sound, Mouse::default(), [0.0; 4]);
+            }
+            for _ in 0..frames() {
+                whole_sound.advance(DT);
+                whole.advance(DT, &mut whole_sound, Mouse::default(), [0.0; 4]);
+            }
+            if short.player.read_output() != whole.player.read_output() {
+                wrong.push(name.to_string());
+            }
+        }
+        assert!(short_ones > 0, "none of {} is stateless", dirs.len());
+        assert!(
+            wrong.is_empty(),
+            "of {short_ones} with a short run-up these differ: {wrong:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_scene_moves_on_once_a_frame_however_many_steps_it_is_drawn_in() -> anyhow::Result<()> {
         use strobe_gfx::slices::{Budget, Cost};
         let scene = mouse_import("slices")?;
@@ -1468,6 +1582,7 @@ mod tests {
             gpu: std::time::Duration::from_micros(1),
             probe: 256,
             first: 256,
+            share_probes: true,
         };
         for _ in 0..3 {
             whole.advance(0.1, &mut audio, Mouse::default(), [0.0; 4]);

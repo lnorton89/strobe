@@ -416,6 +416,9 @@ pub struct PerfPanel {
     pub budget_ms: f32,
     /// The render scale in force.
     pub scale: f32,
+    /// Whether the computer's display is on, which sets the frame rate
+    /// Windows composes at (D1167).
+    pub display: crate::display_wake::Reading,
 }
 
 /// The audio settings panel's inputs.

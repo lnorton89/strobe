@@ -36,6 +36,9 @@ pub const IDLE_STEP: Duration = Duration::from_millis(30);
 /// frame. With nothing live it is [`IDLE_STEP`].
 pub const LIVE_BUILD: Duration = Duration::from_millis(4);
 
+/// A step not done by then is worth a line in a debug log.
+const LONG_STEP: Duration = Duration::from_millis(100);
+
 /// GPU time for a step behind a scene that takes `gpu_ms` of each frame's
 /// `budget_ms`: half of what is left, between [`LEAST_STEP`] and
 /// [`LIVE_STEP`]. The other half is for what the two together cost more.
@@ -74,6 +77,8 @@ pub struct Behind {
     pacer: Pacer,
     timer: SliceTimer,
     last: Option<u64>,
+    /// When the last step's calls began, and how long they took.
+    queued: (Instant, Duration),
 }
 
 impl Behind {
@@ -83,6 +88,7 @@ impl Behind {
             pacer: Pacer::new(player.pass_count()),
             timer: SliceTimer::new(gl, caps),
             last: None,
+            queued: (Instant::now(), Duration::ZERO),
         }
     }
 
@@ -91,6 +97,19 @@ impl Behind {
     pub fn ready(&mut self, now: Instant, frame: Option<u64>) -> bool {
         if let Some(cost) = self.timer.poll(now) {
             self.pacer.took(cost);
+            // Which a long step was: work the GPU measured, or a driver
+            // finishing a program for its first draw, which neither the
+            // calls nor the query show (D1177).
+            let (began, calls) = self.queued;
+            let done = now.saturating_duration_since(began);
+            if done > LONG_STEP {
+                log::debug!(
+                    "behind the show: a step was done after {:.1} ms, {:.1} of them in its calls; \
+                     its cost is taken as {cost:?}",
+                    done.as_secs_f64() * 1000.0,
+                    calls.as_secs_f64() * 1000.0
+                );
+            }
         }
         may_queue(self.timer.waiting(), frame, self.last)
     }
@@ -99,10 +118,13 @@ impl Behind {
     /// yes.
     pub fn step(&mut self, budget: Budget, frame: Option<u64>, draw: impl FnOnce(&mut Pacer)) {
         self.last = frame;
+        let began = Instant::now();
         self.pacer.begin(budget);
         self.timer.begin();
         draw(&mut self.pacer);
-        self.timer.end(Instant::now());
+        let ended = Instant::now();
+        self.timer.end(ended);
+        self.queued = (began, ended.saturating_duration_since(began));
     }
 
     /// The GPU time of every step that is done.
