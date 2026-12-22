@@ -120,6 +120,9 @@ pub struct Gl {
     /// smashing) for a side of 2^30, and below that the "texture" comes back
     /// with no storage and only a pending error to say so.
     max_texture_side: i32,
+    /// Set by a test that needs every new texture refused, as a full card
+    /// refuses them ([`Self::refuse_textures`]); shared by every clone.
+    textures_refused: Rc<Cell<bool>>,
     /// Whether the driver hands out and takes back program binaries
     /// (`glGetProgramBinary`; at least one binary format), asked once when
     /// the context is built (G-14). Never true on the browser's WebGL.
@@ -562,6 +565,7 @@ impl Gl {
             trace: Rc::new(trace::Trace::from_env()),
             parallel,
             max_texture_side: i32::MAX,
+            textures_refused: Rc::new(Cell::new(false)),
             program_binary: false,
             cache: Rc::new(RefCell::new(None)),
             cache_counts: Rc::new(Cell::new([0; 3])),
@@ -618,6 +622,12 @@ impl Gl {
     /// must measure the blocking path on a driver that has the extension.
     pub fn force_blocking_compile(&mut self) {
         self.parallel = false;
+    }
+
+    /// Refuses every new texture from now on, or stops refusing: what a card
+    /// with no memory left does, for a test of what happens then.
+    pub fn refuse_textures(&self, refuse: bool) {
+        self.textures_refused.set(refuse);
     }
 
     /// Whether this is an OpenGL ES context (ANGLE, or the headless GLES
@@ -1917,6 +1927,9 @@ impl Gl {
     /// `GL_MAX_TEXTURE_SIZE`, without calling the driver (see
     /// `max_texture_side`).
     fn check_sides(&self, width: i32, height: i32) -> Result<(), String> {
+        if self.textures_refused.get() {
+            return Err(format!("no memory for a {width}x{height} texture"));
+        }
         let limit = self.max_texture_side;
         if width < 0 || height < 0 || width > limit || height > limit {
             return Err(format!(

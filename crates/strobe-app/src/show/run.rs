@@ -1995,9 +1995,14 @@ impl Show {
         }
         let mut session = self.cache.take(scene)?;
         if let Err(error) = session.player.restart() {
-            log::warn!(
-                "playlist: could not clear {}'s passes: {error}",
-                session.name
+            failure::report(
+                Failure::new(Subsystem::Playlist, "restart")
+                    .scene(&session.name)
+                    .message(&error)
+                    .action(
+                        "the scene is tried again as its cue starts; if it stays black, lower \
+                         the render scale or unload other scenes",
+                    ),
             );
         }
         session.restart_script(env.audio, env.start_time);
