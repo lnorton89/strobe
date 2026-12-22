@@ -2866,6 +2866,7 @@ impl Running {
         // A playlist is reloaded from where it was; its single-scene
         // fallback below would only load a second copy.
         let reload = self.stack.show.as_ref().map(Show::reload_spec);
+        let daily_run = self.stack.show.as_ref().and_then(Show::daily_run);
         let reload_running = reload.is_some();
         // What the operator did to the live scene since its cue started goes
         // back on it, as it does after a crash (P-12, D1142).
@@ -3240,6 +3241,7 @@ impl Running {
             running.start_show(source, playlist, point);
             if let Some(show) = running.stack.show.as_mut() {
                 show.carry_on();
+                show.follow_run(daily_run);
             }
         }
         if let Some((path, playlist)) = staged {
@@ -3834,7 +3836,7 @@ impl Running {
         // A screenshot run is not a show: it sends no input to the machine.
         let live = self.screenshot.is_none();
         let shown = self.output_shown();
-        let playlist = live && self.stack.show.as_ref().is_some_and(|show| !show.ended());
+        let playlist = live && self.stack.show.as_ref().is_some_and(Show::is_on);
         let elsewhere = live
             && crate::awake::run_from_elsewhere(
                 self.lan.desktop_controlled(),
