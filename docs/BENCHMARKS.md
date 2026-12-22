@@ -67,6 +67,35 @@ GPUs.
 
 ## Results
 
+### 2026-12-21: the five slowest scenes before and after #391 on the ThinkPad T480 (UHD 620)
+
+One `--release` bench binary, built at #391's head `9c88a7f6` (measured before it
+merged), timed the scenes of its merge base `de45d3c2` (through `--library`)
+against the head's: `--context window --gl native --frames 120 --warmup 90
+--filter <n>-`, three runs each, old and new interleaved, the display on, mains,
+High performance. The GPU's thermal zone read 92 to 96 °C before every run, both
+versions alike, so the GPU was probably throttled throughout: the ratios compare
+like with like, the absolute times may run high. Mean ms a frame, the average of
+three runs:
+
+| Scene | 1080p before | 1080p after | Change | 720p before | 720p after | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| 19-vr-orbital-nebula | 40.47 | 20.76 | -49% | 18.74 | 10.22 | -45% |
+| 20-vr-gyroid-temple | 31.14 | 16.37 | -47% | 14.55 | 8.45 | -42% |
+| 21-vr-laser-hall | 34.02 | 22.58 | -34% | 15.70 | 10.38 | -34% |
+| 22-vr-aurora-fjord | 40.17 | 26.60 | -34% | 18.39 | 12.28 | -33% |
+| 29-cymatic-macro | 22.03 | 17.24 | -22% | 10.10 | 8.12 | -20% |
+
+On ANGLE-D3D11 at 1080p, 29 went from 22.87 to 18.73 ms (-18%), and its compile
+from 9.8 to 10.3 s to 5.4 to 6.2 s. All five are now under 16.7 ms at 720p; at
+1080p 19 to 22 are 34 to 49% faster and 29 is 18 to 22% faster. The runs agreed
+within 0.6 ms of each other.
+
+The compile got longer for two scenes, a first-load cost only (native, ms):
+19 from 289 to 325 to 604 to 691 (about double), 22 from 343 to 391 to 534 to 610
+(about 1.6 times). It fell for 20 (410 to 456, now 333 to 342), 21 (164 to 169,
+now 153 to 159) and 29 (1457 to 1496, now 1156 to 1302).
+
 ### 2026-12-21: the T480's floor, the five scenes the October sweep lacks, Cymatic Macro, and a four-hour soak (G-16, P-03)
 
 ThinkPad T480 (UHD 620, driver 30.0.101.1122), a `--release` build of master
@@ -2163,3 +2192,32 @@ the 99th percentile, 86 us at the worst of about 480 sends, on the frame
 thread; while no receiver is connected or the switch is off, the audio callback
 does one atomic load and nothing else. Not measured: the ThinkPad T480, and a
 real input device's callback.
+
+## 2026-12-21: the library's slowest scenes (D1151, D1152)
+
+`strobe-bench --context window --frames 15 --warmup 8 --filter <scene>-`, the old scene and the new one
+interleaved in alternating order, 8 to 24 rounds each, the lowest mean of each. An RX 580 desktop
+shared with other builds and measurements, so read the ratios, not the
+milliseconds; about 0.4 ms of each figure is the bench's fixed cost, which hides part
+of the gain.
+
+| Scene | 1080p native, before -> after (ms) | Ratio | 720p native | 1080p ANGLE D3D11 | llvmpipe 640x360 |
+|---|---:|---:|---:|---:|---:|
+| 19-vr-orbital-nebula | 3.21 -> 2.04 | 0.64 | 0.85 | 0.67 | 0.87 |
+| 20-vr-gyroid-temple | 3.36 -> 2.57 | 0.76 | 0.78 | 0.69 | 0.70 |
+| 21-vr-laser-hall | 3.23 -> 2.04 | 0.63 | 0.67 | 0.90 | 0.48 |
+| 22-vr-aurora-fjord | 3.70 -> 2.74 | 0.74 | 0.79 | 0.79 | 0.58 |
+| 29-cymatic-macro (ripples) | 1.70 -> 1.46 | 0.86 | 0.97 | 1.08 | 0.78 |
+
+CPU time of a whole D3D11 run at 64x36, nearly all of it the shader compile
+(before -> after, lowest of three): 19 0.97 -> 1.17 s, 20 0.20 -> 0.33, 21
+0.25 -> 0.28, 22 0.59 -> 0.39, 29 7.59 -> 3.95.
+
+Largest difference in any channel from the old frame, over seven times, every
+control's extremes and combinations of them, on native GL, D3D11 and a
+lopsided headset view: 19 8/255, 21 3, 22 1, 29 4. Scene 20's differences are single
+pixels on rims and vein edges, up to 194 (D1152).
+
+The ThinkPad T480's figures are owed. Before this change its means at 1080p were
+36.6 (19), 28.4 (20), 31.1 (21), 36.6 (22) and 20.3 ms (29), and at 720p 16.3,
+12.8, 13.8, 16.3 and 8.9.

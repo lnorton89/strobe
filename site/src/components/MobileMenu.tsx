@@ -126,6 +126,7 @@ export default function MobileMenu() {
                     const Icon = NAV_ICONS[item.icon];
                     return (
                       <Link
+                        prefetch={false}
                         key={item.href}
                         href={item.href}
                         aria-current={active ? "page" : undefined}

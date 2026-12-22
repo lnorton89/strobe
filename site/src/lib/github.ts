@@ -201,6 +201,17 @@ function commitUrl(sha: string): string {
   return `https://github.com/${REPO}/commit/${sha}`;
 }
 
+/** The test desktops' network names, which some old commit subjects carry, and what they are. */
+const HARDWARE: readonly (readonly [RegExp, string])[] = [
+  [/\bLIGHTNING('s RX 580)?\b/g, "the RX 580 desktop"],
+  [/\bTORNADO\b/g, "the GTX 1080 Ti desktop"],
+];
+
+/** Names a machine by its hardware, as every page here does. */
+export function hardwareNames(text: string): string {
+  return HARDWARE.reduce((said, [name, hardware]) => said.replace(name, hardware), text);
+}
+
 /**
  * Builds a commit from the only three things either source is trusted for: a
  * validated sha, a subject and a date.
@@ -211,11 +222,12 @@ function commitUrl(sha: string): string {
  * poisoned `url` or `areas` in storage is not read, so it cannot be rendered.
  */
 export function makeCommit(sha: string, subject: string, date: string): Commit {
-  const { areas, title } = describeSubject(subject);
+  const named = hardwareNames(subject);
+  const { areas, title } = describeSubject(named);
   return {
     sha,
     abbrev: sha.slice(0, 7),
-    subject,
+    subject: named,
     areas,
     title,
     date,

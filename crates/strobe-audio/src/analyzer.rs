@@ -561,6 +561,15 @@ impl Analyzer {
     pub fn sync_beat_in_bar(&mut self, beat_in_bar: f64) {
         self.grid.set_phase(beat_in_bar);
         self.clock_grid.set_phase(beat_in_bar);
+        // The grid's beats are numbered anew, and its bars are the clock's.
+        self.downbeat.reset();
+    }
+
+    /// Says where in the bar (0 to 4) an outside clock is now. The playlist
+    /// clock's grid slides onto it; the grid the scenes read is left to the
+    /// music (D1155). Nothing while no outside clock sets the tempo.
+    pub fn follow_beat_in_bar(&mut self, beat_in_bar: f64) {
+        self.clock_grid.follow(beat_in_bar);
     }
 
     /// Chooses which octave of the tempo to prefer when the music reads as
@@ -572,6 +581,11 @@ impl Analyzer {
     /// Hands the tempo back to the automatic estimator.
     pub fn clear_manual_tempo(&mut self) {
         self.tempo.clear_manual();
+        if self.clock_grid.bar_is_told() {
+            // What was learned meanwhile is not needed: until the music has
+            // said otherwise, the bars stay where the clock left them.
+            self.downbeat.reset();
+        }
         self.clock_grid.set_outside(false);
     }
 
@@ -796,12 +810,17 @@ impl Analyzer {
         // if the tempo it counted at wandered, its beat numbers no longer
         // mean the beats the estimate was taught on. The estimate is given
         // up on then, and learned again once the grid follows (D1124); a
-        // break the tempo rode out keeps it. The same when the live tempo
-        // jumps an octave between two frames' smoothing: the grid's beats
-        // are then twice as long or half as long (D1128).
+        // break the tempo rode out keeps it.
         let drifted = self.downbeat_tempo > 0.0
             && (self.bpm - self.downbeat_tempo).abs() > DOWNBEAT_TEMPO_DRIFT * self.downbeat_tempo;
-        if drifted {
+        // The same when the tempo jumps while the grid is live (another
+        // track, an octave, a tap): the published tempo glides to it over a
+        // second, so this asks how far it has to go and not how far it went
+        // since the last call, which depends on how often this is called
+        // (D1155).
+        let jumped = self.downbeat_live
+            && (self.tempo.bpm() - self.bpm).abs() > DOWNBEAT_TEMPO_DRIFT * self.bpm;
+        if drifted || jumped {
             self.downbeat.reset();
             self.clock_grid.reset();
         }
@@ -898,10 +917,15 @@ impl Analyzer {
             self.pending.energy
         };
         self.frame.grid_beats = self.clock_grid.published();
-        self.frame.downbeat = self
-            .downbeat
-            .estimate()
-            .map_or([0.0; 2], |bar| [f32::from(bar.offset), bar.confidence]);
+        // An outside clock that has named its bar is not guessed against: its
+        // bars start on the grid's multiples of four (D1155).
+        self.frame.downbeat = if self.clock_grid.bar_is_told() {
+            [0.0, 1.0]
+        } else {
+            self.downbeat
+                .estimate()
+                .map_or([0.0; 2], |bar| [f32::from(bar.offset), bar.confidence])
+        };
         for (slot, signal) in self.frame.scalars.iter_mut().zip(&self.signals) {
             *slot = match *signal {
                 Signal::Level(c) => channel(&self.out_level, c),

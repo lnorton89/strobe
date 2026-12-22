@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./policy";
 
 /*
  * A new release reaches the site with no code edit and no deploy (D557).
@@ -94,6 +94,39 @@ test.describe("a release published after the last deploy", () => {
     await page.goto("/guide/");
     await expect(page.getByRole("banner").locator("[data-release]")).toHaveText("v9.9.9");
     expect(requests).toBe(1);
+  });
+});
+
+test.describe("what is not in the download yet", () => {
+  test("is marked while the build's release is the current one, and not after the next", async ({ page }) => {
+    const built = (await (await page.request.get("/generated/release.json")).json()) as {
+      payload?: { tag_name: string };
+      scenes?: string[];
+    };
+    test.skip(!built.scenes, "this checkout has no release tag to compare with");
+    const cards = page.locator("article article");
+    const marks = page.locator("article article").getByText("Next release");
+
+    await publish(page, built.payload);
+    await page.goto("/scenes/");
+    await expect(marks).toHaveCount((await cards.count()) - (built.scenes?.length ?? 0));
+
+    await page.evaluate(() => window.sessionStorage.clear());
+    await publish(page);
+    await page.goto("/scenes/");
+    await expect(page.getByRole("banner").locator("[data-release]")).toHaveText("v9.9.9");
+    await expect(marks).toHaveCount(0);
+    await page.goto("/roadmap/");
+    await expect(page.getByRole("heading", { name: "In the next release" })).toHaveCount(0);
+  });
+
+  test("a rendered document links to its copy in the current release", async ({ page }) => {
+    await publish(page);
+    await page.goto("/guide/");
+    await expect(page.getByRole("link", { name: "Read it as it was in v9.9.9" })).toHaveAttribute(
+      "href",
+      /\/blob\/v9\.9\.9\/docs\/USER_GUIDE\.md$/,
+    );
   });
 });
 

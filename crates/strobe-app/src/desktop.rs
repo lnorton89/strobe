@@ -18,12 +18,13 @@ use base64::Engine as _;
 use egui::{Event, Pos2, Vec2};
 use std::collections::VecDeque;
 use std::io::{self, Cursor};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 use strobe_remote::desktop::{
     ControlEdit, ControlLayout, Desktop, Input, MAX_CONTROL_EDITS, MAX_EDGE, MAX_JPEG, Modifiers,
     SyncedBank,
@@ -852,7 +853,7 @@ pub struct Controller {
     sender: Option<SyncSender<Input>>,
     worker: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
-    socket: Arc<Mutex<Option<TcpStream>>>,
+    socket: Arc<Mutex<Option<TimedStream>>>,
     texture: Option<egui::TextureHandle>,
     texture_context: Option<egui::Context>,
     revision: u64,
@@ -2144,7 +2145,7 @@ struct Link {
     approval_limit: Duration,
     view: Arc<Mutex<View>>,
     stop: Arc<AtomicBool>,
-    socket: Arc<Mutex<Option<TcpStream>>>,
+    socket: Arc<Mutex<Option<TimedStream>>>,
     credential: Arc<Mutex<Option<Credential>>>,
     /// Whether the person wants the host's scene preview (D878).
     preview_wish: Arc<AtomicBool>,
@@ -5245,10 +5246,11 @@ mod tests {
         let address = listener.local_addr()?;
         let handle = std::thread::spawn(move || {
             let mut seen = Vec::new();
-            let Ok((mut stream, _)) = listener.accept() else {
+            let Ok((stream, _)) = listener.accept() else {
                 return seen;
             };
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+            let mut stream = TimedStream::from(stream);
+            let _ = stream.set_wait(Some(Duration::from_millis(50)));
             let mut head = Vec::new();
             let mut byte = [0_u8; 1];
             while !head.ends_with(b"\r\n\r\n") && head.len() < 4096 {
@@ -5273,7 +5275,7 @@ mod tests {
             let reply = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
             );
-            let send = |stream: &mut TcpStream, message: &ServerMessage| -> bool {
+            let send = |stream: &mut TimedStream, message: &ServerMessage| -> bool {
                 let Ok(text) = serde_json::to_string(message) else {
                     return false;
                 };

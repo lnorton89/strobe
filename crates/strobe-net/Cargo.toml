@@ -1,0 +1,14 @@
+[package]
+name = "strobe-net"
+description = "Sockets with a read timeout that lose nothing when it runs out, which Windows' own do. std only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+
+[dev-dependencies]
+anyhow.workspace = true
+
+[lints]
+workspace = true

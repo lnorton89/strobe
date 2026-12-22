@@ -53,6 +53,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 
 /// The cookie a signed-in browser keeps (D516): [`session`], not the
 /// password.
@@ -394,12 +395,15 @@ impl Drop for Slot {
 }
 
 /// Answers one connection.
-fn serve_connection(mut stream: TcpStream, peer: SocketAddr, shared: &Shared) {
+fn serve_connection(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
     // An accepted socket can inherit the listener's non-blocking mode on
     // Windows; a failure here only makes the reads below fail fast.
-    if stream.set_nonblocking(false).is_err()
-        || stream
-            .set_read_timeout(Some(Duration::from_secs(1)))
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    let mut stream = TimedStream::from(stream);
+    if stream
+            .set_wait(Some(Duration::from_secs(1)))
             .is_err()
         // A client that stops reading must not hold one of the
         // `MAX_CONNECTIONS` slots for ever.

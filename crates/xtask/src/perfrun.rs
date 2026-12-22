@@ -173,6 +173,9 @@ pub(crate) fn verdict(summary: Option<&Summary>, limit: f64) -> Option<String> {
     let Some(summary) = summary else {
         return Some("no `perf:` line arrived: the app did not play for a full minute".to_owned());
     };
+    if summary.frames == 0 {
+        return Some("the `perf:` lines count no frames: nothing was drawn".to_owned());
+    }
     (summary.miss_percent > limit).then(|| {
         format!(
             "{:.2}% of frames missed a refresh, over the limit of {limit:.2}%",
@@ -420,6 +423,19 @@ mod tests {
         assert!(
             verdict(None, 2.0).is_some(),
             "a run with no perf line is not a pass"
+        );
+        let blank = PerfLine {
+            fps: 0.0,
+            span_s: 60.0,
+            missed: 0,
+            miss_percent: 0.0,
+            late: 0,
+            frames: 0,
+            worst_gap_ms: 0.0,
+        };
+        assert!(
+            verdict(summarise(&[blank]).as_ref(), 2.0).is_some(),
+            "nor is one that drew nothing, which missed no refresh"
         );
         Ok(())
     }

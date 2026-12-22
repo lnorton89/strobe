@@ -48,8 +48,32 @@ const found = await resolveRelease(
   (message) => console.warn(`sync-release: ${message}`),
 );
 
+/**
+ * The scene folders the release ships, read from its tag, so the pages can say
+ * which of this checkout's scenes are not in the download yet (D1173). Undefined
+ * when the checkout does not have the tag: then the pages mark nothing.
+ */
+function scenesAt(tag: string): string[] | undefined {
+  try {
+    const listing = execFileSync(
+      "git",
+      ["ls-tree", "--name-only", "--full-tree", `refs/tags/${tag}`, "scenes/"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const slugs = listing
+      .split(/\r?\n/)
+      .flatMap((line) => /^scenes\/(.+)\.synScene$/.exec(line)?.[1] ?? []);
+    return slugs.length > 0 ? slugs : undefined;
+  } catch {
+    console.warn(`sync-release: no tag ${tag} in this checkout; no scene is marked as new`);
+    return undefined;
+  }
+}
+
+const scenes = found && scenesAt(found.payload.tag_name);
+
 mkdirSync(path.dirname(RELEASE_FILE), { recursive: true });
-writeFileSync(RELEASE_FILE, `${JSON.stringify(found ?? { source: "none" }, null, 2)}\n`);
+writeFileSync(RELEASE_FILE, `${JSON.stringify(found ? { ...found, scenes } : { source: "none" }, null, 2)}\n`);
 console.log(
   found
     ? `sync-release: ${found.payload.tag_name}, from ${found.source}`

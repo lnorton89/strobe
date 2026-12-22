@@ -909,19 +909,23 @@ fn summary(
             {
                 super::guard::unload_playlist(model, actions);
             }
-            if widgets::button(ui, theme, Some(Icon::Copy), "Save")
-                .on_hover_text(
-                    "Write the playlist to its file. Comments in it are kept where the content \
-                     around them still matches.",
-                )
-                .clicked()
-            {
-                // One with no file yet is asked where it goes: this page
-                // has no path field while a playlist is loaded (D1154).
-                actions.push(if show.source().is_some() {
-                    Action::SavePlaylist
-                } else {
+            // One with no file yet is asked where it goes: this page has no
+            // path field while a playlist is loaded (D1154). It waits while
+            // a dialog is up, as Open does.
+            let asks = show.source().is_none();
+            let save = ui
+                .add_enabled_ui(!(asks && picking), |ui| {
+                    widgets::button(ui, theme, Some(Icon::Copy), "Save").on_hover_text(
+                        "Write the playlist to its file. Comments in it are kept where the \
+                         content around them still matches.",
+                    )
+                })
+                .inner;
+            if save.clicked() {
+                actions.push(if asks {
                     Action::Browse(crate::picker::Purpose::SavePlaylist)
+                } else {
+                    Action::SavePlaylist
                 });
             }
             let open = ui

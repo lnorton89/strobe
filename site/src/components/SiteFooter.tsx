@@ -47,7 +47,7 @@ export default function SiteFooter() {
               {NAV.map((item) => {
                 const Icon = NAV_ICONS[item.icon];
                 return (
-                  <Link key={item.href} href={item.href} className={LINK}>
+                  <Link key={item.href} href={item.href} prefetch={false} className={LINK}>
                     <Icon size={ICON.inline} />
                     {item.label}
                   </Link>

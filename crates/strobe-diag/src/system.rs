@@ -191,6 +191,24 @@ enum Ran {
     TimedOut,
 }
 
+/// What `command` printed, trimmed, or `None` when it cannot run, fails,
+/// prints nothing or is still running after `limit`, when it is killed.
+/// For a tool of the system's asked from a thread that has other work: one
+/// that hangs must not end that work. No console window is shown.
+pub fn output_within(command: Command, limit: Duration) -> Option<String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    match run_command(command, limit) {
+        Ran::Output(text) => text,
+        Ran::TimedOut => {
+            log::warn!(
+                "`{program}` did not finish within {} s and was ended",
+                limit.as_secs()
+            );
+            None
+        }
+    }
+}
+
 /// Runs `command` for at most `limit`. Stdout is read on a helper thread so
 /// that a child which fills the pipe, or exits while a grandchild keeps the
 /// pipe open, cannot hold this thread past the limit.

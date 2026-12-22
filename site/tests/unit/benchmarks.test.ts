@@ -1,47 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { FRAME_BUDGET_MS, parseSweep, readSweep } from "../../src/lib/benchmarks";
+import { FRAME_BUDGET_MS, parseFrameTimes, readFrameTimes } from "../../src/lib/benchmarks";
 
-/* The home page's frame times are read from docs/BENCHMARKS.md at build time. */
+/* The home page's frame times are read from README.md at build time. */
 
 const TABLE = `
-### 2099-01-02: render-scale sweep, ThinkPad T480 (Intel UHD 620), commit abc1234
+| Machine | Scene | Size | Frame |
+|---|---|---|---:|
+| Card A | 01-one | 1920x1080 | 0.65 ms |
+| Laptop, GPU B | 11-two | 1280x720 | 70.18 ms (33.6 ms at its cheapest settings) |
 
-Native:
-
-| Scene | 1 (1280x720) | 0.75 (960x540) | 0.5 (640x360) | Saved |
-|---|---:|---:|---:|---:|
-| 01-one | 4.76 | 4.04 | 3.37 | 29% |
-| 11-two * | 6.81 | 5.30 | 4.61 | 32% |
-
-ANGLE:
-
-| Scene | 1 (1280x720) | 0.75 (960x540) | 0.5 (640x360) | Saved |
-|---|---:|---:|---:|---:|
-| 01-one | 9.00 | 8.00 | 7.00 | 1% |
+| Other | table |
 `;
 
-describe("the T480 sweep", () => {
-  it("reads the first table, and only it, with the footnote mark dropped", () => {
-    expect(parseSweep(TABLE)).toEqual({
-      date: "2099-01-02",
-      commit: "abc1234",
-      scenes: [
-        { slug: "01-one", full: 4.76, half: 3.37 },
-        { slug: "11-two", full: 6.81, half: 4.61 },
-      ],
-    });
+describe("the README's frame times", () => {
+  it("reads every row, and stops at the table's end", () => {
+    expect(parseFrameTimes(TABLE)).toEqual([
+      { machine: "Card A", slug: "01-one", size: "1920x1080", ms: 0.65 },
+      { machine: "Laptop, GPU B", slug: "11-two", size: "1280x720", ms: 70.18 },
+    ]);
   });
 
-  it("fails rather than showing nothing when the section is gone", () => {
-    expect(() => parseSweep("# Benchmarks\n")).toThrow(/no render-scale sweep/);
+  it("fails rather than showing nothing when the table is gone or changed", () => {
+    expect(() => parseFrameTimes("# Strobe\n")).toThrow(/no frame-time table/);
+    expect(() => parseFrameTimes(TABLE.replace("0.65 ms", "fast"))).toThrow(/cannot read/);
   });
 
-  it("finds the real table, for the real library", () => {
-    const { scenes } = readSweep();
-    expect(scenes.length, "the sweep should cover the library").toBeGreaterThanOrEqual(17);
-    expect(scenes.every((scene) => scene.half <= scene.full + 1), "a half-scale time looks wrong").toBe(
-      true,
-    );
+  it("finds the real table, with more than one machine", () => {
+    const rows = readFrameTimes();
+    expect(new Set(rows.map((row) => row.machine)).size).toBeGreaterThanOrEqual(3);
     expect(FRAME_BUDGET_MS).toBeCloseTo(16.67, 2);
   });
 });

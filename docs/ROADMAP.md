@@ -22,12 +22,12 @@ which backend proved a claim.
 | Area | What exists | Verified on |
 |---|---|---|
 | Workspace | Conventions as tests, pinned toolchain and actions, `cargo xtask ci` lanes that CI runs strictly behind one `ci-ok` check (D533), `cargo xtask changelog \| credits \| decisions \| bench \| symbolicate \| brand \| package \| rc`, release workflow (D50-D59) with third-party notices (D491), gated on CI over the tagged commit (D521); the script-aware corpus gate with baseline frames (D534), a nextest pilot and build timings (D535), one native-dependency pin read by the build, SBOM and `--diagnose`, weekly scheduled checks and Nix on the pinned toolchain (D536), the package checked on every pull request and a T480 release-candidate harness (D537), crate-graph rules, `unsafe_code` and rustdoc as errors, and script lint (D541), property tests and a decisions index by crate (D539); a static C runtime, imports and the loaded ANGLE checked, and a release candidate passing the harness on the T480 (D544); shipping keeps fat LTO and the sccache trial is dropped (D545); master's ruleset requires `ci-ok` alone (D533); what is left is backlog D-07; CI cut for pull requests (2026-12-10): one run per push, nextest on Linux and Windows, the release package only when its inputs change (D850), the decisions index written on demand instead of committed (D851), caches saved by master only (D853), line-table debug info and a sharded, optimised auto-control test (D854), master's runs never cancelled so they save the caches (D855) | CI; the v0.1.0 and v0.2.0 tags (2026-10-14, D270; 2026-10-26); D521's gated release path end to end on the mirror (v0.2.1, 2026-11-04, D544); the T480 release-candidate harness (2026-11-04) |
-| `strobe-scene`, `strobe-ssf-lib` | SSF parsing and validation, controls runtime, shader assembly, `PASS_SOURCES` (D90), the SSF GLSL library, which computes what Synesthesia 1.25.4's engine computes (D492) | Headless GL 3.3 core and GLES 3.0 (llvmpipe); Synesthesia's 88 shipped scenes on TORNADO, native and ANGLE (T25). Review follow-ups: a control write allocates nothing (D720), a dropdown or hard-transition value too large for an `f32` loads as 0 with a warning (D721) |
-| `strobe-gfx` | Native GL and ANGLE context providers, ANGLE's backend chosen with `--gl angle-d3d11|angle-vulkan|angle-gl|angle-metal` and checked against the renderer (D485), headless EGL, multipass and ping-pong, implicit final pass, images, GPU timer queries, robust contexts and reset status (D66) | llvmpipe; T480 native and ANGLE; TORNADO native and ANGLE on D3D11, Vulkan and GL (2026-10-26) |
+| `strobe-scene`, `strobe-ssf-lib` | SSF parsing and validation, controls runtime, shader assembly, `PASS_SOURCES` (D90), the SSF GLSL library, which computes what Synesthesia 1.25.4's engine computes (D492) | Headless GL 3.3 core and GLES 3.0 (llvmpipe); Synesthesia's 88 shipped scenes on the GTX 1080 Ti desktop, native and ANGLE (T25). Review follow-ups: a control write allocates nothing (D720), a dropdown or hard-transition value too large for an `f32` loads as 0 with a warning (D721) |
+| `strobe-gfx` | Native GL and ANGLE context providers, ANGLE's backend chosen with `--gl angle-d3d11|angle-vulkan|angle-gl|angle-metal` and checked against the renderer (D485), headless EGL, multipass and ping-pong, implicit final pass, images, GPU timer queries, robust contexts and reset status (D66) | llvmpipe; T480 native and ANGLE; the GTX 1080 Ti desktop native and ANGLE on D3D11, Vulkan and GL (2026-10-26) |
 | `strobe-bench` | Timings, frames, contact sheet; headless, window and auto contexts (D70-D72), now `strobe_gfx::offscreen` (D140) | llvmpipe; T480 ([BENCHMARKS.md](BENCHMARKS.md)) |
-| `strobe-forge` and the `scene-from-image` skill | One written pipeline for scenes made from a photo (D562): the skill's reading, archetypes, template, controls and critique; `check` with frames beside the reference, both dialects, 1080p timing, the From image gates and every control at its extremes; `make`, the same loop driven through the Anthropic API with compile repair and critique rounds. OpenAI and Google providers too (D600), and all three stream their answers with an idle deadline (D864), canned streams only. Open: real-key runs on each (I-07) | LIGHTNING's RX 580, native and ANGLE D3D11: eight scenes built with the skill and checked with `check` (2026-11-07); `make` only against canned replies |
+| `strobe-forge` and the `scene-from-image` skill | One written pipeline for scenes made from a photo (D562): the skill's reading, archetypes, template, controls and critique; `check` with frames beside the reference, both dialects, 1080p timing, the From image gates and every control at its extremes; `make`, the same loop driven through the Anthropic API with compile repair and critique rounds. OpenAI and Google providers too (D600), and all three stream their answers with an idle deadline (D864), canned streams only. Open: real-key runs on each (I-07) | the RX 580 desktop, native and ANGLE D3D11: eight scenes built with the skill and checked with `check` (2026-11-07); `make` only against canned replies |
 | `strobe-app` | Control window (maximized) and output window on one context; the output starts hidden and the scene frame runs on its own schedule (D96); **Contextual Perform stage 1** (D130-D138): rail, custom title bar with health readouts, preview, transport (prev, next, blackout; hold shown as not wired), first-controls macros, and contextual panes for the scene browser (search, health filter, Preview apart from Load), inspector, diagnostics, import and settings, with saved layout, a focus-aware keyboard model and themes; `--diagnose`, adaptive resolution (D64), context-loss recovery with ANGLE fail-over (D66) | Xvfb (screenshots at 1280x720 and 1440x900 for every state, xdotool for keys); T480: smoke tests, recovery on real WGL (Task 8), hidden output, F11 and the close button (Task 9), the Perform UI at 150% scaling (Task 12) |
-| `strobe-app` layout | **Synesthesia-style control window** (D281-D285), reworked from a screenshot review (docs/UI_REVIEW.md, D464-D484): an 84-point rail in words (Library, Controls, Import, Playlist, Editor, Mappings, Diagnostics, Settings; icons only below 1000 points, D473), with Controls a view of its own and no PLAY entry (D479); a persistent side panel at 31% of the window (preview, status strip, fav slots that look empty when they are, D478, and Playlist, Controls, Presets and Scene tabs); every pane on one form grammar (`ui::form`: pages, group cards, setting rows, toggle switches, outlined fields, D465, D466; Material 3 widgets from the owner's `egui-material3` fork in the theme's colours and density, Roboto and Material Symbols since D710; on egui 0.38 with the fork's dense slider, display-only chips, field focus rings and collapsible section since D830), Settings as seven pages with search; control groups as ruled headers over one-row value bars (D510-D512, replacing D477's cards), since D820 titled section cards (a kind section for ungrouped controls, collapsed per scene) flowed into responsive columns with toggles, bangs and colours packed into grids, a short dropdown's options side by side and a mapped control's source marked on its row (D563); the library header in one row (D480) with generated cover art (D474), and thumbnails read by their bytes and cropped to fill the card (D540); native file and folder pickers (D470); title bar readouts only when they need attention (D472); a help bar under the transport and BLACKOUT, which stay put. One click on a card makes it live (D291); a steady frame allocates only what egui does, with a ceiling per state (D800) | Headless shell tests (overflow, nothing over BLACKOUT, no text over text) on every state at ten sizes; screenshot-mode captures on TORNADO at 1600x1000 and 1280x720 for every step; the file pickers opened by the owner on Windows (2026-10-26); **not yet seen on the T480** (U-09 at 150%) |
+| `strobe-app` layout | **Synesthesia-style control window** (D281-D285), reworked from a screenshot review (docs/UI_REVIEW.md, D464-D484): an 84-point rail in words (Library, Controls, Import, Playlist, Editor, Mappings, Diagnostics, Settings; icons only below 1000 points, D473), with Controls a view of its own and no PLAY entry (D479); a persistent side panel at 31% of the window (preview, status strip, fav slots that look empty when they are, D478, and Playlist, Controls, Presets and Scene tabs); every pane on one form grammar (`ui::form`: pages, group cards, setting rows, toggle switches, outlined fields, D465, D466; Material 3 widgets from the owner's `egui-material3` fork in the theme's colours and density, Roboto and Material Symbols since D710; on egui 0.38 with the fork's dense slider, display-only chips, field focus rings and collapsible section since D830), Settings as seven pages with search; control groups as ruled headers over one-row value bars (D510-D512, replacing D477's cards), since D820 titled section cards (a kind section for ungrouped controls, collapsed per scene) flowed into responsive columns with toggles, bangs and colours packed into grids, a short dropdown's options side by side and a mapped control's source marked on its row (D563); the library header in one row (D480) with generated cover art (D474), and thumbnails read by their bytes and cropped to fill the card (D540); native file and folder pickers (D470); title bar readouts only when they need attention (D472); a help bar under the transport and BLACKOUT, which stay put. One click on a card makes it live (D291); a steady frame allocates only what egui does, with a ceiling per state (D800) | Headless shell tests (overflow, nothing over BLACKOUT, no text over text) on every state at ten sizes; screenshot-mode captures on the GTX 1080 Ti desktop at 1600x1000 and 1280x720 for every step; the file pickers opened by the owner on Windows (2026-10-26); **not yet seen on the T480** (U-09 at 150%) |
 | `strobe-audio` | Capture with retry and synthetic fallback, analysis, spectrum and level-trail textures, tap tempo (D20-D23, D61) | T480 live mic at 48 kHz |
 | `strobe-script` | QuickJS host: events, `update`, controls, `setUniform` compiled in at load, budget and faults (D62) | Xvfb; T480 (`11-script-orbits`) |
 | `strobe-diag` | Session logs, structured failures, panic reports, out-of-process minidumps, GL debug output (D40-D45) | Linux; T480 (`overflow` gives a `.dmp`, bug 2) |
@@ -38,8 +38,8 @@ which backend proved a claim.
 | Website (`site/`) | Static Next.js 16 export adapted from the Cinnabar site, themed to the brand guide (D523): home, download, guide, scenes, compatibility, architecture and roadmap pages, the last four rendered from `docs/` and `scenes/` at build time; social cards rendered by Metaplate; fonts self-hosted; the release read from GitHub at build and again in the browser, so a new release shows with no deploy (D557); light and dark themes. Deployed by hand to Cloudflare with `npm run deploy:cf` (D525, first on 2026-10-30); CI builds it, with its lint, typecheck and unit tests, on every pull request that can reach it (D552); the whole Playwright suite runs there too, and a deploy workflow waits only for the owner's Cloudflare token (D863, W-03) | Locally: lint, typecheck, unit tests, and the Playwright suite (axe in both themes, 390 px overflow, focus traps, a stubbed new release, no console errors) on headless Chromium |
 | Sandbox (`/play`, `strobe-web`) | Shadertoy-style sandbox on the website (D524): Strobe's own player compiled to wasm on WebGL2 (the ES 3.00 dialect ANGLE uses), CodeMirror editor for every scene file with errors on their lines, recompile as you type keeping the last good picture, the controls panel, the synthetic track, microphone or a file through `strobe-audio`, `script.js` in a Web Worker behind a shim of the API, autosave, share links with the scene in the URL fragment, `.synScene` zip export and import, the library's scenes to open; pictures a visitor adds for `IMAGES`, `#include` of the scene's own files, `textureFinalPass` through the app's asynchronous readback, and presets as `presets/<name>.json` (D554); Generate controls with progress, Cancel, the app's review and Undo, run a step per animation frame while the scene keeps playing (D558). A lost WebGL context recovers without a reload (D559). From image, a gallery of playing scenes from a picture out of a template library, with CLIP in the browser, a free reading on Workers AI and a visitor's own LLM by OpenRouter sign-in or API key (D560, deployed; not yet run against real providers, W-04). cube maps and a still `MEDIA` picture from pictures the visitor adds (D564). A short share link shows a frame of its scene and the scene's title where it is pasted, sent by the browser that shares it (D565; unit-tested, not yet deployed or seen in a link preview). The Shadertoy audio texture is the analyser's own bytes with live audio, as in the app (D577). Generate controls measures cube maps and a still `MEDIA` picture with the visitor's pictures (D840); the app's meta stage runs in the browser, with presets' meta and media channels and scripts' `meta/` writes (D841); a lost context comes back with the controls' state whole and no bang pressed (D842). A scene that pins its size gets the pointer through its letterbox, and a canvas past the driver's texture limit renders at the largest size of its shape (review, 2026-12-02). W-01 is done; a `MEDIA` sequence stays app-only by design (D564). Open: other browsers (W-02); deploys from CI (W-03) | CI's `site` job (D552): the engine built and bound, and Playwright plays a library scene and marks an error in headless Chromium, and takes the library's scene with no controls through Generate controls' progress and Cancel, and a lighter library scene with its controls baked in through review, accept and undo (D558), and forces a lost context and its recovery (D559). Chromium in the desktop app's pane: all the library's scenes compile and play (18 at the time, D524), an error marks its line, the scripted scene runs, a share link reopens; native tests on headless GLES skip on Windows |
 | `strobe-io` | Show control (D170-D179): MIDI input and OSC on two worker threads feeding one bounded queue, drained once per scene frame; the mapping model (source to target, range, curve, invert, button mode, soft takeover), learn with conflict detection, the six target states, the built-in `/strobe/...` OSC space, the Performance Macro set, `show-control.json`. Presets and fav slots in `strobe-scene`. In the app: the MAP pane, the macro strip, the preset row, cue `preset`, configurable hotkeys | Unit tests with no devices, real UDP over loopback, `tests/show.rs` on headless GL in both dialects, and the app under Xvfb with hand-built OSC datagrams and a real click on Learn. **No MIDI hardware has touched it** (the parser and the mapper are tested from recorded bytes). Bug sweep 2026-10-17: nested OSC arrays refused (D370), presses with no release fire every time (D371), a lost device lets go of its held pads (D372), a narrowed fader picks up at the end of its reach (D373), twin controllers and fav slot 0 fixed. Follow-ups: the build with MIDI off is clippy-checked in CI and `cargo xtask ci`, the OSC listener binds again after a socket error with a bounded backoff (D374), a double beyond the f32 range is clamped (D375), a hand-edited macro counter at `u32::MAX` recovers (D376) |
-| Scenes | Twenty-two original scenes: ten over five GPU-load tiers, one scripted, one circuit-board animation (lnorton89/strobe#11), five audio-reactive show pieces (D276-D279, D439), and five made for VR's immersive mode that also play on a screen (D761, D762; not yet seen in a headset) | llvmpipe, the T480, TORNADO, the RX 580 and the venue mini-PC |
-| `strobe-remote` | The opt-in LAN remote (D250-D254): typed protocol, bounded bridge, listener, phone page; pairing is an approval at the host with no code, for phones by name and for desktops (D468, D469), and each paired device is listed by that name with its kind, address, paired and last-seen times (D500); Strobes find each other on UDP 47813 (D468); full desktop control (D275) and venue mode with a trust file (D288, D294); the phone page is a tabbed app with the playlist, library, presets, favourites, macros, meta faders (D763), a host picker (D764), an output preview (D765), the performance feed (D766) and scene pictures (D767) | Socket tests in `tests/server.rs`; the phone page in a browser against a local host; two Strobes finding and approving each other on TORNADO; venue mode on loopback on the mini-PC, **not yet across two machines, and no real phone yet** (L-07) |
+| Scenes | Twenty-nine original scenes: ten over five GPU-load tiers, one scripted, one circuit-board animation (lnorton89/strobe#11), five audio-reactive show pieces (D276-D279, D439), five made for VR's immersive mode that also play on a screen (D761, D762), and seven showpieces added after v0.6.0 (#316, #318, #319, #359) | llvmpipe, the T480, the GTX 1080 Ti desktop, the RX 580 and the venue mini-PC |
+| `strobe-remote` | The opt-in LAN remote (D250-D254): typed protocol, bounded bridge, listener, phone page; pairing is an approval at the host with no code, for phones by name and for desktops (D468, D469), and each paired device is listed by that name with its kind, address, paired and last-seen times (D500); Strobes find each other on UDP 47813 (D468); full desktop control (D275) and venue mode with a trust file (D288, D294); the phone page is a tabbed app with the playlist, library, presets, favourites, macros, meta faders (D763), a host picker (D764), an output preview (D765), the performance feed (D766) and scene pictures (D767) | Socket tests in `tests/server.rs`; the phone page in a browser against a local host; two Strobes finding and approving each other on the GTX 1080 Ti desktop; venue mode on loopback on the mini-PC, **not yet across two machines, and no real phone yet** (L-07) |
 | `strobe-projector` | Projector power (D502): PJLink Class 1 with the Panasonic NTCONTROL fallback, the safe power sequence (no command mid-transition, ERR3 and refusal retries, `--wait` through the lamp strike), discovery and DHCP helpers, the token-protected web page on its own HTTP subset bound to the Tailscale or Wi-Fi address, `pj` and the headless service; Settings > Projectors in the app | Fake PJLink and NTCONTROL projectors on loopback (`tests/fake_projector.rs`), the API over sockets, the Settings page headless; the Python tool it replaces was verified on the PT-DZ6700 and VPL-PHZ10; the Rust build on both units at the venue (Task M30), with the reboot check and Settings > Projectors there still to run (L-09) |
 | `strobe-capture` | Webcams behind `syn_Media` (D528): Media Foundation listing and open through nokhwa (its frame leak patched, D529), a capture thread per camera with a 5 s watchdog and reconnect by name, YUY2/NV12/MJPEG to RGBA; in the app a camera is the media choice `camera:<name>` (Inspector > Media > Camera, `--media`, cues, presets), `syn_MediaType` 3, one reused texture, black and said once when it fails; `strobe --list-cameras` | A fake camera on every OS; headless GL in both dialects (`crates/strobe-gfx/tests/live.rs`); the Media Foundation listing on the AMD desktop, which has no camera. **No real camera yet** (M-04's checklist) |
 
@@ -48,8 +48,9 @@ which backend proved a claim.
 - **A show walked through (D1153, D1154).** The staged deck's strip is under
   every view, the preview says OUTPUT HIDDEN while nobody sees the output, Back
   returns from a wrong scene, and a playlist can be built from a card's menu
-  and saved through a dialog. The save dialog itself is still to be used by a
-  person on Windows.
+  and saved through a dialog, which was driven on Windows through cancel, a
+  folder with no write access, an existing file and names with no ending or
+  another (D1172). A person has still to see that it opens in front of Strobe.
 - **The rest of the UI items (D968 to D971).** Ctrl+Z undoes the controls
   (the ring of five, a preset or fav recall, and with none left the scene a
   hand load replaced); the active preset shows a dot and a Revert button
@@ -125,6 +126,11 @@ which backend proved a claim.
   with `STROBE_FAULT=stuck-gpu@N` and `silent-loss@N`; the T480's real hang
   (`tools/gpu-hang`) is still to be run.
 - **A hang while a scene plays, bars measured on generated music, and scene 29 (2026-12-20 to 2026-12-21, D1124 to D1127, #356, #357, #359 to #361).** R-07, R-22: a lost context with nothing else in flight is the playing scene's in a playlist too (the first loss counts against it, a second or a guilty one quarantines it), the first cue waits (at most 5 s, `SETTLE_HOLD`) for the fences of what was prepared before it, and a scene set aside while it played says so (D1125); the T480 ran a real hang of a scene's 1x1 prime and carried on (one loss, the scene quarantined at it, a 1.95 s freeze, recovery 1057 ms), and a control window that takes 100 ms or more to show after a reset is logged by name, the 500 ms there being Windows' (D1127). P-01, P-02: `strobe-audio`'s `tests/ground_truth.rs` scores the beat, downbeat and event detectors on 24 generated tracks with known beats; the bar estimate now reads the bass's rise into a beat, not its level, and gives itself up when the grid loses the music and its tempo wanders (D1124): every house, ramp, mid-bar, noise and sidechain case is confident and right, none is confidently wrong. Real music is still unmeasured, and the corpus left three open items for the owner (backlog P-24 to P-26). The library has 29 scenes: 29-cymatic-macro, slow-motion macro of water shaken into standing waves, with five looks and a crossfade between them (D854, D1126).
+- **The slowest library scenes, faster (2026-12-21, D1151, D1152).** G-16: scenes
+  19 to 22 and 29 do their repeated work once (sines turned on by a fixed angle,
+  motes listed for each 2x2 block, open air marched once for each 4x4 block, the
+  fringe read from a strip). On an RX 580 at 1080p they take 0.63 to 0.86 of the old
+  time (BENCHMARKS.md); the T480's figures are owed.
 - **Docs, release hygiene and bench (2026-12-18, D932 to D934).** The user guide
   describes the live preview and the self-reconnect and has a command-line
   table; every crate README must have its gaps section; `docs/README.md`
@@ -195,7 +201,7 @@ which backend proved a claim.
 - **After v0.6.0: the code work that needs no device (2026-12-11).**
   A playlist's precompile and the launch prerender compile in the
   background where the driver can, so ANGLE-D3D11 no longer freezes the
-  output while a show loads: on LIGHTNING the worst gap fell from
+  output while a show loads: on the RX 580 desktop the worst gap fell from
   1.7-2.9 s to under 50 ms (D859, G-08), and on the T480's UHD 620 from
   2.6 s to about 0.1 s (2026-12-17, which also passed v0.6.0's archives
   through `cargo xtask rc` and the forge's two dialects on ANGLE, I-07). An immersive VR scene's eye
@@ -228,7 +234,7 @@ which backend proved a claim.
   ignores JSON that is not a Shadertoy export, a `pow` in a `#define` read
   by a `const` compiles on ES, and VR retries back off (D857); macro cards
   are id scopes and a typed value is bound to its scene (D858). Its own
-  archives passed `cargo xtask rc` behind the approval gate on LIGHTNING
+  archives passed `cargo xtask rc` behind the approval gate on the RX 580 desktop
   (RX 580) and, from the public download, on the mini PC (Vega 3), with
   `lose-context@60` recovering on native and ANGLE on both
   ([hardware/AMD.md](hardware/AMD.md),
@@ -303,7 +309,7 @@ which backend proved a claim.
   setting until the switch is flipped, and stops egui's own animations. Every
   M3 text role clears 4.5:1 on its containers in every theme (Graphite's
   danger lifted). The AccessKit platform adapter is on (D999), checked
-  with UI Automation on LIGHTNING. Open: a person's keyboard pass and a
+  with UI Automation on the RX 580 desktop. Open: a person's keyboard pass and a
   Narrator or NVDA pass on Windows.
 - **Playlist authoring: the inheritance inspector, mixed multi-edit, paste
   and unsaved marks (2026-12-04, D714, backlog U-07).** The cue card
@@ -353,7 +359,7 @@ which backend proved a claim.
   The review also fixed the first cut's faults: a leaked Spout object,
   per-frame allocations and a synchronous readback, both senders rebuilt
   when either toggled, broken UI strings, and a manifest that broke the
-  Linux build. Verified on LIGHTNING: Spout publishes at a fixed 1280x720
+  Linux build. Verified on the RX 580 desktop: Spout publishes at a fixed 1280x720
   and is released on exit, and the UYVY packing matches its reference on
   Mesa. NDI was then verified end to end with NDI 6 Tools installed: a
   receiver took 1280x720 at the show's 56 fps, first frame 0.43 s after
@@ -373,7 +379,7 @@ which backend proved a claim.
   webcam's capture supervisor (watchdog, reconnect by name, said once,
   black when lost), with one upload a frame into one reused texture and
   `syn_MediaType` 3. An idle sender keeps its last picture. Verified on
-  LIGHTNING Strobe to Strobe over Spout and over NDI: upright and exact,
+  the RX 580 desktop Strobe to Strobe over Spout and over NDI: upright and exact,
   lost said once, and NDI from OBS (DistroAV) as a third-party sender.
   **Left:** a third-party Spout sender as the source,
   the T480's cost of the capture-thread copy, and the Media Overlay (C-01).
@@ -382,7 +388,7 @@ which backend proved a claim.
   (2026-11-03, D542, D543):** at launch and on a rescan every scene is
   loaded at 1x1, drawn once and parked lean (its render targets let go),
   so a scene's first load is a resize and a restart: 1-3 ms instead of
-  30-130 ms on LIGHTNING. One scene a step, paused while a playlist is
+  30-130 ms on the RX 580 desktop. One scene a step, paused while a playlist is
   loaded; on by default, *Settings > Output > Prerender scenes* or
   `--no-prerender`. About 5 MB a scene parked. **Left:** the T480 check of
   a large library's memory against the HD 4000 laptops' RAM.
@@ -391,7 +397,7 @@ which backend proved a claim.
   (2026-11-04, D546):** a folder of scenes inside `user-scenes` (or any
   folder added in Settings) is listed without adding it by hand, down to
   10 levels, as Synesthesia searches. Checked by a unit test; not yet in
-  the app on LIGHTNING.
+  the app on the RX 580 desktop.
 
 - **Shadertoy imports go to `user-scenes/shadertoy-imports`, and
   thumbnails are rendered (2026-11-04, D547):** the Library's camera
@@ -513,9 +519,9 @@ which backend proved a claim.
   how a session ended (the host's log line and the controller's card) and
   an approved controller reconnect by itself, 1 to 15 s apart, giving up
   after ten tries with no picture; the cause of two drops on a T480 to
-  LIGHTNING run is still unnamed. D874 bounds what the paint stream holds
+  the RX 580 desktop run is still unnamed. D874 bounds what the paint stream holds
   and ends a session it cannot go on with. Next: the same readings between
-  the T480 and LIGHTNING.
+  the T480 and the RX 580 desktop.
   Review hardening (2026-10-14): desktop grants end with the switch and are
   never saved, a remote cannot pair devices or open listeners, capture is a
   fenced asynchronous readback, and clipboard text flows only when asked.
@@ -595,7 +601,7 @@ which backend proved a claim.
   Fluorescent confetti, sprinkles and coiled helix streamers on black pile,
   in five parallax layers that drift along a slowly turning path while the
   pieces spin and the coils roll. Rendered and inspected at 1920x1080 and
-  640x360 on TORNADO, native GL 3.3 and ANGLE GLES 3.0 identical (max
+  640x360 on the GTX 1080 Ti desktop, native GL 3.3 and ANGLE GLES 3.0 identical (max
   difference 1/255), stable at 6 s, 5 min and 1 h; autocontrol keeps the
   same 8 controls in both dialects with its controls stripped. 2.2x
   `05-domain-warp` natively, 2.5x on ANGLE. Open: llvmpipe and old-GPU
@@ -698,7 +704,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    (Tasks 13 and 23, D140). ~~the same button on the Import pane after an import~~,
    ~~the speed control not following `st_speed`~~ (both D246), ~~a
    second look at the heuristics on real community scenes~~ (T26's
-   findings fixed in D259), ~~and a re-run of T26~~ (LIGHTNING's RX 580, 2026-12-19: 133 scenes, no refusal or hang, hardware/AMD.md). *Accept:* every
+   findings fixed in D259), ~~and a re-run of T26~~ (the RX 580 desktop, 2026-12-19: 133 scenes, no refusal or hang, hardware/AMD.md). *Accept:* every
    fixture, and every library scene with its `CONTROLS` stripped, gets a
    useful, named, grouped control set that visibly changes the image. Met
    on llvmpipe for all 11 library scenes (the library then; it holds 22 now) and for the fixtures with anything
@@ -828,7 +834,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    - **video input**, deliberately later: it needs a decoder decision of its
      own (nothing heavy should be added for it);
    - ~~checking the `MEDIA` / `CUBEMAPS` / `syn_MediaType` shapes against
-     SSF's docs~~ (done in TORNADO T21, Q22; chosen media follows the slot's
+     SSF's docs~~ (done on the GTX 1080 Ti desktop, T21, Q22; chosen media follows the slot's
      settings, D238); ~~a media picker in the UI~~ and ~~media per playlist
      cue~~ (built, D217: the Inspector's Media row and a cue's `media` key);
    - ~~the T480: the cost of uploading a long sequence, and memory with
@@ -854,9 +860,9 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    release candidate also passes `cargo xtask rc` on the T480 (2026-11-04).
    v0.3.0 (2026-11-05) was the first release through the approval gate
    (D548): staged as a draft, its own archives passed `cargo xtask rc` on
-   LIGHTNING, and it was published on the owner's approval. v0.4.0, v0.5.0,
+   the RX 580 desktop, and it was published on the owner's approval. v0.4.0, v0.5.0,
    v0.5.1 and v0.6.0 went through the same gate; v0.6.0's archives passed
-   on LIGHTNING before the publish and on the mini PC from the public
+   on the RX 580 desktop before the publish and on the mini PC from the public
    download after it.
 10. **Modern graphics APIs (Vulkan, wgpu, DX12, Metal): research only.** The
    plan is in [GFX_API_RESEARCH.md](GFX_API_RESEARCH.md)
@@ -866,11 +872,11 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    wgpu). So stage 0 comes first, and it is useful on its own: a
    machine-readable compatibility report (compile, image checksum, frame
    time, failure category) over the library, the Shadertoy fixtures and
-   owner-supplied local shaders, on llvmpipe, the T480 and TORNADO. Then
+   owner-supplied local shaders, on llvmpipe, the T480 and the GTX 1080 Ti desktop. Then
    come a narrow renderer seam with GL unchanged (stage 1), and a spike
    comparing wgpu/Naga with GLSL to SPIR-V into Vulkan on that same corpus
    (stage 2). A backend ships only behind a flag, until the research doc's
-   acceptance matrix passes on the T480 and TORNADO. *Accept (stage 0):* the
+   acceptance matrix passes on the T480 and the GTX 1080 Ti desktop. *Accept (stage 0):* the
    report runs in CI on llvmpipe and catches a deliberately broken shader.
    *Stage 0 built (D195), 2026-10-13:* `cargo xtask corpus` (the
    `strobe-corpus` binary) loads every scene the way the app does, script
@@ -880,7 +886,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
    `render` lane runs it on `scenes/` and its fixtures as a gate, against
    expected statuses and baseline frames. Windows has no headless EGL, and the harness falls
    back to a window context there: the T480 ran it on `scenes/` in both
-   dialects (Task 30) and TORNADO on the owner's corpus (T18).
+   dialects (Task 30) and the GTX 1080 Ti desktop on the owner's corpus (T18).
    *Stages 1 and 2 done (D255), 2026-10-13:*
    - **The seam** is a contract, [RENDERER_SEAM.md](RENDERER_SEAM.md), with
      no code moved.
@@ -905,7 +911,7 @@ Each item names its acceptance test. Evidence is in [STATUS_AUDIT.md](STATUS_AUD
      provider of our own because glutin has no EGL on Apple.
    - See [research/angle-backends.md](research/angle-backends.md).
    - **Next:** backlog G-07, ANGLE-Metal on a Mac. ANGLE-Vulkan has run on
-     TORNADO and the T480 (G-05) and `--gl angle-d3d11|angle-vulkan|angle-gl`
+     the GTX 1080 Ti desktop and the T480 (G-05) and `--gl angle-d3d11|angle-vulkan|angle-gl`
      chooses the backend (G-06), both D485. A new renderer (G-04) stays
      deferred.
 
@@ -979,8 +985,8 @@ never per frame.
 - accepting a suggested audio binding in the app, and binding a speed
   control (it is an integrator, so it is data only in GLSL);
 - ~~verifying on a real GPU and the T480~~ (Tasks 13 and 23); ~~trying
-  community scenes~~ (TORNADO T26 ran the owner's 65; its six findings are
-  fixed in D259); ~~a re-run of T26 to confirm~~ (LIGHTNING, 2026-12-19);
+  community scenes~~ (GTX 1080 Ti desktop, T26 ran the owner's 65; its six findings are
+  fixed in D259); ~~a re-run of T26 to confirm~~ (RX 580 desktop, 2026-12-19);
 - ~~speed controls that also follow `st_speed` and `st_audio_time`
   (D125)~~ (D246: they tick at the import clock's rate);
 - vector and `xy` candidates (an offset, a centre) and dropdown candidates
@@ -1014,7 +1020,7 @@ never per frame.
   **video is later** and reads as no media. A camera shows only in scenes
   that read `syn_Media` until the Media Overlay (C-01). Cube maps load (D185). The
   `MEDIA` and `CUBEMAPS` shapes and `syn_MediaType`'s values are checked
-  against SSF's documentation (TORNADO T21, Q22, D238); cube orientation is
+  against SSF's documentation (GTX 1080 Ti desktop, T21, Q22, D238); cube orientation is
   not documented there. The bench has no media or cube-map scene.
 - The meta controls follow Synesthesia's stage (D578, C-01): its stored
   values (`0..1`, 0.5 neutral) through its measured ranges (R20), its

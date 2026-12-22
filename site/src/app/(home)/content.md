@@ -1,66 +1,68 @@
 <!-- @tagline -->
 
-A fast VJ engine for audio-reactive GLSL scenes.
+Live visuals that move with your music.
 
 <!-- @hero-why -->
 
-Strobe plays Synesthesia scenes unchanged, including their controls and
-JavaScript, imports Shadertoy shaders, and runs shows from playlists. It is
-written in Rust and draws through OpenGL 3.3, with ANGLE on Direct3D 11 for
-machines whose GL driver fails.
+Strobe is a fast VJ engine for Windows. It listens to the sound, plays scenes that
+react to it, and puts them on your projector or LED wall, one at a time or from a
+playlist. It plays Synesthesia scenes unchanged and imports Shadertoy shaders.
 
 <!-- @hero-proof -->
 
-The control window at 1440x900, playing Electric Bloom: the scene library, the
-live preview and its controls, and the transport, macros and BLACKOUT along the
-bottom.
+The control window stays on your laptop: the scenes, the live picture with its
+controls, and BLACKOUT always in reach. Your audience sees only the output.
+
+<!-- @hero-newer -->
+
+The picture shows the next release; the current download has fewer scenes and looks a little different.
+
+<!-- @try -->
+
+Pick one. It plays here, in your browser.
 
 <!-- @features -->
 
 ### Scenes
 
-Reads a `.synScene` folder as it is: `main.glsl`, `scene.json` and `script.js`.
-That covers multipass, the SSF function library, every control type, images,
-cube maps, media, and the JavaScript API under QuickJS. Of 65 real Synesthesia
-scenes run through the test harness on NVIDIA, 63 play with their scripts; the
-other two have bugs of their own.
+A scene is a small program that draws every frame from the music, with sliders and
+buttons to play it. Strobe reads Synesthesia's `.synScene` folders as they are:
+several passes, every control type, pictures, media and the JavaScript API. Of 65
+real Synesthesia scenes tried on NVIDIA, 63 play with their scripts; the other two
+have bugs of their own.
 
 ### Shadertoy import
 
-A "Send to Strobe" userscript posts a shader from its page to the app, which
-converts it into an ordinary scene folder. Buffers A to D become passes, the
-audio channel takes your live sound, and the source, author and licence are
-recorded. The converter is tested with fixtures; a live import from the site has
-not been verified yet.
-
-### Generated controls
-
-For a scene with no controls, Strobe finds the literals that shape it (colours,
-scales, speeds, loop counts), renders with each one changed, and keeps those
-that measurably change the picture. It runs in a worker process while the show
-plays, and saving backs up the files it replaces.
+A "Send to Strobe" userscript sends a shader from its page to the app, which turns it
+into an ordinary scene that hears your live sound and keeps its author and
+licence. If a scene has no controls, Strobe finds the numbers that change the
+picture and offers them as sliders. A live import from the site has not been
+verified yet; the converter is tested on exported shaders.
 
 ### Playlists
 
-A show is TOML you can write by hand. A cue that names only a scene inherits its
-duration, advance and transition from its section and the playlist, and a seeded
-generator can build a section from scene tags. Every scene is compiled before
-the show starts, the next one warms up off screen, and a show resumes after a
-crash.
+Give scenes a length in minutes or bars and a way to change, or let Strobe build a
+section from scene tags. A playlist is a text file you can also write by hand.
+Every scene is compiled before the show starts, and a show that was closed or
+crashed picks up where it was.
 
 ### Show control
 
-MIDI and OSC in, with learn, soft takeover and curves, and OSC feedback out for
-motorised faders and TouchOSC. Macros, presets, eight fav slots and rebindable
-keys. The transport and BLACKOUT stay in one place in every view. MIDI has been
-tested in software and not yet with hardware.
+MIDI and OSC, with learn, soft takeover and feedback. Macros, presets, eight fav
+slots and keys you can change. BLACKOUT stays in one place in every view. MIDI has
+been tested in software and not yet with a controller.
 
-### LAN remote
+### Outputs
 
-Opt-in, for trusted networks. A phone opens the address Settings shows, gives
-itself a name, and the laptop approves it. Another Strobe desktop can ask the same
-way, and venue mode uses a trust file so a laptop reconnects to a show machine by
-itself.
+Fullscreen on the projector while the controls stay on your laptop. Spout and NDI
+send the picture to Resolume, OBS and others, and bring theirs in. NDI needs its
+own runtime installed.
+
+### Remote
+
+Drive the show from a phone's browser or from another Strobe on the same network,
+once you approve it on the laptop. Off until you switch it on, for networks you
+trust. It has not been tried on real phones yet.
 
 <!-- @performance -->
 
@@ -89,7 +91,8 @@ eleven.
 
 If native GL 3.3 will not start, Strobe opens OpenGL ES 3.0 through ANGLE on
 Direct3D 11, the path Chrome uses. Everything above the context is the same code,
-and on the T480 ANGLE's frame times were within 5 to 10% of native.
+and on the ThinkPad T480 ANGLE's frame times were within 5 to 10% of native. On the
+RX 580 three scenes were 14 to 40% slower.
 
 ### When something fails
 
@@ -100,22 +103,20 @@ file and line.
 
 <!-- @performance-source -->
 
-Mean milliseconds per frame, timed with `glFinish` over 60 frames, on a ThinkPad
-T480 (Intel UHD 620) through native OpenGL. The tick is the 16.7 ms budget of a
-60 Hz refresh. Volume Clouds is the stress scene at the top of the load ladder and
-does not run at this GPU's frame rate at any scale.
-
-<!-- @scenes -->
-
-The library is original work. Ten scenes span five tiers of GPU load, from a
-drifting gradient to raymarched clouds, and they are what `strobe-bench` times on
-every machine. The rest are a scripted physics scene, a fictional circuit board,
-five audio-reactive show pieces and five made for VR. Open any of them in the browser sandbox,
-which runs Strobe's own player as WebAssembly.
+Mean time per frame, the newest measurement of each scene on each machine. The tick
+is the 16.7 ms a 60 Hz screen allows. These are measured on the newest code, so the
+download can differ. Volume Clouds is the stress scene: it does not reach 60 fps on
+the laptop, and adaptive resolution is there for scenes like it.
 
 <!-- @compare-note -->
 
-Synesthesia's column is from its own public pages and our tests of 1.25.4, checked 2026-12-19. The README has every source, what else Strobe does, and where Synesthesia is ahead.
+Synesthesia's column is from its own pages and our tests of 1.25.4, checked 2026-12-19.
+
+<!-- @compare-ahead -->
+
+Where Synesthesia is ahead: it is a finished product with support, it runs on macOS,
+and it comes with more scenes and a marketplace. Strobe does not draw every one of
+its scenes exactly the same yet.
 
 <!-- @compare-disclaimer -->
 
@@ -130,8 +131,8 @@ It is for testing, not yet for production.
 
 Windows is the target. It has run on a ThinkPad T480 (Intel UHD 620), desktops
 with a GTX 1080 Ti and an RX 580, and a venue mini PC (Ryzen 3 3200U, Vega 3)
-driving a projector. Linux builds and runs on X11 and Wayland, so far on Mesa's
-software renderer. macOS does not run yet.
+driving a projector. Linux builds and runs on X11 and Wayland, so far without a
+real Linux GPU driver. macOS does not run yet.
 
 <!-- @status-unverified -->
 

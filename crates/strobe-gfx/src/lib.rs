@@ -44,6 +44,7 @@ pub mod progcache;
 pub mod readback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod share;
+mod silence;
 pub mod skip;
 pub mod testcard;
 pub mod timing;
@@ -52,7 +53,7 @@ pub mod vr_label;
 
 pub use assets::{AssetProblem, MediaRequest};
 pub use caps::{Caps, FloatPrecision};
-pub use compositor::{Blend, Compositor, CompositorError, PendingCustom};
+pub use compositor::{Blend, Compositor, CompositorError, CustomLease, PendingCustom};
 #[cfg(feature = "native")]
 pub use gl::context::{Api, Headless};
 #[cfg(feature = "native")]
@@ -65,5 +66,6 @@ pub use player::{
     PlayerError, ScenePlayer, StageEvent, set_picture_decode_delay, set_picture_decode_hook,
 };
 pub use post::{Post, PostError};
+pub use silence::COMPLETION_LIMIT;
 pub use testcard::{TestCard, TestCardError};
 pub use timing::GpuTimer;

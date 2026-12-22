@@ -570,6 +570,12 @@ impl Vr {
                 }
             }
         }
+        if !self.immersive() || gpu.output.is_none() {
+            // Nothing shows the eyes: their targets, and a camera they may
+            // hold open (D1145), go now rather than when Strobe closes.
+            gpu.eyes = None;
+            gpu.building = None;
+        }
         let live = picture.live.filter(|_| self.immersive());
         if let (Some(live), Some(output)) = (live, gpu.output.as_ref()) {
             let size = scaled(output.eye_size(), self.scale);
@@ -1232,5 +1238,62 @@ mod tests {
     fn an_eye_scales_from_the_runtimes_size_and_never_vanishes() {
         assert_eq!(scaled([2016, 2240], 0.5), [1008, 1120], "half");
         assert_eq!(scaled([3, 3], 0.01), [1, 1], "at least a pixel");
+    }
+
+    /// Eyes nothing shows are let go: after the headset went, and when
+    /// Settings hangs the picture on a surface instead.
+    #[test]
+    fn eyes_no_headset_shows_are_let_go() -> anyhow::Result<()> {
+        use strobe_gfx::gl::{Format, Sampling};
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => anyhow::bail!("headless context required: {error}"),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = strobe_scene::SceneFolder::from_files("eyes", |name| {
+            (name == "main.glsl").then(|| "vec4 renderMain() { return vec4(1.0); }".to_string())
+        })?;
+        let flat = gl
+            .texture_2d(1, 1, Format::Rgba8, Sampling::LINEAR_CLAMP, None)
+            .map_err(anyhow::Error::msg)?;
+        let mut audio = AudioInput::new(false);
+        let before = gl.live_objects();
+        for choice in [VrChoice::Immersive, VrChoice::Screen] {
+            let live = VrPref {
+                mode: choice,
+                ..VrPref::default()
+            };
+            let mut vr = Vr::from_live(&live).ok_or_else(|| anyhow::anyhow!("VR is on"))?;
+            // The runtime ended the session, so no headset is looked for.
+            vr.ended = true;
+            let eye =
+                ScenePlayer::new(gl, &caps, &scene, [64, 64], strobe_gfx::Options::default())?;
+            let mut gpu = VrGpu {
+                eyes: Some(Eyes {
+                    session: 1,
+                    players: vec![eye],
+                    posts: Vec::new(),
+                }),
+                ..VrGpu::default()
+            };
+            assert!(
+                gl.live_objects() > before,
+                "{choice:?}: the eye holds GL objects"
+            );
+            let picture = Picture {
+                flat: &flat,
+                black: false,
+                live: None,
+                meta: None,
+            };
+            vr.frame(&mut gpu, gl, &caps, picture, &mut audio, Instant::now());
+            assert_eq!(gl.live_objects(), before, "{choice:?}: and they are freed");
+        }
+        Ok(())
     }
 }

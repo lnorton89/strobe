@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./policy";
 
 /*
  * Opening a shared link does not overwrite the visitor's own scene (W-06),
@@ -59,11 +59,15 @@ test("a friend's link shows their scene and leaves the visitor's own in storage"
   await expect(page.locator(".cm-content")).toContainText("a friend's");
   expect(JSON.parse((await stored(page)) ?? "{}").title, "still the visitor's").toBe("mine");
 
+  // It says what this is, and it is the shared link that says it.
+  await expect(page.getByTestId("play-visitor")).toContainText("Someone shared this scene");
+
   // Back on /play/ the visitor's own scene is there.
   await page.goto("/play/");
   await expect(compiled(page)).toBeVisible({ timeout: 60_000 });
   await expect(page.locator(".cm-content")).toContainText("// mine");
   await expect(page.locator("#play-title")).toHaveValue("mine");
+  await expect(page.getByTestId("play-visitor")).toHaveCount(0);
 });
 
 test("the first edit of a shared scene is the visitor's own and is stored", async ({ page }) => {
@@ -88,4 +92,12 @@ test("a link that inflates to a hundred megabytes of zeros opens a blank scene, 
   await page.goto(`/play/#s=${bomb}`);
   await expect(compiled(page)).toBeVisible({ timeout: 60_000 });
   await expect(page.locator(".cm-content")).toContainText("renderMain");
+});
+
+test("on a phone a long scene does not push the rest of the page away", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/play/?scene=26-event-horizon");
+  await expect(page.locator(".cm-content")).toContainText("Event Horizon", { timeout: 60_000 });
+  const editor = await page.getByRole("region", { name: "Editor" }).boundingBox();
+  expect(editor?.height ?? Infinity, "the editor scrolls inside itself").toBeLessThan(844);
 });

@@ -19,6 +19,7 @@ export default async function GuidePage() {
       icon={GuideIcon}
       title="Running a show with Strobe."
       lede="From unzipping the release to a venue machine that runs a show unattended."
+      file="docs/USER_GUIDE.md"
       source={linkRepoFile(
         "This page is `docs/USER_GUIDE.md`, rendered at build time. Fixes to it are fixes to that file.",
         "docs/USER_GUIDE.md",

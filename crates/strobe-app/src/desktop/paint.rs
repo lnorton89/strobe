@@ -780,6 +780,10 @@ struct Encoder {
     sent: HashSet<u64>,
     /// The last shapes sent, which the next frame's are sent against.
     last_shapes: Vec<Item>,
+    /// Where the last frame sent had its control rows. The rows can change
+    /// under the same drawing: a scene's controls are published a moment
+    /// after they are drawn, under a new bank (D1160).
+    last_layout: ControlLayout,
     last_sent: Option<Instant>,
     /// This frame's preview texture (D878).
     preview: Option<u64>,
@@ -920,6 +924,7 @@ impl Encoder {
             && head.frees.is_empty()
             && textures.is_empty()
             && !cursor_moved
+            && self.last_layout == job.layout
         {
             if self
                 .last_sent
@@ -931,6 +936,7 @@ impl Encoder {
             return vec![(head, ControlLayout::default())];
         }
         self.last_shapes = pieces;
+        self.last_layout.clone_from(&job.layout);
         self.last_sent = Some(Instant::now());
         // Textures go first, as many to a frame as fit the budget; the
         // last frame carries the shapes that use them.
@@ -2789,5 +2795,39 @@ mod tests {
         locked(&worker.shared.0).failed = true;
         assert!(worker.take_failed(), "a failed encode is noticed once");
         assert!(!worker.take_failed(), "and then not again");
+    }
+
+    #[test]
+    fn rows_that_change_under_the_same_drawing_are_sent() -> Result<()> {
+        let ctx = egui::Context::default();
+        let first = pass(&ctx, "Same");
+        let again = pass(&ctx, "Same");
+        let mut encoder = Encoder::default();
+        let _ = encoder.frames(job(&ctx, &first, 1, true));
+        let _ = encoder.frames(job(&ctx, &again, 1, false));
+        assert!(
+            encoder.frames(job(&ctx, &again, 1, false)).is_empty(),
+            "nothing changed"
+        );
+        let layout = ControlLayout {
+            screen: [400.0, 300.0],
+            rows: vec![strobe_remote::desktop::ControlRow {
+                bank: 2,
+                index: 0,
+                rect: [0.1, 0.1, 0.5, 0.1],
+                touch: false,
+            }],
+        };
+        let mut moved = job(&ctx, &again, 1, false);
+        moved.layout = layout.clone();
+        let sent = encoder.frames(moved);
+        let (_, carried) = sent
+            .last()
+            .ok_or_else(|| anyhow::anyhow!("the new rows went nowhere"))?;
+        assert_eq!(*carried, layout, "with a frame to carry them");
+        let mut same = job(&ctx, &again, 1, false);
+        same.layout = layout;
+        assert!(encoder.frames(same).is_empty(), "and only once");
+        Ok(())
     }
 }

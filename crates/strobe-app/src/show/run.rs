@@ -59,16 +59,18 @@ use super::view::{self, CueRow};
 use super::watch::{self, Watch};
 use crate::audio::AudioInput;
 use crate::library::Library;
+use crate::prerender::{Stamp, stamp};
 use crate::session::{PendingSession, SceneClock, Session};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use strobe_audio::events::{Event, EventDetector};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::gl::Gl;
 use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse};
 use strobe_playlist::{
-    AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, DurationSpec, Length,
-    Placement, Playlist, PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline,
-    TimelineConfig, TransitionKind,
+    AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, Placement, Playlist,
+    PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline, TimelineConfig,
+    TransitionKind,
 };
 
 /// Whether `new` has the same look as `old`, the cue that was live before a
@@ -84,6 +86,11 @@ fn same_cue(old: &ResolvedCue, new: &ResolvedCue) -> bool {
 
 /// The longest real-time step one frame gives the playlist clock (D300).
 pub const MAX_WALL_STEP: f32 = 1.0;
+
+/// The longest a frame may take before the show has missed time rather than
+/// had a slow frame: a laptop that slept, an output minimised (D1165). A
+/// compile or a window drag is well under it.
+pub const MISSED_AFTER: f32 = 30.0;
 
 /// The size a parked scene's targets are cut down to.
 pub const PARKED: [i32; 2] = [1, 1];
@@ -162,8 +169,9 @@ pub enum Phase {
 pub struct StepReport {
     /// The scene's name.
     pub scene: String,
-    /// Its library entry, when it is one.
-    pub library_index: Option<usize>,
+    /// Its folder, by which the app finds its library entry: a rescan while
+    /// it compiled can have moved the row (D1165).
+    pub dir: Option<PathBuf>,
     /// Why it failed, in one line, if it did.
     pub failure: Option<String>,
 }
@@ -445,6 +453,10 @@ const SERIAL_IN_FLIGHT: usize = 1;
 struct Custom {
     path: PathBuf,
     handle: Option<usize>,
+    /// Keeps the compositor's program for `handle` while the show wants it.
+    lease: Option<strobe_gfx::CustomLease>,
+    /// The file as it was when it was read.
+    seen: Option<watch::Stamp>,
     done: bool,
     /// With the link helper (G-15, D996), the transition while it builds.
     pending: Option<strobe_gfx::PendingCustom>,
@@ -494,8 +506,12 @@ pub struct Show {
     /// The cue that was live when the playlist was replaced, so the restore
     /// can leave the live scene alone if the save did not change that cue.
     carried: Option<ResolvedCue>,
-    /// How long that cue is written to be and the length it drew (D1141).
-    drawn: Option<(DurationSpec, Length)>,
+    /// The frame loop stood still long enough that an anchored show has to
+    /// look at the wall clock again (D1165).
+    missed: bool,
+    /// The folder of each scene that failed to compile, as it was then, so an
+    /// edit tries it again once it has changed (D1165).
+    failed_at: HashMap<SceneRef, Option<Stamp>>,
     /// The point to restore is from an earlier version of this playlist.
     lenient: bool,
     /// The playlist was replaced after it had ended, so the new version
@@ -597,7 +613,8 @@ impl Show {
             waiting: None,
             resume_in: resume,
             carried: None,
-            drawn: None,
+            missed: false,
+            failed_at: HashMap::new(),
             lenient: false,
             stay_ended: false,
             ended_at: None,
@@ -629,6 +646,19 @@ impl Show {
         let mut cache = SceneCache::new(scenes);
         if let Some(old) = old {
             cache.adopt_from(old);
+        }
+        // A failure is not for good: a scene mended since, or a folder that
+        // is there now, is compiled again (D1165). One that has not changed
+        // is not, so an edit does not pay for every broken scene.
+        for slot in 0..cache.len() {
+            if let Some(scene) = cache.scene(slot).cloned()
+                && cache.failure(&scene).is_some()
+                && let Ok(found) = resolve::scene_dir(library, &self.base, &scene)
+                && self.failed_at.get(&scene) != Some(&stamp(&found.dir))
+            {
+                self.failed_at.remove(&scene);
+                cache.retry(slot);
+            }
         }
         self.resolved = (0..cache.len())
             .map(|slot| match cache.scene(slot) {
@@ -692,16 +722,24 @@ impl Show {
                 customs.push(Custom {
                     path: path.clone(),
                     handle: None,
+                    lease: None,
+                    seen: None,
                     done: false,
                     pending: None,
                 });
             }
         }
-        // Custom transitions already compiled for this compositor stay.
+        // Custom transitions already compiled for this compositor stay, unless
+        // the file was written since: a mended one is tried again (D1165).
         for custom in &mut customs {
-            if let Some(previous) = self.customs.iter().find(|c| c.path == custom.path) {
+            if let Some(previous) = self.customs.iter().find(|c| c.path == custom.path)
+                && previous.done
+                && previous.seen == watch::stamp(&self.base.join(&custom.path))
+            {
                 custom.handle = previous.handle;
-                custom.done = previous.done;
+                custom.lease.clone_from(&previous.lease);
+                custom.seen = previous.seen;
+                custom.done = true;
             }
         }
         self.customs = customs;
@@ -1016,7 +1054,38 @@ impl Show {
             return None;
         }
         let Some(at) = self.in_flight.iter().position(|f| f.pending.ready(env.gl)) else {
-            return Some(Step::Waiting);
+            // One the driver never finishes would keep the show from
+            // starting for good: its cues are passed over instead (D1164).
+            let late = self
+                .in_flight
+                .iter_mut()
+                .position(|f| f.pending.overdue(env.gl));
+            let Some(at) = late else {
+                return Some(Step::Waiting);
+            };
+            let InFlight {
+                scene,
+                found,
+                started,
+                pending,
+            } = self.in_flight.remove(at);
+            drop(pending);
+            let slot = self.cache.slot_of(&scene)?;
+            let error = crate::session::LoadError::Player(strobe_gfx::PlayerError::Deferred(
+                strobe_gfx::helper::TIMED_OUT.to_string(),
+            ));
+            log::warn!(
+                "playlist: {} is passed over: {error}, and the driver does not say it will finish",
+                found.name
+            );
+            return Some(Step::Finished(self.settle(
+                slot,
+                scene,
+                found,
+                started,
+                Err(error),
+                env,
+            )));
         };
         let InFlight {
             scene,
@@ -1069,7 +1138,7 @@ impl Show {
         let Some(Ok(found)) = self.resolved.get(slot).cloned() else {
             return Some(Step::Finished(StepReport {
                 scene: "?".to_string(),
-                library_index: None,
+                dir: None,
                 failure: Some("unresolved".to_string()),
             }));
         };
@@ -1109,7 +1178,7 @@ impl Show {
         let (Some(scene), Some(Ok(found))) = (scene, resolved) else {
             return StepReport {
                 scene: "?".to_string(),
-                library_index: None,
+                dir: None,
                 failure: Some("unresolved".to_string()),
             };
         };
@@ -1157,13 +1226,14 @@ impl Show {
             Err(error) => {
                 let summary = error.to_string();
                 self.cache.fill(slot, Err(summary.clone()));
+                self.failed_at.insert(scene.clone(), stamp(&found.dir));
                 self.note_unplayable(&scene, &summary);
                 Some(summary)
             }
         };
         StepReport {
             scene: found.name,
-            library_index: found.library_index,
+            dir: Some(found.dir),
             failure: failure_text,
         }
     }
@@ -1191,7 +1261,7 @@ impl Show {
         let Some(custom) = self.customs.get(position) else {
             return Step::Finished(StepReport {
                 scene: "?".to_string(),
-                library_index: None,
+                dir: None,
                 failure: None,
             });
         };
@@ -1218,31 +1288,38 @@ impl Show {
                 .compositor
                 .finish_custom(pending)
                 .map_err(|e| format!("{}: {e}", full.display())),
-            None => match std::fs::read_to_string(&full) {
-                Err(e) => Err(format!("{}: {e}", full.display())),
-                Ok(source) => {
-                    let handed = if env.gl.has_link_helper() {
-                        env.compositor.start_custom(&source)
-                    } else {
-                        None
-                    };
-                    if let Some(pending) = handed {
-                        if let Some(custom) = self.customs.get_mut(position) {
-                            custom.pending = Some(pending);
-                        }
-                        return Step::Waiting;
-                    }
-                    env.compositor
-                        .add_custom(&source)
-                        .map_err(|e| format!("{}: {e}", full.display()))
+            None => {
+                let seen = watch::stamp(&full);
+                if let Some(custom) = self.customs.get_mut(position) {
+                    custom.seen = seen;
                 }
-            },
+                match std::fs::read_to_string(&full) {
+                    Err(e) => Err(format!("{}: {e}", full.display())),
+                    Ok(source) => {
+                        let handed = if env.gl.has_link_helper() {
+                            env.compositor.start_custom(&source)
+                        } else {
+                            None
+                        };
+                        if let Some(pending) = handed {
+                            if let Some(custom) = self.customs.get_mut(position) {
+                                custom.pending = Some(pending);
+                            }
+                            return Step::Waiting;
+                        }
+                        env.compositor
+                            .add_custom(&source)
+                            .map_err(|e| format!("{}: {e}", full.display()))
+                    }
+                }
+            }
         };
         let label = format!("transition {}", path.display());
         let failure_text = match result {
             Ok(handle) => {
                 if let Some(custom) = self.customs.get_mut(position) {
                     custom.handle = Some(handle);
+                    custom.lease = env.compositor.lease(handle);
                     custom.done = true;
                 }
                 None
@@ -1262,7 +1339,7 @@ impl Show {
         };
         Step::Finished(StepReport {
             scene: label,
-            library_index: None,
+            dir: None,
             failure: failure_text,
         })
     }
@@ -1288,16 +1365,6 @@ impl Show {
         // is now, not at the fallback tempo (D1141).
         self.clock
             .hear(&beat_now(&self.reader, env.audio, self.show_time.seconds()));
-        if let Some((written, length)) = self.drawn.take()
-            && let Some(point) = resume.as_ref()
-            && self
-                .clock
-                .authored(point.section, point.cue)
-                .and_then(|index| self.clock.timeline().cues().get(index))
-                .is_some_and(|cue| cue.resolved.duration == written)
-        {
-            self.clock.keep_length(length);
-        }
         let outcome = start::plan(
             &mut self.clock,
             resume.as_ref(),
@@ -1354,6 +1421,18 @@ impl Show {
                         view::clock(seconds)
                     ),
                 });
+            }
+            // The cue that played is gone and it was the last. An edit leaves
+            // its picture up; after a lost context there is none, so the cue
+            // before it is put up, at its end (D1165).
+            Start::Ended => {
+                log::info!("playlist: the cue that was playing is gone and none follows it");
+                if env.active.is_none()
+                    && let Some(last) = self.clock.last_point()
+                    && let Err(why) = self.clock.restore_lenient(&last)
+                {
+                    log::warn!("playlist: nothing to leave on the output: {why}");
+                }
             }
             Start::Finished => {
                 self.notice = Some(Notice {
@@ -1435,7 +1514,6 @@ impl Show {
         let rescheduled = playlist.anchor.is_some() && playlist.anchor != self.playlist.anchor;
         if let Some(live) = self.clock.current_cue() {
             self.carried = Some(live.resolved.clone());
-            self.drawn = Some((live.resolved.duration.clone(), self.clock.length()));
         }
         // Scenes in flight go back to the cache so they can be kept.
         if let Some(out) = self.outgoing.take() {
@@ -1489,7 +1567,10 @@ impl Show {
         if self.phase != Phase::Ready {
             return report;
         }
-        let wall = if wall_dt.is_finite() && wall_dt > 0.0 {
+        // What was compiled between two frames is not this show's: another
+        // playlist behind it, a scene being staged (D1165).
+        self.compiles_baseline = env.gl.shader_compiles();
+        let mut wall = if wall_dt.is_finite() && wall_dt > 0.0 {
             wall_dt.min(MAX_WALL_STEP)
         } else {
             dt
@@ -1502,6 +1583,9 @@ impl Show {
         let [whole, bass] = frame.energy;
         // Before the anchor starts a cue whose length may be in bars.
         self.clock.hear(&beat);
+        if self.catch_up(env) {
+            wall = 0.0;
+        }
         if !self.pace_anchor(env) {
             self.clock.tick(f64::from(wall), &beat);
             self.hear(wall, whole, bass);
@@ -1554,6 +1638,52 @@ impl Show {
             report.notice = self.notice.take();
         }
         report
+    }
+
+    /// Hears how long the last frame took in real time, playing or not: one
+    /// longer than [`MISSED_AFTER`] is time the show did not see. A context
+    /// is often lost over a sleep, so this is heard while it reloads too.
+    pub fn note_gap(&mut self, wall_dt: f32) {
+        if wall_dt >= MISSED_AFTER && self.clock.timeline().anchor().is_some() {
+            log::info!("playlist: {wall_dt:.0} s went by without a frame");
+            self.missed = true;
+        }
+    }
+
+    /// Puts an anchored show that missed time back on its schedule. Returns
+    /// whether it moved. A show with no anchor carries on where it was; so
+    /// does a held one, since hold keeps the cue on until it is released, and
+    /// one that has ended stays ended (D1165).
+    fn catch_up(&mut self, env: &Env<'_>) -> bool {
+        if !std::mem::take(&mut self.missed) || self.waiting.is_some() || self.clock.is_held() {
+            return false;
+        }
+        let Some(placement) = self.clock.catch_up(f64::from(env.date[3])) else {
+            return false;
+        };
+        log::info!("playlist: back on schedule after a gap ({placement:?})");
+        let text = match placement {
+            Placement::Waiting {
+                seconds_until_start,
+            } => {
+                self.waiting = Some(seconds_until_start);
+                format!(
+                    "Waiting for the anchor: the show starts in {}.",
+                    view::clock(seconds_until_start)
+                )
+            }
+            Placement::Playing { index, .. } => {
+                format!("The show is back on schedule, at cue {}.", index + 1)
+            }
+            Placement::Finished { .. } => {
+                "By its schedule the show has finished for today.".to_string()
+            }
+        };
+        self.notice = Some(Notice {
+            warning: false,
+            text,
+        });
+        true
     }
 
     /// Says so when cue `index` can end only on an audio event and there is
@@ -1995,9 +2125,14 @@ impl Show {
         }
         let mut session = self.cache.take(scene)?;
         if let Err(error) = session.player.restart() {
-            log::warn!(
-                "playlist: could not clear {}'s passes: {error}",
-                session.name
+            failure::report(
+                Failure::new(Subsystem::Playlist, "restart")
+                    .scene(&session.name)
+                    .message(&error)
+                    .action(
+                        "the scene is tried again as its cue starts; if it stays black, lower \
+                         the render scale or unload other scenes",
+                    ),
             );
         }
         session.restart_script(env.audio, env.start_time);

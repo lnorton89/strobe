@@ -77,11 +77,12 @@ use crate::bridge::Remote;
 use crate::clients::Clients;
 use crate::pairing::{Pairing, Request};
 use crate::trust::{Limiter, TrustSecret};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 
 /// The default port. One above the Shadertoy listener's 47811.
 pub const DEFAULT_PORT: u16 = 47812;
@@ -265,7 +266,7 @@ struct Conn {
     id: u64,
     peer: SocketAddr,
     /// A handle to the same socket, to shut it down from outside.
-    stream: TcpStream,
+    stream: TimedStream,
     client_id: Option<String>,
     /// Set by a revoke: the connection closes on its next tick.
     revoked: bool,
@@ -748,7 +749,7 @@ impl Drop for Server {
 /// spinning.
 fn accept_loop(socket: &TcpListener, shared: &Arc<Shared>) {
     while !shared.stopping() {
-        let mut stream = match socket.accept() {
+        let stream = match socket.accept() {
             Ok((stream, _)) => stream,
             Err(error) => {
                 if error.kind() != std::io::ErrorKind::WouldBlock {
@@ -763,6 +764,7 @@ fn accept_loop(socket: &TcpListener, shared: &Arc<Shared>) {
         if stream.set_nonblocking(false).is_err() {
             continue;
         }
+        let mut stream = TimedStream::from(stream);
         let Ok(peer) = stream.peer_addr() else {
             continue;
         };
@@ -777,7 +779,7 @@ fn accept_loop(socket: &TcpListener, shared: &Arc<Shared>) {
         // A connection the timeouts cannot be set on could hold its thread
         // forever on a slow or silent peer: it is not served.
         let timeouts = stream
-            .set_read_timeout(Some(limits.tick))
+            .set_wait(Some(limits.tick))
             .and_then(|()| stream.set_write_timeout(Some(limits.write_timeout)));
         if let Err(error) = timeouts {
             log::warn!("remote: dropped a connection from {peer}: no timeouts ({error})");
@@ -884,7 +886,7 @@ mod tests {
         let phone = IpAddr::from([192, 168, 1, 50]);
         let mut open = Vec::new();
         for n in 0..8_u8 {
-            let stream = TcpStream::connect(listener.local_addr()?)?;
+            let stream = std::net::TcpStream::connect(listener.local_addr()?)?;
             open.push(listener.accept()?);
             let paired = n < 2;
             let ip = if paired {
@@ -895,7 +897,7 @@ mod tests {
             lock(&server.shared.conns).push(Conn {
                 id: 1_000 + u64::from(n),
                 peer: SocketAddr::new(ip, 40_000),
-                stream,
+                stream: stream.into(),
                 client_id: paired.then(|| "c00000001".to_string()),
                 revoked: false,
                 evicted: false,

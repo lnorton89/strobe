@@ -3,9 +3,10 @@
   "IMAGE_PATH": "thumbnail.png",
   "CREDIT": "Strobe",
   "LICENSE": "MIT",
-  "DESCRIPTION": "Made for VR's immersive mode (D761): you float in a cloud of drifting motes of light, close enough to reach for, in front of a ringed gas giant, a domain-warped nebula and the stars. The motes are found by stepping the eye's ray through a grid of cells, so each one sits at its true depth in each eye. The nebula is drawn at half resolution; mote_quality trades the farthest motes for speed on a slow GPU. The bass breathes the nebula, the highs spark the motes, hits flare the star. Every control can be changed from the VR controllers (D762). On a screen it plays through Strobe's forward camera, drifting slowly round.",
+  "DESCRIPTION": "Made for VR's immersive mode (D761): you float in a cloud of drifting motes of light, close enough to reach for, in front of a ringed gas giant, a domain-warped nebula and the stars. The motes are found by stepping the eye's ray through a grid of cells, so each one sits at its true depth in each eye. The nebula is drawn at a third of the resolution; mote_quality trades the farthest motes for speed on a slow GPU. The bass breathes the nebula, the highs spark the motes, hits flare the star. Every control can be changed from the VR controllers (D762). On a screen it plays through Strobe's forward camera, drifting slowly round.",
   "PASSES": [
-    { "TARGET": "nebulaBuf", "WIDTH": "$WIDTH/2", "HEIGHT": "$HEIGHT/2", "FLOAT": true }
+    { "TARGET": "nebulaBuf", "WIDTH": "$WIDTH/3", "HEIGHT": "$HEIGHT/3", "FLOAT": true },
+    { "TARGET": "moteBuf", "WIDTH": "$WIDTH/2", "HEIGHT": "$HEIGHT/2", "FLOAT": true, "FULL_PRECISION": true, "FILTER": "nearest", "WRAP": "clamp" }
   ],
   "CONTROLS": [
     { "NAME": "drift", "TYPE": "slider smooth", "MIN": 0.0, "MAX": 3.0, "DEFAULT": 1.0, "PARAMS": 0.05, "UI_GROUP": "motion" },

@@ -161,9 +161,9 @@ ahead, is in the [README](../README.md#strobe-and-synesthesia).
 
 *Twelve of the 29 scenes, rendered by `strobe-bench` at 1920x1080 on an AMD RX 580 through native OpenGL 3.3, including three of the VR scenes.*
 
-![The scene library](images/contact-sheet.png)
+![All 29 scenes of the library, in order](images/contact-sheet.jpg)
 
-*Rendered by `strobe-bench`, here in a hidden window on the GTX 1080 Ti; on
+*All 29, rendered by `strobe-bench`, here in a hidden window on the RX 580; on
 Linux it renders headless. Timings for llvmpipe, the T480, the GTX 1080 Ti
 and the RX 580 are in [`docs/BENCHMARKS.md`](BENCHMARKS.md).*
 
