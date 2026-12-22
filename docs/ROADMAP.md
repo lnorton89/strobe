@@ -141,6 +141,14 @@ which backend proved a claim.
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
 - **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1123, #348 to #354, #358).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). The two cold gaps of about 50 ms that were left are closed by #354 (D1123): a scene's source text is built once and on the read worker, its programs are looked up in the cache a few a frame, and the link helper hands back the binary it wrote; the worst gap is now 37.4 ms cold and 33.1 ms warm, with none over 100 ms, at the price of about 6 s more to prepare the library cold (51.5 s against 45.5 s; `hardware/T480.md`). Since D1131 a prepared scene's binaries are read on the read worker, and G-15 is Built: a T480 thumbnail-pass log is owed. R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
+- **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
+  files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
+  loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is
+  lost. `show-control.json`, `projectors.json` and `remote-clients.json` no longer fail on a
+  byte-order mark, the paired phones survive a key from a newer Strobe, a newer Strobe's
+  `ui.toml` keeps its version number through a save, and a second Strobe on the machine is no
+  longer told the first one died. The user guide says how to move `user-scenes` and presets to a
+  new version's folder, and what going back to v0.6.0 costs.
 - **A scene new to the machine no longer stops the show while the library is prepared
   (2026-12-22, D1178).** G-15: a driver may finish a program at its first draw, up to 1.4 s on
   an RX 580, 203 stalls on a first run. Behind a show that draw now waits: on ANGLE until the driver
