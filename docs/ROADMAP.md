@@ -164,6 +164,14 @@ which backend proved a claim.
   whose schedule has no place for now carries on after a sleep instead of standing still until
   its anchor; the audio delay is as long as set; a device that fails as soon as it opens is
   said to, and a lost one is named; a tapped tempo is not a new song (D1201).
+- **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
+  files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
+  loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is
+  lost. `show-control.json`, `projectors.json` and `remote-clients.json` no longer fail on a
+  byte-order mark, the paired phones survive a key from a newer Strobe, a newer Strobe's
+  `ui.toml` keeps its version number through a save, and a second Strobe on the machine is no
+  longer told the first one died. The user guide says how to move `user-scenes` and presets to a
+  new version's folder, and what going back to v0.6.0 costs.
 - **A scene new to the machine no longer stops the show while the library is prepared
   (2026-12-22, D1178).** G-15: a driver may finish a program at its first draw, up to 1.4 s on
   an RX 580, 203 stalls on a first run. Behind a show that draw now waits: on ANGLE until the driver

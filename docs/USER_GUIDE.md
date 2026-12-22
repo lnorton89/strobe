@@ -38,15 +38,52 @@ you build Strobe from source ([BUILDING.md](BUILDING.md), "Linux"; settings and 
 Direct3D 11. Strobe picks one by itself; see
 *Graphics* below.
 
+### Updating to a new version
+
+A release unzips into a folder named for its version, so a new one lands
+beside the old one, not over it. Two kinds of things are yours, and they are
+kept in different places:
+
+- **Settings** are in `%LOCALAPPDATA%\strobe` (see *When something goes
+  wrong*): the layout, favourites, MIDI and OSC mappings, macros, keys, the
+  senders, paired phones and the projectors. The new version reads them
+  where they are. Nothing to do.
+- **What you made in the program's folder** stays in the old folder until
+  you copy it:
+  - `user-scenes\`, beside `strobe.exe`: your own scenes and everything
+    imported from Shadertoy (`user-scenes\shadertoy-imports`). Copy the
+    whole folder beside the new `strobe.exe`.
+  - `scenes\<scene>\presets\`: the presets you saved on the scenes that
+    ship with Strobe. Copy each `presets` folder into the same scene's folder
+    in the new version.
+  - A shipped scene you edited in the Editor. The new version brings its own
+    copy of that scene; keep yours by copying its folder into `user-scenes`
+    under another name.
+
+  Until they are copied, those scenes and presets are missing from the
+  library, a playlist's cues on them say the scene was not found, and a fav
+  slot recalls its scene without its preset. Nothing is deleted: it is all
+  still in the old folder.
+
+Playlists are wherever you saved them and open as before. Close the old
+version before starting the new one: two Strobes share one settings folder,
+and the one that saves last wins.
+
+To go back, start the old version again. It keeps the settings it does not
+know for the newer one. Three things do not survive the trip back to
+v0.6.0: a playlist with a cue note does not open there (take the `note`
+out of the file), a show does not resume where it was, and phones may
+have to pair again.
+
 ## First run
 
 Strobe opens one window, the **control window**. The **output window**
 (what the projector shows) starts hidden, so nothing appears on a second
 screen until you ask.
 
-- The first scene of the library plays in the preview, and the scene you
-  last played is reopened on later launches. Strobe always opens on the
-  **Library** view.
+- Nothing plays on the very first start: the preview says *No scene
+  playing* until you click a scene's card. The scene you last played is
+  reopened on later launches. Strobe always opens on the **Library** view.
 - **Scenes are prerendered.** For the first several seconds after launch
   (and after the library is refreshed) Strobe compiles every scene in the
   background, one at a time, so playing a scene for the first time does
@@ -974,11 +1011,14 @@ Everything Strobe writes lives in `%LOCALAPPDATA%\strobe`:
 |---|---|
 | `logs\` | A log per session, newest last. |
 | `crashes\` | A report (`.txt`) and a minidump (`.dmp`) per crash. |
-| `ui.toml` | Window and pane layout, theme, density, favourites. |
+| `ui.toml` | Window and pane layout, theme, density, favourites, and what Settings keeps: scene folders, fades, senders, audio, VR. |
 | `show-control.json` | MIDI and OSC settings, mappings, macros, keys. |
 | `remote-clients.json` | Phones paired with the remote (no usable keys: only their fingerprints). Deleting it un-pairs every phone. |
 | `projectors.json` | Settings > Projectors: the projectors and the projector page. |
 | `resume.toml` | Where a playlist was, so it resumes after a close. |
+| `resume-controls.toml` | The controls of the scene that was playing then, put back with it. |
+| `run-marker.txt`, `run-marker.lock` | There while Strobe runs: how the next start knows the last one did not close properly. |
+| `*.bak` | The original of a settings file that could not be read in full, kept before Strobe wrote over it. |
 | `diagnose.txt` | The last `--diagnose` report. |
 | `diagnose.previous.txt` | The one before it. |
 | `backups\` | The Editor's copies of files before it saved over them. |
