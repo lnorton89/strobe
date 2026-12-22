@@ -790,6 +790,13 @@ impl Remote {
         if let Some(hub) = &self.hub {
             hub.set_midi(&self.midi);
         }
+        // Its faders are not heard while it is off, and can be anywhere when
+        // it is back: each picks its control up again, as after a replug.
+        // The worker closes a device switched off without saying it was
+        // lost (D1191).
+        if !enabled {
+            self.engine.device_lost(key);
+        }
     }
 
     /// Looks at the MIDI ports again now.
@@ -1105,6 +1112,34 @@ mod tests {
             .any(|mapping| mapping.runtime.pickup.engaged());
         std::fs::remove_dir_all(&dir)?;
         assert!(!driving, "unplugged, it no longer is");
+        Ok(())
+    }
+
+    #[test]
+    fn a_device_switched_off_leaves_its_faders_to_pick_their_controls_up_again() -> Result<()> {
+        use strobe_io::Takeover;
+        let dir = dir("off-device")?;
+        let mut remote = Remote::new(&dir, &quiet(), Instant::now());
+        let mut mapping = strobe_io::Mapping::new(
+            strobe_io::Source::MidiCc {
+                device: Some("pads".to_string()),
+                channel: 1,
+                controller: 7,
+            },
+            strobe_io::Target::control("speed"),
+        );
+        mapping.runtime.pickup.filter(Takeover::Pickup, 0.1, 0.1);
+        remote.engine.mappings.push(mapping);
+        remote.set_device_enabled("pads", false);
+        // Moved to 0.9 while it was off, and switched on again.
+        remote.set_device_enabled("pads", true);
+        let jumped = remote
+            .engine
+            .mappings
+            .first_mut()
+            .and_then(|mapping| mapping.runtime.pickup.filter(Takeover::Pickup, 0.9, 0.1));
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(jumped, None, "the control does not jump to the fader");
         Ok(())
     }
 
