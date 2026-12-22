@@ -3083,6 +3083,37 @@ fn a_relative_pass_past_the_texture_limit_is_clamped_to_it() -> Result<()> {
 }
 
 #[test]
+fn a_global_array_reads_the_globals_it_is_made_from() -> Result<()> {
+    // A global with an initializer is assigned at the top of `main` (D293),
+    // and an array stays where it is, so the array was made from globals that
+    // had no value yet: zeros on Mesa, whatever was there elsewhere.
+    let shader = r#"
+        float base = 0.25;
+        float twice = base * 2.0;
+        float steps[3] = float[3](base, twice, twice * 2.0);
+        float across = _uv.x;
+        vec4 renderMain() { return vec4(steps[0], steps[1], steps[2] * step(0.0, across), 1.0); }"#;
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let caps = Caps::from_info(gl.info());
+    let scene = folder("{}", shader)?;
+    let controls = ControlBank::new(scene.def.controls.clone())?;
+    let mut player = ScenePlayer::new(gl, &caps, &scene, [4, 4], Options::default())?;
+    render_frame(&mut player, &controls, 0);
+    let pixels = player.read_output();
+    let px = pixels.get(..3).unwrap_or_default();
+    assert!(
+        px.iter()
+            .zip([64, 128, 255])
+            .all(|(a, e)| a.abs_diff(e) <= 1),
+        "a quarter, a half and one, got {px:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn only_the_samplers_a_pass_reads_take_texture_units() -> Result<()> {
     // Units were reserved for every declared image, read or not, so with
     // enough images the one read got a unit past the driver's last, and its

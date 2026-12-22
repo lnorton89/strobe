@@ -589,7 +589,9 @@ pub fn rename(scene_dir: &Path, from: &str, to: &str) -> Result<PathBuf, PresetE
     let old = find_name(&names, from)
         .cloned()
         .ok_or_else(|| PresetError::Missing(from.to_string()))?;
-    if !old.eq_ignore_ascii_case(to) && find_name(&names, to).is_some() {
+    // The preset being renamed may itself answer for the new name, which a
+    // lookup reads with `_` as a space.
+    if !old.eq_ignore_ascii_case(to) && find_name(&names, to).is_some_and(|taken| *taken != old) {
         return Err(PresetError::Exists(to.to_string()));
     }
     let mut preset = load(scene_dir, &old)?;
@@ -1299,6 +1301,32 @@ mod tests {
         assert!(favs.get(0).is_none(), "cleared");
         let text = serde_json::to_string(&favs)?;
         assert_eq!(serde_json::from_str::<FavSlots>(&text)?, favs, "round trip");
+        Ok(())
+    }
+
+    #[test]
+    fn a_preset_can_be_renamed_between_a_space_and_an_underscore() -> Result<()> {
+        // A lookup reads `_` as a space, so the preset itself answered for
+        // the new name and the rename was refused as a duplicate.
+        let dir = std::env::temp_dir().join(format!("strobe-preset-under-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let preset = Preset {
+            name: "Slow Burn".to_string(),
+            ..Preset::default()
+        };
+        save(&dir, &preset)?;
+        rename(&dir, "Slow Burn", "Slow_Burn")?;
+        assert_eq!(list(&dir), ["Slow_Burn"], "renamed, not copied or refused");
+        // Another preset that has the name is still never replaced.
+        save(&dir, &preset)?;
+        assert!(
+            matches!(
+                rename(&dir, "Slow Burn", "slow_burn"),
+                Err(PresetError::Exists(_))
+            ),
+            "taken by the other"
+        );
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }
