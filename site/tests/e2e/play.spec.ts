@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./policy";
 
 /*
  * The /play smoke test (D552): the engine CI built from crates/strobe-web

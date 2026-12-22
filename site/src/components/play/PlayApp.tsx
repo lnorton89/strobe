@@ -75,7 +75,13 @@ import {
   undoGenerate,
   usesIncludes,
 } from "@/lib/play/generate";
-import type { ConsoleLine, ControlInfo, FromWorker, ToWorker } from "@/lib/play/script-protocol";
+import {
+  type ConsoleLine,
+  type ControlInfo,
+  type FromWorker,
+  type ToWorker,
+  readFromWorker,
+} from "@/lib/play/script-protocol";
 
 const FromImagePanel = lazy(() => import("@/components/play/FromImagePanel"));
 
@@ -90,6 +96,9 @@ const COMPILING_KEY = "strobe.play.compiling";
 const LOSS_WINDOW_MS = 10_000;
 const RECOMPILE_MS = 450;
 const SCRIPT_DEADLINE_MS = 1000;
+/** What a script that posts to the page itself is told (D1169). */
+const NOT_ITS_HOST =
+  "script.js: it sent the page a message only Strobe's script host may send; the script is stopped until the next compile";
 const MAX_CONSOLE = 200;
 /** The textureFinalPass picture: 64x36 RGB, as the engine reads it back. */
 const FINAL_PASS_BYTES = 64 * 36 * 3;
@@ -369,14 +378,15 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
       const source = next.files["script.js"];
       if (source !== undefined) {
         script = startScriptWorker();
-        const loaded = await new Promise<Extract<FromWorker, { type: "loaded" }> | null>(
+        const loaded = await new Promise<Extract<FromWorker, { type: "loaded" }> | "bad" | null>(
           (resolve) => {
             const timer = window.setTimeout(() => resolve(null), SCRIPT_DEADLINE_MS * 2);
             script?.addEventListener(
               "message",
-              (event: MessageEvent<FromWorker>) => {
+              (event: MessageEvent<unknown>) => {
                 window.clearTimeout(timer);
-                resolve(event.data.type === "loaded" ? event.data : null);
+                const data = readFromWorker(event.data);
+                resolve(data?.type === "loaded" ? data : "bad");
               },
               { once: true },
             );
@@ -390,10 +400,12 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
             script?.postMessage(message);
           },
         );
-        if (!loaded) {
+        if (loaded === null || loaded === "bad") {
           script.terminate();
           script = null;
-          setScriptError("script.js: setup() did not return; the script is stopped");
+          loadError.current =
+            loaded === "bad" ? NOT_ITS_HOST : "script.js: setup() did not return; the script is stopped";
+          setScriptError(loadError.current);
         } else {
           log(loaded.console);
           extras = loaded.uniforms;
@@ -433,9 +445,19 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
         readsFinal.current = made.readsFinalPass();
         setError(null);
         if (script) {
-          script.onmessage = (event: MessageEvent<FromWorker>) => {
-            const data = event.data;
-            if (data.type !== "frame" || !engine.current) return;
+          const host = script;
+          host.onmessage = (event: MessageEvent<unknown>) => {
+            if (worker.current !== host || !engine.current) return;
+            // One answer to each frame asked for, in the host's shape. The
+            // script can post here itself: anything else, or anything more,
+            // is it doing so, and a flood of answers would keep the deadline
+            // from ever passing (D1169).
+            const data = awaiting.current === null ? undefined : readFromWorker(event.data);
+            if (data?.type !== "frame") {
+              stopScript();
+              setScriptError(NOT_ITS_HOST);
+              return;
+            }
             awaiting.current = null;
             engine.current.setScriptUniforms(new Float32Array(data.uniforms));
             for (const write of data.writes) applyWrite(engine.current, write);

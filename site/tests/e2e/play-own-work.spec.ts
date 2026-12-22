@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./policy";
 
 /*
  * What the visitor did stays theirs (W-06): a reload brings back the scene
@@ -149,7 +149,7 @@ test("closing From image stops the model, and what it was writing never opens", 
       answer = go;
     });
     const content =
-      '```glsl\nvec4 renderMain() { return vec4(_uv, 0.5 + 0.5 * sin(TIME), 1.0); }\n```\n```json\n{ "TITLE": "The model\'s" }\n```';
+      "<scene_json>{ \"TITLE\": \"The model's\" }</scene_json><main_glsl>vec4 renderMain() { return vec4(_uv, 0.5 + 0.5 * sin(TIME), 1.0); }</main_glsl>";
     await route.fulfill({ json: { choices: [{ message: { content } }] }, headers: cors }).catch(() => undefined);
   });
   await page.goto("/play/");
