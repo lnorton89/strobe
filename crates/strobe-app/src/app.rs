@@ -482,6 +482,9 @@ struct Stack {
     /// The playlist being played, if one is loaded. Its parked scenes own GL
     /// objects, so it sits before the context in drop order (D151).
     show: Option<Show>,
+    /// A playlist compiling behind the one that is playing (U-17). Its scenes
+    /// are the context's too, so it sits before it and goes with it (D1142).
+    incoming: Option<Incoming>,
     /// The transition mixer, compiled once when the context opens (D154).
     compositor: Compositor,
     /// The staged deck's own mixer, for a fader over a running playlist
@@ -642,6 +645,7 @@ impl Stack {
             thumbnail: None,
             thumbnail_loading: None,
             show: None,
+            incoming: None,
             compositor,
             deck_mix: None,
             deck_over: false,
@@ -685,6 +689,7 @@ impl Stack {
             thumbnail,
             thumbnail_loading,
             show,
+            incoming,
             compositor,
             deck_mix,
             deck_over: _,
@@ -713,6 +718,7 @@ impl Stack {
         let show_finished = releasing.elapsed();
         if gfx.gl().is_lost() {
             drop(show);
+            drop(incoming);
             drop(hand_fade);
             drop(session);
             drop(preview);
@@ -732,6 +738,7 @@ impl Stack {
             ui.abandon();
         } else {
             drop(show);
+            drop(incoming);
             drop(hand_fade);
             drop(session);
             drop(preview);
@@ -1201,8 +1208,6 @@ struct Running {
     /// its controls: what a recovery puts back when it does not load the
     /// playing scene again (D1114). Kept through a recovery; used once.
     earlier: Option<UndoLoad>,
-    /// A playlist compiling behind the one that is playing (U-17).
-    incoming: Option<Incoming>,
     /// Controls to put back on the scene in this folder when it has
     /// loaded: the undo of a hand load.
     pending_restore: Option<(std::path::PathBuf, control_undo::Snapshot)>,
@@ -1303,6 +1308,17 @@ fn back_note(back: Option<&str>) -> String {
     back.map_or_else(String::new, |name| {
         format!(", so {name}, the scene before it, is on the output instead")
     })
+}
+
+/// Where the scene at `index` of `old` is in `new`: by its folder, since a
+/// rescan can move every row. `None` when it is not listed any more.
+fn same_entry(
+    old: &[crate::library::Entry],
+    index: Option<usize>,
+    new: &[crate::library::Entry],
+) -> Option<usize> {
+    let dir = &old.get(index?)?.dir;
+    new.iter().position(|entry| entry.dir == *dir)
 }
 
 /// Where the scene in `dir`, asked for at row `index`, is in `entries` now:
@@ -1651,7 +1667,6 @@ impl Running {
             pending_preset: None,
             undo_load: None,
             earlier: None,
-            incoming: None,
             pending_restore: None,
             resume_enabled: !cli.no_resume && cli.screenshot.is_none(),
             autosave: show::autosave::Timer::default(),
@@ -1952,6 +1967,9 @@ impl Running {
         // windows go.
         self.lan.stop_and_wait();
         drop(self.listener);
+        if let Some(show) = self.stack.show.as_ref() {
+            show::autosave::keep(show, self.playlist_ui.dirty);
+        }
         // Write the layout if a change is still waiting, off the UI thread.
         self.ui_state.finish();
         // Likewise the mappings and macros, and stop the MIDI and OSC workers.
@@ -2489,6 +2507,21 @@ impl Running {
         // fallback below would only load a second copy.
         let reload = self.stack.show.as_ref().map(Show::reload_spec);
         let reload_running = reload.is_some();
+        // What the operator did to the live scene since its cue started goes
+        // back on it, as it does after a crash (P-12, D1142).
+        let live_targets = self
+            .stack
+            .session
+            .as_ref()
+            .filter(|_| reload_running)
+            .map(|session| (session.name.clone(), session.control_targets()));
+        // A playlist opened over the one playing was compiling in the context
+        // that is gone: it starts over in the new one.
+        let staged = self
+            .stack
+            .incoming
+            .as_ref()
+            .map(|incoming| (incoming.path.clone(), incoming.show.playlist().clone()));
         let playlist_name = reload
             .as_ref()
             .map(|(_, playlist, _)| playlist.name.clone());
@@ -2747,7 +2780,7 @@ impl Running {
             pending_load: None,
             // Its programs died with the lost context.
             loading: None,
-            pending_targets: None,
+            pending_targets: live_targets,
             targets_due: 5.0,
             targets_sent: String::new(),
             last_cue: None,
@@ -2776,6 +2809,12 @@ impl Running {
             // The show's scenes died with the context: compile them again
             // and carry on from the cue that was playing.
             running.start_show(source, playlist, point);
+            if let Some(show) = running.stack.show.as_mut() {
+                show.carry_on();
+            }
+        }
+        if let Some((path, playlist)) = staged {
+            running.stage_playlist(&path, playlist);
         }
         if culprit || playing_out {
             // Nothing plays until someone picks a scene: a blank output is
@@ -3281,7 +3320,7 @@ impl Running {
             .show
             .as_ref()
             .is_some_and(|show| show.phase() == Phase::Compiling)
-            || self.incoming.is_some();
+            || self.stack.incoming.is_some();
         // The surface the scene frame keeps current: no extra switch, so no
         // wait for the output's swap (D216).
         let surface = if self.output_visible {
@@ -3985,6 +4024,12 @@ impl Running {
         }
     }
 
+    /// Tells a show that just took over whether the output is blacked out, so
+    /// its clock, and the position it saves, say so too (D1141).
+    fn show_blackout(&mut self) {
+        self.set_blackout(self.blackout);
+    }
+
     /// Ends a hand-load fade now: the outgoing scene is parked or let go.
     /// The context must be current.
     fn end_hand_fade(&mut self) {
@@ -4087,11 +4132,7 @@ impl Running {
         crate::deck::Situation {
             staged: self.stack.preview.is_some(),
             live: self.stack.session.is_some(),
-            show_waiting: self
-                .stack
-                .show
-                .as_ref()
-                .is_some_and(|show| show.phase() != Phase::Ready),
+            show_waiting: self.stack.show.as_ref().is_some_and(Show::waiting_to_begin),
             changing: self.stack.hand_fade.is_some() || self.loading.is_some(),
         }
     }
@@ -5105,13 +5146,16 @@ impl Running {
     }
 
     /// Puts `library` in place of the one listed, keeping what is known of
-    /// each scene and the playing mark by folder. The selection and the
-    /// preview are let go: their indices may now name other scenes.
+    /// each scene, the playing mark and the staged scene by folder. The
+    /// selection is let go: its index may now name another scene.
     fn replace_library(&mut self, library: Library) {
-        let playing_dir = self
-            .playing
-            .and_then(|index| self.library.entries.get(index))
-            .map(|entry| entry.dir.clone());
+        let playing = same_entry(&self.library.entries, self.playing, &library.entries);
+        let staged = same_entry(&self.library.entries, self.preview_index, &library.entries);
+        let asked = same_entry(
+            &self.library.entries,
+            self.pending_preview,
+            &library.entries,
+        );
         let old: Vec<(std::path::PathBuf, Health)> = self
             .library
             .entries
@@ -5131,9 +5175,16 @@ impl Running {
         self.library = library;
         self.library_rev += 1;
         self.ui_state.browser.picked.clear();
-        self.playing =
-            playing_dir.and_then(|old| self.library.entries.iter().position(|e| e.dir == old));
-        self.close_preview();
+        self.playing = playing;
+        self.pending_preview = asked;
+        // The staged scene may be on the output by now, over a playlist or
+        // half mixed in: a scene landing in the drop folder does not take it
+        // off (D1141).
+        if staged.is_some() {
+            self.preview_index = staged;
+        } else {
+            self.close_preview();
+        }
         self.ui_state.browser.selected = None;
         self.ui_state.synesthesia.note = self.synesthesia.note(
             self.ui_state.synesthesia.show,
@@ -5506,8 +5557,11 @@ impl Running {
         if let Some(session) = self.stack.session.as_mut() {
             // The first cue after a resume gets the controls the operator
             // had left (P-12), if it is the scene they were saved for.
+            // A show that started at its first cue instead is not that cue
+            // again, whatever its scene (D1142).
             if let Some((scene, targets)) = self.pending_targets.take()
                 && scene == session.name
+                && self.stack.show.as_ref().is_some_and(Show::resumed)
             {
                 session.restore_control_targets(&targets);
             }
@@ -5663,7 +5717,7 @@ impl Running {
         show.hold_start();
         let steps = show.progress().total;
         log::info!("playlist \"{name}\" staged behind the one playing: {steps} step(s) to compile");
-        self.incoming = Some(Incoming {
+        self.stack.incoming = Some(Incoming {
             show,
             path: path.to_path_buf(),
         });
@@ -5678,7 +5732,7 @@ impl Running {
     /// One compile step of the staged playlist, swapped in as the show for
     /// the duration so the ordinary step does the work.
     fn compile_incoming_step(&mut self) {
-        let Some(incoming) = self.incoming.take() else {
+        let Some(incoming) = self.stack.incoming.take() else {
             return;
         };
         let Incoming { show, path } = incoming;
@@ -5690,7 +5744,7 @@ impl Running {
         if show.compiled() {
             self.commit_incoming(show, &path);
         } else {
-            self.incoming = Some(Incoming { show, path });
+            self.stack.incoming = Some(Incoming { show, path });
         }
     }
 
@@ -5720,6 +5774,7 @@ impl Running {
             show.progress().total
         );
         self.stack.show = Some(show);
+        self.show_blackout();
         self.reset_show_state();
         // The playlist plays its own cues: a scene still loading by hand is
         // not wanted any more.
@@ -5730,8 +5785,11 @@ impl Running {
     /// playing.
     fn drop_show(&mut self) {
         // A playlist staged behind it was meant to replace it; it goes too.
-        self.incoming = None;
+        self.stack.incoming = None;
         if let Some(mut show) = self.stack.show.take() {
+            // Edits made in the last half minute are in no file yet: whatever
+            // ends the show, they are offered back with it (D1142).
+            show::autosave::keep(&show, self.playlist_ui.dirty);
             show.finish();
         }
         self.reset_show_state();
@@ -5767,7 +5825,7 @@ impl Running {
     /// no frame is blocked for more than one scene (D151), and where the
     /// driver compiles in the background, for none (D859).
     fn compile_show_step(&mut self) {
-        if self.incoming.is_some() {
+        if self.stack.incoming.is_some() {
             self.compile_incoming_step();
         }
         self.compile_current_show_step();
@@ -10912,6 +10970,30 @@ mod pending_entry_tests {
     }
 
     #[test]
+    fn the_staged_scene_is_followed_through_a_rescan_and_let_go_when_it_is_gone() {
+        // A scene landing in the drop folder lists the library again. The
+        // staged scene can be on the output then, over a playlist.
+        let before = [entry("a"), entry("b"), entry("c")];
+        let landed = [entry("a"), entry("aa"), entry("b"), entry("c")];
+        assert_eq!(
+            super::same_entry(&before, Some(1), &landed),
+            Some(2),
+            "the row it moved to"
+        );
+        let gone = [entry("a"), entry("c")];
+        assert_eq!(
+            super::same_entry(&before, Some(1), &gone),
+            None,
+            "a scene no longer listed has no row to commit from"
+        );
+        assert_eq!(
+            super::same_entry(&before, None, &landed),
+            None,
+            "nothing staged stays nothing"
+        );
+    }
+
+    #[test]
     fn a_background_load_survives_a_rescan_that_moved_its_scene() {
         // Clicked at row 1; an import landing meanwhile put a scene before it.
         let entries = [entry("a"), entry("aa-new"), entry("b")];
@@ -11075,6 +11157,7 @@ impl show::changeover::Host for Running {
         writer: Option<show::resume::ResumeWriter>,
     ) {
         self.run_show(|show, env| show.start_now(resume, writer, env));
+        self.show_blackout();
     }
 
     fn announce(&mut self, name: &str) {

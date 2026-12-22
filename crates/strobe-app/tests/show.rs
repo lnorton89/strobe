@@ -2451,3 +2451,258 @@ fn a_staged_playlist_is_swapped_in_by_commit_without_a_black_frame() -> Result<(
     }
     Ok(())
 }
+
+/// `show`'s playlist with a cue of `scene` added at the end, as the LIST pane
+/// does it.
+fn with_cue(show: &Show, scene: &str) -> Playlist {
+    let mut edited = show.playlist().clone();
+    if let Some(section) = edited.sections.last_mut() {
+        section
+            .cues
+            .push(cue_of(scene, 30.0, TransitionSpec::cut()));
+    }
+    edited
+}
+
+/// A two-colour library and a show of `scenes`, 30 s each, a few frames in.
+fn playing(tag: &str, rig: &mut Rig<'_>, scenes: &[&str]) -> Result<(TempLibrary, Show)> {
+    let library = library_of(
+        tag,
+        &[
+            ("red", "{}", RED_SHADER),
+            ("green", "{}", GREEN_SHADER),
+            ("tint", AMOUNT_JSON, AMOUNT_SHADER),
+        ],
+    )?;
+    let mut playlist = Playlist::new(tag);
+    let mut section = Section::new("all");
+    for scene in scenes {
+        section
+            .cues
+            .push(cue_of(scene, 30.0, TransitionSpec::cut()));
+    }
+    playlist.sections.push(section);
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.load(&mut show)?;
+    for _ in 0..10 {
+        rig.frame(&mut show);
+    }
+    Ok((library, show))
+}
+
+#[test]
+fn blackout_and_hold_switched_while_an_edit_compiles_stay_as_they_were_left() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    for black in [true, false] {
+        let (library, mut show) = playing("edit-black", &mut rig, &["red", "red"])?;
+        if !black {
+            show.command(Command::ToggleBlackout);
+            show.command(Command::Hold);
+        }
+        rig.frame(&mut show);
+        // The edit brings a scene to compile, which takes seconds on a real
+        // driver; the operator's hand is on the desk meanwhile.
+        let edited = with_cue(&show, "green");
+        show.replace_playlist(edited, &library.library);
+        assert_eq!(show.phase(), Phase::Compiling, "a scene to compile");
+        assert_eq!(
+            show.clock().is_blackout(),
+            !black,
+            "the output is as it was while it compiles"
+        );
+        show.command(Command::ToggleBlackout);
+        show.command(Command::Unhold);
+        rig.load(&mut show)?;
+        let report = show.frame(&mut rig.env(), DT, DT);
+        assert_eq!(
+            show.clock().is_blackout(),
+            black,
+            "blackout is what the operator made it"
+        );
+        assert_eq!(report.blackout, Some(black), "and the output is told so");
+        assert!(!show.clock().is_held(), "the released hold stays released");
+        show.finish();
+        rig.active = None;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scene_folder_gone_since_the_load_does_not_take_its_scene_off_an_edited_show() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let (library, mut show) = playing("edit-gone", &mut rig, &["red", "green"])?;
+    // The drive the scenes are on is pulled, and the library listed again.
+    let empty = Library {
+        dir: library.root.clone(),
+        folders: Vec::new(),
+        entries: Vec::new(),
+    };
+    let mut edited = show.playlist().clone();
+    if let Some(cue) = edited
+        .sections
+        .first_mut()
+        .and_then(|section| section.cues.last_mut())
+    {
+        cue.settings.duration = Some(DurationSpec::Seconds(45.0));
+    }
+    show.replace_playlist(edited, &empty);
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    assert_eq!(show.clock().current(), Some(0), "the live cue plays on");
+    let centre = live_centre(&rig)?;
+    assert!(centre[0] > 250, "still red: {centre:?}");
+    show.command(Command::Next);
+    rig.frame(&mut show);
+    assert_eq!(show.clock().current(), Some(1), "and the next one plays");
+    let centre = live_centre(&rig)?;
+    assert!(centre[1] > 250, "green, from memory: {centre:?}");
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn a_context_lost_after_the_show_ended_does_not_start_it_from_the_top() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let (library, mut show) = playing("ended-loss", &mut rig, &["red", "green"])?;
+    show.command(Command::Next);
+    show.command(Command::Next);
+    rig.frame(&mut show);
+    assert!(show.ended(), "over, green stays up");
+    // As the app does it: everything of the old context goes, and the show is
+    // made again from what it says about itself.
+    let (source, playlist, point) = show.reload_spec();
+    show.finish();
+    drop(show);
+    rig.active = None;
+    let mut again = Show::new(source, playlist, &library.library, point, None);
+    again.carry_on();
+    rig.load(&mut again)?;
+    for _ in 0..5 {
+        rig.frame(&mut again);
+    }
+    let centre = live_centre(&rig)?;
+    assert!(centre[1] > 250, "green is up again, not red: {centre:?}");
+    assert!(again.ended(), "and the show is still over");
+    again.finish();
+    Ok(())
+}
+
+#[test]
+fn a_second_context_loss_while_the_show_reloads_keeps_its_place_and_its_blackout() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let (library, mut show) = playing("second-loss", &mut rig, &["red", "green"])?;
+    show.command(Command::Next);
+    rig.frame(&mut show);
+    let (source, playlist, point) = show.reload_spec();
+    show.finish();
+    drop(show);
+    rig.active = None;
+    let mut first = Show::new(source, playlist, &library.library, point, None);
+    first.carry_on();
+    // Blacked out while it compiles, and the context goes again before it is
+    // done.
+    first.command(Command::ToggleBlackout);
+    let (source, playlist, point) = first.reload_spec();
+    drop(first);
+    let mut second = Show::new(source, playlist, &library.library, point, None);
+    second.carry_on();
+    rig.load(&mut second)?;
+    let report = second.frame(&mut rig.env(), DT, DT);
+    assert_eq!(second.clock().current(), Some(1), "on the cue it was on");
+    assert_eq!(report.blackout, Some(true), "and still dark");
+    second.finish();
+    Ok(())
+}
+
+#[test]
+fn a_cue_chosen_to_play_next_is_still_next_after_an_edit() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let (library, mut show) = playing("edit-queue", &mut rig, &["red", "tint", "red", "green"])?;
+    assert!(show.command(Command::PlayNext(3)), "green is next");
+    // The operator deletes the cue in between.
+    let at = strobe_app::show::edit::At { section: 0, cue: 1 };
+    let (edited, _) = strobe_app::show::edit::apply(
+        show.playlist(),
+        at,
+        &strobe_app::show::edit::CueEdit::Delete,
+    )
+    .map_err(|why| anyhow!("the delete was refused: {why}"))?;
+    show.replace_playlist(edited, &library.library);
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    let next = show.clock().queued_cue();
+    assert_eq!(
+        next.and_then(|index| show.cue_scene(index)),
+        Some("green"),
+        "still the chosen cue, where it is now"
+    );
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn deleting_a_cue_does_not_draw_another_length_for_the_random_cue_playing() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let (library, mut show) = playing("edit-random", &mut rig, &["red", "green", "tint"])?;
+    let mut random = show.playlist().clone();
+    if let Some(section) = random.sections.first_mut() {
+        for cue in &mut section.cues {
+            cue.settings.duration = Some(DurationSpec::Random {
+                min: Box::new(DurationSpec::Seconds(20.0)),
+                max: Box::new(DurationSpec::Seconds(400.0)),
+            });
+        }
+    }
+    show.replace_playlist(random, &library.library);
+    rig.load(&mut show)?;
+    show.command(Command::JumpTo(1));
+    rig.frame(&mut show);
+    let length = show.clock().cue_length();
+    let at = strobe_app::show::edit::At { section: 0, cue: 0 };
+    let (edited, _) = strobe_app::show::edit::apply(
+        show.playlist(),
+        at,
+        &strobe_app::show::edit::CueEdit::Delete,
+    )
+    .map_err(|why| anyhow!("the delete was refused: {why}"))?;
+    show.replace_playlist(edited, &library.library);
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    assert_eq!(show.clock().current(), Some(0), "green, now the first cue");
+    assert!(
+        (show.clock().cue_length() - length).abs() < 1e-9,
+        "as long as it was drawn: {length} then {}",
+        show.clock().cue_length()
+    );
+    // And a second edit carries the length it has, not what its new place
+    // would have drawn.
+    let again = with_cue(&show, "red");
+    show.replace_playlist(again, &library.library);
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    assert!(
+        (show.clock().cue_length() - length).abs() < 1e-9,
+        "nor after another edit: {length} then {}",
+        show.clock().cue_length()
+    );
+    show.finish();
+    Ok(())
+}

@@ -76,7 +76,7 @@ pub use model::{
 pub use resolve::{
     Origin, ResolvedCue, ResolvedPlaylist, SettingOrigins, distinct_scenes, identity, resolve,
 };
-pub use resume::{ResumeError, ResumePoint};
+pub use resume::{ResumeError, ResumePoint, file_key};
 pub use schedule::{Placement, WallTime};
 pub use tempo::BeatInfo;
 pub use timeline::{Timeline, TimelineConfig, TimelineCue};

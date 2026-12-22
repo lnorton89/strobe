@@ -2190,3 +2190,102 @@ fn previous_and_restart_bring_back_the_last_cue_after_the_end() -> Result<()> {
     }
     Ok(())
 }
+
+// ---- a show put back into a new clock (D1141) ------------------------------
+
+#[test]
+fn a_cue_in_bars_put_back_at_ninety_bpm_keeps_its_length() -> Result<()> {
+    // 32 bars at 90 BPM are 85.3 s; at the 120 BPM fallback they are 64.
+    let mut playlist = show(&[10.0, 10.0], TransitionSpec::cut(), LoopMode::Stop);
+    if let Some(cue) = playlist
+        .sections
+        .first_mut()
+        .and_then(|section| section.cues.first_mut())
+    {
+        cue.settings.duration = Some(DurationSpec::Bars(32));
+    }
+    let grid = Grid {
+        start: 0.0,
+        bpm: 90.0,
+        confidence: 0.9,
+    };
+    let mut clock = clock_for(&playlist);
+    let mut now = 0.0;
+    run(&mut clock, &mut now, 70.0, grid);
+    let length = clock.cue_length();
+    assert!(approx(length, 32.0 * 4.0 * 60.0 / 90.0, 1e-6), "{length}");
+    let point = clock.resume_point().ok_or_else(|| anyhow!("a point"))?;
+
+    let mut edited = clock_for(&playlist);
+    edited.hear(&grid.at(now));
+    edited.restore_lenient(&point)?;
+    assert!(
+        approx(edited.cue_length(), length, 1e-6),
+        "as long as it was: {}",
+        edited.cue_length()
+    );
+    run(&mut edited, &mut now, 5.0, grid);
+    assert_eq!(current(&edited)?, 0, "and not cut 21 s early");
+    Ok(())
+}
+
+#[test]
+fn a_cue_queued_while_another_warms_is_warmed_instead() {
+    let mut clock = cuts(&[10.0, 10.0, 10.0]);
+    let mut now = 0.0;
+    let events = only(&run(&mut clock, &mut now, 9.0, Grid::SILENT));
+    assert!(
+        events.contains(&ClockEvent::WarmUp { index: 1 }),
+        "the next cue warms: {events:?}"
+    );
+    assert!(clock.play_next(2), "the operator queues another");
+    let events: Vec<ClockEvent> = clock.drain_events().collect();
+    assert_eq!(
+        events,
+        vec![ClockEvent::WarmUp { index: 2 }],
+        "it does not start cold"
+    );
+    assert!(clock.play_next(1), "well before the end");
+}
+
+#[test]
+fn an_ended_show_put_back_ends_again_on_its_last_cue() -> Result<()> {
+    let mut clock = cuts(&[10.0, 10.0]);
+    assert_eq!(clock.last_point(), None, "not ended");
+    let mut now = 0.0;
+    run(&mut clock, &mut now, 21.0, Grid::SILENT);
+    assert_eq!(clock.state(), ClockState::Ended, "played out");
+    assert_eq!(clock.resume_point(), None, "nothing to resume");
+    let point = clock.last_point().ok_or_else(|| anyhow!("a last point"))?;
+
+    let mut again = cuts(&[10.0, 10.0]);
+    again.restore_lenient(&point)?;
+    assert_eq!(current(&again)?, 1, "the last cue, not the first");
+    let mut later = 0.0;
+    run(&mut again, &mut later, 0.2, Grid::SILENT);
+    assert_eq!(again.state(), ClockState::Ended, "and over at once");
+
+    // An edit after the end does not play it, but Previous still can.
+    let mut edited = cuts(&[10.0, 10.0]);
+    edited.end_after(&point);
+    assert_eq!(edited.state(), ClockState::Ended, "still over");
+    assert_eq!(edited.last_point(), Some(point), "and it knows where");
+    assert!(edited.previous_cue(), "Previous brings it back");
+    assert_eq!(current(&edited)?, 1, "the last cue");
+    Ok(())
+}
+
+#[test]
+fn a_length_kept_for_a_restore_that_fails_is_not_given_to_another_cue() -> Result<()> {
+    let mut clock = cuts(&[10.0, 10.0]);
+    clock.keep_length(Length::Seconds(99.0));
+    let gone = ResumePoint {
+        section: 0,
+        cue: 9,
+        ..ResumePoint::default()
+    };
+    assert!(clock.restore_lenient(&gone).is_err(), "no such cue");
+    clock.tick(0.0, &BeatInfo::SILENT);
+    assert_eq!(clock.cue_length(), 10.0, "the first cue has its own length");
+    Ok(())
+}

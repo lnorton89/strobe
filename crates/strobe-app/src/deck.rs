@@ -112,9 +112,10 @@ pub struct Situation {
     pub staged: bool,
     /// A scene is live.
     pub live: bool,
-    /// A playlist is loaded but is not playing yet (still compiling): its
+    /// A playlist is loaded but has not begun (its first compile): its
     /// picture is not there to mix with. A playing one does not stand in the
-    /// way (U-33, D975).
+    /// way (U-33, D975), nor does one compiling what an edit added while its
+    /// scene goes on (D1141).
     pub show_waiting: bool,
     /// A hand load's fade or a compile is in progress.
     pub changing: bool,
