@@ -191,6 +191,11 @@ pub trait World {
     fn say_goodbye(&self);
     /// Ends this process; may return if Windows refuses.
     fn end_process(&self);
+    /// Whether the loop is stuck in a swap, which compiles nothing, so
+    /// waiting longer will not help (D1170).
+    fn stuck_in_swap(&self) -> bool;
+    /// Tells whoever is at the machine, in a box: the frozen window cannot.
+    fn tell_operator(&self, text: &str);
 }
 
 /// What [`on_stall`] did, for the log and for tests.
@@ -230,6 +235,13 @@ pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
     };
     match decide(facts) {
         Action::Stay(reason) => {
+            if facts.reset_confirmed || world.stuck_in_swap() {
+                world.tell_operator(&format!(
+                    "The output has been frozen for {} s: {reason}.\n\nClose Strobe from the Task \
+                     Manager and start it again; the show resumes where it was.",
+                    stalled.as_secs()
+                ));
+            }
             failure::report(
                 failure::Failure::new(failure::Subsystem::Context, "frame loop frozen")
                     .message(format!(
@@ -250,13 +262,7 @@ pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
         }
         Action::Relaunch => {
             let number = facts.restarts + 1;
-            let mut quarantine = world.quarantined();
-            if let Some(scene) = world.scene()
-                && !quarantine.contains(&scene)
-            {
-                quarantine.push(scene);
-            }
-            if let Err(error) = world.start_replacement(number, &quarantine) {
+            if let Err(error) = world.start_replacement(number, &with_scene(world)) {
                 let reason = format!("a replacement could not be started: {error}");
                 failure::report(
                     failure::Failure::new(failure::Subsystem::Context, "frame loop frozen")
@@ -265,6 +271,10 @@ pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
                         ))
                         .action("close Strobe from the Task Manager and start it again"),
                 );
+                world.tell_operator(&format!(
+                    "The graphics driver reset, the show is frozen, and {reason}.\n\nClose Strobe \
+                     from the Task Manager and start it again."
+                ));
                 return Outcome::ReplacementFailed(reason);
             }
             report_restart(stalled, facts.restarts, "a new Strobe is starting");
@@ -272,6 +282,59 @@ pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
             Outcome::Relaunched
         }
     }
+}
+
+/// A lost graphics context that this process could not bring back (D1170):
+/// the same decision as for a frozen loop, for a process that is about to end
+/// by itself. A replacement waits for that. Called once the event loop has
+/// ended, before `main` returns.
+pub fn after_failed_recovery(world: &dyn World) -> Outcome {
+    let facts = Facts {
+        reset_confirmed: true,
+        restarts: world.restarts(),
+        under_launcher: world.under_launcher(),
+    };
+    match decide(facts) {
+        // Said by `main` in its box, with why the recovery failed.
+        Action::Stay(_) => Outcome::Stayed(format!(
+            "Strobe was already restarted {} times and lost the graphics context again, so it \
+             will not restart again. Start it by hand, and restart Windows if that fails too",
+            facts.restarts
+        )),
+        // The launcher restarts it after any exit (D450).
+        Action::ExitForLauncher => Outcome::ExitedForLauncher,
+        Action::Relaunch => {
+            let number = facts.restarts + 1;
+            if let Err(error) = world.start_replacement(number, &with_scene(world)) {
+                return Outcome::ReplacementFailed(format!(
+                    "a replacement could not be started: {error}"
+                ));
+            }
+            failure::report(
+                failure::Failure::new(failure::Subsystem::Context, "recover")
+                    .message(format!(
+                        "the graphics context was lost and could not be brought back in this \
+                         process. Restart {number} of {MAX_RESTARTS}"
+                    ))
+                    .action(
+                        "a new Strobe is starting; the scene that was playing is skipped and a \
+                         playlist resumes at its next cue",
+                    ),
+            );
+            Outcome::Relaunched
+        }
+    }
+}
+
+/// The scenes a replacement skips: the chain's, and the one blamed now.
+fn with_scene(world: &dyn World) -> Vec<String> {
+    let mut quarantine = world.quarantined();
+    if let Some(scene) = world.scene()
+        && !quarantine.contains(&scene)
+    {
+        quarantine.push(scene);
+    }
+    quarantine
 }
 
 fn report_restart(stalled: Duration, restarts: u32, next: &str) {
@@ -304,7 +367,32 @@ pub struct System;
 
 impl World for System {
     fn reset_logged(&self, within: Duration) -> bool {
-        ASSUMED.load(Ordering::SeqCst) || event_logged(within)
+        // Frozen while it rebuilds a lost context: the loss is what the app
+        // is recovering from, and some drivers' resets are never logged
+        // (the T480's, D1170).
+        ASSUMED.load(Ordering::SeqCst)
+            || crate::stall::current_phase() == crate::stall::Phase::Recovery
+            || event_logged(within)
+    }
+
+    fn stuck_in_swap(&self) -> bool {
+        crate::stall::current_phase() == crate::stall::Phase::Swap
+    }
+
+    fn tell_operator(&self, text: &str) {
+        let notice = crate::notify::CrashNotice {
+            kind: crate::notify::CrashKind::Frozen,
+            summary: text.to_string(),
+            report: None,
+            dump: None,
+        };
+        // The box waits for a click; the watchdog does not.
+        let shown = std::thread::Builder::new()
+            .name("strobe-frozen-notice".to_string())
+            .spawn(move || crate::notify::notify(&notice));
+        if let Err(error) = shown {
+            log::error!("the frozen show could not be said in a box: {error}");
+        }
     }
 
     fn restarts(&self) -> u32 {
@@ -791,6 +879,7 @@ mod tests {
         standing: bool,
         scene: Option<String>,
         earlier: Vec<String>,
+        in_swap: bool,
         calls: RefCell<Vec<String>>,
     }
 
@@ -833,6 +922,12 @@ mod tests {
         fn end_process(&self) {
             self.calls.borrow_mut().push("end".to_string());
         }
+        fn stuck_in_swap(&self) -> bool {
+            self.in_swap
+        }
+        fn tell_operator(&self, _text: &str) {
+            self.calls.borrow_mut().push("tell".to_string());
+        }
     }
 
     fn calls(fake: &Fake) -> Vec<String> {
@@ -852,6 +947,66 @@ mod tests {
             vec!["reset_logged 25".to_string()],
             "it asked, with the stall's length and the margin, and did nothing else"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_swap_stuck_for_good_is_said_in_a_box_and_a_long_compile_is_not() -> Result<()> {
+        let fake = Fake {
+            in_swap: true,
+            ..Fake::default()
+        };
+        on_stall(&fake, Duration::from_secs(15));
+        assert_eq!(
+            calls(&fake),
+            ["reset_logged 25", "tell"],
+            "nothing is ended on a guess, and the operator hears of it"
+        );
+        let fake = Fake::default();
+        on_stall(&fake, Duration::from_secs(15));
+        assert_eq!(
+            calls(&fake),
+            ["reset_logged 25"],
+            "a compile may still finish"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_recovery_starts_a_replacement_and_ends_nothing_itself() -> Result<()> {
+        let fake = Fake {
+            scene: Some("cathedral".to_string()),
+            ..Fake::default()
+        };
+        assert_eq!(
+            after_failed_recovery(&fake),
+            Outcome::Relaunched,
+            "a new process gets a new context"
+        );
+        assert_eq!(
+            calls(&fake),
+            ["start 1 skipping [cathedral]"],
+            "main ends this one"
+        );
+        let fake = Fake {
+            restarts: MAX_RESTARTS,
+            ..Fake::default()
+        };
+        assert!(
+            matches!(after_failed_recovery(&fake), Outcome::Stayed(why) if why.contains("3 times")),
+            "the limit is the watchdog's"
+        );
+        assert!(calls(&fake).is_empty(), "and nothing is started");
+        let fake = Fake {
+            launcher: true,
+            ..Fake::default()
+        };
+        assert_eq!(
+            after_failed_recovery(&fake),
+            Outcome::ExitedForLauncher,
+            "the launcher starts it"
+        );
+        assert!(calls(&fake).is_empty(), "so two never start");
         Ok(())
     }
 

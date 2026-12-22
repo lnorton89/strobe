@@ -1,0 +1,1 @@
+{ "TITLE": "GPU hang probe (once)", "CREDIT": "Strobe", "DESCRIPTION": "Hangs the GPU on purpose. See tools/gpu-hang/README.md." }

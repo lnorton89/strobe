@@ -15,7 +15,7 @@
 //! from the event loop, so each shape is a unit test rather than something
 //! only a broken scene on a projector would show.
 
-use crate::recovery::{Decision, Job, Rebuild};
+use crate::recovery::{Cause, Decision, Job, Rebuild};
 use crate::session::LoadError;
 use std::path::Path;
 use strobe_diag::failure::{Failure, Subsystem};
@@ -169,7 +169,14 @@ pub fn context_lost(rebuild: &Rebuild, before: Backend, scene: Option<&str>) -> 
         .detail(
             "reset_status",
             rebuild.cause.reset_status().map_or_else(
-                || "not queried (the context was not current)".to_string(),
+                || match &rebuild.cause {
+                    Cause::Silent { .. } => "none reported".to_string(),
+                    Cause::Reset { .. }
+                    | Cause::FailedFrames { .. }
+                    | Cause::FailedRebuild { .. } => {
+                        "not queried (the context was not current)".to_string()
+                    }
+                },
                 |status| status.to_string(),
             ),
         )

@@ -554,8 +554,10 @@ impl ControlPacer {
 /// period, until a paint answers promptly again. Counting passes keeps a
 /// loop that was simply blocked (a scene compiling for a second) from
 /// reading as a window Windows will not paint.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ControlDrive {
+    /// How long a request may go unanswered.
+    patience: Duration,
     /// When the oldest unanswered `request_redraw` was made.
     asked: Option<Instant>,
     /// Passes of the event loop since then, each a chance for the paint.
@@ -575,6 +577,17 @@ pub const PAINT_PATIENCE: Duration = Duration::from_millis(250);
 /// through. A starved window sees one pass per output frame, fifteen in
 /// [`PAINT_PATIENCE`]; a loop blocked for that long sees one or two.
 pub const PAINT_PASSES: u32 = 4;
+
+/// [`PAINT_PATIENCE`] for the shown output (D1170). Longer: its paints come
+/// by themselves on every machine measured, and a frame run from the event loop
+/// beside one that was only late is a frame too many.
+pub const OUTPUT_PATIENCE: Duration = Duration::from_secs(1);
+
+impl Default for ControlDrive {
+    fn default() -> Self {
+        Self::with_patience(PAINT_PATIENCE)
+    }
+}
 
 /// What to do with a control frame that is due ([`ControlDrive::due`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -596,6 +609,17 @@ pub enum ControlStep {
 }
 
 impl ControlDrive {
+    /// A drive that takes over after `patience` without a paint.
+    pub fn with_patience(patience: Duration) -> Self {
+        Self {
+            patience,
+            asked: None,
+            passes: 0,
+            driving: false,
+            takeovers: 0,
+        }
+    }
+
     /// Counts one pass of the event loop (`about_to_wait`).
     pub fn pass(&mut self) {
         self.passes = self.passes.saturating_add(1);
@@ -611,7 +635,7 @@ impl ControlDrive {
             return ControlStep::Request;
         };
         let waited = now.saturating_duration_since(asked);
-        if waited < PAINT_PATIENCE || self.passes < PAINT_PASSES {
+        if waited < self.patience || self.passes < PAINT_PASSES {
             return ControlStep::Request;
         }
         if self.driving {
@@ -635,7 +659,7 @@ impl ControlDrive {
         let prompt = self
             .asked
             .take()
-            .is_none_or(|asked| now.saturating_duration_since(asked) < PAINT_PATIENCE);
+            .is_none_or(|asked| now.saturating_duration_since(asked) < self.patience);
         if self.driving && prompt {
             self.driving = false;
             return true;

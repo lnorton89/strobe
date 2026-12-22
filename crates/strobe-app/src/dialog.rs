@@ -48,6 +48,12 @@ pub fn crash_text(notice: &CrashNotice) -> String {
     let what = match notice.kind {
         CrashKind::Panic => "Strobe hit an internal error and has stopped.",
         CrashKind::Native => "Strobe crashed (most often a graphics driver fault).",
+        CrashKind::Frozen => {
+            return format!(
+                "The show has stopped and Strobe cannot bring it back by itself.\n\n{}",
+                notice.summary
+            );
+        }
     };
     let mut text = format!("{what}\n\n{}", notice.summary);
     let mut file = |label: &str, path: Option<&Path>| {
@@ -193,6 +199,21 @@ mod tests {
             assert!(text.contains(needle), "missing `{needle}` in:\n{text}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_frozen_show_is_said_plainly_and_asks_for_no_files() {
+        let text = crash_text(&CrashNotice {
+            kind: CrashKind::Frozen,
+            summary: "Close Strobe from the Task Manager and start it again.".to_string(),
+            report: None,
+            dump: None,
+        });
+        assert!(
+            text.contains("cannot bring it back") && text.contains("Task Manager"),
+            "what happened and what to do:\n{text}"
+        );
+        assert!(!text.contains("attach"), "there is no file:\n{text}");
     }
 
     #[test]

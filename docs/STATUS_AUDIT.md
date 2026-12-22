@@ -1370,6 +1370,9 @@ here.
   stuck scene quarantined at it, no second loss, cue 1 skipped on both loops,
   a 1.95 s freeze, recovery 1057 ms (922 ms of it opening the context, 500 ms
   of that showing the control window: logged by name since D1127).
+- [ ] The same with the output window hidden (R-07, D1170): `tools/gpu-hang`,
+  `hang.toml` and `once.toml`, native and ANGLE, hidden and shown, on the T480.
+  Each must log a loss, recover and play cues 2 and 3.
 
 ## P1: merged after the review, #363 to #410
 

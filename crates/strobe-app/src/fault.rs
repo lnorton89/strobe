@@ -96,7 +96,30 @@ pub struct Faults {
     hang_at: Option<u64>,
     /// The output-frame count at which the frame loop freezes for good.
     freeze_at: Option<u64>,
+    /// GPUs that stop without a word (D1170), not yet fired.
+    silent: Vec<(u64, Silence)>,
 }
+
+/// How a GPU stops without anyone saying so (D1170).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Silence {
+    /// `stuck-gpu@N`: from there no timer query is ever ready and no fence
+    /// signals, and no call fails.
+    Stuck {
+        /// The driver reports an unknown reset this long after (`late<ms>`);
+        /// never, without it.
+        late: Option<std::time::Duration>,
+        /// The context has timer queries; without them (`notimer`) only the
+        /// fence can tell.
+        timers: bool,
+    },
+    /// `silent-loss@N`: the swap is stuck for [`STUCK_SWAP`] and returns
+    /// without an error, and then every query answers and nothing is drawn.
+    Lost,
+}
+
+/// How long `silent-loss@N` holds the swap: what the T480's took.
+pub const STUCK_SWAP: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Faults {
     /// Reads `STROBE_FAULT`. Unset gives no faults; a malformed value is
@@ -164,6 +187,14 @@ impl Faults {
                     }
                 });
                 after_lose = false;
+            } else if let Some(text) = item.strip_prefix("stuck-gpu@") {
+                faults.silent.push(stuck_gpu(text, item)?);
+                after_lose = false;
+            } else if let Some(frame) = item.strip_prefix("silent-loss@") {
+                faults
+                    .silent
+                    .push((frame_number(frame, item)?, Silence::Lost));
+                after_lose = false;
             } else if let Some(frame) = item.strip_prefix("crash@") {
                 faults.crash_at = Some(frame_number(frame, item)?);
                 after_lose = false;
@@ -177,7 +208,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -198,6 +229,14 @@ impl Faults {
             && self.crash_at.is_none()
             && self.hang_at.is_none()
             && self.freeze_at.is_none()
+            && self.silent.is_empty()
+    }
+
+    /// Whether the GPU should stop without a word now, with `frames` output
+    /// frames so far, and how. Each item fires once, in the order given.
+    pub fn silence_due(&mut self, frames: u64) -> Option<Silence> {
+        let at = self.silent.iter().position(|(at, _)| *at <= frames)?;
+        Some(self.silent.remove(at).1)
     }
 
     /// Whether the injected loss is reported as the scene's own fault.
@@ -372,6 +411,22 @@ impl Faults {
                 "freeze the frame loop for good after output frame {frame}, as a driver reset does to a context without robustness"
             ));
         }
+        for (frame, how) in &self.silent {
+            parts.push(match how {
+                Silence::Stuck { late, timers } => format!(
+                    "the GPU finishes nothing after output frame {frame}{}, and {}",
+                    if *timers { "" } else { " (no timer queries)" },
+                    late.map_or_else(
+                        || "the driver never says so".to_string(),
+                        |late| format!("the driver says so {} ms later", late.as_millis())
+                    )
+                ),
+                Silence::Lost => format!(
+                    "the swap is stuck for {} s after output frame {frame} and the context draws nothing after it, unreported",
+                    STUCK_SWAP.as_secs()
+                ),
+            });
+        }
         if let Some(frame) = self.crash_at {
             parts.push(format!("abort after output frame {frame}"));
         }
@@ -475,6 +530,26 @@ fn preparing_loss(text: &str, item: &str) -> Result<PreparingLoss, String> {
     Ok(loss)
 }
 
+/// `<frame>[=late<ms>+notimer]` of a `stuck-gpu@` item.
+fn stuck_gpu(text: &str, item: &str) -> Result<(u64, Silence), String> {
+    let (frame, options) = text.split_once('=').unwrap_or((text, ""));
+    let mut late = None;
+    let mut timers = true;
+    for option in options.split('+').map(str::trim).filter(|o| !o.is_empty()) {
+        if option == "notimer" {
+            timers = false;
+        } else if let Some(millis) = option.strip_prefix("late") {
+            let millis: u64 = millis
+                .parse()
+                .map_err(|_| format!("`{item}`: `{option}` is not late<ms>, ms a number"))?;
+            late = Some(std::time::Duration::from_millis(millis));
+        } else {
+            return Err(format!("`{item}`: `{option}` is not late<ms> or notimer"));
+        }
+    }
+    Ok((frame_number(frame, item)?, Silence::Stuck { late, timers }))
+}
+
 fn frame_number(text: &str, item: &str) -> Result<u64, String> {
     text.parse()
         .map_err(|_| format!("`{item}`: `{text}` is not a frame number"))
@@ -484,6 +559,42 @@ fn frame_number(text: &str, item: &str) -> Result<u64, String> {
 mod tests {
     use super::*;
     use anyhow::Result;
+
+    #[test]
+    fn a_gpu_that_stops_without_a_word_parses_and_fires_once_each() -> Result<()> {
+        let mut faults =
+            Faults::parse("stuck-gpu@60=late3000,stuck-gpu@60=notimer,silent-loss@90,stuck-gpu@99")
+                .map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "it is a fault");
+        assert_eq!(faults.silence_due(59), None, "not yet");
+        assert_eq!(
+            faults.silence_due(60),
+            Some(Silence::Stuck {
+                late: Some(std::time::Duration::from_secs(3)),
+                timers: true
+            }),
+            "reported three seconds late"
+        );
+        assert_eq!(
+            faults.silence_due(60),
+            Some(Silence::Stuck {
+                late: None,
+                timers: false
+            }),
+            "without timer queries"
+        );
+        assert_eq!(faults.silence_due(60), None, "each fires once");
+        assert_eq!(faults.silence_due(95), Some(Silence::Lost), "a silent loss");
+        assert!(
+            Faults::parse("stuck-gpu@60=slowly").is_err(),
+            "an unknown option is refused"
+        );
+        assert!(
+            Faults::parse("silent-loss@x").is_err(),
+            "so is a non-number"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_single_loss_parses() -> Result<()> {

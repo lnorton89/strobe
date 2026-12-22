@@ -49,7 +49,7 @@ with a `timed out` row (D955).
 
 | Variable | Effect |
 |---|---|
-| `STROBE_LOG` | Log filter. A comma-separated list: a bare level (`debug`) sets the default, `target=level` sets one target and everything under it (`strobe_gfx=trace,warn`). Levels `off`, `error`, `warn`, `info`, `debug`, `trace`. The most specific directive wins. Default is `info` in release builds and `debug` in debug builds; noisy third-party targets (`winit`, `egui`, `glutin`, `x11rb` and others) are capped at `warn` unless named, as in `STROBE_LOG=winit=debug`. A directive that does not parse is skipped and reported in the log's first lines. |
+| `STROBE_LOG` | Log filter. A comma-separated list: a bare level (`debug`) sets the default, `target=level` sets one target and everything under it (`strobe_gfx=trace,warn`). Levels `off`, `error`, `warn`, `info`, `debug`, `trace`. No level is compiled out of any build, but `trace` adds almost nothing to `debug`: the only trace lines of our own are two per mapped MIDI or OSC event, and the libraries underneath are capped (next). The most specific directive wins. Default is `info` in release builds and `debug` in debug builds; noisy third-party targets (`winit`, `egui`, `glutin`, `x11rb` and others) are capped at `warn` unless named, as in `STROBE_LOG=winit=debug`. A directive that does not parse is skipped and reported in the log's first lines. |
 | `STROBE_SNAP_DIR` | A folder. While it is set, a file `snap.txt` in it holding a bare name (`one`) makes the next control-window frame write `<name>-control.png` there, read from the window's own back buffer as `--screenshot` does, and removes the request. For a picture of a real, running window with its real settings, which `PrintWindow` cannot take of an OpenGL window (it returns black). Unset, nothing is checked. |
 | `STROBE_LOG_STDERR=1` | Mirror log lines to stderr. Debug builds do it anyway. The Windows release build has no console, so this is for a console build on a test laptop, and for runs under Xvfb. |
 | `STROBE_GL_DEBUG` | Driver debug output (`KHR_debug`), routed to the log under the target `gl_driver`. Unset: warnings and errors in debug builds, errors only in release. `1` or `all`: everything. `errors`, `warn`, `info` pick a level. `0` or `off` turns it off. Old Intel drivers without `KHR_debug` report that it is unavailable. `STROBE_LOG=gl_driver=debug` shows the notification-level messages too. A message the driver repeats is logged in full five times, then once a minute as `(repeated N times in the last 60 s)`, and in full again if it returns after a quiet minute (D422). |
@@ -135,6 +135,15 @@ the log also says which context it got: `GL context: robust (lose context
 on reset)`, or that robustness was refused and a driver reset will not be
 reported.
 
+A driver can also lose the context and say nothing (D1170). The event loop
+watches for that itself, shown or hidden: a GPU that has finished nothing for
+8 s, or that no longer draws after a stall of 2 s or more, is taken as lost. The
+log then has an ERROR line ending `taking the graphics context as lost (D1170)`
+that says how it was known, and the record has `reset_status=none reported`.
+With `STROBE_LOG=debug`, `the GPU has finished no frame for N s; the driver says
+...` comes once a second before it. When no context can be rebuilt, Strobe
+starts a replacement of itself (three at most) that skips the scene.
+
 `STROBE_FAULT` is read once, at startup, and is a comma-separated list:
 
 | Item | Effect |
@@ -149,6 +158,8 @@ reported.
 | `thumbnails@30` | After 30 output frames the thumbnail pass is queued, as the library's button does. |
 | `hang@120` | After 120 output frames the frame loop freezes for 15 s (once): the drill for the stall watchdog. Expect the `stalled` line at about 3 s, `stall-*.txt` and `stall-*.dmp` at about 10 s, and the `recovered` line at 15 s. |
 | `freeze@200` | After 200 output frames the frame loop blocks for good, as the main thread does after an AMD driver reset on a native context, and a reset is taken as confirmed. After 15 s the watchdog starts a replacement and ends this process (D983). Only the first process of a restart chain freezes. |
+| `stuck-gpu@200` | After 200 output frames the GPU "finishes" nothing more and nobody says so: no timer query or frame fence is ever ready and every call succeeds. A hidden output stops at once, as the T480's did (D1170). Expect the loss 8 s later. `=late3000`: the driver reports an unknown reset 3 s later, and the loss is read within a second of that. `=notimer`: a context without timer queries, where only the frame fence tells. Repeat the item for a second loss. |
+| `silent-loss@200` | After 200 output frames the swap is held for 5 s, and after it nothing is drawn though every query answers. The small draw after the stall finds it at once (D1170). |
 | `crash@300` | After 300 output frames the app overflows its stack on purpose: the crash drill for the **real app**, packaged or not. It writes `crash-*.dmp` and `.txt` like `crash_demo overflow`. |
 
 A malformed value is logged and ignored. Under Xvfb with Mesa (where
@@ -162,7 +173,7 @@ run() { STROBE_LOG_STDERR=1 STROBE_FAULT="$1" xvfb-run -a -s "-screen 0 1920x108
 run lose-context@60                                  # rebuild in place, native
 run lose-context@60,120                              # second loss within 60 s: fail over to ANGLE
 run lose-context@60,fail-rebuild:native              # the native rebuild fails: ANGLE
-run lose-context@60,fail-rebuild:native,fail-rebuild:angle   # gives up: the failure dialog
+run lose-context@60,fail-rebuild:native,fail-rebuild:angle   # gives up: the failure dialog (without --screenshot, up to three replacements first, D1170)
 run lose-context@60,120 --gl native                  # a forced backend is retried, never abandoned
 ```
 
