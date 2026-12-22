@@ -145,8 +145,8 @@ which backend proved a claim.
   (2026-12-22, D1178).** G-15: a driver may finish a program at its first draw, up to 1.4 s on
   an RX 580, 203 stalls on a first run. Behind a show that draw now waits: on ANGLE until the driver
   has had time to finish by itself, on such a native driver for a free output, and the link helper
-  makes it for the next start. A scene somebody asks for there still pays for it once. The T480 is
-  clean on both while the library is prepared; its thumbnails on ANGLE are owed another run. The crash
+  makes it for the next start. A scene somebody asks for there still pays for it once. The T480 has
+  no gap over 50 ms on either while the library is prepared, nor on ANGLE in the thumbnails. The crash
   monitor no longer waits for its notice to be dismissed.
 - **The thumbnail pass no longer freezes the show (2026-12-22, D1177).** G-15: on
   the T480 it froze the output for up to 35 s and reset the driver, because

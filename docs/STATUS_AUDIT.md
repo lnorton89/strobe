@@ -1334,7 +1334,8 @@ here.
   native 0 gaps, worst 28.2 ms; on ANGLE-D3D11 the library and the thumbnails over 100 gaps of
   100 to 830 ms each and one driver crash. With ANGLE's path
   changed (9510a0ed) the library has no gap over 50 ms on either; the thumbnails on ANGLE still had 12 and 13 over
-  100 ms, worst 746 ms, and what was changed for that has not been run there.
+  100 ms, worst 746 ms. With the wait counted from when the programs are taken (73c778f1) they
+  have none over 50 ms, worst 41.2 ms, and 4 to 8 over 33.3 ms.
 - [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
   720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms
