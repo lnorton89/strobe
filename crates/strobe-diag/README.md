@@ -129,7 +129,8 @@ or `ok`. The expected files per mode are in
 - **Our own `log` backend** (D40): a bounded channel to a writer thread (a
   full channel drops and counts lines rather than blocking a frame), a ring
   for the UI, and a flush crash paths can demand. Timestamps are seconds
-  since start plus a UTC session header.
+  since start plus a UTC session header. A line at warning or above is
+  flushed and synced to the disk at once, by the writer thread (D1171).
 - **`unsafe` in exactly one file** (D41, D556, D715), `src/native.rs`.
 - **Release builds keep line tables and are not stripped** (D42), and PDBs are
   published separately (D53), so a minidump can be symbolicated.
