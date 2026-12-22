@@ -1642,7 +1642,7 @@ impl Show {
         let [whole, bass] = frame.energy;
         // Before the anchor starts a cue whose length may be in bars.
         self.clock.hear(&beat);
-        if self.catch_up(env) {
+        if self.catch_up(env.date) {
             wall = 0.0;
         }
         if !self.pace_anchor(env) {
@@ -1714,25 +1714,33 @@ impl Show {
     /// whether it moved. A show with no anchor carries on where it was; so
     /// does a held one, since hold keeps the cue on until it is released, and
     /// one that has ended stays ended (D1165).
-    fn catch_up(&mut self, env: &Env<'_>) -> bool {
+    ///
+    /// So does one that is playing at a time its schedule has nothing for: a
+    /// loop more than half a day after its anchor, a cue put on by hand
+    /// before the hour. There is no place to go back to, and waiting for the
+    /// anchor stopped the clock under a picture that was playing, for up to
+    /// twelve hours, with no way out but loading the playlist again (D1201).
+    fn catch_up(&mut self, date: [f32; 4]) -> bool {
         if !std::mem::take(&mut self.missed) || self.waiting.is_some() || self.clock.is_held() {
             return false;
         }
-        let Some(placement) = self.clock.catch_up(f64::from(env.date[3])) else {
+        let Some(placement) = self.clock.catch_up(f64::from(date[3])) else {
             return false;
         };
+        if let Placement::Waiting {
+            seconds_until_start,
+        } = placement
+        {
+            log::info!(
+                "playlist: a gap, and the schedule starts in {seconds_until_start:.0} s; the show plays on where it was"
+            );
+            return false;
+        }
         log::info!("playlist: back on schedule after a gap ({placement:?})");
-        self.run = self.last_run(env.date);
+        self.run = self.last_run(date);
         let text = match placement {
-            Placement::Waiting {
-                seconds_until_start,
-            } => {
-                self.waiting = Some(seconds_until_start);
-                format!(
-                    "Waiting for the anchor: the show starts in {}.",
-                    view::clock(seconds_until_start)
-                )
-            }
+            // Returned above.
+            Placement::Waiting { .. } => return false,
             Placement::Playing { index, .. } => {
                 format!("The show is back on schedule, at cue {}.", index + 1)
             }
@@ -2573,6 +2581,47 @@ mod tests {
             entries: Vec::new(),
         };
         Show::new(None, playlist, &library, None, None)
+    }
+
+    #[test]
+    fn a_loop_playing_far_from_its_anchor_is_not_made_to_wait_after_a_sleep() {
+        // A loop from 22:00, left running: by 11:00 the next anchor is
+        // nearer than the last, and a start at that hour would wait (D430).
+        let mut playlist = Playlist::new("lobby");
+        playlist.anchor = WallClockAnchor::from_hm(22, 0);
+        playlist.loop_mode = strobe_playlist::LoopMode::Loop;
+        let names = ["sleep-loop-unit-test-a", "sleep-loop-unit-test-b"];
+        let mut section = Section::new("all");
+        for name in names {
+            section.cues.push(Cue::new(SceneRef::Library(name.into())));
+        }
+        playlist.sections.push(section);
+        let library = Library {
+            dir: PathBuf::from("no-library"),
+            folders: Vec::new(),
+            entries: names
+                .iter()
+                .map(|name| crate::library::Entry::new((*name).to_string(), PathBuf::from(*name)))
+                .collect(),
+        };
+        let mut show = Show::new(None, playlist, &library, None, None);
+        show.clock.tick(1.0, &strobe_playlist::BeatInfo::default());
+        assert_eq!(show.clock().current(), Some(0), "it is playing");
+        // The machine sleeps for ten minutes of the morning.
+        show.note_gap(600.0);
+        let moved = show.catch_up([2026.0, 9.0, 11.0, 11.0 * 3600.0]);
+        assert!(!moved, "there is no place on the schedule to go to");
+        assert_eq!(
+            show.waiting_for_anchor(),
+            None,
+            "and a show that is playing is not stopped for eleven hours"
+        );
+        // One still on its schedule goes back to it, as before.
+        show.note_gap(600.0);
+        assert!(
+            show.catch_up([2026.0, 9.0, 10.0, 22.5 * 3600.0]),
+            "half an hour after the anchor it has a place"
+        );
     }
 
     #[test]
