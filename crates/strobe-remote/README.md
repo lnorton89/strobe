@@ -125,7 +125,8 @@ The optional desktop extension adds `pair_desktop`, `desktop_open`,
 `desktop_input`, `desktop_frame` and `desktop_clipboard`; venue mode adds
 `trust_start`, `trust_challenge` and `trust_proof`. The live performance feed (D567) adds
 `perf_open`, `perf_close` and `perf`: a desktop controller asks, needs no
-lease, and then gets one sample a second; a phone is refused, and nothing is
+lease, and then gets one sample a second; a paired phone may ask too (D766),
+and nothing is
 sent to a connection that did not ask, since an older controller closes on a
 message type it does not know. Original protocol
 v1 messages retain their exact wire representation. A host without the
