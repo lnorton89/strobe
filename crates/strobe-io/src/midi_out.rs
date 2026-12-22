@@ -216,13 +216,26 @@ impl<B: Backend> Router<B> {
                 }
             }
         }
-        if let Some(connection) = self.open.get_mut(key)
-            && let Err(error) = connection.send(&out.bytes)
+        let Some(connection) = self.open.get_mut(key) else {
+            return;
+        };
+        let Err(error) = connection.send(&out.bytes) else {
+            return;
+        };
+        log::warn!("MIDI feedback: {key} stopped taking messages ({error}); closed");
+        self.open.remove(key);
+        // The port is one the device had before it was pulled out. If it is
+        // back, this message goes to its new port now: the next one would
+        // open it and clear the retry, and this value would never be sent
+        // again, a light left wrong until its control next moves (D1191).
+        if let Ok(mut fresh) = self.backend.open(key)
+            && fresh.send(&out.bytes).is_ok()
         {
-            log::warn!("MIDI feedback: {key} stopped taking messages ({error}); closed");
-            self.open.remove(key);
-            self.pending.insert(key.to_string(), now + RETRY);
+            log::info!("MIDI feedback: sending to {key} again");
+            self.open.insert(key.to_string(), fresh);
+            return;
         }
+        self.pending.insert(key.to_string(), now + RETRY);
     }
 
     /// Reports each device whose retry is due, so the frame sends its
@@ -377,6 +390,81 @@ mod tests {
             self.0.set(self.0.get() + 1);
             Ok(())
         }
+    }
+
+    /// A port that takes messages until its device is pulled out.
+    struct Pulled {
+        gone: Rc<Cell<bool>>,
+        mine: bool,
+        got: Rc<std::cell::RefCell<Vec<u8>>>,
+    }
+    impl Connection for Pulled {
+        fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+            // A port opened before the device went stays dead when it is back.
+            if self.gone.get() {
+                self.mine = false;
+            }
+            if !self.mine {
+                return Err("the device is gone".to_string());
+            }
+            self.got.borrow_mut().extend(bytes.get(2).copied());
+            Ok(())
+        }
+    }
+
+    struct Replug {
+        gone: Rc<Cell<bool>>,
+        got: Rc<std::cell::RefCell<Vec<u8>>>,
+    }
+    impl Backend for Replug {
+        type Conn = Pulled;
+        fn open(&mut self, _key: &str) -> Result<Pulled, ()> {
+            if self.gone.get() {
+                return Err(());
+            }
+            Ok(Pulled {
+                gone: Rc::clone(&self.gone),
+                mine: true,
+                got: Rc::clone(&self.got),
+            })
+        }
+    }
+
+    #[test]
+    fn every_value_sent_after_a_replug_arrives_the_first_too() -> Result<()> {
+        let gone = Rc::new(Cell::new(false));
+        let got = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let undelivered = Undelivered::default();
+        let mut router = Router::new(
+            Replug {
+                gone: Rc::clone(&gone),
+                got: Rc::clone(&got),
+            },
+            undelivered.clone(),
+        );
+        let value = |value| MidiOut {
+            device: Arc::from("pads"),
+            bytes: [0xB0, 7, value],
+        };
+        let start = Instant::now();
+        router.handle(&value(1), start);
+        // Pulled out and put back with nothing sent meanwhile: the router
+        // still holds the old port. The app sends every value again.
+        gone.set(true);
+        if let Some(port) = router.open.get_mut("pads") {
+            let _ = port.send(&[0, 0, 0]);
+        }
+        got.borrow_mut().clear();
+        gone.set(false);
+        for n in 2..=4 {
+            router.handle(&value(n), start);
+        }
+        let mut keys = Vec::new();
+        router.tick(start + RETRY * 2);
+        undelivered.take(&mut keys);
+        assert!(keys.is_empty(), "and nothing is asked for again: {keys:?}");
+        assert_eq!(*got.borrow(), [2, 3, 4], "all three, in order");
+        Ok(())
     }
 
     /// Refuses the first `busy` opens, as a port another program holds.
