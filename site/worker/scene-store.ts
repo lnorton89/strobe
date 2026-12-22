@@ -7,7 +7,8 @@
  * gets the same name, so sharing it twice stores nothing new, and an object
  * is never changed or deleted by the site: there are no accounts, no tables,
  * nothing to migrate. Removing a reported scene is an operator's
- * `wrangler r2 object delete` (site/README.md).
+ * `wrangler r2 object delete` of the scene and its card (site/README.md);
+ * the card is not served without its scene (D1198).
  *
  * Everything here is a pure function over its input except `storeScene` and
  * `loadScene`, which take the bucket as an argument, so the rules are
@@ -183,6 +184,11 @@ export async function storeSceneOnce(
 /** Stores `scene` under its content name and returns that name. */
 export async function storeScene(bucket: Bucket, scene: StoredScene): Promise<string> {
   return (await storeSceneOnce(bucket, scene)).id;
+}
+
+/** Whether a scene is stored under `id`. */
+export async function hasScene(bucket: Pick<Bucket, "head">, id: string): Promise<boolean> {
+  return isSceneId(id) && (await bucket.head(key(id))) !== null;
 }
 
 /** The stored scene's JSON text, or undefined for no such scene. */
