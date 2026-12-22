@@ -319,15 +319,30 @@ impl std::fmt::Debug for Resolver {
     }
 }
 
-/// The system's resolver: the first address `host:port` has.
+/// The system's resolver: the address of `host:port` that [`pick`] takes.
 pub fn system_resolver() -> Resolver {
     Resolver::new(|host, port| {
-        (host, port)
+        let found = (host, port)
             .to_socket_addrs()
-            .map_err(|e| format!("feedback host \"{host}\": {e}"))?
-            .next()
-            .ok_or_else(|| format!("feedback host \"{host}\" has no address"))
+            .map_err(|e| format!("feedback host \"{host}\": {e}"))?;
+        pick(found).ok_or_else(|| format!("feedback host \"{host}\" has no address"))
     })
+}
+
+/// The address to send to, of those a name has: the first IPv4 one, else
+/// the first. Windows lists `::1` before `127.0.0.1` for `localhost` and a
+/// link-local IPv6 address first for a name on the LAN, OSC apps mostly
+/// listen on IPv4 alone, and UDP sent to nobody is no error: the surface
+/// stayed dark with nothing said (D1200).
+fn pick(found: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
+    let mut first = None;
+    for address in found {
+        if address.is_ipv4() {
+            return Some(address);
+        }
+        first.get_or_insert(address);
+    }
+    first
 }
 
 /// The end of a lookup started by [`Sender::resolve`].
@@ -553,6 +568,16 @@ mod tests {
                 Value::Int(a, n) => format!("{a} {n}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_name_with_both_kinds_of_address_is_sent_to_over_ipv4() -> Result<()> {
+        let v6: SocketAddr = "[::1]:9000".parse()?;
+        let v4: SocketAddr = "127.0.0.1:9000".parse()?;
+        assert_eq!(pick([v6, v4].into_iter()), Some(v4), "localhost on Windows");
+        assert_eq!(pick([v6].into_iter()), Some(v6), "IPv6 alone is used");
+        assert_eq!(pick(std::iter::empty()), None, "no address");
+        Ok(())
     }
 
     #[test]

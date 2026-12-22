@@ -553,7 +553,10 @@ mod tests {
             [1, 9, 2, 3],
             "what is sent after the replug reaches the controller"
         );
-        assert!(router.open.contains_key("faders"), "another device's port stays");
+        assert!(
+            router.open.contains_key("faders"),
+            "another device's port stays"
+        );
         Ok(())
     }
 
