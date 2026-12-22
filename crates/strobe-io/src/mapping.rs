@@ -146,8 +146,6 @@ pub struct Runtime {
     pub lsb: u8,
     /// The source is currently down.
     pub down: bool,
-    /// A toggled button's latched state, for a mapping to a slider.
-    pub latched: bool,
     /// Soft takeover.
     pub pickup: Pickup,
 }
@@ -339,15 +337,22 @@ impl Mapping {
     /// the controller 32 above it, and joins the two bytes it has seen. An
     /// encoder mapping turns a position into clicks. A velocity mapping
     /// turns a struck note into a position and ignores its release.
+    ///
+    /// An option that the source cannot have is left alone and does nothing:
+    /// a row keeps its options when it learns another source, and the MAP
+    /// pane then shows only the ones that source has, so one still acting
+    /// could not be switched off (D1160). For the same reason a knob set to
+    /// clicks is not also a 14-bit pair.
     pub fn incoming(&mut self, source: &Source, signal: Signal) -> Option<Signal> {
-        if self.wide {
+        let controller = matches!(self.source, Source::MidiCc { .. });
+        if self.wide && controller && !self.encoder.is_relative() {
             return self.incoming_wide(source, signal);
         }
         if !self.source.matches(source) {
             return None;
         }
         Some(match signal {
-            Signal::Analog(x) if self.encoder.is_relative() => {
+            Signal::Analog(x) if controller && self.encoder.is_relative() => {
                 match self.encoder.decode(seven_bit(x)) {
                     0 => return None,
                     clicks => Signal::Delta(f32::from(clicks)),

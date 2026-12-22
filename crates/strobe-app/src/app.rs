@@ -9921,12 +9921,12 @@ impl Running {
         // pixel throughput rather than of the UI).
         self.stats.record_ui(ran);
         let desktop = self.lan.desktop();
-        let rows = match (desktop.as_ref(), self.stack.session.as_ref()) {
-            (Some(_), Some(session)) if !drawn.is_empty() => {
-                self.controls_sync
-                    .rows(&drawn, &session.controls, &session.meta, screen)
-            }
-            (Some(_) | None, Some(_) | None) => strobe_remote::desktop::ControlLayout::default(),
+        let rows = if desktop.is_some() {
+            let banks = self.stack.session.as_ref();
+            self.controls_sync
+                .layout(&drawn, banks.map(|s| (&s.controls, &s.meta)), screen)
+        } else {
+            strobe_remote::desktop::ControlLayout::default()
         };
         let painting = desktop
             .as_ref()
