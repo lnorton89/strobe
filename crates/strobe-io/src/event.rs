@@ -352,6 +352,12 @@ impl Source {
 
     /// Whether some event would match both `self` and `other`.
     pub fn overlaps(&self, other: &Source) -> bool {
+        self.overlaps_above(0, other)
+    }
+
+    /// [`Self::overlaps`] for the controller `by` above this one, as a 14-bit
+    /// pair's second byte is. Only a control change has one.
+    pub(crate) fn overlaps_above(&self, by: u8, other: &Source) -> bool {
         fn devices(a: &Option<String>, b: &Option<String>) -> bool {
             match (a, b) {
                 (Some(a), Some(b)) => a == b,
@@ -370,7 +376,8 @@ impl Source {
                     channel: cb,
                     controller: kb,
                 },
-            ) => ca == cb && ka == kb && devices(da, db),
+            ) => ca == cb && ka.saturating_add(by) == *kb && devices(da, db),
+            _ if by != 0 => false,
             (
                 Self::MidiNote {
                     device: da,
