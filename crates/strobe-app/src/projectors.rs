@@ -301,6 +301,30 @@ impl Projectors {
 
     /// Replaces the saved configuration and writes it.
     fn store(&mut self, config: Config) -> bool {
+        // The file was there and could not be read (a stray comma from a
+        // hand edit): what is in memory is the defaults, and writing them
+        // over it would cost every projector and password in it for one
+        // click on a switch. It is kept beside the new one first (D1193).
+        if self.load_error.is_some() && self.path.exists() {
+            let kept = unreadable_path(&self.path);
+            if let Err(error) = std::fs::copy(&self.path, &kept) {
+                self.say(
+                    format!(
+                        "Not saved: {} could not be read, and could not be kept as {} \
+                         before replacing it ({error}).",
+                        self.path.display(),
+                        kept.display()
+                    ),
+                    true,
+                );
+                return false;
+            }
+            log::warn!(
+                "projectors: the unreadable {} is kept as {}",
+                self.path.display(),
+                kept.display()
+            );
+        }
         let written = config.save(&self.path);
         *self.config.write().unwrap_or_else(PoisonError::into_inner) = config;
         match written {
@@ -587,6 +611,16 @@ impl Projectors {
     }
 }
 
+/// Where a configuration file that could not be read is kept when a new one
+/// replaces it: `projectors.json.unreadable`.
+fn unreadable_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path
+        .file_name()
+        .map_or_else(std::ffi::OsString::new, std::ffi::OsStr::to_os_string);
+    name.push(".unreadable");
+    path.with_file_name(name)
+}
+
 /// What is said while a power command runs.
 fn sending(action: &str, target: &str, timing: Timing) -> String {
     format!(
@@ -646,6 +680,29 @@ mod tests {
         assert!(form.apply(&config).is_err(), "a duplicate key");
         form.remove(1);
         assert!(form.matches(&config), "back to saved");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_is_kept_when_a_switch_writes_a_new_one() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "strobe-app-projectors-unreadable-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(config::FILE_NAME);
+        let by_hand = "{ \"projectors\": [ { \"name\": \"left\", } ] }";
+        std::fs::write(&path, by_hand)?;
+        let mut projectors = Projectors::new(&dir, false);
+        assert!(projectors.view().load_error.is_some(), "it does not read");
+        projectors.set_enabled(true);
+        let kept = std::fs::read_to_string(unreadable_path(&path)).unwrap_or_default();
+        let now = std::fs::read_to_string(&path)?;
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(
+            kept, by_hand,
+            "the operator's file, projectors and passwords, is still on disk; the file is now: {now}"
+        );
         Ok(())
     }
 
