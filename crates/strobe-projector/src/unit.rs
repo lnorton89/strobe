@@ -65,6 +65,14 @@ pub struct Timing {
     pub status_budget: Duration,
 }
 
+impl Timing {
+    /// How long a power command waits out a unit that is warming up or
+    /// cooling down (D904), for the sequence and for whoever says so.
+    pub fn transition_limit(&self) -> Duration {
+        self.wait_timeout.max(self.retry_budget)
+    }
+}
+
 impl Default for Timing {
     fn default() -> Self {
         Self {
@@ -433,7 +441,7 @@ impl Unit {
         let deadline = began + self.timing.retry_budget;
         // A cool-down outlasts the retry budget (the PT-DZ6700 takes about
         // 172 s), so a transition is waited out for `wait_timeout` (L-23).
-        let transition = began + self.timing.wait_timeout.max(self.timing.retry_budget);
+        let transition = began + self.timing.transition_limit();
         let mut state = self.power_state(Some(deadline))?;
         while state.transitional() {
             if Instant::now() > transition {
