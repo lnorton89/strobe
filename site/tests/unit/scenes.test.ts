@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTier, readScenes, summariseScene } from "@/lib/scenes";
+import { cardDescription, groupScenes, parseTier, readScenes, summariseScene } from "@/lib/scenes";
 
 describe("parseTier", () => {
   it("reads the tier a description states", () => {
@@ -46,6 +46,36 @@ describe("summariseScene", () => {
     expect(summary.title, "title").toBe("99-bare");
     expect(summary.thumbnail, "thumbnail").toBeUndefined();
     expect(summary.hasScript, "script").toBe(true);
+  });
+});
+
+describe("cardDescription", () => {
+  it("drops the benchmark note and the decision, and keeps the rest", () => {
+    expect(cardDescription("Marbled smoke. Benchmark tier 3: heavy ALU, ~60 noise.")).toBe("Marbled smoke.");
+    expect(cardDescription("Made for VR's immersive mode (D761): you stand on a grid.")).toBe(
+      "You stand on a grid.",
+    );
+    expect(cardDescription("A jellyfish that swims.")).toBe("A jellyfish that swims.");
+  });
+
+  it("leaves every scene in the library something to read, with no note to an editor", async () => {
+    for (const scene of await readScenes()) {
+      const text = cardDescription(scene.description);
+      expect(text.length, `${scene.slug} has no description left`).toBeGreaterThan(20);
+      expect(text, scene.slug).not.toMatch(/Benchmark tier|\bD\d{3}\b/);
+    }
+  });
+});
+
+describe("groupScenes", () => {
+  it("puts every scene in one group, the newest show piece first", async () => {
+    const scenes = await readScenes();
+    const groups = groupScenes(scenes);
+    const grouped = groups.flatMap((group) => group.scenes.map((scene) => scene.slug));
+    expect([...grouped].sort()).toEqual(scenes.map((scene) => scene.slug).sort());
+    expect(groups[0].scenes[0].slug).toBe(
+      scenes.filter((scene) => !scene.tags.includes("vr") && scene.tier === undefined).at(-1)?.slug,
+    );
   });
 });
 

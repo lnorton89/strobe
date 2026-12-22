@@ -36,17 +36,14 @@ const OUT = path.join(SITE, "public", "generated");
 const BRAND = ["icon-small.svg", "icon-32.png", "icon-256.png"];
 
 /**
- * Screenshots the pages show, from docs/images/perform/. Every file directly
- * in docs/images/ is copied too, to generated/docs-images/, because the
- * repository documents the site renders link their figures from there
+ * The home page's screenshot, re-encoded: the PNG is 780 kB, and the widths
+ * below are what a phone, a laptop and a 2x display draw. Every file directly
+ * in docs/images/ is copied as it is too, to generated/docs-images/, because
+ * the repository documents the site renders link their figures from there
  * (lib/repo-docs.ts rewrites those links).
  */
-const SCREENSHOTS = [
-  "perform/browser-thumbnails-1440x900.png",
-  "perform/editor-1440x900.png",
-  "perform/diagnostics-1440x900.png",
-  "perform/generate-controls-1440x900.png",
-];
+const HERO = "app-control";
+const HERO_WIDTHS = [720, 1080, 1440];
 
 function copy(from, to) {
   if (!existsSync(from)) {
@@ -73,8 +70,12 @@ for (const file of BRAND) {
   copy(path.join(REPO, "assets", "brand", file), path.join(OUT, "brand", file));
 }
 
-for (const file of SCREENSHOTS) {
-  copy(path.join(REPO, "docs", "images", file), path.join(OUT, "screens", path.basename(file)));
+mkdirSync(path.join(OUT, "screens"), { recursive: true });
+for (const width of HERO_WIDTHS) {
+  await sharp(path.join(REPO, "docs", "images", `${HERO}.png`))
+    .resize({ width })
+    .webp({ quality: 84 })
+    .toFile(path.join(OUT, "screens", `${HERO}-${width}.webp`));
 }
 
 const docImages = path.join(REPO, "docs", "images");
@@ -102,7 +103,7 @@ for (const entry of readdirSync(scenes, { withFileTypes: true })) {
   mkdirSync(path.dirname(target), { recursive: true });
   await sharp(source)
     .resize({ width: THUMBNAIL_WIDTH, withoutEnlargement: true })
-    .webp({ quality: 82 })
+    .webp({ quality: 74 })
     .toFile(target);
   thumbnails += 1;
 }
@@ -133,5 +134,5 @@ for (const entry of readdirSync(scenes, { withFileTypes: true })) {
 }
 
 console.log(
-  `sync-assets: ${BRAND.length} brand files, ${SCREENSHOTS.length} screenshots, ${figures} document figures, ${thumbnails} scene thumbnails, ${playable} playable scenes`,
+  `sync-assets: ${BRAND.length} brand files, ${HERO_WIDTHS.length} screenshot sizes, ${figures} document figures, ${thumbnails} scene thumbnails, ${playable} playable scenes`,
 );

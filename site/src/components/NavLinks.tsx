@@ -18,6 +18,7 @@ export default function NavLinks() {
         const active = isActiveRoute(pathname, item.href);
         return (
           <Link
+            prefetch={false}
             key={item.href}
             href={item.href}
             aria-current={active ? "page" : undefined}

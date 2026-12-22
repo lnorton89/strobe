@@ -1,57 +1,46 @@
 /*
- * The frame times the home page shows, read from docs/BENCHMARKS.md at build time.
+ * The frame times the home page shows, read from README.md's performance table at
+ * build time: the newest measurement of each scene on each machine, which
+ * docs/BENCHMARKS.md records with its date and build.
  *
  * D526 took a hand-copied stats band off the home page because such numbers drift
- * from the evidence. Reading the table keeps the one copy where it is recorded,
- * and a heading that stops matching fails the build rather than showing a stale
- * or empty table.
+ * from the evidence, and the October sweep that replaced it was later measured
+ * at a fraction of its own figures (D1174). Reading the README's table keeps one
+ * public copy, and a table that stops matching fails the build.
  */
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
 export type FrameTime = {
+  /** The hardware, as the README names it. */
+  machine: string;
   /** The scene's folder name without `.synScene`. */
   slug: string;
-  /** Mean ms per frame at 1280x720. */
-  full: number;
-  /** Mean ms per frame at render scale 0.5, 640x360. */
-  half: number;
-};
-
-export type RenderScaleSweep = {
-  date: string;
-  commit: string;
-  scenes: FrameTime[];
+  /** `1920x1080`. */
+  size: string;
+  /** Mean ms per frame. */
+  ms: number;
 };
 
 /** A refresh at 60 Hz, in milliseconds. */
 export const FRAME_BUDGET_MS = 1000 / 60;
 
-const HEADING =
-  /^### (\d{4}-\d{2}-\d{2}): render-scale sweep, ThinkPad T480 \(Intel UHD 620\), commit (\w+)$/m;
-
-/** Finds the T480 sweep's native table. Exported for testing. */
-export function parseSweep(markdown: string): RenderScaleSweep {
-  const heading = HEADING.exec(markdown);
-  if (!heading) throw new Error("docs/BENCHMARKS.md has no render-scale sweep for the T480");
-
-  const rest = markdown.slice(heading.index);
-  const scenes: FrameTime[] = [];
-  // The section's first table is native OpenGL; its first blank line after a
-  // row ends it.
-  for (const line of rest.split(/\r?\n/).slice(1)) {
-    const row = /^\| ([\w-]+)(?: \*)? \| ([\d.]+) \| [\d.]+ \| ([\d.]+) \|/.exec(line);
-    if (row) {
-      scenes.push({ slug: row[1], full: Number(row[2]), half: Number(row[3]) });
-    } else if (scenes.length > 0) {
-      break;
-    }
+/** Finds the README's table. Exported for testing. */
+export function parseFrameTimes(markdown: string): FrameTime[] {
+  const start = markdown.indexOf("| Machine | Scene | Size | Frame |");
+  if (start < 0) throw new Error("README.md has no frame-time table");
+  const rows: FrameTime[] = [];
+  for (const line of markdown.slice(start).split(/\r?\n/).slice(2)) {
+    if (!line.startsWith("|")) break;
+    const row = /^\| ([^|]+) \| (\d\d-[\w-]+) \| (\d+x\d+) \| ([\d.]+) ms\b/.exec(line);
+    if (!row) throw new Error(`README.md's frame-time table has a row this cannot read: ${line}`);
+    rows.push({ machine: row[1].trim(), slug: row[2], size: row[3], ms: Number(row[4]) });
   }
-  if (scenes.length === 0) throw new Error("the T480 render-scale sweep has no table");
-  return { date: heading[1], commit: heading[2], scenes };
+  if (rows.length === 0) throw new Error("README.md's frame-time table is empty");
+  return rows;
 }
 
-export function readSweep(): RenderScaleSweep {
-  return parseSweep(readFileSync(path.join(process.cwd(), "..", "docs", "BENCHMARKS.md"), "utf8"));
+export function readFrameTimes(): FrameTime[] {
+  return parseFrameTimes(readFileSync(path.join(process.cwd(), "..", "README.md"), "utf8"));
 }

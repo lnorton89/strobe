@@ -8,7 +8,7 @@ import SceneCard from "@/components/SceneCard";
 import Screenshot from "@/components/Screenshot";
 import SectionHeading from "@/components/SectionHeading";
 import { Action, ArrowLink } from "@/components/Action";
-import { CurrentReleaseSentence, ReleaseLink } from "@/components/Release";
+import { CurrentReleaseSentence, ReleaseLink, UntilNextRelease } from "@/components/Release";
 import {
   CompatibilityIcon,
   DownloadIcon,
@@ -16,11 +16,11 @@ import {
   PerformIcon,
   PlayIcon,
   ResilienceIcon,
-  ScenesIcon,
 } from "@/components/brand/icons";
-import { FRAME_BUDGET_MS, readSweep } from "@/lib/benchmarks";
+import { readFrameTimes } from "@/lib/benchmarks";
 import { readPageContent } from "@/lib/page-content";
-import { readScenes } from "@/lib/scenes";
+import { releasedScenes } from "@/lib/release-build";
+import { groupScenes, readScenes } from "@/lib/scenes";
 import { BADGES, DEFAULT_BRANCH, RELEASE_STAGE, REPO_URL } from "@/lib/site";
 
 /**
@@ -71,12 +71,15 @@ const COMPARISON = [
   [
     "Scene changes",
     "Crossfade or fade to black",
-    "Cut, crossfade, fade through black, custom GLSL, a staged fader",
+    "Cut, crossfade, fade through black, custom GLSL",
   ],
 ] as const;
 
+/** What "Play one now" opens: a scene that shows the idea at once, and draws in 9 ms at 720p on a UHD 620 (docs/BENCHMARKS.md). */
+const FIRST_PLAY = "/play/?scene=27-leviathan";
+
 /** How many scenes the home page previews; the rest are one click away. */
-const SCENE_PREVIEW = 8;
+const SCENE_PREVIEW = 4;
 
 /** Prose under a heading in one of the plain grids. */
 const CELL_BODY =
@@ -84,14 +87,15 @@ const CELL_BODY =
 
 export default async function Home() {
   const [content, scenes] = await Promise.all([readPageContent("(home)"), readScenes()]);
-  const sweep = readSweep();
-  const fit = sweep.scenes.filter((scene) => scene.full <= FRAME_BUDGET_MS).length;
-  const fitHalf = sweep.scenes.filter((scene) => scene.half <= FRAME_BUDGET_MS).length;
+  const times = readFrameTimes();
+  const showPieces = groupScenes(scenes)[0]?.scenes ?? [];
+  const released = releasedScenes();
+  const behind = scenes.some((scene) => released && !released.slugs.has(scene.slug));
 
   return (
     <>
       <section className="hero-field relative overflow-hidden">
-        <div className="mx-auto max-w-350 px-6 pt-14 pb-16 sm:px-10 sm:pt-20 sm:pb-24">
+        <div className="mx-auto max-w-350 px-6 pt-10 pb-12 sm:px-10 sm:pt-12 sm:pb-14">
           <div className="grid gap-12 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:items-center lg:gap-16">
             <div className="flex flex-col gap-6">
               <h1>
@@ -104,11 +108,11 @@ export default async function Home() {
                 <InlineMarkdown>{content.block("hero-why")}</InlineMarkdown>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-4">
-                <Action href="/download/" variant="primary" icon={DownloadIcon}>
-                  Download
+                <Action href={FIRST_PLAY} variant="primary" icon={PlayIcon}>
+                  Play one now
                 </Action>
-                <Action href="/play/" icon={PlayIcon}>
-                  Try it in your browser
+                <Action href="/download/" icon={DownloadIcon}>
+                  Download
                 </Action>
               </div>
               <p className="text-label flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs leading-relaxed">
@@ -131,17 +135,16 @@ export default async function Home() {
               </p>
             </div>
             <div className="min-w-0">
-              <Screenshot
-                src="/generated/docs-images/app-control.png"
-                alt="Strobe's control window playing Electric Bloom: the scene library in the middle, the live preview and the scene's controls in the side panel, and the transport, macros and BLACKOUT along the bottom."
-                width={1440}
-                height={900}
-                title="Library"
-                priority
-              />
-              <p className="text-secondary mt-4 text-[13px] leading-[1.65]">
-                {content.block("hero-proof")}
-              </p>
+              {/* What Strobe draws, not what it looks like: the first thing a visitor wants to see. */}
+              <div className="rule-grid grid grid-cols-2">
+                {showPieces.slice(0, SCENE_PREVIEW).map((scene) => (
+                  <SceneCard key={scene.slug} scene={scene} compact />
+                ))}
+              </div>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-x-8 gap-y-2">
+                <p className="text-secondary text-[14px] leading-[1.6]">{content.block("try")}</p>
+                <ArrowLink href="/scenes/">All {scenes.length} scenes</ArrowLink>
+              </div>
             </div>
           </div>
         </div>
@@ -150,6 +153,33 @@ export default async function Home() {
       <section className="border-hairline bg-panel border-y">
         <div className="mx-auto max-w-350 px-6 py-20 sm:px-10 sm:py-24">
           <SectionHeading title="What it does" icon={PerformIcon} />
+          <Reveal className="mt-10 grid gap-8 *:min-w-0 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] lg:items-center lg:gap-14">
+              <Screenshot
+                src="/generated/screens/app-control-1080.webp"
+                srcSet="/generated/screens/app-control-720.webp 720w, /generated/screens/app-control-1080.webp 1080w, /generated/screens/app-control-1440.webp 1440w"
+                sizes="(min-width: 1024px) 800px, 100vw"
+                alt="Strobe's control window playing Electric Bloom: the scene library in the middle, the live preview and the scene's controls in the side panel, and the transport, macros and BLACKOUT along the bottom."
+                width={1440}
+                height={900}
+                title="Library"
+              />
+            <div className="flex flex-col gap-5">
+              <p className="text-bright text-[18px] leading-[1.6] text-pretty">
+                {content.block("hero-proof")}
+              </p>
+              {behind ? (
+                <UntilNextRelease tag={released?.tag}>
+                  <p className="text-secondary text-[14.5px] leading-[1.6]">
+                    {content.block("hero-newer")}
+                  </p>
+                </UntilNextRelease>
+              ) : null}
+              <div className="flex flex-wrap gap-x-8 gap-y-3">
+                <ArrowLink href="/guide/">The user guide</ArrowLink>
+                <ArrowLink href="/roadmap/">What the next release adds</ArrowLink>
+              </div>
+            </div>
+          </Reveal>
           <div className="rule-grid mt-10 grid md:grid-cols-2 xl:grid-cols-3">
             {content.items("features").map(({ slug, title, body }, index) => (
               <Reveal
@@ -192,12 +222,11 @@ export default async function Home() {
             </div>
             <Reveal>
               <h3 className="text-text text-[17px] leading-snug font-semibold tracking-[-0.01em]">
-                {fit} of {sweep.scenes.length} library scenes fit the frame budget at 720p, and{" "}
-                {fitHalf} at half scale
+                Measured frame times
               </h3>
               <div className="mt-4">
                 <FrameTimes
-                  sweep={sweep}
+                  times={times}
                   titles={new Map(scenes.map((scene) => [scene.slug, scene.title]))}
                 />
               </div>
@@ -216,25 +245,6 @@ export default async function Home() {
         </div>
       </section>
 
-      <section className="border-hairline border-b">
-        <div className="mx-auto max-w-350 px-6 py-20 sm:px-10 sm:py-24">
-          <SectionHeading title="The scene library" icon={ScenesIcon} />
-          <Reveal className="mt-9 flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-            <div className="text-secondary max-w-[72ch] text-[16.5px] leading-[1.7] text-pretty [&_code]:font-mono [&_code]:text-[0.9em]">
-              <InlineMarkdown>{content.block("scenes")}</InlineMarkdown>
-            </div>
-            <ArrowLink href="/scenes/" className="flex-none">
-              All {scenes.length} scenes
-            </ArrowLink>
-          </Reveal>
-          <div className="rule-grid mt-10 grid grid-cols-2 lg:grid-cols-4">
-            {scenes.slice(0, SCENE_PREVIEW).map((scene) => (
-              <SceneCard key={scene.slug} scene={scene} />
-            ))}
-          </div>
-        </div>
-      </section>
-
       <section className="mx-auto max-w-350 px-6 py-20 sm:px-10 sm:py-24">
         <Reveal>
           <SectionHeading title="Strobe and Synesthesia" note={content.block("compare-note")} />
@@ -243,7 +253,16 @@ export default async function Home() {
             data={COMPARISON}
             className="mt-9"
           />
-          <p className="text-label mt-4 text-[13px] leading-[1.65]">
+          <p className="text-secondary mt-6 max-w-[80ch] text-[15px] leading-[1.65]">
+            {content.block("compare-ahead")}
+          </p>
+          <div className="mt-5 flex flex-wrap gap-x-8 gap-y-3">
+            <ArrowLink href={`${REPO_URL}/blob/${DEFAULT_BRANCH}/README.md#strobe-and-synesthesia`} external>
+              The full comparison, with sources
+            </ArrowLink>
+            <ArrowLink href="/compatibility/#3-real-synesthesia-scenes">What was tried with real scenes</ArrowLink>
+          </div>
+          <p className="text-label mt-6 text-[13px] leading-[1.65]">
             {content.block("compare-disclaimer")}
           </p>
         </Reveal>
@@ -271,7 +290,7 @@ export default async function Home() {
             <Action href="/compatibility/" variant="primary" icon={CompatibilityIcon}>
               Compatibility
             </Action>
-            <Action href="/roadmap/">Roadmap</Action>
+            <Action href="/roadmap/">What comes next</Action>
           </div>
         </Reveal>
       </section>

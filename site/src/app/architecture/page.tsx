@@ -23,6 +23,7 @@ export default async function ArchitecturePage() {
       icon={ArchitectureIcon}
       title="How Strobe is put together."
       lede="Only the app knows about everything. Only `strobe-gfx` touches the GPU, and its `unsafe` lives in one directory. Everything that can be tested without a GPU is."
+      file="docs/ARCHITECTURE.md"
       source={linkRepoFile(
         "This page is `docs/ARCHITECTURE.md`, rendered at build time. The reasons behind each choice are in `docs/DECISIONS.md`.",
         "docs/ARCHITECTURE.md",

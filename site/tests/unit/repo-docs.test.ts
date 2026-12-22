@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  DOC_ROUTES,
   linkRepoFile,
+  readRepoDoc,
+  type RepoDocName,
   resolveRepoPath,
   rewriteRepoLinks,
   splitRoadmap,
@@ -129,6 +132,17 @@ describe("splitRoadmap", () => {
     expect(splitRoadmap(roadmap).updated).toBe("2026-10-17");
   });
 
+  it("leaves the running log of work in flight to the file, and keeps what follows", () => {
+    const { body } = splitRoadmap(
+      "## Now\n\nBody\n\n### In flight\n\n- a log line\n\n### More log\n\n- another\n\n## Next\n\n1. First\n",
+    );
+    expect(body).toContain("## Now\n\nBody");
+    expect(body).not.toContain("log line");
+    expect(body).not.toContain("another");
+    expect(body).toContain("docs/ROADMAP.md#in-flight");
+    expect(body).toContain("## Next\n\n1. First");
+  });
+
   it("leaves a document with no sections whole", () => {
     expect(splitRoadmap("Just prose.")).toEqual({ body: "Just prose.", updated: undefined });
   });
@@ -154,5 +168,16 @@ describe("linkRepoFile", () => {
   it("links only the first mention, which is where the reference belongs", () => {
     const linked = linkRepoFile("`A.md` and `A.md`", "A.md");
     expect(linked.match(/https:/g), "more than one link").toHaveLength(1);
+  });
+});
+
+describe("the documents the site renders", () => {
+  it("name test machines by their hardware, not by their network names", async () => {
+    for (const name of Object.keys(DOC_ROUTES) as RepoDocName[]) {
+      // Link targets are left out: a hardware log's file is named for its machine.
+      const text = (await readRepoDoc(name)).replace(/\]\([^)]*\)/g, "]");
+      const named = text.split("\n").filter((line) => /\b(LIGHTNING|TORNADO)\b|DESKTOP-[A-Z0-9]{5}/.test(line));
+      expect(named, name).toEqual([]);
+    }
   });
 });

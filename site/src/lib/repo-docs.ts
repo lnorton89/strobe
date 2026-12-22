@@ -119,9 +119,16 @@ export function linkRepoFile(text: string, file: string): string {
  * "Last updated" paragraph, both written for people working in the
  * repository. Its page starts at the first `##` section instead, and keeps the
  * date for its header.
+ *
+ * "In flight" is a log for whoever picks the work up next, hundreds of lines
+ * of it, and it stood between a reader and what comes next. The page links to it.
  */
+const IN_FLIGHT = /^### In flight\r?\n[\s\S]*?(?=^## )/m;
+const IN_FLIGHT_NOTE = `### In flight\n\nThe running log of work in progress is in [docs/ROADMAP.md](${BLOB_BASE}docs/ROADMAP.md#in-flight).\n\n`;
+
 export function splitRoadmap(markdown: string): { body: string; updated?: string } {
   const updated = /_Last updated: (\d{4}-\d{2}-\d{2})/.exec(markdown)?.[1];
   const firstSection = markdown.search(/^## /m);
-  return { body: firstSection >= 0 ? markdown.slice(firstSection) : markdown, updated };
+  const body = firstSection >= 0 ? markdown.slice(firstSection) : markdown;
+  return { body: body.replace(IN_FLIGHT, IN_FLIGHT_NOTE), updated };
 }
