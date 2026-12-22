@@ -477,7 +477,10 @@ fn scan(
 }
 
 /// Lists `entry` among `found`, replacing the earlier answer of the same
-/// id. Refused (`false`) when it came from outside the local network, which
+/// id from the same address, or from any address once the earlier one is
+/// older than [`FORGET_AFTER`]. Another machine can still answer first, or
+/// under the same name with an id of its own: discovery is for a trusted
+/// network (D252), and pairing is approved at the host. Refused (`false`) when it came from outside the local network, which
 /// a spoofed datagram can: a controller is only ever pointed at a private,
 /// link-local or loopback address (D252). A new id past [`MAX_FOUND`] is
 /// refused too, after dropping hosts not heard from within
@@ -487,11 +490,19 @@ fn remember(found: &mut Vec<Found>, entry: Found) -> bool {
     if !answers(entry.addr.ip()) {
         return false;
     }
+    let now = entry.seen;
     if let Some(known) = found.iter_mut().find(|f| f.id == entry.id) {
+        // An id is sent in the clear, so any machine can answer with a
+        // host's. While the host is still being heard from, an answer with
+        // its id from another address does not move it; a host whose address
+        // really changed is listed again once the old one has gone quiet.
+        let fresh = now.saturating_duration_since(known.seen) < FORGET_AFTER;
+        if fresh && known.addr.ip() != entry.addr.ip() {
+            return false;
+        }
         *known = entry;
         return true;
     }
-    let now = entry.seen;
     found.retain(|f| now.saturating_duration_since(f.seen) < FORGET_AFTER);
     if found.len() >= MAX_FOUND {
         return false;
@@ -569,7 +580,7 @@ mod tests {
         );
         assert_eq!(found.len(), MAX_FOUND, "the list stopped growing");
         assert!(
-            remember(&mut found, heard("h0", [192, 168, 1, 9], now)),
+            remember(&mut found, heard("h0", [192, 168, 1, 5], now)),
             "a host already listed may update its answer"
         );
         assert_eq!(found.len(), MAX_FOUND, "an update adds nothing");
@@ -579,6 +590,40 @@ mod tests {
             "stale hosts make room"
         );
         assert_eq!(found.len(), 1, "only the fresh host is left");
+    }
+
+    #[test]
+    fn another_machine_cannot_move_a_listed_host_to_its_own_address() {
+        let now = Instant::now();
+        let mut found = Vec::new();
+        assert!(
+            remember(&mut found, heard("booth", [192, 168, 1, 5], now)),
+            "the host is listed"
+        );
+        let soon = now + Duration::from_secs(1);
+        assert!(
+            !remember(&mut found, heard("booth", [192, 168, 1, 66], soon)),
+            "its id from another address is refused while the host is heard from"
+        );
+        assert_eq!(
+            found.first().map(|f| f.addr.ip()),
+            Some(IpAddr::from([192, 168, 1, 5])),
+            "and the picker still points at the host"
+        );
+        assert!(
+            remember(&mut found, heard("booth", [192, 168, 1, 5], soon)),
+            "the host's own next answer is taken"
+        );
+        let moved = soon + FORGET_AFTER + Duration::from_secs(1);
+        assert!(
+            remember(&mut found, heard("booth", [192, 168, 1, 77], moved)),
+            "a host that changed its address is listed again once the old one is quiet"
+        );
+        assert_eq!(
+            found.first().map(|f| f.addr.ip()),
+            Some(IpAddr::from([192, 168, 1, 77])),
+            "at its new address"
+        );
     }
 
     #[test]
