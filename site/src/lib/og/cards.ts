@@ -74,7 +74,7 @@ export const CARDS: Record<ExportedRoute, CardCopy> = {
   "/roadmap/": {
     eyebrow: "Roadmap",
     title: "What is built, and what comes next.",
-    description: "The next release, the work after it, and which machine each part was checked on.",
+    description: "What is built, what comes next, and which machine each part was checked on.",
     alt: "Strobe's roadmap, beside a frame of its Aurora Gradient scene.",
     scene: "01-aurora-gradient",
   },

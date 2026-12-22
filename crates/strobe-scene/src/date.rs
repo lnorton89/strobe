@@ -66,9 +66,31 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
+/// A number for the day `date` (as [`from_unix_seconds`] writes it) falls on
+/// that goes up by one a day: the days since 1970-01-01.
+pub fn day_number(date: [f32; 4]) -> i64 {
+    let [year, month, day, _] = date.map(|part| part as i64);
+    // Hinnant's days-from-civil, the other way round from the above.
+    let year = if month < 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_index = (month + 10).rem_euclid(12);
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_has_the_number_it_was_made_from() {
+        for days in (-800_000..800_000).step_by(37).chain(0..1_500) {
+            let date = from_unix_seconds(days as f64 * DAY + 3_600.0);
+            assert_eq!(day_number(date), days, "{date:?}");
+        }
+    }
 
     #[test]
     fn the_epoch_is_january_first_1970() {

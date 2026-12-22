@@ -753,10 +753,17 @@ impl Sharing {
         (picture, black): (&Texture, bool),
         (wanted, now): (SourcePlan, Instant),
     ) -> bool {
+        let at = source.index();
+        // When this picture is drawn, for the timecode its frame gets when
+        // the read arrives (D1101).
+        let stamp = u64::try_from(timecode(now)).unwrap_or(0);
         if !(wanted.texture || wanted.pixels) {
+            if let Some(stage) = gpu.stages[at].as_mut() {
+                stage.collect(black, stamp);
+                self.send_pixels(stage, source);
+            }
             return false;
         }
-        let at = source.index();
         let mut changed = false;
         if gpu.stages[at].is_none() && !gpu.stage_failed {
             match ShareStage::new(gl, caps) {
@@ -778,9 +785,7 @@ impl Sharing {
             texture: wanted.texture,
             pixels: wanted.pixels,
             tag: wanted.tag,
-            // When this picture is drawn, for the timecode its frame gets
-            // two calls later (D1101).
-            stamp: u64::try_from(timecode(now)).unwrap_or(0),
+            stamp,
         };
         let texture = match gpu.stages[at].as_mut() {
             Some(_) if self.failed_size[at] == Some(self.size) => None,
@@ -808,27 +813,34 @@ impl Sharing {
                 SharedTexture::new(texture.id, width, height),
             );
         }
-        if wanted.pixels
-            && let Some(stage) = gpu.stages[at].as_mut()
-        {
-            // The stamp is of the read that arrives now, set when it did.
-            let drawn = i64::try_from(stage.frame_stamp()).ok();
-            if let Some((data, [width, height], tag)) = stage.take_tagged() {
-                deliver_pixels(
-                    &mut self.slots,
-                    source,
-                    tag,
-                    Pixels {
-                        width,
-                        height,
-                        layout: Layout::Uyvy,
-                        data,
-                        timecode: drawn,
-                    },
-                );
+        if let Some(stage) = gpu.stages[at].as_mut() {
+            if !wanted.pixels {
+                stage.collect(black, stamp);
             }
+            self.send_pixels(stage, source);
         }
         changed
+    }
+
+    /// Hands the frame that has arrived, if one has, to the NDI senders that
+    /// were due when its picture was drawn.
+    fn send_pixels(&mut self, stage: &mut ShareStage, source: SenderSource) {
+        // The stamp is of the read that arrives now, set when it did.
+        let drawn = i64::try_from(stage.frame_stamp()).ok();
+        if let Some((data, [width, height], tag)) = stage.take_tagged() {
+            deliver_pixels(
+                &mut self.slots,
+                source,
+                tag,
+                Pixels {
+                    width,
+                    height,
+                    layout: Layout::Uyvy,
+                    data,
+                    timecode: drawn,
+                },
+            );
+        }
     }
 
     /// Whether any NDI sender is up, carries the sound and has a receiver
@@ -2409,6 +2421,106 @@ mod tests {
                 "switched off {switched_off}: only black, for the show is blacked out: {:?}",
                 after.get(..3)
             );
+        }
+        Ok(())
+    }
+
+    /// A sender capped far below the display's rate is sent no picture after
+    /// the show went dark, its first frame after the lights come back is
+    /// not two of its own late, and the clean picture is not blacked out
+    /// (M-13, D1180).
+    #[test]
+    fn a_capped_senders_next_frame_after_a_blackout_is_black() -> Result<()> {
+        use strobe_gfx::gl::{Format, Sampling};
+        const BLACK: [u8; 4] = [128, 16, 128, 16];
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let red = [255_u8, 0, 0, 255].repeat(4);
+        let picture = gl
+            .texture_2d(2, 2, Format::Rgba8, Sampling::LINEAR_CLAMP, Some(&red))
+            .map_err(|e| anyhow!("{e}"))?;
+        // 15 fps on a 60 Hz display, alone and beside a 60 fps sender that
+        // keeps the same readback busy. The blackout comes at each of the
+        // four frames there are between two of the sender's.
+        for beside in [false, true] {
+            for offset in 0..4 {
+                let feeds: [Arc<std::sync::Mutex<Vec<Vec<u8>>>>; 2] = Default::default();
+                let mut open = |ask: &Ask| {
+                    Ok(Box::new(Watched {
+                        receivers: Arc::new(AtomicUsize::new(1)),
+                        frames: feeds[ask.source.index()].clone(),
+                    }) as Box<dyn Sink>)
+                };
+                let live = list(&[
+                    (SenderKind::Ndi, SenderSource::Show, "Slow", 15),
+                    (SenderKind::Ndi, SenderSource::Clean, "Clean", 15),
+                ]);
+                let mut sharing = Sharing::new();
+                let mut gpu = GpuShare::default();
+                sharing.apply_with(&live, &mut gpu, &mut open);
+                if beside {
+                    // Its frames are not kept: only the slow one is judged.
+                    let mut ask = sharing.slots[0].ask.clone();
+                    ask.fps = 60;
+                    let mut fast = Slot::new(9, ask);
+                    let sink = Watched {
+                        receivers: Arc::new(AtomicUsize::new(1)),
+                        frames: Arc::default(),
+                    };
+                    fast.ndi = Some(Output::open("Fast", Box::new(sink)));
+                    sharing.slots.push(fast);
+                }
+                let mut now = Instant::now();
+                let mut run = |frames: usize, black: bool| {
+                    for _ in 0..frames {
+                        now += Duration::from_micros(16_667);
+                        let pictures = Pictures {
+                            show: &picture,
+                            clean: &picture,
+                            black,
+                            clean_black: false,
+                        };
+                        sharing.frame(&mut gpu, gl, &caps, pictures, now);
+                        gl.finish();
+                    }
+                    [0, 1].map(|feed: usize| {
+                        std::mem::take(
+                            &mut *feeds[feed]
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                        )
+                    })
+                };
+                let case = format!("beside {beside}, offset {offset}");
+                let [lit, _] = run(40 + offset, false);
+                assert!(lit.len() >= 9, "{case}: 15 fps goes out: {}", lit.len());
+                assert!(lit.iter().all(|pair| *pair != BLACK), "{case}: in colour");
+                let [dark, clean] = run(12, true);
+                assert!(dark.len() >= 3, "{case}: still 15 fps: {}", dark.len());
+                assert!(
+                    dark.iter().all(|pair| *pair == BLACK),
+                    "{case}: black from the first frame: {dark:?}"
+                );
+                assert!(
+                    !clean.is_empty() && clean.iter().all(|pair| *pair != BLACK),
+                    "{case}: the clean picture stays: {clean:?}"
+                );
+                // The first of its frames drawn in the light is at most four
+                // display frames off, and arrives with the frame after.
+                let [back, _] = run(6, false);
+                assert!(
+                    back.iter().any(|pair| *pair != BLACK),
+                    "{case}: the picture is back within 100 ms: {back:?}"
+                );
+            }
         }
         Ok(())
     }

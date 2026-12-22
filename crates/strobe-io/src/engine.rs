@@ -44,7 +44,7 @@
 
 use crate::event::{Arg, OscMessage, Signal, Source};
 use crate::macros::MacroSet;
-use crate::mapping::{ButtonMode, Cfg, Mapping, Runtime, find_conflict};
+use crate::mapping::{ButtonMode, Cfg, Mapping, Runtime, find_conflict, pairs};
 use crate::osc;
 use crate::takeover::{TOLERANCE, Takeover};
 use crate::target::{BankId, ControlRef, Flat, Target, flatten, locate_control};
@@ -232,11 +232,12 @@ impl Engine {
             Armed::Relearn(i) => Some(*i),
             Armed::New(_) => None,
         };
+        let pair = pairs(&self.mappings, keep);
         let doomed: Vec<usize> = self
             .mappings
             .iter()
             .enumerate()
-            .filter(|(i, m)| Some(*i) != keep && m.enabled && m.source.overlaps(&conflict.source))
+            .filter(|(i, m)| Some(*i) != keep && m.enabled && m.shares(&conflict.source, pair))
             .map(|(i, _)| i)
             .collect();
         let armed = match conflict.armed {
@@ -297,10 +298,9 @@ impl Engine {
         };
         if let Some(existing) = find_conflict(&self.mappings, source, except) {
             let same = match &armed {
-                Armed::New(target) => self
-                    .mappings
-                    .get(existing)
-                    .is_some_and(|m| m.target == *target && m.source == *source),
+                Armed::New(target) => self.mappings.get(existing).is_some_and(|m| {
+                    m.target == *target && (m.source == *source || m.has_second(source))
+                }),
                 Armed::Relearn(_) => false,
             };
             if same {
@@ -2162,6 +2162,35 @@ mod tests {
             .ok_or_else(|| anyhow!("a pending conflict"))?;
         assert_eq!(conflict.existing, 0, "names the holder");
         assert!(rig.engine.armed().is_none(), "learn stopped");
+        Ok(())
+    }
+
+    #[test]
+    fn a_14_bit_faders_second_controller_is_taken() -> Result<()> {
+        // CC 39 is the low half of a 14-bit CC 7.
+        let mut rig = Rig::new()?;
+        rig.map(7, Target::control("speed")).wide = true;
+        rig.engine.arm_new(Target::control("glow"));
+        assert_eq!(rig.cc(39, 64), Outcome::Conflict, "reported");
+        assert_eq!(
+            rig.engine.resolve_conflict(true),
+            Some(0),
+            "Replace takes the fader away"
+        );
+        assert_eq!(rig.engine.mappings.len(), 1, "only the new row");
+
+        // The other way round: a 14-bit row learns CC 7 beside a CC 39.
+        let mut rig = Rig::new()?;
+        rig.map(39, Target::control("glow"));
+        rig.map(1, Target::control("speed")).wide = true;
+        rig.engine.arm_relearn(1);
+        assert_eq!(rig.cc(7, 64), Outcome::Conflict, "reported as well");
+        assert_eq!(rig.engine.resolve_conflict(true), Some(0), "and replaced");
+        assert_eq!(rig.engine.mappings.len(), 1, "CC 39's row is gone");
+
+        // The fader's own target learned again, its low half heard first.
+        rig.engine.arm_new(Target::control("speed"));
+        assert_eq!(rig.cc(39, 3), Outcome::Learned(0), "it has it already");
         Ok(())
     }
 

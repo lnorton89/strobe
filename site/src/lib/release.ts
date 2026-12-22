@@ -213,3 +213,19 @@ export function releaseLabel(release: Release): string {
 export function formatBytes(bytes: number): string {
   return `${(bytes / 1_000_000).toFixed(1)} MB`;
 }
+
+/**
+ * The release a hand-written "in the next release" list is still ahead of, or
+ * undefined once it is not. The list names one thing it promises (`until`, a
+ * scene's folder name): while the release the build compared the checkout with
+ * does not ship that scene, the list is news; once a release ships it, the
+ * list describes the download and is not shown, with no edit on the day of
+ * the release (D1196). A build that could not read the release's scenes shows
+ * nothing, as it marks nothing.
+ */
+export function nextListTag(
+  until: string,
+  released: { tag: string; slugs: ReadonlySet<string> } | undefined,
+): string | undefined {
+  return released && !released.slugs.has(until.trim()) ? released.tag : undefined;
+}
