@@ -45,12 +45,9 @@ which backend proved a claim.
 
 ### In flight
 
-- **In test on the T480, not merged (2026-12-22).** A real GPU hang in the
-  playing scene with the output hidden stops the show there with no error
-  (#399, backlog R-07): #403 is the fix, and #409, on top of it, blames a scene
-  that hangs while it fades out. A display that is already off holds the output
-  to about 20 fps (#392, backlog R-23): #401 wakes it. Each is decided by a run
-  on the T480; none has had one.
+- **In test on the T480, not merged (2026-12-22).** A display that is already off
+  holds the output to about 20 fps (#392, backlog R-23): #401 wakes it. It is
+  decided by a run on the T480, which it has not had.
 - **Fixes from a review of every part (#377 to #410, D1141 to D1174,
   2026-12-21 to 2026-12-22).** A show: an edit or a lost context no longer
   changes blackout, hold, the staged scene or the cue; another playlist opens
@@ -147,8 +144,11 @@ which backend proved a claim.
   good: no frame ran, and only a frame's end read the reset status. The event
   loop now watches the GPU itself, takes 8 s without a finished frame as a loss,
   and starts a replacement when no context can be rebuilt. Driven on the RX 580
-  with `STROBE_FAULT=stuck-gpu@N` and `silent-loss@N`; the T480's real hang
-  (`tools/gpu-hang`) is still to be run.
+  with `STROBE_FAULT=stuck-gpu@N` and `silent-loss@N`; on the
+  T480 every real hang recovers (#403), and ten-minute runs with nothing wrong
+  raise no false alarm. A scene that hangs while it fades out is set aside and its
+  partner is not, and the operator is told of a recovery (#409, D1175). A
+  minimised output runs on as a hidden one does (#413, D1176).
 - **A hang while a scene plays, bars measured on generated music, and scene 29 (2026-12-20 to 2026-12-21, D1124 to D1127, #356, #357, #359 to #361).** R-07, R-22: a lost context with nothing else in flight is the playing scene's in a playlist too (the first loss counts against it, a second or a guilty one quarantines it), the first cue waits (at most 5 s, `SETTLE_HOLD`) for the fences of what was prepared before it, and a scene set aside while it played says so (D1125); the T480 ran a real hang of a scene's 1x1 prime and carried on (one loss, the scene quarantined at it, a 1.95 s freeze, recovery 1057 ms), and a control window that takes 100 ms or more to show after a reset is logged by name, the 500 ms there being Windows' (D1127). P-01, P-02: `strobe-audio`'s `tests/ground_truth.rs` scores the beat, downbeat and event detectors on 24 generated tracks with known beats; the bar estimate now reads the bass's rise into a beat, not its level, and gives itself up when the grid loses the music and its tempo wanders (D1124): every house, ramp, mid-bar, noise and sidechain case is confident and right, none is confidently wrong. Real music is still unmeasured, and the three items the corpus left (backlog P-24 to P-26) are Done (D1128 to D1130), corrected by D1155, with P-27 open. The library has 29 scenes: 29-cymatic-macro, slow-motion macro of water shaken into standing waves, with five looks and a crossfade between them (D854, D1126).
 - **The slowest library scenes, faster (2026-12-21, D1151, D1152).** G-16: scenes
   19 to 22 and 29 do their repeated work once (sines turned on by a fixed angle,
@@ -1035,8 +1035,8 @@ never per frame.
 - The performer-facing UI is at stage 1 plus the Playlist pane (D157), the MAP pane (D177) and the Editor (D204), with named layouts (D215) and density (D220); little of it has been used on the T480 by a person with real input.
 - Context-loss recovery is verified under Xvfb and on real WGL on the T480
   with injected losses: native rebuild, ANGLE fail-over and give-up (Task 8,
-  D66). Real driver resets have been seen there since; with the output hidden
-  one stops the show on native GL (backlog R-07, #403 in test).
+  D66). Real driver resets have been seen there since and recover, with the
+  output shown or hidden (backlog R-07, D1170).
 - The bench feeds `syn_Spectrum` and `syn_LevelTrail` from the synthetic
   track (D496), and does not run scripts. `11-script-orbits` drives controls
   instead (D62).

@@ -901,3 +901,26 @@ passed over"), and from then on the cue reads "set aside after the graphics
 context was lost while it was playing" and the summary "3 scene(s) compiled,
 0 failed to compile, 1 set aside after a lost context". The T480's real hang
 is the case this stands for; its stack and a run of the fix are still to come.
+
+## What a Spout receiver gets from a minimised output (2026-12-22, #413 at 2c2459a6, D1176)
+
+Radeon RX 580, native OpenGL, a `release-fast` build, a windowed output, synthetic
+audio, 12 s cues with a 2 s crossfade, `--spout`. The receiver was a small program
+on Strobe's own Spout receiver (`strobe-output`), taking a picture every 2 s and
+comparing it with the one before, byte by byte. The output was minimised from
+9.8 s to 49.8 s.
+
+- **Size:** 960x540 in every picture, the output's own, before, during and after.
+- **Content:** the 18 pictures taken while it was minimised were all different, by
+  a mean of 8.5 to 76.3 of 255 from one to the next.
+- **Rate:** 118 or 119 new frames in each 2 s while minimised.
+- The cues changed at 12.3, 24.3, 36.3 and 48.3 s.
+
+With the output shown, the same run gave about 60 new frames in 2 s: the windowed
+output ran at half the refresh in this session, as D1139 describes. A build from
+2026-12-19 did the same in runs taken in turn with this one (400 frames in 12.4
+to 13.4 s for both), so it is not from this change.
+
+**NDI was not checked.** Its sender and receiver open the network, and the builds
+under test sat at paths with no firewall rule, so Windows would have asked. What an
+NDI receiver gets from a minimised output is not measured on any machine.

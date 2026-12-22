@@ -271,7 +271,7 @@ fn audio_level(model: &Model<'_>) -> Level {
 
 fn output_text(model: &Model<'_>) -> String {
     if !model.output_visible {
-        "Output hidden".to_string()
+        format!("Output {}", model.output_word())
     } else if model.fullscreen {
         match model
             .output_monitor
