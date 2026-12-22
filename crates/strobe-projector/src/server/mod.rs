@@ -159,9 +159,9 @@ fn bearer(head: &Head) -> Option<String> {
 enum Credential {
     /// The configured password, or a live cookie made from it.
     Valid,
-    /// A password or cookie that is wrong or has expired.
+    /// A password that is wrong.
     Wrong,
-    /// Neither.
+    /// Neither, or only a cookie whose session is over.
     Missing,
 }
 
@@ -183,8 +183,15 @@ fn credential(head: &Head, password: &str) -> Credential {
         .is_some_and(|given| auth::session_valid(given, password, auth::unix_now()));
     if bearer_ok || cookie_ok {
         Credential::Valid
-    } else {
+    } else if given.is_some() {
         Credential::Wrong
+    } else {
+        // A cookie that does not verify is a session that is over (it ran
+        // out, or Strobe was started again and signs with another secret),
+        // not a guess at the password: nobody can make one without the
+        // secret. Counted as guesses, the page a phone had open spent the
+        // phone's tries before its owner typed anything (D1193).
+        Credential::Missing
     }
 }
 
@@ -580,6 +587,45 @@ mod tests {
             "and the config warns about it"
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_session_that_is_over_is_not_a_wrong_password() -> Result<()> {
+        // The page left open on a phone while Strobe was started again asks
+        // every 30 s with the cookie it has.
+        let peer = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 79));
+        let shared = shared();
+        for _ in 0..6 {
+            let reply = request_from(
+                peer,
+                "GET /api/units HTTP/1.1\r\nCookie: pj_session=1.00",
+                &shared,
+            )?;
+            assert_eq!(reply.status, 401, "it has to sign in again");
+        }
+        let right = request_from(
+            peer,
+            &format!("GET /api/units HTTP/1.1\r\nAuthorization: Bearer {PASSWORD}"),
+            &shared,
+        )?;
+        assert_eq!(
+            right.status, 200,
+            "and can: the old cookie did not use up its tries"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_page_promises_the_wait_the_power_sequence_keeps() {
+        let seconds = Timing::default().transition_limit().as_secs();
+        let promise = format!("up to {} minutes", seconds / 60);
+        assert_eq!(seconds % 60, 0, "whole minutes: {seconds} s");
+        assert_eq!(
+            PAGE.matches("is waited out, up to").count(),
+            PAGE.matches(&format!("is waited out, {promise}")).count(),
+            "every wait the page names is {promise}"
+        );
+        assert!(PAGE.contains(&promise), "and it names one");
     }
 
     #[test]
