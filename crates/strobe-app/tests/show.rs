@@ -200,6 +200,52 @@ impl<'a> Rig<'a> {
     }
 }
 
+/// A driver that never says it has finished one scene's compile (D1164): the
+/// show used to wait for it and never start.
+#[test]
+fn a_scene_whose_compile_never_completes_does_not_keep_the_show_from_starting() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        if !headless.gl().links_off_thread() {
+            strobe_gfx::skip::note(format_args!("{api:?} compiles on the calling thread"));
+            continue;
+        }
+        // The green scene's own line.
+        headless.gl().withhold_completion(
+            "renderMain() { return vec4(0.0, 1.0, 0.0, 1.0)",
+            std::time::Duration::from_millis(200),
+        );
+        let library = TempLibrary::new(&format!("never-{api:?}"))?;
+        let mut rig = Rig::new(&headless)?;
+        let mut show = Show::new(None, playlist(), &library.library, None, None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut passed_over = Vec::new();
+        while show.phase() == Phase::Compiling {
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "{api:?}: the show is still waiting for green"
+            );
+            match show.compile_step(&mut rig.env()) {
+                Step::Finished(report) => {
+                    passed_over.extend(report.failure.map(|_| report.scene));
+                }
+                Step::Waiting => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Step::Done => {}
+            }
+        }
+        assert_eq!(show.phase(), Phase::Ready, "{api:?}: the show starts");
+        passed_over.sort();
+        assert_eq!(
+            passed_over,
+            ["broken", "green"],
+            "{api:?}: green is passed over, the scenes beside it are not"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_playlist_plays_through_and_compiles_nothing_after_its_load() -> Result<()> {
     for api in BOTH {

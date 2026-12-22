@@ -76,6 +76,13 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// What [`Gl::withhold_completion`] was told.
+#[derive(Debug, Clone)]
+struct Withheld {
+    marker: String,
+    limit: std::time::Duration,
+}
+
 /// A current GL context, usable from the thread it is current on.
 #[derive(Clone)]
 pub struct Gl {
@@ -113,6 +120,9 @@ pub struct Gl {
     /// program's completion can be polled instead of waited for (D555).
     /// Decided once, when the context is built.
     parallel: bool,
+    /// A stand-in for a driver that never finishes a compile
+    /// ([`Self::withhold_completion`]); shared by every clone.
+    withheld: Rc<RefCell<Option<Withheld>>>,
     /// `GL_MAX_TEXTURE_SIZE`, read once when the context is built
     /// (`i32::MAX` when the driver reports no positive limit). Every texture
     /// leaf refuses a side past it before calling the driver: GL is meant to
@@ -564,6 +574,7 @@ impl Gl {
             framebuffers: Rc::new(Cell::new(0)),
             trace: Rc::new(trace::Trace::from_env()),
             parallel,
+            withheld: Rc::new(RefCell::new(None)),
             max_texture_side: i32::MAX,
             textures_refused: Rc::new(Cell::new(false)),
             program_binary: false,
@@ -1358,6 +1369,33 @@ impl Gl {
         // SAFETY: current-context invariant; glow passes the buffer's
         // pointer and exact length, and the bytes passed a checksum.
         unsafe { self.raw.program_binary(program, binary) }
+    }
+
+    /// Makes every program whose source holds `marker` look unfinished for
+    /// good, as a driver that never reports its completion would, and `limit`
+    /// the time without progress before a build is overdue (D1164). For tests
+    /// and `STROBE_FAULT=never-compiles:`; an empty marker withholds nothing.
+    pub fn withhold_completion(&self, marker: &str, limit: std::time::Duration) {
+        *self.withheld.borrow_mut() = (!marker.is_empty()).then(|| Withheld {
+            marker: marker.to_string(),
+            limit,
+        });
+    }
+
+    /// Whether the completion of a program of `source` is withheld.
+    pub(crate) fn withholds(&self, source: &str) -> bool {
+        self.withheld
+            .borrow()
+            .as_ref()
+            .is_some_and(|withheld| source.contains(&withheld.marker))
+    }
+
+    /// The limit [`Self::withhold_completion`] set, if it did.
+    pub(crate) fn withheld_limit(&self) -> Option<std::time::Duration> {
+        self.withheld
+            .borrow()
+            .as_ref()
+            .map(|withheld| withheld.limit)
     }
 
     /// Whether the driver has finished `program`'s compile and link, so

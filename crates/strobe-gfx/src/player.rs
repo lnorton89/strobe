@@ -576,6 +576,7 @@ impl ScenePlayer {
             trace: None,
             assembly: Assembly::default(),
             probe_sizes: false,
+            silence: crate::silence::Silence::default(),
         })
     }
 
@@ -2316,6 +2317,8 @@ pub struct PendingPlayer {
     assembly: Assembly,
     /// Build every pass target one texel in size ([`Self::probe_sizes`]).
     probe_sizes: bool,
+    /// How long the driver has gone without finishing a program.
+    silence: crate::silence::Silence,
 }
 
 /// A build in steps, between calls (D1117). Dropped with the pending
@@ -2575,10 +2578,30 @@ impl PendingPlayer {
         self.pictures
             .as_ref()
             .is_none_or(std::thread::JoinHandle::is_finished)
-            && self
-                .started
-                .iter()
-                .all(|started| started.build.finished(gl))
+            && self.started.iter().all(|started| started.finished(gl))
+    }
+
+    /// Whether the driver has finished none of the programs it still has for
+    /// [`crate::silence::COMPLETION_LIMIT`]: its completion may never come, and waiting for it
+    /// would hold up whatever is queued behind this scene for the rest of the
+    /// run (D1164). Ask at each poll that finds the build not
+    /// [`Self::ready`]: only the time between polls is counted. A program with
+    /// the link helper is under the helper's own limit and never overdue here.
+    pub fn overdue(&mut self, gl: &Gl) -> bool {
+        let unfinished = self
+            .started
+            .iter()
+            .filter(|started| match started.build {
+                Build::Compiled(_) => true,
+                Build::Driver { .. } => !started.finished(gl),
+                Build::Waiting(_) | Build::Cached(_) | Build::Helper { .. } => false,
+            })
+            .count();
+        let limit = gl
+            .withheld_limit()
+            .unwrap_or(crate::silence::COMPLETION_LIMIT);
+        let waited = self.silence.poll(unfinished);
+        unfinished > 0 && waited >= limit
     }
 
     /// Sends the scene's decoded pictures to the GPU, at most about
@@ -2978,7 +3001,8 @@ impl PendingPlayer {
             let Build::Compiled(fragment) = &started.build else {
                 continue;
             };
-            if budget.is_some() && !gl.shader_finished(fragment) {
+            if budget.is_some() && (gl.withholds(&started.source) || !gl.shader_finished(fragment))
+            {
                 continue;
             }
             let pass = started.pass;
@@ -3034,6 +3058,14 @@ struct Started {
     /// The file it came from.
     file: String,
     pass: usize,
+}
+
+impl Started {
+    /// Whether finishing it will not wait.
+    fn finished(&self, gl: &Gl) -> bool {
+        let withheld = matches!(self.build, Build::Driver { .. }) && gl.withholds(&self.source);
+        !withheld && self.build.finished(gl)
+    }
 }
 
 /// What a host prepared ahead of [`ScenePlayer::begin_with`], off the thread

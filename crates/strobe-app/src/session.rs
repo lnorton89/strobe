@@ -314,6 +314,17 @@ impl PendingSession {
         self.player.ready(gl)
     }
 
+    /// The scene's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the driver has gone too long without finishing one more of the
+    /// programs, when a poll finds it not ready ([`PendingPlayer::overdue`]).
+    pub fn overdue(&mut self, gl: &Gl) -> bool {
+        self.player.overdue(gl)
+    }
+
     /// Looks up and hands over the programs of a deferred begin
     /// ([`SceneRead::deferring`]), as many as fit `budget`; `true` when none
     /// is left (D1123).
