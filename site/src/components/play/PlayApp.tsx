@@ -453,9 +453,9 @@ export default function PlayApp({ library }: { library: LibraryScene[] }) {
           host.onmessage = (event: MessageEvent<unknown>) => {
             if (worker.current !== host || !engine.current) return;
             // One answer to each frame asked for, in the host's shape. The
-            // script can post here itself: anything else, or anything more,
-            // is it doing so, and a flood of answers would keep the deadline
-            // from ever passing (D1169).
+            // script shares the worker with it: anything else, or anything
+            // more, is the script's doing, and a flood of answers would keep
+            // the deadline from ever passing (D1169).
             const data = awaiting.current === null ? undefined : readFromWorker(event.data);
             if (data?.type !== "frame") {
               stopScript();

@@ -25,8 +25,13 @@
 //!   rows top first, and reads it back into a ring of pixel-pack buffers
 //!   behind fences. It collects the oldest read only once its fence has
 //!   signalled, so the frame never waits on the GPU; the picture an NDI
-//!   receiver gets is [`RING`] - 1 frames old. Half the bytes of RGBA cross
-//!   the bus, and the CPU converts nothing.
+//!   receiver gets is at most [`RING`] - 1 frames old. A sender slower than
+//!   the display does not wait for its own next frame to be handed it
+//!   ([`ShareStage::collect`]). Half the bytes of RGBA cross the bus, and the
+//!   CPU converts nothing.
+//! - **Black pixels** come from no read. Those under way are dropped and the
+//!   frame is black at once, so no picture is sent after the show went dark
+//!   (M-13, D1180).
 //!
 //! A picture whose width is odd is drawn to the even width below it for
 //! NDI, since a UYVY pair needs two pixels.
@@ -126,6 +131,8 @@ pub struct ShareStage {
     frame_tag: u32,
     /// The [`Want::stamp`] of the same call.
     frame_stamp: u64,
+    /// `frame` holds black, so a blackout fills it once.
+    frame_dark: bool,
     /// Pack-and-read passes made: one per frame that asked for pixels, however
     /// many senders take the frame.
     captures: u64,
@@ -155,6 +162,7 @@ impl ShareStage {
             fresh: false,
             frame_tag: 0,
             frame_stamp: 0,
+            frame_dark: false,
             captures: 0,
             dropped: 0,
         })
@@ -181,10 +189,12 @@ impl ShareStage {
             size[0] = (size[0] - 1).max(2);
         }
         let direct = size == own && !want.black;
-        if !direct {
+        if !direct && (want.texture || !want.black) {
             self.draw_staged(source, size, want.black)?;
         }
-        if want.pixels {
+        if want.pixels && want.black {
+            self.darken(size, (want.tag, want.stamp));
+        } else if want.pixels {
             self.capture(source, direct, size, (want.tag, want.stamp))?;
         } else {
             self.fresh = false;
@@ -201,6 +211,58 @@ impl ShareStage {
             }
         };
         Ok(Some(shared))
+    }
+
+    /// Collects a read still under way, on a frame that asks for no pixels:
+    /// a sender capped at 15 fps on a 60 Hz display would otherwise get each
+    /// picture two of its own frames late, 130 ms (D1180). The GPU is never
+    /// waited for. `dark` is the show blacked out since, at `stamp`: then
+    /// whoever waits for that read gets black in its place.
+    pub fn collect(&mut self, dark: bool, stamp: u64) {
+        if self.gl.is_lost() {
+            return;
+        }
+        let Some(packed) = self.packed.as_ref() else {
+            return;
+        };
+        let mut ages = (0..RING).map(|age| (packed.next + age) % RING);
+        let Some(oldest) =
+            ages.find(|at| packed.slots.get(*at).is_some_and(|s| s.pending.is_some()))
+        else {
+            return;
+        };
+        if dark {
+            self.darken(packed.picture, (0, stamp));
+        } else {
+            self.arrive(oldest);
+        }
+    }
+
+    /// Makes the frame to take black, for `tag` and for every read under way,
+    /// which is dropped: what was drawn before the show went dark is not sent
+    /// after it.
+    fn darken(&mut self, size: [i32; 2], (mut tag, stamp): (u32, u64)) {
+        if let Some(packed) = self.packed.as_mut() {
+            for slot in &mut packed.slots {
+                if slot.pending.take().is_some() {
+                    tag |= slot.tag;
+                }
+            }
+        }
+        // The two luma and the two chroma of a black pair (BT.709, limited).
+        const BLACK: [u8; 4] = [128, 16, 128, 16];
+        let bytes = (packed_width(size[0]).max(0) as usize) * (size[1].max(0) as usize) * 4;
+        if !self.frame_dark || self.frame.len() != bytes {
+            self.frame.resize(bytes, 0);
+            for pair in self.frame.as_chunks_mut::<4>().0 {
+                *pair = BLACK;
+            }
+            self.frame_dark = true;
+        }
+        self.frame_size = Some(size.map(|edge| edge.max(0) as u32));
+        self.frame_tag = tag;
+        self.frame_stamp = stamp;
+        self.fresh = true;
     }
 
     /// The newest UYVY frame not yet taken, rows top first, with its
@@ -327,11 +389,22 @@ impl ShareStage {
         }
 
         let oldest = packed.next;
-        let Some(slot) = packed.slots.get_mut(oldest) else {
-            return Ok(());
+        self.arrive(oldest);
+        Ok(())
+    }
+
+    /// Makes the read in slot `at` the frame to take, if the GPU is done.
+    fn arrive(&mut self, at: usize) {
+        let Some(packed) = self.packed.as_mut() else {
+            return;
+        };
+        let gl = &self.gl;
+        let [width, height] = packed.target.size;
+        let Some(slot) = packed.slots.get_mut(at) else {
+            return;
         };
         let Some(fence) = slot.pending.as_ref() else {
-            return Ok(());
+            return;
         };
         match gl.fence_status(fence) {
             FenceStatus::Pending => {}
@@ -343,6 +416,7 @@ impl ShareStage {
                 slot.pending = None;
                 let bytes = (width.max(0) as usize) * (height.max(0) as usize) * 4;
                 self.frame.resize(bytes, 0);
+                self.frame_dark = false;
                 if gl.read_buffer(&slot.buffer, &mut self.frame) {
                     self.frame_tag = slot.tag;
                     self.frame_stamp = slot.stamp;
@@ -356,7 +430,6 @@ impl ShareStage {
                 }
             }
         }
-        Ok(())
     }
 }
 

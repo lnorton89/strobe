@@ -44,13 +44,60 @@ type Handler = {
  */
 export function workerMain(): void {
   const scope = self as unknown as Record<string, unknown> & {
-    postMessage(message: FromWorker): void;
+    postMessage(message: string): void;
+    addEventListener(type: string, listener: (event: MessageEvent<ToWorker>) => void): void;
   };
+
+  /*
+   * The one way to the page, taken before any script text runs; the names are
+   * shadowed below (W-11, D1181). A message is copied into the page whole
+   * before the page can look at it, so it is measured here. It goes as text:
+   * a string's length cannot be faked, where an object can hide any amount
+   * behind a property the script put on a prototype. Every function used
+   * after the script has run is held here, since a script can replace those
+   * on the prototypes too.
+   */
+  const toPage = scope.postMessage.bind(scope);
+  const listen = scope.addEventListener.bind(scope);
+  const stringify = JSON.stringify;
+  const apply = Reflect.apply;
+  /** Characters of a message, and of one console line or error in it. */
+  const MAX_MESSAGE = 2_000_000;
+  const MAX_TEXT = 4000;
+
+  /** Answers the page. What is too long, or no message, is sent as nothing,
+   * which the page takes as the script's doing and stops it. */
+  function answer(message: FromWorker) {
+    let text: unknown;
+    try {
+      text = stringify(message);
+    } catch {
+      // A `toJSON` of the script's threw.
+    }
+    toPage(typeof text === "string" && text.length <= MAX_MESSAGE ? text : "");
+  }
+
+  function clip(text: string): string {
+    return text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text;
+  }
+
+  /*
+   * An error nobody caught (a timer's) is sent to the page by the browser with
+   * its whole message, unless a listener here says it is dealt with. The next
+   * frame says it happened. Nothing the script can reach is called in here: an
+   * error thrown by this listener would be sent.
+   */
+  let strayError = false;
+  const prevent = typeof Event === "undefined" ? undefined : Event.prototype.preventDefault;
+  listen("error", (event) => {
+    strayError = true;
+    if (prevent) apply(prevent, event, []);
+  });
 
   /*
    * A shared scene's script runs on load for whoever opens the link, so it
    * gets no way out of the worker: no network, no storage, no further
-   * workers (W-08). Each name is shadowed with `undefined` on the global and
+   * workers (W-08), and no message to the page but the host's answers (W-11). Each name is shadowed with `undefined` on the global and
    * on every prototype it could be reached through, before any script text
    * runs. The page's content policy says the same from outside.
    */
@@ -72,6 +119,9 @@ export function workerMain(): void {
       "FileReaderSync",
       "RTCPeerConnection",
       "WebAssembly",
+      "postMessage",
+      "addEventListener",
+      "onerror",
     ];
     const targets: object[] = [];
     for (let at: object | null = scope; at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at)) {
@@ -148,7 +198,7 @@ export function workerMain(): void {
         }
       })
       .join(" ");
-    if (consoleLines.length < 200) consoleLines.push({ level, text });
+    if (consoleLines.length < 200) consoleLines.push({ level, text: clip(text) });
   }
 
   /** An error once per distinct message, as the native host logs it. */
@@ -511,9 +561,9 @@ export function workerMain(): void {
   function describe(error: unknown): string {
     if (error instanceof Error) {
       const line = /<anonymous>:(\d+)/.exec(error.stack ?? "")?.[1];
-      return line ? `script.js:${line}: ${error.message}` : `script.js: ${error.message}`;
+      return clip(line ? `script.js:${line}: ${error.message}` : `script.js: ${error.message}`);
     }
-    return `script.js: ${String(error)}`;
+    return clip(`script.js: ${String(error)}`);
   }
 
   function flatten(): number[] {
@@ -547,7 +597,10 @@ export function workerMain(): void {
     }
   }
 
-  scope.onmessage = (event: MessageEvent<ToWorker>) => {
+  // A listener the script cannot reach, deaf to an event it dispatches itself:
+  // the page gets one answer for each message it sent, and no more.
+  listen("message", (event) => {
+    if (!event.isTrusted) return;
     const message = event.data;
     consoleLines = [];
     if (message.type === "load") {
@@ -582,22 +635,26 @@ export function workerMain(): void {
       // A fault in the load's own update is reported with "loaded"; the
       // three-in-a-row count starts with the first real frame.
       faults = 0;
-      scope.postMessage({ type: "loaded", uniforms: declared, console: consoleLines, error });
+      answer({ type: "loaded", uniforms: declared, console: consoleLines, error });
       return;
     }
     // Three faulted frames in a row disable the script until it is reloaded.
     if (faults >= 3) {
-      scope.postMessage({ type: "frame", uniforms: flatten(), writes: [], console: [] });
+      answer({ type: "frame", uniforms: flatten(), writes: [], console: [] });
       return;
     }
     const error = runFrame(message);
     if (faults >= 3) say("error", ["the script failed three frames in a row and is disabled"]);
-    scope.postMessage({
+    if (strayError) {
+      strayError = false;
+      once("script.js: an error outside setup() and update(), in a timer");
+    }
+    answer({
       type: "frame",
       uniforms: flatten(),
       writes,
       console: consoleLines,
       error,
     });
-  };
+  });
 }

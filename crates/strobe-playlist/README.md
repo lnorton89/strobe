@@ -144,6 +144,4 @@ IDs given here; a gap with no ID is by design, with its decision named.
   grid that steps back is waited out, never counted twice.
 - `[shuffle]` supplies the seed for `rand(a, b)` durations and generator
   defaults; it does not reorder authored cues at run time (D73).
-- An anchored playlist that plays once does not start again at the next day's
-  anchor if Strobe is left running (read from the code, backlog P-28).
 - The time a sleep takes is counted on Windows only (D1165, backlog P-29).

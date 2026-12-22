@@ -586,7 +586,7 @@
 - **Acceptance:** record one successful import through the browser userscript and one API-by-ID attempt on Windows; if the external API is blocked, record the exact response and preserve the browser route as supported.
 
 ### I-02 File drop and import UX
-- **Status:** Partly done (D218; the watched drop folder is checked off the UI thread and a watched `.json` is imported only if it looks like a Shadertoy export, D857). Built: a drop on either window goes where it belongs (scene folder to the library and played, `.toml` to the playlist loader, a picture or folder of pictures to `syn_Media`, `.json` to the Shadertoy import), and a banner says what the hovering file would do. Batch import (D235): a dropped folder of scene folders adds them all to the library, one a frame, none played, with a summary banner and each refusal in the log and DIAG. The Needs-work bin exists as the LIB "Needs work" filter and DIAG's list of this run's failures with reasons. Imports already record author, source and licence in the scene. A watched drop folder (D240, D265) was built and then removed (D538): Settings now lists other scene folders in place, `user-scenes` by default, with Add and Remove. The rest is built (D712): several Shadertoy exports dropped together, or a folder of them, import as one batch with nothing played and one summary naming each refusal and its reason; a watched drop folder, off by default and set in Settings > Library, read every 2 s on a thread of its own (D781), imports each new export and lists each new scene folder where it is, once; the Import pane's Results list each shader with its rendered thumbnail and the converter's diagnostics (kind, pass, channel, sentence and advice). **Real OLE drag on Windows, 2026-12-20 (LIGHTNING, a helper outside the repo that runs `DoDragDrop` with a file-drop list and moves the real cursor over the window):** onto the control window each of a scene folder, a `.toml` playlist, a picture, one Shadertoy `.json`, three `.json` together and a folder of three scene folders showed its hover banner ("Drop to play this scene (one from outside the library is copied in first).", "Drop to load this playlist.", "Drop to show this behind syn_Media.", "Drop to import this Shadertoy export.", "Drop to add the 3 scenes in this folder to the library.") and did its job (scene copied in and played, playlist loaded, picture behind `syn_Media`, export imported, three exports as one batch summary, "Added 3 scenes to the library"); the same six onto the output window did the same (its hover banner is on the control window, which was behind, so it was not seen; no picture of it is kept). Picture of the control window's banners: `docs/images/desktop-remote-checks/i02-hover-banners.png`. **Left:** X11 by a person; the output window's hover banner.
+- **Status:** Partly done (D218; the watched drop folder is checked off the UI thread and a watched `.json` is imported only if it looks like a Shadertoy export, D857). Built: a drop on either window goes where it belongs (scene folder to the library and played, `.toml` to the playlist loader, a picture or folder of pictures to `syn_Media`, `.json` to the Shadertoy import), and a banner says what the hovering file would do. Batch import (D235): a dropped folder of scene folders adds them all to the library, one a frame, none played, with a summary banner and each refusal in the log and DIAG. The Needs-work bin exists as the LIB "Needs work" filter and DIAG's list of this run's failures with reasons. Imports already record author, source and licence in the scene. A watched drop folder (D240, D265) was built and then removed (D538): Settings now lists other scene folders in place, `user-scenes` by default, with Add and Remove. The rest is built (D712): several Shadertoy exports dropped together, or a folder of them, import as one batch with nothing played and one summary naming each refusal and its reason; a watched drop folder, off by default and set in Settings > Library, read every 2 s on a thread of its own (D781), imports each new export and lists each new scene folder where it is, once; the Import pane's Results list each shader with its rendered thumbnail and the converter's diagnostics (kind, pass, channel, sentence and advice). **Real OLE drag on Windows, 2026-12-20 (LIGHTNING, a helper outside the repo that runs `DoDragDrop` with a file-drop list and moves the real cursor over the window):** onto the control window each of a scene folder, a `.toml` playlist, a picture, one Shadertoy `.json`, three `.json` together and a folder of three scene folders showed its hover banner ("Drop to play this scene (one from outside the library is copied in first).", "Drop to load this playlist.", "Drop to show this behind syn_Media.", "Drop to import this Shadertoy export.", "Drop to add the 3 scenes in this folder to the library.") and did its job (scene copied in and played, playlist loaded, picture behind `syn_Media`, export imported, three exports as one batch summary, "Added 3 scenes to the library"); the same six onto the output window did the same (its hover banner is on the control window, which was behind, so it was not seen; no picture of it is kept). Picture of the control window's banners: `docs/images/desktop-remote-checks/i02-hover-banners.png`. The output window shows no banner, by decision (D218, 2026-12-22): it is the picture an audience sees, and the control window describes the file. **Left:** X11 by a person.
 - **Work:** test actual OS drag/drop on Windows and X11; add thumbnails, a Needs-work bin, richer conversion diagnostics, batch import and an optional watched drop folder.
 - **Acceptance:** file-drop and typed-path paths share the same import pipeline; broken imports remain visible with actionable reasons; original source, attribution and license metadata survive.
 
@@ -871,25 +871,25 @@
 - **Acceptance:** on recordings not used for tuning, the share of confident bar starts that are right is published for each kind of music, and no kind is confident and wrong for a whole track.
 
 ### P-28 A play-once anchored show left running does not start again the next day
-- **Status:** Open (2026-12-22). Read from the code, not tested.
+- **Status:** Done (D1179, 2026-12-22). It starts again each day: an ended show waits for a newer run of its schedule than the one it ended in. A show ended by hand stays ended that day, a cue put on by hand is not cut away, and an hour that repeats starts nothing. Three tests in `tests/show.rs` on Mesa's headless GL, over a simulated clock; no machine was left running overnight.
 - **Priority and effort:** P3, S.
 - **Evidence:** once a playlist that plays once has ended, `PlaylistClock::tick` returns at `ClockState::Ended`, `catch_up` returns `None` because no cue is current, and `Show::pace_anchor` asks the wall clock only while the show is waiting for its anchor. Strobe left open overnight would stay on the last scene at the next day's anchor.
-- **Work:** decide whether an anchored show starts again each day; if so, an ended anchored clock goes back to waiting after midnight.
-- **Acceptance:** a test that an ended anchored play-once show starts cue 1 at the next day's anchor, or a decision that says it does not.
+- **Work:** none left.
+- **Acceptance:** met by `an_anchored_show_that_has_ended_starts_again_the_next_day`.
 
 ### P-29 On Linux and macOS the clock does not count time asleep
-- **Status:** Open (D1165, 2026-12-21). Not seen on a real Linux or macOS machine; neither is a release target yet (R-08, G-07).
+- **Status:** Open (D1165, 2026-12-21; looked at again 2026-12-22 and left). Not seen on a real Linux or macOS machine; neither is a release target yet (R-08, G-07). The change is small: read `CLOCK_BOOTTIME` on Linux and `CLOCK_MONOTONIC` on macOS (`rustix::time`, a new direct dependency) beside `Instant` in `note_gap`. `SystemTime` will not do, since a corrected clock must move nothing (D437). It was not built because only a suspended machine could show that it works.
 - **Priority and effort:** P3, S.
 - **Evidence:** D1165 measures the gap a sleep leaves with `Instant`, which counts time asleep on Windows and not on Linux or macOS, so an anchored show there stays behind its schedule after a sleep.
 - **Work:** measure the gap with a clock that counts sleep on those systems.
 - **Acceptance:** a suspended Linux machine puts an anchored show back on its scheduled cue. On Windows only a suspended process has been tried (40 s, D1165); a real sleep has not.
 
 ### P-30 A CC 39 learned beside a 14-bit CC 7 gives no conflict warning
-- **Status:** Open (2026-12-22). Read from the code, not tested.
+- **Status:** Done (2026-12-22). `find_conflict` and Replace count both controllers of a 14-bit row, on either side: CC 39 learned beside it, a 14-bit row taught CC 7 beside a CC 39, and 14-bit ticked on a row (the MAP pane's Conflict state). A mapping for any device overlaps as before; there is no "any channel". The banner says which controller is the second half.
 - **Priority and effort:** P3, S.
 - **Evidence:** a `wide` mapping on controller 7 also reads controller 39 (`Mapping::incoming_wide`, `LSB_OFFSET` 32), but `find_conflict` compares sources with `Source::overlaps`, which compares the controller numbers only. Learning CC 39 to something else therefore raises no conflict, and one controller drives both.
-- **Work:** have the conflict check count a wide mapping's second controller.
-- **Acceptance:** an `engine` test that learning CC 39 beside a wide CC 7 reports the conflict.
+- **Work:** none left.
+- **Acceptance:** met by `a_14_bit_faders_second_controller_is_taken` (`engine`) and `a_14_bit_pair_conflicts_on_its_second_controller` (`mapping`).
 
 ## Epic M — Media and transitions
 
@@ -1045,11 +1045,11 @@
 - **Acceptance:** an `awake` test that sharing with a windowed output holds one request; the synthetic-clock test extended: no cap on 144 Hz gives about 60 packs a second.
 
 ### M-13 A capped NDI sender shows a blackout two of its own frames late
-- **Status:** Open (#396, 2026-12-21). Known from the code's read-back ring; the delay has not been timed at a receiver.
+- **Status:** Done (D1180, 2026-12-22). A dark show's frame is made without a read-back and the reads under way are dropped, so the next frame sent is black; reads are also collected on the frames between a slow sender's own, so the picture after a blackout is not late either. Spout was never late; the clean picture is not blacked out, by design (D574). Not timed at a real receiver.
 - **Priority and effort:** P3, S.
 - **Evidence:** the NDI path reads pictures back two frames behind, and with a frame-rate cap those are the sender's frames: at 15 fps a receiver gets a blackout about 130 ms after it is pressed.
-- **Work:** drop or blacken the reads under way when the show is blacked out, or read back at the display's rate and send at the cap.
-- **Acceptance:** a test that the first frame sent after a blackout is black at a low cap.
+- **Work:** none left.
+- **Acceptance:** met by `a_capped_senders_next_frame_after_a_blackout_is_black` (15 fps on 60 Hz).
 
 ## Epic L — LAN remote and PWA
 
@@ -1301,11 +1301,11 @@
 - **Acceptance:** a governor unit test and a Playwright test with a slowed clock that sees the canvas shrink; the lane fails over the wasm budget; the hostile specs fail when a guard is removed.
 
 ### W-11 One very large message from a shared scene's script is not measured before it arrives
-- **Status:** Open (D1169, 2026-12-21).
+- **Status:** Done (D1181, 2026-12-22). There is a bound: the host keeps `postMessage` out of the script's reach, sends its own answers as text of at most 2,000,000 characters, one for each message from the page, and keeps uncaught errors in the worker. The script can still fill its own worker's memory, as any page can.
 - **Priority and effort:** P3, S.
 - **Evidence:** a scene's script can call `postMessage` itself, and the message is copied into the page before `readFromWorker` can measure it, so a script can still spend the page's memory once, up to what one message holds. After that it is stopped.
-- **Work:** none obvious in the browser's API; decide whether it is accepted.
-- **Acceptance:** a decision that accepts it, or a bound with a hostile spec.
+- **Work:** none left.
+- **Acceptance:** met by the hostile specs in `play-hostile.spec.ts` and `script-worker.test.ts`.
 
 ## Epic G — Graphics backend research
 
@@ -1555,10 +1555,10 @@
 - **Acceptance:** the check fails for a new document that is not listed.
 
 ### D-12 The website's "In the next release" list is not in the release checklist
-- **Status:** Open (D1173, #408, 2026-12-21).
+- **Status:** Done (2026-12-22). Step 4 of "Releasing" replaces the list on the release branch: the site rebuilt for the release would otherwise show the old one again.
 - **Priority and effort:** P3, S.
 - **Evidence:** the list in `site/src/app/roadmap/content.md` is written by hand. It hides itself when a newer release is published and then needs new content, and `CONTRIBUTING.md`'s "Releasing" steps do not mention it.
-- **Work:** add the step to "Releasing".
+- **Work:** none left.
 - **Acceptance:** `CONTRIBUTING.md` names the file in the release steps.
 
 ## Cross-cutting engineering rules

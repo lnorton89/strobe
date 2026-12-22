@@ -135,6 +135,17 @@ impl Timeline {
         }
     }
 
+    /// The day the last run began, counted as `day` is (a number that goes up
+    /// by one a day, `day` being today's): the run that is on, or the one that
+    /// is over while the next is waited for. A show that has ended starts again
+    /// when this moves on (D1179), which a clock put back an hour does not do.
+    pub fn last_run(&self, anchor: WallClockAnchor, day: i64, now_seconds_of_day: f64) -> i64 {
+        let placed = self.elapsed_at(anchor, now_seconds_of_day);
+        let today = elapsed_since_anchor(anchor, now_seconds_of_day);
+        let run = day + ((today - placed) / f64::from(SECONDS_PER_DAY)).round() as i64;
+        if placed < 0.0 { run - 1 } else { run }
+    }
+
     /// The wall time cue `index` starts, if the playlist has an anchor.
     pub fn wall_time(&self, index: usize) -> Option<WallTime> {
         let anchor = self.anchor()?;
@@ -222,7 +233,7 @@ mod tests {
     use crate::duration::DurationSpec;
     use crate::model::{Cue, Playlist, SceneRef, Section};
     use crate::timeline::TimelineConfig;
-    use anyhow::Result;
+    use anyhow::{Result, anyhow};
 
     fn timeline(
         durations: &[f64],
@@ -240,6 +251,29 @@ mod tests {
         }
         playlist.sections.push(section);
         Timeline::from_playlist(&playlist, &TimelineConfig::default())
+    }
+
+    #[test]
+    fn the_last_run_moves_on_once_a_day_at_the_anchor() -> Result<()> {
+        const HOUR: f64 = 3600.0;
+        let late = WallClockAnchor::from_hm(22, 0).ok_or_else(|| anyhow!("a time"))?;
+        let early = WallClockAnchor::from_hm(0, 30).ok_or_else(|| anyhow!("a time"))?;
+        // Four hours, so the 22:00 show is on until 02:00.
+        let show = timeline(&[2.0 * HOUR, 2.0 * HOUR], LoopMode::Stop, None);
+        for (anchor, hours, run, why) in [
+            (late, 21.9, 9, "before it: the last was yesterday's"),
+            (late, 22.0, 10, "on"),
+            (late, 23.9, 10, "still on"),
+            (late, 1.0, 9, "after midnight, still yesterday's"),
+            (late, 3.0, 9, "over, and yesterday's"),
+            (early, 0.4, 9, "ten past: not yet"),
+            (early, 0.5, 10, "on"),
+            (early, 12.0, 10, "over"),
+            (early, 23.0, 10, "waiting for tomorrow's"),
+        ] {
+            assert_eq!(show.last_run(anchor, 10, hours * HOUR), run, "{why}");
+        }
+        Ok(())
     }
 
     #[test]

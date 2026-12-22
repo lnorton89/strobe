@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
+  once starts again every day (P-28); an NDI sender goes black on its next frame
+  and a slow one is no longer two of its own frames late (M-13); a scene's script
+  on the website cannot send the page a message, and the host's are measured
+  (W-11); a 14-bit fader's second controller counts as taken (P-30). By tests.
 - **Fixes from a review of every part (#377 to #410, D1141 to D1174,
   2026-12-21 to 2026-12-22).** A show: an edit or a lost context no longer
   changes blackout, hold, the staged scene or the cue; another playlist opens
@@ -150,6 +155,14 @@ which backend proved a claim.
   initializer moved into `main` again, which the array rule of #398 stopped and ANGLE refused;
   Plasma Pulse passes the flash rule (D1189). A shader with one expression of 400,000 terms
   overflows the stack inside Mesa's compiler; that is the driver's, and nothing here stops it.
+- **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
+  files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
+  loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is
+  lost. `show-control.json`, `projectors.json` and `remote-clients.json` no longer fail on a
+  byte-order mark, the paired phones survive a key from a newer Strobe, a newer Strobe's
+  `ui.toml` keeps its version number through a save, and a second Strobe on the machine is no
+  longer told the first one died. The user guide says how to move `user-scenes` and presets to a
+  new version's folder, and what going back to v0.6.0 costs.
 - **A scene new to the machine no longer stops the show while the library is prepared
   (2026-12-22, D1178).** G-15: a driver may finish a program at its first draw, up to 1.4 s on
   an RX 580, 203 stalls on a first run. Behind a show that draw now waits: on ANGLE until the driver
