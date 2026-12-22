@@ -45,6 +45,11 @@ which backend proved a claim.
 
 ### In flight
 
+- **Small open items (D1179 to D1181, 2026-12-22).** An anchored show that plays
+  once starts again every day (P-28); an NDI sender goes black on its next frame
+  and a slow one is no longer two of its own frames late (M-13); a scene's script
+  on the website cannot send the page a message, and the host's are measured
+  (W-11); a 14-bit fader's second controller counts as taken (P-30). By tests.
 - **Fixes from a review of every part (#377 to #410, D1141 to D1174,
   2026-12-21 to 2026-12-22).** A show: an edit or a lost context no longer
   changes blackout, hold, the staged scene or the cue; another playlist opens
