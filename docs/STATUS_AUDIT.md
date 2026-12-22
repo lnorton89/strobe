@@ -1370,12 +1370,17 @@ here.
   stuck scene quarantined at it, no second loss, cue 1 skipped on both loops,
   a 1.95 s freeze, recovery 1057 ms (922 ms of it opening the context, 500 ms
   of that showing the control window: logged by name since D1127).
-- [ ] The same with the output window hidden (R-07, D1170): `tools/gpu-hang`,
-  `hang.toml` and `once.toml`, native and ANGLE, hidden and shown, on the T480.
-  Each must log a loss, recover and play cues 2 and 3.
-- [ ] A minimised output keeps the show running (D1176), on the T480: windowed
-  and fullscreen, minimised by its button, Win+D, Alt+Tab and an elevation
-  prompt, with cues changing on time and the picture back on restoring.
+- [x] The same with the output window hidden (R-07, D1170, #403 with #407,
+  2026-12-22): on the T480 every real hang recovered (a freeze of 3.6 to 5.4 s, a
+  recovery of 0.3 to 1.2 s), and six runs of 10 minutes with nothing wrong had no
+  loss and no false alarm (`hardware/T480.md`).
+- [x] A minimised output keeps the show running (D1176, #413, 2026-12-22): on the
+  T480, windowed and fullscreen, native and ANGLE-D3D11, with cues on time and
+  the picture back at its size, and through a real hang (`hardware/T480.md`).
+  A Spout receiver on the RX 580 got changing pictures at the output's size
+  meanwhile (`hardware/AMD.md`).
+- [ ] The same when Win+D, Alt+Tab or an elevation prompt minimises a fullscreen
+  output, and what an NDI receiver gets while it is minimised (D1176): not tried.
 - [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
   native, output hidden and shown, the first loss names both scenes and sets
   nobody aside, the second sets aside the one that hangs, and its healthy
@@ -1387,13 +1392,12 @@ here.
 Each change has tests in CI. These boxes are for what ran on a real machine, and
 what one still owes; the backlog's entries say what each change was.
 
-- [ ] A real GPU hang while a scene plays with the output hidden (R-07): it
-  stops the show on the T480's native GL (UHD 620, 2026-12-21, master de45d3c2,
+- [x] A real GPU hang while a scene plays with the output hidden (R-07): it
+  stopped the show on the T480's native GL (UHD 620, 2026-12-21, master de45d3c2,
   #399, `hardware/T480.md`), with no loss, no recovery and no log line after one
-  stall. Shown, or on ANGLE-D3D11, it recovers. The fix, #403, is not merged and
-  has run only on injected faults on the RX 580.
-- [ ] A hang while a scene fades out (R-07): #409, not merged; injected losses on
-  the RX 580 only.
+  stall. #403 (D1170) is merged, and every hang case recovers there.
+- [x] A hang while a scene fades out (R-07): #409 (D1175) is merged; the T480's
+  real hangs set aside the scene that hangs and not its partners.
 - [ ] A display already off (R-23): on the T480 it holds the output to about 18
   to 23 fps (2026-12-21, #392). The fix, #401, is not merged, and waking a
   display that is really off has not been run.
