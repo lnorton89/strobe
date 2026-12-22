@@ -75,16 +75,17 @@ section links the document that goes deeper.
 
 ### The library and the staged deck
 
-![Perform: the live picture with a staged scene mixed in at one half, and the staged strip with its fader, Take and Eject](docs/images/tour/deck.jpg)
+![The Library with a scene staged: the strip under the cards has the staged picture, a fader at one half, Take and Eject, and the live picture in the side panel shows the mix](docs/images/tour/deck.jpg)
 
 The rail on the left holds the views (Library, Controls, Import, Playlist, Editor,
-Mappings, Diagnostics, Settings). Perform is the live preview with the transport and
-**BLACKOUT** at the bottom whatever view is up, and the macro strip above them.
+Mappings, Diagnostics, Settings). The live picture stays in the side panel, and the
+transport, **BLACKOUT** and the macro strip along the bottom, whatever view is up.
 
 Click a card in the Library and the scene plays (it says PREPARING while it compiles,
 and if it fails the scene that was playing carries on, with the reason on the card).
-*Preview without loading* does something else: it **stages** the scene. In Perform a
-strip appears under the picture with a LIVE-to-STAGED fader, a **Take** and an
+Clicked the wrong one? **Back**, beside Next, loads the scene before with its controls.
+*Preview without loading* does something else: it **stages** the scene. A strip appears
+under every view with a LIVE-to-STAGED fader, a **Take** and an
 **Eject**, and the controls pane can point at the staged scene. The picture above is
 that fader at one half, `09-sdf-cathedral` live and `15-neon-ribbon-flow` staged,
 mixed with the blend a manual change uses. Over a running playlist the mix holds the
@@ -512,8 +513,8 @@ the newest measurement of each scene on each machine (60 fps needs under 16.7 ms
 | RX 580 | 10-volume-clouds | 1920x1080 | 12.87 ms |
 | Ryzen 3 3200U, Vega 3 mini PC | 05-domain-warp | 1920x1080 | 9.96 ms |
 | Ryzen 3 3200U, Vega 3 mini PC | 14-electric-bloom | 1920x1080 | 18.74 ms |
-| ThinkPad T480, UHD 620 | 19-vr-orbital-nebula | 1280x720 | 15.58 ms |
-| ThinkPad T480, UHD 620 | 09-sdf-cathedral | 1280x720 | 18.75 ms |
+| ThinkPad T480, UHD 620 | 19-vr-orbital-nebula | 1280x720 | 10.22 ms |
+| ThinkPad T480, UHD 620 | 09-sdf-cathedral | 1280x720 | 20.43 ms |
 | ThinkPad T480, UHD 620 | 10-volume-clouds | 1280x720 | 70.18 ms (33.6 ms at its cheapest settings) |
 
 `10-volume-clouds` is the stress scene at the top of the load ladder, and it
@@ -591,7 +592,7 @@ scene-from-image checker), `strobe-web` (the website's sandbox),
 | [`strobe-diag`](crates/strobe-diag/README.md) | Logging, structured failures, the panic hook and out-of-process crash capture |
 | [`strobe-app`](crates/strobe-app/README.md) | The `strobe` binary, the frame loop and the egui UI |
 
-The rest (`strobe-ssf-lib`, `strobe-projector`, `strobe-capture`, `strobe-forge`,
+The rest (`strobe-ssf-lib`, `strobe-net`, `strobe-projector`, `strobe-capture`, `strobe-forge`,
 `strobe-web`, `strobe-bench`, `strobe-conventions`, `xtask`) are in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#crate-guide).
 
@@ -687,7 +688,7 @@ Synesthesia column:
 **Where Synesthesia is ahead.** It is a shipped commercial product with support, and
 Strobe is still for testing. It runs on macOS, and ships 80 to 100 or more scenes with
 a marketplace of free and paid ones (its pages give both figures), where Strobe ships
-26 and has no marketplace. Its editor has a debugger, autocomplete and a built-in
+29 and has no marketplace. Its editor has a debugger, autocomplete and a built-in
 Lygia library. It is the reference for the meta controls, and Strobe's are rated
 Degraded against them: of 17 scenes compared with its thumbnails, 3 drew the same, 8
 close and 5 different ([COMPATIBILITY.md](docs/COMPATIBILITY.md)). Its scenes stay

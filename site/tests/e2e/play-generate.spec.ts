@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./policy";
 
 /*
  * Generate controls in the sandbox (D558): the engine's measuring runs in the

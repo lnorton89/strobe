@@ -15,7 +15,7 @@
 //! then the units' status is read every [`POLL`] and on demand.
 //!
 //! A projector answers in seconds and a power command can wait out a
-//! 90 s cool-down, so nothing here ever runs on the frame thread: a
+//! three-minute cool-down, so nothing here ever runs on the frame thread: a
 //! command or a status read is a short-lived worker thread, and
 //! [`Projectors::maintain`] takes its result off a channel without
 //! waiting, once a frame.
@@ -537,13 +537,7 @@ impl Projectors {
         match spawned {
             Ok(_) => {
                 self.busy.extend(keys);
-                self.say(
-                    format!(
-                        "Sending {action} to {target}... (waits out warming or cooling, up to \
-                         90 s)"
-                    ),
-                    false,
-                );
+                self.say(sending(action, target, timing), false);
             }
             Err(error) => self.say(format!("Could not send {action}: {error}"), true),
         }
@@ -593,10 +587,31 @@ impl Projectors {
     }
 }
 
+/// What is said while a power command runs.
+fn sending(action: &str, target: &str, timing: Timing) -> String {
+    format!(
+        "Sending {action} to {target}... (waits out warming or cooling, up to {} s)",
+        timing.transition_limit().as_secs()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::{Result, anyhow};
+
+    #[test]
+    fn the_wait_that_is_announced_is_the_one_the_sequence_uses() {
+        let timing = Timing {
+            retry_budget: Duration::from_secs(7),
+            wait_timeout: Duration::from_secs(123),
+            ..Timing::default()
+        };
+        let said = sending("on", "sony", timing);
+        assert!(said.contains("up to 123 s"), "{said}");
+        let said = sending("off", "all", Timing::default());
+        assert!(said.contains("up to 300 s"), "D904's limit: {said}");
+    }
 
     #[test]
     fn the_form_round_trips_and_checks_what_it_saves() -> Result<()> {

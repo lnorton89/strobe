@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, hostPolicy, test, type Page } from "./policy";
 
 /*
  * Hostile and broken input to /play (W-08, W-10): a script that reaches for
@@ -62,6 +60,36 @@ test("a shared scene's script has no network: nothing leaves the page", async ({
   expect(sent, "no request reached the site's API").toEqual([]);
 });
 
+/** A script that posts to the page itself, as a hostile shared scene's can. */
+const POSTS = {
+  "text that is not text": `
+    function update() { if (FRAMECOUNT > 5) self.postMessage({ type: "frame", uniforms: [], writes: [], console: [{ level: "log", text: { nested: 1 } }] }); }`,
+  "lines and an error of its own shape": `
+    self.postMessage({ type: "loaded", uniforms: [["ok", 1]], console: [{ level: "log", text: { nested: 1 } }], error: { nested: 1 } });
+    function update() {}`,
+  "things that are no message at all": `
+    function update() { if (FRAMECOUNT <= 5) return; self.postMessage(null); self.postMessage({ type: "frame" }); self.postMessage({ type: "frame", uniforms: "x", writes: 7, console: {} }); }`,
+  "writes the engine never expects": `
+    function update() { if (FRAMECOUNT > 5) self.postMessage({ type: "frame", uniforms: [NaN], console: [], writes: [{ op: "set", name: {}, values: "x" }, null, { op: "format", name: "a" }] }); }`,
+  "a flood": `
+    function update() { while (FRAMECOUNT > 5) self.postMessage({ type: "frame", uniforms: [], writes: [], console: [{ level: "log", text: "flood" }] }); }`,
+};
+
+for (const [what, script] of Object.entries(POSTS)) {
+  test(`a script that posts ${what} is stopped, and the page and picture go on`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(String(error)));
+    await seed(page, { "main.glsl": BARS, "script.js": script });
+    await page.goto("/play/");
+    await expect(page.getByText(/the script is stopped/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/^[1-9]\d* fps$/), "the picture still draws").toBeVisible({ timeout: 30_000 });
+    // The page still answers: the scene can be opened, and named.
+    await page.locator("#play-title").fill("mine now");
+    await expect(page.locator("#play-title")).toHaveValue("mine now");
+    expect(errors, "nothing was thrown").toEqual([]);
+  });
+}
+
 test("a script that never returns is stopped and the page stays usable", async ({ page }) => {
   await seed(page, { "main.glsl": BARS, "script.js": "while (true) {}" });
   await page.goto("/play/");
@@ -116,13 +144,11 @@ test("a browser without WebGL2 is told what the sandbox needs", async ({ page })
 });
 
 test.describe("the content policy", () => {
-  const headers = readFileSync(path.join(process.cwd(), "out", "_headers"), "utf8").replaceAll("\r\n", "\n");
-  // The script host's own policy, from the rule the deploy sends it with.
-  const hostPolicy =
-    /^\/generated\/script-worker\.js\n\s+Content-Security-Policy: (.+)$/m.exec(headers)?.[1] ?? "";
+  // The injected script below is meant to be blocked.
+  test.use({ allowedViolations: [/^script-src-elem inline/] });
 
   test("every page names its own scripts, and the script host has a policy of its own", async ({ page }) => {
-    expect(hostPolicy, "the header file gives the host a policy").toContain("connect-src 'none'");
+    expect(hostPolicy(), "the header file gives the host a policy").toContain("connect-src 'none'");
     await page.goto("/play/");
     const meta = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
     expect(meta, "the page names its own scripts").toMatch(/^script-src 'self' 'wasm-unsafe-eval' 'sha256-/);
@@ -130,24 +156,10 @@ test.describe("the content policy", () => {
     expect(meta, "or eval").not.toMatch(/script-src[^;]*[^-]unsafe-eval/);
   });
 
-  test("the sandbox and a scripted scene work under it, and an injected inline script does not run", async ({ page, context }) => {
-    const violations: string[] = [];
+  test("the sandbox and a scripted scene work under it, and an injected inline script does not run", async ({ page, context, violations }) => {
     const sent: string[] = [];
     context.on("request", (request) => {
       if (/\/api\//.test(request.url())) sent.push(request.url());
-    });
-    // The host's header, as Cloudflare would add it; the page's policy is in the page.
-    await page.route("**/generated/script-worker.js", async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": hostPolicy } });
-    });
-    await page.exposeFunction("reportViolation", (text: string) => violations.push(text));
-    await page.addInitScript(() => {
-      document.addEventListener("securitypolicyviolation", (event) => {
-        (window as unknown as { reportViolation(text: string): void }).reportViolation(
-          `${event.violatedDirective} ${event.blockedURI}`,
-        );
-      });
     });
     await seed(page, {
       "main.glsl": BARS,
@@ -163,10 +175,8 @@ test.describe("the content policy", () => {
       return (window as unknown as { __injected?: number }).__injected ?? 0;
     });
     expect(ran, "an inline script nobody hashed does not run").toBe(0);
-    expect(
-      violations.filter((v) => !v.includes("inline")),
-      "nothing the page itself does is blocked",
-    ).toEqual([]);
+    // The fixture fails the test on any other violation.
+    await expect.poll(() => violations.join("\n"), "and the page says it was blocked").toContain("inline");
     expect(sent, "the script reached nothing").toEqual([]);
   });
 });

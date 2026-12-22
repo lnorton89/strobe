@@ -26,6 +26,7 @@ export default function NotFound() {
           const Icon = NAV_ICONS[item.icon];
           return (
             <Link
+              prefetch={false}
               key={item.href}
               href={item.href}
               className="bg-panel hover:bg-panel-raised panel-hover flex min-w-[240px] flex-col gap-1.5 px-6 py-5"

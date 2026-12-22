@@ -94,6 +94,10 @@ pub struct Limits {
     pub abandoned: Duration,
 }
 
+/// The manager's thread wakes at least once a second; this much longer than
+/// it asked for is a machine that was asleep.
+const ASLEEP: Duration = Duration::from_secs(5);
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -478,6 +482,7 @@ struct Manager {
 
 impl Manager {
     fn run(mut self) {
+        let mut looked = Instant::now();
         loop {
             let tick = (self
                 .limits
@@ -497,7 +502,32 @@ impl Manager {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            let gap = looked.elapsed();
+            looked = Instant::now();
+            if gap > tick + ASLEEP {
+                self.woke(gap);
+            }
             self.check_limits();
+        }
+    }
+
+    /// The machine slept for about `gap`: the helper did too, so none of it
+    /// counts against a limit. Without this a laptop closed during a link
+    /// fails that scene for the run when it is opened (D1165).
+    fn woke(&mut self, gap: Duration) {
+        log::info!("link helper: {} s went by unseen", gap.as_secs());
+        let later = |at: &mut Instant| *at = at.checked_add(gap).unwrap_or(*at).min(Instant::now());
+        if let Some(flight) = self.in_flight.as_mut() {
+            later(&mut flight.since);
+            if let Some(sent) = flight.sent.as_mut() {
+                later(sent);
+            }
+        }
+        if let Some(conn) = self.conn.as_mut() {
+            later(&mut conn.since);
+        }
+        for pending in self.asked.iter_mut().chain(self.background.iter_mut()) {
+            later(&mut pending.queued);
         }
     }
 
@@ -1386,6 +1416,58 @@ mod tests {
             read_frame::<_, Down>(&mut junk.as_slice()).is_err(),
             "bytes that are no message are an error"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_under_way_while_the_machine_slept_is_not_timed_out() -> anyhow::Result<()> {
+        let slept = Duration::from_secs(3);
+        let ago = Instant::now()
+            .checked_sub(slept)
+            .ok_or_else(|| anyhow::anyhow!("the clock is three seconds old"))?;
+        for told in [false, true] {
+            let (events, inbox) = channel();
+            let (ticket, reply) = strobe_gfx::helper::ticket();
+            let mut manager = Manager {
+                inbox,
+                events,
+                connect: Box::new(|| Err(io::Error::other("not in this test"))),
+                expected: ME.to_string(),
+                limits: Limits {
+                    linking: Duration::from_secs(1),
+                    ..Limits::default()
+                },
+                conn: None,
+                generation: 0,
+                deaths: 0,
+                next_id: 1,
+                off: Arc::new(AtomicBool::new(false)),
+                asked: VecDeque::new(),
+                background: VecDeque::new(),
+                in_flight: Some(InFlight {
+                    id: 1,
+                    pending: Pending {
+                        request: request("a", false),
+                        replies: vec![reply],
+                        queued: ago,
+                        cuts: 0,
+                        deaths: 0,
+                    },
+                    since: ago,
+                    sent: Some(ago),
+                }),
+            };
+            if told {
+                manager.woke(slept);
+            }
+            manager.check_limits();
+            assert_eq!(
+                manager.in_flight.is_some(),
+                told,
+                "the link goes on only when the sleep is known (known: {told})"
+            );
+            drop(ticket);
+        }
         Ok(())
     }
 

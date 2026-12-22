@@ -277,6 +277,33 @@ impl Tx {
         }
     }
 
+    /// Lets go of what a device that went away was holding (D1161). Unlike
+    /// [`Self::send`] it is ordered even for a continuous value: it must
+    /// come before the "device lost" report that follows, which makes faders
+    /// pick up again, and a value of the same source still waiting must not
+    /// come after it.
+    #[cfg(any(feature = "midi", test))]
+    pub(crate) fn release(&self, device: &Arc<str>, message: MidiMessage) {
+        if let Some((source, _)) = Continuous::of(&message) {
+            self.latest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending
+                .retain(|p| p.source != source || *p.device != **device);
+        }
+        let event = Event::Input(InputEvent::Midi {
+            device: Arc::clone(device),
+            message,
+        });
+        if let Err(error) = self.queue.try_send(event) {
+            // A full queue: a note off is lost as any note is, but a
+            // continuous value still has the table.
+            let (std::sync::mpsc::TrySendError::Full(event)
+            | std::sync::mpsc::TrySendError::Disconnected(event)) = error;
+            self.send(event);
+        }
+    }
+
     /// Queues a status report.
     pub(crate) fn status(&self, status: Status) {
         self.send(Event::Status(status));
@@ -535,6 +562,42 @@ mod tests {
             Some(Event::Status(Status::OscListening(addr))) => Ok(addr),
             other => Err(anyhow!("never started listening: {other:?}")),
         }
+    }
+
+    #[test]
+    fn a_release_comes_before_the_lost_report_and_after_nothing_of_its_own() -> Result<()> {
+        let (tx, events) = Tx::detached(8);
+        let device: Arc<str> = Arc::from("pad");
+        let cc = |value| MidiMessage::ControlChange {
+            channel: 0,
+            controller: 20,
+            value,
+        };
+        // The press the frame loop, stalled, has not taken yet.
+        tx.send(Event::Input(InputEvent::Midi {
+            device: Arc::clone(&device),
+            message: cc(127),
+        }));
+        tx.release(&device, cc(0));
+        tx.status(Status::DeviceLost("pad".into()));
+        assert_eq!(
+            events.try_recv()?,
+            Event::Input(InputEvent::Midi {
+                device: Arc::clone(&device),
+                message: cc(0),
+            }),
+            "the release first"
+        );
+        assert!(
+            matches!(events.try_recv()?, Event::Status(Status::DeviceLost(_))),
+            "then the report"
+        );
+        let waiting = tx.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            waiting.pending.is_empty(),
+            "the press is not left to come after: {waiting:?}"
+        );
+        Ok(())
     }
 
     #[test]

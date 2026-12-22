@@ -343,11 +343,16 @@ impl VrUi {
         self.loader = loader;
     }
 
+    /// Whether this run shows the output in a headset. A mode saved by a VR
+    /// build shows nothing in a build without the headset code (D1172).
+    pub fn wanted(&self) -> bool {
+        self.built && self.live.mode != VrChoice::Off
+    }
+
     /// Whether the connection can be tried again by hand: it failed, gave
     /// up or was ended, and VR is on.
     pub fn can_retry(&self) -> bool {
-        self.built
-            && self.live.mode != VrChoice::Off
+        self.wanted()
             && matches!(
                 self.status.state,
                 VrState::Waiting { .. } | VrState::GaveUp { .. } | VrState::Ended
@@ -551,6 +556,25 @@ mod tests {
         let mut ui = VrUi::from_saved(VrPref::default(), true);
         ui.live.mode = mode;
         ui
+    }
+
+    #[test]
+    fn a_mode_a_vr_build_saved_shows_nothing_in_a_build_without_vr() {
+        let saved = VrPref {
+            mode: VrChoice::Screen,
+            ..VrPref::default()
+        };
+        assert!(
+            VrUi::from_saved(saved.clone(), true).wanted(),
+            "a VR build shows it"
+        );
+        let plain = VrUi::from_saved(saved, false);
+        assert!(!plain.wanted(), "nobody sees it here");
+        assert_eq!(plain.saved.mode, VrChoice::Screen, "the choice is kept");
+        assert!(
+            !VrUi::from_saved(VrPref::default(), true).wanted(),
+            "and off is off"
+        );
     }
 
     #[test]

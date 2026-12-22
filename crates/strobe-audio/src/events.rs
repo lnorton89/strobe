@@ -23,6 +23,13 @@
 //! - **Drop:** after a breakdown, the short level and bass averages climb
 //!   back to [`DROP_RATIO`] of what they were before it.
 //!
+//! A breakdown is not waited in for ever (D1155). The next track may be
+//! quieter than the one that broke down, or the operator may turn the input
+//! down, and then the old energy never returns: after [`SETTLED_HOLD`]
+//! seconds of bass that no longer counts as fallen away, or
+//! [`BREAKDOWN_MAX`] in all, what is heard is the new normal and the next
+//! breakdown can be called. Neither is reported as a drop.
+//!
 //! What keeps it from lying:
 //!
 //! - **One transient is not a structure.** Every condition has to hold for a
@@ -66,6 +73,15 @@ pub const BREAKDOWN_HOLD: f32 = 2.0;
 /// breakdown.
 pub const DROP_RATIO: f32 = 0.8;
 
+/// Bass back over [`BREAKDOWN_RATIO`] for this long, in seconds, without the
+/// drop having come is another track or another gain, not a breakdown: ten
+/// bars, longer than a build-up holds a half-loud bass line.
+const SETTLED_HOLD: f32 = 20.0;
+
+/// The longest a drop is waited for, in seconds: over any break (64 bars at
+/// 128 BPM are 120).
+const BREAKDOWN_MAX: f32 = 180.0;
+
 /// Below this RMS (-80 dBFS) there is no audio, not a quiet passage.
 pub const ABSENT: f32 = 1e-4;
 
@@ -92,8 +108,15 @@ enum State {
     /// Listening; `low` is how long the bass has been under the line.
     Normal { low: f32 },
     /// In a breakdown, waiting for the energy to return to what it was
-    /// (`level` and `bass`, the long averages when it began).
-    Breakdown { level: f32, bass: f32 },
+    /// (`level` and `bass`, the long averages when it began), for `waited`
+    /// seconds so far, the last `settled` of them with the bass back over the
+    /// breakdown's line.
+    Breakdown {
+        level: f32,
+        bass: f32,
+        waited: f32,
+        settled: f32,
+    },
 }
 
 /// Turns a stream of levels into breakdowns and drops (see the module
@@ -196,16 +219,41 @@ impl EventDetector {
                     self.state = State::Breakdown {
                         level: self.level_long,
                         bass: self.bass_long,
+                        waited: 0.0,
+                        settled: 0.0,
                     };
                     return self.report(Event::Breakdown);
                 }
                 self.state = State::Normal { low };
                 None
             }
-            State::Breakdown { level, bass } => {
+            State::Breakdown {
+                level,
+                bass,
+                waited,
+                settled,
+            } => {
                 let back =
                     self.level_short >= DROP_RATIO * level && self.bass_short >= DROP_RATIO * bass;
                 if !back {
+                    let waited = waited + dt;
+                    let settled = if self.bass_short >= BREAKDOWN_RATIO * bass {
+                        settled + dt
+                    } else {
+                        0.0
+                    };
+                    self.state = if settled >= SETTLED_HOLD || waited >= BREAKDOWN_MAX {
+                        self.level_long = self.level_short;
+                        self.bass_long = self.bass_short;
+                        State::Normal { low: 0.0 }
+                    } else {
+                        State::Breakdown {
+                            level,
+                            bass,
+                            waited,
+                            settled,
+                        }
+                    };
                     return None;
                 }
                 self.state = State::Normal { low: 0.0 };
@@ -275,6 +323,46 @@ mod tests {
         );
         let (at, _) = events[1];
         assert!((38.0..39.5).contains(&at), "the drop when it lands: {at}");
+    }
+
+    #[test]
+    fn a_quieter_track_after_a_breakdown_still_has_its_own_events() {
+        // The first track ends in a break; the next plays at `gain` of its
+        // level, and has a breakdown and a drop of its own.
+        for (gain, wait) in [(0.6, 60.0), (0.3, 240.0)] {
+            let quiet = |(seconds, level, bass): Part| (seconds, level * gain, bass * gain);
+            let events = run(
+                &[
+                    MUSIC,
+                    (8.0, 0.25, 0.05),
+                    quiet((wait, 0.7, 0.8)),
+                    quiet((8.0, 0.25, 0.05)),
+                    quiet((10.0, 0.7, 0.8)),
+                ],
+                60.0,
+            );
+            let kinds: Vec<Event> = events.iter().map(|(_, e)| *e).collect();
+            assert_eq!(
+                kinds,
+                [Event::Breakdown, Event::Breakdown, Event::Drop],
+                "at {gain} of the level: {events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_break_with_a_half_loud_build_still_drops() {
+        let events = run(
+            &[
+                MUSIC,
+                (100.0, 0.25, 0.05),
+                (15.0, 0.5, 0.45),
+                (10.0, 0.7, 0.8),
+            ],
+            60.0,
+        );
+        let kinds: Vec<Event> = events.iter().map(|(_, e)| *e).collect();
+        assert_eq!(kinds, [Event::Breakdown, Event::Drop], "{events:?}");
     }
 
     #[test]

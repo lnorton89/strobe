@@ -19,6 +19,7 @@ path = "src/main.rs"
 # Strobe's data directory (where `projectors.json` lives by default) and the
 # headless service's session log.
 strobe-diag.workspace = true
+strobe-net.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

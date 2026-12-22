@@ -46,7 +46,7 @@ use crate::event::{Arg, OscMessage, Signal, Source};
 use crate::macros::MacroSet;
 use crate::mapping::{ButtonMode, Cfg, Mapping, Runtime, find_conflict};
 use crate::osc;
-use crate::takeover::Takeover;
+use crate::takeover::{TOLERANCE, Takeover};
 use crate::target::{BankId, ControlRef, Flat, Target, flatten, locate_control};
 use strobe_scene::control::{ControlBank, ControlKind};
 
@@ -306,7 +306,7 @@ impl Engine {
     fn encoders(&self) -> impl Iterator<Item = (&Option<String>, u8, u8, crate::mapping::Encoder)> {
         self.mappings
             .iter()
-            .filter(|m| m.enabled && m.encoder.is_relative() && !m.wide)
+            .filter(|m| m.enabled && m.encoder.is_relative())
             .filter_map(|m| match &m.source {
                 Source::MidiCc {
                     device,
@@ -547,6 +547,10 @@ impl Engine {
                     // away, so the last one must not count towards a
                     // crossing when the control comes back.
                     mapping.runtime.pickup.reset();
+                    // Whether it is held is still followed: a CC button let
+                    // go while another scene played would otherwise be down
+                    // for ever, and its next press no press (D1160).
+                    mapping.runtime.edge(signal, cfg.threshold);
                     unavailable = Some(why);
                 }
             }
@@ -771,8 +775,15 @@ fn drive_control(
                         if !edge.pressed {
                             return Drive::Idle;
                         }
-                        runtime.latched = !runtime.latched;
-                        (if runtime.latched { 1.0 } else { 0.0 }, false)
+                        // By where the control is, not by what this button
+                        // did last: a preset, a fader or another scene may
+                        // have moved it, and a press that "flips" to where
+                        // it already is does nothing (D1160).
+                        let at = position(bank, found);
+                        let (low, high) = (cfg.shape(0.0, outer), cfg.shape(1.0, outer));
+                        let on =
+                            (at - high).abs() <= TOLERANCE && (at - high).abs() < (at - low).abs();
+                        (if on { 0.0 } else { 1.0 }, false)
                     } else if edge.pressed || edge.released {
                         (if edge.down { 1.0 } else { 0.0 }, false)
                     } else {
@@ -782,14 +793,7 @@ fn drive_control(
             };
             let wanted = cfg.shape(travel, outer);
             let value = if continuous && cfg.takeover == Takeover::Pickup {
-                let component = found.component.unwrap_or(0);
-                let current =
-                    bank.defs()
-                        .get(index)
-                        .zip(bank.target(index))
-                        .map_or(0.0, |(def, target)| {
-                            def.normalize(component, target.get(component).copied().unwrap_or(0.0))
-                        });
+                let current = position(bank, found);
                 // A control outside what this mapping can reach (its range,
                 // a macro's) is met at the nearest end of the reach; it
                 // could never be met at all otherwise (D373).
@@ -814,6 +818,17 @@ fn drive_control(
             Drive::Applied
         }
     }
+}
+
+/// Where the driven part of a control is, `0..=1` of its range.
+fn position(bank: &ControlBank, found: ControlRef) -> f32 {
+    let component = found.component.unwrap_or(0);
+    bank.defs()
+        .get(found.index)
+        .zip(bank.target(found.index))
+        .map_or(0.0, |(def, target)| {
+            def.normalize(component, target.get(component).copied().unwrap_or(0.0))
+        })
 }
 
 /// Moves a continuous control by `clicks` of an encoder: each is
@@ -2230,6 +2245,119 @@ mod tests {
                 .all(|sources| !sources.iter().any(|s| s.tag() == "CC 25")),
             "a meta mapping marks no scene control"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cc_button_let_go_while_its_control_was_away_presses_when_it_is_back() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(1, Target::control("on"));
+        rig.cc(1, 127);
+        assert!(near(rig.value("on")?, 1.0), "pressed");
+        // Another scene, without the control, plays while the button is
+        // let go; then the first one again, as it loads.
+        let first = std::mem::replace(&mut rig.scene, ControlBank::new(Vec::new())?);
+        assert!(
+            matches!(rig.cc(1, 0), Outcome::Unavailable(_)),
+            "not in this scene"
+        );
+        rig.scene = first;
+        let on = rig.scene.find("on").ok_or_else(|| anyhow!("on"))?;
+        rig.scene.set(on, None, &[0.0]);
+        rig.cc(1, 127);
+        assert!(near(rig.value("on")?, 1.0), "the next press is a press");
+        // A fader that stays up while its control is away does not press
+        // when it comes back.
+        let first = std::mem::replace(&mut rig.scene, ControlBank::new(Vec::new())?);
+        rig.cc(1, 120);
+        rig.scene = first;
+        rig.scene.set(on, None, &[0.0]);
+        rig.cc(1, 110);
+        assert!(
+            near(rig.value("on")?, 0.0),
+            "still held, so not a new press"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_pad_flips_a_slider_from_where_it_is() -> Result<()> {
+        let mut rig = Rig::new()?;
+        let source = Source::MidiNote {
+            device: None,
+            channel: 1,
+            note: 41,
+        };
+        rig.engine
+            .mappings
+            .push(Mapping::new(source, Target::control("speed")));
+        let press = |rig: &mut Rig| {
+            rig.note(41, true);
+            rig.note(41, false);
+        };
+        press(&mut rig);
+        assert!(
+            near(rig.value("speed")?, 10.0),
+            "from the middle to the top"
+        );
+        press(&mut rig);
+        assert!(near(rig.value("speed")?, 0.0), "and to the bottom");
+        press(&mut rig);
+        // A preset puts it back down behind the pad's back.
+        let speed = rig.scene.find("speed").ok_or_else(|| anyhow!("speed"))?;
+        rig.scene.set(speed, None, &[0.0]);
+        press(&mut rig);
+        assert!(near(rig.value("speed")?, 10.0), "one press moves it");
+        // A narrow, inverted range still flips between its own ends.
+        let mapping = &mut rig.engine.mappings[0];
+        mapping.range = [0.50, 0.51];
+        mapping.invert = true;
+        press(&mut rig);
+        assert!((rig.value("speed")? - 5.0).abs() < 1e-3, "one end");
+        press(&mut rig);
+        assert!((rig.value("speed")? - 5.1).abs() < 1e-3, "the other");
+        press(&mut rig);
+        assert!((rig.value("speed")? - 5.0).abs() < 1e-3, "and back");
+        Ok(())
+    }
+
+    #[test]
+    fn options_a_row_learned_away_from_no_longer_act() -> Result<()> {
+        // A 14-bit pair, then an encoder, each taught an OSC fader: the MAP
+        // pane hides both options for one, so they must not still apply.
+        let mut rig = Rig::new()?;
+        rig.map(1, Target::control("speed")).wide = true;
+        rig.map(2, Target::control("glow")).encoder = crate::mapping::Encoder::TwosComplement;
+        for (row, name, top) in [(0, "speed", 10.0), (1, "glow", 1.0)] {
+            rig.engine.arm_relearn(row);
+            let address = format!("/1/fader{row}");
+            assert_eq!(
+                rig.osc(&address, Signal::Analog(0.0)),
+                Outcome::Learned(row),
+                "learned"
+            );
+            rig.osc(&address, Signal::Analog(1.0));
+            assert!(near(rig.value(name)?, top), "{name} follows the fader");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_14_bit_row_changed_to_an_encoder_takes_its_clicks() -> Result<()> {
+        // The pane hides "14-bit" once an encoder is chosen, still on.
+        let mut rig = Rig::new()?;
+        let mapping = rig.map(1, Target::control("speed"));
+        mapping.wide = true;
+        mapping.encoder = crate::mapping::Encoder::TwosComplement;
+        assert_eq!(
+            rig.engine.relative_sources().len(),
+            1,
+            "the hub sums its clicks"
+        );
+        rig.cc(1, 1);
+        assert!(near(rig.value("speed")?, 5.1), "one click up");
+        rig.cc(1, 127);
+        assert!(near(rig.value("speed")?, 5.0), "one click down");
         Ok(())
     }
 }

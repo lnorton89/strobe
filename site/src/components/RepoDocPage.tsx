@@ -1,6 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import DocBody from "@/components/DocBody";
 import PageHeader from "@/components/PageHeader";
+import { DocVersionNote } from "@/components/Release";
 import { SourceNote } from "@/components/ui";
 import { CONTAINER } from "@/lib/constants";
 
@@ -19,6 +20,7 @@ export default function RepoDocPage({
   title,
   lede,
   source,
+  file,
   markdown,
   tocLabel,
   children,
@@ -28,6 +30,8 @@ export default function RepoDocPage({
   icon: ComponentType<{ size?: number; className?: string }>;
   title: string;
   lede: string;
+  /** The document's path in the repository. */
+  file: string;
   /** Markdown naming the source file, already linked. */
   source: string;
   markdown: string;
@@ -39,6 +43,9 @@ export default function RepoDocPage({
     <article className="pb-28">
       <PageHeader section={section} note={note} icon={icon} title={title} lede={lede} />
       {children}
+      <div className={`${CONTAINER} pt-10`}>
+        <DocVersionNote source={file} />
+      </div>
       <div className="pt-14">
         <DocBody markdown={markdown} tocLabel={tocLabel} />
       </div>

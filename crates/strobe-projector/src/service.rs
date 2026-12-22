@@ -269,7 +269,19 @@ impl Watch {
             return false;
         }
         self.resolved_at = at;
-        resolve(now).0 != self.bound.ip
+        let (found, kind) = resolve(now);
+        // While the bound address is still this machine's, only a better
+        // answer moves the page. No answer is a lookup that failed or timed
+        // out, and in `auto` one that finds the Wi-Fi's address after the
+        // tailnet's is a `tailscale` that did: when Tailscale really goes
+        // down its address goes with it.
+        let tailnet = self.bound.ip.is_some_and(bind::in_tailnet);
+        match found {
+            _ if !still_local => found != self.bound.ip,
+            None => false,
+            Some(_) if tailnet && kind == Kind::Wifi => false,
+            Some(_) => found != self.bound.ip,
+        }
     }
 }
 
@@ -586,6 +598,47 @@ mod tests {
             "looked up when not local"
         );
         Ok(())
+    }
+
+    /// A lookup that timed out must not take down a page whose address is
+    /// still there: `None`, or in `auto` the Wi-Fi's answer after a
+    /// `tailscale` that hung.
+    #[test]
+    fn a_lookup_that_fails_does_not_move_a_page_whose_address_is_still_local() {
+        const TAILNET: Ipv4Addr = Ipv4Addr::new(100, 64, 1, 2);
+        const WIFI: Ipv4Addr = Ipv4Addr::new(10, 1, 10, 155);
+        let config = Config::default();
+        let start = Instant::now();
+        let moved = |bound, resolve: Resolver, local: fn(Ipv4Addr) -> bool| {
+            Watch {
+                bound: Bound {
+                    ip: Some(bound),
+                    port: config.api.port,
+                    mode: config.api.bind,
+                },
+                resolved_at: start,
+            }
+            .changed(
+                &Config {
+                    api: crate::config::Api {
+                        password: "stage-left".into(),
+                        ..config.api.clone()
+                    },
+                    ..config.clone()
+                },
+                resolve,
+                local,
+                start + RESOLVE_EVERY,
+            )
+        };
+        let nothing: Resolver = |_| (None, Kind::Wifi);
+        let wifi: Resolver = |_| (Some(WIFI), Kind::Wifi);
+        let tailnet: Resolver = |_| (Some(TAILNET), Kind::Tailscale);
+        assert!(!moved(WIFI, nothing, |_| true), "no answer");
+        assert!(!moved(TAILNET, wifi, |_| true), "tailscale did not answer");
+        assert!(moved(TAILNET, wifi, |_| false), "Tailscale went down");
+        assert!(moved(WIFI, nothing, |_| false), "the address went away");
+        assert!(moved(WIFI, tailnet, |_| true), "Tailscale came up");
     }
 
     #[test]

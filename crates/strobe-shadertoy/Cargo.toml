@@ -29,6 +29,7 @@ net = ["dep:ureq"]
 strobe-scene.workspace = true
 strobe-ssf-lib.workspace = true
 strobe-diag.workspace = true
+strobe-net.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

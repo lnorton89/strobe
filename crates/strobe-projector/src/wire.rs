@@ -21,6 +21,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::thread;
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 
 /// How long a TCP connect may take.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
@@ -66,7 +67,7 @@ fn resolve(host: &str, port: u16) -> io::Result<Vec<std::net::SocketAddr>> {
 
 /// Connects to `host:port`, mapping a refusal to [`Error::Refused`] (which
 /// the retry policy retries) and anything else to [`Error::Transport`].
-pub fn connect(host: &str, port: u16) -> Result<TcpStream, Error> {
+pub fn connect(host: &str, port: u16) -> Result<TimedStream, Error> {
     let where_ = format!("{host}:{port}");
     let addresses =
         resolve(host, port).map_err(|error| Error::Transport(format!("{where_} {error}")))?;
@@ -74,8 +75,9 @@ pub fn connect(host: &str, port: u16) -> Result<TcpStream, Error> {
     for address in addresses {
         match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
             Ok(stream) => {
+                let stream = TimedStream::from(stream);
                 stream
-                    .set_read_timeout(Some(IO_TIMEOUT))
+                    .set_wait(Some(IO_TIMEOUT))
                     .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
                     .map_err(|error| Error::Transport(format!("{where_} {error}")))?;
                 return Ok(stream);

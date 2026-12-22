@@ -567,6 +567,7 @@ impl Stack {
         // `strobe_gfx::gl::debug`.
         gldebug::enable(gfx.gl_mut());
         record_gl_facts(&gfx);
+        fault::withhold_completion(gfx.gl());
         enable_program_cache(&gfx);
         start_link_helper(&gfx);
         let control = gfx
@@ -838,6 +839,8 @@ struct Loading {
     /// When the load was asked for, for its log line.
     started: Instant,
     pending: session::PendingSession,
+    /// The driver has gone too long without finishing it (D1164).
+    overdue: bool,
 }
 
 /// A library scene being prerendered whose shaders are with the driver
@@ -1243,6 +1246,8 @@ struct Running {
     /// Other Strobes on the LAN, looked for while Settings shows Remote
     /// (D468).
     lan_scan: LanScan,
+    /// Which playlist the save dialog was opened for (D1172).
+    save_asked: show::saving::Asked,
     /// The file or folder dialog a Browse button opened (D470).
     picker: crate::picker::Picker,
     /// The Spout and NDI senders this run has open (D570).
@@ -1718,6 +1723,7 @@ impl Running {
             projectors: crate::projectors::Projectors::new(&data_dir, cli.screenshot.is_none()),
             desktop_controller,
             lan_scan: LanScan::default(),
+            save_asked: show::saving::Asked::default(),
             picker: crate::picker::Picker::default(),
             share: crate::output::Sharing::new(),
             #[cfg(feature = "vr")]
@@ -4324,6 +4330,7 @@ impl Running {
                     stamp,
                     started,
                     pending,
+                    overdue: false,
                 });
                 // A driver that was already done needs no extra frame.
                 self.poll_loading();
@@ -4348,6 +4355,19 @@ impl Running {
             .as_ref()
             .is_some_and(|loading| loading.pending.ready(gl))
         {
+            // Asked for, so it is waited for; but the library behind it is not
+            // kept waiting as well (D1164).
+            if let Some(loading) = self.loading.as_mut()
+                && !loading.overdue
+                && loading.pending.overdue(gl)
+            {
+                loading.overdue = true;
+                log::warn!(
+                    "{}: {}; still waiting for it, and the library is prepared meanwhile",
+                    loading.pending.name(),
+                    strobe_gfx::helper::TIMED_OUT
+                );
+            }
             return;
         }
         // The pictures go up a frame's budget at a time (G-10).
@@ -4363,6 +4383,7 @@ impl Running {
             stamp,
             started,
             pending,
+            overdue: _,
         }) = self.loading.take()
         else {
             return;
@@ -4752,15 +4773,7 @@ impl Running {
     ) {
         // The operator's media, else the default preset's, else the
         // scene's own (D217, D223).
-        let media = self
-            .media_override
-            .clone()
-            .or_else(|| session.startup_media());
-        if media.is_some() {
-            session
-                .player
-                .choose_media(media.map(MediaRequest::for_path));
-        }
+        session.choose_media(self.media_override.as_deref());
         // The operator's output settings carry over (D207).
         if let Some(old) = self.stack.session.as_ref() {
             let taken = session.meta.carry_unchanged_from(&old.meta);
@@ -4975,7 +4988,10 @@ impl Running {
         if !self.prerender_on()
             || self.stack.show.is_some()
             || self.pending_load.is_some()
-            || self.loading.is_some()
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| !loading.overdue)
             || self.rebuild.is_some()
             || self.screenshot.is_some()
         {
@@ -5191,7 +5207,7 @@ impl Running {
         let mut early = None;
         match resolved {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return self.give_up_prerendering_if_overdue(),
             Err(error) => early = Some(error),
         }
         if early.is_none() {
@@ -5201,7 +5217,7 @@ impl Running {
                 .as_ref()
                 .is_some_and(|work| work.pending.ready(gl))
             {
-                return;
+                return self.give_up_prerendering_if_overdue();
             }
             if self
                 .stack
@@ -5290,6 +5306,42 @@ impl Running {
         }
         self.prep_end(Job::Prerender, &name);
         self.prerender_next = prerender::next_step(began, Instant::now());
+        self.note_prerender_step();
+    }
+
+    /// Lets go of the scene being prerendered when the driver has gone two
+    /// minutes without finishing one more of its programs, so the scenes after
+    /// it are still prepared (D1164). Preparation leaves it alone for the run;
+    /// it loads when somebody asks for it, or a cue does.
+    fn give_up_prerendering_if_overdue(&mut self) {
+        let gl = self.stack.gfx.gl();
+        if !self
+            .stack
+            .prerendering
+            .as_mut()
+            .is_some_and(|work| work.pending.overdue(gl))
+        {
+            return;
+        }
+        let Some(work) = self.stack.prerendering.take() else {
+            return;
+        };
+        let name = self
+            .library
+            .entries
+            .iter()
+            .find(|entry| entry.dir == work.dir)
+            .map(|entry| entry.name.clone());
+        if let Some(name) = name {
+            log::warn!(
+                "prerender: {name} is set aside from preparation this run: {}, and the driver does not say it will finish; it still loads when asked for",
+                strobe_gfx::helper::TIMED_OUT
+            );
+            strobe_diag::restart::defer_preparing(&name);
+        }
+        drop(work);
+        self.prep_end_job(Job::Prerender);
+        self.prerender_next = prerender::next_step(Instant::now(), Instant::now());
         self.note_prerender_step();
     }
 
@@ -5469,7 +5521,10 @@ impl Running {
         );
         self.prep_end(Job::Load, &entry.name);
         match loaded {
-            Ok(session) => {
+            Ok(mut session) => {
+                // What it will show on air, decoded while it is staged, so
+                // a move of the fader brings no picture in late (D1157).
+                session.choose_media(self.media_override.as_deref());
                 // A new staged scene starts from the live one alone (U-32).
                 self.deck.reset();
                 self.deck_sized = false;
@@ -6206,6 +6261,7 @@ impl Running {
         self.ready_frames = None;
         self.playlist_ui.forget_cues();
         self.pending_cue_import.playlist_changed();
+        self.save_asked.playlist_changed();
     }
 
     /// [`Self::drop_show`], saying why.
@@ -6299,7 +6355,11 @@ impl Running {
             self.preparing_faults(&step.scene);
         }
         self.prep_end(Job::Playlist, &step.scene);
-        if let Some(index) = step.library_index {
+        if let Some(index) = step
+            .dir
+            .as_deref()
+            .and_then(|dir| self.library_index_of(dir))
+        {
             let health = match step.failure {
                 Some(reason) => Health::Failed(summarize(&reason)),
                 None => Health::Ready,
@@ -6625,16 +6685,13 @@ impl Running {
         ));
     }
 
-    /// Writes the playlist to its file, or to the path in the field.
+    /// Writes the playlist to its own file. One without a file is saved
+    /// through the dialog ([`Self::save_playlist_as`]).
     fn save_playlist(&mut self) {
         let Some(show) = self.stack.show.as_mut() else {
             return;
         };
-        let target = show.source().map(Path::to_path_buf).or_else(|| {
-            let typed = self.playlist_ui.path.trim();
-            (!typed.is_empty()).then(|| PathBuf::from(typed))
-        });
-        let Some(target) = target else {
+        let Some(target) = show.source().map(Path::to_path_buf) else {
             self.playlist_ui.status = Some((
                 true,
                 "It has no file yet: press Save on the computer running the show and choose one."
@@ -6642,27 +6699,31 @@ impl Running {
             ));
             return;
         };
-        match strobe_playlist::file::save(show.playlist(), &target) {
-            Ok(()) => {
-                show.set_source(target.clone());
-                show.accept_file();
-                self.playlist_ui.dirty = false;
-                self.playlist_ui.external_change = None;
-                // The edits are in the file now; the net under them goes.
-                self.playlist_ui.recovery = None;
-                show::autosave::clear(&target);
-                self.playlist_ui.status = Some((false, format!("Saved {}", target.display())));
-                log::info!("playlist saved to {}", target.display());
+        show::saving::write(show, &mut self.playlist_ui, &target);
+    }
+
+    /// Writes the playlist to the file chosen in the save dialog (D1154),
+    /// if it is still the playlist that was asked about (D1172).
+    fn save_playlist_as(&mut self, chosen: &Path) {
+        let same = self.save_asked.answered();
+        let Some(show) = self.stack.show.as_mut().filter(|_| same) else {
+            self.playlist_ui.status = Some((
+                true,
+                "Not saved: another playlist was opened, or this one was unloaded, while the \
+                 save dialog was up."
+                    .to_string(),
+            ));
+            return;
+        };
+        match show::saving::target(chosen) {
+            Ok(target) => {
+                if show::saving::write(show, &mut self.playlist_ui, &target) {
+                    let text = target.display().to_string();
+                    self.ui_state.remember_playlist(&text);
+                    self.playlist_ui.path = text;
+                }
             }
-            Err(error) => {
-                failure::report(
-                    Failure::new(Subsystem::Playlist, "save")
-                        .path(&target)
-                        .message(&error)
-                        .action("the playlist was not written"),
-                );
-                self.playlist_ui.status = Some((true, error.to_string()));
-            }
+            Err(why) => self.playlist_ui.status = Some((true, why)),
         }
     }
 
@@ -7151,6 +7212,12 @@ impl Running {
             None => log::info!("media: each scene shows its own again"),
         }
         self.media_override = path;
+        if self.stack.preview.is_some()
+            && self.make_current(Surface::Output)
+            && let Some(staged) = self.stack.preview.as_mut()
+        {
+            staged.choose_media(self.media_override.as_deref());
+        }
         if self
             .stack
             .show
@@ -7285,7 +7352,10 @@ impl Running {
         if !self.thumbnails.is_busy()
             || self.stack.show.is_some()
             || self.pending_load.is_some()
-            || self.loading.is_some()
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| !loading.overdue)
             || self.rebuild.is_some()
             || self.screenshot.is_some()
         {
@@ -7430,6 +7500,20 @@ impl Running {
             .as_ref()
             .is_some_and(|(pending, _)| pending.ready(gl))
         {
+            let overdue = self
+                .stack
+                .thumbnail_loading
+                .as_mut()
+                .is_some_and(|(pending, _)| pending.overdue(gl));
+            if overdue && let Some((_, name)) = self.stack.thumbnail_loading.take() {
+                log::warn!(
+                    "thumbnail: {name} is set aside from preparation this run: {}, and the driver does not say it will finish (D1164)",
+                    strobe_gfx::helper::TIMED_OUT
+                );
+                strobe_diag::restart::defer_preparing(&name);
+                self.prep_end(Job::Thumbnail, &name);
+                self.thumbnails.finish();
+            }
             return;
         }
         let Some((pending, name)) = self.stack.thumbnail_loading.take() else {
@@ -8431,6 +8515,9 @@ impl Running {
                         | crate::picker::Purpose::DropFolder
                         | crate::picker::Purpose::TrustFile => None,
                     };
+                    if purpose == crate::picker::Purpose::SavePlaylist && !self.picker.busy() {
+                        self.save_asked.open();
+                    }
                     self.picker.open(purpose, start);
                 }
                 Action::ConfirmReplace => {
@@ -9345,6 +9432,9 @@ impl Running {
         } else {
             (measured, self.stats.last_interval())
         };
+        if let Some(show) = self.stack.show.as_mut() {
+            show.note_gap(wall_dt);
+        }
         let window = [size.width as i32, size.height as i32];
         self.settle_resize([size.width, size.height], started);
         self.drain_remote(started);
@@ -9428,6 +9518,7 @@ impl Running {
         self.audio.advance(heard_dt);
         self.audio.follow_midi_clock(self.remote.midi_clock_bpm());
         self.audio.sync_beat(self.remote.midi_clock_sync());
+        self.audio.follow_midi_beat(self.remote.midi_clock_beat());
         if self.song.step(heard_dt, &mut self.audio) {
             if self.stack.show.is_some() {
                 self.run_show(Show::song_changed);
@@ -10419,12 +10510,12 @@ impl Running {
         // pixel throughput rather than of the UI).
         self.stats.record_ui(ran);
         let desktop = self.lan.desktop();
-        let rows = match (desktop.as_ref(), self.stack.session.as_ref()) {
-            (Some(_), Some(session)) if !drawn.is_empty() => {
-                self.controls_sync
-                    .rows(&drawn, &session.controls, &session.meta, screen)
-            }
-            (Some(_) | None, Some(_) | None) => strobe_remote::desktop::ControlLayout::default(),
+        let rows = if desktop.is_some() {
+            let banks = self.stack.session.as_ref();
+            self.controls_sync
+                .layout(&drawn, banks.map(|s| (&s.controls, &s.meta)), screen)
+        } else {
+            strobe_remote::desktop::ControlLayout::default()
         };
         let painting = desktop
             .as_ref()
@@ -11342,13 +11433,7 @@ impl Running {
                     None => self.actions.push(Action::LoadPlaylist(text)),
                 }
             }
-            crate::picker::Purpose::SavePlaylist => {
-                self.playlist_ui.path.clone_from(&text);
-                self.save_playlist();
-                if (self.stack.show.as_ref()).is_some_and(|show| show.source().is_some()) {
-                    self.ui_state.remember_playlist(&text);
-                }
-            }
+            crate::picker::Purpose::SavePlaylist => self.save_playlist_as(path),
             crate::picker::Purpose::Shadertoy => {
                 self.import_state.text.clone_from(&text);
                 self.actions.push(Action::Import(text));

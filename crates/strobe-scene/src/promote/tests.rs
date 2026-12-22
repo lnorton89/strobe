@@ -419,3 +419,59 @@ fn deeply_nested_macro_calls_stay_cheap() {
     );
     assert_eq!(out.lines().count(), source.lines().count(), "no line moves");
 }
+
+/// A shader is a stranger's file: however deep it nests, the walk gives up
+/// and leaves the text alone. Without a bound each level was a stack frame,
+/// and a file of a hundred thousand braces ended the process.
+#[test]
+fn code_nested_past_any_real_shaders_depth_is_left_alone() {
+    const DEEP: usize = 100_000;
+    let bodies = [
+        (
+            "braces",
+            format!("{}{}", "{".repeat(DEEP), "}".repeat(DEEP)),
+        ),
+        ("ifs", format!("{};", "if (true) ".repeat(DEEP))),
+        ("loops", format!("{};", "while (true) ".repeat(DEEP))),
+        ("assignments", format!("float a; {}1;", "a = ".repeat(DEEP))),
+        (
+            "ternaries",
+            format!("float a = {}1;", "true ? 1 : ".repeat(DEEP)),
+        ),
+        (
+            "parentheses",
+            format!("float a = {}1{};", "(".repeat(DEEP), ")".repeat(DEEP)),
+        ),
+        (
+            "calls",
+            format!("float a = {}1.0{};", "sin(".repeat(DEEP), ")".repeat(DEEP)),
+        ),
+        ("minuses", format!("float a = {}1;", "- ".repeat(DEEP))),
+    ];
+    let bodies = bodies.map(|(what, body)| (what, format!("void deep() {{ {body} }}\n")));
+    // The stack Windows gives a program's main thread, where a scene loaded
+    // by hand is read. An optimised build needs a fifth of it.
+    const MAIN_STACK: usize = 1024 * 1024;
+    for (what, source) in bodies {
+        let walked = std::thread::Builder::new()
+            .stack_size(MAIN_STACK)
+            .spawn(move || int_to_float(&source, "", true) == source)
+            .map(std::thread::JoinHandle::join);
+        assert!(matches!(walked, Ok(Ok(true))), "{what}: left as it was");
+    }
+}
+
+/// An `else if` chain is a list, not nesting: a scene that picks one of
+/// hundreds of looks that way is still read to its end.
+#[test]
+fn a_long_else_if_chain_is_still_read() {
+    let arms: String = (0..600)
+        .map(|i| format!("if (k == {i}) return {i}; else "))
+        .collect();
+    let source = format!("float pick(int k) {{ {arms} return 7; }}\n");
+    let out = int_to_float(&source, "", true);
+    assert!(
+        out.contains("return 599.0;") && out.contains("return 7.0;"),
+        "every arm is converted"
+    );
+}

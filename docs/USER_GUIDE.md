@@ -231,8 +231,8 @@ Scenes react to sound through the default **recording** device.
   shows, how far away it hangs, and whether the OpenXR loader and the
   headset are found, each failure in words, with **Try again**. Choices
   apply at once and are saved; `--vr` and its options win for one run and
-  the page says which they hold. A build without `--features vr` shows the
-  page and says it has no VR.
+  the page says which they hold. A build without `--features vr`, which
+  every download is, has no VR page.
 - **Show output** / F11 as above. **Blackout** (B, or the button) darkens
   the output while the scene keeps running in the preview.
 - For a machine that starts Strobe by itself (a venue PC), put the output
@@ -858,7 +858,7 @@ with a Panasonic's own NTCONTROL as a fallback (D502).
    ("Confirm off") before it switches off.
 
 A projector warming up or cooling down takes no command, so Strobe waits
-(up to 90 s) and never sends one mid-transition. A lamp projector can take
+(up to five minutes) and never sends one mid-transition. A lamp projector can take
 three minutes to cool.
 
 **Web page** serves a page with the same On and Off for a phone on the venue

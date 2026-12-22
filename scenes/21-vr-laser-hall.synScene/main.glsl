@@ -32,41 +32,92 @@ float clock() {
     return TIME * 0.6 * speed + syn_BassTime * 0.35 * reactivity;
 }
 
-vec3 emitterAt(float i, float count) {
-    float a = 2.0 * PI * (i + 0.5) / count;
-    return vec3(hall_radius * sin(a), emitterY(), -hall_radius * cos(a));
+// Turns the pair (sin x, cos x) on by the angle whose pair is `by`.
+vec2 turnBy(vec2 sc, vec2 by) {
+    return vec2(sc.x * by.y + sc.y * by.x, sc.y * by.y - sc.x * by.x);
 }
 
-// Beam `k` (0 or 1) of emitter `i`: its direction, by the pattern.
-vec3 beamDir(float i, float count, float k, vec3 e) {
+vec2 sinCos(float x) {
+    return vec2(sin(x), cos(x));
+}
+
+// What every emitter's beams share, worked out once a pixel. The emitters'
+// places on the ring and the pattern's phase both advance by a fixed angle
+// from one emitter to the next, so the loop turns a (sin, cos) pair on
+// instead of calling sin and cos for each beam (D1151).
+struct Aim {
+    vec2 phase;      // the first emitter's phase
+    vec2 phaseStep;  // from one emitter to the next
+    vec2 first;      // beam 0's own angle
+    vec2 second;     // beam 1's own angle
+};
+
+Aim aimFor(float count) {
     float t = clock();
-    vec3 inward = normalize(vec3(-e.x, 0.0, -e.z));
-    vec3 side = vec3(-inward.z, 0.0, inward.x);
-    float sign = k < 0.5 ? -1.0 : 1.0;
-    vec3 dir;
+    Aim aim;
+    if (pattern < 0.5) {
+        aim.phase = sinCos(t);
+        aim.phaseStep = sinCos(0.7);
+        aim.second = sinCos(0.15 + 0.35 * spread);
+        aim.first = vec2(-aim.second.x, aim.second.y);
+    } else if (pattern < 1.5) {
+        aim.phase = vec2(0.0, 1.0);
+        aim.phaseStep = vec2(0.0, 1.0);
+        aim.second = sinCos(t * 0.5);
+        aim.first = vec2(-aim.second.x, aim.second.y);
+    } else if (pattern < 2.5) {
+        aim.phase = sinCos(t);
+        aim.phaseStep = sinCos(1.0);
+        float across = floor(mod(syn_BeatTime * 0.5, count)) + count * 0.5;
+        float apart = 1.0 + 3.0 * spread;
+        aim.first = sinCos(2.0 * PI * (across - apart) / count);
+        aim.second = sinCos(2.0 * PI * (across + apart) / count);
+    } else {
+        aim.phase = sinCos(t * 1.3);
+        aim.phaseStep = sinCos(0.9);
+        aim.second = sinCos(1.0);
+        aim.first = vec2(-aim.second.x, aim.second.y);
+    }
+    return aim;
+}
+
+// The two beams of the emitter at angle `ring` (sin, cos) on the ring, by
+// the pattern: their directions, `phase` being this emitter's.
+void beamDirs(vec2 ring, vec2 phase, Aim aim, out vec3 b0, out vec3 b1) {
+    vec3 inward = vec3(-ring.x, 0.0, ring.y);
+    vec3 side = vec3(-ring.y, 0.0, -ring.x);
     if (pattern < 0.5) {
         // Fan: two beams swing across the room, tilted down onto the floor.
-        float swing = sin(t + i * 0.7) * spread * 1.1 + sign * (0.15 + 0.35 * spread);
-        dir = inward * cos(swing) + side * sin(swing) + vec3(0.0, -0.28, 0.0);
+        vec2 swing = sinCos(phase.x * spread * 1.1);
+        vec2 s0 = turnBy(swing, aim.first);
+        vec2 s1 = turnBy(swing, aim.second);
+        b0 = inward * s0.y + side * s0.x + vec3(0.0, -0.28, 0.0);
+        b1 = inward * s1.y + side * s1.x + vec3(0.0, -0.28, 0.0);
     } else if (pattern < 1.5) {
         // Tunnel: beams aim at a turning ring above you and one at your feet,
         // closing a cone of light around you.
-        float a = 2.0 * PI * (i + 0.5) / count + t * 0.5 * sign;
         float r = 0.4 + 1.6 * spread;
-        vec3 target = k < 0.5 ? vec3(r * sin(a), 3.2, -r * cos(a))
-                              : vec3(r * 1.5 * sin(-a), floorY(), -r * 1.5 * cos(-a));
-        dir = target - e;
+        vec2 a0 = turnBy(ring, aim.first) * r;
+        vec2 a1 = turnBy(ring, aim.second) * r * 1.5;
+        vec3 e = vec3(hall_radius * ring.x, emitterY(), -hall_radius * ring.y);
+        b0 = vec3(a0.x, 3.2, -a0.y) - e;
+        b1 = vec3(-a1.x, floorY(), -a1.y) - e;
     } else if (pattern < 2.5) {
         // Cross: each emitter aims across the hall at one the beat moves on.
-        float across = floor(mod(syn_BeatTime * 0.5, count)) + count * 0.5 + sign * (1.0 + 3.0 * spread);
-        vec3 other = emitterAt(mod(i + across, count), count);
-        dir = other - e + vec3(0.0, -1.8 - 0.6 * sin(t + i), 0.0);
+        vec2 o0 = (turnBy(ring, aim.first) - ring) * hall_radius;
+        vec2 o1 = (turnBy(ring, aim.second) - ring) * hall_radius;
+        float dip = -1.8 - 0.6 * phase.x;
+        b0 = vec3(o0.x, dip, -o0.y);
+        b1 = vec3(o1.x, dip, -o1.y);
     } else {
         // Scan: beams sweep up and down the walls in a travelling wave.
-        float lift = sin(t * 1.3 + i * 0.9 + sign) * (0.25 + 0.45 * spread) - 0.2;
-        dir = inward + side * sign * (0.1 + 0.5 * spread) + vec3(0.0, lift, 0.0);
+        float reach = 0.25 + 0.45 * spread;
+        vec3 out1 = side * (0.1 + 0.5 * spread);
+        b0 = inward - out1 + vec3(0.0, turnBy(phase, aim.first).x * reach - 0.2, 0.0);
+        b1 = inward + out1 + vec3(0.0, turnBy(phase, aim.second).x * reach - 0.2, 0.0);
     }
-    return normalize(dir);
+    b0 = normalize(b0);
+    b1 = normalize(b1);
 }
 
 vec3 beamColor(float i, float count) {
@@ -89,46 +140,67 @@ vec3 shade(vec3 ro, vec3 rd) {
     vec3 col = vec3(0.0);
     vec3 floorPoint = ro + rd * viewEnd;
     vec3 spots = vec3(0.0);
+    bool onFloor = rd.y < -1e-4 && viewEnd < FAR;
+    Aim aim = aimFor(count);
+    vec2 phase = aim.phase;
+    vec2 ring = sinCos(PI / count);
+    vec2 ringStep = sinCos(2.0 * PI / count);
     for (int n = 0; n < MAX_EMITTERS; n++) {
         float i = float(n);
         if (i >= count) {
             break;
         }
-        vec3 e = emitterAt(i, count);
-        vec3 tint = beamColor(i, count) * brightness * blink;
+        vec3 e = vec3(hall_radius * ring.x, emitterY(), -hall_radius * ring.y);
+        vec3 lens = beamColor(i, count) * blink;
+        vec3 tint = lens * brightness;
+        vec3 b0;
+        vec3 b1;
+        beamDirs(ring, phase, aim, b0, b1);
+        vec3 w0 = ro - e;
+        float dw = dot(rd, w0);
         for (int kk = 0; kk < 2; kk++) {
-            float k = float(kk);
-            vec3 b = beamDir(i, count, k, e);
+            vec3 b = kk == 0 ? b0 : b1;
             float beamEnd = b.y < -1e-4 ? (fy - e.y) / b.y : FAR;
             beamEnd = min(beamEnd, FAR);
             // Closest approach of the eye's ray (ro + s rd) and the beam
             // (e + t b), both unit directions.
-            vec3 w0 = ro - e;
             float bd = dot(rd, b);
-            float dw = dot(rd, w0);
             float bw = dot(b, w0);
             float denom = max(1.0 - bd * bd, 1e-5);
             float t = clamp((bw - bd * dw) / denom, 0.0, beamEnd);
-            float s = clamp(dot(e + b * t - ro, rd), 0.0, viewEnd);
-            float dist = length(ro + rd * s - (e + b * t));
-            // Never thinner than a pixel at that distance.
-            float wide = max(width * (1.0 + 0.02 * t), s * 0.0014);
-            float core = exp(-dist * dist / (wide * wide)) * (width / wide);
-            float glow = haze * 0.0025 / (dist * dist + 0.0025) * 0.08;
-            float fade = exp(-t * 0.03);
-            col += tint * (core * 1.8 + glow) * fade * (s > 0.0 ? 1.0 : 0.0);
+            float s = clamp(t * bd - dw, 0.0, viewEnd);
+            // Behind you there is no light to add.
+            if (s > 0.0) {
+                vec3 apart = w0 + rd * s - b * t;
+                float dist2 = dot(apart, apart);
+                // Never thinner than a pixel at that distance.
+                float wide = max(width * (1.0 + 0.02 * t), s * 0.0014);
+                float light = haze * 0.0002 / (dist2 + 0.0025);
+                // Past four widths the core is under 2e-7: skip it.
+                if (dist2 < 16.0 * wide * wide) {
+                    light += exp(-dist2 / (wide * wide)) * (width / wide) * 1.8;
+                }
+                col += tint * light * exp(-t * 0.03);
+            }
             // Where it burns into the floor.
-            if (b.y < -1e-4 && viewEnd < FAR) {
-                vec3 hit = e + b * beamEnd;
-                float d = length(floorPoint.xz - hit.xz);
-                spots += tint * (exp(-d * d / (width * 8.0)) * 1.5 + 0.06 * exp(-d * 1.5));
+            if (onFloor && b.y < -1e-4) {
+                vec2 off = floorPoint.xz - e.xz - b.xz * beamEnd;
+                float d2 = dot(off, off);
+                float spot = 0.06 * exp(-sqrt(d2) * 1.5);
+                if (d2 < width * 128.0) {
+                    spot += exp(-d2 / (width * 8.0)) * 1.5;
+                }
+                spots += tint * spot;
             }
         }
-        // The emitter's lens.
-        vec3 toE = e - ro;
-        float along = max(dot(toE, rd), 0.0);
-        float miss = length(toE - rd * along);
-        col += beamColor(i, count) * exp(-miss * miss / 0.003) * 1.2 * blink;
+        // The emitter's lens, nothing past 22 cm from its middle.
+        vec3 miss = w0 + rd * max(-dw, 0.0);
+        float miss2 = dot(miss, miss);
+        if (miss2 < 0.048) {
+            col += lens * exp(-miss2 / 0.003) * 1.2;
+        }
+        ring = turnBy(ring, ringStep);
+        phase = turnBy(phase, aim.phaseStep);
     }
     if (rd.y < -1e-4) {
         // A dark, slightly glossy floor with the beams' spots.

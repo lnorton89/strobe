@@ -4,7 +4,8 @@
 //               is up, else the Wi-Fi adapter's, and never every interface,
 //               loopback, link-local or the projector network.
 //
-// Dependencies: std::process (tailscale, powershell); crate::config
+// Dependencies: std::process (tailscale, powershell); strobe_diag::system;
+//               crate::config
 // ============================================================================
 
 //! The bind address.
@@ -25,6 +26,7 @@
 use crate::config::{Bind, Config};
 use std::net::Ipv4Addr;
 use std::process::Command;
+use std::time::Duration;
 
 /// Tailscale's address range (RFC 6598's shared space, which Tailscale
 /// assigns from).
@@ -53,30 +55,22 @@ impl Kind {
     }
 }
 
-/// Stops a child process from flashing a console window over the output
-/// when Strobe (a windowed program) asks.
-#[cfg(windows)]
-fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    /// `CREATE_NO_WINDOW`.
-    const FLAGS: u32 = 0x0800_0000;
-    command.creation_flags(FLAGS);
-}
-
-#[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
+/// How long either program may take. PowerShell's first start on a busy
+/// machine takes several seconds; one that takes this long has hung, and the
+/// supervisor that asked would never check the page's address again.
+const LIMIT: Duration = Duration::from_secs(20);
 
 /// Runs `program` with `args` and returns its standard output, or `None`
-/// when it cannot run or fails.
+/// when it cannot run, fails or outlives [`LIMIT`].
 fn output(program: &str, args: &[&str]) -> Option<String> {
+    output_within(program, args, LIMIT)
+}
+
+/// [`output`] with another limit (tests).
+fn output_within(program: &str, args: &[&str], limit: Duration) -> Option<String> {
     let mut command = Command::new(program);
     command.args(args);
-    hide_console(&mut command);
-    let output = command.output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    strobe_diag::system::output_within(command, limit)
 }
 
 /// Whether `ip` is a tailnet address.
@@ -150,6 +144,27 @@ pub fn safe(ip: Ipv4Addr, config: &Config) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for a `tailscale` whose service never answers.
+    #[test]
+    fn a_program_that_hangs_is_ended_and_the_lookup_goes_on() {
+        let (program, args): (&str, &[&str]) = if cfg!(windows) {
+            ("ping", &["-n", "30", "127.0.0.1"])
+        } else {
+            ("sleep", &["30"])
+        };
+        let began = std::time::Instant::now();
+        assert_eq!(
+            output_within(program, args, Duration::from_millis(300)),
+            None,
+            "no answer"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "given up on, not waited out: {:?}",
+            began.elapsed()
+        );
+    }
 
     #[test]
     fn tailscale_output_yields_the_tailnet_address() {

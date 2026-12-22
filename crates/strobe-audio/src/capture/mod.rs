@@ -167,6 +167,8 @@ pub(crate) struct Controls {
     external_centi: AtomicU32,
     /// A beat in the bar (thousandths) to put the grid at, or `NO_SYNC`.
     sync_milli: AtomicU32,
+    /// Where in the bar an outside clock is now (thousandths), or `NO_SYNC`.
+    follow_milli: AtomicU32,
     /// The instant tap times are measured from.
     epoch: Instant,
 }
@@ -184,6 +186,7 @@ impl Controls {
             tempo_reading: AtomicU8::new(TempoReading::Auto.to_bits()),
             external_centi: AtomicU32::new(0),
             sync_milli: AtomicU32::new(NO_SYNC),
+            follow_milli: AtomicU32::new(NO_SYNC),
             epoch: Instant::now(),
         }
     }
@@ -205,6 +208,10 @@ impl Controls {
         let sync = self.sync_milli.swap(NO_SYNC, Ordering::AcqRel);
         if sync != NO_SYNC {
             analyzer.sync_beat_in_bar(f64::from(sync) / 1000.0);
+        }
+        let follow = self.follow_milli.swap(NO_SYNC, Ordering::AcqRel);
+        if follow != NO_SYNC {
+            analyzer.follow_beat_in_bar(f64::from(follow) / 1000.0);
         }
         let tap = self.tap_micros.swap(NO_TAP, Ordering::AcqRel);
         if tap != NO_TAP {
@@ -432,6 +439,18 @@ impl Capture {
             self.shared
                 .controls
                 .sync_milli
+                .store(milli, Ordering::Release);
+        }
+    }
+
+    /// Says where in the bar (0 to 4) an outside clock is now, for the
+    /// playlist clock's grid to stay on (D1155). Called once a frame.
+    pub fn follow_beat_in_bar(&self, beat_in_bar: f32) {
+        if beat_in_bar.is_finite() {
+            let milli = (beat_in_bar.rem_euclid(4.0) * 1000.0).round() as u32;
+            self.shared
+                .controls
+                .follow_milli
                 .store(milli, Ordering::Release);
         }
     }

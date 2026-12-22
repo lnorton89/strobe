@@ -10,7 +10,10 @@
 //
 // The motes: the ray is stepped cell by cell through a 1.6 m grid (a 3D
 // DDA, at most MOTE_CELLS cells) and each cell may hold one mote. A mote's
-// glow stays inside its own cell, so no cell edge ever shows.
+// glow stays inside its own cell, so no cell edge ever shows. Pixels side by
+// side pass the same few motes, so a half-size pass (`moteBuf`) does the
+// stepping and lists the motes each 2x2 block of pixels can touch, and the
+// full-size pass lights only those, exactly (D1151).
 
 const float MOTE_CELL = 1.6;
 const int MOTE_CELLS = 28;
@@ -38,7 +41,7 @@ vec3 starDir() {
 }
 
 // The nebula, at infinity: a function of direction only, and smooth, so it
-// is drawn into a half-resolution buffer (pass 0) and the final pass reads it
+// is drawn into a third-size buffer (pass 0) and the final pass reads it
 // back bilinearly (G-13). The stars and the star's flare are sharp, so they
 // stay at full resolution in space().
 vec3 nebulaOnly(vec3 rd) {
@@ -48,6 +51,10 @@ vec3 nebulaOnly(vec3 rd) {
                      _fbm(q + vec3(5.2, 1.3, 2.8), 4.0),
                      _fbm(q + vec3(1.7, 9.2, 4.1), 4.0));
     float n = _fbm(q * 1.4 + 2.5 * warp, 5.0);
+    // Clear space: the wisps and the dust below only shape the cloud.
+    if (n <= 0.35) {
+        return vec3(0.0);
+    }
     float m = _fbm(q * 3.1 - warp, 4.0);
     float cloud = smoothstep(0.35, 0.85, n);
     float wisps = smoothstep(0.5, 0.95, m) * cloud;
@@ -160,54 +167,148 @@ vec4 ringLayer(vec3 ro, vec3 rd, out float t) {
     return vec4(col, density * 0.85);
 }
 
-// The motes: glow summed along the ray through the grid.
-vec3 motesAlong(vec3 ro, vec3 rd, float limit) {
-    if (motes <= 0.0) {
-        return vec3(0.0);
+// How many cells a ray steps. mote_quality 1 steps all MOTE_CELLS; lower
+// stops sooner, so the farthest motes go first and the near ones, which carry
+// the depth, stay.
+int moteCells() {
+    return MOTE_CELLS_MIN + int(floor(float(MOTE_CELLS - MOTE_CELLS_MIN) * mote_quality + 0.5));
+}
+
+// Where a ray from `ro` starts in the drifting grid, in cells.
+vec3 moteStart(vec3 ro) {
+    return (ro + vec3(0.13, -0.22, 0.09) * TIME * drift) / MOTE_CELL;
+}
+
+// The ray's walk through the grid: how far to the next wall on each axis,
+// moved on past the nearest one.
+struct Walk {
+    vec3 cell;
+    vec3 stepDir;
+    vec3 delta;
+    vec3 tMax;
+};
+
+Walk walkFrom(vec3 pos, vec3 rd) {
+    Walk w;
+    w.cell = floor(pos);
+    w.stepDir = sign(rd);
+    w.delta = abs(1.0 / max(abs(rd), vec3(1e-5)));
+    w.tMax = (w.stepDir * (w.cell - pos) + w.stepDir * 0.5 + 0.5) * w.delta;
+    return w;
+}
+
+void walkOn(inout Walk w) {
+    if (w.tMax.x < w.tMax.y && w.tMax.x < w.tMax.z) {
+        w.cell.x += w.stepDir.x;
+        w.tMax.x += w.delta.x;
+    } else if (w.tMax.y < w.tMax.z) {
+        w.cell.y += w.stepDir.y;
+        w.tMax.y += w.delta.y;
+    } else {
+        w.cell.z += w.stepDir.z;
+        w.tMax.z += w.delta.z;
     }
-    vec3 drifting = vec3(0.13, -0.22, 0.09) * TIME * drift;
-    vec3 pos = (ro + drifting) / MOTE_CELL;
-    vec3 cell = floor(pos);
-    vec3 stepDir = sign(rd);
-    vec3 delta = abs(1.0 / max(abs(rd), vec3(1e-5)));
-    vec3 tMax = (stepDir * (cell - pos) + stepDir * 0.5 + 0.5) * delta;
-    vec3 glow = vec3(0.0);
-    float sparkle = 1.0 + 1.5 * syn_HighLevel * reactivity;
-    float swell = 1.0 + 0.6 * syn_BassHits * reactivity;
-    // mote_quality 1 steps all MOTE_CELLS cells; lower stops sooner, so the
-    // farthest motes go first and the near ones, which carry the depth, stay.
-    int cells = MOTE_CELLS_MIN + int(floor(float(MOTE_CELLS - MOTE_CELLS_MIN) * mote_quality + 0.5));
+}
+
+// The half-size pass: up to four motes this block of pixels' rays can touch,
+// each as its cell's place from the first cell, packed into one number of at
+// least 2. An empty slot is 0. A first slot of exactly 1 means there are more
+// than four, and the full-size pass steps the grid itself (as it would if the
+// driver could only give this buffer 8 bits, where every number becomes 1).
+vec4 motesNear(vec3 ro, vec3 rd) {
+    vec4 list = vec4(0.0);
+    if (motes <= 0.0) {
+        return list;
+    }
+    // How far apart the block's corner rays and its middle one are, for each
+    // cell out.
+    float apart = 0.55 * (length(dFdx(rd)) + length(dFdy(rd)));
+    vec3 pos = moteStart(ro);
+    Walk w = walkFrom(pos, rd);
+    vec3 first = w.cell - 32.0;
+    int cells = moteCells();
+    int found = 0;
     for (int i = 0; i < MOTE_CELLS; i++) {
         if (i >= cells) {
             break;
+        }
+        if (_hash33(w.cell + 17.0).x < motes * 0.7) {
+            vec3 to = w.cell + 0.3 + 0.4 * _hash33(w.cell + 91.0) - pos;
+            float along = dot(to, rd);
+            vec3 off = rd * along - to;
+            float reach = 0.28 + along * apart;
+            if (along > 0.0 && dot(off, off) < reach * reach) {
+                vec3 at = w.cell - first;
+                float id = at.x + 64.0 * at.y + 4096.0 * at.z;
+                if (found == 0) {
+                    list.x = id;
+                } else if (found == 1) {
+                    list.y = id;
+                } else if (found == 2) {
+                    list.z = id;
+                } else if (found == 3) {
+                    list.w = id;
+                } else {
+                    return vec4(1.0);
+                }
+                found++;
+            }
+        }
+        walkOn(w);
+    }
+    return list;
+}
+
+// The motes: glow summed over the block's list, or, where that ran over,
+// along the ray through the grid.
+vec3 motesAlong(vec3 ro, vec3 rd, float limit) {
+    vec4 list = texelFetch(moteBuf, ivec2(_uv * vec2(textureSize(moteBuf, 0))), 0);
+    if (list.x <= 0.0) {
+        return vec3(0.0);
+    }
+    bool listed = list.x > 1.5;
+    vec3 pos = moteStart(ro);
+    Walk w = walkFrom(pos, rd);
+    vec3 first = floor(pos) - 32.0;
+    vec3 glow = vec3(0.0);
+    float sparkle = 1.0 + 1.5 * syn_HighLevel * reactivity;
+    float swell = 1.0 + 0.6 * syn_BassHits * reactivity;
+    int cells = listed ? 4 : moteCells();
+    for (int i = 0; i < MOTE_CELLS; i++) {
+        if (i >= cells || list.x <= 0.0) {
+            break;
+        }
+        vec3 cell = w.cell;
+        if (listed) {
+            float id = list.x;
+            float z = floor(id / 4096.0);
+            float y = floor((id - z * 4096.0) / 64.0);
+            cell = first + vec3(id - z * 4096.0 - y * 64.0, y, z);
+            list = vec4(list.yzw, 0.0);
+        } else {
+            walkOn(w);
         }
         vec3 rnd = _hash33(cell + 17.0);
         if (rnd.x < motes * 0.7) {
             vec3 centre = cell + 0.3 + 0.4 * _hash33(cell + 91.0);
             float along = dot(centre - pos, rd);
             float far = along * MOTE_CELL;
-            if (along > 0.0 && far < limit) {
-                float d = length(pos + rd * along - centre);
+            vec3 off = pos + rd * along - centre;
+            float d2 = dot(off, off);
+            // A mote's glow ends 0.28 of a cell from its middle, and its core
+            // well before that.
+            if (along > 0.0 && far < limit && d2 < 0.0784) {
+                float d = sqrt(d2);
                 // Never smaller than a pixel, so far motes do not shimmer.
                 float core = max(0.02 * mote_size * swell, far * 0.0016 / MOTE_CELL);
                 float energy = (0.02 * mote_size / core) * (0.02 * mote_size / core);
-                float shape = exp(-d * d / (core * core)) * energy + 0.09 * pow(max(1.0 - d / 0.28, 0.0), 3.0);
+                float shape = exp(-d2 / (core * core)) * energy + 0.09 * pow(max(1.0 - d / 0.28, 0.0), 3.0);
                 vec3 tint = mix(nebula_a, nebula_b, rnd.y) + 0.35;
                 float twinkle = 0.6 + 0.4 * sin(TIME * (2.0 + 5.0 * rnd.z) + rnd.y * 30.0);
                 // Nearer than 30 cm is inside your head: fade it.
                 float near = smoothstep(0.15, 0.45, far);
                 glow += tint * shape * twinkle * sparkle * near * exp(-far * 0.035);
             }
-        }
-        if (tMax.x < tMax.y && tMax.x < tMax.z) {
-            cell.x += stepDir.x;
-            tMax.x += delta.x;
-        } else if (tMax.y < tMax.z) {
-            cell.y += stepDir.y;
-            tMax.y += delta.y;
-        } else {
-            cell.z += stepDir.z;
-            tMax.z += delta.z;
         }
     }
     return glow;
@@ -217,9 +318,17 @@ vec4 renderMain() {
     vec3 ro = strobe_VrOrigin();
     vec3 rd = viewDir();
     if (PASSINDEX == 0) {
+        // Behind the planet there is nothing to draw, but for a rim wide
+        // enough that no sample at the planet's edge reaches past it.
+        if (sphereHit(ro, rd, planetCentre(), planet_size - 0.012 * planet_distance) > 0.0) {
+            return vec4(0.0, 0.0, 0.0, 1.0);
+        }
         return vec4(nebulaOnly(rd), 1.0);
     }
-    vec3 col = space(rd);
+    if (PASSINDEX == 1) {
+        return motesNear(ro, rd);
+    }
+    vec3 col;
     float limit = 1e5;
     float tPlanet = sphereHit(ro, rd, planetCentre(), planet_size);
     float tRing;
@@ -228,6 +337,7 @@ vec4 renderMain() {
         col = planetSurface(ro + rd * tPlanet, rd);
         limit = tPlanet;
     } else {
+        col = space(rd);
         // A faint halo of atmosphere around the disc.
         vec3 oc = planetCentre() - ro;
         float miss = length(oc - rd * dot(oc, rd)) - planet_size;

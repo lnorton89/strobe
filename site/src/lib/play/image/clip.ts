@@ -8,7 +8,7 @@
  * so a page that may hold a visitor's API key runs no script from another
  * site. The weights are about 89 MB once, from this site's R2 bucket, because
  * Hugging Face's CDN refuses a workers.dev Referer; then the browser's cache
- * has them. On a local server there is no bucket, so they come from Hugging Face.
+ * has them. Under `next dev` there is no bucket, so they come from Hugging Face.
  *
  * It got layouts right that the classical measures got wrong on the real
  * references (a wheel, a grid), but it names subjects badly, so it is never
@@ -84,7 +84,9 @@ function load(onProgress: (fraction: number) => void) {
       /* webpackIgnore: true */ /* turbopackIgnore: true */ `${BASE}transformers.min.js`
     )) as Library;
     library.env.allowLocalModels = false;
-    if (window.location.hostname !== "localhost") {
+    // Only `next dev` has neither the Worker nor the content policy; a built
+    // site may ask no other host (D1169), and says so where it has no bucket.
+    if (process.env.NODE_ENV === "production") {
       library.env.remoteHost = `${window.location.origin}/api/models/`;
       library.env.remotePathTemplate = "{model}/";
     }

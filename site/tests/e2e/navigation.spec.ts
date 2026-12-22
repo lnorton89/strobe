@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./policy";
 import { NAV_ROUTES, ROUTES } from "./routes";
 
 test("the header marks the current section", async ({ page }) => {
@@ -105,4 +105,24 @@ test("the footer links to every documentation page", async ({ page }) => {
   for (const route of NAV_ROUTES) {
     await expect(footer.getByRole("link", { name: new RegExp(route.name, "i") })).toBeVisible();
   }
+});
+
+test("a page fetches nothing of the pages it links to", async ({ page }) => {
+  // The header links every page, and prefetching them cost each visitor the
+  // home page's screenshot, the sandbox's editor and the whole roadmap (D1173).
+  const fetched: string[] = [];
+  page.on("request", (request) => fetched.push(new URL(request.url()).pathname));
+  await page.goto("/download/");
+  await page.waitForLoadState("networkidle");
+  expect(fetched.filter((path) => /app-control|__next\.|\.txt$/.test(path))).toEqual([]);
+});
+
+test("the home page's first scene link opens a scene in the sandbox", async ({ page }) => {
+  await page.goto("/");
+  const slug = new URL(
+    (await page.getByRole("link", { name: "Play one now" }).getAttribute("href")) ?? "",
+    page.url(),
+  ).searchParams.get("scene");
+  const scene = await page.request.get(`/generated/play/${slug}.json`);
+  expect(scene.status(), `the library has no ${slug}`).toBe(200);
 });

@@ -149,7 +149,7 @@ impl SseParser {
 /// The error for a stream that outran its overall cap.
 fn over_cap(who: &str, limits: Limits) -> anyhow::Error {
     anyhow!(
-        "the {who} answer ran past its overall cap of {} s and was abandoned",
+        "the {who} answer ran past its overall cap of {} s and was abandoned; {MAYBE_BILLED}",
         limits.total.as_secs()
     )
 }
@@ -179,7 +179,7 @@ pub(crate) fn run(
                 } else {
                     anyhow!(
                         "the {who} stream went quiet: nothing for {} s (idle timeout), so the \
-                         answer was abandoned",
+                         answer was abandoned; {MAYBE_BILLED}",
                         limits.idle.as_secs_f32()
                     )
                 });
@@ -203,7 +203,7 @@ pub(crate) fn run(
                 return Ok(());
             }
             Msg::Failed(why) => {
-                return Err(anyhow!("the {who} stream broke: {why}"));
+                return Err(anyhow!("the {who} stream broke: {why}; {MAYBE_BILLED}"));
             }
         }
     }
@@ -228,23 +228,40 @@ pub(crate) const RETRY: Retry = Retry {
     most: Duration::from_secs(60),
 };
 
-/// A status that is the provider's moment, not the request's fault: rate
-/// limited, a server error, a gateway, unavailable, or Anthropic's overload.
-const fn retryable(status: u16) -> bool {
-    matches!(status, 429 | 500 | 502 | 503 | 529)
+/// A status that turns the request away before any work: rate limited,
+/// unavailable, or Anthropic's overload. A server error (500) or a gateway's
+/// (502) is not one: the model may have been running, and asking again could
+/// be paid for twice, outside the token stop (D1168).
+const fn turned_away(status: u16) -> bool {
+    matches!(status, 429 | 503 | 529)
 }
 
-/// Whether a send that never got an answer is worth trying again: the
-/// connection or the wait failed, not the request itself.
-fn worth_retrying(error: &ureq::Error) -> bool {
+/// Whether a request failed before any of it was sent, so it cannot have
+/// been billed and may be tried again (D1168): no address, no connection.
+/// A wait for the answer that ran out, or a connection that broke, may come
+/// after the provider started, and nobody here can tell.
+fn never_sent(error: &ureq::Error) -> bool {
+    use std::io::ErrorKind;
     matches!(
         error,
-        ureq::Error::Io(_)
-            | ureq::Error::ConnectionFailed
+        ureq::Error::ConnectionFailed
             | ureq::Error::HostNotFound
-            | ureq::Error::Timeout(_)
+            | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect)
+    ) || matches!(
+        error,
+        ureq::Error::Io(error) if matches!(
+            error.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkUnreachable
+        )
     )
 }
+
+/// What an error says when the provider may have billed a request whose
+/// count never arrived.
+const MAYBE_BILLED: &str =
+    "the provider may have billed this request, and the tokens billed do not include it";
 
 /// How long to wait before retry number `retry` (from 0): what the provider
 /// asked for in `retry-after` seconds, else doubling from the base, never
@@ -280,7 +297,20 @@ pub(crate) fn open_with(
     body: &Value,
     http_error: fn(u16, &str) -> anyhow::Error,
 ) -> Result<Receiver<Msg>> {
-    let agent = crate::http::agent(LIMITS);
+    open_within(LIMITS, policy, who, url, headers, body, http_error)
+}
+
+/// [`open_with`] with its waits given too.
+fn open_within(
+    limits: Limits,
+    policy: Retry,
+    who: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+    http_error: fn(u16, &str) -> anyhow::Error,
+) -> Result<Receiver<Msg>> {
+    let agent = crate::http::agent(limits);
     let mut retry = 0;
     let response = loop {
         let mut request = agent
@@ -306,13 +336,23 @@ pub(crate) fn open_with(
                         "the {who} API answered {status}, and reading its error body failed: {e}"
                     )
                 })?;
-                if !retryable(status) || retry >= policy.retries {
-                    return Err(http_error(status, &text));
+                if !turned_away(status) || retry >= policy.retries {
+                    let error = http_error(status, &text);
+                    return Err(if status == 500 || status == 502 {
+                        anyhow!("{error:#}; {MAYBE_BILLED}")
+                    } else {
+                        error
+                    });
                 }
                 (format!("answered {status}"), asked)
             }
             Err(error) => {
-                if !worth_retrying(&error) || retry >= policy.retries {
+                if !never_sent(&error) {
+                    return Err(anyhow!(
+                        "no answer from the {who} API: {error}; {MAYBE_BILLED}"
+                    ));
+                }
+                if retry >= policy.retries {
                     return Err(anyhow!("could not reach the {who} API: {error}"));
                 }
                 (format!("could not be reached ({error})"), None)
@@ -440,6 +480,8 @@ mod tests {
     use anyhow::ensure;
     use std::io::Write;
     use std::net::{Shutdown, TcpListener};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn collect(body: &str, size: usize) -> Result<Vec<Event>> {
         let (_tx, rx) = canned(body, size, true);
@@ -757,6 +799,94 @@ mod tests {
             Ok(Flow::Continue)
         })?;
         ensure!(got == ["one"], "the second answer streamed: {got:?}");
+        Ok(())
+    }
+
+    /// What a test's server does with a request it has read.
+    type Answer = fn(&mut std::net::TcpStream);
+
+    /// A server that reads each request and does `then` to it, counting them.
+    fn count_requests(then: Answer) -> Result<(String, Arc<AtomicUsize>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/v1/stream", listener.local_addr()?);
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        std::thread::spawn(move || {
+            while let Ok((mut socket, _)) = listener.accept() {
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                while request_len(&request).is_none_or(|len| request.len() < len) {
+                    match socket.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                // On its own thread, so a silent one does not hide the next.
+                std::thread::spawn(move || then(&mut socket));
+            }
+        });
+        Ok((url, count))
+    }
+
+    #[test]
+    fn a_request_that_may_have_been_billed_is_never_sent_twice() -> Result<()> {
+        // The provider has the whole request each time. Whatever then goes
+        // wrong, the model may have run, and its bill never came (D1168).
+        let cases: [(&str, Answer); 4] = [
+            ("silence", |_| {
+                std::thread::sleep(Duration::from_millis(1_500));
+            }),
+            ("a dropped connection", |_| {}),
+            ("a 500", |socket| {
+                drop(socket.write_all(
+                    b"HTTP/1.1 500 Oops\r\ncontent-length: 4\r\nconnection: close\r\n\r\noops",
+                ));
+                drop(socket.shutdown(Shutdown::Write));
+            }),
+            ("a 502", |socket| {
+                drop(socket.write_all(
+                    b"HTTP/1.1 502 Bad\r\ncontent-length: 3\r\nconnection: close\r\n\r\nbad",
+                ));
+                drop(socket.shutdown(Shutdown::Write));
+            }),
+        ];
+        let limits = Limits {
+            idle: Duration::from_millis(300),
+            total: Duration::from_secs(5),
+        };
+        for (what, then) in cases {
+            let (url, count) = count_requests(then)?;
+            let got = open_within(
+                limits,
+                QUICK,
+                "Test",
+                &url,
+                &[],
+                &serde_json::json!({}),
+                no_mapping,
+            );
+            let error = got.err().map(|e| e.to_string()).unwrap_or_default();
+            // Any second try would have come by now.
+            std::thread::sleep(Duration::from_millis(200));
+            let sent = count.load(Ordering::SeqCst);
+            ensure!(sent == 1, "{what}: sent {sent} times ({error})");
+            ensure!(error.contains(MAYBE_BILLED), "{what}: says so: {error}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_request_that_never_left_is_tried_again() -> Result<()> {
+        // A port nobody listens on: refused, so nothing was sent.
+        let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+        let url = format!("http://127.0.0.1:{port}/v1/stream");
+        let got = open_with(QUICK, "Test", &url, &[], &serde_json::json!({}), no_mapping);
+        let error = got.err().map(|e| e.to_string()).unwrap_or_default();
+        ensure!(
+            error.contains("could not reach") && !error.contains(MAYBE_BILLED),
+            "{error}"
+        );
         Ok(())
     }
 

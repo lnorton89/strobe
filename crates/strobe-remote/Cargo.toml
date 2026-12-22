@@ -12,6 +12,7 @@ name = "strobe_remote"
 path = "src/lib.rs"
 
 [dependencies]
+strobe-net.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The listener (D250): the OS random source for pairing codes and tokens,

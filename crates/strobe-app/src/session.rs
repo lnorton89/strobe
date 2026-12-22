@@ -243,6 +243,10 @@ pub struct SceneRead {
     took_ms: f64,
     /// Every pass's fragment text, assembled on the worker too (D1123).
     fragments: Option<Vec<String>>,
+    /// The dialect they were assembled in. A context that fell over to the
+    /// other backend while the worker read is on another, and both are
+    /// useless there (D1165).
+    dialect: Option<strobe_scene::assemble::Dialect>,
     /// What the program cache held for each of them, looked up here (D1131).
     binaries: Option<Vec<strobe_gfx::progcache::Preread>>,
     /// Leave the programs' cache lookups to [`PendingSession::resolve`].
@@ -276,6 +280,7 @@ impl SceneRead {
             presets,
             took_ms: read_ms,
             fragments,
+            dialect: prepare.as_ref().map(|prepare| prepare.dialect),
             binaries,
             deferred: false,
         })
@@ -312,6 +317,17 @@ impl PendingSession {
     /// [`Self::finish`] will not wait. Cheap enough for once a frame.
     pub fn ready(&self, gl: &Gl) -> bool {
         self.player.ready(gl)
+    }
+
+    /// The scene's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether the driver has gone too long without finishing one more of the
+    /// programs, when a poll finds it not ready ([`PendingPlayer::overdue`]).
+    pub fn overdue(&mut self, gl: &Gl) -> bool {
+        self.player.overdue(gl)
     }
 
     /// Looks up and hands over the programs of a deferred begin
@@ -492,9 +508,16 @@ impl Session {
             presets,
             took_ms: read_ms,
             fragments,
+            dialect,
             binaries,
             deferred,
         } = read;
+        // Assembled again here, on this thread: once, for one scene.
+        let (fragments, binaries) = if dialect == Some(caps.dialect) {
+            (fragments, binaries)
+        } else {
+            (None, None)
+        };
         let mut controls = ControlBank::new(scene.def.controls.clone())?;
         let mut meta = strobe_scene::meta::bank()?;
         let transitions = Transitions::new(&scene.def, transition_seed());
@@ -720,6 +743,18 @@ impl Session {
             return None;
         }
         startup.media_path(&self.dir)
+    }
+
+    /// Shows the media a scene is given when it is staged or goes live: the
+    /// operator's (`operator`), else the default preset's, else the scene's
+    /// own (D217, D223). Asking for what already shows starts nothing, so a
+    /// staged scene that is taken keeps its picture (D1157).
+    pub fn choose_media(&mut self, operator: Option<&Path>) {
+        let media = operator
+            .map(Path::to_path_buf)
+            .or_else(|| self.startup_media());
+        self.player
+            .choose_media(media.map(strobe_gfx::MediaRequest::for_path));
     }
 
     /// Applies the scene's `default` preset, if it has one: the look it

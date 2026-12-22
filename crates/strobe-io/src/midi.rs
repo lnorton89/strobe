@@ -56,7 +56,7 @@ mod device {
     use midir::{MidiInput, MidiInputConnection, MidiInputPort};
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant};
 
@@ -79,66 +79,255 @@ mod device {
     struct Open {
         /// The id of the port it was opened on.
         id: String,
-        /// The notes it is holding down.
+        /// The notes, buttons and pressures it is holding.
         held: Arc<Held>,
         /// Closed when dropped.
         connection: MidiInputConnection<()>,
     }
 
-    /// The notes one device is holding down, 16 channels of 128, so that
-    /// when the device goes away (unplugged, switched off, MIDI turned off)
-    /// its pads are let go rather than left held (D372). midir's callback
+    /// What one device is holding, so that when it goes away (unplugged,
+    /// switched off, MIDI turned off) it is let go rather than left on
+    /// (D372, D1161): the note offs, the CC buttons' zeros, the pressures and
+    /// the pitch wheel's return that can no longer arrive. midir's callback
     /// thread writes it and the worker reads it once the connection is
     /// closed, so no ordering between the two is needed.
-    #[derive(Debug, Default)]
+    ///
+    /// A CC says nothing about what sends it, and a fader's position must
+    /// not fall to zero with its cable, so a CC is let go only when it has
+    /// behaved as a button: one value above zero ever, which is 127 or came
+    /// after a zero. Moving a fader sends more than one. A pitch bend is let
+    /// go only from a wheel, which comes to rest at the exact centre after
+    /// each use; motor faders send pitch bend too, and stay where they are.
+    #[derive(Debug)]
     struct Held {
-        bits: [AtomicU64; 32],
+        /// Notes down, 16 channels of 128.
+        notes: [AtomicU64; 32],
+        /// Keys with pressure on them, likewise.
+        key_pressure: [AtomicU64; 32],
+        /// Channels with pressure on them, a bit each.
+        channel_pressure: AtomicU64,
+        /// What each controller has sent ([`Cc`]), 16 channels of 128.
+        controllers: [AtomicU16; 2048],
+        /// Each channel's pitch bend.
+        bends: [Bend; 16],
+        started: Instant,
+    }
+
+    /// One channel's pitch bend.
+    #[derive(Debug)]
+    struct Bend {
+        value: AtomicU16,
+        /// When it last moved, in milliseconds since the device opened.
+        moved: AtomicU64,
+        /// How often it has rested at the exact centre.
+        rests: AtomicU16,
+    }
+
+    /// The pitch bend a wheel springs back to.
+    const CENTRE: u16 = 8192;
+
+    /// A bend that stays this long is at rest and not passing through.
+    const REST_MS: u64 = 250;
+
+    /// Rests at the centre that make it a wheel: a fader may stop there once.
+    const WHEEL_RESTS: u16 = 2;
+
+    /// What one controller has sent, packed in 16 bits.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Cc {
+        last: u8,
+        /// The first value above zero.
+        on: u8,
+        /// It has sent zero.
+        zero: bool,
+        /// It has sent two different values above zero.
+        swept: bool,
+    }
+
+    impl Cc {
+        fn unpack(bits: u16) -> Self {
+            Self {
+                last: (bits & 0x7F) as u8,
+                on: ((bits >> 7) & 0x7F) as u8,
+                zero: bits & 0x4000 != 0,
+                swept: bits & 0x8000 != 0,
+            }
+        }
+
+        fn pack(self) -> u16 {
+            u16::from(self.last)
+                | (u16::from(self.on) << 7)
+                | (u16::from(self.zero) << 14)
+                | (u16::from(self.swept) << 15)
+        }
+
+        fn sent(mut self, value: u8) -> Self {
+            self.last = value & 0x7F;
+            if self.last == 0 {
+                self.zero = true;
+            } else if self.on == 0 {
+                self.on = self.last;
+            } else if self.on != self.last {
+                self.swept = true;
+            }
+            self
+        }
+
+        /// A button that is down.
+        fn held(self) -> bool {
+            self.last != 0 && !self.swept && (self.zero || self.last == 127)
+        }
+    }
+
+    impl Default for Held {
+        fn default() -> Self {
+            Self {
+                notes: Default::default(),
+                key_pressure: Default::default(),
+                channel_pressure: AtomicU64::new(0),
+                controllers: [const { AtomicU16::new(0) }; 2048],
+                bends: std::array::from_fn(|_| Bend {
+                    value: AtomicU16::new(CENTRE),
+                    moved: AtomicU64::new(0),
+                    rests: AtomicU16::new(0),
+                }),
+                started: Instant::now(),
+            }
+        }
     }
 
     impl Held {
         /// The word and bit for a note on a channel.
         fn slot(channel: u8, note: u8) -> (usize, u64) {
-            let index = usize::from(channel & 0x0F) * 128 + usize::from(note & 0x7F);
+            let index = Self::index(channel, note);
             (index / 64, 1 << (index % 64))
+        }
+
+        /// A note's or controller's place among 16 channels of 128.
+        fn index(channel: u8, number: u8) -> usize {
+            usize::from(channel & 0x0F) * 128 + usize::from(number & 0x7F)
+        }
+
+        fn mark(words: &[AtomicU64; 32], channel: u8, note: u8, down: bool) {
+            let (word, bit) = Self::slot(channel, note);
+            if let Some(bits) = words.get(word) {
+                if down {
+                    bits.fetch_or(bit, Ordering::Relaxed);
+                } else {
+                    bits.fetch_and(!bit, Ordering::Relaxed);
+                }
+            }
         }
 
         /// Notes a message from the device.
         fn track(&self, message: MidiMessage) {
+            let at = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.track_at(message, at);
+        }
+
+        /// [`Self::track`], `at` milliseconds after the device opened.
+        fn track_at(&self, message: MidiMessage, at: u64) {
             match message {
                 MidiMessage::NoteOn { channel, note, .. } => {
-                    let (word, bit) = Self::slot(channel, note);
-                    if let Some(bits) = self.bits.get(word) {
-                        bits.fetch_or(bit, Ordering::Relaxed);
-                    }
+                    Self::mark(&self.notes, channel, note, true);
                 }
                 MidiMessage::NoteOff { channel, note } => {
-                    let (word, bit) = Self::slot(channel, note);
-                    if let Some(bits) = self.bits.get(word) {
-                        bits.fetch_and(!bit, Ordering::Relaxed);
+                    Self::mark(&self.notes, channel, note, false);
+                }
+                MidiMessage::KeyPressure {
+                    channel,
+                    note,
+                    value,
+                } => Self::mark(&self.key_pressure, channel, note, value != 0),
+                MidiMessage::ChannelPressure { channel, value } => {
+                    let bit = 1_u64 << (channel & 0x0F);
+                    if value != 0 {
+                        self.channel_pressure.fetch_or(bit, Ordering::Relaxed);
+                    } else {
+                        self.channel_pressure.fetch_and(!bit, Ordering::Relaxed);
                     }
                 }
-                MidiMessage::ControlChange { .. }
-                | MidiMessage::PitchBend { .. }
-                | MidiMessage::ProgramChange { .. }
-                | MidiMessage::ChannelPressure { .. }
-                | MidiMessage::KeyPressure { .. }
-                | MidiMessage::ControlDelta { .. } => {}
+                MidiMessage::ControlChange {
+                    channel,
+                    controller,
+                    value,
+                } => {
+                    if let Some(bits) = self.controllers.get(Self::index(channel, controller)) {
+                        let cc = Cc::unpack(bits.load(Ordering::Relaxed)).sent(value);
+                        bits.store(cc.pack(), Ordering::Relaxed);
+                    }
+                }
+                MidiMessage::PitchBend { channel, value } => {
+                    if let Some(bend) = self.bends.get(usize::from(channel & 0x0F)) {
+                        let before = bend.value.swap(value, Ordering::Relaxed);
+                        let since = bend.moved.swap(at, Ordering::Relaxed);
+                        // The first message says nothing about a rest.
+                        if before == CENTRE && since != 0 && at.saturating_sub(since) >= REST_MS {
+                            bend.rests.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                MidiMessage::ProgramChange { .. } | MidiMessage::ControlDelta { .. } => {}
             }
         }
 
-        /// A note off for every note still down, which are then up.
-        fn release(&self, mut each: impl FnMut(MidiMessage)) {
-            for (word, bits) in self.bits.iter().enumerate() {
+        /// The (channel, number) of every bit set in `words`, clearing them.
+        fn take(words: &[AtomicU64; 32], mut each: impl FnMut(u8, u8)) {
+            for (word, bits) in words.iter().enumerate() {
                 let mut down = bits.swap(0, Ordering::Relaxed);
                 while down != 0 {
                     let index = word * 64 + down.trailing_zeros() as usize;
                     down &= down - 1;
-                    let (Ok(channel), Ok(note)) =
-                        (u8::try_from(index / 128), u8::try_from(index % 128))
-                    else {
-                        continue;
-                    };
-                    each(MidiMessage::NoteOff { channel, note });
+                    if let Some((channel, number)) = Self::place(index) {
+                        each(channel, number);
+                    }
+                }
+            }
+        }
+
+        /// The channel and number at `index` ([`Self::index`]).
+        fn place(index: usize) -> Option<(u8, u8)> {
+            Some((
+                u8::try_from(index / 128).ok()?,
+                u8::try_from(index % 128).ok()?,
+            ))
+        }
+
+        /// The message that lets go of each thing still held, which then is
+        /// not.
+        fn release(&self, mut each: impl FnMut(MidiMessage)) {
+            Self::take(&self.notes, |channel, note| {
+                each(MidiMessage::NoteOff { channel, note });
+            });
+            Self::take(&self.key_pressure, |channel, note| {
+                each(MidiMessage::KeyPressure {
+                    channel,
+                    note,
+                    value: 0,
+                });
+            });
+            let pressed = self.channel_pressure.swap(0, Ordering::Relaxed);
+            for channel in (0..16_u8).filter(|channel| pressed & (1 << channel) != 0) {
+                each(MidiMessage::ChannelPressure { channel, value: 0 });
+            }
+            for (index, bits) in self.controllers.iter().enumerate() {
+                let held = Cc::unpack(bits.swap(0, Ordering::Relaxed)).held();
+                if held && let Some((channel, controller)) = Self::place(index) {
+                    each(MidiMessage::ControlChange {
+                        channel,
+                        controller,
+                        value: 0,
+                    });
+                }
+            }
+            for (channel, bend) in (0..16_u8).zip(&self.bends) {
+                let away = bend.value.swap(CENTRE, Ordering::Relaxed) != CENTRE;
+                let wheel = bend.rests.swap(0, Ordering::Relaxed) >= WHEEL_RESTS;
+                if away && wheel {
+                    each(MidiMessage::PitchBend {
+                        channel,
+                        value: CENTRE,
+                    });
                 }
             }
         }
@@ -345,9 +534,9 @@ mod device {
                 .map_err(|e| e.to_string())
         }
 
-        /// Closes `key`'s connection, if it is open, and lets go of the
-        /// notes it was holding: their note offs can no longer arrive, and a
-        /// momentary pad would otherwise stay on (D372).
+        /// Closes `key`'s connection, if it is open, and lets go of what it
+        /// was holding ([`Held`]): what would have ended a flash or a held
+        /// pad can no longer arrive (D372, D1161).
         fn close(&mut self, key: &str) {
             let Some(open) = self.open.remove(key) else {
                 return;
@@ -355,12 +544,8 @@ mod device {
             drop(open.connection);
             self.clock.forget(key);
             let device: Arc<str> = Arc::from(key);
-            open.held.release(|message| {
-                self.tx.send(Event::Input(InputEvent::Midi {
-                    device: Arc::clone(&device),
-                    message,
-                }));
-            });
+            open.held
+                .release(|message| self.tx.release(&device, message));
         }
 
         fn close_all(&mut self) {
@@ -501,6 +686,155 @@ mod device {
                 last = feed(message, &mut scene)?;
             }
             assert!(last.abs() < 1e-6, "let go: {last}");
+            Ok(())
+        }
+
+        /// Plays `bytes` from one device, a millisecond apart, and returns
+        /// what is let go when it is unplugged.
+        fn owed(bytes: &[&[u8]]) -> Vec<MidiMessage> {
+            let held = Held::default();
+            for (at, message) in (1..).zip(bytes.iter().filter_map(|b| parse(b))) {
+                held.track_at(message, at);
+            }
+            let mut owed = Vec::new();
+            held.release(|message| owed.push(message));
+            owed
+        }
+
+        #[test]
+        fn a_cc_button_held_at_the_unplug_is_let_go_and_a_fader_stays() {
+            let off = |channel, controller| MidiMessage::ControlChange {
+                channel,
+                controller,
+                value: 0,
+            };
+            assert_eq!(
+                owed(&[&[0xB0, 20, 127]]),
+                vec![off(0, 20)],
+                "a button pressed for the first time"
+            );
+            assert_eq!(
+                owed(&[&[0xB3, 20, 100], &[0xB3, 20, 0], &[0xB3, 20, 100]]),
+                vec![off(3, 20)],
+                "one whose on value is not 127"
+            );
+            assert!(
+                owed(&[&[0xB0, 20, 127], &[0xB0, 20, 0]]).is_empty(),
+                "a button that is up"
+            );
+            assert!(
+                owed(&[&[0xB0, 7, 0], &[0xB0, 7, 50], &[0xB0, 7, 127]]).is_empty(),
+                "a fader pushed to the top rests there"
+            );
+            assert!(
+                owed(&[&[0xB0, 7, 65]]).is_empty(),
+                "a fader nudged once, about which nothing is known"
+            );
+        }
+
+        #[test]
+        fn pressure_is_let_go_at_the_unplug() {
+            assert_eq!(
+                owed(&[
+                    &[0xD2, 90],
+                    &[0xA5, 40, 70],
+                    &[0xA5, 41, 70],
+                    &[0xA5, 41, 0]
+                ]),
+                vec![
+                    MidiMessage::KeyPressure {
+                        channel: 5,
+                        note: 40,
+                        value: 0
+                    },
+                    MidiMessage::ChannelPressure {
+                        channel: 2,
+                        value: 0
+                    },
+                ],
+                "nothing presses a pad that is not there"
+            );
+        }
+
+        #[test]
+        fn a_pitch_wheel_returns_to_centre_at_the_unplug_and_a_motor_fader_stays() {
+            let bend = |value| MidiMessage::PitchBend { channel: 1, value };
+            let after = |moves: &[(u16, u64)]| {
+                let held = Held::default();
+                for (value, at) in moves {
+                    held.track_at(bend(*value), *at);
+                }
+                let mut owed = Vec::new();
+                held.release(|message| owed.push(message));
+                owed
+            };
+            // Bent and let go twice, then held down.
+            let wheel = [
+                (12_000, 10),
+                (8192, 50),
+                (3000, 2000),
+                (8192, 2100),
+                (16_383, 9000),
+            ];
+            assert_eq!(after(&wheel), vec![bend(8192)], "the wheel springs back");
+            assert!(
+                after(&[(12_000, 10), (8192, 20), (3000, 30), (8192, 40), (100, 50)]).is_empty(),
+                "a fader passing the centre is not at rest there"
+            );
+            assert!(after(&[(12_000, 10)]).is_empty(), "nothing is known yet");
+        }
+
+        /// A flash on a CC button: `held` true lets go at the unplug.
+        #[test]
+        fn a_flash_on_a_cc_button_does_not_stay_on_after_the_unplug() -> anyhow::Result<()> {
+            use crate::engine::{Banks, Engine};
+            use crate::event::{Event, InputEvent, Source};
+            use crate::hub::Tx;
+            use crate::mapping::{ButtonMode, Mapping};
+            use crate::target::Target;
+            use std::sync::Arc;
+            use strobe_scene::control::{ControlBank, ControlDef};
+            use strobe_scene::json::RawControl;
+
+            let raw: RawControl = serde_json::from_str(r#"{ "NAME": "on", "TYPE": "toggle" }"#)?;
+            let mut scene = ControlBank::new(vec![ControlDef::from_raw(&raw)?])?;
+            let mut engine = Engine::default();
+            let button = Source::MidiCc {
+                device: Some("pad".into()),
+                channel: 1,
+                controller: 20,
+            };
+            let mut mapping = Mapping::new(button, Target::control("on"));
+            mapping.button = ButtonMode::Momentary;
+            engine.mappings.push(mapping);
+            let mut on = |event: Event| -> anyhow::Result<bool> {
+                let Event::Input(event) = event else {
+                    anyhow::bail!("not an input: {event:?}");
+                };
+                let (source, signal) =
+                    Source::of(&event).ok_or_else(|| anyhow::anyhow!("a source"))?;
+                let mut banks = Banks {
+                    scene: Some(&mut scene),
+                    meta: None,
+                };
+                engine.handle(&source, signal, &mut banks, &mut Vec::new());
+                Ok(scene.target(0).is_some_and(|v| v[0] > 0.5))
+            };
+            let press = parse(&[0xB0, 20, 127]).ok_or_else(|| anyhow::anyhow!("parse"))?;
+            let device: Arc<str> = Arc::from("pad");
+            let held = Held::default();
+            held.track(press);
+            assert!(
+                on(Event::Input(InputEvent::Midi {
+                    device: Arc::clone(&device),
+                    message: press,
+                }))?,
+                "on while the button is down"
+            );
+            let (tx, events) = Tx::detached(8);
+            held.release(|message| tx.release(&device, message));
+            let event = events.try_recv()?;
+            assert!(!on(event)?, "and off once its device is gone");
             Ok(())
         }
 

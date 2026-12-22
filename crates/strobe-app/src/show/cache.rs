@@ -142,6 +142,15 @@ impl<T> SceneCache<T> {
         }
     }
 
+    /// Makes slot `slot` pending again if it failed.
+    pub fn retry(&mut self, slot: usize) {
+        if let Some(entry) = self.slots.get_mut(slot)
+            && matches!(entry, Slot::Failed(_))
+        {
+            *entry = Slot::Pending;
+        }
+    }
+
     /// How far the precompile has got.
     pub fn progress(&self) -> Progress {
         let pending = self

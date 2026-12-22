@@ -226,6 +226,21 @@ impl ShareStage {
         self.frame_stamp
     }
 
+    /// Forgets every read under way and the frame not yet taken: what the next
+    /// [`Self::take_tagged`] gives was drawn after this call. For a host that
+    /// asks for pixels again after a pause. The reads wait in the ring for
+    /// the calls after them, so a pause leaves [`RING`] - 1 pictures as old
+    /// as itself, and the show may be blacked out by now. Spout needs none of
+    /// this: it shares this frame's own texture.
+    pub fn forget_reads(&mut self) {
+        self.fresh = false;
+        if let Some(packed) = self.packed.as_mut() {
+            for slot in &mut packed.slots {
+                slot.pending = None;
+            }
+        }
+    }
+
     /// Pack-and-read passes made so far. One per frame that wanted pixels,
     /// whatever the number of senders sharing it.
     pub fn captures(&self) -> u64 {

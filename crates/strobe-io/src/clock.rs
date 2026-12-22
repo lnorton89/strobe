@@ -28,6 +28,13 @@ use std::time::{Duration, Instant};
 /// Clock ticks in a quarter note, fixed by the MIDI specification.
 pub const TICKS_PER_BEAT: usize = 24;
 
+/// Clock ticks in a bar of four beats.
+const TICKS_PER_BAR: usize = TICKS_PER_BEAT * 4;
+
+/// Ticks looked at after a gap before the ones it lost are made up: half a
+/// beat, over which a held-back batch has long been handed over.
+const LAPSE_TICKS: usize = 12;
+
 /// Ticks the tempo is averaged over: two beats.
 const WINDOW: usize = TICKS_PER_BEAT * 2;
 
@@ -51,6 +58,26 @@ pub struct ClockTracker {
     running: bool,
     /// The beat in the bar a Start or Song Position named, until taken.
     sync: Option<f32>,
+    /// The number, within the bar, of the next tick to come: named by a
+    /// Start or Song Position and counted since (D1155).
+    position: Option<usize>,
+    /// The number and the time of the last tick counted while running.
+    counted: Option<(usize, Instant)>,
+    /// A gap between ticks being looked into.
+    lapse: Option<Lapse>,
+}
+
+/// A gap in the ticks that may have been lost ones ([`ClockTracker::tick`]).
+#[derive(Clone, Copy, Debug)]
+struct Lapse {
+    /// The last tick before the gap.
+    since: Instant,
+    /// The time between ticks until then, in seconds.
+    period: f32,
+    /// Ticks that have come since.
+    came: usize,
+    /// When half of [`LAPSE_TICKS`] had.
+    middle: Instant,
 }
 
 impl ClockTracker {
@@ -63,6 +90,9 @@ impl ClockTracker {
             START => {
                 self.running = true;
                 self.sync = Some(0.0);
+                self.position = Some(0);
+                self.counted = None;
+                self.lapse = None;
             }
             CONTINUE => self.running = true,
             STOP => self.stop(),
@@ -76,13 +106,26 @@ impl ClockTracker {
     /// averaged with the ones after it, and 128 BPM would come back as 11
     /// for two beats.
     pub fn tick(&mut self, now: Instant) {
-        let newest = match self.ticks.len() {
-            0 => None,
-            count => self.ticks.get((self.next + count - 1) % count),
-        };
-        if newest.is_some_and(|newest| now.saturating_duration_since(*newest) > LOST_AFTER) {
+        let newest = self.newest();
+        if newest.is_some_and(|newest| now.saturating_duration_since(newest) > LOST_AFTER) {
             self.ticks.clear();
             self.next = 0;
+            self.lapse = None;
+            // The clock went on, or did not, unheard: where in the bar it is
+            // now nobody has said. A place named since the last tick stands
+            // (D1163).
+            if self.counted.take().is_some() {
+                self.position = None;
+            }
+        }
+        // A stopped sequencer may go on sending ticks: they are its tempo,
+        // and its position stays where it was.
+        if self.running
+            && let Some(position) = self.position
+        {
+            let position = (position + self.lost_ticks(now, newest)) % TICKS_PER_BAR;
+            self.counted = Some((position, now));
+            self.position = Some((position + 1) % TICKS_PER_BAR);
         }
         if self.ticks.len() <= WINDOW {
             self.ticks.push(now);
@@ -92,11 +135,85 @@ impl ClockTracker {
         self.next = (self.next + 1) % (WINDOW + 1);
     }
 
+    /// When the last tick came.
+    fn newest(&self) -> Option<Instant> {
+        match self.ticks.len() {
+            0 => None,
+            count => self.ticks.get((self.next + count - 1) % count).copied(),
+        }
+    }
+
+    /// The time between ticks over the window, once it is full.
+    fn period(&self) -> Option<f32> {
+        let oldest = self.ticks.get(self.next % (WINDOW + 1))?;
+        let newest = self.newest()?;
+        (self.ticks.len() > WINDOW)
+            .then(|| newest.saturating_duration_since(*oldest).as_secs_f32() / WINDOW as f32)
+    }
+
+    /// Ticks to add to the place in the bar for ones that never came, as the
+    /// tick at `now` arrives after `newest`. Each lost one is a 24th of a beat
+    /// the count would stay behind by until the next Start.
+    ///
+    /// A long gap alone does not say that any was lost: a busy driver holds
+    /// ticks back and then hands them over together. So the ticks after it are
+    /// counted against the time that went by, for [`LAPSE_TICKS`], and only if
+    /// they came at the pace from before the gap: a clock that slowed down
+    /// has lost nothing (D1163).
+    fn lost_ticks(&mut self, now: Instant, newest: Option<Instant>) -> usize {
+        let Some(lapse) = self.lapse.as_mut() else {
+            if let (Some(period), Some(newest)) = (self.period(), newest)
+                && now.saturating_duration_since(newest).as_secs_f32() > 1.5 * period
+            {
+                self.lapse = Some(Lapse {
+                    since: newest,
+                    period,
+                    came: 1,
+                    middle: now,
+                });
+            }
+            return 0;
+        };
+        lapse.came += 1;
+        if lapse.came == LAPSE_TICKS / 2 {
+            lapse.middle = now;
+        }
+        if lapse.came < LAPSE_TICKS {
+            return 0;
+        }
+        let lapse = *lapse;
+        self.lapse = None;
+        let ticks =
+            |from: Instant| now.saturating_duration_since(from).as_secs_f32() / lapse.period;
+        let late_half = (LAPSE_TICKS - LAPSE_TICKS / 2) as f32;
+        if (ticks(lapse.middle) - late_half).abs() > 0.1 * late_half {
+            return 0;
+        }
+        (ticks(lapse.since).round() as usize).saturating_sub(LAPSE_TICKS)
+    }
+
     /// A Song Position Pointer: `lsb` and `msb` count sixteenth notes, four
     /// to a beat, and the beat in the bar is what the grid needs.
     pub fn song_position(&mut self, lsb: u8, msb: u8) {
         let sixteenths = u16::from(lsb & 0x7F) | (u16::from(msb & 0x7F) << 7);
         self.sync = Some((f32::from(sixteenths) / 4.0).rem_euclid(4.0));
+        self.position = Some(usize::from(sixteenths) * TICKS_PER_BEAT / 4 % TICKS_PER_BAR);
+        self.counted = None;
+        self.lapse = None;
+    }
+
+    /// Where in the bar the clock is at `now`, 0 to 4 beats: the ticks
+    /// counted since a Start or Song Position, and the part of a tick gone by
+    /// since the last. `None` before either, while stopped, and while the
+    /// clock is not arriving.
+    pub fn beat_in_bar(&self, now: Instant) -> Option<f32> {
+        if !self.running {
+            return None;
+        }
+        let bpm = self.bpm(now)?;
+        let (tick, at) = self.counted?;
+        let since = now.saturating_duration_since(at).as_secs_f32() * bpm / 60.0;
+        Some((tick as f32 / TICKS_PER_BEAT as f32 + since).rem_euclid(4.0))
     }
 
     /// The beat in the bar to put the grid at, once per Start or Song
@@ -110,6 +227,8 @@ impl ClockTracker {
         self.ticks.clear();
         self.next = 0;
         self.running = false;
+        self.counted = None;
+        self.lapse = None;
     }
 
     /// Whether a Start or Continue came and no Stop since.
@@ -175,6 +294,17 @@ impl MidiClock {
             .unwrap_or_else(PoisonError::into_inner)
             .values_mut()
             .find_map(ClockTracker::take_sync)
+    }
+
+    /// Where in the bar the clock whose tempo [`Self::bpm`] reads is at
+    /// `now`, if a Start or Song Position has said (D1155).
+    pub fn beat_in_bar(&self, now: Instant) -> Option<f32> {
+        let devices = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        devices
+            .iter()
+            .filter(|(_, tracker)| tracker.bpm(now).is_some())
+            .min_by(|a, b| a.0.cmp(b.0))
+            .and_then(|(_, tracker)| tracker.beat_in_bar(now))
     }
 
     /// Forgets a device that closed: its clock is gone with it.
@@ -296,6 +426,114 @@ mod tests {
             }
             assert!(tracker.bpm(at).is_some(), "and there is a tempo again");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn the_place_in_the_bar_is_counted_from_start_through_a_stop_and_continue() -> Result<()> {
+        let mut tracker = ClockTracker::default();
+        let start = Instant::now();
+        let end = feed(&mut tracker, start, 120.0, TICKS_PER_BEAT * 3);
+        assert_eq!(tracker.beat_in_bar(end), None, "ticks alone name no bar");
+        tracker.byte(START, end);
+        // Nine and a half beats from Start: 1.5 into the third bar.
+        let end = feed(&mut tracker, end, 120.0, TICKS_PER_BEAT * 19 / 2);
+        let beat = tracker
+            .beat_in_bar(end)
+            .ok_or_else(|| anyhow::anyhow!("no place after Start"))?;
+        assert!((beat - 1.5).abs() < 0.02, "1.5 beats into the bar: {beat}");
+        // Stopped, its ticks go on; Continue carries on from where it was.
+        tracker.byte(STOP, end);
+        assert_eq!(tracker.beat_in_bar(end), None, "stopped is no place");
+        let end = feed(&mut tracker, end, 120.0, TICKS_PER_BEAT * 5);
+        tracker.byte(CONTINUE, end);
+        let end = feed(&mut tracker, end, 120.0, TICKS_PER_BEAT);
+        let beat = tracker
+            .beat_in_bar(end)
+            .ok_or_else(|| anyhow::anyhow!("no place after Continue"))?;
+        assert!((beat - 2.5).abs() < 0.02, "a beat further on: {beat}");
+        // Song Position: 22 sixteenths, 1.5 beats into its bar.
+        tracker.song_position(22, 0);
+        let end = feed(&mut tracker, end, 120.0, TICKS_PER_BEAT / 2);
+        let beat = tracker
+            .beat_in_bar(end)
+            .ok_or_else(|| anyhow::anyhow!("no place after Song Position"))?;
+        assert!((beat - 2.0).abs() < 0.02, "half a beat past 1.5: {beat}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_clock_lost_without_a_stop_names_no_bar_until_it_is_told_again() -> Result<()> {
+        let mut tracker = ClockTracker::default();
+        tracker.byte(START, Instant::now());
+        let end = feed(&mut tracker, Instant::now(), 128.0, TICKS_PER_BEAT * 6 + 7);
+        assert!(tracker.beat_in_bar(end).is_some(), "it knows, mid-bar");
+        // The cable is out for ten seconds; the mixer never stopped.
+        let end = feed(
+            &mut tracker,
+            end + Duration::from_secs(10),
+            128.0,
+            TICKS_PER_BEAT * 8,
+        );
+        assert!(tracker.bpm(end).is_some(), "the tempo is back");
+        assert_eq!(tracker.beat_in_bar(end), None, "the bar is not");
+        // A Start sent before the ticks come back is not undone by the gap.
+        let again = end + Duration::from_secs(5);
+        tracker.byte(START, again);
+        let end = feed(&mut tracker, again, 128.0, TICKS_PER_BEAT * 5);
+        let beat = tracker
+            .beat_in_bar(end)
+            .ok_or_else(|| anyhow::anyhow!("no place after a new Start"))?;
+        assert!((beat - 1.0).abs() < 0.02, "a bar and a beat on: {beat}");
+        Ok(())
+    }
+
+    /// Ticks at 128 BPM from Start with `change` applied to the time of each,
+    /// `None` for one that never arrives; how far the place in the bar is from
+    /// the truth at the end, in beats.
+    fn astray(ticks: usize, change: impl Fn(usize, f32) -> Option<f32>) -> Result<f32> {
+        const GAP: f32 = 60.0 / 128.0 / TICKS_PER_BEAT as f32;
+        let mut tracker = ClockTracker::default();
+        let start = Instant::now();
+        tracker.byte(START, start);
+        let mut end = start;
+        for tick in 0..ticks {
+            if let Some(at) = change(tick, tick as f32 * GAP) {
+                end = start + Duration::from_secs_f32(at);
+                tracker.byte(CLOCK, end);
+            }
+        }
+        let beat = tracker
+            .beat_in_bar(end)
+            .ok_or_else(|| anyhow::anyhow!("no place in the bar"))?;
+        let truth = (ticks - 1) as f32 / TICKS_PER_BEAT as f32;
+        Ok((beat - truth + 2.0).rem_euclid(4.0) - 2.0)
+    }
+
+    #[test]
+    fn ticks_lost_on_the_way_are_made_up_and_late_ones_are_not_counted_twice() -> Result<()> {
+        for lost in [1, 3, 8] {
+            let off = astray(400, |tick, at| {
+                (!(200..200 + lost).contains(&tick)).then_some(at)
+            })?;
+            assert!(off.abs() < 0.02, "{lost} lost, {off} beats out");
+            // The same number held back and handed over together.
+            let off = astray(400, |tick, at| {
+                Some(if (200..200 + lost).contains(&tick) {
+                    (200 + lost) as f32 * 60.0 / 128.0 / TICKS_PER_BEAT as f32
+                } else {
+                    at
+                })
+            })?;
+            assert!(off.abs() < 0.02, "{lost} late, {off} beats out");
+        }
+        // Half the tempo from tick 200 on: every gap is long and none is a
+        // loss.
+        let off = astray(400, |tick, at| {
+            let turn = 200.0 * 60.0 / 128.0 / TICKS_PER_BEAT as f32;
+            Some(if tick > 200 { 2.0 * at - turn } else { at })
+        })?;
+        assert!(off.abs() < 0.02, "a slower clock, {off} beats out");
         Ok(())
     }
 

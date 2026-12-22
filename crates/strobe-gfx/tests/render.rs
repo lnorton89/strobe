@@ -2453,7 +2453,15 @@ fn a_lost_context_makes_the_readback_inert_and_its_drops_harmless() -> Result<()
         gl.mark_lost();
         // With the flag set, no GL call may be made for the ring's buffers
         // and fences: dropping the player frees nothing and touches no GL.
+        // Every delete is counted where it is made, so the count tells.
+        let held = gl.live_objects();
+        assert!(held > 0, "{api:?}: the player holds GL objects");
         drop(player);
+        assert_eq!(
+            gl.live_objects(),
+            held,
+            "{api:?}: a drop called into a lost context"
+        );
     }
     Ok(())
 }
@@ -3079,6 +3087,37 @@ fn a_relative_pass_past_the_texture_limit_is_clamped_to_it() -> Result<()> {
             "{api:?}: the pass is the limit wide (x4 would be twice it) and the output's height tall"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_global_array_reads_the_globals_it_is_made_from() -> Result<()> {
+    // A global with an initializer is assigned at the top of `main` (D293),
+    // and an array stays where it is, so the array was made from globals that
+    // had no value yet: zeros on Mesa, whatever was there elsewhere.
+    let shader = r#"
+        float base = 0.25;
+        float twice = base * 2.0;
+        float steps[3] = float[3](base, twice, twice * 2.0);
+        float across = _uv.x;
+        vec4 renderMain() { return vec4(steps[0], steps[1], steps[2] * step(0.0, across), 1.0); }"#;
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let caps = Caps::from_info(gl.info());
+    let scene = folder("{}", shader)?;
+    let controls = ControlBank::new(scene.def.controls.clone())?;
+    let mut player = ScenePlayer::new(gl, &caps, &scene, [4, 4], Options::default())?;
+    render_frame(&mut player, &controls, 0);
+    let pixels = player.read_output();
+    let px = pixels.get(..3).unwrap_or_default();
+    assert!(
+        px.iter()
+            .zip([64, 128, 255])
+            .all(|(a, e)| a.abs_diff(e) <= 1),
+        "a quarter, a half and one, got {px:?}"
+    );
     Ok(())
 }
 
@@ -3911,6 +3950,162 @@ fn a_pinned_scene_prepared_behind_a_show_has_one_texel_finals_too() -> Result<()
             64 * 48 * 4,
             "{api:?}: shown, it is at its pinned size again"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_scene_whose_targets_could_not_be_had_at_any_size_comes_back_when_they_can() -> Result<()> {
+    // A rebuild frees the old targets first (C-16). When neither the new
+    // size nor the old can then be had, the programs must outlive it: they
+    // went with the targets, every later rebuild "worked" with no passes, and
+    // the scene stayed black for good.
+    let json =
+        r#"{ "PASSES": [ {"TARGET": "buf"}, {"TARGET": "data", "WIDTH": 2, "HEIGHT": 2} ] }"#;
+    let shader = r#"
+        vec4 renderMain() {
+            if (PASSINDEX == 0) { return vec4(1.0, 0.0, 0.0, 1.0); }
+            if (PASSINDEX == 1) { return vec4(0.0, 1.0, 0.0, 1.0); }
+            return vec4(texture(buf, _uv).r, texture(data, _uv).g, 0.0, 1.0);
+        }"#;
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(scene.def.controls.clone())?;
+        type Again = fn(&mut ScenePlayer) -> Result<(), strobe_gfx::PlayerError>;
+        let ways: [(&str, Again); 5] = [
+            ("restart", |p| p.restart()),
+            ("reallocate", |p| p.reallocate([32, 18])),
+            ("resize", |p| p.resize([32, 18])),
+            ("resize to the same size", |p| p.resize([16, 9])),
+            ("resize_keeping to the same size", |p| {
+                p.resize_keeping([16, 9])
+            }),
+        ];
+        for (way, again) in ways {
+            let mut player = ScenePlayer::new(gl, &caps, &scene, [16, 9], Options::default())?;
+            player.enable_final_pass_readback()?;
+            gl.refuse_textures(true);
+            assert!(
+                player.reallocate([32, 18]).is_err(),
+                "{api:?}: the card is full"
+            );
+            // Drawing what is left of it must be harmless.
+            render_frame(&mut player, &controls, 0);
+            assert!(again(&mut player).is_err(), "{api:?} {way}: still full");
+            gl.refuse_textures(false);
+            again(&mut player)?;
+            render_frame(&mut player, &controls, 1);
+            let pixels = player.read_output();
+            assert_eq!(
+                pixels.get(..4),
+                Some(&[255, 255, 0, 255][..]),
+                "{api:?} {way}: every pass draws again"
+            );
+            for frame in 2..12 {
+                render_frame(&mut player, &controls, frame);
+                gl.finish();
+            }
+            assert!(
+                player.final_pass_pixels().is_some(),
+                "{api:?} {way}: and the script's readback is back"
+            );
+            assert_eq!(gl.error(), None, "{api:?} {way}: no GL error");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_relative_passes_share_the_budget_literal_ones_have() -> Result<()> {
+    // `$WIDTH*32` over 256 pixels is 8192: under the driver's side limit, and
+    // three such double-buffered passes are 1.5 GiB (D1158).
+    let pass = |name: &str| {
+        format!(
+            r#"{{"TARGET": "{name}", "WIDTH": "$WIDTH*32", "HEIGHT": "$HEIGHT*32",
+                "FLOAT": false, "DOUBLE_BUFFER": true}}"#
+        )
+    };
+    let json = format!(
+        r#"{{ "PASSES": [ {}, {}, {}, {{"TARGET": "small", "WIDTH": "$WIDTH/2", "HEIGHT": "$HEIGHT/2"}} ] }}"#,
+        pass("a"),
+        pass("b"),
+        pass("c")
+    );
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    let caps = Caps::from_info(gl.info());
+    let scene = folder(&json, "vec4 renderMain() { return vec4(1.0); }")?;
+    let player = ScenePlayer::new(gl, &caps, &scene, [256, 256], Options::default())?;
+    let sizes: Vec<[i32; 2]> = player.target_sizes().into_iter().flatten().collect();
+    let bytes: u64 = sizes
+        .iter()
+        .take(3)
+        .map(|[w, h]| *w as u64 * *h as u64 * 4 * 2)
+        .sum();
+    assert!(bytes <= 1 << 30, "{sizes:?} take {} MiB", bytes >> 20);
+    assert!(
+        sizes.iter().take(3).all(|[w, h]| *w > 4096 && w == h),
+        "shrunk to fit, no further, and in shape: {sizes:?}"
+    );
+    assert_eq!(
+        sizes.get(3),
+        Some(&[128, 128]),
+        "an ordinary pass is as it was"
+    );
+    Ok(())
+}
+
+/// A stand-in for a driver that never reports a program's completion (D1164):
+/// the build is not ready for ever, so it says when it is overdue, and only it
+/// does.
+#[test]
+fn a_build_the_driver_never_finishes_is_overdue_and_the_next_one_is_not() -> Result<()> {
+    let limit = std::time::Duration::from_millis(100);
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        gl.withhold_completion("vec4(0.123)", limit);
+        for (shader, finishes) in [
+            ("vec4 renderMain() { return vec4(0.123); }", false),
+            ("vec4 renderMain() { return vec4(0.5); }", true),
+        ] {
+            let mut pending = ScenePlayer::begin_with(
+                gl,
+                &caps,
+                &folder("{}", shader)?,
+                [32, 18],
+                Options::default(),
+                &[],
+                strobe_gfx::Handover {
+                    deferred: true,
+                    ..Default::default()
+                },
+            )?;
+            let began = std::time::Instant::now();
+            let mut overdue = false;
+            while began.elapsed() < std::time::Duration::from_secs(20) && !overdue {
+                if pending.resolve(gl, Some(std::time::Duration::ZERO))? && pending.ready(gl) {
+                    break;
+                }
+                overdue = pending.overdue(gl);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(overdue, !finishes, "{api:?}: {shader}");
+            assert_eq!(pending.ready(gl), finishes, "{api:?}: {shader}");
+            if overdue {
+                assert!(began.elapsed() >= limit, "{api:?}: not before its time");
+            }
+        }
     }
     Ok(())
 }

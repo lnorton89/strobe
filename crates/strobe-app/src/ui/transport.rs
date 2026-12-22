@@ -78,6 +78,10 @@ const NARROW: f32 = 900.0;
 /// The room kept for the NOW name before the clock and BPM are drawn.
 const CUE_ROOM: f32 = 72.0;
 
+/// The room right of Next a narrow strip must have to show Back, as an icon
+/// (D1172): BLACKOUT, the clock and the start of the NOW name keep theirs.
+const BACK_ROOM: f32 = 330.0;
+
 /// The room the widest caption (`REMAINING`) needs at that size.
 const CAPTION_WIDTH: f32 = 68.0;
 
@@ -249,16 +253,24 @@ fn transport_row(
         }
         // With no show, the same place holds the way out of a wrong click:
         // the scene it replaced (D1153).
-        if let Some(back) = t.back.filter(|_| t.cue.is_none() && !narrow) {
-            ui.add_space(SPACE_XS);
-            let button = widgets::button(ui, theme, Some(Icon::Reset), "Back");
-            if button.hovered() {
-                super::help::say("Load the scene before this one, with its controls as they were");
-            }
-            let button = super::help::tooltip_with(button, || {
-                format!("Back to {back}, with its controls as they were")
-            });
-            if button.clicked() {
+        if let Some(back) = t.back.filter(|_| t.cue.is_none())
+            && (!narrow || ui.available_width() >= BACK_ROOM)
+        {
+            const WHAT: &str = "Back: load the scene before this one, with its controls as they were";
+            let clicked = if narrow {
+                widgets::icon_button(ui, theme, Icon::Reset, WHAT).clicked()
+            } else {
+                ui.add_space(SPACE_XS);
+                let button = widgets::button(ui, theme, Some(Icon::Reset), "Back");
+                if button.hovered() {
+                    super::help::say(WHAT);
+                }
+                super::help::tooltip_with(button, || {
+                    format!("Back to {back}, with its controls as they were")
+                })
+                .clicked()
+            };
+            if clicked {
                 actions.push(Action::BackToScene);
             }
         }

@@ -30,6 +30,7 @@ A Cargo workspace of twenty crates. The rules that matter:
 | [`strobe-audio`](../crates/strobe-audio/README.md) | Capture on its own thread, FFT, bands, onsets, BPM, and the audio textures; a synthetic 120 BPM track for tests. |
 | [`strobe-playlist`](../crates/strobe-playlist/README.md) | Playlists: the model, TOML, inheritance, the seeded generator, the timeline and the playback clock. Pure. |
 | [`strobe-io`](../crates/strobe-io/README.md) | Show control: MIDI and OSC workers, mappings with learn and soft takeover, macros, OSC feedback, `show-control.json`. Never touches GL. |
+| [`strobe-net`](../crates/strobe-net/README.md) | TCP and UDP sockets read with a timeout that lose nothing when it runs out, which Windows' own do (D1143). Every socket that waits is one of these. std only. |
 | [`strobe-shadertoy`](../crates/strobe-shadertoy/README.md) | Shadertoy import: URL and id parsing, the converter to a scene folder, the REST client, texture cache, the loopback listener, and `strobe-import`. |
 | [`strobe-autocontrol`](../crates/strobe-autocontrol/README.md) | Control generation: finds candidate literals, rewrites them to uniforms, renders to score each one, keeps those that matter. Also the `strobe-autocontrol` binary. |
 | [`strobe-diag`](../crates/strobe-diag/README.md) | Logging, the session context, structured failures, the panic hook and out-of-process crash capture with minidumps. |
@@ -115,6 +116,7 @@ crates/
 ├── strobe-app          winit event loop, control window (egui) + output window, wiring
 ├── strobe-playlist     Playlist model, TOML, generator, timeline, playback clock (pure)
 ├── strobe-io           Show control: MIDI and OSC workers, mappings, learn, soft takeover, macros (no GL)
+├── strobe-net          Sockets with a read timeout that lose no data on Windows (std only)
 ├── strobe-remote       LAN remote: protocol, app-thread bridge, pairing, and the opt-in listener
 ├── strobe-projector    Projector power: PJLink + NTCONTROL, the token-protected web page, `pj` and its headless service
 ├── strobe-capture      Webcams for syn_Media: listing, a capture thread with a watchdog and reconnect by name, RGBA conversion (no GL)
@@ -137,6 +139,7 @@ D205; OSC feedback in `strobe-io::feedback`, D209.)
 flowchart TD
     app[strobe-app] --> shadertoy[strobe-shadertoy] & autocontrol[strobe-autocontrol] & script[strobe-script] & audio[strobe-audio] & io[strobe-io] & gfx[strobe-gfx] & scene[strobe-scene] & playlist[strobe-playlist] & remote[strobe-remote] & projector[strobe-projector] & capture[strobe-capture] & output[strobe-output] & diag[strobe-diag]
     projector --> diag
+    app & remote & io & projector & shadertoy --> net[strobe-net]
     autocontrol --> gfx & scene & ssf[strobe-ssf-lib]
     autocontrol -. "dev-dependency: converted fixtures" .-> shadertoy
     shadertoy --> scene & ssf & diag
@@ -149,9 +152,10 @@ flowchart TD
 ```
 
 Arrows point at what a crate depends on; this is `cargo metadata`'s
-workspace graph. `strobe-playlist`, `strobe-remote`, `strobe-capture`,
+workspace graph. `strobe-playlist`, `strobe-net`, `strobe-capture`,
 `strobe-output` and
-`strobe-diag` depend on no Strobe crate; `strobe-io` brings in `midir` and `rosc`, and
+`strobe-diag` depend on no Strobe crate, and `strobe-remote` only on
+`strobe-net`; `strobe-io` brings in `midir` and `rosc`, and
 `strobe-remote` `serde`, `serde_json`, `sha1`, `sha2`, `hmac` and `getrandom`. The app runs
 `strobe-autocontrol` in a worker process (D202); the browser build runs it on
 the page's one context, a step at a time (D558).
@@ -182,7 +186,7 @@ the page's one context, a step at a time (D558).
   threads own every blocking call and hand typed events to the app through
   bounded queues the app drains once per frame: notes, OSC and status in
   order, and the latest value of each MIDI fader (D171, D421).
-- `strobe-remote` depends on no other Strobe crate and never on a window,
+- `strobe-remote` depends on `strobe-net` alone among Strobe's crates and never on a window,
   egui or `strobe-gfx`. Its listener runs on threads of its own and reaches
   the app only through `bridge`: commands in on a bounded queue, a
   revisioned state snapshot out (D232, D250). The app drains it in step 1c.

@@ -4,7 +4,8 @@
 //               analyser's grid through tempo and phase changes, a break
 //               and drop, a source switch, a tap and a hand seek.
 //
-// Dependencies: strobe-audio (Analyzer); strobe-playlist (PlaylistClock);
+// Dependencies: strobe-audio (Analyzer); strobe-io (MidiClock);
+//               strobe-playlist (PlaylistClock);
 //               super::beat (BeatReader)
 // ============================================================================
 
@@ -359,4 +360,105 @@ fn a_hand_seek_and_thirty_seconds_more_still_end_on_a_bar_line() -> Result<()> {
         "the hand seek did not land on cue 9"
     );
     check(&seek, 40.0, "seek")
+}
+
+/// A MIDI clock followed as the app follows one, over the real tracker, the
+/// real analyser and the reader the playlist clock uses: Start mid-song, the
+/// cable out for ten seconds in the middle of a bar, and back with no Start
+/// (D1163). The clock came back at a place it could not know, and that place was
+/// reported as certain.
+#[test]
+fn a_midi_clock_unplugged_and_back_leaves_the_bar_to_the_music() -> Result<()> {
+    const BPM: f64 = 120.0;
+    const START: f64 = 30.0;
+    const OUT: f64 = 41.3;
+    // Twenty and a half beats: a count that went on from where it was is off.
+    const BACK: f64 = 51.55;
+    let samples = music(&[steady(100.0, BPM)]);
+    let mut analyzer = Analyzer::new(RATE);
+    let reader = BeatReader::new();
+    let clock = strobe_io::clock::MidiClock::default();
+    let mixer: std::sync::Arc<str> = std::sync::Arc::from("mixer");
+    let zero = std::time::Instant::now();
+    let at = |seconds: f64| zero + std::time::Duration::from_secs_f64(seconds);
+    let tick = 60.0 / BPM / 24.0;
+    let mut sent = 0_u64;
+    let mut started = false;
+    let mut followed = false;
+    let mut told = 0_usize;
+    // Bar positions off the music's, while the clock is told of and after the
+    // cable is back and the estimate has had time to learn.
+    let (mut worst_told, mut worst_after) = (0.0_f64, 0.0_f64);
+    let (mut wrong_soon, mut sure_after) = (0_usize, 0_usize);
+    let per_frame = f64::from(RATE) / f64::from(FPS);
+    let mut consumed = 0_usize;
+    let mut frame = 0_u64;
+    while consumed < samples.len() {
+        frame += 1;
+        let now = frame as f64 / f64::from(FPS);
+        let target = ((frame as f64 * per_frame).round() as usize).min(samples.len());
+        analyzer.push(
+            samples
+                .get(consumed..target)
+                .ok_or_else(|| anyhow!("slice"))?,
+        );
+        consumed = target;
+        // The mixer sends its ticks throughout; the music's bars start at 0.
+        if !started && now >= START {
+            started = true;
+            clock.byte(&mixer, 0xFA, at(START));
+        }
+        while sent as f64 * tick <= now {
+            let when = sent as f64 * tick;
+            if !(OUT..BACK).contains(&when) {
+                clock.byte(&mixer, 0xF8, at(when));
+            }
+            sent += 1;
+        }
+        // As `Capture` and the app do it, once a frame.
+        match clock.bpm(at(now)) {
+            Some(bpm) => {
+                analyzer.set_bpm(bpm);
+                followed = true;
+            }
+            None if followed => {
+                analyzer.clear_manual_tempo();
+                followed = false;
+            }
+            None => {}
+        }
+        if let Some(beat) = clock.take_sync() {
+            analyzer.sync_beat_in_bar(f64::from(beat));
+        }
+        if let Some(beat) = clock.beat_in_bar(at(now)) {
+            analyzer.follow_beat_in_bar(f64::from(beat));
+        }
+        let latest = analyzer.analyze(1.0 / FPS);
+        let beat = reader.read(&latest.scalars, latest.grid_beats, latest.downbeat);
+        let truth = now * BPM / 60.0;
+        let off = ((beat.beats - beat.downbeat - truth + 2.0).rem_euclid(4.0) - 2.0).abs();
+        let certain = latest.downbeat[1] >= 1.0;
+        if (START + 1.0..OUT).contains(&now) {
+            told += usize::from(certain);
+            worst_told = worst_told.max(off);
+        } else if (BACK..80.0).contains(&now) {
+            wrong_soon += usize::from(latest.downbeat[1] >= 0.5 && off > 0.15);
+        } else if now > 80.0 {
+            sure_after += usize::from(latest.downbeat[1] >= 0.5);
+            worst_after = worst_after.max(off);
+        }
+    }
+    ensure!(
+        told > 500 && worst_told < 0.15,
+        "told: {told} frames, {worst_told:.2} beats off"
+    );
+    ensure!(
+        wrong_soon == 0,
+        "{wrong_soon} frames sure of a wrong bar since the cable came back"
+    );
+    ensure!(
+        sure_after > 1000 && worst_after < 0.15,
+        "the music's own bar afterwards: {sure_after} frames sure, {worst_after:.2} beats off"
+    );
+    Ok(())
 }
