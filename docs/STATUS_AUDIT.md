@@ -1373,6 +1373,11 @@ here.
 - [ ] The same with the output window hidden (R-07, D1170): `tools/gpu-hang`,
   `hang.toml` and `once.toml`, native and ANGLE, hidden and shown, on the T480.
   Each must log a loss, recover and play cues 2 and 3.
+- [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
+  native, output hidden and shown, the first loss names both scenes and sets
+  nobody aside, the second sets aside the one that hangs, and its healthy
+  partners never are (`hardware/T480.md`). Its Diagnostics card has been seen on
+  the RX 580 only.
 
 ## P1: merged after the review, #363 to #410
 

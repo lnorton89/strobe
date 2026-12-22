@@ -131,9 +131,12 @@ use crate::lan::{self, Lan, Situation};
 use crate::library::{Health, Library, Listed, Synesthesia};
 use crate::localtime::LocalDate;
 use crate::mouse::{Button, MouseTracker};
+use crate::onair::{OnAir, Told, recovered_text};
 use crate::perf::{self, Performance};
 use crate::prerender::{self, Prerender, Stamp};
-use crate::recovery::{Blame, Decision, Event, Job, Preparing, Rebuild, Recovery, Surface};
+use crate::recovery::{
+    Blame, Decision, Event, Job, OnAirBlame, Preparing, Rebuild, Recovery, Surface,
+};
 use crate::remote::{Overrides, Remote};
 use crate::screenshot::{Screenshot, Target};
 use crate::session::{self, Session};
@@ -1051,6 +1054,15 @@ struct Running {
     beyond_recovery: bool,
     /// Notices a GPU that stopped without a word (D1170).
     gpu_watch: GpuWatch,
+    /// The scenes on the output lately, for a loss that finds two (D1175).
+    on_air: OnAir,
+    /// Every recovery of this run, when and in the operator's words (D1175).
+    recoveries: Vec<(String, String)>,
+    /// When the last recovery's banner went up: a playlist's own banners wait
+    /// for it (D1175).
+    recovered_at: Option<Instant>,
+    /// `lose-context-fading:` has been asked about the fade that is running.
+    fade_faulted: bool,
     /// The frame fence of a context without timer queries.
     pulse: Pulse,
     /// An injected silent loss in force.
@@ -1804,6 +1816,10 @@ impl Running {
             failure: None,
             beyond_recovery: false,
             gpu_watch: GpuWatch::default(),
+            on_air: OnAir::default(),
+            recoveries: Vec::new(),
+            recovered_at: None,
+            fade_faulted: false,
             pulse: Pulse::default(),
             silenced: None,
             output_drive: ControlDrive::with_patience(OUTPUT_PATIENCE),
@@ -2769,7 +2785,6 @@ impl Running {
         // A scene the driver blames for the loss, or that has lost the
         // context twice, is not loaded into the new one (R-11): it would
         // only take the new context down too.
-        let culprit_at = self.playing;
         // Whom to blame (D1060): the scene being prepared, or just prepared
         // with its GPU work maybe in flight, before the one playing.
         // The playing cue's scene is not one of them: its preparation ended
@@ -2808,6 +2823,10 @@ impl Running {
             .iter()
             .map(|(job, name)| (*job, name.as_str()))
             .collect();
+        // A fade has two scenes on the GPU, and a staged scene mixed in one
+        // more: the playing one is not looked at alone then (D1175).
+        let on_air = self.on_air.at_loss(blame_scene.as_deref());
+        let fading = on_air.len() > 1 && stuck.is_none();
         // A playlist's live cue is the playing scene too: a loss with
         // nothing prepared before it is its own, and counts (D1125).
         let blame = match suspect_refs.as_slice() {
@@ -2817,6 +2836,13 @@ impl Running {
                 true,
                 first.cause.reset_status(),
             ),
+            // Several scenes on the output and nothing being prepared: they
+            // are judged together below (D1175).
+            [] if fading
+                && first.cause.reset_status() != Some(strobe_gfx::gl::ResetStatus::Innocent) =>
+            {
+                Blame::Nobody
+            }
             _ => self.culprits.blame_among(
                 &suspect_refs,
                 blame_scene.as_deref(),
@@ -2825,7 +2851,14 @@ impl Running {
             ),
         };
         let mut culprit = matches!(blame, Blame::Playing { quarantined: true });
-        if playing_began
+        let on_air_blame = if fading && (suspects.is_empty() || playing_began) {
+            self.culprits
+                .lost_on_air(&on_air, first.cause.reset_status())
+        } else {
+            OnAirBlame::Nobody
+        };
+        if !fading
+            && playing_began
             && !suspects.is_empty()
             && let Some(name) = blame_scene.as_deref()
         {
@@ -2835,14 +2868,25 @@ impl Running {
                 .culprits
                 .lost_while_playing(name, first.cause.reset_status());
         }
-        if culprit
-            && reload_running
-            && let Some(name) = blame_scene.as_deref()
-        {
+        // Whoever is set aside for this loss: the playing scene, or one that
+        // was on the output with it.
+        let set_aside = match &on_air_blame {
+            OnAirBlame::SetAside(name) => Some(name.clone()),
+            OnAirBlame::Nobody | OnAirBlame::Several(_) => blame_scene.clone().filter(|_| culprit),
+        };
+        culprit = set_aside.is_some() && set_aside == blame_scene;
+        if let OnAirBlame::Several(names) = &on_air_blame {
+            log::warn!(
+                "{} were on the output together when the context was lost: it cannot be put \
+                 down to one of them, and none is set aside (D1175)",
+                names.join(" and ")
+            );
+        }
+        if reload_running && let Some(name) = set_aside.as_deref() {
             // The show is loaded again below: the cue that took the context
             // down is passed over, with words that say it was playing.
             log::warn!(
-                "{name} was playing when the context was lost, twice or by the driver's word: it is set aside and its cue is passed over"
+                "{name} was on the output when the context was lost, twice or by the driver's word: it is set aside and its cue is passed over"
             );
             strobe_diag::restart::quarantine_while_playing(name);
         }
@@ -2876,6 +2920,29 @@ impl Running {
                 || (suspect.as_ref().is_some_and(|(_, hit)| hit == name)
                     && strobe_diag::restart::is_quarantined(name))
         });
+        // What the operator is told (D1175): whoever is set aside, before
+        // whoever is only suspected.
+        let told = match (&set_aside, &on_air_blame, &blame) {
+            (Some(name), _, _) => Told::SetAside(name.clone()),
+            (None, OnAirBlame::Several(names), _) => Told::Several(names.clone()),
+            (None, OnAirBlame::Nobody | OnAirBlame::SetAside(_), blame) => match blame {
+                Blame::Playing { .. } => blame_scene.clone().map_or(Told::Nobody, Told::Once),
+                Blame::Prepared { .. } | Blame::Several { .. }
+                    if playing_began
+                        && first.cause.reset_status()
+                            != Some(strobe_gfx::gl::ResetStatus::Innocent) =>
+                {
+                    blame_scene.clone().map_or(Told::Nobody, Told::Once)
+                }
+                Blame::Prepared {
+                    scene, quarantined, ..
+                } => Told::MadeReady {
+                    scene: scene.clone(),
+                    set_aside: *quarantined || strobe_diag::restart::is_left_out(scene),
+                },
+                Blame::Innocent { .. } | Blame::Several { .. } | Blame::Nobody => Told::Nobody,
+            },
+        };
         // What was being prepared died with the context.
         self.preparing.clear();
         self.prep_fences.clear();
@@ -3015,6 +3082,8 @@ impl Running {
             control_drive: ControlDrive::default(),
             output_drive: ControlDrive::with_patience(OUTPUT_PATIENCE),
             gpu_watch: GpuWatch::default(),
+            on_air: OnAir::default(),
+            fade_faulted: false,
             // So did both windows' focus; the new ones report their own.
             output_focused: false,
             control_focused: false,
@@ -3071,12 +3140,18 @@ impl Running {
             // better than the scene that just took the context down.
             running.playing = None;
         }
-        if culprit && let (Some(index), Some(name)) = (culprit_at, scene.as_deref()) {
+        if let Some(name) = set_aside.as_deref()
+            && let Some(index) = running
+                .library
+                .entries
+                .iter()
+                .position(|entry| entry.name == name)
+        {
             running.set_health(
                 index,
-                Health::Failed(format!(
-                    "it made the GPU context fail, so {name} was not reloaded"
-                )),
+                Health::Failed(
+                    "it made the graphics card stop, so it is set aside for this run".to_string(),
+                ),
             );
         }
         let reloaded = match carried.playing {
@@ -3115,45 +3190,17 @@ impl Running {
             back.as_deref(),
             playlist_name.as_deref(),
         ));
-        running.notice = Some(Notice {
-            tone: if (reloaded || scene.is_none() || reload_running)
-                && !culprit
-                && prepared_note.is_none()
-            {
-                Tone::Info
-            } else {
-                Tone::Warning
-            },
-            text: format!(
-                "The graphics context was lost and rebuilt on {} in {} ms{}.{}",
-                failures::backend_label(running.stack.gfx.backend()),
-                elapsed.as_millis(),
-                match (&scene, reloaded) {
-                    (Some(name), true) => format!("; {name} is playing again"),
-                    (Some(_), false) if reload_running => format!(
-                        "; playlist \"{}\" is loading again and carries on from where it was",
-                        playlist_name.as_deref().unwrap_or_default()
-                    ),
-                    (Some(name), false) if culprit => format!(
-                        "; {name} caused it and is not loaded again{}",
-                        back_note(back.as_deref())
-                    ),
-                    (Some(name), false) if playing_out => format!(
-                        "; {name} is left out for this run and not loaded again{}",
-                        back_note(back.as_deref())
-                    ),
-                    (Some(name), false) => format!("; {name} could not be reloaded"),
-                    (None, _) => String::new(),
-                },
-                prepared_note.as_deref().unwrap_or_default()
-            ),
-            since: Instant::now(),
-            offer: None,
-        });
-        if let Some(notice) = running.notice.as_ref() {
-            let (tone, text) = (notice.tone, notice.text.clone());
-            running.warnings.record(tone, &text);
+        if let Some(note) = prepared_note.as_deref() {
+            log::info!("recovery:{note}");
         }
+        let mut text = recovered_text(&told, elapsed.as_secs_f64(), reload_running);
+        if !reloaded && !reload_running && scene.is_some() {
+            text.push_str(&match back.as_deref() {
+                Some(back) => format!(" {back}, the scene before it, is on the output again."),
+                None => " The output is black: pick a scene.".to_string(),
+            });
+        }
+        running.told_of_recovery(text);
         log::info!(
             "Output recovered on {} in {} ms{}",
             failures::backend_label(running.stack.gfx.backend()),
@@ -3174,6 +3221,70 @@ impl Running {
         // The prerendered scenes died with the context too.
         running.plan_prerender();
         Ok(running)
+    }
+
+    /// Tells the operator of a recovery (D1175): on the banner, counted in the
+    /// title bar until it is seen, and kept in Diagnostics for the run.
+    fn told_of_recovery(&mut self, text: String) {
+        /// A show that recovers more often than this has said enough.
+        const KEPT: usize = 20;
+        log::warn!("told the operator: {text}");
+        let seconds = self.local_date.now()[3] as u32;
+        if self.recoveries.len() >= KEPT {
+            self.recoveries.remove(0);
+        }
+        self.recoveries.push((
+            format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60),
+            text.clone(),
+        ));
+        self.say(Tone::Warning, text);
+        self.recovered_at = self.notice.as_ref().map(|notice| notice.since);
+    }
+
+    /// After a frame: which scenes it put on the output, for a loss that finds
+    /// more than one (D1175), and who has got past the point of an earlier one.
+    fn note_on_air(&mut self) {
+        let frame = self.output_frames;
+        let stack = &self.stack;
+        let live = stack
+            .session
+            .as_ref()
+            .map(|session| (session.name.as_str(), session.time()));
+        let leaving = stack.show.as_ref().and_then(Show::fading_out).or_else(|| {
+            stack
+                .hand_fade
+                .as_ref()
+                .map(|fade| (fade.old.name.as_str(), fade.old.time()))
+        });
+        let staged = stack
+            .preview
+            .as_ref()
+            .filter(|_| self.deck_drawn)
+            .map(|staged| (staged.name.as_str(), staged.time()));
+        // Only a GPU that is finishing frames says that a scene got past.
+        let clearing =
+            self.culprits.suspects_on_air() && self.gpu_watch.quiet_for() < Duration::from_secs(1);
+        for (name, clock) in [live, leaving, staged].into_iter().flatten() {
+            self.on_air.drawn(name, clock, frame);
+            if clearing {
+                self.culprits.survived(name, clock);
+            }
+        }
+        self.on_air.end_frame(frame);
+        let fault = match leaving {
+            Some((name, _)) if !std::mem::replace(&mut self.fade_faulted, true) => {
+                self.faults.lose_while_fading(name)
+            }
+            Some(_) => None,
+            None => {
+                self.fade_faulted = false;
+                None
+            }
+        };
+        if let Some(status) = fault {
+            log::warn!("{}: the context is lost during a fade", fault::ENV);
+            self.realize_injected(status);
+        }
     }
 
     /// Puts the scene that was on the output before the playing one back,
@@ -4698,7 +4809,13 @@ impl Running {
             .ui_state
             .manual_change
             .blend()
-            .filter(|_| self.stack.show.is_none() && !committed);
+            .filter(|_| self.stack.show.is_none() && !committed)
+            .filter(|_| {
+                self.stack
+                    .session
+                    .as_ref()
+                    .is_none_or(|old| !self.culprits.apart(&old.name, &session.name))
+            });
         let outgoing = self.stack.session.replace(session);
         match (outgoing, blend) {
             (Some(old), Some(blend))
@@ -5782,14 +5899,23 @@ impl Running {
             log::info!("blackout {}", if on { "on" } else { "off" });
         }
         if let Some(notice) = report.notice {
-            self.say(
-                if notice.warning {
-                    Tone::Warning
-                } else {
-                    Tone::Info
-                },
-                notice.text,
-            );
+            let tone = if notice.warning {
+                Tone::Warning
+            } else {
+                Tone::Info
+            };
+            // "Resumed ..." and "Cue 1 was skipped" are how a playlist comes
+            // back after a recovery: they must not take the banner that says
+            // there was one (D1175).
+            let recovered = self
+                .notice
+                .as_ref()
+                .is_some_and(|notice| Some(notice.since) == self.recovered_at);
+            if recovered {
+                self.warnings.record(tone, &notice.text);
+            } else {
+                self.say(tone, notice.text);
+            }
         }
     }
 
@@ -6042,6 +6168,7 @@ impl Running {
             None,
         );
         show.hold_start();
+        show.keep_apart(self.culprits.kept_apart());
         let steps = show.progress().total;
         log::info!("playlist \"{name}\" staged behind the one playing: {steps} step(s) to compile");
         self.stack.incoming = Some(Incoming {
@@ -6100,6 +6227,8 @@ impl Running {
             "playlist \"{name}\": {cues} cue(s), {} step(s) to compile before it plays",
             show.progress().total
         );
+        let mut show = show;
+        show.keep_apart(self.culprits.kept_apart());
         self.stack.show = Some(show);
         self.show_blackout();
         self.reset_show_state();
@@ -9481,6 +9610,7 @@ impl Running {
         if let Some(change) = change {
             self.scale_changed(&change);
         }
+        self.note_on_air();
         self.output_frames += 1;
         context::note_frame(self.output_frames);
         let shot_frames = self.shot_frames();
@@ -10259,6 +10389,7 @@ impl Running {
                 summary: &f.summary,
                 kept,
             }),
+            recoveries: &self.recoveries,
             warnings: crate::ui::model::WarningsPanel {
                 unseen: self.warnings.unseen(),
                 latest: self.warnings.latest(),

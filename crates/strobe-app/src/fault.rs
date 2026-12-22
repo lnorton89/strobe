@@ -82,6 +82,8 @@ pub struct Faults {
     /// Scenes whose first full-size frame loses the context, as a hang of the
     /// playing scene does right after a precompile (D1125).
     lose_playing: Vec<PreparingLoss>,
+    /// Scenes that lose the context each time they fade out (D1175).
+    lose_fading: Vec<PreparingLoss>,
     /// Scenes whose preparation freezes the frame loop for good.
     freeze_preparing: Vec<String>,
     /// Text of the shaders whose compile never completes (D1164).
@@ -163,6 +165,9 @@ impl Faults {
             } else if let Some(scene) = item.strip_prefix("lose-context-playing:") {
                 faults.lose_playing.push(preparing_loss(scene, item)?);
                 after_lose = false;
+            } else if let Some(scene) = item.strip_prefix("lose-context-fading:") {
+                faults.lose_fading.push(preparing_loss(scene, item)?);
+                after_lose = false;
             } else if let Some(scene) = item.strip_prefix("freeze-preparing:") {
                 if scene.trim().is_empty() {
                     return Err(format!("`{item}`: name the scene to freeze on"));
@@ -208,7 +213,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], lose-context-fading:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -222,6 +227,7 @@ impl Faults {
         self.lose_at.is_empty()
             && self.lose_preparing.is_empty()
             && self.lose_playing.is_empty()
+            && self.lose_fading.is_empty()
             && self.freeze_preparing.is_empty()
             && self.never_compiles.is_none()
             && self.thumbnails_at.is_none()
@@ -281,7 +287,21 @@ impl Faults {
     /// be asked would (D1115).
     #[must_use]
     pub fn has_preparing_loss(&self) -> bool {
-        !self.lose_preparing.is_empty() || !self.lose_playing.is_empty()
+        !self.lose_preparing.is_empty()
+            || !self.lose_playing.is_empty()
+            || !self.lose_fading.is_empty()
+    }
+
+    /// Whether the context should die now because the scene called `name` is
+    /// fading out (`lose-context-fading:`), as for
+    /// [`Self::lose_while_playing`]. Asked once a fade (D1175).
+    pub fn lose_while_fading(&mut self, name: &str) -> Option<Option<ResetStatus>> {
+        let loss = self
+            .lose_fading
+            .iter_mut()
+            .find(|loss| loss.scene == name && !(loss.once && loss.fired))?;
+        loss.fired = true;
+        Some(loss.status)
     }
 
     /// Whether the context should die now because the scene called `name`
@@ -384,6 +404,12 @@ impl Faults {
         for loss in &self.lose_playing {
             parts.push(format!(
                 "lose the context at the first frame of {} playing",
+                loss.scene
+            ));
+        }
+        for loss in &self.lose_fading {
+            parts.push(format!(
+                "lose the context whenever {} fades out",
                 loss.scene
             ));
         }
@@ -593,6 +619,22 @@ mod tests {
             Faults::parse("silent-loss@x").is_err(),
             "so is a non-number"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_loss_while_fading_out_fires_at_every_fade_of_its_scene() -> Result<()> {
+        let mut faults =
+            Faults::parse("lose-context-fading:red=unknown").map_err(anyhow::Error::msg)?;
+        assert!(!faults.is_empty(), "it is a fault");
+        assert_eq!(faults.lose_while_fading("green"), None, "another scene");
+        for fade in 0..3 {
+            assert_eq!(
+                faults.lose_while_fading("red"),
+                Some(Some(ResetStatus::Unknown)),
+                "fade {fade}: like a scene that hangs at the same place each time"
+            );
+        }
         Ok(())
     }
 

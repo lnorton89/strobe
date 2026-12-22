@@ -64,6 +64,7 @@
 //! Every method takes `now` so tests control the clock. Nothing here reads
 //! the system time.
 
+use crate::onair::Shared;
 use std::fmt;
 use std::time::{Duration, Instant};
 use strobe_gfx::gl::ResetStatus;
@@ -531,6 +532,19 @@ pub struct Culprits {
     /// blamed for it, but a scene that is alone at a later loss was in
     /// preparation at that one too.
     several: Vec<Vec<String>>,
+    /// Losses that found several scenes on the output (D1175).
+    shared: Shared,
+}
+
+/// What a loss with more than one scene on the output came to (D1175).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnAirBlame {
+    /// Another program's reset, or nothing was on the output.
+    Nobody,
+    /// This scene has been at one loss too many: it is set aside.
+    SetAside(String),
+    /// It could be any of these.
+    Several(Vec<String>),
 }
 
 impl Culprits {
@@ -557,10 +571,77 @@ impl Culprits {
             return false;
         };
         *count += 1;
-        if status == Some(ResetStatus::Guilty) {
+        // Alone on the output now, and there at an earlier loss that could
+        // not name one scene (D1175).
+        if status == Some(ResetStatus::Guilty) || self.shared.against(scene) > 0 {
             *count = (*count).max(Self::LOSSES_BEFORE_QUARANTINE);
         }
-        *count >= Self::LOSSES_BEFORE_QUARANTINE
+        let out = *count >= Self::LOSSES_BEFORE_QUARANTINE;
+        if out {
+            self.shared.explained_by(scene);
+        }
+        out
+    }
+
+    /// The context was lost with every one of `on_air` on the output, each
+    /// with its own clock (D1175). It is a suspicion against each, whatever the
+    /// driver says: "guilty" is said of the program and not of a scene. The
+    /// one that has been at a loss before is set aside. When that is several
+    /// of them nobody is, and they are not mixed again
+    /// ([`Self::kept_apart`]).
+    pub fn lost_on_air(
+        &mut self,
+        on_air: &[(String, f32)],
+        status: Option<ResetStatus>,
+    ) -> OnAirBlame {
+        if status == Some(ResetStatus::Innocent) || on_air.is_empty() {
+            return OnAirBlame::Nobody;
+        }
+        let before: Vec<&str> = on_air
+            .iter()
+            .map(|(scene, _)| scene.as_str())
+            .filter(|scene| {
+                self.shared.against(scene) > 0 || self.lost.iter().any(|(name, _)| name == scene)
+            })
+            .collect();
+        if let [one] = before.as_slice() {
+            let one = (*one).to_string();
+            match self.lost.iter_mut().find(|(name, _)| *name == one) {
+                Some((_, count)) => *count = (*count).max(Self::LOSSES_BEFORE_QUARANTINE),
+                None => self
+                    .lost
+                    .push((one.clone(), Self::LOSSES_BEFORE_QUARANTINE)),
+            }
+            self.shared.explained_by(&one);
+            return OnAirBlame::SetAside(one);
+        }
+        self.shared.keep_apart(&before);
+        self.shared.add(on_air);
+        OnAirBlame::Several(on_air.iter().map(|(scene, _)| scene.clone()).collect())
+    }
+
+    /// Whether some scene is suspected of a loss it was not alone at, so that
+    /// [`Self::survived`] has something to clear.
+    #[must_use]
+    pub fn suspects_on_air(&self) -> bool {
+        self.shared.any()
+    }
+
+    /// `scene` was drawn with its clock at `clock` ([`Shared::survived`]).
+    pub fn survived(&mut self, scene: &str, clock: f32) {
+        self.shared.survived(scene, clock);
+    }
+
+    /// The pairs of scenes that are cut between and not mixed (D1175).
+    #[must_use]
+    pub fn kept_apart(&self) -> &[(String, String)] {
+        self.shared.pairs()
+    }
+
+    /// Whether `one` and `other` are cut between and not mixed (D1175).
+    #[must_use]
+    pub fn apart(&self, one: &str, other: &str) -> bool {
+        self.shared.apart(one, other)
     }
 
     /// Notes that the context was lost while `scene` was being prepared
@@ -1811,6 +1892,132 @@ mod tests {
         .to_string();
         assert!(reset.contains("innocent context reset"), "text: {reset}");
         assert!(reset.contains("output window"), "text: {reset}");
+    }
+
+    /// `scene` is drawn from its start until its clock says `to`, with no loss.
+    fn plays_through(culprits: &mut Culprits, scene: &str, to: f32) {
+        let mut clock = 0.0;
+        while clock < to {
+            culprits.survived(scene, clock);
+            clock += 0.5;
+        }
+    }
+
+    fn output(scenes: &[(&str, f32)]) -> Vec<(String, f32)> {
+        scenes
+            .iter()
+            .map(|(name, clock)| ((*name).to_string(), *clock))
+            .collect()
+    }
+
+    #[test]
+    fn a_scene_that_hangs_while_it_fades_out_is_set_aside_at_the_second_loop() {
+        let mut culprits = Culprits::default();
+        let fade = output(&[("healthy", 1.0), ("hangs", 24.5)]);
+        assert_eq!(
+            culprits.lost_on_air(&fade, Some(ResetStatus::Unknown)),
+            OnAirBlame::Several(vec!["healthy".to_string(), "hangs".to_string()]),
+            "two on the output: it could be either"
+        );
+        assert!(
+            !culprits.quarantined("healthy") && !culprits.quarantined("hangs"),
+            "nobody is set aside for it"
+        );
+        // The show resumes at the healthy cue, plays it out, and comes round.
+        plays_through(&mut culprits, "healthy", 25.0);
+        plays_through(&mut culprits, "hangs", 24.5);
+        assert_eq!(
+            culprits.lost_on_air(&fade, Some(ResetStatus::Unknown)),
+            OnAirBlame::SetAside("hangs".to_string()),
+            "the healthy one played past the point, the other never does"
+        );
+        assert!(culprits.quarantined("hangs"), "and it stays out");
+        assert!(!culprits.quarantined("healthy"), "the healthy one does not");
+        assert!(!culprits.suspects_on_air(), "the losses are explained");
+    }
+
+    #[test]
+    fn a_scene_that_hangs_as_it_fades_in_is_set_aside_when_it_is_next_alone() {
+        let mut culprits = Culprits::default();
+        culprits.lost_on_air(&output(&[("hangs", 1.0), ("healthy", 24.5)]), None);
+        // The show resumes at the cue that was starting, and it hangs again.
+        assert_eq!(
+            culprits.blame(None, Some("hangs"), true, None),
+            Blame::Playing { quarantined: true },
+            "alone at the second loss, and there at the first"
+        );
+        assert!(!culprits.quarantined("healthy"), "the other goes free");
+        assert!(!culprits.suspects_on_air(), "for good");
+        assert_eq!(
+            culprits.blame(None, Some("healthy"), true, None),
+            Blame::Playing { quarantined: false },
+            "a loss of its own later is its first"
+        );
+    }
+
+    #[test]
+    fn a_scene_seen_at_two_losses_with_different_partners_is_the_one() {
+        let mut culprits = Culprits::default();
+        culprits.lost_on_air(&output(&[("a", 1.0), ("hangs", 24.0)]), None);
+        assert_eq!(
+            culprits.lost_on_air(&output(&[("b", 1.0), ("hangs", 24.0)]), None),
+            OnAirBlame::SetAside("hangs".to_string()),
+            "a hand load's fade, or a staged scene over the playlist"
+        );
+        assert!(
+            !culprits.quarantined("a") && !culprits.quarantined("b"),
+            "whoever was with it is not"
+        );
+    }
+
+    #[test]
+    fn a_pair_that_cannot_be_told_apart_is_cut_between_until_it_can() {
+        let mut culprits = Culprits::default();
+        let pair = output(&[("a", 1.0), ("b", 24.0)]);
+        culprits.lost_on_air(&pair, None);
+        assert!(!culprits.apart("a", "b"), "one loss changes no fade");
+        assert_eq!(
+            culprits.lost_on_air(&pair, None),
+            OnAirBlame::Several(vec!["a".to_string(), "b".to_string()]),
+            "both were at both: a guess could set the healthy one aside"
+        );
+        assert!(culprits.apart("b", "a"), "they are not mixed again");
+        assert_eq!(
+            culprits.blame(None, Some("b"), true, None),
+            Blame::Playing { quarantined: true },
+            "so the third loss finds one of them alone"
+        );
+        assert!(!culprits.quarantined("a"), "and only that one");
+    }
+
+    #[test]
+    fn a_reset_another_program_caused_is_no_suspicion_of_anybody() {
+        let mut culprits = Culprits::default();
+        let pair = output(&[("a", 1.0), ("b", 24.0)]);
+        for _ in 0..3 {
+            assert_eq!(
+                culprits.lost_on_air(&pair, Some(ResetStatus::Innocent)),
+                OnAirBlame::Nobody,
+                "innocent"
+            );
+        }
+        assert!(!culprits.suspects_on_air(), "nothing is kept (D1061)");
+        assert_eq!(
+            culprits.lost_on_air(&pair, Some(ResetStatus::Guilty)),
+            OnAirBlame::Several(vec!["a".to_string(), "b".to_string()]),
+            "a guilty one is this program's, and still names no scene"
+        );
+    }
+
+    #[test]
+    fn an_earlier_loss_of_its_own_counts_at_a_fade() {
+        let mut culprits = Culprits::default();
+        culprits.lost_while_playing("hangs", None);
+        assert_eq!(
+            culprits.lost_on_air(&output(&[("healthy", 1.0), ("hangs", 24.0)]), None),
+            OnAirBlame::SetAside("hangs".to_string()),
+            "once playing alone, once fading out"
+        );
     }
 
     #[test]
