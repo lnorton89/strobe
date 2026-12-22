@@ -117,13 +117,11 @@ pub fn arp_neighbours(output: &str, subnet: Subnet) -> BTreeSet<Ipv4Addr> {
 
 /// The ARP table's neighbours on `subnet`, or none when `arp` cannot run.
 fn neighbours(subnet: Subnet) -> BTreeSet<Ipv4Addr> {
-    match std::process::Command::new("arp").arg("-a").output() {
-        Ok(output) => arp_neighbours(&String::from_utf8_lossy(&output.stdout), subnet),
-        Err(error) => {
-            log::info!("arp -a: {error}");
-            BTreeSet::new()
-        }
-    }
+    const LIMIT: Duration = Duration::from_secs(10);
+    let mut command = std::process::Command::new("arp");
+    command.arg("-a");
+    strobe_diag::system::output_within(command, LIMIT)
+        .map_or_else(BTreeSet::new, |text| arp_neighbours(&text, subnet))
 }
 
 /// The hosts among `candidates` with `port` open, in address order.

@@ -13,7 +13,7 @@ Settings > Projectors.
 [`unit`](src/unit.rs) is the part that matters on the night:
 
 - no power command while a unit is warming (3) or cooling (2): it waits,
-  then reads the state again right before sending;
+  for up to 300 s, then reads the state again right before sending;
 - nothing sent when the unit is already in the requested state;
 - ERR3 and refused connections retried with a 1 s backoff doubling to
   10 s, for up to 90 s;

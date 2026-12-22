@@ -615,26 +615,16 @@ fn wait_for_exit(_pid: u32, _wait: Duration) -> bool {
 
 /// Whether the System log has a display driver timeout (event 4101) newer
 /// than `within`. Asks `wevtutil`, which a standard user may run; any
-/// failure to ask is "no", so a machine that cannot answer is never
+/// failure to ask, a hang included (this is the watchdog's own thread), is
+/// "no", so a machine that cannot answer is never
 /// restarted on a guess.
 #[cfg(windows)]
 fn event_logged(within: Duration) -> bool {
-    use std::os::windows::process::CommandExt;
-    /// `CREATE_NO_WINDOW`.
-    const NO_WINDOW: u32 = 0x0800_0000;
+    const LIMIT: Duration = Duration::from_secs(10);
     let query = event_query(within);
-    let output = Command::new("wevtutil")
-        .args(["qe", "System", &format!("/q:{query}"), "/c:1", "/f:text"])
-        .creation_flags(NO_WINDOW)
-        .stdin(Stdio::null())
-        .output();
-    match output {
-        Ok(output) => output.status.success() && !output.stdout.iter().all(u8::is_ascii_whitespace),
-        Err(error) => {
-            log::warn!("cannot read the System event log: {error}");
-            false
-        }
-    }
+    let mut command = Command::new("wevtutil");
+    command.args(["qe", "System", &format!("/q:{query}"), "/c:1", "/f:text"]);
+    crate::system::output_within(command, LIMIT).is_some()
 }
 
 #[cfg(not(windows))]

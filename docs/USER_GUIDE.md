@@ -851,7 +851,7 @@ with a Panasonic's own NTCONTROL as a fallback (D502).
    ("Confirm off") before it switches off.
 
 A projector warming up or cooling down takes no command, so Strobe waits
-(up to 90 s) and never sends one mid-transition. A lamp projector can take
+(up to five minutes) and never sends one mid-transition. A lamp projector can take
 three minutes to cool.
 
 **Web page** serves a page with the same On and Off for a phone on the venue
