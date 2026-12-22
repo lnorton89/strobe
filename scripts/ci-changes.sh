@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Which of ci.yml's jobs a pull request needs (D531, D552, D850, D1148).
+# Which of ci.yml's jobs a pull request needs (D531, D552, D850, D1148, D1162).
 # Usage:
 #
 #   git diff --no-renames --name-only BASE...HEAD | scripts/ci-changes.sh
 #
-# Reads the changed paths, one a line, and prints `code=`, `site=` and
-# `package=`, each true or false, as $GITHUB_OUTPUT takes them. A job whose
+# Reads the changed paths, one a line, and prints `code=`, `site=`, `package=`
+# and `macos=`, each true or false, as $GITHUB_OUTPUT takes them. A job whose
 # answer is false is skipped and `ci-ok` passes without it, so a path that
 # can break a job has to be named here. `--no-renames` matters: with rename
 # detection git lists a moved file under its new name only, and a module
@@ -44,3 +44,15 @@ verdict site \
 # (D850).
 verdict package \
   '^(crates/xtask/|crates/strobe-app/(build\.rs|Cargo\.toml)$|assets/|scripts/|scenes/|\.github/workflows/|\.config/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|THIRD_PARTY\.md$|LICENSE|README\.md$)'
+
+# The macOS job: everything but what it neither builds nor tests. Its
+# blocking steps leave out the crates in crates/xtask/src/ci.rs's
+# NOT_ON_MACOS; strobe-gfx and strobe-shadertoy are on that list too, but
+# `clippy shadertoy` compiles both, so they count. This names what does
+# *not* count, so a new crate or folder runs the job until someone says
+# otherwise.
+if grep -qvE '(\.md$|^docs/|^site/|^tools/|^playlists/|^\.github/|^crates/strobe-(app|bench|forge|autocontrol|web)/|^$)' <<<"$changed"; then
+  echo "macos=true"
+else
+  verdict macos '^(\.github/workflows/ci\.yml|\.github/release-notes-template\.md)$'
+fi
