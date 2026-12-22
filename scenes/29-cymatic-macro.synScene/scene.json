@@ -7,13 +7,20 @@
   "PASSES": [
     {
       "TARGET": "clock",
-      "WIDTH": 3,
+      "WIDTH": 7,
       "HEIGHT": 1,
       "FLOAT": true,
       "DOUBLE_BUFFER": true,
       "WRAP": "clamp",
       "FILTER": "nearest",
       "FULL_PRECISION": true
+    },
+    {
+      "TARGET": "ramp",
+      "WIDTH": 1024,
+      "HEIGHT": 1,
+      "FLOAT": true,
+      "WRAP": "clamp"
     }
   ],
   "CONTROLS": [

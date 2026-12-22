@@ -10,6 +10,12 @@
 //
 // Each beat, a ring of light leaves the origin and runs out through the
 // walls; the bass hit that comes with it sets how bright.
+//
+// Two passes. Rays side by side cross the same open air in the same steps, so
+// a quarter-size pass (`air`) marches one ray for each 4x4 block of pixels as
+// far as the whole block is certainly clear, and the full-size pass carries
+// on from there, with that ray's step count. The walls are still found, and
+// shaded, pixel by pixel (D1152).
 
 const int STEPS = 96;
 const float FAR = 36.0;
@@ -58,23 +64,53 @@ float wallThickness() {
     return thickness * (1.0 + 0.45 * syn_BassLevel * reactivity);
 }
 
-// Distance to the walls, a little under-estimated so the march is safe.
-float map(vec3 p, mat3 turnM) {
-    vec3 q = turnM * p;
+// Distance to the walls, a little under-estimated so the march is safe. `q`
+// is in the lattice's own frame, which turns about the origin, so its length
+// is the distance from you there too.
+float map(vec3 q) {
     float g = abs(surface(q, lattice)) - wallThickness();
     // A second, finer gyroid etched into the first.
     g += 0.035 * gyroid(q + 1.7, lattice * 3.1);
     // Near you the walls thin away to nothing, so the chamber has rounded
     // ends rather than cut faces.
-    g += (1.0 - smoothstep(chamber, chamber + 2.2, length(p))) * 0.9;
+    g += (1.0 - smoothstep(chamber, chamber + 2.2, length(q))) * 0.9;
     return g * 0.55;
 }
 
-vec3 normalAt(vec3 p, mat3 turnM) {
-    const vec2 k = vec2(1.0, -1.0);
-    const float h = 0.003;
-    return normalize(k.xyy * map(p + k.xyy * h, turnM) + k.yyx * map(p + k.yyx * h, turnM)
-                   + k.yxy * map(p + k.yxy * h, turnM) + k.xxx * map(p + k.xxx * h, turnM));
+// The surface's normal in the lattice's frame, from four taps. The loop's
+// start is always zero, but the compiler cannot see that, so it keeps one
+// copy of map() rather than four (D1086).
+vec3 normalAt(vec3 q) {
+    vec3 n = vec3(0.0);
+    for (int i = int(min(TIME, 0.0)); i < 4; i++) {
+        vec3 k = i == 0 ? vec3(1.0, -1.0, -1.0)
+               : (i == 1 ? vec3(-1.0, -1.0, 1.0)
+               : (i == 2 ? vec3(-1.0, 1.0, -1.0) : vec3(1.0)));
+        n += k * map(q + k * 0.003);
+    }
+    return normalize(n);
+}
+
+// The quarter-size pass: how far this block of pixels' rays are all clear of
+// the walls (x), the steps that took (y) and the nearest miss on the way (z).
+vec4 openAir(vec3 ro, vec3 rd) {
+    // How far apart the block's corner rays and its middle one are, for each
+    // metre out.
+    float apart = 0.55 * (length(dFdx(rd)) + length(dFdy(rd)));
+    mat3 turnM = latticeTurn();
+    vec3 qo = turnM * ro;
+    vec3 qd = turnM * rd;
+    vec3 clear = vec3(0.0, 0.0, 1e3);
+    vec3 here = clear;
+    for (int i = 0; i < STEPS; i++) {
+        float d = map(qo + qd * here.x);
+        if (d <= here.x * apart || here.x > FAR) {
+            break;
+        }
+        clear = here;
+        here = vec3(here.x + d, here.y + 1.0, min(here.z, d / max(here.x, 0.3)));
+    }
+    return vec4(clear, 1.0);
 }
 
 // Thin-film colours: a cosine palette across the view angle.
@@ -85,14 +121,20 @@ vec3 iridescent(float x) {
 vec3 shade(vec3 ro, vec3 rd) {
     mat3 turnM = latticeTurn();
     vec3 fogColor = mix(vec3(0.01, 0.02, 0.04), iridescent(0.6) * 0.06, 0.5);
-    float t = 0.0;
-    float steps = 0.0;
-    float nearest = 1e3;
+    vec3 qo = turnM * ro;
+    vec3 qd = turnM * rd;
+    vec4 clear = texelFetch(air, ivec2(_uv * vec2(textureSize(air, 0))), 0);
+    float t = clear.x;
+    float steps = clear.y;
+    float nearest = clear.z;
     bool hit = false;
-    for (int i = 0; i < STEPS; i++) {
-        float d = map(ro + rd * t, turnM);
+    float rest = 0.0;
+    for (int i = int(clear.y); i < STEPS; i++) {
+        float d = map(qo + qd * t);
         nearest = min(nearest, d / max(t, 0.3));
         if (d < 0.0008 * (1.0 + t)) {
+            // What the threshold left between here and the wall.
+            rest = d;
             hit = true;
             break;
         }
@@ -109,10 +151,14 @@ vec3 shade(vec3 ro, vec3 rd) {
 
     vec3 col;
     if (hit) {
-        vec3 p = ro + rd * t;
-        vec3 n = normalAt(p, turnM);
-        vec3 q = turnM * p;
+        vec3 n = normalAt(qo + qd * t) * turnM;
         float facing = max(dot(n, -rd), 0.0);
+        // Rest the point on the wall, not wherever the threshold caught it, so
+        // blocks that started at different depths agree. Not at a grazing
+        // angle, where that would run on past the rim.
+        t += rest * smoothstep(0.15, 0.4, facing);
+        vec3 p = ro + rd * t;
+        vec3 q = qo + qd * t;
         vec3 film = iridescent(facing * 0.9 + 0.12 * length(p) + (0.05 * syn_MidTime + 0.02 * TIME) * color_speed);
         // Light from where you stand, falling off, plus a cool fill.
         vec3 toEye = normalize(ro - p);
@@ -149,6 +195,9 @@ vec4 renderMain() {
     vec3 rd = strobe_VrDir();
     if (!strobe_VrActive()) {
         rd = yaw(TIME * 0.05 * screen_pan) * rd;
+    }
+    if (PASSINDEX == 0) {
+        return openAir(ro, rd);
     }
     vec3 col = shade(ro, rd);
     col = col / (1.0 + col * 0.5);
