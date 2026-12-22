@@ -445,6 +445,13 @@ impl MidiFeedbackOut {
         self.sender.is_some()
     }
 
+    /// The device left or came back: its feedback port is opened afresh.
+    fn device_changed(&self, key: &str) {
+        if let Some(sender) = &self.sender {
+            sender.device_changed(key);
+        }
+    }
+
     /// Messages dropped because the sender's queue was full.
     pub fn dropped(&self) -> u64 {
         self.sender
@@ -706,6 +713,9 @@ impl Remote {
             Status::Devices(list) => self.devices = list,
             Status::DeviceFound(key) => {
                 log::info!("MIDI: {key} connected");
+                // The port feedback held for it belongs to before it left
+                // (D1200).
+                self.midi_feedback.device_changed(&key);
                 // A controller that came after Strobe has not been lit yet.
                 self.midi_feedback.differ.resend_device(&key);
                 self.activity
@@ -714,6 +724,7 @@ impl Remote {
             Status::DeviceLost(key) => {
                 log::warn!("MIDI: {key} disconnected");
                 self.engine.device_lost(&key);
+                self.midi_feedback.device_changed(&key);
                 self.activity
                     .note(at, format!("MIDI: {key} disconnected"), String::new(), None);
             }
