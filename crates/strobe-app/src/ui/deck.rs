@@ -30,7 +30,11 @@ pub const HEIGHT: f32 = 104.0;
 /// The strip's height without its picture and words, in a short window.
 const SHORT_HEIGHT: f32 = 48.0;
 
-/// The main view's least height with the strip under it.
+/// The main view's least height with the whole strip under it: a window
+/// that leaves less gets the short one.
+const MIN_MAIN: f32 = 200.0;
+
+/// The main view's least height with the short strip under it.
 const MIN_LIVE: f32 = 120.0;
 
 /// Below this width the strip leaves its picture out, so the fader and the
@@ -54,7 +58,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
         return;
     };
     let room = ui.available_height();
-    let short = room < HEIGHT + MIN_LIVE;
+    let short = room < HEIGHT + MIN_MAIN;
     // Too short a surface even for that keeps the main view.
     if short && room < SHORT_HEIGHT + MIN_LIVE {
         return;
@@ -87,11 +91,11 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                         widgets::chip(ui, "STAGED", theme.info, theme.text_on_accent);
                         ui.label(egui::RichText::new(staged.name).strong());
                     });
-                    ui.label(
-                        egui::RichText::new(status_line(&deck))
-                            .small()
-                            .color(theme::rgb(theme.text_muted)),
-                    );
+                    // One line, or it would push the fader out of the strip.
+                    let status = egui::RichText::new(status_line(&deck))
+                        .small()
+                        .color(theme::rgb(theme.text_muted));
+                    ui.add(egui::Label::new(status).truncate());
                     ui.add_space(SPACE_XS);
                     fader_row(ui, model, theme, actions, staged.index);
                 });

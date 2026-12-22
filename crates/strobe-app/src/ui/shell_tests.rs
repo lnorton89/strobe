@@ -7046,3 +7046,32 @@ fn the_walks_pictures_when_asked() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn the_tag_editor_shows_the_whole_word_cancel() -> Result<()> {
+    let tagging = Scenario {
+        name: "tagging",
+        tagging: true,
+        side_tab: crate::ui::side::SideTab::Edit,
+        ..BASE
+    };
+    for size in [(1366.0, 768.0), (1920.0, 1080.0)] {
+        let drawn = draw(tagging, size, 5)?;
+        let mut seen = 0;
+        for clipped in &drawn.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape
+                && text.galley.text() == "Cancel"
+            {
+                seen += 1;
+                let ink = text.visual_bounding_rect();
+                assert!(
+                    clipped.clip_rect.contains_rect(ink) && text.galley.rows.len() == 1,
+                    "Cancel {ink:?} is cut by {:?} at {size:?}",
+                    clipped.clip_rect
+                );
+            }
+        }
+        assert_eq!(seen, 2, "the browser's and the panel's, at {size:?}");
+    }
+    Ok(())
+}

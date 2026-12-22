@@ -33,7 +33,7 @@ use crate::palette::Palette;
 use egui::Ui;
 
 /// The width the field leaves for its two buttons.
-const BUTTONS: f32 = 120.0;
+const BUTTONS: f32 = 140.0;
 
 /// The narrowest the field gets.
 const MIN_FIELD: f32 = 80.0;
