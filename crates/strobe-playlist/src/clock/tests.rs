@@ -2216,9 +2216,10 @@ fn a_cue_in_bars_put_back_at_ninety_bpm_keeps_its_length() -> Result<()> {
     assert!(approx(length, 32.0 * 4.0 * 60.0 / 90.0, 1e-6), "{length}");
     let point = clock.resume_point().ok_or_else(|| anyhow!("a point"))?;
 
+    // The program is started again and has heard no beat yet.
+    let point = ResumePoint::from_toml(&point.to_toml())?;
     let mut edited = clock_for(&playlist);
-    edited.hear(&grid.at(now));
-    edited.restore_lenient(&point)?;
+    edited.restore(&point)?;
     assert!(
         approx(edited.cue_length(), length, 1e-6),
         "as long as it was: {}",
@@ -2276,16 +2277,90 @@ fn an_ended_show_put_back_ends_again_on_its_last_cue() -> Result<()> {
 }
 
 #[test]
-fn a_length_kept_for_a_restore_that_fails_is_not_given_to_another_cue() -> Result<()> {
-    let mut clock = cuts(&[10.0, 10.0]);
-    clock.keep_length(Length::Seconds(99.0));
-    let gone = ResumePoint {
+fn a_saved_length_is_not_given_to_a_cue_whose_duration_was_edited() -> Result<()> {
+    let mut playlist = show(&[10.0, 10.0], TransitionSpec::cut(), LoopMode::Stop);
+    let mut bars = |count| {
+        if let Some(cue) = playlist
+            .sections
+            .first_mut()
+            .and_then(|section| section.cues.first_mut())
+        {
+            cue.settings.duration = Some(DurationSpec::Bars(count));
+        }
+        playlist.clone()
+    };
+    let mut clock = clock_for(&bars(32));
+    clock.tick(1.0, &BeatInfo::SILENT);
+    let point = clock.resume_point().ok_or_else(|| anyhow!("a point"))?;
+    let mut edited = clock_for(&bars(8));
+    edited.restore(&point)?;
+    assert!(approx(edited.cue_length(), 16.0, 1e-9), "8 bars at 120 BPM");
+    Ok(())
+}
+
+// ---- time the clock did not see (D1165) ------------------------------------
+
+#[test]
+fn a_show_that_slept_goes_back_to_its_schedule() -> Result<()> {
+    let nine = 9.0 * 3600.0;
+    let mut clock = anchored(&[600.0, 600.0, 600.0], LoopMode::Loop);
+    clock.sync_to_wall_clock(nine + 60.0);
+    clock.drain_events().for_each(drop);
+    // Five minutes in the same cue: it plays on.
+    clock.catch_up(nine + 360.0);
+    assert_eq!(current(&clock)?, 0, "the same cue");
+    assert!(approx(clock.elapsed(), 360.0, 1e-9), "{}", clock.elapsed());
+    assert_eq!(
+        clock.drain_events().count(),
+        0,
+        "not started again, so its scene is not either"
+    );
+    // Twenty-five minutes later it is another.
+    clock.catch_up(nine + 1500.0);
+    assert_eq!(current(&clock)?, 2, "the cue the schedule names");
+    assert!(approx(clock.elapsed(), 300.0, 1e-9), "{}", clock.elapsed());
+    let mut free = cuts(&[600.0]);
+    free.tick(1.0, &BeatInfo::SILENT);
+    assert_eq!(free.catch_up(nine), None, "no anchor, no schedule");
+    assert!(approx(free.elapsed(), 1.0, 1e-9), "it carries on");
+    Ok(())
+}
+
+#[test]
+fn a_cue_gone_from_the_end_ends_a_show_that_plays_once_and_wraps_a_loop() -> Result<()> {
+    let point = ResumePoint {
         section: 0,
-        cue: 9,
+        cue: 2,
+        offset: 4.0,
         ..ResumePoint::default()
     };
-    assert!(clock.restore_lenient(&gone).is_err(), "no such cue");
-    clock.tick(0.0, &BeatInfo::SILENT);
-    assert_eq!(clock.cue_length(), 10.0, "the first cue has its own length");
+    let mut once = cuts(&[10.0, 10.0]);
+    assert!(once.restore_lenient(&point).is_err(), "no cue 3 any more");
+    assert!(!once.go_past(&point), "nothing plays");
+    assert_eq!(once.state(), ClockState::Ended, "the show is over");
+    let last = once.last_point().ok_or_else(|| anyhow!("a last cue"))?;
+    assert_eq!((last.section, last.cue), (0, 1), "Previous has a cue");
+    once.restore_lenient(&last)?;
+    let mut now = 0.0;
+    run(&mut once, &mut now, 0.2, Grid::SILENT);
+    assert_eq!(once.state(), ClockState::Ended, "it was at its end");
+
+    let mut looping = clock_for(&show(&[10.0, 10.0], TransitionSpec::cut(), LoopMode::Loop));
+    assert!(looping.go_past(&point), "a loop goes round");
+    assert_eq!((current(&looping)?, looping.pass()), (0, 1), "next pass");
+
+    // Two sections of two; the second cue of the first is deleted.
+    let mut sections = show(&[10.0], TransitionSpec::cut(), LoopMode::LoopSection);
+    if let Some(first) = sections.sections.first().cloned() {
+        sections.sections.push(first);
+    }
+    let mut held = clock_for(&sections);
+    let gone = ResumePoint { cue: 1, ..point };
+    assert!(
+        held.restore_lenient(&gone).is_err(),
+        "a looping section does not run into the next"
+    );
+    assert!(held.go_past(&gone), "it starts again");
+    assert_eq!(current(&held)?, 0, "at its own first cue");
     Ok(())
 }

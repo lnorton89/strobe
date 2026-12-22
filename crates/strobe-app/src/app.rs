@@ -5893,7 +5893,11 @@ impl Running {
             self.preparing_faults(&step.scene);
         }
         self.prep_end(Job::Playlist, &step.scene);
-        if let Some(index) = step.library_index {
+        if let Some(index) = step
+            .dir
+            .as_deref()
+            .and_then(|dir| self.library_index_of(dir))
+        {
             let health = match step.failure {
                 Some(reason) => Health::Failed(summarize(&reason)),
                 None => Health::Ready,
@@ -8942,6 +8946,9 @@ impl Running {
         } else {
             (measured, self.stats.last_interval())
         };
+        if let Some(show) = self.stack.show.as_mut() {
+            show.note_gap(wall_dt);
+        }
         let window = [size.width as i32, size.height as i32];
         self.settle_resize([size.width, size.height], started);
         self.drain_remote(started);

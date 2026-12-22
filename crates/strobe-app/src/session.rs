@@ -243,6 +243,10 @@ pub struct SceneRead {
     took_ms: f64,
     /// Every pass's fragment text, assembled on the worker too (D1123).
     fragments: Option<Vec<String>>,
+    /// The dialect they were assembled in. A context that fell over to the
+    /// other backend while the worker read is on another, and both are
+    /// useless there (D1165).
+    dialect: Option<strobe_scene::assemble::Dialect>,
     /// What the program cache held for each of them, looked up here (D1131).
     binaries: Option<Vec<strobe_gfx::progcache::Preread>>,
     /// Leave the programs' cache lookups to [`PendingSession::resolve`].
@@ -276,6 +280,7 @@ impl SceneRead {
             presets,
             took_ms: read_ms,
             fragments,
+            dialect: prepare.as_ref().map(|prepare| prepare.dialect),
             binaries,
             deferred: false,
         })
@@ -492,9 +497,16 @@ impl Session {
             presets,
             took_ms: read_ms,
             fragments,
+            dialect,
             binaries,
             deferred,
         } = read;
+        // Assembled again here, on this thread: once, for one scene.
+        let (fragments, binaries) = if dialect == Some(caps.dialect) {
+            (fragments, binaries)
+        } else {
+            (None, None)
+        };
         let mut controls = ControlBank::new(scene.def.controls.clone())?;
         let mut meta = strobe_scene::meta::bank()?;
         let transitions = Transitions::new(&scene.def, transition_seed());

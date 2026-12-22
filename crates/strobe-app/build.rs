@@ -2,7 +2,8 @@
 // Module:       build (build script)
 // Description:  Embeds the brand icon and a version block in the Windows
 //               executables as resources, so Explorer and the taskbar
-//               show the icon and Properties shows the version.
+//               show the icon and Properties shows the version, and gives
+//               their main thread the stack other systems give it.
 //
 // Dependencies: embed-resource
 // ============================================================================
@@ -18,6 +19,13 @@
 //! to compile fails the build, since the release would then ship without
 //! its icon unnoticed.
 
+//! ## The main thread's stack
+//!
+//! Windows reserves 1 MB for a main thread where Linux and macOS give 8. The
+//! event loop, and so the whole frame loop and a recovery from a lost
+//! context, runs there. [`STACK`] asks the linker for the same 8 MB: address
+//! space, committed a page at a time as it is used (D1166).
+
 use embed_resource::{CompilationResult, ParamsMacrosAndIncludeDirs};
 use std::path::Path;
 
@@ -30,10 +38,21 @@ const BINARIES: [(&str, &str); 2] = [
     ("strobe-corpus", "assets/strobe-corpus.rc"),
 ];
 
+/// Bytes reserved for a Windows executable's main thread.
+const STACK: u32 = 8 * 1024 * 1024;
+
 /// Set by a packaging build: a missing resource compiler fails it.
 const REQUIRE: &str = "STROBE_REQUIRE_RESOURCES";
 
 fn main() {
+    let target = |part: &str| std::env::var(format!("CARGO_CFG_TARGET_{part}"));
+    if target("OS").is_ok_and(|os| os == "windows") {
+        if target("ENV").is_ok_and(|env| env == "msvc") {
+            println!("cargo:rustc-link-arg-bins=/STACK:{STACK}");
+        } else {
+            println!("cargo:rustc-link-arg-bins=-Wl,--stack,{STACK}");
+        }
+    }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let icon = Path::new(&manifest).join("../../assets/brand/icon.ico");
     let assets = Path::new(&manifest).join("assets");

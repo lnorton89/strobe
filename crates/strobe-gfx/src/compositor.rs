@@ -56,6 +56,7 @@ use crate::gl::{
     CacheLookup, Format, Framebuffer, Gl, Program, Sampling, Stage, Texture, VertexArray,
 };
 use crate::helper::{Answer, Ticket};
+use std::rc::Rc;
 use strobe_scene::assemble::{self, Dialect};
 
 /// How the two frames are mixed.
@@ -145,6 +146,22 @@ struct Mixer {
     ratio: Option<glow::UniformLocation>,
 }
 
+/// A custom transition's program and who still wants it.
+#[derive(Debug)]
+struct Custom {
+    mixer: Mixer,
+    /// Given out by [`Compositor::lease`]; until then the program stays for
+    /// as long as the compositor.
+    lease: Rc<()>,
+    leased: bool,
+}
+
+/// Keeps a custom transition's program (D1165). When every clone is dropped
+/// the next transition added takes its place, so opening playlists all night
+/// does not leave each one's transitions on the GPU.
+#[derive(Debug, Clone)]
+pub struct CustomLease(#[expect(dead_code, reason = "held for its count")] Rc<()>);
+
 /// The frame-mixing program set and the target it renders into.
 #[derive(Debug)]
 pub struct Compositor {
@@ -152,7 +169,7 @@ pub struct Compositor {
     dialect: Dialect,
     vao: VertexArray,
     builtin: Mixer,
-    custom: Vec<Mixer>,
+    custom: Vec<Option<Custom>>,
     target: Texture,
     fbo: Framebuffer,
     /// A copy of the mix, kept when a transition is interrupted (D943).
@@ -193,8 +210,50 @@ impl Compositor {
             self.dialect,
             &custom_fragment(self.dialect, source),
         )?;
-        self.custom.push(mixer);
-        Ok(self.custom.len() - 1)
+        Ok(self.keep(mixer))
+    }
+
+    /// Stores `mixer` in the first place nobody wants any more, or a new one,
+    /// and lets the other unwanted ones go.
+    fn keep(&mut self, mixer: Mixer) -> usize {
+        for slot in &mut self.custom {
+            if slot
+                .as_ref()
+                .is_some_and(|c| c.leased && Rc::strong_count(&c.lease) == 1)
+            {
+                *slot = None;
+            }
+        }
+        let made = Some(Custom {
+            mixer,
+            lease: Rc::new(()),
+            leased: false,
+        });
+        match self.custom.iter().position(Option::is_none) {
+            Some(at) => {
+                if let Some(slot) = self.custom.get_mut(at) {
+                    *slot = made;
+                }
+                at
+            }
+            None => {
+                self.custom.push(made);
+                self.custom.len() - 1
+            }
+        }
+    }
+
+    /// Keeps the transition behind `handle` until the lease and its clones
+    /// are dropped. Without one it stays as long as the compositor.
+    pub fn lease(&mut self, handle: usize) -> Option<CustomLease> {
+        let custom = self.custom.get_mut(handle)?.as_mut()?;
+        custom.leased = true;
+        Some(CustomLease(Rc::clone(&custom.lease)))
+    }
+
+    /// Custom transitions held now.
+    pub fn custom_count(&self) -> usize {
+        self.custom.iter().flatten().count()
     }
 
     /// Starts a custom transition through the program cache and the link
@@ -252,8 +311,8 @@ impl Compositor {
         };
         match program {
             Some(program) => {
-                self.custom.push(mixer_of(&self.gl, program));
-                Ok(self.custom.len() - 1)
+                let mixer = mixer_of(&self.gl, program);
+                Ok(self.keep(mixer))
             }
             None => self.add_custom(&source),
         }
@@ -327,7 +386,11 @@ impl Compositor {
         gl.bind_framebuffer(Some(target));
         gl.viewport(width, height);
         let custom = match blend {
-            Blend::Custom(handle) => self.custom.get(handle),
+            Blend::Custom(handle) => self
+                .custom
+                .get(handle)
+                .and_then(Option::as_ref)
+                .map(|custom| &custom.mixer),
             Blend::Crossfade | Blend::FadeThroughBlack => None,
         };
         let mixer = custom.unwrap_or(&self.builtin);

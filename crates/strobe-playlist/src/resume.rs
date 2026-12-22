@@ -21,7 +21,8 @@
 //! identity, and editing a duration does not.
 //!
 //! The file is TOML, five lines, safe to read by eye (and, when they say
-//! something, `extend`, `blackout`, `held`, `scene` and `file` after them):
+//! something, `extend`, `blackout`, `held`, `scene`, `file`, and `length`
+//! with `length_of` after them):
 //!
 //! ```toml
 //! identity = "1d0b8b7d3c5a6f21"
@@ -31,10 +32,15 @@
 //! offset = 37.5
 //! ```
 //!
+//! A key this version does not know is ignored, so a file from a newer one
+//! still resumes (D1165). Builds before that refuse a file with a key they do
+//! not know and start at the top.
+//!
 //! The identity is a hex string because TOML integers are signed 64-bit.
 //!
 //! [`PlaylistClock::restore`]: crate::PlaylistClock::restore
 
+use crate::duration::DurationSpec;
 use crate::error::{ParseError, PlaylistError};
 use crate::file::write_atomic;
 use crate::model::Playlist;
@@ -70,6 +76,24 @@ pub struct ResumePoint {
     /// another one that has the scene too (D1142). `None` in an older file
     /// and for a playlist with no file.
     pub file: Option<u64>,
+    /// How long the cue was given to run, when the file does not say so in
+    /// seconds (D1165). `None` in an older file.
+    pub length: Option<SavedLength>,
+}
+
+/// The length a cue counted in bars, or drawn at random, was given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SavedLength {
+    /// Seconds, without any extension.
+    pub seconds: f64,
+    /// [`duration_key`] of the duration as written, so that a cue whose
+    /// duration was edited since takes the new one.
+    pub written: u64,
+}
+
+/// A stable hash of a duration as a file writes it.
+pub(crate) fn duration_key(duration: &DurationSpec) -> u64 {
+    scene_key(&duration.to_string())
 }
 
 /// A stable hash of a playlist file's path, for [`ResumePoint::file`]. The
@@ -122,7 +146,6 @@ pub enum ResumeError {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Raw {
     identity: String,
     section: u32,
@@ -141,6 +164,10 @@ struct Raw {
     scene: Option<String>,
     #[serde(default)]
     file: Option<String>,
+    #[serde(default)]
+    length: Option<f64>,
+    #[serde(default)]
+    length_of: Option<String>,
 }
 
 impl ResumePoint {
@@ -165,6 +192,12 @@ impl ResumePoint {
         }
         if let Some(file) = self.file {
             text.push_str(&format!("file = \"{file:016x}\"\n"));
+        }
+        if let Some(length) = self.length {
+            text.push_str(&format!(
+                "length = {:?}\nlength_of = \"{:016x}\"\n",
+                length.seconds, length.written
+            ));
         }
         text
     }
@@ -201,6 +234,13 @@ impl ResumePoint {
         };
         let scene = key(raw.scene, "scene")?;
         let file = key(raw.file, "file")?;
+        if raw.length.is_some_and(|s| !(s.is_finite() && s > 0.0)) {
+            return Err(fail("the length is not a number of seconds".to_string()));
+        }
+        let length = raw
+            .length
+            .zip(key(raw.length_of, "length")?)
+            .map(|(seconds, written)| SavedLength { seconds, written });
         Ok(Self {
             identity,
             section: raw.section as usize,
@@ -212,6 +252,7 @@ impl ResumePoint {
             held: raw.held,
             scene,
             file,
+            length,
         })
     }
 
@@ -340,12 +381,16 @@ mod tests {
             held: true,
             scene: Some(0xfeed_beef),
             file: Some(0xcafe),
+            length: Some(SavedLength {
+                seconds: 85.25,
+                written: 0xbeef,
+            }),
             ..point()
         };
         let text = full.to_toml();
         assert!(
             text.contains(
-                "extend = 60.0\nblackout = true\nheld = true\nscene = \"00000000feedbeef\"\nfile = \"000000000000cafe\""
+                "extend = 60.0\nblackout = true\nheld = true\nscene = \"00000000feedbeef\"\nfile = \"000000000000cafe\"\nlength = 85.25\nlength_of = \"000000000000beef\""
             ),
             "layout: {text}"
         );
@@ -401,7 +446,7 @@ mod tests {
             "identity = \"zz\"\nsection = 0\ncue = 0\n",
             "identity = \"0000000000000001\"\nsection = -1\ncue = 0\n",
             "identity = \"0000000000000001\"\nsection = 0\ncue = 0\noffset = -3.0\n",
-            "identity = \"0000000000000001\"\nsection = 0\ncue = 0\nextra = 1\n",
+            "identity = \"0000000000000001\"\nsection = 0\ncue = 0\nlength = -1.0\nlength_of = \"1\"\n",
             "identity = \"0000000000000001\"\nsection = 0\ncu",
         ] {
             assert!(
@@ -409,6 +454,13 @@ mod tests {
                 "{bad:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn a_key_from_a_newer_strobe_is_ignored_rather_than_fatal() -> Result<()> {
+        let text = format!("{}later = 1\n", point().to_toml());
+        assert_eq!(ResumePoint::from_toml(&text)?, point(), "the rest is read");
+        Ok(())
     }
 
     /// Sections of cues named by their scenes.
