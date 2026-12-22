@@ -55,6 +55,11 @@
 //! caller then counts bars as before. Nothing here is a time signature;
 //! bars are four beats, as everywhere else (D75).
 //!
+//! It is zero, too, when the change cue is for another slot than the one that
+//! leads ([`CHANGE_AGREES`], D1155). A rock beat has two kicks on three and one on
+//! one: the low end says three, the chord says one, and with the accent counting
+//! three times the lead was full confidence in the wrong bar.
+//!
 //! **Hysteresis.** Once reported, the downbeat moves only when another
 //! slot has led for [`SWITCH_BARS`] bars in a row, so one loud fill
 //! cannot shift every bar line. [`Downbeat::reset`] forgets everything; the
@@ -115,6 +120,11 @@ pub const ACCENT_DEAD_ZONE: f32 = 0.2;
 /// cue's reasoning, for the accent).
 pub const ACCENT_FLOOR: f32 = 0.1;
 
+/// The share of the change cue's strongest slot the reported one must have for
+/// the two cues to be of one mind (D1155). On every corpus track with a bar to
+/// find it is the strongest itself; 0.8 and 0.95 give the same answers there.
+pub const CHANGE_AGREES: f32 = 0.9;
+
 /// Keeps logs and divisions finite in silence.
 const FLOOR: f32 = 1e-4;
 
@@ -147,6 +157,8 @@ pub struct Downbeat {
     change_mean: f32,
     /// Evidence per slot.
     slots: [f32; BEATS_PER_BAR],
+    /// The part of it that is the change cue's.
+    changes: [f32; BEATS_PER_BAR],
     /// Whole beats heard since the last reset.
     seen: u32,
     /// The reported downbeat slot, and its confidence when last compared.
@@ -248,18 +260,21 @@ impl Downbeat {
         if self.seen <= WARMUP_BEATS {
             return;
         }
-        let score = ACCENT_WEIGHT * rise / self.accent_mean.max(ACCENT_FLOOR)
-            + change / self.change_mean.max(CHANGE_FLOOR);
+        let changed = change / self.change_mean.max(CHANGE_FLOOR);
+        let score = ACCENT_WEIGHT * rise / self.accent_mean.max(ACCENT_FLOOR) + changed;
 
         let slot = index.rem_euclid(BEATS_PER_BAR as i64) as usize;
         if slot == 0 {
             let keep = (-(BEATS_PER_BAR as f32) / TAU_BEATS).exp();
-            for evidence in &mut self.slots {
+            for evidence in self.slots.iter_mut().chain(&mut self.changes) {
                 *evidence *= keep;
             }
         }
         if let Some(evidence) = self.slots.get_mut(slot) {
             *evidence += score;
+        }
+        if let Some(evidence) = self.changes.get_mut(slot) {
+            *evidence += changed;
         }
         if slot == BEATS_PER_BAR - 1 {
             self.decide();
@@ -308,7 +323,8 @@ impl Downbeat {
         best.and_then(|(slot, _)| u8::try_from(slot).ok())
     }
 
-    /// How far `slot` leads every other slot, 0 to 1.
+    /// How far `slot` leads every other slot, 0 to 1; 0 when the change cue
+    /// is for another.
     fn confidence_of(&self, slot: u8) -> f32 {
         if self.seen < WARMUP_BEATS + MIN_BEATS {
             return 0.0;
@@ -325,6 +341,13 @@ impl Downbeat {
             .map(|(_, &evidence)| evidence)
             .fold(0.0_f32, f32::max);
         if own <= FLOOR {
+            return 0.0;
+        }
+        // The accent outweighs the change, so it alone can put a slot far
+        // ahead. When the change cue is for another slot the two disagree
+        // about the bar, and a lead is not a reason to be sure.
+        let most = self.changes.iter().copied().fold(0.0_f32, f32::max);
+        if self.changes.get(slot).copied().unwrap_or(0.0) < CHANGE_AGREES * most {
             return 0.0;
         }
         let lead = (own - rival) / own;

@@ -9024,6 +9024,7 @@ impl Running {
         self.audio.advance(heard_dt);
         self.audio.follow_midi_clock(self.remote.midi_clock_bpm());
         self.audio.sync_beat(self.remote.midi_clock_sync());
+        self.audio.follow_midi_beat(self.remote.midi_clock_beat());
         if self.song.step(heard_dt, &mut self.audio) {
             if self.stack.show.is_some() {
                 self.run_show(Show::song_changed);
