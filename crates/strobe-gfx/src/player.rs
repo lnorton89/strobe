@@ -312,6 +312,10 @@ pub struct ScenePlayer {
     /// The asynchronous 64x36 readback behind `textureFinalPass`, when a
     /// host asked for it ([`ScenePlayer::enable_final_pass_readback`]).
     readback: Option<FinalPassReader>,
+    /// Set while a rebuild has left the player without targets, because
+    /// neither the new size nor the old could be had: whether it had a
+    /// readback, for the rebuild that succeeds to make again.
+    starved: Option<bool>,
 }
 
 /// What the audio texture upload path keeps between frames.
@@ -807,6 +811,7 @@ impl ScenePlayer {
             extras: extras.to_vec(),
             extra_values: Vec::with_capacity(extras.len()),
             readback: None,
+            starved: None,
             alias_samplers,
         };
         Ok((player, programs))
@@ -1269,6 +1274,9 @@ impl ScenePlayer {
     /// size whatever it is asked, so for it this only records the request.
     /// On failure the player is unchanged.
     pub fn resize(&mut self, render_size: [i32; 2]) -> Result<(), PlayerError> {
+        if self.starved.is_some() {
+            return self.reallocate(render_size);
+        }
         let requested = [render_size[0].max(1), render_size[1].max(1)];
         if requested == self.requested {
             return Ok(());
@@ -1311,10 +1319,12 @@ impl ScenePlayer {
     /// peak that tips a small card over. If the new size cannot be had, the
     /// old size is built again (restarted from black, as the call would
     /// have left it), so the player stays usable; the error says the new
-    /// size failed. Only when even that fails are the targets left empty.
+    /// size failed. When even that fails the passes keep their programs and
+    /// no targets, so they draw nothing until a later rebuild or resize, of
+    /// any size, finds the memory again.
     fn rebuild_targets(&mut self, size: [i32; 2]) -> Result<(), PlayerError> {
         let old_size = self.render_size;
-        let had_readback = self.readback.is_some();
+        let had_readback = self.starved.unwrap_or(self.readback.is_some());
         let programs: Vec<_> = self.passes.iter().map(|p| Rc::clone(&p.program)).collect();
         // The big targets go now; the two final targets are small beside
         // them and are swapped on success.
@@ -1325,19 +1335,44 @@ impl ScenePlayer {
                 self.finals = finals;
                 self.passes = passes;
                 self.readback = readback;
+                self.starved = None;
                 Ok(())
             }
             Err(error) => {
-                if let Ok((finals, passes, readback)) =
-                    self.build_targets(&programs, old_size, had_readback)
-                {
-                    self.finals = finals;
-                    self.passes = passes;
-                    self.readback = readback;
+                match self.build_targets(&programs, old_size, had_readback) {
+                    Ok((finals, passes, readback)) => {
+                        self.finals = finals;
+                        self.passes = passes;
+                        self.readback = readback;
+                        self.starved = None;
+                    }
+                    Err(_) => {
+                        self.passes = self.without_targets(programs, old_size);
+                        self.starved = Some(had_readback);
+                    }
                 }
                 Err(error)
             }
         }
+    }
+
+    /// The passes with their programs and nothing to draw into.
+    fn without_targets(
+        &self,
+        programs: Vec<Rc<Compiled>>,
+        render_size: [i32; 2],
+    ) -> Vec<PassState> {
+        programs
+            .into_iter()
+            .map(|program| PassState {
+                program,
+                targets: Vec::new(),
+                current: 0,
+                size: render_size,
+                mipmap: false,
+                awaiting_adoption: false,
+            })
+            .collect()
     }
 
     /// The finals, the pass targets and the readback for `size`, all
@@ -1409,6 +1444,7 @@ impl ScenePlayer {
     fn passes_to_restart(&self, render_size: [i32; 2]) -> Vec<bool> {
         let last = self.def.final_pass();
         let max_edge = texture_limit(&self.caps);
+        let extra = oversize_share(&self.def, render_size, max_edge);
         let mut restart: Vec<bool> = self
             .def
             .passes
@@ -1416,7 +1452,7 @@ impl ScenePlayer {
             .zip(&self.passes)
             .enumerate()
             .map(|(index, (pass, state))| {
-                index == last || pass_size(pass, render_size, max_edge) != state.size
+                index == last || pass_size(pass, render_size, max_edge, extra) != state.size
             })
             .collect();
         loop {
@@ -1500,6 +1536,10 @@ impl ScenePlayer {
     /// compiled; only textures are allocated. On failure the player is
     /// unchanged.
     pub fn resize_keeping(&mut self, render_size: [i32; 2]) -> Result<(), PlayerError> {
+        if self.starved.is_some() {
+            // There is nothing drawn to keep.
+            return self.reallocate(render_size);
+        }
         let requested = [render_size[0].max(1), render_size[1].max(1)];
         let render_size = final_size(self.pinned, requested);
         if render_size == self.render_size {
@@ -1716,7 +1756,19 @@ impl ScenePlayer {
         let size = if probe {
             [1, 1]
         } else {
-            pass_size(pass, render_size, texture_limit(&self.caps))
+            let max_edge = texture_limit(&self.caps);
+            let extra = oversize_share(&self.def, render_size, max_edge);
+            if extra < 1.0 && index == 0 {
+                log::warn!(
+                    "{}: passes larger than the picture would take more than {} MiB of video \
+                     memory at {}x{}, so they are made smaller",
+                    self.def.title,
+                    MAX_FIXED_TARGET_BYTES >> 20,
+                    render_size[0],
+                    render_size[1]
+                );
+            }
+            pass_size(pass, render_size, max_edge, extra)
         };
         // A pass the resize leaves at the same size keeps its texture,
         // framebuffer and contents (D287): a one-texel clock pass or a
@@ -2044,9 +2096,20 @@ fn adopt_one(old: &mut PassState, new: &mut PassState) {
 /// host clamps the render size itself (D410). [`check_absolute_sizes`] has
 /// refused a fixed size past it at load. Not for the final pass, which is
 /// the render size.
-fn pass_size(pass: &PassDef, render_size: [i32; 2], max_edge: i32) -> [i32; 2] {
-    let edge =
-        |render: i32, scale: f32| ((render as f32 * scale).round() as i32).clamp(1, max_edge);
+///
+/// `extra` is the share, 0 to 1, a pass larger than the render size gets of
+/// what it asks beyond it ([`oversize_share`]); 1 is all of it.
+fn pass_size(pass: &PassDef, render_size: [i32; 2], max_edge: i32, extra: f32) -> [i32; 2] {
+    let edge = |render: i32, scale: f32| {
+        let scale = if scale > 1.0 && extra < 1.0 {
+            // From the clamped size, so that every share changes the result.
+            let most = scale.min(max_edge as f32 / render.max(1) as f32).max(1.0);
+            1.0 + (most - 1.0) * extra
+        } else {
+            scale
+        };
+        ((render as f32 * scale).round() as i32).clamp(1, max_edge)
+    };
     pass.fixed.unwrap_or([
         edge(render_size[0], pass.scale[0]),
         edge(render_size[1], pass.scale[1]),
@@ -2063,11 +2126,63 @@ fn texture_limit(caps: &Caps) -> i32 {
     }
 }
 
+/// The bytes of video memory `pass` takes at `[width, height]`, at the worst
+/// it can be stored as: RGBA32F when it asks for full precision, RGBA16F for
+/// other floats, and two targets when it is double buffered (C-16).
+fn pass_bytes(pass: &PassDef, [width, height]: [i32; 2]) -> u64 {
+    let texel: u64 = match (pass.float, pass.full_precision) {
+        (false, _) => 4,
+        (true, false) => 8,
+        (true, true) => 16,
+    };
+    let buffers: u64 = if pass.double_buffer { 2 } else { 1 };
+    (width.max(0) as u64)
+        .saturating_mul(height.max(0) as u64)
+        .saturating_mul(texel * buffers)
+}
+
+/// How much of what they ask beyond the render size the passes larger than
+/// it get (`$WIDTH*4`), 0 to 1, so that they and the passes of absolute size
+/// take no more than [`MAX_FIXED_TARGET_BYTES`] together (D1158). 1 for every
+/// scene that fits. A pass no larger than the render size is not counted:
+/// what it takes is the output's size, not the scene's doing. Runs when
+/// targets are allocated, never in a frame.
+fn oversize_share(def: &SceneDef, render_size: [i32; 2], max_edge: i32) -> f32 {
+    /// Halvings of the search: to within a thousandth.
+    const STEPS: u32 = 10;
+    let oversized =
+        |pass: &PassDef| pass.fixed.is_none() && pass.scale.iter().any(|scale| *scale > 1.0);
+    if !def.passes.iter().any(oversized) {
+        return 1.0;
+    }
+    let fits = |share: f32| {
+        def.passes
+            .iter()
+            .filter(|pass| pass.fixed.is_some() || oversized(pass))
+            .map(|pass| pass_bytes(pass, pass_size(pass, render_size, max_edge, share)))
+            .fold(0_u64, u64::saturating_add)
+            <= MAX_FIXED_TARGET_BYTES
+    };
+    if fits(1.0) {
+        return 1.0;
+    }
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..STEPS {
+        let middle = (low + high) / 2.0;
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 /// The most passes a scene may have: each is a program of its own.
 const MAX_PASSES: usize = 64;
 
-/// The most video memory a scene's absolute-size passes may take together
-/// (C-16): half of what a 2 GB laptop can spare.
+/// The most video memory a scene's absolute-size passes, and those larger
+/// than the picture ([`oversize_share`], D1158), may take together (C-16): half of what a 2 GB laptop can spare.
 const MAX_FIXED_TARGET_BYTES: u64 = 1 << 30;
 
 /// Refuses a scene with a pass of absolute size (a literal size, D194, or
@@ -2089,20 +2204,7 @@ fn check_absolute_sizes(def: &SceneDef, max_edge: i32) -> Result<(), PlayerError
         let Some([width, height]) = pass.fixed else {
             continue;
         };
-        // The worst the pass can be stored as: RGBA32F when it asks for
-        // full precision, RGBA16F for other floats, and two targets when it
-        // is double buffered (C-16).
-        let texel: u64 = match (pass.float, pass.full_precision) {
-            (false, _) => 4,
-            (true, false) => 8,
-            (true, true) => 16,
-        };
-        let buffers: u64 = if pass.double_buffer { 2 } else { 1 };
-        bytes = bytes.saturating_add(
-            (width.max(0) as u64)
-                .saturating_mul(height.max(0) as u64)
-                .saturating_mul(texel * buffers),
-        );
+        bytes = bytes.saturating_add(pass_bytes(pass, [width, height]));
         if bytes > MAX_FIXED_TARGET_BYTES {
             return Err(PlayerError::Resource(format!(
                 "pass {index} (`{}`) takes the fixed-size passes past {} MiB of video memory \
@@ -3719,5 +3821,89 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// D1158 changes no scene Strobe ships: at 4K every pass has the size it
+    /// had, which is what it asks for up to the driver's limit.
+    #[test]
+    fn the_shared_budget_leaves_every_shipped_scene_as_it_was() -> anyhow::Result<()> {
+        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
+        let mut passes = 0;
+        for dir in strobe_scene::load::scan(&library)? {
+            let def = SceneFolder::load(&dir)?.def;
+            for render in [[640, 360], [1920, 1080], [3840, 2160]] {
+                assert_eq!(
+                    oversize_share(&def, render, 16_384),
+                    1.0,
+                    "{} at {render:?}",
+                    def.title
+                );
+                passes += def.passes.len();
+            }
+        }
+        assert!(passes > 100, "the library was read: {passes} passes");
+        Ok(())
+    }
+
+    #[test]
+    fn an_oversized_pass_is_shrunk_to_the_budget_and_never_below_the_picture() -> anyhow::Result<()>
+    {
+        let scene = |passes: &str| SceneDef::parse(&format!(r#"{{"PASSES": [{passes}]}}"#), "s");
+        let total = |def: &SceneDef, render: [i32; 2]| -> (u64, Vec<[i32; 2]>) {
+            let share = oversize_share(def, render, 16_384);
+            let sizes: Vec<[i32; 2]> = def
+                .passes
+                .iter()
+                .take(def.final_pass())
+                .map(|pass| pass_size(pass, render, 16_384, share))
+                .collect();
+            let bytes = def
+                .passes
+                .iter()
+                .zip(&sizes)
+                .map(|(pass, size)| pass_bytes(pass, *size))
+                .sum();
+            (bytes, sizes)
+        };
+        let huge = scene(r#"{"TARGET": "a", "WIDTH": "$WIDTH*100", "HEIGHT": "$HEIGHT*100"}"#)?;
+        for render in [[640, 360], [1920, 1080], [3840, 2160]] {
+            let (bytes, sizes) = total(&huge, render);
+            assert!(
+                bytes <= MAX_FIXED_TARGET_BYTES && bytes > MAX_FIXED_TARGET_BYTES * 9 / 10,
+                "{render:?}: {sizes:?} is {} MiB, just inside",
+                bytes >> 20
+            );
+        }
+        // Beside a literal pass that takes most of it, only the rest is left.
+        let shared = scene(
+            r#"{"TARGET": "a", "WIDTH": "$WIDTH*8", "HEIGHT": "$HEIGHT*8"},
+               {"TARGET": "b", "WIDTH": 10000, "HEIGHT": 10000}"#,
+        )?;
+        let (bytes, sizes) = total(&shared, [1280, 720]);
+        assert!(bytes <= MAX_FIXED_TARGET_BYTES, "together: {sizes:?}");
+        assert_eq!(sizes.get(1), Some(&[10_000, 10_000]), "the literal is kept");
+        // Many passes at an output so large that nothing extra fits still get
+        // the output's size, which every scene may have.
+        let many = scene(
+            &(0..8)
+                .map(|i| {
+                    format!(r#"{{"TARGET": "p{i}", "WIDTH": "$WIDTH*2", "FULL_PRECISION": true}}"#)
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        )?;
+        let (_, sizes) = total(&many, [7680, 4320]);
+        assert!(
+            sizes.iter().all(|size| *size == [7680, 4320]),
+            "never smaller than the picture: {sizes:?}"
+        );
+        // A pass that fits is exactly what it was, and so are its neighbours.
+        let fine = scene(r#"{"TARGET": "a", "WIDTH": "$WIDTH*2", "HEIGHT": "$HEIGHT/3"}"#)?;
+        assert_eq!(
+            total(&fine, [1920, 1080]).1,
+            [[3840, 360]],
+            "untouched when it fits"
+        );
+        Ok(())
     }
 }
