@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "clients": [
+    {
+      "id": "c3a6e9b09",
+      "label": "Front of house (iPhone, 192.168.1.23)",
+      "name": "Front of house",
+      "platform": "iPhone",
+      "address": "192.168.1.23",
+      "paired_at": 1797970327,
+      "last_seen": 1797970327,
+      "token_sha256": "16a1211575238003e0c23c0f0e22c88d41e66dba4b2403d0fa0e58dfd05190d0",
+      "next_sha256": "b72e274ee11d8a263e2f0d029707d96f39c06305b1fabb1e3b920f08638e2a50"
+    },
+    {
+      "id": "c76d2552d",
+      "label": "old code pairing",
+      "paired_at": 1797970327,
+      "last_seen": 1797970327,
+      "token_sha256": "19d9b187a368142b124be91732bf24f71ffa76bdf27a95532764f5155b3a4b51"
+    }
+  ]
+}

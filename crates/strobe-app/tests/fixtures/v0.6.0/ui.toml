@@ -1,0 +1,189 @@
+collapsed_groups = [
+    "Motion",
+    "Colour",
+]
+custom_title_bar = false
+density = "compact"
+last_scene = "05-domain-warp"
+order = [
+    "browser",
+    "playlist",
+    "map",
+    "inspector",
+]
+recent_playlists = [
+    'D:\VJ\friday.toml',
+    'D:\VJ\lobby.toml',
+]
+reduced_motion = true
+side_tab = "presets"
+theme = "graphite"
+version = 3
+
+[browser]
+cards = "large"
+descending = true
+favourites = [
+    "05-domain-warp",
+    "12-ink",
+]
+filter = "failed"
+query = "tunnel"
+sort = "author"
+
+[drop_folder]
+enabled = true
+folder = 'D:\Downloads\shaders'
+
+[layouts.Coding]
+order = [
+    "editor",
+    "diagnostics",
+]
+
+[layouts.Coding.panes.browser]
+open = false
+width = 280.0
+
+[layouts.Coding.panes.controls]
+open = false
+width = 460.0
+
+[layouts.Coding.panes.diagnostics]
+open = true
+width = 440.0
+
+[layouts.Coding.panes.editor]
+open = true
+width = 600.0
+
+[layouts.Coding.panes.import]
+open = false
+width = 280.0
+
+[layouts.Coding.panes.inspector]
+open = false
+width = 0.0
+
+[layouts.Coding.panes.map]
+open = false
+width = 440.0
+
+[layouts.Coding.panes.playlist]
+open = false
+width = 380.0
+
+[layouts.Coding.panes.settings]
+open = false
+width = 380.0
+
+[layouts.Show]
+order = [
+    "browser",
+    "playlist",
+    "map",
+    "inspector",
+]
+
+[layouts.Show.panes.browser]
+open = true
+width = 460.0
+
+[layouts.Show.panes.controls]
+open = false
+width = 460.0
+
+[layouts.Show.panes.diagnostics]
+open = false
+width = 440.0
+
+[layouts.Show.panes.editor]
+open = false
+width = 460.0
+
+[layouts.Show.panes.import]
+open = false
+width = 280.0
+
+[layouts.Show.panes.inspector]
+open = true
+width = 388.0
+
+[layouts.Show.panes.map]
+open = true
+width = 444.0
+
+[layouts.Show.panes.playlist]
+open = true
+width = 380.0
+
+[layouts.Show.panes.settings]
+open = false
+width = 380.0
+
+[panes.browser]
+open = true
+width = 460.0
+
+[panes.controls]
+open = false
+width = 460.0
+
+[panes.diagnostics]
+open = false
+width = 440.0
+
+[panes.editor]
+open = false
+width = 460.0
+
+[panes.import]
+open = false
+width = 280.0
+
+[panes.inspector]
+open = true
+width = 388.0
+
+[panes.map]
+open = true
+width = 444.0
+
+[panes.playlist]
+open = true
+width = 380.0
+
+[panes.settings]
+open = false
+width = 380.0
+
+[prerender]
+enabled = false
+
+[remote]
+controller_id = "t480-1a2b3c4d"
+trust_file = 'C:\Users\me\venue.trust'
+use_trust = true
+
+[scene_folders]
+folders = [
+    'D:\VJ\friends',
+    "user-scenes",
+]
+
+[sharing]
+ndi = true
+ndi_fps = 30
+ndi_groups = "stage,foh"
+ndi_name = "Strobe NDI"
+size = [
+    1280,
+    720,
+]
+spout = true
+spout_clean = true
+spout_clean_name = "Main Room Clean"
+spout_name = "Main Room"
+
+[synesthesia]
+show = false

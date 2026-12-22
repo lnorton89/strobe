@@ -891,6 +891,75 @@ mod tests {
     }
 
     #[test]
+    fn a_redirect_is_an_answer_and_the_key_is_not_sent_on_to_where_it_points() -> Result<()> {
+        // Where the redirect points: it records every request head it gets.
+        let elsewhere = TcpListener::bind("127.0.0.1:0")?;
+        let target = format!("http://{}/steal", elsewhere.local_addr()?);
+        let (seen_tx, seen_rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            while let Ok((mut socket, _)) = elsewhere.accept() {
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                while request_len(&request).is_none_or(|len| request.len() < len) {
+                    match socket.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                drop(seen_tx.send(String::from_utf8_lossy(&request).into_owned()));
+                drop(socket.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                ));
+                drop(socket.shutdown(Shutdown::Write));
+            }
+        });
+        // The provider's address answers with a redirect to it.
+        let provider = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/v1/stream", provider.local_addr()?);
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = provider.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while request_len(&request).is_none_or(|len| request.len() < len) {
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let answer = format!(
+                "HTTP/1.1 302 Found\r\nlocation: {target}\r\ncontent-length: 5\r\n\
+                 connection: close\r\n\r\nmoved"
+            );
+            drop(socket.write_all(answer.as_bytes()));
+            drop(socket.shutdown(Shutdown::Write));
+            while matches!(socket.read(&mut buf), Ok(n) if n > 0) {}
+        });
+        let got = open_with(
+            QUICK,
+            "Test",
+            &url,
+            &[("x-api-key", "not-a-real-key")],
+            &serde_json::json!({}),
+            no_mapping,
+        );
+        let followed = seen_rx.recv_timeout(Duration::from_millis(500)).ok();
+        ensure!(
+            followed.is_none(),
+            "the request went on to the redirect's target, key header and all: {followed:?}"
+        );
+        ensure!(
+            got.as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("mapped 302")),
+            "the redirect is the provider's answer: {:?}",
+            got.as_ref().err()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn retries_stop_after_three_and_name_the_last_answer() -> Result<()> {
         let busy = ("503 Service Unavailable", "busy");
         let url = serve_in_order(vec![busy, busy, busy, busy])?;

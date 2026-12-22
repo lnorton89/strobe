@@ -3,6 +3,7 @@ import {
   compactRelease,
   fetchLatestRelease,
   formatBytes,
+  nextListTag,
   parseRelease,
   readCachedRelease,
   RELEASE_CACHE_KEY,
@@ -202,5 +203,24 @@ describe("the browser's lookup", () => {
     expect(readCachedRelease(storage, 0)).toBeUndefined();
     storage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ at: 0, payload: { tag_name: "<script>" } }));
     expect(readCachedRelease(storage, 0)).toBeUndefined();
+  });
+});
+
+describe("a hand-written list of what the next release adds", () => {
+  const released = (slugs: string[]) => ({ tag: "v9.8.7", slugs: new Set(slugs) });
+
+  it("is shown against the release that lacks what it promises", () => {
+    expect(nextListTag("29-new-scene", released(["01-old-scene"]))).toBe("v9.8.7");
+    expect(nextListTag(" 29-new-scene\n", released(["01-old-scene"]))).toBe("v9.8.7");
+  });
+
+  it("is left out by the build that follows the release it was written for", () => {
+    // The site is rebuilt when a release is published (deploy-site.yml): that
+    // build's release ships the promised scene, and must not call it unreleased.
+    expect(nextListTag("29-new-scene", released(["01-old-scene", "29-new-scene"]))).toBeUndefined();
+  });
+
+  it("is left out when the build could not read the release's scenes", () => {
+    expect(nextListTag("29-new-scene", undefined)).toBeUndefined();
   });
 });
