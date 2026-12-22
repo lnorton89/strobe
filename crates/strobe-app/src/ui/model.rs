@@ -1012,9 +1012,7 @@ impl Model<'_> {
     /// is hidden, no sender shares it and no headset shows it (D1153).
     #[must_use]
     pub fn output_unseen(&self) -> bool {
-        !self.output_visible
-            && !self.ui.sharing.live.any_enabled()
-            && self.ui.vr.live.mode == crate::prefs::VrChoice::Off
+        !self.output_visible && !self.ui.sharing.live.any_enabled() && !self.ui.vr.wanted()
     }
 }
 

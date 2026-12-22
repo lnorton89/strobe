@@ -126,7 +126,11 @@ fn idle(main: Option<Pane>) -> &'static str {
         }
         Some(Pane::Diagnostics) => "What the machine and the show are doing, and the console.",
         Some(Pane::Settings) => {
-            "Output, audio, appearance, library, the LAN remote, projectors, VR, shortcuts and About."
+            if crate::vr_settings::BUILT {
+                "Output, audio, appearance, library, the LAN remote, projectors, VR, shortcuts and About."
+            } else {
+                "Output, audio, appearance, library, the LAN remote, projectors, shortcuts and About."
+            }
         }
         Some(Pane::Inspector) => "The panel: preview, controls, playlist, presets and edit.",
     }
@@ -190,7 +194,7 @@ mod tests {
     #[test]
     fn the_settings_hint_names_every_page() {
         let hint = idle(Some(Pane::Settings)).to_lowercase();
-        for page in SettingsPage::ALL {
+        for page in SettingsPage::listed() {
             assert!(
                 hint.contains(&page.title().to_lowercase()),
                 "{} is missing from {hint:?}",

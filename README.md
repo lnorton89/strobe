@@ -75,16 +75,17 @@ section links the document that goes deeper.
 
 ### The library and the staged deck
 
-![Perform: the live picture with a staged scene mixed in at one half, and the staged strip with its fader, Take and Eject](docs/images/tour/deck.jpg)
+![The Library with a scene staged: the strip under the cards has the staged picture, a fader at one half, Take and Eject, and the live picture in the side panel shows the mix](docs/images/tour/deck.jpg)
 
 The rail on the left holds the views (Library, Controls, Import, Playlist, Editor,
-Mappings, Diagnostics, Settings). Perform is the live preview with the transport and
-**BLACKOUT** at the bottom whatever view is up, and the macro strip above them.
+Mappings, Diagnostics, Settings). The live picture stays in the side panel, and the
+transport, **BLACKOUT** and the macro strip along the bottom, whatever view is up.
 
 Click a card in the Library and the scene plays (it says PREPARING while it compiles,
 and if it fails the scene that was playing carries on, with the reason on the card).
-*Preview without loading* does something else: it **stages** the scene. In Perform a
-strip appears under the picture with a LIVE-to-STAGED fader, a **Take** and an
+Clicked the wrong one? **Back**, beside Next, loads the scene before with its controls.
+*Preview without loading* does something else: it **stages** the scene. A strip appears
+under every view with a LIVE-to-STAGED fader, a **Take** and an
 **Eject**, and the controls pane can point at the staged scene. The picture above is
 that fader at one half, `09-sdf-cathedral` live and `15-neon-ribbon-flow` staged,
 mixed with the blend a manual change uses. Over a running playlist the mix holds the

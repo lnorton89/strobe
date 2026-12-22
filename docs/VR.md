@@ -161,7 +161,8 @@ failures in a row it stops trying until Strobe is restarted (D857).
 
 ### Settings > VR
 
-The same choices are in **Settings > VR**: the mode, the eye resolution, the
+The same choices are in **Settings > VR** (a build without `--features vr` has
+no such page, D1172): the mode, the eye resolution, the
 distance, the screen's width and height and the dome's tilt. They apply at
 once, with the headset on, and are saved. The page also says whether
 `openxr_loader.dll` loads, whether a headset was found (and what the runtime

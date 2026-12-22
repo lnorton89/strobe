@@ -6833,6 +6833,30 @@ fn back_loads_the_scene_a_wrong_click_replaced() -> Result<()> {
         !says(&draw(BASE, size, 3)?, "Back"),
         "nothing to go back to, no button"
     );
+    // Below 900 points it is an icon beside Next (D1172).
+    let small = (800.0, 600.0);
+    let drawn = draw_events_with(wrong, small, vec![Vec::new(); 3], true)?;
+    let icon = drawn
+        .tree
+        .as_ref()
+        .and_then(|tree| {
+            tree.nodes.iter().find_map(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.starts_with("Back:"))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+        })
+        .ok_or_else(|| anyhow::anyhow!("no Back at {small:?}"))?;
+    let at = egui::pos2(
+        ((icon.x0 + icon.x1) / 2.0) as f32,
+        ((icon.y0 + icon.y1) / 2.0) as f32,
+    );
+    assert_eq!(
+        draw_events(wrong, small, click_at(at))?.all_actions,
+        vec![Action::BackToScene],
+        "the icon does the same"
+    );
     let show = Scenario {
         playlist: true,
         ..wrong
