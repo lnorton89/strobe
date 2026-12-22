@@ -237,10 +237,10 @@ In this order:
    change".
 4. Replace the website's "In the next release" list, the headings under
    `<!-- @next-release -->` in `site/src/app/roadmap/content.md`, with what
-   comes after this release, and commit it here too. It is written by hand. It
-   hides itself when the release is published (D1173), and the site rebuilt for
-   that release shows it again, so an old list would announce what the
-   download already has.
+   comes after this release, and commit it here too. If the file has a
+   `<!-- @next-release-until -->` block, name a scene the new list promises
+   there. The list is written by hand, and an old one must not announce what
+   the download already has.
 5. Open the pull request and let the checks pass. The changelog check
    recognises a leading section whose tag does not exist yet and
    validates it as the release being cut, rather than calling it drift.
