@@ -35,6 +35,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
+use strobe_gfx::gl::FirstDraw;
 
 /// What a scene folder holds, enough to tell that it changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +170,45 @@ impl<T> Prerender<T> {
     /// Scenes in the last plan.
     pub fn total(&self) -> usize {
         self.total
+    }
+}
+
+/// Whether a scene may be drawn for the first time now. A driver that
+/// finishes a program at its first draw, where only this process finds the
+/// result ([`FirstDraw::OwnProcess`]), holds every frame of the show for it,
+/// up to 1.4 s on an RX 580 (D1178): so not one with a program this machine
+/// has not drawn (`new`) while there is a picture to hold (`live`).
+pub fn may_draw_first(first_draw: FirstDraw, new: bool, live: bool) -> bool {
+    match first_draw {
+        FirstDraw::OwnProcess => !(new && live),
+        FirstDraw::Ready | FirstDraw::Shared => true,
+    }
+}
+
+/// The scenes prepared in this run with a program that was new to the
+/// machine and that this process has not drawn yet (D1178).
+#[derive(Debug, Default)]
+pub struct Undrawn(std::collections::BTreeSet<PathBuf>);
+
+impl Undrawn {
+    /// `dir`'s scene waits for its first draw.
+    pub fn hold(&mut self, dir: &Path) {
+        self.0.insert(dir.to_path_buf());
+    }
+
+    /// `dir`'s scene is drawn.
+    pub fn drawn(&mut self, dir: &Path) {
+        self.0.remove(dir);
+    }
+
+    /// Whether `dir`'s scene waits.
+    pub fn holds(&self, dir: &Path) -> bool {
+        self.0.contains(dir)
+    }
+
+    /// The next to draw, no longer waiting.
+    pub fn take_next(&mut self) -> Option<PathBuf> {
+        self.0.pop_first()
     }
 }
 
@@ -336,6 +376,38 @@ pub fn next_step(began: Instant, ended: Instant) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_new_to_the_machine_is_not_first_drawn_behind_a_show() -> anyhow::Result<()> {
+        use FirstDraw::{OwnProcess, Ready, Shared};
+        assert!(
+            !may_draw_first(OwnProcess, true, true),
+            "it would hold the show"
+        );
+        assert!(may_draw_first(OwnProcess, true, false), "nothing to hold");
+        assert!(may_draw_first(OwnProcess, false, true), "the driver has it");
+        for elsewhere in [Ready, Shared] {
+            assert!(
+                may_draw_first(elsewhere, true, true),
+                "{elsewhere:?}: finished in the link or by the helper"
+            );
+        }
+        let mut undrawn = Undrawn::default();
+        undrawn.hold(Path::new("a"));
+        undrawn.hold(Path::new("b"));
+        undrawn.drawn(Path::new("a"));
+        assert!(
+            !undrawn.holds(Path::new("a")) && undrawn.holds(Path::new("b")),
+            "one left"
+        );
+        assert_eq!(
+            undrawn.take_next(),
+            Some(PathBuf::from("b")),
+            "then its turn"
+        );
+        assert_eq!(undrawn.take_next(), None, "and none");
+        Ok(())
+    }
     use anyhow::Result;
 
     /// The blocking prerender (`prerender_one`) holds the frame thread for a

@@ -320,6 +320,12 @@ impl PendingSession {
         self.player.ready(gl)
     }
 
+    /// Whether a program of it was new to this machine
+    /// ([`PendingPlayer::made_new`]).
+    pub fn made_new(&self) -> bool {
+        self.player.made_new()
+    }
+
     /// The scene's name.
     pub fn name(&self) -> &str {
         &self.name

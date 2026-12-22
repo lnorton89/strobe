@@ -31,6 +31,9 @@ use super::{Capture, CaptureConfig, CaptureError, CaptureState, DeviceChoice};
 /// Samples per feeder tick: 10 ms at 48 kHz.
 const TICK_SAMPLES: usize = 480;
 
+/// The longest an open is held.
+const GIVE_UP: Duration = Duration::from_secs(30);
+
 /// The pretend sound card.
 #[derive(Default)]
 struct Card {
@@ -40,8 +43,11 @@ struct Card {
     delivering: bool,
     /// Whether every open hands back a stream that is already failed.
     fails_on_open: bool,
-    /// How long an open blocks.
-    open_takes: Duration,
+    /// An open blocks while this is set, until the test lets it go (or for
+    /// [`GIVE_UP`], so that a test that never does ends).
+    hold_open: bool,
+    /// An open is being held now.
+    held: bool,
     /// The only device id that exists, when set; any other is not found.
     only: Option<String>,
     /// The open stream's ring and its failure flag.
@@ -111,13 +117,17 @@ impl Bus {
     + 'static {
         let card = Arc::clone(&self.card);
         move |choice, _pick, _gate| {
-            let takes = {
+            card.lock().unwrap_or_else(PoisonError::into_inner).attempts += 1;
+            let begun = Instant::now();
+            let mut card = loop {
                 let mut card = card.lock().unwrap_or_else(PoisonError::into_inner);
-                card.attempts += 1;
-                card.open_takes
+                card.held = card.hold_open && begun.elapsed() < GIVE_UP;
+                if !card.held {
+                    break card;
+                }
+                drop(card);
+                std::thread::sleep(Duration::from_millis(1));
             };
-            std::thread::sleep(takes);
-            let mut card = card.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(only) = card.only.as_ref() {
                 let wanted = match choice {
                     DeviceChoice::ById(id) => id.as_str(),
@@ -365,25 +375,28 @@ fn choosing_another_device_while_none_is_open_opens_it_without_a_restart() -> Re
 
 #[test]
 fn an_open_that_blocks_never_blocks_the_render_thread() -> Result<()> {
-    let bus = Bus::new(Card {
-        open_takes: Duration::from_millis(600),
-        ..plugged()
-    });
+    let bus = Bus::new(plugged());
     let capture = start(&bus)?;
+    bus.with(|card| card.hold_open = true);
     bus.unplug_with_error();
     bus.plug_in();
-    let mut worst = Duration::ZERO;
-    let begun = Instant::now();
-    while begun.elapsed() < Duration::from_millis(1_500) {
-        let before = Instant::now();
+    wait_until(Duration::from_secs(10), "an open is held", || {
+        bus.with(|card| card.held)
+    })?;
+    // Every read comes back while the open is still held: none of them
+    // waited for it, however slow this machine is. One that did would come
+    // back only once the open was let go.
+    for _ in 0..200 {
         let frame = capture.latest();
         std::hint::black_box((capture.state(), frame.scalar("syn_Time")));
-        worst = worst.max(before.elapsed());
-        std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
-        worst < Duration::from_millis(20),
-        "reading the frame took {worst:?} while a device open blocked"
+        bus.with(|card| card.held),
+        "the open ended before the reads did: one of them waited for it"
     );
+    bus.with(|card| card.hold_open = false);
+    wait_until(Duration::from_secs(10), "live once the open ends", || {
+        capture.state() == CaptureState::Running
+    })?;
     Ok(())
 }

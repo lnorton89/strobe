@@ -269,7 +269,9 @@ impl Compositor {
         let state = match self.gl.cached_program(&vertex, &fragment) {
             CacheLookup::Hit(program) => Pending::Cached(program),
             CacheLookup::Miss(key) => Pending::Helper {
-                ticket: self.gl.submit_link(&key, &vertex, &fragment),
+                ticket: self
+                    .gl
+                    .submit_link(&key, &vertex, &fragment, crate::gl::Format::Rgba8),
                 vertex,
                 fragment,
             },

@@ -44,6 +44,11 @@ pub struct Request {
     /// A scene the library is being prepared with, not one somebody asked
     /// for: linked after every other request that is waiting.
     pub background: bool,
+    /// The format of the target this program draws into, for a driver that
+    /// finishes a program at its first draw into one: the helper then makes
+    /// that draw, with no pixel in it, before it answers (D1178). `None`
+    /// where the driver is done when the link is.
+    pub first_draw: Option<crate::gl::Format>,
     /// The cache the binary is stored in, so the host can read what the
     /// helper just wrote on its own thread and hand the bytes back with the
     /// answer (D1123). `None` leaves the frame thread to read the file.

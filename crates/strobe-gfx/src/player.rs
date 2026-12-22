@@ -550,6 +550,7 @@ impl ScenePlayer {
                 None
             };
             pass_program.push(started.len());
+            let target = target_format(&def, index, caps, options.float_precision);
             let handed = if handover.deferred {
                 // Looked up in the cache and handed over later, a few at a
                 // time (`PendingPlayer::resolve`): each costs the frame
@@ -561,6 +562,7 @@ impl ScenePlayer {
                     user_code: scene.shader_for(index).to_string(),
                     file: scene.file_for(index).to_string(),
                     pass: index,
+                    target,
                 }
             } else {
                 start_program(
@@ -571,6 +573,7 @@ impl ScenePlayer {
                     scene.shader_for(index).to_string(),
                     scene.file_for(index).to_string(),
                     index,
+                    target,
                     preread,
                     false,
                 )?
@@ -586,6 +589,7 @@ impl ScenePlayer {
             );
             started.push(handed);
         }
+        let made_new = started.iter().any(Started::new);
         Ok(PendingPlayer {
             scene: scene.clone(),
             def,
@@ -598,6 +602,7 @@ impl ScenePlayer {
             vertex_source: Rc::from(vertex_src.as_str()),
             started,
             pass_program,
+            made_new,
             pictures: spawn_pictures(scene),
             staged: None,
             trace: None,
@@ -1835,14 +1840,7 @@ impl ScenePlayer {
                 owes_target: false,
             });
         }
-        let precision = if pass.full_precision {
-            FloatPrecision::Full
-        } else {
-            self.options.float_precision
-        };
-        let format = self
-            .caps
-            .pass_format(pass.float, precision, pass.filter == Filter::Nearest);
+        let format = target_format(&self.def, index, &self.caps, self.options.float_precision);
         let sampling = sampling_for(pass.wrap, pass.filter);
         // A pass whose program samples its own target reads what it is
         // writing, which GL leaves undefined: NVIDIA returns the previous
@@ -2518,6 +2516,8 @@ pub struct PendingPlayer {
     assembly: Assembly,
     /// Build every pass target one texel in size ([`Self::probe_sizes`]).
     probe_sizes: bool,
+    /// A program of it was not in the cache.
+    made_new: bool,
     /// How long the driver has gone without finishing a program.
     silence: crate::silence::Silence,
 }
@@ -3168,6 +3168,7 @@ impl PendingPlayer {
                 user_code,
                 file,
                 pass,
+                target,
                 build,
                 ..
             } = waiting;
@@ -3186,9 +3187,11 @@ impl PendingPlayer {
                 user_code,
                 file,
                 pass,
+                target,
                 preread,
                 budget.is_some(),
             )?;
+            self.made_new |= handed.new();
             self.started.insert(at, handed);
             if let Some(budget) = budget
                 && watch.ms() >= budget.as_secs_f64() * 1000.0
@@ -3236,6 +3239,13 @@ impl PendingPlayer {
         Ok(!self.has_waiting())
     }
 
+    /// Whether one of its programs was not in the cache and is made by this
+    /// build, so the driver may still have it to finish at its first draw
+    /// (D1178). Known once [`Self::resolve`] has said `true`.
+    pub fn made_new(&self) -> bool {
+        self.made_new
+    }
+
     /// Makes every pass target one texel, in its real format, filter and
     /// buffering, for a scene prepared behind a show and parked (D1119): the
     /// driver specialises a program by those, a big allocation behind a
@@ -3271,9 +3281,16 @@ struct Started {
     /// The file it came from.
     file: String,
     pass: usize,
+    /// The format of the target it draws into.
+    target: Format,
 }
 
 impl Started {
+    /// Whether it is being made, not found in the cache.
+    fn new(&self) -> bool {
+        !matches!(self.build, Build::Cached(_) | Build::Waiting(_))
+    }
+
     /// Whether finishing it will not wait.
     fn finished(&self, gl: &Gl) -> bool {
         let withheld = matches!(self.build, Build::Driver { .. }) && gl.withholds(&self.source);
@@ -3337,6 +3354,22 @@ impl Build {
     }
 }
 
+/// The format pass `index` draws into: the final pass's frame is 8-bit, the
+/// others' what the pass and the driver allow.
+fn target_format(def: &SceneDef, index: usize, caps: &Caps, float: FloatPrecision) -> Format {
+    match def.passes.get(index).filter(|_| index != def.final_pass()) {
+        Some(pass) => {
+            let precision = if pass.full_precision {
+                FloatPrecision::Full
+            } else {
+                float
+            };
+            caps.pass_format(pass.float, precision, pass.filter == Filter::Nearest)
+        }
+        None => Format::Rgba8,
+    }
+}
+
 /// Hands one pass program to the driver: its fragment shader is compiled
 /// and linked with `vertex`, and nothing waits for either (D555).
 #[expect(
@@ -3351,6 +3384,7 @@ fn start_program(
     user_code: String,
     file: String,
     pass: usize,
+    target: Format,
     preread: Option<crate::progcache::Preread>,
     defer_link: bool,
 ) -> Result<Started, PlayerError> {
@@ -3369,6 +3403,7 @@ fn start_program(
                 user_code,
                 file,
                 pass,
+                target,
             });
         }
         CacheLookup::Miss(key) => Some(key),
@@ -3396,7 +3431,7 @@ fn start_program(
         // cache key there is nowhere for the helper to put the binary.
         None => match &store_key {
             Some(key) => Build::Helper {
-                ticket: gl.submit_link(key, vertex_source, &source),
+                ticket: gl.submit_link(key, vertex_source, &source, target),
                 key: key.clone(),
                 vertex_source: Rc::from(vertex_source),
                 background: gl.linking_in_background(),
@@ -3415,6 +3450,7 @@ fn start_program(
         user_code,
         file,
         pass,
+        target,
     })
 }
 
@@ -3434,6 +3470,7 @@ fn finish_program(
         user_code,
         file,
         pass,
+        target: _,
     } = started;
     let failed = |failure: LinkFailure| match failure {
         LinkFailure::Fragment(log) => PlayerError::Program {

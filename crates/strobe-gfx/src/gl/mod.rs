@@ -151,6 +151,8 @@ pub struct Gl {
     /// Whether the helper decides where binaries come from on this driver:
     /// a binary this presenting context made is not stored (D996).
     helper_mode: Rc<Cell<bool>>,
+    /// The helper is only given the library's preparation (D1178).
+    helper_for_library: Rc<Cell<bool>>,
     /// Whether programs submitted from now on are the library's preparation
     /// rather than a scene somebody asked for.
     background_links: Rc<Cell<bool>>,
@@ -343,6 +345,21 @@ pub enum LinkFailure {
     Vertex(String),
     /// Both compiled, and the link failed.
     Link(String),
+}
+
+/// When a driver finishes a program, and who finds the result (D1178).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstDraw {
+    /// At the link, on the calling thread: the T480's native driver.
+    Ready,
+    /// At the first draw into a target, or on a thread of its own after the
+    /// link, and every process finds what another finished: ANGLE.
+    Shared,
+    /// At the first draw into a target. A process reads what others finished
+    /// once, as it starts: the RX 580's native driver. Assumed of every
+    /// native driver that compiles in the background, since being wrong
+    /// costs only the library's preparation some patience.
+    OwnProcess,
 }
 
 /// A texture's storage format.
@@ -583,6 +600,7 @@ impl Gl {
             links: Rc::new(Cell::new(0)),
             helper: Rc::new(RefCell::new(None)),
             helper_mode: Rc::new(Cell::new(false)),
+            helper_for_library: Rc::new(Cell::new(false)),
             background_links: Rc::new(Cell::new(false)),
             _thread: PhantomData,
         };
@@ -700,8 +718,12 @@ impl Gl {
             .is_some_and(|helper| helper.available())
     }
 
-    /// Whether a link helper is attached and the cache it stores into is on.
+    /// Whether a link helper is attached for the programs submitted now, and
+    /// the cache it stores into is on.
     pub fn has_link_helper(&self) -> bool {
+        if self.helper_for_library.get() && !self.background_links.get() {
+            return false;
+        }
         self.helper
             .borrow()
             .as_ref()
@@ -715,6 +737,24 @@ impl Gl {
     /// helper path applies, whether or not the helper is running.
     pub fn set_helper_mode(&self, on: bool) {
         self.helper_mode.set(on);
+    }
+
+    /// What this driver does with a program at its first draw, as far as a
+    /// link helper can know it (D1178).
+    pub fn first_draw(&self) -> FirstDraw {
+        match (self.parallel, self.is_embedded()) {
+            (false, _) => FirstDraw::Ready,
+            (true, true) => FirstDraw::Shared,
+            (true, false) => FirstDraw::OwnProcess,
+        }
+    }
+
+    /// Gives the helper only the library's preparation, and builds what
+    /// somebody asked for here, in the driver's own background: for a driver
+    /// whose finished programs a running process does not find
+    /// ([`FirstDraw::OwnProcess`]), the helper would only add its time.
+    pub fn helper_for_library_only(&self, only: bool) {
+        self.helper_for_library.set(only);
     }
 
     /// Marks the programs submitted from now on as the library's
@@ -734,7 +774,8 @@ impl Gl {
     /// Queues a link for the helper: the program for `vertex` and `fragment`
     /// under cache key `key`. A ticket that is lost at once when there is no
     /// helper.
-    pub fn submit_link(&self, key: &str, vertex: &str, fragment: &str) -> Ticket {
+    /// `target` is the format of what the program will draw into.
+    pub fn submit_link(&self, key: &str, vertex: &str, fragment: &str, target: Format) -> Ticket {
         let helper = self.helper.borrow().clone();
         match helper {
             Some(helper) => helper.submit(Request {
@@ -742,6 +783,10 @@ impl Gl {
                 vertex: vertex.to_string(),
                 fragment: fragment.to_string(),
                 background: self.background_links.get(),
+                // A driver that links on the calling thread finishes the
+                // program there, and D996 found that drawing with one in
+                // the helper has its own dangers on it.
+                first_draw: (self.first_draw() != FirstDraw::Ready).then_some(target),
                 cache: self.cache.borrow().clone(),
             }),
             None => Ticket::lost(),
@@ -766,15 +811,29 @@ impl Gl {
     /// cache. Blocks until the driver is done. `Err` says why nothing was
     /// stored (a compile or link error, no binary, no cache); the caller
     /// answers the request as failed.
-    pub fn link_for_cache(&self, key: &str, vertex: &str, fragment: &str) -> Result<(), String> {
+    ///
+    /// With `first_draw` the program first draws into a target of that
+    /// format, under a scissor box with no pixel in it (D1178). A driver may
+    /// put off finishing a program until it knows what it draws into, up to
+    /// 1.4 s on an RX 580, and it keeps the result where every process finds
+    /// it: made here, the show's own first draw does not wait for it. No
+    /// fragment is shaded, so a shader that would never end without its
+    /// uniforms cannot hang the GPU, as a one-pixel draw once did (D996).
+    pub fn link_for_cache(
+        &self,
+        key: &str,
+        vertex: &str,
+        fragment: &str,
+        first_draw: Option<Format>,
+    ) -> Result<(), String> {
         if self.cache.borrow().is_none() {
             return Err("the program cache is off".to_string());
         }
-        let vertex = self.compile(Stage::Vertex, vertex)?;
-        let fragment = self.compile(Stage::Fragment, fragment)?;
-        let program = self.start_link(&vertex, &fragment)?;
+        let vertex_stage = self.compile(Stage::Vertex, vertex)?;
+        let fragment_stage = self.compile(Stage::Fragment, fragment)?;
+        let program = self.start_link(&vertex_stage, &fragment_stage)?;
         let program = self
-            .finish_link(program, &vertex, &fragment)
+            .finish_link(program, &vertex_stage, &fragment_stage)
             .map_err(|failure| format!("{failure:?}"))?;
         let Some(binary) = self.fetch_program_binary(program.raw) else {
             return Err("the driver gave no program binary".to_string());
@@ -788,11 +847,23 @@ impl Gl {
                 },
             )
         });
-        if stored {
-            Ok(())
-        } else {
-            Err("the cache would not take the binary".to_string())
+        if !stored {
+            return Err("the cache would not take the binary".to_string());
         }
+        // With the program loaded back from what was stored, as the show will
+        // load it: the RX 580's driver keeps what it finished apart for a
+        // program linked from source and for the same one loaded from a
+        // binary, and a draw with the first left the second to be finished
+        // again.
+        if let Some(format) = first_draw
+            && let CacheLookup::Hit(loaded) = self.cached_program(vertex, fragment)
+            && let Err(why) = self.draw_nothing_with(&loaded, format)
+        {
+            // The program is stored all the same; its first draw is the
+            // show's then.
+            log::warn!("no first draw made for {key}: {why}");
+        }
+        Ok(())
     }
 
     /// How many driver state queries this context has made (all clones
@@ -1061,6 +1132,27 @@ impl Gl {
             self.raw.enable(glow::SCISSOR_TEST);
             self.raw.scissor(0, 0, 1, 1);
         }
+    }
+
+    /// Draws with `program` into a new target of `format` with every pixel
+    /// scissored away, and waits until the driver is done with it. For the
+    /// link helper, which has nothing on a screen to hold up.
+    fn draw_nothing_with(&self, program: &Program, format: Format) -> Result<(), String> {
+        const SIDE: i32 = 8;
+        let target = self.texture_2d(SIDE, SIDE, format, Sampling::LINEAR_CLAMP, None)?;
+        let fbo = self.framebuffer(&target)?;
+        let vao = self.vertex_array()?;
+        self.plain_state();
+        self.scissor_to([0, 0, 0, 0]);
+        self.bind_vertex_array(&vao);
+        self.bind_framebuffer(Some(&fbo));
+        self.viewport(SIDE, SIDE);
+        self.use_program(program);
+        self.draw_fullscreen_triangle();
+        self.finish();
+        self.bind_framebuffer(None);
+        self.plain_state();
+        Ok(())
     }
 
     /// Limits every draw from now on to the box `[x, y, width, height]`, until
