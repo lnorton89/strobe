@@ -1376,6 +1376,11 @@ here.
 - [ ] A minimised output keeps the show running (D1176), on the T480: windowed
   and fullscreen, minimised by its button, Win+D, Alt+Tab and an elevation
   prompt, with cues changing on time and the picture back on restoring.
+- [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
+  native, output hidden and shown, the first loss names both scenes and sets
+  nobody aside, the second sets aside the one that hangs, and its healthy
+  partners never are (`hardware/T480.md`). Its Diagnostics card has been seen on
+  the RX 580 only.
 
 ## P1: merged after the review, #363 to #410
 
