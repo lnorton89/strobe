@@ -533,6 +533,8 @@ pub struct Show {
     /// it is kept a while so a stray Next on the last cue can be taken
     /// back, and a restart in that time still resumes there (P-14).
     end_grace: EndGrace,
+    /// Scenes that are cut between and not mixed (D1175).
+    apart: Vec<(String, String)>,
     notice: Option<Notice>,
 }
 
@@ -615,6 +617,7 @@ impl Show {
             on_demand: Vec::new(),
             ended_noted: false,
             end_grace: EndGrace::default(),
+            apart: Vec::new(),
             notice: None,
         };
         show.rebuild_tables(library, None);
@@ -848,6 +851,19 @@ impl Show {
     /// Takes the pending message for the operator.
     pub fn take_notice(&mut self) -> Option<Notice> {
         self.notice.take()
+    }
+
+    /// The scene fading out, while one is: its name and its own clock. It is
+    /// on the GPU as much as the live one (D1175).
+    pub fn fading_out(&self) -> Option<(&str, f32)> {
+        self.outgoing
+            .as_ref()
+            .map(|out| (out.session.name.as_str(), out.session.time()))
+    }
+
+    /// Cuts between these pairs of scenes instead of mixing them (D1175).
+    pub fn keep_apart(&mut self, pairs: &[(String, String)]) {
+        self.apart = pairs.to_vec();
     }
 
     /// The name of cue `index`'s scene.
@@ -1954,7 +1970,22 @@ impl Show {
         let previous = env.active.replace(session);
         let previous_scene = self.active_scene.replace(scene);
         if let (Some(session), Some(scene)) = (previous, previous_scene) {
-            self.outgoing = Some(Outgoing { scene, session });
+            let apart = env.active.as_ref().is_some_and(|live| {
+                self.apart.iter().any(|(a, b)| {
+                    (*a == live.name && *b == session.name)
+                        || (*b == live.name && *a == session.name)
+                })
+            });
+            if apart {
+                log::info!(
+                    "playlist: a cut from {} instead of a fade: the graphics context was lost \
+                     twice with both on the output (D1175)",
+                    session.name
+                );
+                self.park(scene, session);
+            } else {
+                self.outgoing = Some(Outgoing { scene, session });
+            }
         }
     }
 

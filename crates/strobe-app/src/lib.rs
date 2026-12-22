@@ -96,6 +96,7 @@ pub mod live;
 pub mod localtime;
 pub mod motion;
 pub mod mouse;
+pub mod onair;
 mod output;
 pub mod output_monitor;
 pub mod pacing;

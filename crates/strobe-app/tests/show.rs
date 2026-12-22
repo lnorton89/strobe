@@ -484,6 +484,49 @@ fn saving_the_file_unchanged_mid_crossfade_leaves_the_crossfade_alone() -> Resul
     Ok(())
 }
 
+#[test]
+fn scenes_kept_apart_are_cut_between_and_others_still_fade() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = TempLibrary::new("kept-apart")?;
+    for (pair, fades) in [(("green", "red"), false), (("blue", "red"), true)] {
+        let mut rig = Rig::new(&headless)?;
+        let mut playlist = Playlist::new("apart");
+        let mut section = Section::new("all");
+        for scene in ["red", "green"] {
+            section
+                .cues
+                .push(cue_of(scene, 2.0, TransitionSpec::crossfade(1.0)));
+        }
+        playlist.sections.push(section);
+        let mut show = Show::new(None, playlist, &library.library, None, None);
+        show.keep_apart(&[(pair.0.to_string(), pair.1.to_string())]);
+        rig.load(&mut show)?;
+        // 2.3 s: 0.3 s into the crossfade from red to green.
+        for _ in 0..138 {
+            rig.frame(&mut show);
+        }
+        assert_eq!(
+            show.clock().current(),
+            Some(1),
+            "{pair:?}: the clock goes on as it would have"
+        );
+        assert_eq!(show.composited(), fades, "{pair:?}: a fade or a cut");
+        assert_eq!(
+            show.fading_out().map(|(name, _)| name),
+            fades.then_some("red"),
+            "{pair:?}: the old scene is drawn only while it fades"
+        );
+        if !fades {
+            let px = rig.centre_of_output(&show)?;
+            assert!(is_colour(px, [0, 255, 0]), "green alone at once: {px:?}");
+        }
+        show.finish();
+    }
+    Ok(())
+}
+
 /// One scene, `tint`, whose red channel is its `amount` control, with a
 /// `default` preset (0.5) and a `full` preset (1.0).
 fn preset_library(tag: &str) -> Result<TempLibrary> {
