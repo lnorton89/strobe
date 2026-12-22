@@ -100,6 +100,7 @@ pub mod mouse;
 pub mod onair;
 mod output;
 pub mod output_monitor;
+pub mod outwindow;
 pub mod pacing;
 pub mod palette;
 pub mod perf;

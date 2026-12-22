@@ -330,8 +330,9 @@ Everything below runs on the event-loop thread, in this order; worker
 threads only ever hand values *to* it.
 
 ```
-0. window size (zero: a minimised output holds its frame; with VR on, the
-   headset still gets one); fault check (STROBE_FAULT), then make_current on
+0. window size (the last real one while the output is minimised, which
+   otherwise runs as a hidden output does, D1176);
+   fault check (STROBE_FAULT), then make_current on
    the output surface (shown) or the control surface (hidden); a failure skips
    the frame and goes to the recovery policy (see "Context loss"). Hidden
    only: poll the timer ring and stop here if it is full
