@@ -57,6 +57,9 @@ pub enum Start {
     },
     /// The anchored show already finished for today.
     Finished,
+    /// The cue that was playing is gone and nothing comes after it, in a
+    /// playlist that plays once: it is over (D1165).
+    Ended,
 }
 
 /// Applies the order above to `clock`. `resume` is the saved point, if one
@@ -77,11 +80,14 @@ pub fn plan(
     // A show that was playing a moment ago is where it is, not where its
     // schedule puts it: Next, +30 s, a hold and beat-counted cues all take it
     // away from the plan, and an edit is not a reason to cut back (D1141).
-    if let Some(point) = resume.filter(|_| lenient)
-        && clock.restore_lenient(point).is_ok()
-    {
-        return Start::Resumed {
-            offset: point.offset,
+    if let Some(point) = resume.filter(|_| lenient) {
+        return match clock.restore_lenient(point) {
+            Ok(()) => Start::Resumed {
+                offset: point.offset,
+            },
+            // Not the start of the show: what comes after its last cue.
+            Err(_) if clock.go_past(point) => Start::Resumed { offset: 0.0 },
+            Err(_) => Start::Ended,
         };
     }
     if let Some(placement) = clock.sync_to_wall_clock(now_seconds_of_day) {
@@ -99,18 +105,13 @@ pub fn plan(
         // Left by another playlist, which may well have this scene too: this
         // one is not resumed, it is opened (D1142).
         Some(point)
-            if !lenient
-                && point.identity != clock.timeline().identity()
+            if point.identity != clock.timeline().identity()
                 && point.file.is_some()
                 && point.file != file =>
         {
             Start::Fresh
         }
-        Some(point) => match if lenient {
-            clock.restore_lenient(point)
-        } else {
-            clock.restore_following(point)
-        } {
+        Some(point) => match clock.restore_following(point) {
             Ok(()) => Start::Resumed {
                 offset: point.offset,
             },
@@ -268,6 +269,30 @@ mod tests {
             Start::WaitingForAnchor { seconds: 60.0 },
             "with nothing playing the schedule still decides"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_last_cue_deleted_while_it_plays_does_not_start_the_show_again() -> Result<()> {
+        let mut c = clock(false, false)?;
+        let gone = ResumePoint {
+            section: 0,
+            cue: 3,
+            offset: 4.0,
+            ..ResumePoint::default()
+        };
+        assert_eq!(
+            plan(&mut c, Some(&gone), NINE, true, None),
+            Start::Ended,
+            "it plays once and that was the end"
+        );
+        let mut looping = clock(false, true)?;
+        assert_eq!(
+            plan(&mut looping, Some(&gone), NINE, true, None),
+            Start::Resumed { offset: 0.0 },
+            "a loop goes round, and nothing is said to be refused"
+        );
+        assert_eq!(looping.current(), Some(0), "to its first cue");
         Ok(())
     }
 

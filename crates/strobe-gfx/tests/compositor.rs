@@ -478,3 +478,38 @@ fn a_staged_scene_mixes_at_half_before_and_after_it_takes_the_live_size() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn a_custom_transition_nobody_wants_any_more_gives_its_place_to_the_next() -> Result<()> {
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let mut compositor = Compositor::new(gl, &caps, SIZE)?;
+        let source = |n: usize| {
+            format!("vec4 transition(vec2 uv) {{ return getToColor(uv) * {n}.0 / {n}.0; }}")
+        };
+        // Nobody leases this one: it stays.
+        let kept = compositor.add_custom(&source(1))?;
+        let mut lease = None;
+        for night in 2..8 {
+            let handle = compositor.add_custom(&source(night))?;
+            assert_ne!(handle, kept, "{api:?}: the unleased one is not replaced");
+            // The playlist before it is closed when this one takes over.
+            lease = compositor.lease(handle);
+            assert!(lease.is_some(), "{api:?}: a new transition can be leased");
+        }
+        assert!(
+            compositor.custom_count() <= 3,
+            "{api:?}: six playlists leave {} transitions",
+            compositor.custom_count()
+        );
+        drop(lease);
+        if let Some(code) = gl.error() {
+            return Err(anyhow!("{api:?}: GL error 0x{code:x}"));
+        }
+    }
+    Ok(())
+}

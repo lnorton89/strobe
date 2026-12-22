@@ -2752,3 +2752,257 @@ fn deleting_a_cue_does_not_draw_another_length_for_the_random_cue_playing() -> R
     show.finish();
     Ok(())
 }
+
+#[test]
+fn an_anchored_show_that_slept_is_back_on_schedule_and_another_carries_on() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    // Twenty minutes with the lid closed, seen by the app as one long frame.
+    const SLEPT: f32 = 1200.0;
+    for (anchored, held) in [(true, false), (true, true), (false, false)] {
+        let mut rig = Rig::new(&headless)?;
+        let library = TempLibrary::new("slept")?;
+        let mut playlist = Playlist::new("tonight");
+        if anchored {
+            playlist.anchor = strobe_playlist::WallClockAnchor::from_hm(22, 0);
+        }
+        let mut section = Section::new("all");
+        for scene in ["red", "green", "blue"] {
+            section
+                .cues
+                .push(cue_of(scene, 900.0, TransitionSpec::cut()));
+        }
+        playlist.sections.push(section);
+        let mut show = Show::new(None, playlist, &library.library, None, None);
+        rig.seconds_of_day = 22.0 * 3600.0;
+        rig.load(&mut show)?;
+        for _ in 0..30 {
+            rig.frame(&mut show);
+        }
+        if held {
+            show.command(Command::Hold);
+        }
+        rig.seconds_of_day += SLEPT;
+        show.note_gap(SLEPT);
+        let _ = show.frame(&mut rig.env(), DT, SLEPT);
+        let (cue, elapsed) = (show.clock().current(), show.clock().elapsed());
+        if anchored && !held {
+            assert_eq!(cue, Some(1), "22:20 is the second quarter of an hour");
+            assert!((elapsed - 300.0).abs() < 2.0, "five minutes in: {elapsed}");
+        } else {
+            assert_eq!(cue, Some(0), "anchored {anchored}, held {held}: it stays");
+            assert!(elapsed < 3.0, "where it was: {elapsed}");
+        }
+        show.finish();
+    }
+    Ok(())
+}
+
+#[test]
+fn a_context_lost_over_a_sleep_does_not_leave_an_anchored_show_behind() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let library = TempLibrary::new("slept-loss")?;
+    let mut playlist = Playlist::new("tonight");
+    playlist.anchor = strobe_playlist::WallClockAnchor::from_hm(22, 0);
+    let mut section = Section::new("all");
+    for scene in ["red", "green"] {
+        section
+            .cues
+            .push(cue_of(scene, 900.0, TransitionSpec::cut()));
+    }
+    playlist.sections.push(section);
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.seconds_of_day = 22.0 * 3600.0;
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    let (source, playlist, point) = show.reload_spec();
+    drop(show);
+    rig.active = None;
+    let mut again = Show::new(source, playlist, &library.library, point, None);
+    again.carry_on();
+    rig.seconds_of_day += 1200.0;
+    // The first frame after the wake comes while it still compiles.
+    again.note_gap(1200.0);
+    rig.load(&mut again)?;
+    rig.frame(&mut again);
+    assert_eq!(again.clock().current(), Some(1), "on the scheduled cue");
+    again.finish();
+    Ok(())
+}
+
+#[test]
+fn losing_the_last_cues_scene_to_the_gpu_leaves_the_cue_before_it_up() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    const FATAL: &str = "last-cue-fatal-test";
+    let mut rig = Rig::new(&headless)?;
+    let library = library_of(
+        "last-fatal",
+        &[
+            ("red", "{}", RED_SHADER),
+            ("green", "{}", GREEN_SHADER),
+            (FATAL, "{}", RED_SHADER),
+        ],
+    )?;
+    let mut playlist = Playlist::new("once");
+    let mut section = Section::new("all");
+    for scene in ["red", "green", FATAL] {
+        section
+            .cues
+            .push(cue_of(scene, 30.0, TransitionSpec::cut()));
+    }
+    playlist.sections.push(section);
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    show.command(Command::JumpTo(2));
+    rig.frame(&mut show);
+    // It takes the context down and is set aside.
+    let (source, playlist, point) = show.reload_spec();
+    drop(show);
+    rig.active = None;
+    strobe_diag::restart::quarantine_while_playing(FATAL);
+    let mut again = Show::new(source, playlist, &library.library, point, None);
+    again.carry_on();
+    rig.load(&mut again)?;
+    for _ in 0..5 {
+        rig.frame(&mut again);
+    }
+    let centre = live_centre(&rig)?;
+    assert!(
+        centre[1] > 250,
+        "green, not the first cue's red: {centre:?}"
+    );
+    assert!(again.ended(), "and the show is over");
+    again.finish();
+    Ok(())
+}
+
+#[test]
+fn a_scene_and_a_transition_mended_since_are_tried_again_on_an_edit() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let library = TempLibrary::new("mended")?;
+    let wipe = library.root.join("wipe.glsl");
+    std::fs::write(&wipe, "vec4 transition(vec2 uv) { return nonsense; }")?;
+    let mut playlist = Playlist::new("mended");
+    let mut section = Section::new("all");
+    section
+        .cues
+        .push(cue_of("red", 30.0, TransitionSpec::cut()));
+    section.cues.push(cue_of(
+        "broken",
+        30.0,
+        TransitionSpec {
+            kind: strobe_playlist::TransitionKind::Shader(wipe.clone()),
+            duration: DurationSpec::Seconds(1.0),
+        },
+    ));
+    playlist.sections.push(section);
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.load(&mut show)?;
+    rig.frame(&mut show);
+    assert!(show.cue_failure(1).is_some(), "broken");
+    let before = rig.compositor.custom_count();
+
+    // An edit with nothing mended compiles neither again.
+    let compiles = rig.gl.shader_compiles();
+    let edited = with_cue(&show, "red");
+    show.replace_playlist(edited, &library.library);
+    rig.load(&mut show)?;
+    assert_eq!(
+        rig.gl.shader_compiles(),
+        compiles,
+        "nothing changed on disk"
+    );
+
+    let main = library.root.join("broken.synScene").join("main.glsl");
+    std::fs::write(&main, format!("{GREEN_SHADER}\n// mended"))?;
+    std::fs::write(
+        &wipe,
+        "vec4 transition(vec2 uv) { return mix(getFromColor(uv), getToColor(uv), progress); }",
+    )?;
+    let edited = with_cue(&show, "red");
+    show.replace_playlist(edited, &library.library);
+    rig.load(&mut show)?;
+    assert_eq!(show.cue_failure(1), None, "the mended scene plays");
+    assert_eq!(
+        rig.compositor.custom_count(),
+        before + 1,
+        "and so does the mended transition"
+    );
+    show.command(Command::Next);
+    rig.frame(&mut show);
+    assert_eq!(show.clock().current(), Some(1), "its cue is not skipped");
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn compiles_between_two_frames_are_not_blamed_on_the_playing_scenes_script() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let (library, mut show) = playing("behind", &mut rig, &["red"])?;
+    let mut behind = Show::new(
+        None,
+        single_cue_playlist("next", "green"),
+        &library.library,
+        None,
+        None,
+    );
+    behind.hold_start();
+    rig.load(&mut behind)?;
+    rig.frame(&mut show);
+    assert_eq!(show.runtime_compiles(), 0, "those were the staged show's");
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn a_scene_read_for_another_backend_still_loads() -> Result<()> {
+    // A fail-over to ANGLE while a worker read the scene (D1165).
+    use strobe_app::session::{Prepare, SceneRead};
+    for (read_for, api) in [
+        (Api::DesktopCore33, Api::Gles30),
+        (Api::Gles30, Api::DesktopCore33),
+    ] {
+        let Some(dialect) =
+            context(read_for)?.map(|other| Caps::from_info(other.gl().info()).dialect)
+        else {
+            continue;
+        };
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let library = TempLibrary::new(&format!("failover-{api:?}"))?;
+        let dir = library.root.join("green.synScene");
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let read = SceneRead::read(
+            &dir,
+            true,
+            Some(Prepare {
+                dialect,
+                cache: None,
+            }),
+        )?;
+        let mut audio = AudioInput::new(false);
+        let loaded = Session::begin_read(gl, &caps, read, &dir, "green", SIZE, 0.0, &mut audio)
+            .and_then(|pending| pending.finish(gl, &caps));
+        assert!(
+            loaded.is_ok(),
+            "read for {read_for:?}, built on {api:?}: {:?}",
+            loaded.err().map(|e| e.to_string())
+        );
+    }
+    Ok(())
+}
