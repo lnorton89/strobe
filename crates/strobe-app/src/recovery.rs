@@ -513,8 +513,12 @@ impl Culprits {
     /// Notes that the context was lost while `scene` played. Returns
     /// whether `scene` is now quarantined: the driver said its own work was
     /// the cause ([`ResetStatus::Guilty`]), or it has lost the context
-    /// [`Self::LOSSES_BEFORE_QUARANTINE`] times.
+    /// [`Self::LOSSES_BEFORE_QUARANTINE`] times. A loss the driver called
+    /// innocent is another program's and is not counted (D1061, D1156).
     pub fn lost_while_playing(&mut self, scene: &str, status: Option<ResetStatus>) -> bool {
+        if status == Some(ResetStatus::Innocent) {
+            return self.quarantined(scene);
+        }
         let at = match self.lost.iter().position(|(name, _)| name == scene) {
             Some(at) => at,
             None => {
@@ -838,6 +842,10 @@ struct Finished {
     /// A fence was queued after its work: it stays a suspect until the GPU
     /// has finished that work and a healthy status was read after (D1116).
     fenced: bool,
+    /// A scene was drawing to the output when the fence was queued, so its
+    /// frames, which no fence follows, were in the queue before this work
+    /// (D1156).
+    behind_a_show: bool,
     /// The GPU finished the work before its fence.
     work_done: bool,
     /// When the fence was seen signalled, so a log can say how long the GPU
@@ -906,6 +914,7 @@ impl Preparing {
             frame,
             at: now,
             fenced: false,
+            behind_a_show: false,
             work_done: false,
             done_at: None,
         });
@@ -916,9 +925,12 @@ impl Preparing {
     /// healthy ([`Self::work_done`], [`Self::healthy`]), however long that
     /// takes and however few frames go by (D1116). Without one the window of
     /// [`IN_FLIGHT_FRAMES`] and [`IN_FLIGHT_TIME`] is the bound.
-    pub fn fenced(&mut self, scene: &str) {
+    /// `behind_a_show` is whether a scene was drawing to the output then: the
+    /// fence waits for that scene's frames too ([`Self::stuck`], D1156).
+    pub fn fenced(&mut self, scene: &str, behind_a_show: bool) {
         if let Some(f) = self.finished.iter_mut().find(|f| f.scene == scene) {
             f.fenced = true;
+            f.behind_a_show = behind_a_show;
         }
     }
 
@@ -1072,6 +1084,13 @@ impl Preparing {
     /// nothing, and the earlier ones that signalled are cleared (D1125).
     /// `None` when no fence is pending (nothing is known, or the GPU had
     /// finished everything), and for a scene that was never fenced.
+    ///
+    /// Nor when that scene was prepared behind a playing one: the playing
+    /// scene's frames went into the same queue before it and nothing fences
+    /// them, so a pending fence is as well explained by a hang in what the
+    /// audience is watching. Quarantining on it set healthy scenes aside, one
+    /// a loss, and let the one that hung be loaded again (D1156). The scene
+    /// is then one of the ordinary suspects.
     #[must_use]
     pub fn stuck(&self) -> Option<(Job, &str)> {
         if let Some((job, scene)) = &self.latched {
@@ -1080,6 +1099,7 @@ impl Preparing {
         self.finished
             .iter()
             .find(|f| f.fenced && !f.work_done)
+            .filter(|f| !f.behind_a_show)
             .map(|f| (f.job, f.scene.as_str()))
     }
 
@@ -1732,8 +1752,8 @@ mod tests {
     fn two_losses_for_one_scene_quarantine_it() {
         let mut culprits = Culprits::default();
         assert!(
-            !culprits.lost_while_playing("aurora", Some(ResetStatus::Innocent)),
-            "one innocent reset is the GPU's, not the scene's"
+            !culprits.lost_while_playing("aurora", Some(ResetStatus::Unknown)),
+            "one loss may be the GPU's and not the scene's"
         );
         assert!(
             !culprits.lost_while_playing("glow", Some(ResetStatus::Unknown)),
@@ -2187,7 +2207,7 @@ mod tests {
         for scene in ["04", "01", "05"] {
             preparing.begin(Job::Playlist, scene);
             preparing.end(Job::Playlist, scene, 1, at(0, base));
-            preparing.fenced(scene);
+            preparing.fenced(scene, false);
         }
         let mut unsettled = Culprits::default();
         let before = preparing.suspects(2, at(5, base));
@@ -2230,7 +2250,7 @@ mod tests {
         for scene in ["04", "01", "05"] {
             preparing.begin(Job::Playlist, scene);
             preparing.end(Job::Playlist, scene, 1, at(0, base));
-            preparing.fenced(scene);
+            preparing.fenced(scene, false);
         }
         assert_eq!(
             preparing.stuck(),
@@ -2279,6 +2299,55 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_prepared_behind_a_playing_one_is_not_the_stuck_one() {
+        // A cue hangs the GPU while the next cue's scene, a healthy one, is
+        // primed behind it: the prime's fence waits for the cue's frames.
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Load, "next");
+        preparing.end(Job::Load, "next", 900, at(0, base));
+        preparing.fenced("next", true);
+        assert_eq!(
+            preparing.stuck(),
+            None,
+            "the pending fence does not say whose work it waits for"
+        );
+        assert_eq!(preparing.latch_stuck(), None, "so nothing is latched");
+        // The ordinary rule: the scene in preparation is put off once, and
+        // the cue that was playing has a loss of its own.
+        let mut culprits = Culprits::default();
+        let unknown = Some(ResetStatus::Unknown);
+        let (suspects, began) =
+            preparing.suspects_while_playing(901, at(1, base), Some(("playing", 100)));
+        assert!(began, "the cue had begun");
+        let blame = culprits.blame_among(&suspects, Some("playing"), true, unknown);
+        assert!(
+            matches!(&blame, Blame::Prepared { scene, quarantined: false, .. } if scene == "next"),
+            "a healthy scene is not set aside at the first loss: {blame:?}"
+        );
+        assert!(!culprits.lost_while_playing("playing", unknown), "one loss");
+        assert!(
+            culprits.lost_while_playing("playing", unknown),
+            "and the second sets the cue that hung aside"
+        );
+        assert!(!culprits.quarantined("next"), "not the scene behind it");
+    }
+
+    #[test]
+    fn another_programs_resets_are_not_counted_against_the_playing_cue() {
+        // The app counts a loss against the playing cue even while another
+        // scene is a suspect; an innocent one is nobody's.
+        let mut culprits = Culprits::default();
+        for _ in 0..3 {
+            assert!(
+                !culprits.lost_while_playing("cue", Some(ResetStatus::Innocent)),
+                "the driver said it was another program"
+            );
+        }
+        assert!(!culprits.quarantined("cue"), "and it still plays");
+    }
+
+    #[test]
     fn a_stuck_verdict_survives_fences_that_read_signalled_after_the_reset() {
         // The T480 (D1125): the hold saw 04's fence pending and said so; then
         // the TDR came, and a poll before the status read found every fence
@@ -2288,7 +2357,7 @@ mod tests {
         for scene in ["04", "01", "05"] {
             preparing.begin(Job::Playlist, scene);
             preparing.end(Job::Playlist, scene, 1, at(0, base));
-            preparing.fenced(scene);
+            preparing.fenced(scene, false);
         }
         assert_eq!(
             preparing.latch_stuck(),
@@ -2310,7 +2379,7 @@ mod tests {
         let mut unlatched = Preparing::default();
         unlatched.begin(Job::Playlist, "04");
         unlatched.end(Job::Playlist, "04", 1, at(0, base));
-        unlatched.fenced("04");
+        unlatched.fenced("04", false);
         unlatched.work_done("04");
         assert_eq!(unlatched.stuck(), None, "no latch, nothing stuck");
         // A healthy read after the scene's fence signalled lets it go; a
@@ -2333,7 +2402,7 @@ mod tests {
         let mut preparing = Preparing::default();
         preparing.begin(Job::Playlist, "04");
         preparing.end(Job::Playlist, "04", 12, at(0, base));
-        preparing.fenced("04");
+        preparing.fenced("04", false);
         assert_eq!(
             preparing.stuck(),
             Some((Job::Playlist, "04")),
@@ -2402,7 +2471,7 @@ mod tests {
         let mut preparing = Preparing::default();
         preparing.begin(Job::Playlist, "04");
         preparing.end(Job::Playlist, "04", 20, at(0, base));
-        preparing.fenced("04");
+        preparing.fenced("04", false);
         let (suspects, _) = preparing.suspects_while_playing(21, at(5, base), Some(("04", 5)));
         assert_eq!(suspects.len(), 1, "prepared after it began: {suspects:?}");
         let (none, began) = preparing.suspects_while_playing(21, at(5, base), None);
@@ -2416,7 +2485,7 @@ mod tests {
         for scene in ["04", "05"] {
             preparing.begin(Job::Playlist, scene);
             preparing.end(Job::Playlist, scene, 1, at(0, base));
-            preparing.fenced(scene);
+            preparing.fenced(scene, false);
         }
         preparing.work_done("04");
         preparing.healthy();
@@ -2439,7 +2508,7 @@ mod tests {
         for scene in ["03", "05"] {
             preparing.begin(Job::Playlist, scene);
             preparing.end(Job::Playlist, scene, 1, at(0, base));
-            preparing.fenced(scene);
+            preparing.fenced(scene, false);
         }
         preparing.work_done("03");
         let cleared = preparing.healthy();
@@ -2461,7 +2530,7 @@ mod tests {
         let mut preparing = Preparing::default();
         preparing.begin(Job::Playlist, "03");
         preparing.end(Job::Playlist, "03", 1, at(0, base));
-        preparing.fenced("03");
+        preparing.fenced("03", false);
         // The status reads "no error" while the fence is still pending.
         preparing.healthy();
         let later = at(0, base) + IN_FLIGHT_TIME * 3;
@@ -2478,7 +2547,7 @@ mod tests {
         let mut preparing = Preparing::default();
         preparing.begin(Job::Playlist, "03");
         preparing.end(Job::Playlist, "03", 1, at(0, base));
-        preparing.fenced("03");
+        preparing.fenced("03", false);
         preparing.work_done("03");
         assert_eq!(
             names(&preparing.suspects(1, at(1, base))),
@@ -2518,7 +2587,7 @@ mod tests {
         let mut preparing = Preparing::default();
         preparing.begin(Job::Playlist, "03");
         preparing.end(Job::Playlist, "03", 1, at(0, base));
-        preparing.fenced("03");
+        preparing.fenced("03", false);
         preparing.healthy();
         // The reset arrives seconds later, with no frames in between.
         let later = at(0, base) + IN_FLIGHT_TIME * 2;
@@ -2543,7 +2612,7 @@ mod tests {
         for scene in ["03", "05"] {
             preparing.begin(Job::Playlist, scene);
             preparing.end(Job::Playlist, scene, 10, at(0, base));
-            preparing.fenced(scene);
+            preparing.fenced(scene, false);
             preparing.work_done(scene);
             preparing.healthy();
         }
@@ -2555,7 +2624,7 @@ mod tests {
             "what was read healthy is not a suspect any more"
         );
         preparing.begin(Job::Playlist, "07");
-        preparing.fenced("06");
+        preparing.fenced("06", false);
         preparing.work_done("06");
         preparing.healthy();
         assert_eq!(
