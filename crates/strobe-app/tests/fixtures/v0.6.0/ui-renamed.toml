@@ -1,0 +1,86 @@
+collapsed_groups = []
+custom_title_bar = true
+density = "comfortable"
+last_scene = ""
+order = [
+    "inspector",
+    "browser",
+]
+recent_playlists = []
+side_tab = ""
+theme = "strobe"
+version = 3
+
+[browser]
+cards = ""
+descending = false
+favourites = []
+filter = "all"
+query = ""
+sort = ""
+
+[drop_folder]
+enabled = false
+folder = ""
+
+[layouts]
+
+[panes.browser]
+open = true
+width = 280.0
+
+[panes.controls]
+open = false
+width = 460.0
+
+[panes.diagnostics]
+open = false
+width = 440.0
+
+[panes.editor]
+open = false
+width = 460.0
+
+[panes.import]
+open = false
+width = 280.0
+
+[panes.inspector]
+open = true
+width = 0.0
+
+[panes.map]
+open = false
+width = 440.0
+
+[panes.playlist]
+open = false
+width = 380.0
+
+[panes.settings]
+open = false
+width = 380.0
+
+[prerender]
+enabled = true
+
+[remote]
+controller_id = ""
+trust_file = ""
+use_trust = false
+
+[scene_folders]
+folders = ["user-scenes"]
+
+[sharing]
+ndi = false
+ndi_fps = 0
+ndi_groups = ""
+ndi_name = "Booth"
+spout = true
+spout_clean = false
+spout_clean_name = "Strobe Clean"
+spout_name = "Strobe"
+
+[synesthesia]
+show = true

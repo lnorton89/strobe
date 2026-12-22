@@ -1,0 +1,28 @@
+name = "Office lobby"
+loop_mode = "loop"
+
+[defaults]
+duration = "3m"
+advance = "timer"
+transition = { kind = "crossfade", duration = "4s" }
+
+[shuffle]
+seed = 1337
+no_repeat_window = 10
+
+[[sections]]
+name = "Morning"
+defaults = { duration = "rand(2m, 4m)" }
+cues = [
+  { scene = "warm-tunnel" },
+  { scene = "voronoi-geode", preset = "slow", media = "loops/rain" },
+  { scene = "ink-drift", duration = "32 bars", transition = { kind = "cut" } },
+]
+
+[[sections]]
+name = "Afternoon"
+defaults = { duration = "90s", transition = { kind = "fade-through-black", duration = "2s" } }
+cues = [
+  { scene = "lattice", overrides = { speed = 0.6 } },
+  { scene = "ST-XsXXDn" },
+]
