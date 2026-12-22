@@ -25,10 +25,13 @@
 //! written and then synced to the disk, so that neither a kill nor a power
 //! cut loses it (D1171); the sync is the writer's wait, never the caller's.
 //! Lines mirrored to stderr go through a thread of their own: a pipe nobody
-//! reads blocks its writer for good, and used to stop the file with it. If the channel is full (the disk stalled) lines are counted
-//! and dropped, and the writer reports the count when it resumes, rather
-//! than stalling a frame. [`flush`] is the synchronous escape hatch the
-//! crash paths use: it asks the writer to flush and waits, with a timeout.
+//! reads blocks its writer for good, and used to stop the file with it. If
+//! the channel is full (the disk stalled) lines are counted and dropped, and
+//! the writer reports the count when it resumes, rather than stalling a frame.
+//! [`flush`] is the synchronous escape hatch: it asks the writer to flush the
+//! file and waits, with a timeout, then gives stderr time to print what it was
+//! sent for as long as it keeps printing. The native crash path's
+//! [`flush_for_crash`] waits for the file alone.
 //!
 //! A session file stops at [`MAX_FILE_BYTES`] (D380). Something that logs
 //! on every frame would otherwise fill the disk of an unattended machine
@@ -111,7 +114,7 @@ enum Message {
     Urgent(Arc<str>),
     /// A line for the file only, never mirrored to stderr.
     FileLine(Arc<str>),
-    /// Flush, then send the number back: it tells the crash flush's
+    /// Flush the file, then send the number back: it tells the crash flush's
     /// acknowledgement from one a timed-out flush left late.
     Flush(SyncSender<u64>, u64),
 }
@@ -121,8 +124,11 @@ enum Message {
 /// current one.
 const CRASH_ACKS: usize = 4;
 
-/// Asks the writer behind `sink` to flush and waits up to `timeout` for it.
-fn request_flush(sink: &SyncSender<Message>, timeout: Duration) -> bool {
+/// Asks the writer behind `sink` to flush the file and waits up to `timeout`
+/// for it, then for `stderr` to print what it was sent before that, for the
+/// rest of `timeout` and only while it is printing. Returns whether the file
+/// was flushed: a stuck stderr does not make that untrue.
+fn request_flush(sink: &SyncSender<Message>, stderr: Option<&Backlog>, timeout: Duration) -> bool {
     const RETRY: Duration = Duration::from_millis(2);
     let deadline = Instant::now() + timeout;
     let (ack_tx, ack_rx) = sync_channel(1);
@@ -142,9 +148,13 @@ fn request_flush(sink: &SyncSender<Message>, timeout: Duration) -> bool {
         }
     }
     match ack_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(_) => true,
-        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => false,
+        Ok(_) => {}
+        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return false,
     }
+    if let Some(stderr) = stderr {
+        stderr.wait(deadline);
+    }
+    true
 }
 
 /// The `log::Log` implementation. Use [`init`] to install the global one;
@@ -154,6 +164,8 @@ pub struct Logger {
     filter: Filter,
     ring: Mutex<VecDeque<Arc<str>>>,
     sink: Option<SyncSender<Message>>,
+    /// What stderr has still to print, when lines are mirrored to it.
+    stderr: Option<Arc<Backlog>>,
     dropped: Arc<AtomicU64>,
     /// Records ever pushed, so a reader can tell the ring changed.
     written: AtomicU64,
@@ -209,12 +221,12 @@ impl Logger {
         let path = opened.as_ref().map(|(_, path)| path.clone());
         let file = opened.map(|(file, _)| SessionFile::new(file, config.max_file_bytes));
 
-        let sink = if file.is_some() || config.stderr {
+        let (sink, stderr) = if file.is_some() || config.stderr {
             spawn_writer(file, config.stderr, Arc::clone(&dropped))
                 .map_err(|error| notes.push(format!("log writer thread failed: {error}")))
-                .ok()
+                .map_or((None, None), |(sink, stderr)| (Some(sink), stderr))
         } else {
-            None
+            (None, None)
         };
 
         let (crash_ack, crash_acked) = sync_channel(CRASH_ACKS);
@@ -229,6 +241,7 @@ impl Logger {
             filter: config.filter,
             ring: Mutex::new(VecDeque::with_capacity(RING_LINES)),
             sink,
+            stderr,
             dropped,
             written: AtomicU64::new(0),
             path,
@@ -265,19 +278,21 @@ impl Logger {
         )
     }
 
-    /// Asks the writer thread to flush the file and waits up to `timeout`.
-    /// Returns whether the flush completed.
+    /// Asks the writer thread to flush the file and waits up to `timeout`,
+    /// which includes a wait for stderr while it is printing. Returns whether
+    /// the file was flushed.
     pub fn flush_within(&self, timeout: Duration) -> bool {
         let Some(sink) = &self.sink else {
             return true;
         };
-        request_flush(sink, timeout)
+        request_flush(sink, self.stderr.as_deref(), timeout)
     }
 
     /// [`Logger::flush_within`] for the native crash path: allocates
     /// nothing (the acknowledgement channel was made with the logger) and
     /// waits on no lock, polling for the acknowledgement until `timeout`
-    /// (R-04). Returns whether the writer confirmed.
+    /// (R-04). It never waits for stderr, stuck or not. Returns whether the
+    /// writer confirmed.
     pub fn flush_for_crash(&self, timeout: Duration) -> bool {
         const RETRY: Duration = Duration::from_millis(2);
         let Some(sink) = &self.sink else {
@@ -586,54 +601,94 @@ const SYNC_PERIOD: Duration = Duration::from_millis(250);
 /// file has them all.
 const STDERR_DEPTH: usize = 1024;
 
-/// What the stderr thread is sent.
-enum Mirror {
-    Line(Arc<str>),
-    Flush(SyncSender<u64>, u64),
+/// How long a flush waits for a stderr that prints nothing before it leaves
+/// it. A line takes a console well under this; a pipe nobody reads takes for
+/// ever.
+const STDERR_PATIENCE: Duration = Duration::from_millis(250);
+
+/// How far stderr is behind: lines put in its queue, and lines it is done
+/// with. A flush watches these rather than put a request in the queue, which
+/// a stuck stderr would never answer (D1171, addendum).
+#[derive(Debug, Default)]
+struct Backlog {
+    queued: AtomicU64,
+    printed: AtomicU64,
+}
+
+impl Backlog {
+    /// Waits for the lines queued so far to be printed, until `deadline` or
+    /// until none has been printed for [`STDERR_PATIENCE`].
+    fn wait(&self, deadline: Instant) {
+        const RETRY: Duration = Duration::from_millis(2);
+        let target = self.queued.load(Ordering::Acquire);
+        let mut printed = self.printed.load(Ordering::Acquire);
+        let mut moved = Instant::now();
+        while printed < target {
+            let now = Instant::now();
+            if now >= deadline || now.duration_since(moved) >= STDERR_PATIENCE {
+                return;
+            }
+            std::thread::sleep(RETRY);
+            let latest = self.printed.load(Ordering::Acquire);
+            if latest != printed {
+                printed = latest;
+                moved = Instant::now();
+            }
+        }
+    }
+}
+
+/// The way to the stderr thread.
+struct Mirror {
+    lines: SyncSender<Arc<str>>,
+    backlog: Arc<Backlog>,
+}
+
+impl Mirror {
+    /// Queues a line. A stderr that is stuck or behind misses it; the file
+    /// does not.
+    fn line(&self, text: Arc<str>) {
+        if self.lines.try_send(text).is_ok() {
+            self.backlog.queued.fetch_add(1, Ordering::Release);
+        }
+    }
 }
 
 /// Starts the thread that mirrors lines to stderr (D1171). `out` is made on
 /// that thread, so tests can give it a writer that blocks.
-fn spawn_mirror<W: Write>(
-    out: impl FnOnce() -> W + Send + 'static,
-) -> std::io::Result<SyncSender<Mirror>> {
-    let (tx, rx) = sync_channel::<Mirror>(STDERR_DEPTH);
+fn spawn_mirror<W: Write>(out: impl FnOnce() -> W + Send + 'static) -> std::io::Result<Mirror> {
+    let (lines, queue) = sync_channel::<Arc<str>>(STDERR_DEPTH);
+    let backlog = Arc::new(Backlog::default());
+    let done = Arc::clone(&backlog);
     std::thread::Builder::new()
         .name("strobe-log-stderr".to_string())
         .spawn(move || {
             let mut out = out();
-            for message in rx {
-                match message {
-                    Mirror::Line(text) => {
-                        writeln!(out, "{text}").ok();
-                    }
-                    Mirror::Flush(ack, number) => {
-                        // Everything before it has been written. The flusher
-                        // may have stopped waiting, which changes nothing.
-                        ack.try_send(number).ok();
-                    }
-                }
+            for text in queue {
+                writeln!(out, "{text}").ok();
+                done.printed.fetch_add(1, Ordering::Release);
             }
         })?;
-    Ok(tx)
+    Ok(Mirror { lines, backlog })
 }
 
 fn spawn_writer(
     file: Option<SessionFile>,
     stderr: bool,
     dropped: Arc<AtomicU64>,
-) -> std::io::Result<SyncSender<Message>> {
+) -> std::io::Result<(SyncSender<Message>, Option<Arc<Backlog>>)> {
     let mirror = if stderr {
         Some(spawn_mirror(std::io::stderr)?)
     } else {
         None
     };
-    spawn_writer_to(file, mirror, dropped)
+    let backlog = mirror.as_ref().map(|mirror| Arc::clone(&mirror.backlog));
+    Ok((spawn_writer_to(file, mirror, dropped)?, backlog))
 }
 
 fn spawn_writer_to(
     file: Option<SessionFile>,
-    mirror: Option<SyncSender<Mirror>>,
+    mirror: Option<Mirror>,
     dropped: Arc<AtomicU64>,
 ) -> std::io::Result<SyncSender<Message>> {
     let (tx, rx) = sync_channel(CHANNEL_DEPTH);
@@ -646,7 +701,7 @@ fn spawn_writer_to(
 /// The writer thread's state.
 struct Writer {
     file: Option<SessionFile>,
-    mirror: Option<SyncSender<Mirror>>,
+    mirror: Option<Mirror>,
 }
 
 impl Writer {
@@ -709,16 +764,6 @@ impl Writer {
                 if let Some(file) = self.file.as_mut() {
                     file.flush();
                 }
-                // stderr answers once it has written what came before; when
-                // it is stuck the file is flushed all the same, so say so.
-                let ack = match self
-                    .mirror
-                    .as_ref()
-                    .map(|mirror| mirror.try_send(Mirror::Flush(ack.clone(), number)))
-                {
-                    Some(Ok(())) => return false,
-                    Some(Err(_)) | None => ack,
-                };
                 // The flusher stopped waiting, or an ack is already waiting
                 // for it (the crash flush's channel is reused); the flush
                 // happened anyway, and this must never block the writer.
@@ -736,8 +781,7 @@ impl Writer {
 
     fn mirror(&self, text: Arc<str>) {
         if let Some(mirror) = &self.mirror {
-            // A stderr that is stuck or behind misses lines; the file does not.
-            mirror.try_send(Mirror::Line(text)).ok();
+            mirror.line(text);
         }
     }
 }
@@ -820,15 +864,16 @@ pub(crate) fn try_write_recent_lines(
 }
 
 /// [`flush`] for the native crash path: allocates nothing and waits on no
-/// lock ([`Logger::flush_for_crash`]).
+/// lock and never on stderr ([`Logger::flush_for_crash`]).
 pub fn flush_for_crash(timeout: Duration) -> bool {
     LOGGER
         .get()
         .is_none_or(|logger| logger.flush_for_crash(timeout))
 }
 
-/// Flushes the session file, waiting up to `timeout`. Returns whether the
-/// writer confirmed. For crash paths and clean shutdown.
+/// Flushes the session file, waiting up to `timeout`, which includes a wait
+/// for stderr while it is printing. Returns whether the writer confirmed. For
+/// panics, a stall and clean shutdown.
 pub fn flush(timeout: Duration) -> bool {
     LOGGER
         .get()
@@ -857,7 +902,7 @@ mod tests {
                 }
             }
         });
-        let flushed = request_flush(&sink, Duration::from_secs(5));
+        let flushed = request_flush(&sink, None, Duration::from_secs(5));
         // Closing the queue ends the stand-in writer whatever happened.
         drop(sink);
         let _ = writer.join();
@@ -869,11 +914,13 @@ mod tests {
         std::env::temp_dir().join(format!("strobe-diag-test-{}-{name}", std::process::id()))
     }
 
-    /// A stderr nobody reads: the first write never returns.
-    struct Blocked;
+    /// A stderr nobody reads: the first write never returns. It says when
+    /// that write has begun, which is when its line has left the queue.
+    struct Blocked(SyncSender<()>);
 
     impl Write for Blocked {
         fn write(&mut self, _bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.try_send(()).ok();
             loop {
                 std::thread::park();
             }
@@ -899,9 +946,12 @@ mod tests {
     fn a_stderr_nobody_reads_does_not_stop_the_session_file() -> Result<()> {
         let dir = scratch("blocked-stderr");
         let (file, path) = open_session_file(&dir)?;
+        let (began, _) = sync_channel(1);
+        let mirror = spawn_mirror(move || Blocked(began))?;
+        let stderr = Arc::clone(&mirror.backlog);
         let sink = spawn_writer_to(
             Some(SessionFile::new(file, MAX_FILE_BYTES)),
-            Some(spawn_mirror(|| Blocked)?),
+            Some(mirror),
             Arc::new(AtomicU64::new(0)),
         )?;
         // More than stderr's own queue holds, so both its thread and its
@@ -915,10 +965,140 @@ mod tests {
         });
         assert!(reached, "the file goes on while stderr is stuck");
         assert!(
-            request_flush(&sink, Duration::from_secs(5)),
+            request_flush(&sink, Some(&stderr), Duration::from_secs(5)),
             "and a flush is still answered"
         );
         drop(sink);
+        fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    /// A stderr thread that starts late finds its queue full, takes one line
+    /// and is stuck on it, which leaves one free place in the queue. A flush
+    /// put there was never answered (D1171, addendum).
+    #[test]
+    fn a_flush_is_answered_when_a_late_stderr_frees_one_place_and_sticks() -> Result<()> {
+        let (start, started) = sync_channel::<()>(1);
+        let (began, writing) = sync_channel(1);
+        let mirror = spawn_mirror(move || {
+            started.recv().ok();
+            Blocked(began)
+        })?;
+        let stderr = Arc::clone(&mirror.backlog);
+        let sink = spawn_writer_to(None, Some(mirror), Arc::new(AtomicU64::new(0)))?;
+        for number in 0..STDERR_DEPTH + 10 {
+            sink.send(Message::Line(format!("line {number}").into()))?;
+        }
+        // The writer has offered every line once it answers this.
+        assert!(
+            request_flush(&sink, Some(&stderr), Duration::from_secs(5)),
+            "answered while stderr has not started"
+        );
+        start.send(())?;
+        writing.recv_timeout(Duration::from_secs(5))?;
+        assert!(
+            request_flush(&sink, Some(&stderr), Duration::from_secs(5)),
+            "answered with one place free in a stuck queue"
+        );
+        Ok(())
+    }
+
+    /// A logger whose lines go to a session file in `dir` and to `out`.
+    fn mirrored_logger<W: Write>(
+        dir: &Path,
+        out: impl FnOnce() -> W + Send + 'static,
+    ) -> Result<(Logger, PathBuf)> {
+        let (file, path) = open_session_file(dir)?;
+        let mirror = spawn_mirror(out)?;
+        let mut logger = memory_logger("info");
+        logger.stderr = Some(Arc::clone(&mirror.backlog));
+        logger.sink = Some(spawn_writer_to(
+            Some(SessionFile::new(file, MAX_FILE_BYTES)),
+            Some(mirror),
+            Arc::clone(&logger.dropped),
+        )?);
+        Ok((logger, path))
+    }
+
+    /// A pipe nobody reads usually sticks with a handful of lines behind it,
+    /// not a full queue. The timeouts are long so that waiting one out cannot
+    /// be mistaken for a slow machine.
+    #[test]
+    fn a_stuck_stderr_delays_no_crash_flush_and_an_ordinary_one_briefly() -> Result<()> {
+        const LONG: Duration = Duration::from_secs(60);
+        let dir = scratch("stuck-few");
+        let (began, writing) = sync_channel(1);
+        let (logger, path) = mirrored_logger(&dir, move || Blocked(began))?;
+        for number in 0..5 {
+            emit(&logger, Level::Info, "t", &format!("line {number}"));
+        }
+        writing.recv_timeout(Duration::from_secs(5))?;
+        let from = Instant::now();
+        assert!(logger.flush_for_crash(LONG), "the crash flush is answered");
+        let text = fs::read_to_string(&path)?;
+        assert!(
+            text.contains("line 4"),
+            "with every line in the file: {text}"
+        );
+        emit(&logger, Level::Info, "t", "one more");
+        assert!(logger.flush_within(LONG), "and so is an ordinary one");
+        assert!(from.elapsed() < LONG / 2, "neither waited its timeout out");
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("one more"), "the file goes on: {text}");
+        drop(logger);
+        fs::remove_dir_all(&dir).ok();
+        Ok(())
+    }
+
+    /// The backlog here is one no thread will clear.
+    #[test]
+    fn a_flush_leaves_a_stderr_that_prints_nothing_after_its_patience() -> Result<()> {
+        let stuck = Backlog::default();
+        stuck.queued.store(3, Ordering::Release);
+        let from = Instant::now();
+        stuck.wait(from + Duration::from_secs(60));
+        let took = from.elapsed();
+        assert!(
+            took >= STDERR_PATIENCE && took < Duration::from_secs(30),
+            "patience, not the deadline: {took:?}"
+        );
+        Ok(())
+    }
+
+    /// Prints a line slowly, as a console does.
+    struct Slow(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Slow {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.contains(&b'\n') {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_flush_waits_for_a_slow_stderr_to_print_everything() -> Result<()> {
+        let dir = scratch("slow-stderr");
+        let printed = Arc::new(Mutex::new(Vec::new()));
+        let out = Arc::clone(&printed);
+        let (logger, _path) = mirrored_logger(&dir, move || Slow(out))?;
+        // Longer in all than the patience for one that prints nothing.
+        for number in 0..40 {
+            emit(&logger, Level::Info, "t", &format!("line {number}"));
+        }
+        assert!(logger.flush_within(Duration::from_secs(60)), "flushed");
+        let text = String::from_utf8_lossy(&printed.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned();
+        assert!(text.contains("line 39"), "the last line is out: {text}");
+        drop(logger);
         fs::remove_dir_all(&dir).ok();
         Ok(())
     }
