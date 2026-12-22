@@ -155,6 +155,15 @@ which backend proved a claim.
   a new one, a session that is over does not count as a wrong password, and the phone page
   names the five-minute wait the power sequence keeps (D1193). Nothing here was tried on a
   hardware controller or a projector.
+- **Release review of running a show, second round (2026-12-22, D1199 to D1201).** What the
+  first round left, and the audio, the scene cache, macros and OSC feedback read. The projector
+  page takes nothing from the moment it is switched off, and a power command waiting out a
+  cool-down is not sent after it (D1199). MIDI feedback opens a new port when its device left
+  and came back, a feedback host name is sent to over IPv4, and a name that was not found is
+  looked up again every 30 s (D1200). An autosave no longer lands after a Save; a playing show
+  whose schedule has no place for now carries on after a sleep instead of standing still until
+  its anchor; the audio delay is as long as set; a device that fails as soon as it opens is
+  said to, and a lost one is named; a tapped tempo is not a new song (D1201).
 - **A scene new to the machine no longer stops the show while the library is prepared
   (2026-12-22, D1178).** G-15: a driver may finish a program at its first draw, up to 1.4 s on
   an RX 580, 203 stalls on a first run. Behind a show that draw now waits: on ANGLE until the driver
