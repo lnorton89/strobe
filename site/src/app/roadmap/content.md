@@ -1,7 +1,10 @@
 <!-- @lede -->
 
-What the next release adds, what comes after it, and what is verified on which
-machine.
+What is built, what comes next, and what is verified on which machine.
+
+<!-- @next-release-until -->
+
+29-cymatic-macro
 
 <!-- @next-release -->
 

@@ -176,7 +176,7 @@ export default async function Home() {
               ) : null}
               <div className="flex flex-wrap gap-x-8 gap-y-3">
                 <ArrowLink href="/guide/">The user guide</ArrowLink>
-                <ArrowLink href="/roadmap/">What the next release adds</ArrowLink>
+                <ArrowLink href="/roadmap/">What comes next</ArrowLink>
               </div>
             </div>
           </Reveal>
