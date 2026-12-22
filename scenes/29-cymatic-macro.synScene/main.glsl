@@ -59,6 +59,18 @@ float kickLevel() {
 // Texel 0 - x: scene time, y: flow time, z: wave phase, w: pattern turn.
 // Texel 1 - x: crown spring position, y: velocity, z: last bang pulse.
 // Texel 2 - x: the look clock, in looks (one per `cycle` bars).
+// Texels 3 to 6 - the ripples' four wave trains, the same for every pixel of a
+// frame (D1151): xy: direction, z: pitch over k0, w: how high it stands now.
+vec4 trainTexel(float fi, float ph, float turn) {
+    float aC = 1.5708 + 1.0 * sin(fi * 2.399 + 0.5 + 0.15 * turn);
+    float aH = turn * 0.2 + fi * 1.0471976;
+    float a = mix(aC, aH, lattice);
+    float wgt = mix(1.0 - 0.1 * fi, fi < 2.5 ? 1.0 : 0.0, lattice);
+    float kk = 1.0 + (1.0 - lattice) * 0.4 * sin(fi * 2.7 + 0.8);
+    float m = 0.55 + 0.45 * cos(ph * (1.0 + 0.21 * fi) + fi * 2.1);
+    return vec4(cos(a), sin(a), kk, wgt * m);
+}
+
 vec4 clockPass() {
     vec4 prev0 = texelFetch(clock, ivec2(0, 0), 0);
     vec4 prev1 = texelFetch(clock, ivec2(1, 0), 0);
@@ -67,15 +79,13 @@ vec4 clockPass() {
     float mid = clamp(syn_MidLevel, 0.0, 1.0) * reactivity;
     bool fresh = prev0.x <= 0.0;
     float dt = stepDt(prev0.x);
-    if (_xy.x < 1.0) {
-        if (fresh) {
-            return vec4(TIME, TIME * speed, mod(TIME * speed * 0.9, TAU), 0.0);
-        }
-        float om = speed * (0.9 + 2.4 * kick);
-        return vec4(TIME, prev0.y + dt * speed,
-                    mod(prev0.z + dt * om, TAU),
-                    mod(prev0.w + dt * speed * (0.05 + 0.6 * mid), TAU));
-    }
+    float om = speed * (0.9 + 2.4 * kick);
+    vec4 now0 = fresh ? vec4(TIME, TIME * speed, mod(TIME * speed * 0.9, TAU), 0.0)
+                      : vec4(TIME, prev0.y + dt * speed,
+                             mod(prev0.z + dt * om, TAU),
+                             mod(prev0.w + dt * speed * (0.05 + 0.6 * mid), TAU));
+    if (_xy.x < 1.0) { return now0; }
+    if (_xy.x >= 3.0) { return trainTexel(floor(_xy.x) - 3.0, now0.z, now0.w); }
     if (_xy.x < 2.0) {
         if (fresh) { return vec4(0.0); }
         float bp = bangPulse(splash);
@@ -128,6 +138,7 @@ float smin(float a, float b, float k) {
 
 vec3 shoulder(vec3 c) {
     const float knee = 0.82;
+    if (max(c.r, max(c.g, c.b)) < knee) { return c; }
     vec3 over = knee + (1.0 - knee) * (1.0 - exp(-(c - knee) / (1.0 - knee)));
     return mix(c, over, step(knee, c));
 }
@@ -146,7 +157,10 @@ vec3 hueTurn(vec3 c, float a) {
 
 // The footage's fringe, black to black: deep red, red, orange, yellow, green,
 // cyan, blue, then back down to dark violet. t runs 0..1 across one stroke.
-vec3 fringe(float t) {
+// Pass 1 draws it once a frame into a strip, which the looks read (D1151).
+const float RAMP = 1024.0;
+
+vec3 fringeDrawn(float t) {
     vec3 c = vec3(0.0);
     c = mix(c, vec3(0.75, 0.0, 0.0), smoothstep(0.0, 0.07, t));
     c = mix(c, vec3(1.0, 0.1, 0.0), smoothstep(0.07, 0.2, t));
@@ -158,6 +172,12 @@ vec3 fringe(float t) {
     c = mix(c, vec3(0.1, 0.0, 0.45), smoothstep(0.78, 0.9, t));
     c = mix(c, vec3(0.0), smoothstep(0.9, 1.0, t));
     return c;
+}
+
+// The strip's first texel is t = 0 and its last t = 1, both black, and it
+// clamps, so a stroke is black outside 0..1.
+vec3 fringe(float t) {
+    return textureLod(ramp, vec2((t * (RAMP - 1.0) + 0.5) / RAMP, 0.5), 0.0).rgb;
 }
 
 // ------------------------------------------------------------- the lens
@@ -197,32 +217,29 @@ vec3 discLayer(vec2 p, float cell, float r0, float coc, float seed, float dens, 
 // x: height, yz: gradient divided by k0. `att` is how much of the fine trains a
 // lens blur of `sig` leaves.
 vec3 trains(vec2 xin, float ph, float T, float turn, float k0, float sig, out float amp2) {
-    float dis = 1.0 - lattice;
     vec3 n2 = vnoiseD(xin * 2.2 + 21.3);
     float pw = warp * 5.0 * (n2.x - 0.5);
     vec2 dpw = warp * 5.0 * n2.yz * 2.2 / k0;
+    // Every train leans by the same small angle here: turn them together.
+    float lean = 0.35 * (n2.x - 0.5) * (1.0 - lattice);
+    float cl = cos(lean);
+    float sl = sin(lean);
+    vec2 across = vec2(cl * xin.x + sl * xin.y, cl * xin.y - sl * xin.x);
     float h = 0.0;
     vec2 g = vec2(0.0);
     float e2 = 0.0;
     for (int i = 0; i < 4; i++) {
         float fi = float(i);
-        float aC = 1.5708 + 1.0 * sin(fi * 2.399 + 0.5 + 0.15 * turn) + 0.35 * (n2.x - 0.5);
-        float aH = turn * 0.2 + fi * 1.0471976;
-        float a = mix(aC, aH, lattice);
-        float wC = 1.0 - 0.1 * fi;
-        float wH = i < 3 ? 1.0 : 0.0;
-        float wgt = mix(wC, wH, lattice);
-        float kk = 1.0 + dis * 0.4 * sin(fi * 2.7 + 0.8);
-        float kf = k0 * kk;
-        float att = exp(-pow(kf * sig, 2.0));
-        vec2 d = vec2(cos(a), sin(a));
-        float arg = kf * dot(d, xin) + pw + fi * 1.7 + T * 0.05 * (fi - 1.5);
-        float m = 0.55 + 0.45 * cos(ph * (1.0 + 0.21 * fi) + fi * 2.1);
-        float w = wgt * m * att;
+        vec4 tr = texelFetch(clock, ivec2(3 + i, 0), 0);
+        float kf = k0 * tr.z;
+        float att = exp(-(kf * sig) * (kf * sig));
+        float arg = kf * dot(tr.xy, across) + pw + fi * 1.7 + T * 0.05 * (fi - 1.5);
+        float w = tr.w * att;
         h += w * cos(arg);
-        g += -w * sin(arg) * (kk * d + dpw);
+        g += -w * sin(arg) * (tr.z * tr.xy + vec2(cl * dpw.x + sl * dpw.y, cl * dpw.y - sl * dpw.x));
         e2 += w * w;
     }
+    g = vec2(cl * g.x - sl * g.y, sl * g.x + cl * g.y);
     amp2 = e2;
     return vec3(h, g);
 }
@@ -253,6 +270,7 @@ vec3 domeLayer(vec2 x, float ph, float cell, float r0, float rv, float seed, flo
     vec2 f = x / cell - id;
     float hs = _hash12(id + seed);
     float on = step(1.0 - prob, hs) * droplets;
+    if (on <= 0.0) { return vec3(0.0); }
     vec2 c = vec2(0.36 + 0.28 * _hash12(id + seed + 1.3), 0.36 + 0.28 * _hash12(id + seed + 8.8));
     vec2 dd = (f - c) * cell;
     float r = (r0 + rv * _hash12(id + seed + 5.5)) * cell;
@@ -283,7 +301,10 @@ vec3 liquid(vec2 g, float s0, float bw, float coc, float lm, float halo) {
     col += vec3(0.5, 0.55, 0.65) * fr * 0.3;
     col += vec3(1.0, 0.98, 0.95) * lamp * 1.6 / (1.0 + coc * coc * 2.0);
     float t = (dot(g, LIGHT) - s0) / (bw * (1.0 + 1.3 * coc));
-    col += (fringe(t) + 0.7 * fringe(t - 1.25)) * lm * 1.25;
+    // The stroke and its fainter echo, 1.25 further up the slope: they never
+    // meet, so one lookup serves both.
+    float echo = step(1.0, t);
+    col += fringe(t - 1.25 * echo) * (1.0 - 0.3 * echo) * lm * 1.25;
     col += fringe(t * 0.3 + 0.1) * lm * 0.2 * glow * halo;
     col += vec3(1.0, 0.95, 0.85) * exp(-pow(t / 0.1, 2.0)) * 0.3 * min(lm, 1.0) / (1.0 + coc * 2.0);
     return col;
@@ -594,12 +615,13 @@ vec4 panel() {
     col += gl * (1.0 - clamp(lumc * 2.5, 0.0, 1.0));
     crown(col, p0, cpos, bid, high, T);
 
-    col = hueTurn(col, hue * TAU);
+    if (hue != 0.0) { col = hueTurn(col, hue * TAU); }
     float vig = 1.0 - 0.3 * dot(p0, p0);
     return vec4(shoulder(col * vig * brightness), 1.0);
 }
 
 vec4 renderMain(void) {
     if (PASSINDEX == 0) { return clockPass(); }
+    if (PASSINDEX == 1) { return vec4(fringeDrawn((_xy.x - 0.5) / (RAMP - 1.0)), 1.0); }
     return panel();
 }
