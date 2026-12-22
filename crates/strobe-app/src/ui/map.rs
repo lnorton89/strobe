@@ -229,15 +229,30 @@ pub fn guard_learn(model: &mut Model<'_>, in_map: bool, now: f64, escape: bool) 
     }
 }
 
+/// Why `source` cannot be learned beside `held`: it is taken, or one of the
+/// two is a 14-bit fader whose second controller is the other (P-30).
+fn taken(source: &Source, held: &Mapping) -> String {
+    let (source_label, holder) = (source.label(), held.target.label());
+    if held.source.overlaps(source) {
+        format!("{source_label} is already mapped to {holder}.")
+    } else if held.has_second(source) {
+        format!("{source_label} is the second half of the 14-bit fader mapped to {holder}.")
+    } else {
+        format!(
+            "This row is 14-bit, so {source_label} also reads {}, which is already mapped to {holder}.",
+            held.source.label()
+        )
+    }
+}
+
 /// The banner shown while learn is armed, or a learned source is taken.
 fn learn_banner(ui: &mut Ui, theme: &Palette, remote: &mut Remote) {
     let engine = &mut remote.engine;
     if let Some(conflict) = engine.conflict().cloned() {
-        let holder = engine
+        let message = engine
             .mappings
             .get(conflict.existing)
-            .map_or_else(String::new, |m| m.target.label());
-        let message = format!("{} is already mapped to {holder}.", conflict.source.label());
+            .map_or_else(String::new, |held| taken(&conflict.source, held));
         let mut answer = None;
         ui.add_space(SPACE_MD);
         widgets::banner(ui, theme, Tone::Warning, &message, |ui| {
