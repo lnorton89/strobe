@@ -10572,7 +10572,7 @@ fn show_transport<'a>(
 }
 
 /// When the event loop wakes next if nothing happens: for the earlier of the
-/// two windows' frames, and within [`LONGEST_SLEEP`] whatever they say, so that
+/// two windows' frames, and within a second whatever they say, so that
 /// no state of theirs can put a show to sleep and [`Running::watch_gpu`]'s
 /// clock runs on (D1170).
 fn next_wake(now: Instant, output: Instant, control: Instant) -> Instant {
