@@ -71,7 +71,7 @@ enum Js<'a> {
 /// Tokenizes enough JavaScript to find calls: comments are skipped,
 /// strings are kept whole, everything else is an identifier, a number or
 /// one character of punctuation. A regular expression literal is read as
-/// punctuation, which is harmless for this purpose.
+/// punctuation; a quote in one opens a string that ends with its line.
 fn lex(source: &str) -> Vec<Js<'_>> {
     let bytes = source.as_bytes();
     let mut out = Vec::new();
@@ -95,7 +95,10 @@ fn lex(source: &str) -> Vec<Js<'_>> {
             let mut end = start;
             let mut template = false;
             let mut cut = None;
-            while end < bytes.len() && bytes[end] != byte {
+            // Only a template runs over lines. A lone quote (in a regular
+            // expression, `/["']/`) then costs its own line, not every call
+            // after it.
+            while end < bytes.len() && bytes[end] != byte && (byte == b'`' || bytes[end] != b'\n') {
                 if bytes[end] == b'\\' {
                     end += 1;
                 } else if byte == b'`' && bytes[end] == b'$' && bytes.get(end + 1) == Some(&b'{') {
@@ -861,6 +864,16 @@ mod tests {
             ],
             "numbers, arrays, objects and typed arrays"
         );
+    }
+
+    #[test]
+    fn a_quote_in_a_regular_expression_costs_only_its_own_line() {
+        let got = types(
+            "var name = raw.replace(/[\"']/g, '');\n\
+             var other = raw.replace(/'/, '');\n\
+             function update() { setUniform(\"pulse\", 1.0, 2.0); }",
+        );
+        assert_eq!(got, vec![exact("pulse", ExtraType::Vec2)], "still found");
     }
 
     #[test]

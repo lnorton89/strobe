@@ -6395,6 +6395,24 @@ fn the_swallowed_key_hint_picture_when_asked() -> Result<()> {
     Ok(())
 }
 
+/// The question a Shadertoy re-import asks, for the pull request (D1168).
+/// Writes `replace.png` to the folder `STROBE_UI_SHOTS` names; without the
+/// variable it does nothing.
+#[test]
+fn the_replace_question_picture_when_asked() -> Result<()> {
+    let Some(dir) = std::env::var_os("STROBE_UI_SHOTS") else {
+        return Ok(());
+    };
+    let size = (1366.0, 768.0);
+    let scenario = Scenario {
+        replace: true,
+        ..BASE
+    };
+    let mut drawn = draw(scenario, size, 40)?;
+    shoot(&mut drawn, size, &PathBuf::from(dir).join("replace.png"))?;
+    Ok(())
+}
+
 #[test]
 fn a_pairing_banner_that_arrives_is_whole_in_its_scroll_area() -> Result<()> {
     let remote = Scenario {
