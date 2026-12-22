@@ -326,9 +326,24 @@ impl PendingSession {
         self.player.made_new()
     }
 
-    /// [`PendingPlayer::settle`].
-    pub fn settle(&self, gl: &Gl) -> std::time::Duration {
-        self.player.settle(gl)
+    /// [`PendingPlayer::ready_to_draw`].
+    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps) -> bool {
+        self.player.ready_to_draw(gl, caps)
+    }
+
+    /// [`PendingPlayer::take_programs`].
+    pub fn take_programs(
+        &mut self,
+        gl: &Gl,
+        caps: &Caps,
+        budget: std::time::Duration,
+    ) -> Result<Option<std::time::Duration>, LoadError> {
+        Ok(self.player.take_programs(gl, caps, budget)?)
+    }
+
+    /// [`PendingPlayer::build_time`].
+    pub fn build_time(&self) -> Option<std::time::Duration> {
+        self.player.build_time()
     }
 
     /// The scene's name.

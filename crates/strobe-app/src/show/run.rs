@@ -1069,7 +1069,11 @@ impl Show {
         if self.in_flight.is_empty() {
             return None;
         }
-        let Some(at) = self.in_flight.iter().position(|f| f.pending.ready(env.gl)) else {
+        let Some(at) = self
+            .in_flight
+            .iter_mut()
+            .position(|f| f.pending.ready_to_draw(env.gl, env.caps))
+        else {
             // One the driver never finishes would keep the show from
             // starting for good: its cues are passed over instead (D1164).
             let late = self

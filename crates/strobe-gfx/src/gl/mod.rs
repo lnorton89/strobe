@@ -764,13 +764,6 @@ impl Gl {
         self.live.get() && self.first_draw() == FirstDraw::Settles
     }
 
-    /// Asks how `program`'s link went, which is when ANGLE hands what it
-    /// compiled to the driver. Only once it is finished.
-    pub(crate) fn settle_link(&self, program: &Program) {
-        // Read again, with its log, when the build is finished.
-        let _ = self.program_linked(program.raw);
-    }
-
     /// Gives the helper only the library's preparation, and builds what
     /// somebody asked for here, in the driver's own background: for a driver
     /// whose finished programs a running process does not find

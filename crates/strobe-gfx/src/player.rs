@@ -603,9 +603,8 @@ impl ScenePlayer {
             started,
             pass_program,
             made_new,
-            begun: crate::gl::prime::now(),
-            linked: std::cell::Cell::new(None),
-            background: gl.linking_in_background(),
+            clock: crate::gl::prime::now().map(|begun| Clock { begun, taken: None }),
+            failed: None,
             pictures: spawn_pictures(scene),
             staged: None,
             trace: None,
@@ -2521,11 +2520,10 @@ pub struct PendingPlayer {
     probe_sizes: bool,
     /// A program of it was not in the cache.
     made_new: bool,
-    /// When the build began, and when every program was linked.
-    begun: Option<std::time::Instant>,
-    linked: std::cell::Cell<Option<std::time::Instant>>,
-    /// It is the library's preparation, whose host sees to the first draw.
-    background: bool,
+    /// Since when it is built; `None` in a browser, which has no clock here.
+    clock: Option<Clock>,
+    /// What [`Self::ready_to_draw`] found wrong, for the next step to tell.
+    failed: Option<PlayerError>,
     /// How long the driver has gone without finishing a program.
     silence: crate::silence::Silence,
 }
@@ -2788,54 +2786,142 @@ fn asked_settle(took: std::time::Duration) -> std::time::Duration {
     (took / 5).min(std::time::Duration::from_secs(2))
 }
 
+/// When a build began, and when the last of its programs was taken from the
+/// driver ([`finish_program`]). What a driver does after the link is waited
+/// for from there and not from the link: nothing says it starts earlier
+/// (D1178).
+#[derive(Debug, Clone, Copy)]
+struct Clock {
+    begun: std::time::Instant,
+    taken: Option<std::time::Instant>,
+}
+
+impl Clock {
+    /// A program was taken at `now`, with `left` still with the driver.
+    fn took(&mut self, now: std::time::Instant, left: usize) {
+        if left == 0 && self.taken.is_none() {
+            self.taken = Some(now);
+        }
+    }
+
+    /// How long the build took, once its last program was taken.
+    fn build(&self) -> Option<std::time::Duration> {
+        self.taken
+            .map(|taken| taken.saturating_duration_since(self.begun))
+    }
+
+    /// Whether [`asked_settle`] has passed at `now` since the last program was
+    /// taken.
+    fn settled(&self, now: std::time::Instant) -> bool {
+        match (self.taken, self.build()) {
+            (Some(taken), Some(build)) => {
+                now.saturating_duration_since(taken) >= asked_settle(build)
+            }
+            (None, _) | (_, None) => false,
+        }
+    }
+}
+
 impl PendingPlayer {
     /// Whether every program is compiled and linked, so [`Self::finish`]
     /// will not wait on the driver. A poll, cheap enough for once a frame.
     /// Always true on a driver without background compiles.
-    ///
-    /// A scene somebody asked for behind a live picture, on a driver that
-    /// goes on after the link ([`crate::gl::FirstDraw::Settles`]), is also
-    /// given [`asked_settle`] once its programs are linked: its first draw
-    /// would hold the show for what the driver still has to do (D1178).
     pub fn ready(&self, gl: &Gl) -> bool {
-        let built = self
-            .pictures
+        self.pictures
             .as_ref()
             .is_none_or(std::thread::JoinHandle::is_finished)
-            && self.started.iter().all(|started| started.finished(gl));
-        if !built || self.background || !self.made_new || !gl.settles() {
-            return built;
-        }
-        let (Some(now), Some(begun)) = (crate::gl::prime::now(), self.begun) else {
-            return true;
-        };
-        let linked = self.linked_at(gl, now);
-        now.saturating_duration_since(linked)
-            >= asked_settle(linked.saturating_duration_since(begun))
+            && self.started.iter().all(|started| started.finished(gl))
     }
 
-    /// When every program was linked, which is `now` the first time.
-    fn linked_at(&self, gl: &Gl, now: std::time::Instant) -> std::time::Instant {
-        if let Some(linked) = self.linked.get() {
-            return linked;
+    /// [`Self::ready`], for a scene somebody asked for that is drawn as soon
+    /// as it is built.
+    ///
+    /// Behind a live picture, on a driver that goes on after the link
+    /// ([`crate::gl::FirstDraw::Settles`]), a scene with a program new to it
+    /// has its programs taken first, one a call, and is given
+    /// [`asked_settle`] from the last one: its first draw would hold the show
+    /// for what the driver still has to do (D1178). A program that turns out
+    /// not to link is told by the next [`Self::advance`] or [`Self::finish`].
+    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps) -> bool {
+        if !self.ready(gl) {
+            return false;
         }
-        for started in &self.started {
-            if let Build::Driver { program, .. } = &started.build {
-                gl.settle_link(program);
+        if !self.made_new || !gl.settles() || self.failed.is_some() {
+            return true;
+        }
+        if !self.started.is_empty() {
+            if let Err(error) = self.take_program(gl, caps) {
+                self.failed = Some(error);
+                return true;
+            }
+            return false;
+        }
+        match (self.clock, crate::gl::prime::now()) {
+            (Some(clock), Some(now)) => clock.settled(now),
+            (None, _) | (_, None) => true,
+        }
+    }
+
+    /// Takes the finished programs from the driver, as many as fit `budget`
+    /// (at least one), for a host that waits before the first draw by itself:
+    /// how long the build took once the last is taken, `None` before. Only
+    /// once [`Self::ready`].
+    pub fn take_programs(
+        &mut self,
+        gl: &Gl,
+        caps: &Caps,
+        budget: std::time::Duration,
+    ) -> Result<Option<std::time::Duration>, PlayerError> {
+        let watch = Watch::start();
+        while !self.started.is_empty() {
+            self.take_program(gl, caps)?;
+            if watch.ms() >= budget.as_secs_f64() * 1000.0 {
+                break;
             }
         }
-        self.linked.set(Some(now));
-        now
+        Ok(self.build_time())
     }
 
-    /// Hands every linked program over to the driver, for a host that waits
-    /// before the first draw by itself, and says how long the build took.
-    /// Only once [`Self::ready`].
-    pub fn settle(&self, gl: &Gl) -> std::time::Duration {
-        match (crate::gl::prime::now(), self.begun) {
-            (Some(now), Some(begun)) => self.linked_at(gl, now).saturating_duration_since(begun),
-            (None, _) | (_, None) => std::time::Duration::ZERO,
+    /// How long the build took until its last program was taken from the
+    /// driver; `None` while one is not. Zero where there is no clock.
+    pub fn build_time(&self) -> Option<std::time::Duration> {
+        if !self.started.is_empty() {
+            return None;
         }
+        Some(
+            self.clock
+                .and_then(|clock| clock.build())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Takes the next program from the driver: how its link went, its
+    /// locations, its samplers' units.
+    fn take_program(&mut self, gl: &Gl, caps: &Caps) -> Result<(), PlayerError> {
+        if self.started.is_empty() {
+            return Ok(());
+        }
+        let program = self.started.remove(0);
+        let compiled = finish_program(
+            gl,
+            caps,
+            &self.def,
+            &self.extras,
+            self.vertex.as_ref(),
+            program,
+        )?;
+        self.assembly.finished.push(Rc::new(compiled));
+        if let (Some(clock), Some(now)) = (self.clock.as_mut(), crate::gl::prime::now()) {
+            clock.took(now, self.started.len());
+            if let Some(build) = clock.build() {
+                log::debug!(
+                    "{}: its last program was taken {:.0} ms after the build began",
+                    self.def.title,
+                    build.as_secs_f64() * 1000.0
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Whether the driver has finished none of the programs it still has for
@@ -3133,6 +3219,9 @@ impl PendingPlayer {
     }
 
     fn step_with(&mut self, gl: &Gl, caps: &Caps, lap: &mut Lap) -> Result<bool, PlayerError> {
+        if let Some(error) = self.failed.take() {
+            return Err(error);
+        }
         // A host that did not call `resolve` gets every program handed over
         // together, so a helper still links them side by side.
         if self.has_waiting() {
@@ -3141,16 +3230,7 @@ impl PendingPlayer {
             return Ok(false);
         }
         if !self.started.is_empty() {
-            let program = self.started.remove(0);
-            let compiled = finish_program(
-                gl,
-                caps,
-                &self.def,
-                &self.extras,
-                self.vertex.as_ref(),
-                program,
-            )?;
-            self.assembly.finished.push(Rc::new(compiled));
+            self.take_program(gl, caps)?;
             lap.mark("programs");
             return Ok(false);
         }
@@ -4118,6 +4198,28 @@ mod tests {
             }
         }
         (per_frame, seen)
+    }
+
+    #[test]
+    fn the_settle_begins_after_the_last_program_of_the_scene_was_taken() -> anyhow::Result<()> {
+        let Some(begun) = crate::gl::prime::now() else {
+            return Ok(());
+        };
+        let at = |secs| begun + std::time::Duration::from_secs(secs);
+        let mut clock = Clock { begun, taken: None };
+        clock.took(at(5), 2);
+        clock.took(at(6), 1);
+        assert_eq!(clock.build(), None, "one is still with the driver");
+        assert!(!clock.settled(at(600)), "however long ago they were linked");
+        clock.took(at(10), 0);
+        assert_eq!(
+            clock.build(),
+            Some(std::time::Duration::from_secs(10)),
+            "all"
+        );
+        assert!(!clock.settled(at(11)), "a second after the last");
+        assert!(clock.settled(at(12)), "a fifth of the ten after it");
+        Ok(())
     }
 
     #[test]

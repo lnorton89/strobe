@@ -12,7 +12,7 @@
 //! Link helper tests on headless GL (Mesa llvmpipe on CI, skipped where
 //! there is no context unless `STROBE_REQUIRE_HEADLESS_GL` is set).
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use strobe_gfx::gl::{FirstDraw, Format, Gl};
@@ -764,19 +764,29 @@ fn a_scene_asked_for_settles_behind_a_live_picture_and_binaries_load_one_a_call(
     };
     gl.picture_is_live(true);
     let began = std::time::Instant::now();
-    let pending = begin(false)?;
+    let mut pending = begin(false)?;
     // The driver has all the time it needs to link; the settling is a fifth of
     // what the build took, so it is a while even here.
     std::thread::sleep(std::time::Duration::from_millis(500));
-    let mut waited = false;
-    while !pending.ready(gl) {
-        waited = true;
+    let mut taken = None;
+    while !pending.ready_to_draw(gl, &caps) {
+        if taken.is_none() && pending.build_time().is_some() {
+            taken = Some(std::time::Instant::now());
+        }
         anyhow::ensure!(began.elapsed().as_secs() < 60, "it never became ready");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+    // The settle begins after the last program of the scene was taken, however
+    // long ago it was linked.
+    let build = pending.build_time().context("a program was not taken")?;
+    let waited = taken.context("it did not wait once they were")?.elapsed();
     assert!(
-        waited,
-        "linked half a second ago, and still not to be drawn"
+        build.as_millis() >= 500,
+        "taken after that sleep: {build:?}"
+    );
+    assert!(
+        waited + std::time::Duration::from_millis(50) >= build / 5,
+        "{waited:?} after a build of {build:?}"
     );
     pending.finish(gl, &caps)?;
 
@@ -786,7 +796,10 @@ fn a_scene_asked_for_settles_behind_a_live_picture_and_binaries_load_one_a_call(
     let long = Some(std::time::Duration::from_secs(60));
     assert!(!again.resolve(gl, long)?, "one of the two");
     assert!(again.resolve(gl, long)?, "then the other");
-    assert!(!again.made_new() && again.ready(gl), "nothing to settle");
+    assert!(
+        !again.made_new() && again.ready_to_draw(gl, &caps),
+        "nothing to settle"
+    );
     Ok(())
 }
 
