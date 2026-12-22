@@ -23,9 +23,15 @@ use serde_json::Value;
 /// and an overall one). The client's own timeouts only bound the phases it
 /// can see: the wait for the response head (the idle limit) and the body (the
 /// overall cap, so a reader thread abandoned by a stall still ends).
+///
+/// It follows no redirect (D1195): ureq drops only `authorization` and
+/// `cookie` on the way to another host, so a 301, 302 or 303 would hand the
+/// `x-api-key` or `x-goog-api-key` header to wherever it pointed. No provider
+/// redirects these endpoints, so a 3xx is an answer like any other refusal.
 pub(crate) fn agent(limits: crate::stream::Limits) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .http_status_as_error(false)
+        .max_redirects(0)
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_recv_response(Some(limits.idle))
         .timeout_recv_body(Some(limits.total))
