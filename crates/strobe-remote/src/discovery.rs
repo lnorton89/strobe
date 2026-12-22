@@ -43,6 +43,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strobe_net::TimedUdp;
 
 /// The UDP port hosts answer on: the remote's default TCP port plus one.
 pub const PORT: u16 = 47813;
@@ -198,8 +199,8 @@ impl Responder {
     /// reach it) and answers on a thread of its own. `desktop` says, at
     /// each answer, whether full desktop control is on.
     pub fn start(bind: SocketAddr, advert: Advert, desktop: Desktop) -> std::io::Result<Self> {
-        let socket = UdpSocket::bind(bind)?;
-        socket.set_read_timeout(Some(TICK))?;
+        let socket = TimedUdp::from(UdpSocket::bind(bind)?);
+        socket.set_wait(Some(TICK))?;
         let addr = socket.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -278,7 +279,7 @@ impl ReplyBudget {
 }
 
 /// The responder's loop.
-fn respond(socket: &UdpSocket, advert: &Advert, desktop: &Desktop, stop: &AtomicBool) {
+fn respond(socket: &TimedUdp, advert: &Advert, desktop: &Desktop, stop: &AtomicBool) {
     let mut buffer = [0_u8; MAX_DATAGRAM];
     let mut budget = ReplyBudget::new(Instant::now());
     while !stop.load(Ordering::SeqCst) {
@@ -361,9 +362,9 @@ impl Scanner {
         } else {
             Ipv4Addr::UNSPECIFIED
         };
-        let socket = UdpSocket::bind((ip, 0))?;
+        let socket = TimedUdp::from(UdpSocket::bind((ip, 0))?);
         socket.set_broadcast(true)?;
-        socket.set_read_timeout(Some(TICK))?;
+        socket.set_wait(Some(TICK))?;
         let found = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         {
@@ -415,7 +416,7 @@ pub fn broadcast_targets(lan: &[Ipv4Addr], port: u16) -> Vec<SocketAddr> {
 
 /// The scanner's loop.
 fn scan(
-    socket: &UdpSocket,
+    socket: &TimedUdp,
     targets: &[SocketAddr],
     ignore: Option<&str>,
     found: &Mutex<Vec<Found>>,
@@ -428,7 +429,7 @@ fn scan(
         if asked.is_none_or(|at| at.elapsed() >= QUERY_EVERY) {
             asked = Some(Instant::now());
             for target in targets {
-                if let Err(error) = socket.send_to(&query, target) {
+                if let Err(error) = socket.send_to(&query, *target) {
                     log::debug!("remote: discovery query to {target} failed: {error}");
                 }
             }

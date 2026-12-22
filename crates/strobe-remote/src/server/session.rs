@@ -63,16 +63,16 @@ use crate::bridge::{Answer, Pending, Watch};
 use crate::clients::{Device, TrustedRefusal};
 use crate::pairing::{Decision, Origin, Refusal};
 use crate::show::{Act, HostEntry};
-use crate::timed::Timed;
 use crate::trust::{Challenge, Verdict};
 use crate::{
     ClientMessage, ErrorCode, PROTOCOL_VERSION, RemoteCommand, ServerMessage, decode_client,
     negotiate,
 };
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 
 /// The most scene pictures one connection waits for (D767): about four
 /// screens of rows.
@@ -115,14 +115,19 @@ impl Inbox {
 
 /// Reads `stream` until the inbox is stopped or the connection ends,
 /// putting each message in the inbox and waking the session.
-fn read_into(mut reader: Reader, stream: TcpStream, inbox: &Inbox, wake: &crate::desktop::Wake) {
+fn read_into(
+    mut reader: Reader,
+    mut stream: TimedStream,
+    inbox: &Inbox,
+    wake: &crate::desktop::Wake,
+) {
     while !inbox.stopped() {
         if inbox.lock().len() >= INBOX_MAX {
             // The session is behind: let it catch up before reading more.
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
-        match reader.read(&mut Timed(&stream)) {
+        match reader.read(&mut stream) {
             Ok(Some(message)) => {
                 inbox.lock().push_back(Ok(message));
                 wake.notify();
@@ -141,9 +146,9 @@ fn read_into(mut reader: Reader, stream: TcpStream, inbox: &Inbox, wake: &crate:
 const MAX_FAILURES: u32 = 5;
 
 /// Serves one connection to the end.
-pub(super) fn serve(mut stream: TcpStream, shared: &Shared, conn: u64, peer: SocketAddr) {
+pub(super) fn serve(mut stream: TimedStream, shared: &Shared, conn: u64, peer: SocketAddr) {
     let deadline = Instant::now() + shared.limits.handshake_timeout;
-    let head = match http::read_head(&mut Timed(&stream), deadline) {
+    let head = match http::read_head(&mut stream, deadline) {
         Ok(head) => head,
         Err(HeadError::Closed) => return,
         Err(HeadError::TooLarge) => {
@@ -208,7 +213,7 @@ pub(super) fn serve(mut stream: TcpStream, shared: &Shared, conn: u64, peer: Soc
 /// refusal is returned to be written; `Ok` with `/ws` means the socket is
 /// now a WebSocket.
 fn route(
-    stream: &mut TcpStream,
+    stream: &mut TimedStream,
     shared: &Shared,
     head: &Head,
     peer: SocketAddr,
@@ -305,7 +310,7 @@ fn lan_page_origin(origin: &str) -> bool {
 /// be this page's own, or, unless the request came through the HTTPS proxy,
 /// another Strobe's page on the LAN (D764).
 fn upgrade(
-    stream: &mut TcpStream,
+    stream: &mut TimedStream,
     head: &Head,
     own: &str,
     proxied: bool,
@@ -383,7 +388,7 @@ fn platform(head: &Head) -> &'static str {
 /// client still sends for a moment. Closing with unread data makes the
 /// system reset the connection, and a reset can destroy the close frame
 /// (with its reason, "revoked" say) before the phone reads it.
-fn linger(stream: &mut TcpStream) {
+fn linger(stream: &mut TimedStream) {
     /// Read at most this much.
     const BYTES: usize = 64 * 1024;
     /// For at most this long.
@@ -395,7 +400,7 @@ fn linger(stream: &mut TcpStream) {
     let mut sink = [0_u8; 4096];
     let mut total = 0;
     while total < BYTES && Instant::now() < until {
-        match Timed(stream).read(&mut sink) {
+        match stream.read(&mut sink) {
             Ok(0) => break,
             Ok(read) => total += read,
             Err(error) if http::timed_out(&error) => {}
@@ -472,7 +477,7 @@ fn end_text(end: &End, gone: Option<&str>) -> String {
 }
 
 struct Session<'a> {
-    stream: TcpStream,
+    stream: TimedStream,
     shared: &'a Shared,
     conn: u64,
     peer: SocketAddr,
@@ -573,7 +578,7 @@ const TRUST_UNAVAILABLE: &str = "Trusted pairing is not available on this host";
 
 impl<'a> Session<'a> {
     fn new(
-        stream: TcpStream,
+        stream: TimedStream,
         shared: &'a Shared,
         conn: u64,
         peer: SocketAddr,
@@ -714,7 +719,7 @@ impl<'a> Session<'a> {
                     .pop_front()
                     .map_or(Ok(None), |item| item.map(Some))
             }
-            None => self.reader.read(&mut Timed(&self.stream)),
+            None => self.reader.read(&mut self.stream),
         };
         match read {
             Ok(Some(message)) => {
@@ -773,8 +778,8 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         let tick = self.shared.limits.tick;
-        let set_poll = |stream: &TcpStream, wait: Duration| {
-            if let Err(error) = stream.set_read_timeout(Some(wait)) {
+        let set_poll = |stream: &TimedStream, wait: Duration| {
+            if let Err(error) = stream.set_wait(Some(wait)) {
                 log::debug!("remote: poll interval not set: {error}");
             }
         };
@@ -1499,6 +1504,7 @@ impl<'a> Session<'a> {
             &mut self.stream,
             &self.desk_preview_frame,
             &mut self.desk_preview_sent,
+            ws::TIMEOUT_TAKES_ALL,
         );
         // Best effort, as above.
         let _ = self
@@ -1545,6 +1551,7 @@ impl<'a> Session<'a> {
             &mut self.stream,
             &self.desk_preview_frame,
             &mut self.desk_preview_sent,
+            ws::TIMEOUT_TAKES_ALL,
         ) {
             Ok(true) => {
                 self.desk_preview_sent = 0;

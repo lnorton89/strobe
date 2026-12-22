@@ -23,8 +23,9 @@
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 use strobe_remote::{ClientMessage, ServerMessage};
 
 /// How long a rig step waits for the controller before the test fails.
@@ -66,7 +67,8 @@ impl FakeHost {
             }
         };
         stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_millis(20)))?;
+        let stream = TimedStream::from(stream);
+        stream.set_wait(Some(Duration::from_millis(20)))?;
         let mut peer = Peer {
             stream,
             buffered: Vec::new(),
@@ -83,7 +85,7 @@ impl FakeHost {
 
 /// One accepted connection, as the host's end.
 pub(super) struct Peer {
-    stream: TcpStream,
+    stream: TimedStream,
     /// Bytes read and not yet a whole frame.
     buffered: Vec<u8>,
     /// Every message the controller sent, in order, pings included.

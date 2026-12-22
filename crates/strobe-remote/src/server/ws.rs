@@ -437,16 +437,32 @@ pub(super) fn binary_frame_into(out: &mut Vec<u8>, payload: &[u8]) {
     out.extend_from_slice(payload);
 }
 
+/// Whether a blocking send that times out has nevertheless been taken whole.
+/// On Windows it has: `send` returns `WSAETIMEDOUT` and the system goes on to
+/// deliver every byte it was given, however few had gone (D1159). Elsewhere a
+/// timeout means what was given had not been taken, and a part that had is
+/// a short count from the call before.
+pub(super) const TIMEOUT_TAKES_ALL: bool = cfg!(windows);
+
 /// Writes `frame` from `*sent` on, until it is all out or the stream's
 /// write timeout fires. `Ok(true)` is a whole frame written; `Ok(false)`
 /// is a timeout, with `*sent` saying how much went out, so the caller can
 /// drop the frame if none did (a frame boundary: nothing half-written
 /// exists) or finish it later and write nothing else first (L-20). Any
 /// other error is the connection's.
+///
+/// `takes_all` is [`TIMEOUT_TAKES_ALL`]: then what a write that timed out was
+/// given is on its way and counts as written. Sending it again, as this did
+/// before D1159, puts it in the stream twice; that went unseen only because
+/// the frame was always given whole, so the count said "none went" and the
+/// frame was let go. With the count right a frame may be given a piece at a
+/// call. `stream` must be the socket itself: a writer that hands on less than
+/// it is given would have the rest counted too.
 pub(super) fn write_resumable(
     stream: &mut impl Write,
     frame: &[u8],
     sent: &mut usize,
+    takes_all: bool,
 ) -> io::Result<bool> {
     while let Some(rest) = frame.get(*sent..).filter(|rest| !rest.is_empty()) {
         match stream.write(rest) {
@@ -459,6 +475,10 @@ pub(super) fn write_resumable(
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) =>
             {
+                if takes_all {
+                    *sent += rest.len();
+                    continue;
+                }
                 return Ok(false);
             }
             Err(error) => return Err(error),
@@ -531,21 +551,21 @@ mod tests {
             room: 0,
         };
         assert_eq!(
-            write_resumable(&mut writer, &frame, &mut sent).ok(),
+            write_resumable(&mut writer, &frame, &mut sent, false).ok(),
             Some(false),
             "a timeout with nothing sent"
         );
         assert_eq!(sent, 0, "nothing half-written: the frame may be dropped");
         writer.room = 100;
         assert_eq!(
-            write_resumable(&mut writer, &frame, &mut sent).ok(),
+            write_resumable(&mut writer, &frame, &mut sent, false).ok(),
             Some(false),
             "a timeout part-way"
         );
         assert_eq!(sent, 100, "it says how much is out");
         writer.room = usize::MAX;
         assert_eq!(
-            write_resumable(&mut writer, &frame, &mut sent).ok(),
+            write_resumable(&mut writer, &frame, &mut sent, false).ok(),
             Some(true),
             "finished later"
         );
@@ -553,6 +573,53 @@ mod tests {
             writer.taken, frame,
             "the stream holds the frame once, whole"
         );
+    }
+
+    #[test]
+    fn a_frame_split_across_timed_out_writes_is_in_the_stream_once() -> anyhow::Result<()> {
+        // A real socket whose reader stalls. Before D1159 every piece that
+        // timed out on Windows was sent again and arrived twice.
+        use std::time::{Duration, Instant};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let mut reader = std::net::TcpStream::connect(listener.local_addr()?)?;
+        let (socket, _) = listener.accept()?;
+        let mut writer = strobe_net::TimedStream::from(socket);
+        writer.set_write_timeout(Some(Duration::from_millis(40)))?;
+        // Far more than the two ends buffer, no two pieces alike.
+        let frame: Vec<u8> = (0..12_000_000_u32).map(|at| (at / 7 % 251) as u8).collect();
+        let reading = std::thread::spawn(move || -> io::Result<Vec<u8>> {
+            std::thread::sleep(Duration::from_millis(500));
+            let mut all = Vec::new();
+            io::Read::read_to_end(&mut reader, &mut all)?;
+            Ok(all)
+        });
+        let mut timed_out = 0;
+        let until = Instant::now() + Duration::from_secs(30);
+        for piece in frame.chunks(50_000) {
+            let mut sent = 0;
+            loop {
+                anyhow::ensure!(Instant::now() < until, "the frame never went out");
+                let began = Instant::now();
+                let done = write_resumable(&mut writer, piece, &mut sent, TIMEOUT_TAKES_ALL)?;
+                timed_out += u32::from(!done || began.elapsed() >= Duration::from_millis(40));
+                if done {
+                    break;
+                }
+            }
+        }
+        drop(writer);
+        let got = reading
+            .join()
+            .map_err(|_| anyhow::anyhow!("the reader panicked"))??;
+        anyhow::ensure!(timed_out > 0, "the reader's stall was felt");
+        anyhow::ensure!(
+            got == frame,
+            "{} bytes arrived of {}, the first wrong one at {:?}",
+            got.len(),
+            frame.len(),
+            got.iter().zip(&frame).position(|(a, b)| a != b)
+        );
+        Ok(())
     }
 
     /// Counts the writes it is given.

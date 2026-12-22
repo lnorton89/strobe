@@ -45,6 +45,8 @@
 //! - [`driver_queries`] — every driver state query counts itself, so a test
 //!   can prove a playing scene makes none, and none is made outside `gl`
 //!   (D497).
+//! - [`timed_reads`] — a socket's read timeout is set only inside
+//!   `strobe-net`, whose reads lose nothing when it runs out (D1159).
 //! - [`docs`] — the Markdown's relative links resolve and its cited
 //!   decisions exist (D497).
 //!
@@ -60,5 +62,6 @@ pub mod gl_objects;
 pub mod header;
 pub mod known_gaps;
 pub mod sources;
+pub mod timed_reads;
 pub mod toolchain;
 pub mod unsafe_boundary;

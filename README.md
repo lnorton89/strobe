@@ -591,7 +591,7 @@ scene-from-image checker), `strobe-web` (the website's sandbox),
 | [`strobe-diag`](crates/strobe-diag/README.md) | Logging, structured failures, the panic hook and out-of-process crash capture |
 | [`strobe-app`](crates/strobe-app/README.md) | The `strobe` binary, the frame loop and the egui UI |
 
-The rest (`strobe-ssf-lib`, `strobe-projector`, `strobe-capture`, `strobe-forge`,
+The rest (`strobe-ssf-lib`, `strobe-net`, `strobe-projector`, `strobe-capture`, `strobe-forge`,
 `strobe-web`, `strobe-bench`, `strobe-conventions`, `xtask`) are in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md#crate-guide).
 
