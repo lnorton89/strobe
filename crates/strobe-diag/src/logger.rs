@@ -392,6 +392,9 @@ impl Logger {
         for problem in self.filter.problems() {
             self.push(format!("STROBE_LOG: ignored {problem}").into());
         }
+        if let Some(held_back) = self.filter.held_back() {
+            self.push(format!("STROBE_LOG: {held_back}").into());
+        }
         for note in notes {
             self.push(format!("diag: {note}").into());
         }
