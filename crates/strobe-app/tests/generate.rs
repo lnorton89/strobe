@@ -149,6 +149,20 @@ fn the_worker_writes_a_new_scene_and_leaves_the_source_alone() -> Result<()> {
         "the licence travels with the copy"
     );
 
+    // Measured again, with a preset saved in the first copy: the worker
+    // makes another copy and leaves that one alone (D1150).
+    std::fs::create_dir_all(written.join("presets"))?;
+    std::fs::write(written.join("presets/mine.json"), "mine")?;
+    let Outcome::Done(second) = finish(Job::spawn(&exe, &source, &library.0, false)?)? else {
+        bail!("the second worker failed");
+    };
+    assert_eq!(
+        std::fs::read_to_string(written.join("presets/mine.json")).unwrap_or_default(),
+        "mine",
+        "the first copy keeps its preset; the second went to {:?}",
+        second.written
+    );
+
     discard(&library.0, &written)?;
     assert!(
         !written.exists() && source.is_dir(),

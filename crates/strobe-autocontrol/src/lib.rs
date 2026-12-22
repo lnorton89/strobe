@@ -63,6 +63,6 @@ pub use generate::{
     Pictures, Progress, authored_controls, generate, generate_from, generate_scripted, is_authored,
     pictures_from, rewrite_chosen,
 };
-pub use output::{OutputError, rewritten_files, write_scene};
+pub use output::{OutputError, output_name, rewritten_files, write_scene, write_scene_to};
 pub use report::{Kept, Report};
 pub use score::{ScoreOptions, ScriptFactory, ScriptFeed};

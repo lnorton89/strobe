@@ -894,7 +894,8 @@ rename it and set a slider's range, then choose:
   was edited while it was being measured, or is open in the Editor with
   unsaved changes.
 - **Open** (or **Keep as**, once you have edited the review) keeps them in a
-  copy, `<name>-auto`, and leaves the original untouched. That is the only
+  copy, `<name>-auto`, and leaves the original untouched. A copy you already
+  have is left alone: the next one is `<name>-2-auto`. A copy is the only
   choice for one of Synesthesia's own scenes, which Strobe never changes.
 - **Discard** throws them away.
 

@@ -42,7 +42,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 pub use strobe_autocontrol::report::Kept;
-use strobe_autocontrol::{Options, authored_controls, generate, generate_scripted, write_scene};
+use strobe_autocontrol::{
+    Options, authored_controls, generate, generate_scripted, output_name, write_scene_to,
+};
 use strobe_gfx::offscreen::{self, ContextMode, Request};
 use strobe_scene::SceneFolder;
 
@@ -56,7 +58,8 @@ const MAX_RUNTIME: Duration = Duration::from_secs(10 * 60);
 /// Numbers each worker's report file within this process.
 static NEXT_REPORT: AtomicU64 = AtomicU64::new(0);
 
-/// The suffix every generated scene folder carries ([`write_scene`]).
+/// The suffix every generated scene folder carries
+/// ([`strobe_autocontrol::output_name`]).
 const GENERATED_SUFFIX: &str = "-auto.synScene";
 
 /// What a worker reports.
@@ -170,8 +173,13 @@ fn run_worker(args: &WorkerArgs) -> Result<Summary, String> {
         None
     } else {
         Some(
-            write_scene(&args.scene, &args.library, &generated, true)
-                .map_err(|e| format!("could not write the new scene: {e}"))?,
+            write_scene_to(
+                &args.scene,
+                &free_copy(&args.library, &args.scene)?,
+                &generated,
+                false,
+            )
+            .map_err(|e| format!("could not write the new scene: {e}"))?,
         )
     };
     let report = &generated.report;
@@ -186,6 +194,24 @@ fn run_worker(args: &WorkerArgs) -> Result<Summary, String> {
         suggestions: report.suggestion_lines(),
         not_measured: report.not_measured.clone(),
     })
+}
+
+/// Where in `library` a new generated copy of `scene` goes: the first of
+/// `<name>-auto.synScene`, `<name>-2-auto.synScene`... not taken. An earlier
+/// copy is never written over: the person may have played it for weeks and
+/// saved presets in it, and nothing has asked (D1150).
+fn free_copy(library: &Path, scene: &Path) -> Result<PathBuf, String> {
+    /// The most copies of one scene.
+    const MAX_COPIES: u32 = 99;
+    let plain = output_name(scene);
+    let stem = plain.strip_suffix(GENERATED_SUFFIX).unwrap_or(&plain);
+    std::iter::once(plain.clone())
+        .chain((2..=MAX_COPIES).map(|n| format!("{stem}-{n}{GENERATED_SUFFIX}")))
+        .map(|name| library.join(name))
+        .find(|path| !path.exists())
+        .ok_or_else(|| {
+            format!("the library already has {MAX_COPIES} generated copies of {stem}; delete some")
+        })
 }
 
 /// Writes `outcome` beside its final name and renames it into place, so the
@@ -386,8 +412,7 @@ pub fn review(summary: &Summary, reviews: &[Review], library: &Path) -> Result<R
         .map_err(|e| format!("could not read {}: {e}", summary.source.display()))?;
     let generated =
         strobe_autocontrol::rewrite_chosen(&folder, &choices).map_err(|e| e.to_string())?;
-    let parent = written.parent().unwrap_or(library);
-    write_scene(&summary.source, parent, &generated, true)
+    write_scene_to(&summary.source, written, &generated, true)
         .map_err(|e| format!("could not write the copy again: {e}"))?;
     Ok(Reviewed::Rewritten)
 }
@@ -753,7 +778,17 @@ mod tests {
             })
             .collect();
         let generated = strobe_autocontrol::rewrite_chosen(&folder, &choices)?;
-        let written = write_scene(&source, &library, &generated, false)?;
+        // An earlier copy, which the person kept and saved a preset in.
+        let kept_copy = library.join("pulse-auto.synScene");
+        std::fs::create_dir_all(kept_copy.join("presets"))?;
+        std::fs::write(kept_copy.join("presets/mine.json"), "mine")?;
+        let free = free_copy(&library, &source).map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            free,
+            library.join("pulse-2-auto.synScene"),
+            "a new copy goes beside the earlier one"
+        );
+        let written = write_scene_to(&source, &free, &generated, false)?;
         let summary = Summary {
             scene: "Pulse".to_owned(),
             source: source.clone(),
@@ -833,6 +868,11 @@ mod tests {
         );
         assert!(!written.exists(), "deleted");
         assert!(source.is_dir(), "and the source stays");
+        assert_eq!(
+            std::fs::read_to_string(kept_copy.join("presets/mine.json"))?,
+            "mine",
+            "neither writing, reviewing nor discarding touched the earlier copy"
+        );
         std::fs::remove_dir_all(&root)?;
         Ok(())
     }
