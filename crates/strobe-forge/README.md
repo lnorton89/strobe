@@ -97,8 +97,10 @@ cargo run --profile release-fast -p strobe-forge -- make <photo> --out <scene-di
 
 `--rounds` is at most 8. A non-empty `--out` is refused before anything is
 sent unless `--overwrite` (which also clears the old `rounds/`). A request
-that gets a 429, 500, 502, 503 or 529 or cannot connect is tried again three
-times, after the provider's `retry-after` or 2, 4 and 8 seconds. The tokens
+that is turned away (429, 503 or 529) or cannot connect is tried again three
+times, after the provider's `retry-after` or 2, 4 and 8 seconds. One that was
+sent and got no whole answer (a wait that ran out, a dropped connection, a 500
+or 502) is not: it may have been billed, and the error says so (D1168). The tokens
 the provider billed are printed and written to `forge-log.md`, and
 `--max-tokens` (input and output together) stops further repairs and rounds
 once reached; the scene that stands is still written (D937).

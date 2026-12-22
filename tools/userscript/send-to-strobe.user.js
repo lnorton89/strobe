@@ -223,7 +223,7 @@
             '; see Strobe\'s console)' : '');
       }
       if (answer.status === 409) {
-        if (confirm('"' + body.title + '" is already in Strobe\'s library. Replace it?')) {
+        if (confirm('"' + body.title + '" is already in Strobe\'s library. Replace it? Changes made to its shader code or controls in Strobe will be lost.')) {
           return send(shader, true);
         }
         return 'Kept the existing "' + body.title + '"';
