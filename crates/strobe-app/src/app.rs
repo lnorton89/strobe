@@ -2907,7 +2907,12 @@ impl Running {
         // A playlist is reloaded from where it was; its single-scene
         // fallback below would only load a second copy.
         let reload = self.stack.show.as_ref().map(Show::reload_spec);
-        let daily_run = self.stack.show.as_ref().and_then(Show::daily_run);
+        let daily_run = self
+            .stack
+            .show
+            .as_ref()
+            .map(Show::daily_run)
+            .unwrap_or_default();
         let reload_running = reload.is_some();
         // What the operator did to the live scene since its cue started goes
         // back on it, as it does after a crash (P-12, D1142).
