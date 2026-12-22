@@ -603,6 +603,9 @@ impl ScenePlayer {
             started,
             pass_program,
             made_new,
+            begun: crate::gl::prime::now(),
+            linked: std::cell::Cell::new(None),
+            background: gl.linking_in_background(),
             pictures: spawn_pictures(scene),
             staged: None,
             trace: None,
@@ -2518,6 +2521,11 @@ pub struct PendingPlayer {
     probe_sizes: bool,
     /// A program of it was not in the cache.
     made_new: bool,
+    /// When the build began, and when every program was linked.
+    begun: Option<std::time::Instant>,
+    linked: std::cell::Cell<Option<std::time::Instant>>,
+    /// It is the library's preparation, whose host sees to the first draw.
+    background: bool,
     /// How long the driver has gone without finishing a program.
     silence: crate::silence::Silence,
 }
@@ -2771,15 +2779,63 @@ impl std::fmt::Debug for PendingPlayer {
     }
 }
 
+/// How long a scene somebody asked for is left to settle after a build of
+/// `took`: a fifth of it, at most two seconds. On ANGLE-D3D11 the driver held a
+/// first draw for 3 to 15% of the link's time (T480: 289 ms after 9.1 s, 866 ms
+/// after 6.1 s; RX 580: 240 ms after 3.2 s). The show plays on meanwhile, so a
+/// fifth longer to wait is better than a picture that stops.
+fn asked_settle(took: std::time::Duration) -> std::time::Duration {
+    (took / 5).min(std::time::Duration::from_secs(2))
+}
+
 impl PendingPlayer {
     /// Whether every program is compiled and linked, so [`Self::finish`]
     /// will not wait on the driver. A poll, cheap enough for once a frame.
     /// Always true on a driver without background compiles.
+    ///
+    /// A scene somebody asked for behind a live picture, on a driver that
+    /// goes on after the link ([`crate::gl::FirstDraw::Settles`]), is also
+    /// given [`asked_settle`] once its programs are linked: its first draw
+    /// would hold the show for what the driver still has to do (D1178).
     pub fn ready(&self, gl: &Gl) -> bool {
-        self.pictures
+        let built = self
+            .pictures
             .as_ref()
             .is_none_or(std::thread::JoinHandle::is_finished)
-            && self.started.iter().all(|started| started.finished(gl))
+            && self.started.iter().all(|started| started.finished(gl));
+        if !built || self.background || !self.made_new || !gl.settles() {
+            return built;
+        }
+        let (Some(now), Some(begun)) = (crate::gl::prime::now(), self.begun) else {
+            return true;
+        };
+        let linked = self.linked_at(gl, now);
+        now.saturating_duration_since(linked)
+            >= asked_settle(linked.saturating_duration_since(begun))
+    }
+
+    /// When every program was linked, which is `now` the first time.
+    fn linked_at(&self, gl: &Gl, now: std::time::Instant) -> std::time::Instant {
+        if let Some(linked) = self.linked.get() {
+            return linked;
+        }
+        for started in &self.started {
+            if let Build::Driver { program, .. } = &started.build {
+                gl.settle_link(program);
+            }
+        }
+        self.linked.set(Some(now));
+        now
+    }
+
+    /// Hands every linked program over to the driver, for a host that waits
+    /// before the first draw by itself, and says how long the build took.
+    /// Only once [`Self::ready`].
+    pub fn settle(&self, gl: &Gl) -> std::time::Duration {
+        match (crate::gl::prime::now(), self.begun) {
+            (Some(now), Some(begun)) => self.linked_at(gl, now).saturating_duration_since(begun),
+            (None, _) | (_, None) => std::time::Duration::ZERO,
+        }
     }
 
     /// Whether the driver has finished none of the programs it still has for
@@ -3192,7 +3248,15 @@ impl PendingPlayer {
                 budget.is_some(),
             )?;
             self.made_new |= handed.is_made_new();
+            // One binary a call on ANGLE: the T480's driver crashed once,
+            // on a thread of its own, while a second was loaded right behind
+            // a first. That the two are connected is a guess (D1178).
+            let spaced = matches!(handed.build, Build::Cached(_))
+                && gl.first_draw() == crate::gl::FirstDraw::Settles;
             self.started.insert(at, handed);
+            if spaced && budget.is_some() {
+                break;
+            }
             if let Some(budget) = budget
                 && watch.ms() >= budget.as_secs_f64() * 1000.0
             {
@@ -4054,6 +4118,19 @@ mod tests {
             }
         }
         (per_frame, seen)
+    }
+
+    #[test]
+    fn a_scene_asked_for_settles_a_fifth_longer_and_two_seconds_at_most() {
+        let ms = std::time::Duration::from_millis;
+        for (link, held) in [(9077, 289), (6095, 867), (3200, 240)] {
+            assert!(
+                asked_settle(ms(link)) > ms(held),
+                "{link} ms of linking held a first draw {held} ms (D1178)"
+            );
+        }
+        assert_eq!(asked_settle(ms(60_000)), ms(2000), "nobody waits long");
+        assert_eq!(asked_settle(ms(0)), ms(0), "nothing was built");
     }
 
     #[test]

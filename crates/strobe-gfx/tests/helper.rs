@@ -706,13 +706,12 @@ fn a_helper_is_told_what_each_program_draws_into_where_a_first_draw_finishes_it(
                 pending.made_new(),
                 "{api:?}: nothing of it was in the cache"
             );
-            let expected = if gl.first_draw() == FirstDraw::Ready {
-                vec![None, None]
-            } else {
-                vec![
+            let expected = match gl.first_draw() {
+                FirstDraw::Ready | FirstDraw::Settles => vec![None, None],
+                FirstDraw::OwnProcess => vec![
                     Some(caps.pass_format(true, Options::default().float_precision, false)),
                     Some(Format::Rgba8),
-                ]
+                ],
             };
             assert_eq!(*asked.0.borrow(), expected, "{api:?}, blocking {blocking}");
             assert!(
@@ -721,6 +720,73 @@ fn a_helper_is_told_what_each_program_draws_into_where_a_first_draw_finishes_it(
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_scene_asked_for_settles_behind_a_live_picture_and_binaries_load_one_a_call() -> Result<()> {
+    // D1178: ANGLE's driver goes on after the link without saying so. This
+    // context stands in for it where it compiles in the background.
+    let mut scene = folder(
+        "vec4 renderMain() { return PASSINDEX == 0 ? vec4(0.5) : vec4(texture(a, _uv).rgb, 1.0); }",
+    )?;
+    scene.def = SceneDef::parse(
+        r#"{ "PASSES": [ {"TARGET": "a", "WIDTH": 8, "HEIGHT": 8} ] }"#,
+        "settle",
+    )?;
+    let Some(headless) = context(Api::Gles30)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    if gl.first_draw() != FirstDraw::Settles {
+        strobe_gfx::skip::note(format_args!("this GLES context compiles in no background"));
+        return Ok(());
+    }
+    let caps = Caps::from_info(gl.info());
+    let dir = Scratch::new("settle")?;
+    if !gl.enable_program_cache(dir.0.clone(), DIALECT) {
+        strobe_gfx::skip::note(format_args!("no program binaries here"));
+        return Ok(());
+    }
+    let begin = |deferred: bool| {
+        ScenePlayer::begin_with(
+            gl,
+            &caps,
+            &scene,
+            [32, 18],
+            Options::default(),
+            &[],
+            strobe_gfx::Handover {
+                deferred,
+                ..Default::default()
+            },
+        )
+    };
+    gl.picture_is_live(true);
+    let began = std::time::Instant::now();
+    let pending = begin(false)?;
+    // The driver has all the time it needs to link; the settling is a fifth of
+    // what the build took, so it is a while even here.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let mut waited = false;
+    while !pending.ready(gl) {
+        waited = true;
+        anyhow::ensure!(began.elapsed().as_secs() < 60, "it never became ready");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        waited,
+        "linked half a second ago, and still not to be drawn"
+    );
+    pending.finish(gl, &caps)?;
+
+    // Now both programs are in the cache: nothing is new, so nothing waits,
+    // and a budgeted build takes one of them a call.
+    let mut again = begin(true)?;
+    let long = Some(std::time::Duration::from_secs(60));
+    assert!(!again.resolve(gl, long)?, "one of the two");
+    assert!(again.resolve(gl, long)?, "then the other");
+    assert!(!again.made_new() && again.ready(gl), "nothing to settle");
     Ok(())
 }
 

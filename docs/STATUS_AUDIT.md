@@ -1330,7 +1330,9 @@ here.
   native, no reset; ANGLE-D3D11 19, worst 838 ms, a driver finishing programs at
   their first draw. As merged (0e28f838) 1 gap a pass, worst 36.5 to 46.0 ms, on
   both. Better, but over two budgets, so this stays unticked. With programs new to
-  the driver (`STROBE_NEW_SHADERS=1`, D1178) it has not been run there.
+  the driver (`STROBE_NEW_SHADERS=1`, 4add429b, before D1178's ANGLE path was changed): the library on
+  native 0 gaps, worst 28.2 ms; on ANGLE-D3D11 the library and the thumbnails over 100 gaps of
+  100 to 830 ms each and one driver crash. The final build has not been run there.
 - [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
   720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms

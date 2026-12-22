@@ -326,6 +326,11 @@ impl PendingSession {
         self.player.made_new()
     }
 
+    /// [`PendingPlayer::settle`].
+    pub fn settle(&self, gl: &Gl) -> std::time::Duration {
+        self.player.settle(gl)
+    }
+
     /// The scene's name.
     pub fn name(&self) -> &str {
         &self.name

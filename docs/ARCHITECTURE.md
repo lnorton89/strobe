@@ -466,7 +466,8 @@ to three scenes to the driver at once (`Session::begin`, one per call) and
 polls them, parking the first that is done, or returns `Step::Waiting`; a
 driver without it compiles one scene (or one custom transition) per step, as
 before, unless the app started a link helper for it (`Gl::links_off_thread`,
-D1056; it also makes first draws, on ANGLE for every scene, D1178): a child process of the same executable that links the programs the
+D1056; on a native driver with background compiles it prepares only the library and
+also makes first draws, D1178): a child process of the same executable that links the programs the
 program cache misses on a context of its own and stores their binaries, which
 the frame thread loads as cache hits, so the same hand-over and poll apply (a
 thread of the same process cannot do this: the driver's link lock stalls the

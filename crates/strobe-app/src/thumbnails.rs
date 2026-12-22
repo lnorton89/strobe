@@ -60,6 +60,10 @@ pub fn sound() -> AudioInput {
 /// starts without it: a camera nobody plugged in, a video on a slow disk.
 pub const MEDIA_WAIT: Duration = Duration::from_secs(5);
 
+/// How many scenes may be built ahead while a driver finishes their programs
+/// behind a show (D1178). They hold no targets yet.
+pub const SETTLING: usize = 4;
+
 /// GPU time after which a scene is left without a picture (D1177).
 pub const GIVE_UP_GPU: Duration = Duration::from_secs(12);
 

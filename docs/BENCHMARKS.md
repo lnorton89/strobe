@@ -79,17 +79,20 @@ the thumbnails, 24-midnight-rain for the preview.
 |---|---|---|
 | library, native | 203, 20,251 ms, 1379 ms; ready in 37 s | 0; 34 s |
 | library, native, the next start | 0 | 0 |
-| library, ANGLE-D3D11 | 23, 2508 ms, 498 ms; 51 s | 0; 52 s |
+| library, ANGLE-D3D11 | 23, 2508 ms, 498 ms; 51 s | 0; 48 s |
 | thumbnails, native | 9, 1818 ms, 393 ms | 0 (they wait for a free output) |
 | thumbnails, ANGLE-D3D11 | 3, 339 ms, 142 ms | 0 |
 | preview, native | 2, 614 ms, 399 ms | 3, 944 ms, 388 ms: not helped |
-| preview, ANGLE-D3D11 | 1, 105 ms, 105 ms; there after 2.1 s | 0; there after 3.6 s |
+| preview, ANGLE-D3D11 | 1, 105 ms, 105 ms; there after 2.1 s | 0; there after 2.7 s |
 | playlist's precompile, native | 2, 4756 ms, 2907 ms | 2, 4392 ms, 2604 ms: not helped, before the first cue |
-| playlist's precompile, ANGLE-D3D11 | 5, 1346 ms, 502 ms | 0 |
+| playlist's precompile, ANGLE-D3D11 | 5, 1346 ms, 502 ms | 7, 2254 ms, 524 ms: not helped, before the first cue |
 | the playlist's cues and crossfades, both | 0 | 0 |
 
-The helper process holds about 160 MB native and 115 MB on ANGLE while it works, and ends
-after a minute with nothing to do.
+Native, the helper process holds about 160 MB while it works, and ends after a minute with
+nothing to do. ANGLE has none: a scene waits there before its first draw. One native library
+run of the two on the final build had 3 gaps of 57 to 66 ms while the output waited for the
+display, the other none. The T480's runs, on the build before ANGLE's path was changed, are in
+`hardware/T480.md`.
 
 ### 2026-12-22: the thumbnail pass behind a show, before and after D1177 (G-15), RX 580
 

@@ -153,6 +153,8 @@ pub struct Gl {
     helper_mode: Rc<Cell<bool>>,
     /// The helper is only given the library's preparation (D1178).
     helper_for_library: Rc<Cell<bool>>,
+    /// A picture is live ([`Gl::picture_is_live`]).
+    live: Rc<Cell<bool>>,
     /// Whether programs submitted from now on are the library's preparation
     /// rather than a scene somebody asked for.
     background_links: Rc<Cell<bool>>,
@@ -352,13 +354,13 @@ pub enum LinkFailure {
 pub enum FirstDraw {
     /// At the link, on the calling thread: the T480's native driver.
     Ready,
-    /// At the first draw into a target, or on a thread of its own after the
-    /// link, and every process finds what another finished: ANGLE.
-    Shared,
+    /// On a thread of its own after the link, without saying when: ANGLE.
+    /// A first draw waits for it, up to 0.9 s, and one made later does not.
+    Settles,
     /// At the first draw into a target. A process reads what others finished
-    /// once, as it starts: the RX 580's native driver. Assumed of every
-    /// native driver that compiles in the background, since being wrong
-    /// costs only the library's preparation some patience.
+    /// once, when it first needs something: the RX 580's native driver.
+    /// Assumed of every native driver that compiles in the background, since
+    /// being wrong costs only the library's preparation some patience.
     OwnProcess,
 }
 
@@ -601,6 +603,7 @@ impl Gl {
             helper: Rc::new(RefCell::new(None)),
             helper_mode: Rc::new(Cell::new(false)),
             helper_for_library: Rc::new(Cell::new(false)),
+            live: Rc::new(Cell::new(false)),
             background_links: Rc::new(Cell::new(false)),
             _thread: PhantomData,
         };
@@ -744,9 +747,28 @@ impl Gl {
     pub fn first_draw(&self) -> FirstDraw {
         match (self.parallel, self.is_embedded()) {
             (false, _) => FirstDraw::Ready,
-            (true, true) => FirstDraw::Shared,
+            (true, true) => FirstDraw::Settles,
             (true, false) => FirstDraw::OwnProcess,
         }
+    }
+
+    /// Tells the context whether a picture is live that a stall would hold:
+    /// a scene somebody asks for then settles before it is ready
+    /// ([`FirstDraw::Settles`]).
+    pub fn picture_is_live(&self, live: bool) {
+        self.live.set(live);
+    }
+
+    /// Whether a program should be left to settle before its first draw.
+    pub(crate) fn settles(&self) -> bool {
+        self.live.get() && self.first_draw() == FirstDraw::Settles
+    }
+
+    /// Asks how `program`'s link went, which is when ANGLE hands what it
+    /// compiled to the driver. Only once it is finished.
+    pub(crate) fn settle_link(&self, program: &Program) {
+        // Read again, with its log, when the build is finished.
+        let _ = self.program_linked(program.raw);
     }
 
     /// Gives the helper only the library's preparation, and builds what
@@ -786,7 +808,7 @@ impl Gl {
                 // A driver that links on the calling thread finishes the
                 // program there, and D996 found that drawing with one in
                 // the helper has its own dangers on it.
-                first_draw: (self.first_draw() != FirstDraw::Ready).then_some(target),
+                first_draw: (self.first_draw() == FirstDraw::OwnProcess).then_some(target),
                 cache: self.cache.borrow().clone(),
             }),
             None => Ticket::lost(),

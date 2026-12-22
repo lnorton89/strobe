@@ -23,11 +23,12 @@
 //! context, never presents, and stores the binary in the cache folder; the
 //! frame thread then loads it as an ordinary cache hit.
 //!
-//! A driver that does compile in the background may still finish a program
-//! only at its first draw, with every frame behind it waiting (up to 1.4 s,
-//! D1178). There the helper also makes that draw, with no pixel in it, and
-//! the driver keeps the result where the show finds it: at once on ANGLE, at
-//! the next start on native GL.
+//! A native driver that does compile in the background may still finish a
+//! program only at its first draw, with every frame behind it waiting (up to
+//! 1.4 s, D1178). There the helper prepares the library and also makes that
+//! draw, with no pixel in it, and the next start finds the result. ANGLE gets
+//! no helper: its driver finishes a program by itself, and a binary another
+//! process made can hold a running show for half a second to load.
 //!
 //! - **Transport:** length-prefixed [`postcard`] frames on the child's
 //!   stdin and stdout. No sockets, so no firewall surface. The frame thread
