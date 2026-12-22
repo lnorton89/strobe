@@ -24,6 +24,7 @@
 //! | `lose-context-preparing:glow` | The context dies each time the scene named `glow` begins to be prepared (the library prerender, the thumbnail pass, a playlist's precompile, or a scene loaded to play: by hand, at start-up, for a cue or staged, D1113), as if its link or first draw had reset the GPU. A name may be repeated or listed with others. Options follow the name after `=`, joined with `+`: `guilty`, `innocent` or `unknown` is what the driver says about the reset (default: it says nothing at all, as the RX 580's native driver does; `unknown` is a driver that answers "unknown context reset", as every real hang on the T480 did, D1116), and `once` fires only the first time, and `late<N>` (`innocent+late3`) has the driver report the loss only after N scenes have been prepared since this one began, when several are prepared before its status is read, as a real reset is seen late (D1115); without it the loss is read right after this scene's own preparation. `after<ms>` (`innocent+after2500`) has the GPU hang instead: the scene's fence does not signal and the loss is reported that many milliseconds after its preparation ended, with no frames needed, as Windows reports a hang after about two seconds (D1116). Without the blame for preparation (D1060) this loops: each recovery prepares the library again and reaches `glow` again; with it, `glow` is left alone by background preparation after the first loss and quarantined after the second (D1061). With `=innocent` nobody is blamed, and at the second loss `glow` is left out for the run, whatever is preparing or loading it (D1113). |
 //! | `freeze-preparing:glow` | The frame loop blocks for good, as `freeze@N` does and a reset is taken as confirmed, when `glow` begins to be prepared, so the stall watchdog's restart can be seen naming `glow` and not the scene playing (D1064). First process of a restart chain only. |
 //! | `lose-context-playing:glow` | The context dies at the first full-size frame of `glow` once it plays (a playlist's cue starting, or a scene loaded by hand), after whatever was prepared before it, as a hang of the playing scene does. The same options as `lose-context-preparing` (`=guilty`, `=innocent`, `=unknown`, `+once`) say what the driver reports (D1125). |
+//! | `never-compiles:text` | The driver never says it has finished a program whose shader holds `text`, as a stuck compiler thread would: with a scene's title in it, that scene is set aside from preparation after two minutes and the ones behind it are still prepared (D1164). A program from the program cache is not compiled, so start with an empty one (`STROBE_NO_PROGRAM_CACHE=1`). |
 //! | `thumbnails@30` | After 30 output frames the thumbnail pass is queued for every scene without a picture, as the library's "Make thumbnails" button does. Fires once. |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
@@ -83,6 +84,8 @@ pub struct Faults {
     lose_playing: Vec<PreparingLoss>,
     /// Scenes whose preparation freezes the frame loop for good.
     freeze_preparing: Vec<String>,
+    /// Text of the shaders whose compile never completes (D1164).
+    never_compiles: Option<String>,
     /// The output-frame count at which the thumbnail pass is queued.
     thumbnails_at: Option<u64>,
     /// Backends whose rebuild fails.
@@ -143,6 +146,12 @@ impl Faults {
                 }
                 faults.freeze_preparing.push(scene.trim().to_string());
                 after_lose = false;
+            } else if let Some(text) = item.strip_prefix("never-compiles:") {
+                if text.trim().is_empty() {
+                    return Err(format!("`{item}`: give text the shader holds"));
+                }
+                faults.never_compiles = Some(text.trim().to_string());
+                after_lose = false;
             } else if let Some(frame) = item.strip_prefix("thumbnails@") {
                 faults.thumbnails_at = Some(frame_number(frame, item)?);
                 after_lose = false;
@@ -168,7 +177,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame> or crash@<frame>"
                 ));
             }
         }
@@ -183,6 +192,7 @@ impl Faults {
             && self.lose_preparing.is_empty()
             && self.lose_playing.is_empty()
             && self.freeze_preparing.is_empty()
+            && self.never_compiles.is_none()
             && self.thumbnails_at.is_none()
             && self.fail_rebuild.is_empty()
             && self.crash_at.is_none()
@@ -343,6 +353,9 @@ impl Faults {
                 "freeze the frame loop when {scene} is being prepared"
             ));
         }
+        if let Some(text) = &self.never_compiles {
+            parts.push(format!("never finish a shader that holds \"{text}\""));
+        }
         if let Some(frame) = self.thumbnails_at {
             parts.push(format!(
                 "queue the thumbnail pass after output frame {frame}"
@@ -363,6 +376,18 @@ impl Faults {
             parts.push(format!("abort after output frame {frame}"));
         }
         parts.join("; ")
+    }
+}
+
+/// Tells a new context which shaders never finish (`never-compiles:`). The
+/// value is logged, or refused, by [`Faults::from_env`].
+pub fn withhold_completion(gl: &strobe_gfx::gl::Gl) {
+    let text = std::env::var(ENV)
+        .ok()
+        .and_then(|value| Faults::parse(&value).ok())
+        .and_then(|faults| faults.never_compiles);
+    if let Some(text) = text {
+        gl.withhold_completion(&text, strobe_gfx::COMPLETION_LIMIT);
     }
 }
 
@@ -711,6 +736,10 @@ mod tests {
         assert!(faults.thumbnails_due(30), "due");
         assert!(!faults.thumbnails_due(31), "once");
         assert!(Faults::parse("freeze-preparing:").is_err(), "a scene");
+        let never = Faults::parse("never-compiles:Kaleido Tunnel").map_err(anyhow::Error::msg)?;
+        assert_eq!(never.never_compiles.as_deref(), Some("Kaleido Tunnel"));
+        assert!(!never.is_empty(), "it is a fault: {}", never.describe());
+        assert!(Faults::parse("never-compiles:").is_err(), "some text");
         Ok(())
     }
 

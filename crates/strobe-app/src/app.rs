@@ -542,6 +542,7 @@ impl Stack {
         // `strobe_gfx::gl::debug`.
         gldebug::enable(gfx.gl_mut());
         record_gl_facts(&gfx);
+        fault::withhold_completion(gfx.gl());
         enable_program_cache(&gfx);
         start_link_helper(&gfx);
         let control = gfx
@@ -813,6 +814,8 @@ struct Loading {
     /// When the load was asked for, for its log line.
     started: Instant,
     pending: session::PendingSession,
+    /// The driver has gone too long without finishing it (D1164).
+    overdue: bool,
 }
 
 /// A library scene being prerendered whose shaders are with the driver
@@ -3941,6 +3944,7 @@ impl Running {
                     stamp,
                     started,
                     pending,
+                    overdue: false,
                 });
                 // A driver that was already done needs no extra frame.
                 self.poll_loading();
@@ -3965,6 +3969,19 @@ impl Running {
             .as_ref()
             .is_some_and(|loading| loading.pending.ready(gl))
         {
+            // Asked for, so it is waited for; but the library behind it is not
+            // kept waiting as well (D1164).
+            if let Some(loading) = self.loading.as_mut()
+                && !loading.overdue
+                && loading.pending.overdue(gl)
+            {
+                loading.overdue = true;
+                log::warn!(
+                    "{}: {}; still waiting for it, and the library is prepared meanwhile",
+                    loading.pending.name(),
+                    strobe_gfx::helper::TIMED_OUT
+                );
+            }
             return;
         }
         // The pictures go up a frame's budget at a time (G-10).
@@ -3980,6 +3997,7 @@ impl Running {
             stamp,
             started,
             pending,
+            overdue: _,
         }) = self.loading.take()
         else {
             return;
@@ -4578,7 +4596,10 @@ impl Running {
         if !self.prerender_on()
             || self.stack.show.is_some()
             || self.pending_load.is_some()
-            || self.loading.is_some()
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| !loading.overdue)
             || self.rebuild.is_some()
             || self.screenshot.is_some()
         {
@@ -4794,7 +4815,7 @@ impl Running {
         let mut early = None;
         match resolved {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return self.give_up_prerendering_if_overdue(),
             Err(error) => early = Some(error),
         }
         if early.is_none() {
@@ -4804,7 +4825,7 @@ impl Running {
                 .as_ref()
                 .is_some_and(|work| work.pending.ready(gl))
             {
-                return;
+                return self.give_up_prerendering_if_overdue();
             }
             if self
                 .stack
@@ -4893,6 +4914,42 @@ impl Running {
         }
         self.prep_end(Job::Prerender, &name);
         self.prerender_next = prerender::next_step(began, Instant::now());
+        self.note_prerender_step();
+    }
+
+    /// Lets go of the scene being prerendered when the driver has gone two
+    /// minutes without finishing one more of its programs, so the scenes after
+    /// it are still prepared (D1164). Preparation leaves it alone for the run;
+    /// it loads when somebody asks for it, or a cue does.
+    fn give_up_prerendering_if_overdue(&mut self) {
+        let gl = self.stack.gfx.gl();
+        if !self
+            .stack
+            .prerendering
+            .as_mut()
+            .is_some_and(|work| work.pending.overdue(gl))
+        {
+            return;
+        }
+        let Some(work) = self.stack.prerendering.take() else {
+            return;
+        };
+        let name = self
+            .library
+            .entries
+            .iter()
+            .find(|entry| entry.dir == work.dir)
+            .map(|entry| entry.name.clone());
+        if let Some(name) = name {
+            log::warn!(
+                "prerender: {name} is set aside from preparation this run: {}, and the driver does not say it will finish; it still loads when asked for",
+                strobe_gfx::helper::TIMED_OUT
+            );
+            strobe_diag::restart::defer_preparing(&name);
+        }
+        drop(work);
+        self.prep_end_job(Job::Prerender);
+        self.prerender_next = prerender::next_step(Instant::now(), Instant::now());
         self.note_prerender_step();
     }
 
@@ -6885,7 +6942,10 @@ impl Running {
         if !self.thumbnails.is_busy()
             || self.stack.show.is_some()
             || self.pending_load.is_some()
-            || self.loading.is_some()
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|loading| !loading.overdue)
             || self.rebuild.is_some()
             || self.screenshot.is_some()
         {
@@ -7030,6 +7090,20 @@ impl Running {
             .as_ref()
             .is_some_and(|(pending, _)| pending.ready(gl))
         {
+            let overdue = self
+                .stack
+                .thumbnail_loading
+                .as_mut()
+                .is_some_and(|(pending, _)| pending.overdue(gl));
+            if overdue && let Some((_, name)) = self.stack.thumbnail_loading.take() {
+                log::warn!(
+                    "thumbnail: {name} is set aside from preparation this run: {}, and the driver does not say it will finish (D1164)",
+                    strobe_gfx::helper::TIMED_OUT
+                );
+                strobe_diag::restart::defer_preparing(&name);
+                self.prep_end(Job::Thumbnail, &name);
+                self.thumbnails.finish();
+            }
             return;
         }
         let Some((pending, name)) = self.stack.thumbnail_loading.take() else {

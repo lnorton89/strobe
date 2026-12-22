@@ -1016,7 +1016,38 @@ impl Show {
             return None;
         }
         let Some(at) = self.in_flight.iter().position(|f| f.pending.ready(env.gl)) else {
-            return Some(Step::Waiting);
+            // One the driver never finishes would keep the show from
+            // starting for good: its cues are passed over instead (D1164).
+            let late = self
+                .in_flight
+                .iter_mut()
+                .position(|f| f.pending.overdue(env.gl));
+            let Some(at) = late else {
+                return Some(Step::Waiting);
+            };
+            let InFlight {
+                scene,
+                found,
+                started,
+                pending,
+            } = self.in_flight.remove(at);
+            drop(pending);
+            let slot = self.cache.slot_of(&scene)?;
+            let error = crate::session::LoadError::Player(strobe_gfx::PlayerError::Deferred(
+                strobe_gfx::helper::TIMED_OUT.to_string(),
+            ));
+            log::warn!(
+                "playlist: {} is passed over: {error}, and the driver does not say it will finish",
+                found.name
+            );
+            return Some(Step::Finished(self.settle(
+                slot,
+                scene,
+                found,
+                started,
+                Err(error),
+                env,
+            )));
         };
         let InFlight {
             scene,

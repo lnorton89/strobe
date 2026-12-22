@@ -4061,3 +4061,51 @@ fn oversized_relative_passes_share_the_budget_literal_ones_have() -> Result<()> 
     );
     Ok(())
 }
+
+/// A stand-in for a driver that never reports a program's completion (D1164):
+/// the build is not ready for ever, so it says when it is overdue, and only it
+/// does.
+#[test]
+fn a_build_the_driver_never_finishes_is_overdue_and_the_next_one_is_not() -> Result<()> {
+    let limit = std::time::Duration::from_millis(100);
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        gl.withhold_completion("vec4(0.123)", limit);
+        for (shader, finishes) in [
+            ("vec4 renderMain() { return vec4(0.123); }", false),
+            ("vec4 renderMain() { return vec4(0.5); }", true),
+        ] {
+            let mut pending = ScenePlayer::begin_with(
+                gl,
+                &caps,
+                &folder("{}", shader)?,
+                [32, 18],
+                Options::default(),
+                &[],
+                strobe_gfx::Handover {
+                    deferred: true,
+                    ..Default::default()
+                },
+            )?;
+            let began = std::time::Instant::now();
+            let mut overdue = false;
+            while began.elapsed() < std::time::Duration::from_secs(20) && !overdue {
+                if pending.resolve(gl, Some(std::time::Duration::ZERO))? && pending.ready(gl) {
+                    break;
+                }
+                overdue = pending.overdue(gl);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(overdue, !finishes, "{api:?}: {shader}");
+            assert_eq!(pending.ready(gl), finishes, "{api:?}: {shader}");
+            if overdue {
+                assert!(began.elapsed() >= limit, "{api:?}: not before its time");
+            }
+        }
+    }
+    Ok(())
+}

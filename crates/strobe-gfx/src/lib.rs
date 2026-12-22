@@ -44,6 +44,7 @@ pub mod progcache;
 pub mod readback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod share;
+mod silence;
 pub mod skip;
 pub mod testcard;
 pub mod timing;
@@ -65,5 +66,6 @@ pub use player::{
     PlayerError, ScenePlayer, StageEvent, set_picture_decode_delay, set_picture_decode_hook,
 };
 pub use post::{Post, PostError};
+pub use silence::COMPLETION_LIMIT;
 pub use testcard::{TestCard, TestCardError};
 pub use timing::GpuTimer;

@@ -544,7 +544,8 @@ static DEFERRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new(
 /// nothing proves it guilty: background preparation (the prerender, the
 /// thumbnail pass) leaves it alone for the run and a playlist's precompile
 /// does it last, but a cue that names it still plays and a hand load works.
-/// A second loss is [`quarantine`].
+/// A second loss is [`quarantine`]. Also used for a scene whose compile the
+/// driver never finished (D1164).
 pub fn defer_preparing(name: &str) {
     let mut deferred = DEFERRED
         .lock()
