@@ -611,7 +611,7 @@ impl AudioInput {
             (Source::Live, Some(capture)) => {
                 capture.snapshot_into(&mut self.frame);
                 self.carry_clocks(Source::Live);
-                self.frame.grid_beats += self.grid_offset();
+                self.carry_grid();
             }
             (Source::Live | Source::Synthetic, _) => {
                 strobe_scene::synthetic::fill(time, &mut self.frame.scalars);
@@ -645,8 +645,22 @@ impl AudioInput {
                     ambient.calm(time, &mut self.frame);
                 }
                 self.carry_clocks(Source::Synthetic);
-                self.frame.grid_beats += self.grid_offset();
+                self.carry_grid();
             }
+        }
+    }
+
+    /// Moves the frame's grid on by the beats it carries across a change of
+    /// source, and the bar line with it: the downbeat is a beat of the
+    /// analyser's own grid modulo four, so a carry that is not whole bars
+    /// would put every bar line of the live source beside the music's
+    /// (D1155).
+    fn carry_grid(&mut self) {
+        let carried = self.grid_offset();
+        self.frame.grid_beats += carried;
+        let [offset, confidence] = self.frame.downbeat;
+        if confidence > 0.0 {
+            self.frame.downbeat[0] = (f64::from(offset) + carried).rem_euclid(4.0) as f32;
         }
     }
 
@@ -769,6 +783,17 @@ impl AudioInput {
     pub fn set_tempo_source(&mut self, source: TempoSource) {
         self.tempo_source = source;
         self.follow_midi_clock(self.midi_bpm);
+    }
+
+    /// Says where in the bar a followed MIDI clock is now, every frame, so
+    /// that the clock's grid stays on it (D1155). Not while another tempo
+    /// source is chosen.
+    pub fn follow_midi_beat(&mut self, beat_in_bar: Option<f32>) {
+        if let (Some(beat), Some(capture), TempoSource::MidiClock) =
+            (beat_in_bar, &self.capture, self.tempo_source)
+        {
+            capture.follow_beat_in_bar(beat);
+        }
     }
 
     /// Puts the beat grid at `beat_in_bar` of the nearest bar when the tempo
@@ -1189,6 +1214,39 @@ mod tests {
                 now - was <= limit,
                 "{name} jumped {} back to synthetic",
                 now - was
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_bar_line_is_carried_across_a_change_of_source_with_the_grid() -> Result<()> {
+        // The synthetic track plays while the input opens, for any number of
+        // beats; the live grid then carries on from its count.
+        for seconds in [0.4_f32, 0.9, 1.4, 1.9, 2.4] {
+            let mut input = AudioInput::new(false);
+            input.frame_at(0.0);
+            input.advance(seconds);
+            input.frame_at(0.0);
+            // The analyser: its grid at 9.25, its bars starting on beat 1 of
+            // four, so 0.25 beats into a bar.
+            for slot in input.clock_slots.iter().flatten() {
+                if let Some(value) = input.frame.scalars.get_mut(*slot) {
+                    *value = 0.0;
+                }
+            }
+            input.frame.grid_beats = 9.25;
+            input.frame.downbeat = [1.0, 0.9];
+            input.carry_clocks(Source::Live);
+            input.carry_grid();
+            let frame = &input.frame;
+            let into_bar = (frame.grid_beats - f64::from(frame.downbeat[0])).rem_euclid(4.0);
+            anyhow::ensure!(
+                (into_bar - 0.25).abs() < 1e-6 && (0.0..4.0).contains(&frame.downbeat[0]),
+                "after {seconds} s of the synthetic track, {into_bar} beats into the bar: \
+                 grid {}, downbeat {:?}",
+                frame.grid_beats,
+                frame.downbeat
             );
         }
         Ok(())

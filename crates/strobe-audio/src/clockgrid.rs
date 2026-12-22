@@ -35,7 +35,8 @@
 //! line is repeated. Only a tap or an outside clock's phase may move the
 //! position back, and they hold it: a tap for [`HOLD_BEATS`], an outside
 //! clock's Start or Song Position for as long as that clock is followed,
-//! because a person or a machine has said where the beat is.
+//! because a person or a machine has said where the beat is. A clock that goes
+//! on saying where it is ([`ClockGrid::follow`]) is slid toward, never stepped.
 //!
 //! Nothing here allocates: the bins are an array.
 
@@ -64,6 +65,10 @@ const SLEW: f64 = 0.4;
 /// only: the downbeat estimate keeps to the learned one.
 const LEAD_SECONDS: f64 = 0.01;
 
+/// How far, in beats, the grid may be from an outside clock before it is
+/// moved: under the jitter of a clock read once a frame.
+const FOLLOW_SLACK: f64 = 0.02;
+
 /// Beats a tap is kept for.
 const HOLD_BEATS: f64 = 32.0;
 
@@ -86,6 +91,9 @@ pub(crate) struct ClockGrid {
     outside: bool,
     /// Whether that clock has said where the beat is.
     phased: bool,
+    /// How far that clock is ahead of the grid, when it last said, until the
+    /// grid has taken it up.
+    owed: f64,
     /// How far ahead of the learned beat the published position runs, in
     /// beats: [`LEAD_SECONDS`] at the tempo, never reduced (the position
     /// does not run back).
@@ -103,6 +111,7 @@ impl Default for ClockGrid {
             hold: 0.0,
             outside: false,
             phased: false,
+            owed: 0.0,
             lead: 0.0,
         }
     }
@@ -132,7 +141,31 @@ impl ClockGrid {
         self.outside = outside;
         if !outside {
             self.phased = false;
+            self.owed = 0.0;
         }
+    }
+
+    /// Whether an outside clock has said where its bar is and is still heard,
+    /// so that a bar starts on every fourth beat of the grid.
+    pub(crate) fn bar_is_told(&self) -> bool {
+        self.phased && self.held()
+    }
+
+    /// Where in the bar the outside clock is now. The tempo it is followed at
+    /// is its last two beats', smoothed, so a held grid would otherwise keep
+    /// whatever a change of tempo, or the beats before the first reading,
+    /// left it behind by (D1155).
+    pub(crate) fn follow(&mut self, beat_in_bar: f64) {
+        if !self.outside || !beat_in_bar.is_finite() {
+            return;
+        }
+        self.phased = true;
+        let error = (beat_in_bar - self.beats() + 2.0).rem_euclid(4.0) - 2.0;
+        self.owed = if error.abs() > FOLLOW_SLACK {
+            error
+        } else {
+            0.0
+        };
     }
 
     /// Whether a tap or an outside clock holds the phase.
@@ -167,6 +200,11 @@ impl ClockGrid {
         }
         self.hold = (self.hold - beats).max(0.0);
         if self.held() {
+            // Toward the outside clock at up to twice the speed or down to a
+            // tenth of it: never back.
+            let step = self.owed.clamp(-0.9 * beats, beats);
+            self.offset += step;
+            self.owed -= step;
             return;
         }
         let mass: f32 = self.bins.iter().sum();
@@ -221,6 +259,7 @@ impl ClockGrid {
         self.offset += ((now - phase) / 4.0).round() * 4.0 + phase - now;
         self.hold = HOLD_BEATS;
         self.phased = true;
+        self.owed = 0.0;
     }
 
     /// The bin with the most energy, its neighbours counted.
@@ -345,6 +384,34 @@ mod tests {
             (grid.offset - offset).abs() > 0.05,
             "the grid never moved to the music"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn an_outside_clock_that_says_where_it_is_is_slid_onto_and_never_back() -> Result<()> {
+        // Start at 140 BPM is known; the tempo is only after two beats, and
+        // until then the grid ran at 120: a third of a beat short, for good.
+        for off in [0.33, -0.33, 1.6, -1.6] {
+            let mut grid = ClockGrid::default();
+            grid.set_phase(0.0);
+            grid.set_outside(true);
+            let mut clock = off;
+            let mut back = 0.0_f64;
+            for _ in 0..(8.0 / DT) as usize {
+                let before = grid.beats();
+                clock += f64::from(DT) * 140.0 / 60.0;
+                grid.follow(clock.rem_euclid(4.0));
+                grid.advance(DT, 140.0);
+                back = back.max(before - grid.beats());
+            }
+            let left = (clock - grid.beats() + 2.0).rem_euclid(4.0) - 2.0;
+            ensure!(left.abs() < 0.05, "{off} out at Start, {left} after 8 s");
+            ensure!(back < 1e-9, "stepped back {back}");
+        }
+        // Nobody's clock is followed when none sets the tempo.
+        let mut free = ClockGrid::default();
+        free.follow(1.0);
+        ensure!(!free.bar_is_told(), "no outside clock, no told bar");
         Ok(())
     }
 
