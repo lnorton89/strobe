@@ -233,6 +233,11 @@ pub struct AudioInput {
     announced: Option<Source>,
     /// Whether a device has ever delivered audio in this run.
     was_live: bool,
+    /// The device that was last live: a capture that lost its device has
+    /// already forgotten the name when the loss is reported (D1201).
+    live_device: Option<String>,
+    /// Taps of the tempo so far, for the song watch ([`Self::taps`]).
+    taps: u32,
     status: CaptureStatus,
     status_read: Option<Instant>,
     label: String,
@@ -415,6 +420,8 @@ impl AudioInput {
             source: Source::Synthetic,
             announced: None,
             was_live: false,
+            live_device: None,
+            taps: 0,
             status: CaptureStatus::default(),
             status_read: None,
             label: String::new(),
@@ -681,11 +688,23 @@ impl AudioInput {
             return;
         }
         let now = self.run_time;
-        if let Some((at, slot)) = self.history.get_mut(self.history_next) {
+        // One slot a frame, however many times the frame is asked for: the
+        // show, each of its scenes and the song watch all ask, and a slot
+        // each left the ring a third as long as the delay it is for (D1201).
+        let len = self.history.len();
+        let newest = (self.history_next + len - 1) % len;
+        let again = self
+            .history
+            .get(newest)
+            .is_some_and(|(at, _)| at.to_bits() == now.to_bits());
+        let write = if again { newest } else { self.history_next };
+        if let Some((at, slot)) = self.history.get_mut(write) {
             *at = now;
             slot.clone_from(&self.frame);
         }
-        self.history_next = (self.history_next + 1) % self.history.len();
+        if !again {
+            self.history_next = (self.history_next + 1) % len;
+        }
         let wanted = now - f64::from(self.delay);
         // The newest slot at or before `wanted`, else the oldest written.
         let mut best: Option<(f64, usize)> = None;
@@ -853,18 +872,25 @@ impl AudioInput {
         }
     }
 
+    /// The device a change of source is about: the open one, else the one
+    /// that was last live.
+    fn device_named(&self) -> String {
+        self.status
+            .device
+            .clone()
+            .or_else(|| self.live_device.clone())
+            .unwrap_or_else(|| "unknown device".to_string())
+    }
+
     /// Logs a change of source, once, and refreshes the label.
     fn announce(&mut self, source: Source) {
         self.announced = Some(source);
         self.read_status();
-        let device = self
-            .status
-            .device
-            .clone()
-            .unwrap_or_else(|| "unknown device".to_string());
+        let device = self.device_named();
         match source {
             Source::Live => {
                 self.was_live = true;
+                self.live_device.clone_from(&self.status.device);
                 log::info!(
                     "live capture from {device} ({} Hz)",
                     self.status.sample_rate.unwrap_or_default()
@@ -1016,6 +1042,7 @@ impl AudioInput {
 
     /// Registers a tap-tempo tap. Only a live input has a tempo to set.
     pub fn tap(&mut self) {
+        self.taps = self.taps.wrapping_add(1);
         match (&self.capture, self.source) {
             (Some(capture), Source::Live) => capture.tap(),
             (Some(_) | None, Source::Live | Source::Synthetic) => {
@@ -1026,12 +1053,19 @@ impl AudioInput {
 
     /// [`Self::tap`] for a tap that happened at `at` (a phone's, L-18).
     pub fn tap_at(&mut self, at: std::time::Instant) {
+        self.taps = self.taps.wrapping_add(1);
         match (&self.capture, self.source) {
             (Some(capture), Source::Live) => capture.tap_at(at),
             (Some(_) | None, Source::Live | Source::Synthetic) => {
                 log::info!("tap tempo needs a live audio input (synthetic is fixed at 120 BPM)");
             }
         }
+    }
+
+    /// How many times the tempo was tapped in this run. The song watch
+    /// reads it: a tempo set by hand is not a new song (D1201).
+    pub fn taps(&self) -> u32 {
+        self.taps
     }
 
     /// Reads the device list again if capture just stopped working, so the
@@ -1426,6 +1460,45 @@ mod tests {
     }
 
     #[test]
+    fn the_delay_is_as_long_when_a_frame_is_asked_for_more_than_once() -> Result<()> {
+        let beat = |input: &mut AudioInput| -> Result<f32> {
+            let at = SCALARS
+                .iter()
+                .position(|name| *name == "syn_BeatTime")
+                .ok_or_else(|| anyhow::anyhow!("no beat time"))?;
+            input
+                .frame_at(0.0)
+                .scalars
+                .get(at)
+                .copied()
+                .ok_or_else(|| anyhow::anyhow!("no beat time in the frame"))
+        };
+        // A playlist at 144 Hz: the show, its scene and the song watch each
+        // ask for the frame.
+        let step = 1.0 / 144.0;
+        let mut late = AudioInput::new(false);
+        late.set_delay(0.5);
+        for _ in 0..300 {
+            late.advance(step);
+            for _ in 0..3 {
+                late.frame_at(0.0);
+            }
+        }
+        // Half a second at 144 Hz is 72 frames.
+        let mut reference = AudioInput::new(false);
+        for _ in 0..(300 - 72) {
+            reference.advance(step);
+        }
+        let want = beat(&mut reference)?;
+        let got = beat(&mut late)?;
+        assert!(
+            (want - got).abs() < 0.05,
+            "the delayed beat clock {got} is the one from 0.5 s ago {want}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_delayed_frame_is_the_one_from_that_long_ago() -> Result<()> {
         let beat = |input: &mut AudioInput| -> Result<f32> {
             let at = SCALARS
@@ -1491,6 +1564,10 @@ mod tests {
         assert!(input.listing.is_none(), "a working device lists nothing");
         input.refresh_on_failure(Some(CaptureState::Recovering));
         assert!(input.listing.is_some(), "the failure starts a new listing");
+        // The capture has forgotten the device by the time its loss is told.
+        input.live_device = Some("USB mixer".to_string());
+        input.status.device = None;
+        assert_eq!(input.device_named(), "USB mixer", "the report names it");
         // One that never worked is the fallback while it opens: no listing.
         let mut opening = AudioInput::new(false);
         opening.refresh_on_failure(Some(CaptureState::SilentFallback));

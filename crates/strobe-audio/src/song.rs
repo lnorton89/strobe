@@ -92,6 +92,15 @@ impl SongDetector {
         *self = Self::default();
     }
 
+    /// The operator set the tempo (a tap): the one that follows is learned
+    /// quietly, as the first is. A tempo corrected by hand is the same song
+    /// at the right tempo, and it ended a cue that waits for a new song
+    /// (D1201).
+    pub fn tempo_was_set(&mut self) {
+        self.settled = None;
+        self.candidate = None;
+    }
+
     /// One frame: the whole signal's raw RMS (`AudioFrame::energy[0]`),
     /// the tempo and its confidence, `dt` seconds after the last. Returns
     /// whether a new song started.
@@ -214,6 +223,19 @@ mod tests {
     }
 
     const MUSIC: f32 = 0.1;
+
+    #[test]
+    fn a_tempo_the_operator_tapped_is_not_a_new_song() {
+        // Heard at 128, tapped right at 134: the tapped tempo is sure.
+        let mut detector = SongDetector::new();
+        let mut found = changes(&mut detector, &[(40.0, MUSIC, 128.0, 0.9)]);
+        detector.tempo_was_set();
+        found.extend(changes(&mut detector, &[(30.0, MUSIC, 134.0, 1.0)]));
+        assert!(found.is_empty(), "the same song, at its tempo: {found:?}");
+        // The next track's tempo still is one.
+        let found = changes(&mut detector, &[(30.0, MUSIC, 150.0, 0.9)]);
+        assert_eq!(found.len(), 1, "a new tempo heard after it: {found:?}");
+    }
 
     #[test]
     fn a_gap_between_tracks_is_a_new_song_but_a_breath_or_a_stop_is_not() {
