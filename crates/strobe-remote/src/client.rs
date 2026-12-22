@@ -11,7 +11,6 @@
 //! Pairing and bearer tokens travel in message bodies, never URLs or logs.
 
 use crate::server::ws::{self, Message, Reader};
-use crate::timed::Timed;
 use crate::{ClientMessage, ServerMessage};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -19,6 +18,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 
 /// The `Host` header [`Connection::connect`] sends for `address`: the
 /// address and port exactly as dialled. Trusted pairing (D288) binds its
@@ -36,7 +36,7 @@ pub fn host_header(address: SocketAddr) -> String {
 /// One native controller connection. No automatic reconnection or replay:
 /// reconnect requires a new pairing and no old click is retried.
 pub struct Connection {
-    stream: TcpStream,
+    stream: TimedStream,
     reader: Reader,
     /// Payload bytes of every message the host sent, text and binary, for
     /// the controller's link meter.
@@ -79,9 +79,12 @@ impl Connection {
         {
             return Err(invalid("Use a private IP address and a nonzero port"));
         }
-        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+        let mut stream = TimedStream::from(TcpStream::connect_timeout(
+            &address,
+            Duration::from_secs(3),
+        )?);
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(Duration::from_millis(50)))?;
+        stream.set_wait(Some(Duration::from_millis(50)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random).map_err(|_| invalid("Cannot generate a WebSocket key"))?;
@@ -98,7 +101,7 @@ impl Connection {
                 return Err(invalid("Desktop handshake exceeded its limit"));
             }
             let mut byte = [0_u8; 1];
-            match Timed(&stream).read(&mut byte) {
+            match stream.read(&mut byte) {
                 Ok(0) => return Err(invalid("Host closed during handshake")),
                 Ok(_) => head.push(byte[0]),
                 Err(error)
@@ -141,7 +144,7 @@ impl Connection {
     }
 
     /// A cloned socket used only to interrupt this worker during shutdown.
-    pub fn interrupter(&self) -> io::Result<TcpStream> {
+    pub fn interrupter(&self) -> io::Result<TimedStream> {
         self.stream.try_clone()
     }
 
@@ -241,8 +244,8 @@ impl Connection {
         if self.feed.is_some() {
             return Ok(());
         }
-        let stream = self.stream.try_clone()?;
-        stream.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let mut stream = self.stream.try_clone()?;
+        stream.set_wait(Some(Duration::from_millis(100)))?;
         let reader = std::mem::replace(&mut self.reader, Reader::server(0));
         let feed = Feed {
             queue: Arc::default(),
@@ -265,7 +268,7 @@ impl Connection {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     }
-                    match reader.read(&mut Timed(&stream)) {
+                    match reader.read(&mut stream) {
                         Ok(Some(message)) => {
                             queue
                                 .lock()
@@ -315,7 +318,7 @@ impl Connection {
                 .unwrap_or_else(PoisonError::into_inner)
                 .pop_front()
                 .map_or(Ok(None), |item| item.map(Some)),
-            None => self.reader.read(&mut Timed(&self.stream)),
+            None => self.reader.read(&mut self.stream),
         }
     }
 
@@ -323,7 +326,7 @@ impl Connection {
     /// start, shorter once paint frames flow (D870), so input waiting to
     /// go out is not held up behind an idle read.
     pub fn set_poll(&mut self, wait: Duration) -> io::Result<()> {
-        self.stream.set_read_timeout(Some(wait))
+        self.stream.set_wait(Some(wait))
     }
 
     /// The payload bytes the host has sent on this connection so far, every

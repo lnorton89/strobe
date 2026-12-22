@@ -68,6 +68,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 use wire::{HeadError, drain, read_head, respond};
 
 /// The default port (PLAN section 6.1).
@@ -311,14 +312,15 @@ fn accept_loop(socket: &TcpListener, stop: &AtomicBool, shared: &Arc<Shared>) {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(mut stream) = stream else {
+        let Ok(stream) = stream else {
             continue;
         };
+        let mut stream = TimedStream::from(stream);
         let timeout = Some(shared.config.io_timeout);
         // A connection the timeouts cannot be set on could hold its thread
         // forever on a slow or silent peer: it is not served.
         let timeouts = stream
-            .set_read_timeout(timeout)
+            .set_wait(timeout)
             .and_then(|()| stream.set_write_timeout(timeout));
         if let Err(error) = timeouts {
             log::warn!("listener: dropped a connection: no timeouts ({error})");
@@ -368,7 +370,7 @@ impl Rejection {
 }
 
 /// Serves one connection: one request, one response.
-fn serve(mut stream: TcpStream, shared: &Shared) {
+fn serve(mut stream: TimedStream, shared: &Shared) {
     let outcome = handle(&mut stream, shared);
     let (status, body, allow, unread) = match outcome {
         Ok(reply) => {
@@ -390,7 +392,7 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
 }
 
 /// Reads, authorises and validates one request, and runs the handler.
-fn handle(stream: &mut TcpStream, shared: &Shared) -> Result<Reply, Rejection> {
+fn handle(stream: &mut TimedStream, shared: &Shared) -> Result<Reply, Rejection> {
     let config = &shared.config;
     let mut stream = Deadline {
         inner: stream,

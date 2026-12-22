@@ -49,7 +49,6 @@ pub mod secret;
 pub mod server;
 pub mod show;
 pub mod tap;
-mod timed;
 pub mod trust;
 
 use serde::{Deserialize, Serialize};

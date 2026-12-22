@@ -30,6 +30,7 @@ strobe-script = { path = "crates/strobe-script" }
 strobe-diag = { path = "crates/strobe-diag" }
 strobe-playlist = { path = "crates/strobe-playlist" }
 strobe-io = { path = "crates/strobe-io" }
+strobe-net = { path = "crates/strobe-net" }
 # Without `cli` (clap and the offscreen contexts): the library runs on a context
 # its caller supplies, in the app's worker and in the browser build (D558).
 strobe-autocontrol = { path = "crates/strobe-autocontrol", default-features = false }

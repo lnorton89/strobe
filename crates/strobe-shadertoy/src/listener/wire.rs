@@ -25,8 +25,9 @@
 //! reset can destroy the response the client had not read yet.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::Shutdown;
 use std::time::{Duration, Instant};
+use strobe_net::TimedStream;
 
 /// The most bytes a request head (line and headers) may take.
 pub(super) const MAX_HEAD: usize = 16 * 1024;
@@ -210,7 +211,7 @@ pub(super) fn respond(
 
 /// Closes our side, then reads and discards what the client is still
 /// sending, within [`DRAIN_BYTES`] and [`DRAIN_TIME`].
-pub(super) fn drain(stream: &mut TcpStream) {
+pub(super) fn drain(stream: &mut TimedStream) {
     // Lingering is best effort; a closed socket needs no half-close.
     let _ = stream.shutdown(Shutdown::Write);
     let started = Instant::now();
@@ -218,7 +219,7 @@ pub(super) fn drain(stream: &mut TcpStream) {
     let mut total = 0;
     // Lingering is best effort; without the short timeout the normal one
     // applies.
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+    let _ = stream.set_wait(Some(Duration::from_millis(250)));
     while total < DRAIN_BYTES && started.elapsed() < DRAIN_TIME {
         match stream.read(&mut sink) {
             Ok(0) | Err(_) => break,

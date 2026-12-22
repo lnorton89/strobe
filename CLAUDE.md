@@ -202,6 +202,13 @@ draw path needs a fact, cache it when the scene loads. Never call
 build otherwise), and `render.rs`'s `a_playing_scene_asks_the_driver_nothing`
 asserts `Gl::state_queries` stays still while a scene plays (D497).
 
+### A socket that waits is `strobe-net`'s
+
+A std socket with `set_read_timeout` loses data on Windows when the timeout
+runs out as something arrives (D1143). Use `strobe_net::TimedStream` or
+`TimedUdp` and `set_wait`; `strobe_conventions::timed_reads` fails the build
+for `set_read_timeout` anywhere else outside tests (D1159).
+
 ### The crate graph keeps its layers
 
 `strobe_conventions::architecture` walks `cargo metadata`'s graph and fails

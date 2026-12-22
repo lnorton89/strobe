@@ -14,6 +14,7 @@ default = ["midi"]
 midi = ["dep:midir"]
 
 [dependencies]
+strobe-net.workspace = true
 strobe-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true

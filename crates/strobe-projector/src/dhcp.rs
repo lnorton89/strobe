@@ -23,6 +23,7 @@ use crate::config::{self, Config};
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant};
+use strobe_net::TimedUdp;
 
 /// The DHCP magic cookie that starts the options.
 pub const MAGIC: [u8; 4] = [0x63, 0x82, 0x53, 0x63];
@@ -195,8 +196,8 @@ pub struct Client {
 }
 
 /// Binds UDP 67 on `address` with broadcast on.
-fn bind(address: Ipv4Addr) -> std::io::Result<UdpSocket> {
-    let socket = UdpSocket::bind(SocketAddrV4::new(address, SERVER_PORT))?;
+fn bind(address: Ipv4Addr) -> std::io::Result<TimedUdp> {
+    let socket = TimedUdp::from(UdpSocket::bind(SocketAddrV4::new(address, SERVER_PORT))?);
     socket.set_broadcast(true)?;
     Ok(socket)
 }
@@ -219,7 +220,7 @@ pub fn sniff(address: Ipv4Addr, duration: Duration) -> Vec<Client> {
         .checked_duration_since(Instant::now())
         .filter(|left| !left.is_zero())
     {
-        if socket.set_read_timeout(Some(left)).is_err() {
+        if socket.set_wait(Some(left)).is_err() {
             break;
         }
         let length = match socket.recv_from(&mut buffer) {
@@ -280,7 +281,7 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
         end,
         READ_RETRY,
         |buffer, wait| {
-            socket.set_read_timeout(Some(wait))?;
+            socket.set_wait(Some(wait))?;
             socket.recv_from(buffer).map(|(length, _)| length)
         },
         |packet| {
@@ -290,7 +291,7 @@ pub fn serve(config: &Config, duration: Option<Duration>, audit: &Audit) -> std:
                 server,
                 audit,
                 CLIENT_PORT,
-                |reply, to| socket.send_to(reply, to),
+                |reply, to| socket.send_to(reply, to.into()),
             )
         },
     )

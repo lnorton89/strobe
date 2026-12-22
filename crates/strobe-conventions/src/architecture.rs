@@ -97,6 +97,18 @@ pub const RULES: &[Rule] = &[
         why: "the timeline is pure state, tested without a clock or a GPU",
     },
     Rule {
+        krate: "strobe-net",
+        forbidden: &[
+            "strobe-scene",
+            "strobe-diag",
+            "strobe-io",
+            "strobe-remote",
+            "strobe-projector",
+            "strobe-shadertoy",
+        ],
+        why: "it is std's sockets with one fault mended; every crate that waits on one links it",
+    },
+    Rule {
         krate: "strobe-remote",
         forbidden: &GRAPHICS,
         why: "the remote is a network service; the phone draws its UI, not this crate",
