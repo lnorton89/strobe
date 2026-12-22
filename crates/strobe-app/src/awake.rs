@@ -28,6 +28,12 @@
 //!   Neither touches this machine's keyboard or mouse, so its idle timers do
 //!   not see them.
 //!
+//! **An output nobody can see**, hidden or minimised (D1176), is not a reason to
+//! turn a display on ([`Uses::wakes_for`]), and a playlist on one is not a show.
+//! A fullscreen output still holds the request while it is minimised: another
+//! program or a prompt can do that in the middle of a set, and the machine must
+//! not go to sleep on it.
+//!
 //! A scene in a window with none of these is not one, so an idle Strobe in a
 //! corner lets a laptop sleep. The log says which of them holds the request.
 //!
@@ -61,14 +67,16 @@ pub fn run_from_elsewhere(desktop: bool, phone: Option<Instant>, now: Instant) -
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "four independent facts, any of which is enough"
+    reason = "independent facts, not the states of one thing"
 )]
 pub struct Uses {
-    /// The output window is fullscreen.
+    /// The output window is fullscreen, minimised or not.
     pub fullscreen: bool,
+    /// The output can be seen: neither hidden nor minimised.
+    pub shown: bool,
     /// A Spout or NDI sender is on.
     pub sharing: bool,
-    /// A playlist is playing on a shown output.
+    /// A playlist is playing. It counts while the output is shown.
     pub playlist: bool,
     /// A phone or a desktop controller runs the show.
     pub elsewhere: bool,
@@ -81,13 +89,25 @@ impl Uses {
             Some(Why::Fullscreen)
         } else if self.sharing {
             Some(Why::Sharing)
-        } else if self.playlist {
+        } else if self.playlist && self.shown {
             Some(Why::Playlist)
         } else if self.elsewhere {
             Some(Why::Elsewhere)
         } else {
             None
         }
+    }
+
+    /// The first reason to turn on a display that is off, or `None`. As
+    /// [`Uses::why`], but a fullscreen output that cannot be seen is none: a
+    /// display would show nothing of it. A shared picture and a show run from
+    /// elsewhere are, whatever the output does.
+    pub fn wakes_for(self) -> Option<Why> {
+        Self {
+            fullscreen: self.fullscreen && self.shown,
+            ..self
+        }
+        .why()
     }
 }
 
@@ -217,6 +237,7 @@ mod tests {
 
     const IDLE: Uses = Uses {
         fullscreen: false,
+        shown: true,
         sharing: false,
         playlist: false,
         elsewhere: false,
@@ -252,6 +273,43 @@ mod tests {
         assert!(awake.holding(), "held for a windowed playlist");
         awake.sync(IDLE, || Ok(()));
         assert!(!awake.holding(), "let go when it ends");
+        Ok(())
+    }
+
+    #[test]
+    fn an_output_nobody_can_see_wakes_no_display() -> Result<()> {
+        let minimised = Uses {
+            shown: false,
+            ..FULLSCREEN
+        };
+        assert_eq!(FULLSCREEN.wakes_for(), Some(Why::Fullscreen), "seen");
+        assert_eq!(minimised.wakes_for(), None, "fullscreen, minimised");
+        assert_eq!(
+            minimised.why(),
+            Some(Why::Fullscreen),
+            "the machine still may not sleep in the middle of a set"
+        );
+        let playlist = Uses {
+            shown: false,
+            playlist: true,
+            ..IDLE
+        };
+        assert_eq!(playlist.why(), None, "a playlist nobody sees: no show");
+        assert_eq!(playlist.wakes_for(), None, "and no wake");
+        let shared = Uses {
+            sharing: true,
+            ..minimised
+        };
+        assert_eq!(
+            shared.wakes_for(),
+            Some(Why::Sharing),
+            "a mixer shows it, and its feed is what a display that is off slows"
+        );
+        let elsewhere = Uses {
+            elsewhere: true,
+            ..minimised
+        };
+        assert_eq!(elsewhere.wakes_for(), Some(Why::Elsewhere), "a phone");
         Ok(())
     }
 

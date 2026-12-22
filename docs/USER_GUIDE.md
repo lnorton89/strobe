@@ -62,7 +62,8 @@ screen until you ask.
   and Strobe wakes a display that is already off. A show is the output
   fullscreen or shared over Spout or NDI, a playlist playing on a shown
   output, or someone running Strobe from a phone (until an hour after the
-  last command) or another computer. Otherwise Windows' own power settings
+  last command) or another computer. An output that is minimised wakes no
+  display by itself. Otherwise Windows' own power settings
   apply.
 - The window is Synesthesia's three columns. The **rail** on the left
   switches the main view: **Library** (the scene library, the default),

@@ -255,32 +255,32 @@ tells the story on lines that begin `display:`:
 A monitor or projector switched off at its own button counts as on, because
 Windows does not know.
 
-To check it on a machine whose display may go off (this was written for the
-T480; plug it in, close other programs, and do not touch it during the waits):
+An output that is hidden or minimised wakes no display by itself; one that is
+also shared, or run from a phone or another computer, does.
 
-1. Note the timeout: `powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE`
-   prints the plugged-in value in seconds, in hexadecimal (30 minutes is
-   `0x708`). Then `powercfg /change monitor-timeout-ac 1`.
-2. Windowed playlist, display already off. In PowerShell run
-   `Start-Sleep 120; .\strobe.exe --playlist <show.toml> --show-output` and
-   leave the machine alone. The display goes off after a minute and must come
-   on by itself about a second after Strobe is up. The log has `keeping the
-   computer and display awake: a playlist is playing`, the `waking it` line
-   and `on again`. **Note which event did it.** The next `perf:` line should
-   be near 60 fps, and the display should still be on five minutes later.
-3. The same with `--fullscreen`, then with `--spout Strobe --show-output` and no
-   playlist.
-4. An idle window: `Start-Sleep 120; .\strobe.exe --show-output`. The display
-   must stay off, with no `waking it` line. After about ten seconds the log
-   has `frames arrive at ...`. Then send a command from a paired phone: the
-   display must come on.
-5. Locked: `rundll32 user32.dll,LockWorkStation` while a playlist plays. If
-   the display goes off, it must stay off, with one `not woken: the session is
-   locked` line.
-6. `powercfg /requests` in an administrator terminal lists `strobe.exe` under
+To check it on a machine whose display goes off by its own timeout (written for
+the T480, 30 minutes on mains). No power setting is changed and nothing is
+locked. Plug it in, unlocked, and do not touch it during the waits; 2100 is 35
+minutes in seconds, five more than the timeout.
+
+1. `powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE` only prints the timeout
+   (`0x708` is 30 minutes). If it is another, wait five minutes longer than it.
+2. Windowed playlist, display already off:
+   `Start-Sleep 2100; .\strobe.exe --playlist <show.toml> --show-output`. The
+   display must come on by itself about a second after Strobe is up. The log has
+   `keeping the computer and display awake: a playlist is playing`, a `waking it`
+   line and `on again`. **Note which event did it.** The next `perf:` line should
+   be near 60 fps, and the display still on 35 minutes later.
+3. Close it, and repeat with `--fullscreen`, then with `--spout Strobe
+   --show-output` and no playlist.
+4. An idle window: `Start-Sleep 2100; .\strobe.exe --show-output`. The display
+   must stay off, with no `waking it` line. After about ten seconds the log has
+   `frames arrive at ...`. Then send a command from a paired phone: the display
+   must come on.
+5. `powercfg /requests` in an administrator terminal lists `strobe.exe` under
    DISPLAY and SYSTEM in steps 2 and 3, and not in step 4 before the phone.
-7. Put the timeout back: `powercfg /change monitor-timeout-ac 30`, or the
-   number from step 1.
+
+A locked session is covered by the unit tests alone.
 
 `STROBE_FAULT=display-off` plays the same path on a machine in use, with the
 display on: two events that leave the pointer where it is, the log lines, and

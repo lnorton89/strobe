@@ -3733,26 +3733,27 @@ impl Running {
     fn keep_awake(&mut self, fullscreen: bool, now: Instant) {
         // A screenshot run is not a show: it sends no input to the machine.
         let live = self.screenshot.is_none();
-        let playlist = live
-            && self.output_visible
-            && self.stack.show.as_ref().is_some_and(|show| !show.ended());
+        let shown = self.output_shown();
+        let playlist = live && self.stack.show.as_ref().is_some_and(|show| !show.ended());
         let elsewhere = live
             && crate::awake::run_from_elsewhere(
                 self.lan.desktop_controlled(),
                 self.phone_commanded,
                 now,
             );
-        self.awake.follow(crate::awake::Uses {
+        let uses = crate::awake::Uses {
             fullscreen,
+            shown,
             sharing: self.share.active(),
             playlist,
             elsewhere,
-        });
+        };
+        self.awake.follow(uses);
         self.display.follow(
             now,
-            self.awake.why().filter(|_| live),
+            uses.wakes_for().filter(|_| live && self.awake.holding()),
             crate::display_wake::Pace {
-                shown: self.output_visible && live,
+                shown: shown && live,
                 fps: self.stats.fps(),
                 period_ms: self.stack.perf.budget_ms(),
                 gpu_ms: self.stack.perf.gpu_ms(),
