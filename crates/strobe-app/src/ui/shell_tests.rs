@@ -90,6 +90,8 @@ struct Scenario {
     failed: bool,
     blackout: bool,
     output_visible: bool,
+    /// Shown, and minimised (D1176).
+    output_minimised: bool,
     audio_live: bool,
     audio_capture: bool,
     script: Option<&'static str>,
@@ -231,6 +233,7 @@ const BASE: Scenario = Scenario {
     failed: false,
     blackout: false,
     output_visible: true,
+    output_minimised: false,
     audio_live: true,
     audio_capture: true,
     script: None,
@@ -461,6 +464,12 @@ fn scenarios() -> Vec<Scenario> {
         Scenario {
             name: "side panel collapsed",
             panes: &[Pane::Browser],
+            ..BASE
+        },
+        Scenario {
+            name: "output minimised",
+            output_minimised: true,
+            panes: CONTROLS,
             ..BASE
         },
         Scenario {
@@ -1769,7 +1778,8 @@ fn draw_core(
             render_scale: &mut scale,
             monitors: &monitors,
             output_monitor: Some(0),
-            output_visible: scenario.output_visible,
+            output_visible: scenario.output_visible && !scenario.output_minimised,
+            output_minimised: scenario.output_minimised,
             fullscreen: scenario.output_fullscreen,
             maximized: false,
             gl_summary: "native | llvmpipe | 4.5 Mesa",
@@ -6865,6 +6875,18 @@ fn an_output_nobody_sees_is_not_called_live() -> Result<()> {
         )?;
         assert!(says(&hidden, "OUTPUT HIDDEN"), "the badge at {size:?}");
         assert!(!says(&hidden, "LIVE"), "and not LIVE beside it at {size:?}");
+        let minimised = draw(
+            Scenario {
+                output_minimised: true,
+                ..BASE
+            },
+            size,
+            3,
+        )?;
+        assert!(
+            says(&minimised, "OUTPUT MINIMISED") && !says(&minimised, "LIVE"),
+            "a minimised output is named as that at {size:?} (D1176)"
+        );
         let shown = draw(BASE, size, 3)?;
         assert!(says(&shown, "LIVE"), "a shown output is live at {size:?}");
         assert!(!says(&shown, "OUTPUT HIDDEN"), "and not hidden at {size:?}");

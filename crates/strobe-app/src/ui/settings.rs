@@ -933,6 +933,8 @@ fn output(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut Vec
         let visible = model.output_visible;
         let (icon, word, colour) = if visible {
             (Icon::Check, "Shown", theme.success)
+        } else if model.output_minimised {
+            (Icon::Info, "Minimised", theme.text_muted)
         } else {
             (Icon::Info, "Hidden", theme.text_muted)
         };

@@ -18,12 +18,12 @@
 //! and the show was dead with the event loop turning.
 //!
 //! [`GpuWatch`] is looked at once a turn of the event loop, not once a frame.
-//! It judges by what the **GPU finished** first: a paused show, a minimised
-//! output, a sleeping display and an ended playlist all leave the GPU with
+//! It judges by what the **GPU finished** first: a paused show, a sleeping display and an ended playlist all leave the GPU with
 //! nothing unfinished, and a slow scene finishes a frame every so often, so
 //! none of them can look like a loss. Behind that is a plain clock on the
 //! show itself, for a reason nobody has thought of yet: something is loaded
-//! to play, the output has a size, the loop turns, and no frame is drawn.
+//! to play, the loop turns, and no frame is drawn. A hidden and a minimised
+//! output draw frames like any other (D1176).
 //!
 //! | Seen | Done |
 //! |---|---|
@@ -73,8 +73,8 @@ pub struct Look {
     pub done: u64,
     /// Prepared scenes whose fence has not signalled (D1116).
     pub fences: usize,
-    /// A scene or a started playlist is up and the output is not minimised,
-    /// shown or hidden: frames are due, paused or not.
+    /// A scene or a started playlist is up: frames are due, paused or not,
+    /// with the output shown, hidden or minimised (D1176).
     pub showing: bool,
     /// Output frames drawn so far.
     pub drawn: u64,
@@ -354,7 +354,7 @@ mod tests {
                 if (8.0..10.0).contains(at) && why.contains("no frame for 8 s with a show up")),
             "nothing is owed, no call failed, and the show stands still: {found:?}"
         );
-        // Minimised, or nothing loaded: no frame is due.
+        // Nothing loaded: no frame is due.
         let mut rig = Rig::playing();
         rig.look = Look {
             drawn: 500,
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_gpu_with_nothing_to_finish_is_never_asked_about() {
-        // Hidden, minimised, paused or held with nothing drawing, an ended
+        // Paused or held with nothing drawing, an ended
         // playlist, no scene: the last results were read and nothing is owed.
         let mut rig = Rig::playing();
         rig.look.waiting = false;

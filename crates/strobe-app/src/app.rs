@@ -132,6 +132,7 @@ use crate::library::{Health, Library, Listed, Synesthesia};
 use crate::localtime::LocalDate;
 use crate::mouse::{Button, MouseTracker};
 use crate::onair::{OnAir, Told, recovered_text};
+use crate::outwindow::{Change, OutWindow};
 use crate::perf::{self, Performance};
 use crate::prerender::{self, Prerender, Stamp};
 use crate::recovery::{
@@ -443,14 +444,25 @@ impl Layout {
     /// The layout the live windows are in now, so a rebuilt pair can be put
     /// back where the operator left them. `output_visible` is whether the
     /// output window is shown, which the window system may not report.
-    fn capture(stack: &Stack, output_visible: bool, custom_title_bar: bool) -> Self {
+    /// `minimised` is the size and place it had before it was, if it is.
+    fn capture(
+        stack: &Stack,
+        output_visible: bool,
+        custom_title_bar: bool,
+        minimised: Option<(
+            winit::dpi::PhysicalSize<u32>,
+            Option<winit::dpi::PhysicalPosition<i32>>,
+        )>,
+    ) -> Self {
         let mut layout = Self::initial(output_visible, custom_title_bar, None);
         let output = stack.output.window();
         layout.fullscreen = output.fullscreen();
         // A fullscreen window's size is the monitor's, not the window's own.
         if layout.fullscreen.is_none() {
-            layout.output = layout.output.with_inner_size(output.inner_size());
-            if let Ok(position) = output.outer_position() {
+            let (size, position) =
+                minimised.unwrap_or_else(|| (output.inner_size(), output.outer_position().ok()));
+            layout.output = layout.output.with_inner_size(size);
+            if let Some(position) = position {
                 layout.output = layout.output.with_position(position);
             }
         }
@@ -1025,6 +1037,11 @@ struct Running {
     /// Whether the output window is shown. Tracked here because winit cannot
     /// report visibility on X11 or Wayland.
     output_visible: bool,
+    /// The output window's size and whether it is minimised (D1176).
+    out_window: OutWindow,
+    /// Where the output window was before it was minimised, which moves it
+    /// off every screen; for a rebuild.
+    output_place: Option<winit::dpi::PhysicalPosition<i32>>,
     /// The modifiers held over the output window, so its keys are the
     /// same chords as the control window's (D351).
     output_modifiers: ModifiersState,
@@ -1643,6 +1660,9 @@ impl Running {
         if strobe_diag::restart::restarts() > 0 {
             previous.streak = previous.streak.min(1);
         }
+        let opened = stack.output.window().inner_size();
+        let opened_size = [opened.width, opened.height];
+        let output_place = stack.output.window().outer_position().ok();
         let mut running = Self {
             proxy,
             stack,
@@ -1797,6 +1817,8 @@ impl Running {
             control_focused: false,
             foreground: crate::foreground::Watch::default(),
             output_visible: cli.show_output,
+            out_window: OutWindow::new(opened_size),
+            output_place,
             output_modifiers: ModifiersState::empty(),
             control_on_top: true,
             control_covered: false,
@@ -2106,7 +2128,7 @@ impl Running {
                 // A swap that returns at once is not pacing a shown output
                 // (R-21): time it while vsync is assumed.
                 if surface == Surface::Output
-                    && self.output_visible
+                    && self.output_shown()
                     && self.stack.perf.vsync()
                     && let Some(paced) = self.swap_pacer.swapped(now, self.stack.perf.budget_ms())
                 {
@@ -2216,14 +2238,12 @@ impl Running {
             waiting: self.stack.perf.waiting() || self.pulse.fence.is_some(),
             done: self.stack.perf.results() + self.pulse.done,
             fences: self.prep_fences.len(),
-            showing: self.stack.output.window().inner_size().width > 0
-                && self.stack.output.window().inner_size().height > 0
-                && (self.stack.session.is_some()
-                    || self
-                        .stack
-                        .show
-                        .as_ref()
-                        .is_some_and(|show| show.phase() == Phase::Ready)),
+            showing: self.stack.session.is_some()
+                || self
+                    .stack
+                    .show
+                    .as_ref()
+                    .is_some_and(|show| show.phase() == Phase::Ready),
             drawn: self.output_frames,
         }
     }
@@ -2275,7 +2295,7 @@ impl Running {
         let Some(ask) = self.gpu_watch.turn(now, look) else {
             return;
         };
-        let surface = if self.output_visible {
+        let surface = if self.output_shown() {
             Surface::Output
         } else {
             Surface::Control
@@ -2956,6 +2976,9 @@ impl Running {
                 &self.stack,
                 self.output_visible,
                 self.ui_state.custom_title_bar,
+                self.out_window
+                    .minimised()
+                    .then_some((self.output_size(), self.output_place)),
             ),
             playing: self
                 .playing
@@ -3110,6 +3133,10 @@ impl Running {
             live_stamp: None,
             ..self
         };
+        if running.output_visible && running.out_window.minimised() {
+            // It goes back to where the operator had it, down in the taskbar.
+            running.stack.output.window().set_minimized(true);
+        }
         log::info!("GL: {}", running.gl_summary);
         // The new control window has a new egui context and painter: the
         // thumbnails uploaded through the old one are not in it (D550).
@@ -3476,6 +3503,7 @@ impl Running {
             // `App::settle` runs right after this and rebuilds.
             return now;
         }
+        self.look_at_output();
         self.watch_gpu(now);
         if self.rebuild.is_some() || self.failure.is_some() {
             return now;
@@ -3505,12 +3533,10 @@ impl Running {
         self.step_thumbnails();
         self.poll_generate();
         if now >= self.next_output {
-            // A minimised output gets no `RedrawRequested`, so while a headset
-            // paces the loop its frames run from here as if it were hidden
-            // (D760); otherwise the headset would stall.
-            let size = self.stack.output.window().inner_size();
-            let unpaintable = size.width == 0 || size.height == 0;
-            if self.output_visible && !(unpaintable && self.vr_paces()) {
+            // A minimised output gets no `RedrawRequested` and has nothing
+            // to swap to: its frames run from here as if it were hidden, so
+            // the show goes on (D1176), and a headset with it (D760).
+            if self.output_shown() {
                 self.stack.output.window().request_redraw();
                 self.next_output = now
                     + if self.swap_pacer.paced() {
@@ -3521,24 +3547,22 @@ impl Running {
                 // Windows can stop painting the output as it does the
                 // control window (D290): its frames then run from here, so
                 // that the show goes on and a lost context is noticed.
-                if !unpaintable {
-                    match self.output_drive.due(now) {
-                        ControlStep::Request => {}
-                        ControlStep::TakeOver { waited, times } => {
-                            if times == 1 {
-                                log::warn!(
-                                    "output window: no paint from Windows for {} ms; the event \
-                                     loop runs its frames until one comes (D1170)",
-                                    waited.as_millis()
-                                );
-                            }
-                            self.redraw_output();
+                match self.output_drive.due(now) {
+                    ControlStep::Request => {}
+                    ControlStep::TakeOver { waited, times } => {
+                        if times == 1 {
+                            log::warn!(
+                                "output window: no paint from Windows for {} ms; the event \
+                                 loop runs its frames until one comes (D1170)",
+                                waited.as_millis()
+                            );
                         }
-                        ControlStep::RunHere => self.redraw_output(),
+                        self.redraw_output();
                     }
-                    if self.rebuild.is_some() {
-                        return Instant::now();
-                    }
+                    ControlStep::RunHere => self.redraw_output(),
+                }
+                if self.rebuild.is_some() {
+                    return Instant::now();
                 }
             } else {
                 // A hidden window may never be sent `RedrawRequested`, and
@@ -3711,7 +3735,7 @@ impl Running {
             || self.stack.incoming.is_some();
         // The surface the scene frame keeps current: no extra switch, so no
         // wait for the output's swap (D216).
-        let surface = if self.output_visible {
+        let surface = if self.output_shown() {
             Surface::Output
         } else {
             Surface::Control
@@ -3740,7 +3764,7 @@ impl Running {
     /// window has nothing to show anyway.
     fn update_covered(&mut self) {
         let output = self.stack.output.window();
-        let covered = self.output_visible
+        let covered = self.output_shown()
             && !self.control_on_top
             && output.fullscreen().is_some()
             && output.current_monitor().is_some_and(|monitor| {
@@ -3802,7 +3826,7 @@ impl Running {
             on_output,
             rebuilding: self.rebuild.is_some(),
             control_minimized: control.is_minimized() == Some(true),
-            output_fills_control_monitor: self.output_visible
+            output_fills_control_monitor: self.output_shown()
                 && output.fullscreen().is_some()
                 && output
                     .current_monitor()
@@ -3961,6 +3985,12 @@ impl Running {
         if let WindowEvent::Resized(size) = &event {
             if is_control {
                 self.stack.gfx.resize(&self.stack.control);
+            } else if is_output && {
+                self.look_at_output();
+                self.out_window.minimised()
+            } {
+                // Said by the look. The surface keeps the size it had: it is
+                // the size the window comes back at (D1176).
             } else if is_output {
                 // A soak run once saw GPU time and memory step down at
                 // minute 6 with nothing logged (T480 Task 17); the likeliest
@@ -3978,6 +4008,11 @@ impl Running {
                     self.control_on_top = false;
                 }
                 self.update_covered();
+            }
+        } else if is_output && let WindowEvent::Moved(place) = &event {
+            self.look_at_output();
+            if !self.out_window.minimised() {
+                self.output_place = Some(*place);
             }
         } else if is_output && let WindowEvent::Occluded(occluded) = &event {
             log::info!("output window occluded: {occluded}");
@@ -4086,10 +4121,51 @@ impl Running {
         }
     }
 
+    /// Whether the output window is on a screen: shown, and not minimised.
+    /// Its frames are then paced by its own swap; else they run as a hidden
+    /// output's do (D1176).
+    fn output_shown(&self) -> bool {
+        self.output_visible && !self.out_window.minimised()
+    }
+
+    /// The size the show is drawn at: the output window's, or the last real
+    /// one while it is minimised (D1176).
+    fn output_size(&self) -> winit::dpi::PhysicalSize<u32> {
+        let [width, height] = self.out_window.size();
+        winit::dpi::PhysicalSize::new(width, height)
+    }
+
+    /// Looks at whether the output window is minimised, and says so when that
+    /// changes. Two window-system queries, no driver.
+    fn look_at_output(&mut self) {
+        let window = self.stack.output.window();
+        let size = window.inner_size();
+        let change = self
+            .out_window
+            .look([size.width, size.height], window.is_minimized());
+        let [width, height] = self.out_window.size();
+        match change {
+            Change::None => return,
+            Change::Minimised => log::info!(
+                "output window minimised: the show runs on at {width}x{height}, as with a hidden \
+                 output (D1176)"
+            ),
+            Change::Restored => log::info!("output window restored at {width}x{height}"),
+        }
+        self.output_drive = ControlDrive::with_patience(OUTPUT_PATIENCE);
+        self.next_output = Instant::now();
+        self.update_covered();
+    }
+
     /// Shows or hides the output window. The scene keeps rendering either
     /// way, so the control window's preview does not change.
     fn set_output_visible(&mut self, visible: bool) {
         if self.output_visible == visible {
+            if visible && self.out_window.minimised() {
+                // "Show output" for a minimised one brings it back.
+                self.stack.output.window().set_minimized(false);
+                self.stack.control.window().focus_window();
+            }
             return;
         }
         self.output_visible = visible;
@@ -4106,6 +4182,11 @@ impl Running {
     /// on the projector", so a hidden output is shown (and made fullscreen).
     fn toggle_fullscreen(&mut self) {
         let window = self.stack.output.window();
+        if self.out_window.minimised() && window.fullscreen().is_some() {
+            // It is fullscreen and out of sight: put it back up.
+            self.set_output_visible(true);
+            return;
+        }
         if self.output_visible && window.fullscreen().is_some() {
             window.set_fullscreen(None);
             return;
@@ -4230,7 +4311,7 @@ impl Running {
         if self.stack.show.is_some() {
             self.unload_show("a scene was loaded by hand");
         }
-        let window = self.stack.output.window().inner_size();
+        let window = self.output_size();
         let size = session::render_size(
             [window.width, window.height],
             self.render_scale,
@@ -4289,7 +4370,7 @@ impl Running {
         if self.stack.show.is_some() {
             self.unload_show("a scene was loaded by hand");
         }
-        let window = self.stack.output.window().inner_size();
+        let window = self.output_size();
         let size = session::render_size(
             [window.width, window.height],
             self.render_scale,
@@ -5147,7 +5228,7 @@ impl Running {
         self.stack.gfx.gl().link_in_background(false);
         match begun {
             Ok(mut pending) => {
-                if prerender::probe_sizes(self.output_visible && self.stack.session.is_some()) {
+                if prerender::probe_sizes(self.output_shown() && self.stack.session.is_some()) {
                     pending.probe_sizes();
                 }
                 log::debug!(
@@ -5184,7 +5265,7 @@ impl Running {
         let gl = self.stack.gfx.gl();
         // The build goes on a few milliseconds a frame while a scene plays:
         // a 1080p target or a float one can cost a frame by itself (D1117).
-        let budget = if self.output_visible && self.stack.session.is_some() {
+        let budget = if self.output_shown() && self.stack.session.is_some() {
             thumbnails::LIVE_STEP_BUDGET
         } else {
             thumbnails::IDLE_STEP_BUDGET
@@ -5550,7 +5631,7 @@ impl Running {
     /// The size the staged scene renders at while it is only shown in the
     /// UI: the output's shape, `PREVIEW_WIDTH` wide.
     fn preview_size(&self) -> [i32; 2] {
-        let output = self.stack.output.window().inner_size();
+        let output = self.output_size();
         let aspect = output.height.max(1) as f32 / output.width.max(1) as f32;
         let height = ((PREVIEW_WIDTH as f32 * aspect).round() as i32).max(16);
         [PREVIEW_WIDTH, height]
@@ -5847,7 +5928,7 @@ impl Running {
     /// The size the live scene renders at: the output window times the
     /// render scale.
     fn full_render_size(&self) -> [i32; 2] {
-        let window = self.stack.output.window().inner_size();
+        let window = self.output_size();
         session::render_size(
             [window.width, window.height],
             self.render_scale,
@@ -5861,7 +5942,7 @@ impl Running {
     fn run_show<R>(&mut self, f: impl FnOnce(&mut Show, &mut Env<'_>) -> R) -> Option<R> {
         let mut show = self.stack.show.take()?;
         let full = self.full_render_size();
-        let window = self.stack.output.window().inner_size();
+        let window = self.output_size();
         let live = self
             .stack
             .session
@@ -7406,7 +7487,7 @@ impl Running {
             self.thumbnail_next = prerender::next_step(now, Instant::now());
             return;
         };
-        let budget = if self.output_visible && self.stack.session.is_some() {
+        let budget = if self.output_shown() && self.stack.session.is_some() {
             thumbnails::LIVE_STEP_BUDGET
         } else {
             thumbnails::IDLE_STEP_BUDGET
@@ -8794,7 +8875,7 @@ impl Running {
             remaining,
             held,
             self.blackout,
-            self.output_visible,
+            self.output_shown(),
             lan::audio_status(self.audio.is_live(), self.audio.can_capture()),
         );
     }
@@ -9304,8 +9385,9 @@ impl Running {
 
     /// The output window's redraw: the scene frame, then the present.
     fn redraw_output(&mut self) {
-        // A redraw requested just before the window was hidden.
-        if self.output_visible {
+        self.look_at_output();
+        // A redraw requested just before the window was hidden or minimised.
+        if self.output_shown() {
             self.scene_frame(Surface::Output);
             // Windows can stop painting the control window under the
             // output, and a playlist that compiles only on control frames
@@ -9331,17 +9413,7 @@ impl Running {
         let started = Instant::now();
         strobe_diag::stall::enter(strobe_diag::stall::Phase::Render);
         let shown = surface == Surface::Output;
-        let size = self.stack.output.window().inner_size();
-        if size.width == 0 || size.height == 0 {
-            // A minimised output: the scene holds its last frame, but a
-            // headset that paces the loop still gets one, so it keeps
-            // tracking the head and blocks in xrWaitFrame (D760).
-            #[cfg(feature = "vr")]
-            if self.vr_paces() && self.make_current(surface) {
-                self.vr_frame(false);
-            }
-            return;
-        }
+        let size = self.output_size();
         if self.faults.lose_context_due(self.output_frames) {
             self.inject_loss(
                 self.faults
@@ -10409,7 +10481,8 @@ impl Running {
             render_scale: &mut self.scale_edit,
             monitors: &self.monitor_labels,
             output_monitor: self.output_monitor.index(),
-            output_visible: self.output_visible,
+            output_visible: self.output_visible && !self.out_window.minimised(),
+            output_minimised: self.output_visible && self.out_window.minimised(),
             fullscreen: self.stack.output.window().fullscreen().is_some(),
             maximized: self.stack.control.window().is_maximized(),
             gl_summary: &self.gl_summary,

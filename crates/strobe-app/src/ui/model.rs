@@ -978,8 +978,11 @@ pub struct Model<'a> {
     pub monitors: &'a [String],
     /// The monitor the output was last sent to.
     pub output_monitor: Option<usize>,
-    /// Whether the output window is shown.
+    /// Whether the output window is on a screen: shown and not minimised.
     pub output_visible: bool,
+    /// The output window is shown but minimised: the show runs on as with a
+    /// hidden one, and "Show output" brings it back (D1176).
+    pub output_minimised: bool,
     /// Whether the output window is fullscreen.
     pub fullscreen: bool,
     /// Whether the control window is maximised.
@@ -1011,8 +1014,18 @@ pub struct Model<'a> {
 }
 
 impl Model<'_> {
+    /// Why the output is not on a screen, in a word.
+    #[must_use]
+    pub fn output_word(&self) -> &'static str {
+        if self.output_minimised {
+            "minimised"
+        } else {
+            "hidden"
+        }
+    }
+
     /// Whether nobody but the operator sees the picture: the output window
-    /// is hidden, no sender shares it and no headset shows it (D1153).
+    /// is hidden or minimised, no sender shares it and no headset shows it (D1153).
     #[must_use]
     pub fn output_unseen(&self) -> bool {
         !self.output_visible && !self.ui.sharing.live.any_enabled() && !self.ui.vr.wanted()

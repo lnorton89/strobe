@@ -365,7 +365,11 @@ fn badges(
                 widgets::status_chip_over(
                     ui,
                     Icon::Output,
-                    "OUTPUT HIDDEN",
+                    if model.output_minimised {
+                        "OUTPUT MINIMISED"
+                    } else {
+                        "OUTPUT HIDDEN"
+                    },
                     theme.warning,
                     Some(theme.app),
                 );
@@ -391,9 +395,17 @@ fn badges(
                 // The badge at the top has said it.
                 None
             } else if rect.width() >= FULL {
-                Some("Output hidden: this is the preview")
+                Some(if model.output_minimised {
+                    "Output minimised: this is the preview"
+                } else {
+                    "Output hidden: this is the preview"
+                })
             } else if rect.width() >= SHORT {
-                Some("Output hidden")
+                Some(if model.output_minimised {
+                    "Output minimised"
+                } else {
+                    "Output hidden"
+                })
             } else {
                 None
             };

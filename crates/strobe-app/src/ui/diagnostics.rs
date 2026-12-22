@@ -314,7 +314,9 @@ fn script_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
 }
 
 fn output_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
-    let output = if !model.output_visible {
+    let output = if model.output_minimised {
+        "minimised (the show runs on; Show output brings it back)".to_string()
+    } else if !model.output_visible {
         "hidden (starts hidden; the scene keeps rendering)".to_string()
     } else if model.fullscreen {
         "shown, fullscreen".to_string()
@@ -333,7 +335,7 @@ fn output_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
         Some(if model.output_visible {
             (Tone::Info, "shown")
         } else {
-            (Tone::Info, "hidden")
+            (Tone::Info, model.output_word())
         }),
         &[
             ("Window", output),

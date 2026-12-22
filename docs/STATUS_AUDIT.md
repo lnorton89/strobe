@@ -1369,6 +1369,9 @@ here.
 - [ ] The same with the output window hidden (R-07, D1170): `tools/gpu-hang`,
   `hang.toml` and `once.toml`, native and ANGLE, hidden and shown, on the T480.
   Each must log a loss, recover and play cues 2 and 3.
+- [ ] A minimised output keeps the show running (D1176), on the T480: windowed
+  and fullscreen, minimised by its button, Win+D, Alt+Tab and an elevation
+  prompt, with cues changing on time and the picture back on restoring.
 
 ## Regression traps
 
