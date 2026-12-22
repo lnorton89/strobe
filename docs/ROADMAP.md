@@ -51,6 +51,11 @@ which backend proved a claim.
   and saved through a dialog, which was driven on Windows through cancel, a
   folder with no write access, an existing file and names with no ending or
   another (D1172). A person has still to see that it opens in front of Strobe.
+- **A show wakes a display that is off (D1167).** Windows composes at a third
+  to a half of the refresh rate while the display is off, which the
+  keep-awake request does not change. A windowed playlist, and a show run
+  from a phone or another computer, now hold the request too. Left: the steps
+  in DEBUGGING.md ("A display that is off") on the T480.
 - **The rest of the UI items (D968 to D971).** Ctrl+Z undoes the controls
   (the ring of five, a preset or fav recall, and with none left the scene a
   hand load replaced); the active preset shows a dot and a Revert button

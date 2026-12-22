@@ -149,6 +149,7 @@ reported.
 | `thumbnails@30` | After 30 output frames the thumbnail pass is queued, as the library's button does. |
 | `hang@120` | After 120 output frames the frame loop freezes for 15 s (once): the drill for the stall watchdog. Expect the `stalled` line at about 3 s, `stall-*.txt` and `stall-*.dmp` at about 10 s, and the `recovered` line at 15 s. |
 | `freeze@200` | After 200 output frames the frame loop blocks for good, as the main thread does after an AMD driver reset on a native context, and a reset is taken as confirmed. After 15 s the watchdog starts a replacement and ends this process (D983). Only the first process of a restart chain freezes. |
+| `display-off` | The display is taken to be off for the whole run, so the wake, its log lines and the Diagnostics row can be seen on a machine in use (D1167). |
 | `crash@300` | After 300 output frames the app overflows its stack on purpose: the crash drill for the **real app**, packaged or not. It writes `crash-*.dmp` and `.txt` like `crash_demo overflow`. |
 
 A malformed value is logged and ignored. Under Xvfb with Mesa (where
@@ -218,6 +219,60 @@ window's status bar is only as fresh as that window's last paint; while the
 fullscreen output covers it, Windows hardly repaints it (the event loop
 redraws it at 2 Hz then, D290), so trust the log. To compare with an older
 run, grep the log for `perf:`.
+
+### A display that is off
+
+While the computer's display is off, Windows composes at a third to a half of
+the refresh rate, and Strobe's output and its Spout and NDI feeds with it (18
+to 23 fps on a ThinkPad T480). A show therefore wakes it (D1167), and the log
+tells the story on lines that begin `display:`:
+
+- `off while ...; waking it with a mouse event that moves nothing`, then
+  `on again, N s after it was found off`: it worked.
+- `waking it again, with the pointer moved one step and back`: the first event
+  did not.
+- `still off after two mouse events`: Strobe leaves it. Move the mouse.
+- `off, and not woken: ...`: the session is locked, over Remote Desktop, or
+  not the one on the screen.
+- `frames arrive at 21 fps of 60 while one needs only ...`: the frames are
+  slow because the display is off, not because of the scene. Diagnostics says
+  the same in its Output card.
+
+![Diagnostics with the display on, then taken to be off](images/d1167-display-row.png)
+
+A monitor or projector switched off at its own button counts as on, because
+Windows does not know.
+
+To check it on a machine whose display may go off (this was written for the
+T480; plug it in, close other programs, and do not touch it during the waits):
+
+1. Note the timeout: `powercfg /query SCHEME_CURRENT SUB_VIDEO VIDEOIDLE`
+   prints the plugged-in value in seconds, in hexadecimal (30 minutes is
+   `0x708`). Then `powercfg /change monitor-timeout-ac 1`.
+2. Windowed playlist, display already off. In PowerShell run
+   `Start-Sleep 120; .\strobe.exe --playlist <show.toml> --show-output` and
+   leave the machine alone. The display goes off after a minute and must come
+   on by itself about a second after Strobe is up. The log has `keeping the
+   computer and display awake: a playlist is playing`, the `waking it` line
+   and `on again`. **Note which event did it.** The next `perf:` line should
+   be near 60 fps, and the display should still be on five minutes later.
+3. The same with `--fullscreen`, then with `--spout Strobe --show-output` and no
+   playlist.
+4. An idle window: `Start-Sleep 120; .\strobe.exe --show-output`. The display
+   must stay off, with no `waking it` line. After about ten seconds the log
+   has `frames arrive at ...`. Then send a command from a paired phone: the
+   display must come on.
+5. Locked: `rundll32 user32.dll,LockWorkStation` while a playlist plays. If
+   the display goes off, it must stay off, with one `not woken: the session is
+   locked` line.
+6. `powercfg /requests` in an administrator terminal lists `strobe.exe` under
+   DISPLAY and SYSTEM in steps 2 and 3, and not in step 4 before the phone.
+7. Put the timeout back: `powercfg /change monitor-timeout-ac 30`, or the
+   number from step 1.
+
+`STROBE_FAULT=display-off` plays the same path on a machine in use, with the
+display on: two events that leave the pointer where it is, the log lines, and
+the Diagnostics row.
 
 ### A desktop session that ended
 

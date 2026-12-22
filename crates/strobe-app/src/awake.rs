@@ -1,36 +1,95 @@
 // ============================================================================
 // Module:       strobe_app::awake
-// Description:  Keeps the computer awake and the display on while the output
-//               window is fullscreen, so a show never sleeps mid-set.
+// Description:  Keeps the computer awake and the display on while a show is
+//               up: fullscreen, shared, a playlist, or run from elsewhere.
 //
 // Dependencies: strobe-diag (power); log
 // ============================================================================
 
-//! Keeping the show awake (D556; backlog M-12).
+//! Keeping the show awake (D556, D1167; backlog M-12).
 //!
 //! Windows sleeps, turns the display off or starts the screen saver after its
 //! idle timeouts, and a show can run for hours with nobody touching the
-//! keyboard or mouse. While the output window is fullscreen, [`KeepAwake`]
-//! holds a request that the system and the display stay on (while the picture
-//! is shared with Spout or NDI too, even with the output windowed or hidden,
-//! since a mixer or OBS is showing it somewhere; the log says which of the two
-//! holds it): Windows'
-//! `SetThreadExecutionState` with `ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED`
-//! ([`strobe_diag::power`]). It lets the request go when the output
-//! leaves fullscreen or Strobe exits, so the machine's own power settings
-//! apply again the moment the show is not up.
+//! keyboard or mouse. While a show is up, [`KeepAwake`] holds a request that
+//! the system and the display stay on: Windows' `SetThreadExecutionState` with
+//! `ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED` ([`strobe_diag::power`]). It lets
+//! the request go when the show ends or Strobe exits, so the machine's own
+//! power settings apply again.
 //!
-//! - **Fullscreen is the signal.** It is how the output goes on the
-//!   projector, from the command, F11, a layout or the command line, so
-//!   checking it once a control-window frame catches every path, and an
+//! **A show** ([`Uses`]) is any of:
+//!
+//! - the output is **fullscreen**, which is how it goes on the projector;
+//! - the picture is **shared** over Spout or NDI, whatever the output window
+//!   does, since a mixer or OBS is showing it somewhere;
+//! - a **playlist** is playing on an output that is shown, windowed too, until
+//!   it ends;
+//! - someone runs it **from elsewhere**: a desktop controller holds the
+//!   session, or a phone sent a command in the last hour ([`PHONE_HOLD`]).
+//!   Neither touches this machine's keyboard or mouse, so its idle timers do
+//!   not see them.
+//!
+//! A scene in a window with none of these is not one, so an idle Strobe in a
+//! corner lets a laptop sleep. The log says which of them holds the request.
+//!
+//! - **Checked once a control-window frame**, so every path is caught, and an
 //!   unchanged state costs nothing.
 //! - **The request belongs to the thread that made it.** It is made and
 //!   released on the main thread, which runs the event loop for the whole run.
 //! - **A refusal is said once.** If Windows refuses, it is logged and not
-//!   asked again until the output next goes fullscreen.
+//!   asked again until the next show.
+//! - **It does not turn a display on.** [`crate::display_wake`] does, while
+//!   this holds the request.
 //! - **Elsewhere, nothing yet.** macOS and Linux have their own mechanisms
 //!   (IOKit, systemd-inhibit over D-Bus), which wait for their releases
 //!   (R-08, G-07); there the request is refused once, in the log.
+
+use std::time::{Duration, Instant};
+
+/// How long a phone's last command counts as someone running the show. Longer
+/// than any usual display timeout, and short enough that a machine left on
+/// after the show goes to sleep.
+pub const PHONE_HOLD: Duration = Duration::from_secs(60 * 60);
+
+/// Whether a show is being run from another device at `now`: `desktop` is
+/// whether a desktop controller holds the session, `phone` when a phone last
+/// sent a command.
+pub fn run_from_elsewhere(desktop: bool, phone: Option<Instant>, now: Instant) -> bool {
+    desktop || phone.is_some_and(|at| now.saturating_duration_since(at) < PHONE_HOLD)
+}
+
+/// What the app is doing that could be a show.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts, any of which is enough"
+)]
+pub struct Uses {
+    /// The output window is fullscreen.
+    pub fullscreen: bool,
+    /// A Spout or NDI sender is on.
+    pub sharing: bool,
+    /// A playlist is playing on a shown output.
+    pub playlist: bool,
+    /// A phone or a desktop controller runs the show.
+    pub elsewhere: bool,
+}
+
+impl Uses {
+    /// The first reason to stay awake, or `None` when this is not a show.
+    pub fn why(self) -> Option<Why> {
+        if self.fullscreen {
+            Some(Why::Fullscreen)
+        } else if self.sharing {
+            Some(Why::Sharing)
+        } else if self.playlist {
+            Some(Why::Playlist)
+        } else if self.elsewhere {
+            Some(Why::Elsewhere)
+        } else {
+            None
+        }
+    }
+}
 
 /// What a held request is.
 type Guard = strobe_diag::power::AwakeRequest;
@@ -42,26 +101,31 @@ pub enum Why {
     Fullscreen,
     /// A Spout or NDI sender is on, and the output is not fullscreen.
     Sharing,
+    /// A playlist is playing in a window.
+    Playlist,
+    /// A phone or a desktop controller runs the show.
+    Elsewhere,
 }
 
 impl Why {
     /// The words the log uses.
-    fn words(self) -> &'static str {
+    pub fn words(self) -> &'static str {
         match self {
             Self::Fullscreen => "the output is fullscreen",
             Self::Sharing => "the picture is shared over Spout or NDI",
+            Self::Playlist => "a playlist is playing",
+            Self::Elsewhere => "a phone or another computer is running the show",
         }
     }
 }
 
-/// Holds the keep-awake request while the output is fullscreen or shared
-/// (D556).
+/// Holds the keep-awake request while a show is up (D556, D1167).
 pub struct KeepAwake<G = Guard> {
     held: Option<G>,
     /// What holds it, while it is held.
     why: Option<Why>,
     /// The last attempt was refused, so it is not tried again until the
-    /// output leaves fullscreen and returns.
+    /// show ends and another begins.
     refused: bool,
 }
 
@@ -86,11 +150,10 @@ impl<G> std::fmt::Debug for KeepAwake<G> {
 }
 
 impl KeepAwake {
-    /// Holds the request while `fullscreen` or `sharing`, and lets it go
-    /// otherwise. Called once a control-window frame; only a change does
-    /// anything.
-    pub fn follow(&mut self, fullscreen: bool, sharing: bool) {
-        self.sync(fullscreen, sharing, hold);
+    /// Holds the request while `uses` is a show, and lets it go otherwise.
+    /// Called once a control-window frame; only a change does anything.
+    pub fn follow(&mut self, uses: Uses) {
+        self.sync(uses, hold);
     }
 }
 
@@ -107,20 +170,8 @@ impl<G> KeepAwake<G> {
 
     /// [`KeepAwake::follow`] with the request made by `request`, so a test
     /// can count the requests without asking Windows.
-    pub fn sync(
-        &mut self,
-        fullscreen: bool,
-        sharing: bool,
-        request: impl FnOnce() -> Result<G, String>,
-    ) {
-        let wanted = if fullscreen {
-            Some(Why::Fullscreen)
-        } else if sharing {
-            Some(Why::Sharing)
-        } else {
-            None
-        };
-        match (wanted, self.held.is_some()) {
+    pub fn sync(&mut self, uses: Uses, request: impl FnOnce() -> Result<G, String>) {
+        match (uses.why(), self.held.is_some()) {
             (Some(why), false) if !self.refused => match request() {
                 Ok(guard) => {
                     log::info!("keeping the computer and display awake: {}", why.words());
@@ -142,7 +193,7 @@ impl<G> KeepAwake<G> {
             }
             (None, false) => self.refused = false,
             (Some(why), true) => {
-                // One request serves both reasons; only the log changes.
+                // One request serves every reason; only the log changes.
                 if self.why != Some(why) {
                     log::info!("the computer stays awake: {}", why.words());
                     self.why = Some(why);
@@ -164,6 +215,61 @@ mod tests {
     use anyhow::Result;
     use std::cell::Cell;
 
+    const IDLE: Uses = Uses {
+        fullscreen: false,
+        sharing: false,
+        playlist: false,
+        elsewhere: false,
+    };
+    const FULLSCREEN: Uses = Uses {
+        fullscreen: true,
+        ..IDLE
+    };
+    const SHARING: Uses = Uses {
+        sharing: true,
+        ..IDLE
+    };
+    const BOTH: Uses = Uses {
+        fullscreen: true,
+        ..SHARING
+    };
+
+    #[test]
+    fn a_window_is_a_show_with_a_playlist_or_a_remote_and_not_by_itself() -> Result<()> {
+        assert_eq!(IDLE.why(), None, "a scene in a window may sleep");
+        let playlist = Uses {
+            playlist: true,
+            ..IDLE
+        };
+        assert_eq!(playlist.why(), Some(Why::Playlist), "a playlist");
+        let elsewhere = Uses {
+            elsewhere: true,
+            ..IDLE
+        };
+        assert_eq!(elsewhere.why(), Some(Why::Elsewhere), "a remote");
+        let mut awake = KeepAwake::<()>::default();
+        awake.sync(playlist, || Ok(()));
+        assert!(awake.holding(), "held for a windowed playlist");
+        awake.sync(IDLE, || Ok(()));
+        assert!(!awake.holding(), "let go when it ends");
+        Ok(())
+    }
+
+    #[test]
+    fn a_phone_counts_for_an_hour_after_its_last_command() -> Result<()> {
+        let now = Instant::now();
+        let later = now + PHONE_HOLD;
+        assert!(!run_from_elsewhere(false, None, now), "no remote");
+        assert!(run_from_elsewhere(true, None, now), "a desktop session");
+        assert!(run_from_elsewhere(false, Some(now), now), "just commanded");
+        assert!(
+            run_from_elsewhere(false, Some(now), later - Duration::from_secs(1)),
+            "within the hour"
+        );
+        assert!(!run_from_elsewhere(false, Some(now), later), "then not");
+        Ok(())
+    }
+
     #[test]
     fn the_request_is_held_only_while_fullscreen_and_asked_for_once() -> Result<()> {
         let asked = Cell::new(0);
@@ -172,16 +278,16 @@ mod tests {
             Ok(())
         };
         let mut awake = KeepAwake::<()>::default();
-        awake.sync(false, false, request);
+        awake.sync(IDLE, request);
         assert!(!awake.holding(), "windowed: nothing held");
         for _ in 0..3 {
-            awake.sync(true, false, request);
+            awake.sync(FULLSCREEN, request);
         }
         assert!(awake.holding(), "fullscreen: held");
         assert_eq!(asked.get(), 1, "asked once, not once a frame");
-        awake.sync(false, false, request);
+        awake.sync(IDLE, request);
         assert!(!awake.holding(), "out of fullscreen: let go");
-        awake.sync(true, false, request);
+        awake.sync(FULLSCREEN, request);
         assert_eq!(asked.get(), 2, "asked again the next time");
         Ok(())
     }
@@ -195,12 +301,12 @@ mod tests {
         };
         let mut awake = KeepAwake::<()>::default();
         for _ in 0..5 {
-            awake.sync(true, false, refuse);
+            awake.sync(FULLSCREEN, refuse);
         }
         assert!(!awake.holding(), "nothing held after a refusal");
         assert_eq!(asked.get(), 1, "a refusal is not asked again every frame");
-        awake.sync(false, false, refuse);
-        awake.sync(true, false, refuse);
+        awake.sync(IDLE, refuse);
+        awake.sync(FULLSCREEN, refuse);
         assert_eq!(asked.get(), 2, "tried again once fullscreen comes back");
         Ok(())
     }
@@ -214,20 +320,20 @@ mod tests {
         };
         let mut awake = KeepAwake::<()>::default();
         for _ in 0..3 {
-            awake.sync(false, true, request);
+            awake.sync(SHARING, request);
         }
         assert!(awake.holding(), "a shared, windowed output is held");
         assert_eq!(awake.why(), Some(Why::Sharing), "and says why");
-        awake.sync(true, true, request);
+        awake.sync(BOTH, request);
         assert_eq!(
             asked.get(),
             1,
             "fullscreen on top of sharing is the same request"
         );
         assert_eq!(awake.why(), Some(Why::Fullscreen), "the reason follows");
-        awake.sync(false, true, request);
+        awake.sync(SHARING, request);
         assert!(awake.holding(), "leaving fullscreen while shared keeps it");
-        awake.sync(false, false, request);
+        awake.sync(IDLE, request);
         assert!(!awake.holding(), "sharing off, windowed: let go");
         Ok(())
     }

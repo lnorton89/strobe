@@ -16,7 +16,8 @@ minidumper.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The power request a fullscreen show holds (`power`, D556) and Windows'
-# animation setting (`accessibility`, D715).
+# animation setting (`accessibility`, D715), and finding and waking a
+# display that is off (`display_power`, D1167).
 windows-sys.workspace = true
 
 [dev-dependencies]

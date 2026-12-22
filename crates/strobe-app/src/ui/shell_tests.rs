@@ -1774,6 +1774,7 @@ fn draw_core(
                 gpu_ms: Some(2.1),
                 budget_ms: 16.7,
                 scale: 0.85,
+                display: crate::display_wake::Reading::On,
             },
             picking: false,
             import: ImportPanel {

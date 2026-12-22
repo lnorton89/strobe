@@ -307,7 +307,9 @@ fn output_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
         ui,
         theme,
         "Output",
-        Some(if model.output_visible {
+        Some(if model.perf.display.is_off() {
+            (Tone::Warning, "display off")
+        } else if model.output_visible {
             (Tone::Info, "shown")
         } else {
             (Tone::Info, "hidden")
@@ -315,6 +317,7 @@ fn output_card(ui: &mut Ui, model: &Model<'_>, theme: &Palette) {
         &[
             ("Window", output),
             ("Monitor", monitor),
+            ("Display", model.perf.display.words().to_string()),
             (
                 "Blackout",
                 if model.transport.blackout {
