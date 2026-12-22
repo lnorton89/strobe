@@ -239,6 +239,10 @@ export default function FromImagePanel({
     if (!element) return;
     if (open && !element.open) element.showModal();
     if (!open && element.open) element.close();
+    // Closed, the panel asks for nothing more: a model left writing would go
+    // on spending the visitor's key, and its scene would open over whatever
+    // they had gone back to editing.
+    if (!open) abort.current?.abort();
   }, [open]);
 
   // Back from OpenRouter's sign-in.
@@ -522,6 +526,8 @@ export default function FromImagePanel({
           },
         },
       });
+      // Stopped after the model's last answer, there is no request left to fail.
+      abort.current.signal.throwIfAborted();
       setStatus(written.warnings.join(" ") || "Written and playing.");
       pick(written.scene);
     } catch (caught) {

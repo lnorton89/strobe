@@ -147,6 +147,13 @@ impl Engine {
         self.sandbox.forget_media();
     }
 
+    /// A different scene is opening: its controls start at their own
+    /// defaults, whatever the last scene's of the same name were at.
+    #[wasm_bindgen(js_name = forgetControls)]
+    pub fn forget_controls(&mut self) {
+        self.sandbox.forget_controls();
+    }
+
     /// The meta controls with their current values, as JSON (D841).
     #[wasm_bindgen(js_name = metaJson)]
     pub fn meta_json(&self) -> String {

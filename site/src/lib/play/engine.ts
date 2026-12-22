@@ -56,6 +56,8 @@ export interface Engine {
   setSeed(seed: number): void;
   /** A different scene is opening: a preset's picture behind syn_Media goes. */
   forgetMedia(): void;
+  /** A different scene is opening: its controls start at their own defaults. */
+  forgetControls(): void;
   /** The context was lost: drops what was on it, keeps the controls (D842). */
   lose(): void;
   /** The context came back: draws on it; load the scene again after. */

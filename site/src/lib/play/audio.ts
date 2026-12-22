@@ -8,23 +8,12 @@
  * microphone does not, so it cannot feed back.
  */
 
-const WORKLET = `
-class StrobeTap extends AudioWorkletProcessor {
-  process(inputs) {
-    const input = inputs[0];
-    if (input && input.length > 0) {
-      const frames = input[0].length;
-      const mono = new Float32Array(frames);
-      for (const channel of input) {
-        for (let i = 0; i < frames; i += 1) mono[i] += channel[i] / input.length;
-      }
-      this.port.postMessage(mono, [mono.buffer]);
-    }
-    return true;
-  }
-}
-registerProcessor("strobe-tap", StrobeTap);
-`;
+/**
+ * The tap's worklet, a file of the site's own (public/). It cannot be a Blob:
+ * a worklet is a script to the page's content policy, whose script-src has no
+ * blob: (W-08), so one made from a Blob is refused and no live audio starts.
+ */
+const WORKLET_URL = "/strobe-tap.js";
 
 export type LiveAudio = {
   sampleRate: number;
@@ -43,12 +32,7 @@ async function tap(
   source: AudioNode,
   audible: boolean,
 ): Promise<Omit<LiveAudio, "stop" | "element">> {
-  const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
-  try {
-    await context.audioWorklet.addModule(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  await context.audioWorklet.addModule(WORKLET_URL);
   const node = new AudioWorkletNode(context, "strobe-tap", { numberOfOutputs: 0 });
   let pending: Float32Array[] = [];
   let length = 0;
