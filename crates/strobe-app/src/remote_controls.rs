@@ -178,6 +178,28 @@ impl Publisher {
 }
 
 impl Publisher {
+    /// [`Self::rows`] for the banks playing now, if a scene is. A pass that
+    /// drew no rows says so with the window's size and an empty list: that is
+    /// what takes the last page's rows off the controller, which keeps them
+    /// until it hears otherwise (D871). A layout with no size is not sent at
+    /// all, and the rows stayed over whatever page came next (D1160).
+    pub fn layout(
+        &self,
+        drawn: &[Drawn],
+        banks: Option<(&ControlBank, &ControlBank)>,
+        screen: egui::Rect,
+    ) -> ControlLayout {
+        let size = screen.size();
+        match banks {
+            Some((scene, output)) => self.rows(drawn, scene, output, screen),
+            None if size.x > 0.0 && size.y > 0.0 => ControlLayout {
+                screen: [size.x, size.y],
+                rows: Vec::new(),
+            },
+            None => ControlLayout::default(),
+        }
+    }
+
     /// Where this pass drew the published banks' rows, as fractions of the
     /// window `screen` (points), with that window's size, for the controller
     /// to draw its own copies over them at the same scale (D515, D519). Rows
@@ -931,6 +953,67 @@ mod tests {
             results,
             [true, false, false],
             "the held control is drawn; another index or bank is left to the picture"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_without_rows_takes_the_last_pages_rows_off_the_controller() -> Result<()> {
+        let mut scene = bank(&[SPEED])?;
+        let mut output = bank(&[SPEED])?;
+        let desktop = desktop()?;
+        let mut publisher = Publisher::default();
+        publisher.tick(
+            &desktop,
+            Some(Live {
+                title: "S",
+                scene: &mut scene,
+                output: &mut output,
+            }),
+            Instant::now(),
+        );
+        anyhow::ensure!(desktop.want_paint(1), "the lease holder takes the drawing");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0));
+        let drawn = [Drawn {
+            bank: key(&scene),
+            index: 0,
+            rect: egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 30.0)),
+            touch: false,
+        }];
+        let sent = |layout: ControlLayout| -> Result<Option<usize>> {
+            let generation = desktop
+                .paint_generation()
+                .ok_or_else(|| anyhow::anyhow!("no stream"))?;
+            anyhow::ensure!(desktop.publish_paint(generation, b"frame", layout), "sent");
+            let mut out = Vec::new();
+            desktop.take_paint(1, &mut out);
+            let layout = out.last().and_then(|frame| frame.layout.as_deref());
+            if let Some(strobe_remote::ServerMessage::DesktopLayout { rows, .. }) = layout {
+                Ok(Some(rows.len()))
+            } else {
+                Ok(None)
+            }
+        };
+        let banks = Some((&scene, &output));
+        assert_eq!(
+            sent(publisher.layout(&drawn, banks, screen))?,
+            Some(1),
+            "a row"
+        );
+        assert_eq!(
+            sent(publisher.layout(&[], banks, screen))?,
+            Some(0),
+            "a page with no controls says that there are none"
+        );
+        assert_eq!(
+            sent(publisher.layout(&drawn, banks, screen))?,
+            Some(1),
+            "back"
+        );
+        assert_eq!(
+            sent(publisher.layout(&[], None, screen))?,
+            Some(0),
+            "and so does a host with no scene"
         );
         Ok(())
     }
