@@ -4369,15 +4369,7 @@ impl Running {
     ) {
         // The operator's media, else the default preset's, else the
         // scene's own (D217, D223).
-        let media = self
-            .media_override
-            .clone()
-            .or_else(|| session.startup_media());
-        if media.is_some() {
-            session
-                .player
-                .choose_media(media.map(MediaRequest::for_path));
-        }
+        session.choose_media(self.media_override.as_deref());
         // The operator's output settings carry over (D207).
         if let Some(old) = self.stack.session.as_ref() {
             let taken = session.meta.carry_unchanged_from(&old.meta);
@@ -5080,7 +5072,10 @@ impl Running {
         );
         self.prep_end(Job::Load, &entry.name);
         match loaded {
-            Ok(session) => {
+            Ok(mut session) => {
+                // What it will show on air, decoded while it is staged, so
+                // a move of the fader brings no picture in late (D1157).
+                session.choose_media(self.media_override.as_deref());
                 // A new staged scene starts from the live one alone (U-32).
                 self.deck.reset();
                 self.deck_sized = false;
@@ -6742,6 +6737,12 @@ impl Running {
             None => log::info!("media: each scene shows its own again"),
         }
         self.media_override = path;
+        if self.stack.preview.is_some()
+            && self.make_current(Surface::Output)
+            && let Some(staged) = self.stack.preview.as_mut()
+        {
+            staged.choose_media(self.media_override.as_deref());
+        }
         if self
             .stack
             .show

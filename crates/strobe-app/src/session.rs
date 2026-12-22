@@ -722,6 +722,18 @@ impl Session {
         startup.media_path(&self.dir)
     }
 
+    /// Shows the media a scene is given when it is staged or goes live: the
+    /// operator's (`operator`), else the default preset's, else the scene's
+    /// own (D217, D223). Asking for what already shows starts nothing, so a
+    /// staged scene that is taken keeps its picture (D1157).
+    pub fn choose_media(&mut self, operator: Option<&Path>) {
+        let media = operator
+            .map(Path::to_path_buf)
+            .or_else(|| self.startup_media());
+        self.player
+            .choose_media(media.map(strobe_gfx::MediaRequest::for_path));
+    }
+
     /// Applies the scene's `default` preset, if it has one: the look it
     /// starts with.
     pub fn apply_startup_preset(&mut self) {

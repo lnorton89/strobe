@@ -392,6 +392,9 @@ pub(crate) struct Sharing {
     /// The shared size a stage last failed to make, so it is not tried again
     /// every frame; cleared when the size changes.
     failed_size: [Option<Option<[i32; 2]>>; 2],
+    /// Whether some NDI sender of each source had a receiver last frame. When
+    /// one does again, the reads left from before are forgotten.
+    watched: [bool; 2],
     polled: Option<Instant>,
     /// What Settings shows for each sender that is on.
     lines: Vec<SenderLine>,
@@ -417,6 +420,7 @@ impl Sharing {
             stage_note: String::new(),
             size_notes: [String::new(), String::new()],
             failed_size: [None, None],
+            watched: [false; 2],
             polled: None,
             lines: Vec::new(),
             deaf: None,
@@ -662,6 +666,7 @@ impl Sharing {
         now: Instant,
     ) -> bool {
         if !self.active() {
+            self.watched = [false; 2];
             return false;
         }
         let mut changed = self.revive(gpu, now, &mut open_real);
@@ -682,6 +687,7 @@ impl Sharing {
                 slot.receivers = slot.ndi.as_ref().and_then(Output::receivers);
             }
         }
+        self.note_watched(gpu);
         let plans = plan(&mut self.slots, now);
         for source in SenderSource::ALL {
             let (picture, black) = match source {
@@ -709,6 +715,31 @@ impl Sharing {
             changed |= self.refresh();
         }
         changed
+    }
+
+    /// Notes which sources an NDI receiver is watching, and has the stage of
+    /// one that is watched again forget the pictures it was still reading when
+    /// the last receiver left (or the sender was turned off or failed): they
+    /// are as old as the gap, and the show may be blacked out since.
+    fn note_watched(&mut self, gpu: &mut GpuShare) {
+        for (source, (was, stage)) in SenderSource::ALL
+            .into_iter()
+            .zip(self.watched.iter_mut().zip(&mut gpu.stages))
+        {
+            let now = self.slots.iter().any(|slot| {
+                slot.live
+                    && slot.ask.kind == SenderKind::Ndi
+                    && slot.ask.source == source
+                    && slot.receivers != Some(0)
+            });
+            if now
+                && !*was
+                && let Some(stage) = stage.as_mut()
+            {
+                stage.forget_reads();
+            }
+            *was = now;
+        }
     }
 
     /// One source's stage for this frame: the draw and the pack as `wanted`
@@ -2269,6 +2300,116 @@ mod tests {
             none.live.senders.iter().all(|s| !s.sound),
             "without the flag it is off"
         );
+        Ok(())
+    }
+
+    /// An NDI sink whose receivers a test sets, keeping the first UYVY pair of
+    /// each frame it is sent.
+    struct Watched {
+        receivers: Arc<AtomicUsize>,
+        frames: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl Sink for Watched {
+        fn send(&mut self, pixels: Pixels<'_>) -> Result<(), Problem> {
+            let pair = pixels.data.get(..4).unwrap_or_default().to_vec();
+            self.frames
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(pair);
+            Ok(())
+        }
+
+        fn receivers(&self) -> Option<u32> {
+            u32::try_from(self.receivers.load(Ordering::SeqCst)).ok()
+        }
+    }
+
+    /// A receiver that comes back (or a sender switched on again) is never
+    /// sent the pictures whose reads were under way when nobody was left:
+    /// they are as old as the gap, and the show may be blacked out by now.
+    #[test]
+    fn a_receiver_that_comes_back_gets_no_picture_from_before_it_left() -> Result<()> {
+        use strobe_gfx::gl::{Format, Sampling};
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let red = [255_u8, 0, 0, 255].repeat(4);
+        let picture = gl
+            .texture_2d(2, 2, Format::Rgba8, Sampling::LINEAR_CLAMP, Some(&red))
+            .map_err(|e| anyhow!("{e}"))?;
+        // Leaving: the last receiver goes, or the sender is switched off.
+        for switched_off in [false, true] {
+            let receivers = Arc::new(AtomicUsize::new(1));
+            let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut open = |_: &Ask| {
+                Ok(Box::new(Watched {
+                    receivers: receivers.clone(),
+                    frames: frames.clone(),
+                }) as Box<dyn Sink>)
+            };
+            // Beside it a Spout sender keeps the same stage at work.
+            let mut live = list(&[
+                (SenderKind::Ndi, SenderSource::Show, "Stage", 0),
+                (SenderKind::Spout, SenderSource::Show, "Tex", 0),
+            ]);
+            let mut sharing = Sharing::new();
+            let mut gpu = GpuShare::default();
+            sharing.apply_with(&live, &mut gpu, &mut open);
+            let mut now = Instant::now();
+            let mut run = |sharing: &mut Sharing, gpu: &mut GpuShare, black: bool| {
+                for _ in 0..40 {
+                    now += Duration::from_millis(20);
+                    let pictures = Pictures {
+                        show: &picture,
+                        clean: &picture,
+                        black,
+                        clean_black: black,
+                    };
+                    sharing.frame(gpu, gl, &caps, pictures, now);
+                    gl.finish();
+                }
+            };
+            let sent = || {
+                std::mem::take(
+                    &mut *frames
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
+            };
+            run(&mut sharing, &mut gpu, false);
+            assert!(
+                sent().iter().any(|pair| pair != &[128, 16, 128, 16]),
+                "the show goes out in colour while it is watched"
+            );
+            receivers.store(0, Ordering::SeqCst);
+            if switched_off {
+                live.senders[0].enabled = false;
+                sharing.apply_with(&live, &mut gpu, &mut open);
+            }
+            run(&mut sharing, &mut gpu, false);
+            let _ = sent();
+            receivers.store(1, Ordering::SeqCst);
+            if switched_off {
+                live.senders[0].enabled = true;
+                sharing.apply_with(&live, &mut gpu, &mut open);
+            }
+            run(&mut sharing, &mut gpu, true);
+            let after = sent();
+            assert!(!after.is_empty(), "frames go out again");
+            assert!(
+                after.iter().all(|pair| pair == &[128, 16, 128, 16]),
+                "switched off {switched_off}: only black, for the show is blacked out: {:?}",
+                after.get(..3)
+            );
+        }
         Ok(())
     }
 }
