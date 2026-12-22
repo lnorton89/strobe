@@ -144,7 +144,7 @@ which backend proved a claim.
 - **Release review of what draws, for v0.7.0 (2026-12-22, D1188, D1189).** The 22 scenes of
   v0.6.0 draw the same frames, bit for bit, on today's renderer as on v0.6.0's: at 640x360,
   1365x767, half scale and 1x1, in both dialects (Mesa llvmpipe); the library's own edits change
-  only the two VR scenes that moved work into smaller buffers (D1151, D1152). All 29 compile in
+  only the four VR scenes that moved work into smaller buffers (D1151, D1152). All 29 compile in
   both dialects and draw at 4K. Fixed: a script that spends its frames in slow built-in calls is
   paused like one that loops (D1188); a global named like a swizzle (`x`, `rgb`) has its
   initializer moved into `main` again, which the array rule of #398 stopped and ANGLE refused;
