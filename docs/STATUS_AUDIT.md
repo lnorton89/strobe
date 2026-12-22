@@ -1323,7 +1323,12 @@ here.
   100 ms (`hardware/T480.md`, BENCHMARKS.md). The gaps behind a show are now
   under 40 ms (before D1131 moved a prepared scene's cache reads off the frame
   thread), but the acceptance is no gap over two budgets through a thumbnail
-  pass, which has not been run on the T480 since, so this stays unticked.
+  pass. Run there on 2026-12-22 (91fcbb1d) it failed: 116 to 199 gaps over
+  33.3 ms, worst 35.4 s, two driver resets in four runs. D1177 fixes the cause
+  (RX 580: 1 gap of 34 to 40 ms where there were 31 to 49 and one of 4.6 to
+  7.7 s). The T480 repeated them at f6a611a3: 1 or 2 gaps, worst 52 to 55 ms,
+  native, no reset; ANGLE-D3D11 19, worst 838 ms, a driver finishing programs at
+  their first draw. Better, but over two budgets, so this stays unticked.
 - [x] Imported feedback buffers (I-10, D935): the cost of 32-bit floats on the
   T480 against the "Half-float buffers" switch, 2026-12-20: +0.39 ms (+33%) at
   720p and +0.77 ms (+37%) at 1080p for one feedback buffer, +0.65 and +1.02 ms
@@ -1398,9 +1403,10 @@ what one still owes; the backlog's entries say what each change was.
   stall. #403 (D1170) is merged, and every hang case recovers there.
 - [x] A hang while a scene fades out (R-07): #409 (D1175) is merged; the T480's
   real hangs set aside the scene that hangs and not its partners.
-- [ ] A display already off (R-23): on the T480 it holds the output to about 18
-  to 23 fps (2026-12-21, #392). The fix, #401, is not merged, and waking a
-  display that is really off has not been run.
+- [x] A display already off (R-23): it held the output to about 18 to 23 fps on the
+  T480 (#392). #401 (D1167) is merged, and there a display that was really off came
+  on 2.5 s after it was found off, windowed and fullscreen, then 60.0 fps
+  (`hardware/T480.md`).
 - [x] The slowest library scenes on the T480 (D1151, D1152, #391, #399): at
   1080p native, scenes 19 to 22 are 34 to 49% faster and 29 is 22% faster, three
   runs each, the GPU at 92 to 96 C (BENCHMARKS.md).

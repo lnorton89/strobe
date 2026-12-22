@@ -67,6 +67,32 @@ GPUs.
 
 ## Results
 
+### 2026-12-22: the thumbnail pass behind a show, before and after D1177 (G-15), RX 580
+
+RX 580, `release-fast`, 59 Hz, synthetic audio, output shown at 960x540, no prerender
+unless said. 33 scenes: our 29 and four heavy ones made for this, one to four literal
+1920x1080 passes each, the worst about 100 ms a frame. "Imported" is 22 scenes, 21 of them with
+large literal passes. Gaps between output frames over 33.3 ms during the pass.
+
+| Run | Before (91fcbb1d's rule): gaps, worst, pass | After: gaps, worst, pass |
+|---|---|---|
+| behind 06-feedback-trails | 31 to 49, 4645 to 7709 ms, 23.7 s | 1, 34 to 40 ms, 37 s |
+| behind 27-leviathan | 31, 4646 ms, 23.6 s | 1, 49 ms, 41.5 s |
+| ANGLE-D3D11, behind 06 | 25, 9368 ms, 33.7 s | 0, 48.2 s |
+| behind 06, the library prepared too | 22, 7720 ms, 22.2 s | 2, 38 ms, 36.6 s |
+| our 29 alone, behind 06 | 23 to 29, 107 ms, 3.8 s | 0, 7.9 s |
+| imported, behind 06 | 47 to 62, 573 ms, 5.3 to 8.1 s | 3, 38 ms, 28.6 s |
+| output hidden | 28, 9248 ms, 23.8 s | 3, 58 ms, 13.3 s |
+| output hidden, our 29 | 20, 102 ms, 3.9 s | 0 to 1, 34 ms, 4.0 s |
+| output hidden, imported | 33, 838 ms, 5.6 s | 0, 8.3 s |
+
+The browser's preview of the heaviest scene for 30 s behind 06: 136 to 138 gaps, worst
+216 ms, before; none after. The gaps left are at the making of 1920x1080 targets with mips.
+These runs were on a driver that had seen the programs before. On one that has not, the first
+draw of a program can hold the queue: up to 1.4 s native and 440 ms on ANGLE-D3D11 for the
+worst of the imported scenes, once per program (D1177). The T480's figures are in
+`hardware/T480.md`.
+
 ### 2026-12-21: the five slowest scenes before and after #391 on the ThinkPad T480 (UHD 620)
 
 The change is D1151 (scenes 19, 21, 22 and 29) and D1152 (scene 20); the RX

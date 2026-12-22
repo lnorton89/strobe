@@ -176,8 +176,14 @@ pub trait World {
     /// Whether this is a replacement, soon after its start, of a process
     /// that a confirmed reset froze ([`STANDING_WINDOW`]).
     fn reset_standing(&self) -> bool;
-    /// The scene playing now, if one is.
+    /// The scene to blame: the one being prepared, else the one playing.
     fn scene(&self) -> Option<String>;
+    /// The scene being prepared now and not on the output, if one is: it is
+    /// then what [`Self::scene`] names (D1060), and the one playing is
+    /// innocent.
+    fn preparing(&self) -> Option<String> {
+        None
+    }
     /// The scenes already quarantined by earlier restarts of this chain.
     fn quarantined(&self) -> Vec<String>;
     /// How many replacements started before this process.
@@ -215,14 +221,16 @@ pub enum Outcome {
 /// prepared if one is (a link or a first draw that never returned freezes the
 /// loop as readily as a played frame does, D1060), else the one playing.
 fn blamed_scene(facts: &[(String, String)]) -> Option<String> {
-    let value = |wanted: &str| {
-        facts
-            .iter()
-            .find(|(key, _)| key == wanted)
-            .map(|(_, value)| value.clone())
-            .filter(|value| !value.is_empty())
-    };
-    value(crate::context::PREPARING).or_else(|| value(crate::context::SCENE))
+    fact(facts, crate::context::PREPARING).or_else(|| fact(facts, crate::context::SCENE))
+}
+
+/// The fact called `wanted`; an empty one is none.
+fn fact(facts: &[(String, String)], wanted: &str) -> Option<String> {
+    facts
+        .iter()
+        .find(|(key, _)| key == wanted)
+        .map(|(_, value)| value.clone())
+        .filter(|value| !value.is_empty())
 }
 
 /// The restart sequence for a loop frozen for `stalled`: confirm, decide,
@@ -256,7 +264,7 @@ pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
             Outcome::Stayed(reason)
         }
         Action::ExitForLauncher => {
-            report_restart(stalled, facts.restarts, "the launcher will start it again");
+            report_restart(world, stalled, "the launcher will start it again");
             end(world);
             Outcome::ExitedForLauncher
         }
@@ -277,7 +285,7 @@ pub fn on_stall(world: &dyn World, stalled: Duration) -> Outcome {
                 ));
                 return Outcome::ReplacementFailed(reason);
             }
-            report_restart(stalled, facts.restarts, "a new Strobe is starting");
+            report_restart(world, stalled, "a new Strobe is starting");
             end(world);
             Outcome::Relaunched
         }
@@ -316,10 +324,10 @@ pub fn after_failed_recovery(world: &dyn World) -> Outcome {
                         "the graphics context was lost and could not be brought back in this \
                          process. Restart {number} of {MAX_RESTARTS}"
                     ))
-                    .action(
-                        "a new Strobe is starting; the scene that was playing is skipped and a \
-                         playlist resumes at its next cue",
-                    ),
+                    .action(format!(
+                        "a new Strobe is starting; {}",
+                        what_follows(world.preparing().as_deref())
+                    )),
             );
             Outcome::Relaunched
         }
@@ -337,7 +345,23 @@ fn with_scene(world: &dyn World) -> Vec<String> {
     quarantine
 }
 
-fn report_restart(stalled: Duration, restarts: u32, next: &str) {
+/// What the next start does with the scenes, in words: which one it skips. A
+/// thumbnail or a scene being prepared can freeze the GPU while another
+/// plays, and the one that played is then no suspect (D1177).
+fn what_follows(preparing: Option<&str>) -> String {
+    match preparing {
+        Some(scene) => format!(
+            "{scene}, which was being prepared and not shown, is skipped; the scene that was \
+             playing is not blamed for it and is not skipped"
+        ),
+        None => "the scene that was playing is skipped (the show goes on with the next cue, or \
+                 no scene) and a playlist resumes at its next cue"
+            .to_string(),
+    }
+}
+
+fn report_restart(world: &dyn World, stalled: Duration, next: &str) {
+    let restarts = world.restarts();
     failure::report(
         failure::Failure::new(failure::Subsystem::Context, "frame loop frozen")
             .message(format!(
@@ -348,9 +372,9 @@ fn report_restart(stalled: Duration, restarts: u32, next: &str) {
                 restarts + 1
             ))
             .action(format!(
-                "Strobe is ending itself and {next}; the scene that was playing is skipped \
-                 (the show goes on with the next cue, or no scene) and a playlist resumes at \
-                 its next cue. Forcing --gl angle-d3d11 recovers a reset without a restart"
+                "Strobe is ending itself and {next}; {}. Forcing --gl angle-d3d11 recovers a \
+                 reset without a restart",
+                what_follows(world.preparing().as_deref())
             )),
     );
 }
@@ -407,6 +431,10 @@ impl World for System {
 
     fn scene(&self) -> Option<String> {
         blamed_scene(&crate::context::try_snapshot()?)
+    }
+
+    fn preparing(&self) -> Option<String> {
+        fact(&crate::context::try_snapshot()?, crate::context::PREPARING)
     }
 
     fn quarantined(&self) -> Vec<String> {
@@ -758,21 +786,21 @@ mod tests {
     use anyhow::Result;
     use std::cell::RefCell;
 
-    fn fact(key: &str, value: &str) -> (String, String) {
+    fn pair(key: &str, value: &str) -> (String, String) {
         (key.to_string(), value.to_string())
     }
 
     #[test]
     fn a_freeze_is_blamed_on_the_scene_being_prepared_before_the_one_playing() -> Result<()> {
-        let playing = [fact(crate::context::SCENE, "aurora")];
+        let playing = [pair(crate::context::SCENE, "aurora")];
         assert_eq!(
             blamed_scene(&playing).as_deref(),
             Some("aurora"),
             "nothing is being prepared"
         );
         let both = [
-            fact(crate::context::SCENE, "aurora"),
-            fact(crate::context::PREPARING, "glow"),
+            pair(crate::context::SCENE, "aurora"),
+            pair(crate::context::PREPARING, "glow"),
         ];
         assert_eq!(
             blamed_scene(&both).as_deref(),
@@ -780,13 +808,29 @@ mod tests {
             "the scene being prepared is named, not the one playing"
         );
         let cleared = [
-            fact(crate::context::SCENE, "aurora"),
-            fact(crate::context::PREPARING, ""),
+            pair(crate::context::SCENE, "aurora"),
+            pair(crate::context::PREPARING, ""),
         ];
         assert_eq!(
             blamed_scene(&cleared).as_deref(),
             Some("aurora"),
             "an empty fact is none"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_words_skip_the_scene_that_was_prepared_and_not_the_one_playing() -> Result<()> {
+        let prepared = what_follows(Some("glow"));
+        assert!(
+            prepared.starts_with("glow, which was being prepared")
+                && prepared.contains("playing is not blamed"),
+            "a thumbnail froze it: {prepared}"
+        );
+        let playing = what_follows(None);
+        assert!(
+            playing.starts_with("the scene that was playing is skipped"),
+            "nothing was being prepared: {playing}"
         );
         Ok(())
     }

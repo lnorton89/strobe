@@ -104,6 +104,7 @@ and `scenes/` this way.
 | `live`, `share_input`, `output` | Live sources behind `syn_Media` (webcams, Spout senders, NDI sources): the registry, the capture sink and listing off the frame thread; Spout and NDI input as capture backends; and the Spout and NDI senders the operator turned on, with the GPU stage that sizes, blacks out and packs the picture (D570-D575). `senders` is the saved list of senders (protocol, name, source, NDI options; at most eight, names unique per protocol, old settings migrated, D1075) and `output` runs it: one stage per source, so senders of one picture share a readback (D1076), each failing alone (D1078). |
 | `lan_show`, `lan_preview`, `lan_thumbs` | The phone remote's show surface (the cue, library, preset, favourite and macro lists, and the checks an argument-taking action passes), its downsampled output preview read back without a stall and JPEG-encoded on a worker, and scene pictures for it (D763-D767). The same preview feed serves a desktop controller (D878): 384 px, ten a second, changed pictures only. |
 | `remote_controls`, `perf_feed`, `perf_watch` | The controls as data over the desktop remote, the controller's side of the host's live performance feed, and `--watch-perf` (a windowless performance watcher that prints a line a second and appends CSV rows). |
+| `behind` | When work for something not on the output (a thumbnail, the browser's preview) may be queued behind a playing scene, and how much GPU time the show leaves it (D1177). No GL of its own. |
 | `song`, `snapshot`, `thumbnails` | Hearing a new song start (or taking the operator's word, `new_song`), a scene's thumbnail taken from its live frame, and thumbnails made by rendering scenes offscreen. |
 | `awake`, `display_wake`, `foreground`, `localtime`, `brand` | Keeping the computer awake while a show is up (D556, D1167), waking a display that is off for it and saying when slow frames are its doing (D1167), noticing when the fullscreen output is not the foreground window, local time for `strobe_Date` (cached offset, no allocation), and the window icons. |
 | `vr`, `vr_remote` | Experimental OpenXR output and steering a show from the controllers (the `vr` feature; D760-D762). Eye players compile beside the scene's load and follow `syn_Media` (D860). |
@@ -329,7 +330,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
 - Built after the 2026-12-18 review (D881-D977) and checked by tests and
   screenshots here, not yet on the machines they are for: the test card on a real projector (backlog M-11), the cue keys
   after a click in a real window (backlog U-13), the thumbnail pass on the
-  T480 (backlog G-15: the library prepared behind a show has a worst cold gap
+  T480 with D1177 (backlog G-15: the library prepared behind a show has a worst cold gap
   of 37.4 ms there and none over 100 ms, D1117 to D1123), and the
   open-while-playing changeover in a real window (backlog U-17; its test is
   `tests/show.rs`, `App::commit_incoming` has none). The second live slot (D974 to D977) mixes over a running playlist and has

@@ -115,6 +115,7 @@
 //! skips the explicit frees: the driver reclaims them.
 
 use crate::audio::AudioInput;
+use crate::behind::{self, Behind};
 use crate::cli::{AudioArg, Cli};
 use crate::commands::{self, Bindings, CommandId, Focus};
 use crate::console::Console;
@@ -163,6 +164,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use strobe_diag::context;
 use strobe_diag::failure::{self, Failure, Subsystem};
+use strobe_gfx::slices::SliceTimer;
 use strobe_gfx::{
     Backend, Blend, Compositor, GlChoice, GpuTimer, MediaRequest, Post, SwapWindow, TestCard,
     WindowedContext,
@@ -502,20 +504,25 @@ struct Stack {
     /// The browser's preview: a second, small player for a scene that is
     /// not live. Owns GL objects, so it sits before the context.
     preview: Option<Session>,
+    /// How the preview is drawn without holding up the show, and which
+    /// session that was measured on (D1177).
+    preview_steps: Option<(u64, Behind)>,
     /// The library scene the driver is compiling for the prerender (D859).
     /// Owns GL objects, so it sits before the context.
     prerendering: Option<Prerendering>,
     /// The library's prerendered scenes, parked at 1x1 (D542). Their GL
     /// objects die with the context, so they sit before it.
     prerendered: Prerender<Session>,
-    /// The scene being rendered for its thumbnail (D547), and the frames
-    /// left before its picture is taken. Owns GL objects, so it sits
-    /// before the context.
-    thumbnail: Option<(Session, u32)>,
+    /// The scene being rendered for its thumbnail (D547). Owns GL objects,
+    /// so it sits before the context.
+    thumbnail: Option<Rendering>,
     /// The scene whose shaders the driver is compiling for its thumbnail
     /// (G-15), with its name. Owns GL objects, so it sits before the
     /// context.
-    thumbnail_loading: Option<(session::PendingSession, String)>,
+    thumbnail_loading: Option<ThumbnailLoading>,
+    /// Pictures the GPU is copying for the library (D1177). They own GL
+    /// objects, so they sit before the context.
+    shots: Vec<snapshot::Shot>,
     /// The playlist being played, if one is loaded. Its parked scenes own GL
     /// objects, so it sits before the context in drop order (D151).
     show: Option<Show>,
@@ -682,6 +689,8 @@ impl Stack {
             prerendered: Prerender::default(),
             thumbnail: None,
             thumbnail_loading: None,
+            shots: Vec::new(),
+            preview_steps: None,
             show: None,
             incoming: None,
             compositor,
@@ -726,6 +735,8 @@ impl Stack {
             prerendered,
             thumbnail,
             thumbnail_loading,
+            shots,
+            preview_steps,
             show,
             incoming,
             compositor,
@@ -764,6 +775,8 @@ impl Stack {
             drop(prerendered);
             drop(thumbnail);
             drop(thumbnail_loading);
+            drop(shots);
+            drop(preview_steps);
             drop(compositor);
             drop(deck_mix);
             drop(post);
@@ -784,6 +797,8 @@ impl Stack {
             drop(prerendered);
             drop(thumbnail);
             drop(thumbnail_loading);
+            drop(shots);
+            drop(preview_steps);
             drop(compositor);
             drop(deck_mix);
             drop(post);
@@ -919,6 +934,28 @@ struct Carried {
     start: PerfStart,
 }
 
+/// A scene being built for its thumbnail (G-15).
+struct ThumbnailLoading {
+    pending: session::PendingSession,
+    name: String,
+    sound: AudioInput,
+    /// Behind a show the next target is made once the GPU is done with the
+    /// last one (D1177).
+    made: SliceTimer,
+}
+
+/// A scene being rendered for its thumbnail (D547).
+struct Rendering {
+    session: Session,
+    /// Draws it without holding up the show (D1177).
+    steps: Behind,
+    run: thumbnails::RunUp,
+    /// What it hears: not the room ([`thumbnails::sound`]).
+    sound: AudioInput,
+    /// Its media may still be on the way until then.
+    media_by: Instant,
+}
+
 /// Everything that exists once the windows are open.
 struct Running {
     stack: Stack,
@@ -987,6 +1024,12 @@ struct Running {
     /// The scene whose files a worker is reading for the prerender, so the
     /// frame thread does not wait for the disk (G-15, D1122).
     reading: Option<prerender::Reading<Result<session::SceneRead, session::LoadError>>>,
+    /// The same for the scene whose thumbnail is next, with its name
+    /// (D1177).
+    thumbnail_reading: Option<(
+        prerender::Reading<Result<session::SceneRead, session::LoadError>>,
+        String,
+    )>,
     /// `--no-prerender`: off this run, whatever Settings says (D542).
     prerender_off_this_run: bool,
     /// `--make-thumbnails`: queue the thumbnail pass when the library is
@@ -994,6 +1037,8 @@ struct Running {
     make_thumbnails_at_start: bool,
     /// Scenes waiting for a rendered thumbnail (D547).
     thumbnails: thumbnails::Queue,
+    /// Stores the library's pictures off this thread (D1177).
+    pictures: snapshot::Writer,
     gl_summary: String,
     audio: AudioInput,
     /// Hears a new song for the scene's transitions and a playlist's
@@ -1513,6 +1558,19 @@ fn start_scene_skipped(name: &str, set_aside: bool) -> String {
     }
 }
 
+/// What a Strobe that replaces one the graphics card froze says when the
+/// scene that played had nothing to do with it (D1177): `skipped` are the
+/// scenes to avoid, the last of them the one it froze on.
+fn restarted_text(skipped: &[String]) -> String {
+    match skipped.last() {
+        Some(name) => format!(
+            "The graphics card stopped while {name} was being made ready, and Strobe started \
+             again. {name} is skipped for this run; the scene that was playing is not."
+        ),
+        None => "The graphics card stopped, and Strobe started again.".to_string(),
+    }
+}
+
 impl Running {
     fn new(
         event_loop: &ActiveEventLoop,
@@ -1665,6 +1723,17 @@ impl Running {
         if strobe_diag::restart::restarts() > 0 {
             previous.streak = previous.streak.min(1);
         }
+        // Nor is the scene that played to be passed over for one that was
+        // being prepared behind it (D1177): what to avoid is named, and it
+        // is not among it.
+        let spared = strobe_diag::restart::restarts() > 0
+            && previous
+                .scene
+                .as_deref()
+                .is_some_and(|name| !strobe_diag::restart::is_quarantined(name));
+        if spared {
+            previous = crate::runmarker::Previous::default();
+        }
         let faults = Faults::from_env();
         let opened = stack.output.window().inner_size();
         let opened_size = [opened.width, opened.height];
@@ -1801,9 +1870,11 @@ impl Running {
             prerender_began: None,
             prerender_waiting: false,
             reading: None,
+            thumbnail_reading: None,
             prerender_off_this_run: cli.no_prerender,
             make_thumbnails_at_start: cli.make_thumbnails,
             thumbnails: thumbnails::Queue::default(),
+            pictures: snapshot::Writer::default(),
             gl_summary,
             audio,
             mouse: MouseTracker::default(),
@@ -1966,7 +2037,11 @@ impl Running {
         let name = chosen
             .and_then(|index| running.library.entries.get(index))
             .map(|entry| entry.name.clone());
-        if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
+        if spared {
+            let text = restarted_text(&strobe_diag::restart::quarantined());
+            log::warn!("{text}");
+            running.say(Tone::Warning, text);
+        } else if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
             running.say_unclean_start(&previous, name.as_deref());
         }
         match chosen.zip(name) {
@@ -3539,6 +3614,7 @@ impl Running {
         self.step_pack();
         self.step_prerender(now);
         self.step_thumbnails();
+        self.store_pictures();
         self.poll_generate();
         if now >= self.next_output {
             // A minimised output gets no `RedrawRequested` and has nothing
@@ -5307,9 +5383,9 @@ impl Running {
         // The build goes on a few milliseconds a frame while a scene plays:
         // a 1080p target or a float one can cost a frame by itself (D1117).
         let budget = if self.output_shown() && self.stack.session.is_some() {
-            thumbnails::LIVE_STEP_BUDGET
+            behind::LIVE_BUILD
         } else {
-            thumbnails::IDLE_STEP_BUDGET
+            behind::IDLE_STEP
         };
         // The programs are looked up and handed to the helper a few at a
         // time, as background jobs like the rest of the preparation (D1123).
@@ -7419,19 +7495,101 @@ impl Running {
         let Some(session) = self.stack.session.as_ref() else {
             return;
         };
-        let [w, h] = session.player.render_size();
-        let pixels = session.player.read_output();
-        match snapshot::save(&dir, [w.max(0) as u32, h.max(0) as u32], pixels) {
-            Ok(path) => {
-                log::info!("thumbnail: {} written for {name}", path.display());
-                self.ui_state.thumbs.forget(&path);
-                self.refresh_tags(&dir);
-                if self.editor_doc.as_ref().is_some_and(|doc| doc.dir == dir) {
-                    self.reopen_editor(&dir, &name);
-                }
-                self.say(Tone::Info, format!("{name} has a new picture."));
-            }
+        // Copied when the GPU gets there and stored on another thread: the
+        // show does not wait for its own picture (D1177).
+        let subject = snapshot::Subject {
+            dir,
+            name,
+            by_hand: true,
+        };
+        match session.player.start_reading_output() {
+            Ok(read) => self.stack.shots.push(snapshot::Shot { subject, read }),
             Err(why) => self.say(Tone::Error, format!("Could not save the picture: {why}")),
+        }
+    }
+
+    /// Hands each picture the GPU has copied to the thread that stores them,
+    /// and shows the ones it has stored. Once a turn; nothing here waits, and
+    /// with none on the way it costs two looks.
+    fn store_pictures(&mut self) {
+        if !self.stack.shots.is_empty() && self.make_current(Surface::Output) {
+            for shot in std::mem::take(&mut self.stack.shots) {
+                let snapshot::Shot { subject, read } = shot;
+                let [width, height] = read.size();
+                let stored = match read.poll() {
+                    None => {
+                        self.stack.shots.push(snapshot::Shot { subject, read });
+                        continue;
+                    }
+                    Some(Ok(pixels)) if !self.has_unsaved_edits(&subject.dir) => {
+                        let size = [width.max(0) as u32, height.max(0) as u32];
+                        self.pictures.store(subject.clone(), size, pixels)
+                    }
+                    Some(Ok(_)) => Err("it has unsaved edits in the Editor".to_string()),
+                    Some(Err(why)) => Err(why),
+                };
+                if let Err(why) = stored {
+                    self.picture_stored(snapshot::Saved {
+                        subject,
+                        result: Err(why),
+                    });
+                }
+            }
+        }
+        while let Some(saved) = self.pictures.poll() {
+            self.picture_stored(saved);
+        }
+    }
+
+    /// Whether the Editor holds edits to the scene in `dir` that are not on
+    /// disk.
+    fn has_unsaved_edits(&self, dir: &Path) -> bool {
+        self.editor_doc
+            .as_ref()
+            .is_some_and(|doc| doc.dir == dir && doc.is_dirty())
+    }
+
+    /// A scene's picture is on disk, or could not be put there: the library
+    /// shows it, and whoever asked for it is told.
+    fn picture_stored(&mut self, saved: snapshot::Saved) {
+        let snapshot::Saved { subject, result } = saved;
+        let snapshot::Subject { dir, name, by_hand } = subject;
+        let path = match result {
+            Ok(path) => path,
+            Err(why) => {
+                log::warn!("thumbnail: {name} could not be written: {why}");
+                if by_hand {
+                    self.say(Tone::Error, format!("Could not save the picture: {why}"));
+                }
+                return;
+            }
+        };
+        log::info!(
+            "thumbnail: {} {} for {name}",
+            path.display(),
+            if by_hand { "written" } else { "rendered" }
+        );
+        self.ui_state.thumbs.forget(&path);
+        // The Import pane's results show it too (D712).
+        for item in &mut self.import_state.results {
+            if item
+                .dir()
+                .is_some_and(|item_dir| same_folder(item_dir, &dir))
+            {
+                item.thumbnail = Some(path.clone());
+            }
+        }
+        self.refresh_tags(&dir);
+        // Its scene.json may have changed under the Editor. Edits begun in
+        // the moment it took are kept: the Editor then asks, as for any
+        // change on disk.
+        if self.editor_doc.as_ref().is_some_and(|doc| doc.dir == dir)
+            && !self.has_unsaved_edits(&dir)
+        {
+            self.reopen_editor(&dir, &name);
+        }
+        if by_hand {
+            self.say(Tone::Info, format!("{name} has a new picture."));
         }
     }
 
@@ -7461,7 +7619,7 @@ impl Running {
     /// playlist is loaded (its scenes come first), a load is waiting, the
     /// context is being rebuilt or a screenshot is being taken.
     ///
-    /// Each step is bounded by time ([`thumbnails::frames_in_step`]), a
+    /// Each step is bounded by GPU time ([`crate::behind`], D1177), a
     /// scene is handed to a driver that compiles in the background and
     /// polled, and on a driver that links on this thread a load waits until
     /// the output is hidden or shows nothing ([`thumbnails::may_load`]).
@@ -7485,6 +7643,7 @@ impl Running {
         }
         if self.stack.thumbnail.is_none()
             && self.stack.thumbnail_loading.is_none()
+            && self.thumbnail_reading.is_none()
             && self.thumbnails.is_rendering()
         {
             // Its scene died with a rebuilt context.
@@ -7498,7 +7657,11 @@ impl Running {
             self.poll_thumbnail_loading();
             return;
         }
-        let Some((mut session, left)) = self.stack.thumbnail.take() else {
+        if self.thumbnail_reading.is_some() {
+            self.begin_thumbnail();
+            return;
+        }
+        let Some(rendering) = self.stack.thumbnail.take() else {
             // Loading the next scene may hold the frame loop: the output
             // draws for four times as long first (D550).
             let now = Instant::now();
@@ -7528,34 +7691,102 @@ impl Running {
             self.thumbnail_next = prerender::next_step(now, Instant::now());
             return;
         };
-        let budget = if self.output_shown() && self.stack.session.is_some() {
-            thumbnails::LIVE_STEP_BUDGET
-        } else {
-            thumbnails::IDLE_STEP_BUDGET
-        };
-        let began = Instant::now();
-        // Asked again after every frame what the step has spent (D1096).
-        let drawn = thumbnails::run_step(
-            budget,
-            left,
-            || began.elapsed(),
-            || {
-                session.advance(
-                    thumbnails::DT,
-                    &mut self.audio,
-                    Default::default(),
-                    [0.0; 4],
-                )
-            },
-        );
-        let left = left - drawn;
-        if left > 0 {
-            self.stack.thumbnail = Some((session, left));
+        self.step_rendering(rendering);
+    }
+
+    /// The output frame work behind the show belongs to, while a scene is
+    /// live on a visible output; `None` when there is no show to hold up.
+    fn live_frame(&self) -> Option<u64> {
+        (self.output_shown() && self.stack.session.is_some()).then_some(self.output_frames)
+    }
+
+    /// One step of a thumbnail's run-up, when the GPU is done with the last
+    /// (D1177), and its picture after the last one.
+    fn step_rendering(&mut self, mut rendering: Rendering) {
+        let live = self.live_frame();
+        if !rendering.steps.ready(Instant::now(), live) {
+            self.stack.thumbnail = Some(rendering);
             return;
         }
-        self.save_thumbnail(&session);
-        let name = session.name.clone();
-        drop(session);
+        // A picture of a scene without its media would be black where it is.
+        if rendering.run.done == 0
+            && !rendering.session.player.mid_frame()
+            && !rendering.session.player.take_media()
+            && Instant::now() < rendering.media_by
+        {
+            self.stack.thumbnail = Some(rendering);
+            return;
+        }
+        // The frames nobody sees: this thread's time only.
+        let began = Instant::now();
+        while rendering.run.skipped > 0 {
+            if began.elapsed() >= behind::LIVE_BUILD {
+                self.stack.thumbnail = Some(rendering);
+                return;
+            }
+            rendering.sound.advance(rendering.run.dt);
+            rendering
+                .session
+                .skip_frame(rendering.run.dt, &mut rendering.sound);
+            rendering.run.skipped -= 1;
+        }
+        let spent = rendering.steps.spent();
+        let name = rendering.session.name.clone();
+        if !rendering.run.fit(spent) {
+            log::warn!(
+                "thumbnail: {name} gets no picture: {} frames of it took the GPU {:.1} s (D1177)",
+                rendering.run.done,
+                spent.as_secs_f64()
+            );
+            self.say(
+                Tone::Warning,
+                format!(
+                    "{name} is too heavy for this graphics card to make a picture of behind the \
+                     show. While it plays, \"Use frame as picture\" takes one."
+                ),
+            );
+            return self.end_rendering(rendering);
+        }
+        if rendering.run.left == 0 {
+            log::debug!(
+                "thumbnail: {name}: {} frames, {:.1} ms of GPU time",
+                rendering.run.done,
+                spent.as_secs_f64() * 1000.0
+            );
+            self.shoot_thumbnail(&rendering.session);
+            return self.end_rendering(rendering);
+        }
+        let perf = &self.stack.perf;
+        let budget = behind::step_budget(live.is_some(), perf.budget_ms(), perf.gpu_ms());
+        let Rendering {
+            session,
+            steps,
+            run,
+            sound,
+            ..
+        } = &mut rendering;
+        steps.step(budget, live, |pacer| {
+            let began = Instant::now();
+            let frames = thumbnails::run_step(
+                budget.gpu,
+                run.left,
+                || began.elapsed(),
+                || {
+                    if !session.player.mid_frame() {
+                        sound.advance(run.dt);
+                    }
+                    session.advance_slices(run.dt, sound, Default::default(), [0.0; 4], pacer)
+                },
+            );
+            run.drew(frames);
+        });
+        self.stack.thumbnail = Some(rendering);
+    }
+
+    /// A thumbnail's scene goes, picture or not.
+    fn end_rendering(&mut self, rendering: Rendering) {
+        let name = rendering.session.name.clone();
+        drop(rendering);
         self.prep_end(Job::Thumbnail, &name);
         self.thumbnails.finish();
     }
@@ -7585,24 +7816,60 @@ impl Running {
             self.thumbnails.finish();
             return;
         }
+        // Read on a worker, as a prerendered scene is (D1122, D1177).
+        let prepare = session::Prepare {
+            dialect: self.stack.gfx.caps().dialect,
+            cache: self.stack.gfx.gl().program_cache(),
+        };
+        let reading = prerender::Reading::spawn(0, dir, move |dir| {
+            session::SceneRead::read(dir, true, Some(prepare))
+        });
+        self.thumbnail_reading = Some((reading, name));
+    }
+
+    /// Begins the scene a worker has read for its thumbnail, once its files
+    /// are in: its programs are handed to the driver by
+    /// [`Self::poll_thumbnail_loading`], a few a frame.
+    fn begin_thumbnail(&mut self) {
+        let Some((reading, name)) = self
+            .thumbnail_reading
+            .take_if(|(reading, _)| reading.finished())
+        else {
+            return;
+        };
+        let dir = reading.dir.clone();
         let [w, h] = snapshot::SIZE;
         self.prep_begin(Job::Thumbnail, &name);
+        let Some((_, read)) = reading.take() else {
+            log::info!("thumbnail: {name} does not load: the reader stopped");
+            self.prep_end(Job::Thumbnail, &name);
+            self.thumbnails.finish();
+            return;
+        };
         // Built after any scene somebody asks for meanwhile (G-15).
         self.stack.gfx.gl().link_in_background(true);
-        let begun = Session::begin(
-            self.stack.gfx.gl(),
-            self.stack.gfx.caps(),
-            &dir,
-            &name,
-            [w as i32, h as i32],
-            0.0,
-            &mut self.audio,
-        );
+        let mut sound = thumbnails::sound();
+        let begun = read.map(session::SceneRead::deferring).and_then(|read| {
+            Session::begin_read(
+                self.stack.gfx.gl(),
+                self.stack.gfx.caps(),
+                read,
+                &dir,
+                &name,
+                [w as i32, h as i32],
+                0.0,
+                &mut sound,
+            )
+        });
         self.stack.gfx.gl().link_in_background(false);
         match begun {
             Ok(pending) => {
-                self.stack.thumbnail_loading = Some((pending, name));
-                self.poll_thumbnail_loading();
+                self.stack.thumbnail_loading = Some(ThumbnailLoading {
+                    pending,
+                    name,
+                    sound,
+                    made: SliceTimer::new(self.stack.gfx.gl(), self.stack.gfx.caps()),
+                });
             }
             Err(error) => {
                 log::info!("thumbnail: {name} does not load: {error}");
@@ -7612,43 +7879,88 @@ impl Running {
         }
     }
 
-    /// Finishes the thumbnail scene once the driver is done with it: one
-    /// poll a frame, which costs nothing.
+    /// Builds the thumbnail's scene, a few milliseconds a frame: its programs
+    /// handed over, then polled until the driver is done with them, then its
+    /// pictures, programs and targets (D1117, D1123).
     fn poll_thumbnail_loading(&mut self) {
+        let live = self.live_frame().is_some();
+        let budget = if live {
+            behind::LIVE_BUILD
+        } else {
+            behind::IDLE_STEP
+        };
         let gl = self.stack.gfx.gl();
-        if !self
-            .stack
-            .thumbnail_loading
-            .as_ref()
-            .is_some_and(|(pending, _)| pending.ready(gl))
-        {
-            let overdue = self
-                .stack
-                .thumbnail_loading
-                .as_mut()
-                .is_some_and(|(pending, _)| pending.overdue(gl));
-            if overdue && let Some((_, name)) = self.stack.thumbnail_loading.take() {
-                log::warn!(
-                    "thumbnail: {name} is set aside from preparation this run: {}, and the driver does not say it will finish (D1164)",
-                    strobe_gfx::helper::TIMED_OUT
-                );
-                strobe_diag::restart::defer_preparing(&name);
-                self.prep_end(Job::Thumbnail, &name);
-                self.thumbnails.finish();
-            }
-            return;
-        }
-        let Some((pending, name)) = self.stack.thumbnail_loading.take() else {
+        let Some(ThumbnailLoading { pending, made, .. }) = self.stack.thumbnail_loading.as_mut()
+        else {
             return;
         };
-        match pending.finish(self.stack.gfx.gl(), self.stack.gfx.caps()) {
-            Ok(mut session) => {
-                let (frames, jump) =
-                    thumbnails::run_up(session.player.reads_history(), session.is_scripted());
-                if jump {
-                    session.restart_clock(thumbnails::RENDER_SECONDS);
+        // A pass of a literal size has its targets at that size, and what
+        // making one costs is not all paid by the call: one unit at a time,
+        // and none while the GPU has the last.
+        let _ = made.poll(Instant::now());
+        if made.waiting() {
+            return;
+        }
+        gl.link_in_background(true);
+        let resolved = pending.resolve(gl, budget);
+        gl.link_in_background(false);
+        let built = match resolved {
+            Err(error) => Err(error),
+            Ok(true) if pending.ready(gl) => {
+                // The pictures too: a driver takes a band at once and pays
+                // for it later.
+                made.begin();
+                let built = if pending.stage_pictures(gl) {
+                    let unit = if live { Duration::ZERO } else { budget };
+                    pending.advance(gl, self.stack.gfx.caps(), unit)
+                } else {
+                    Ok(false)
+                };
+                made.end(Instant::now());
+                built.map_err(session::LoadError::from)
+            }
+            Ok(_) => {
+                let overdue = pending.overdue(gl);
+                if overdue
+                    && let Some(ThumbnailLoading { name, .. }) = self.stack.thumbnail_loading.take()
+                {
+                    log::warn!(
+                        "thumbnail: {name} is set aside from preparation this run: {}, and the driver does not say it will finish (D1164)",
+                        strobe_gfx::helper::TIMED_OUT
+                    );
+                    strobe_diag::restart::defer_preparing(&name);
+                    self.prep_end(Job::Thumbnail, &name);
+                    self.thumbnails.finish();
                 }
-                self.stack.thumbnail = Some((session, frames));
+                return;
+            }
+        };
+        if matches!(built, Ok(false)) {
+            return;
+        }
+        let Some(ThumbnailLoading {
+            pending,
+            name,
+            sound,
+            ..
+        }) = self.stack.thumbnail_loading.take()
+        else {
+            return;
+        };
+        let finished = match built {
+            Ok(_) => pending.finish(gl, self.stack.gfx.caps()),
+            Err(error) => Err(error),
+        };
+        match finished {
+            Ok(session) => {
+                let up = thumbnails::run_up(session.draws_history(), session.is_scripted());
+                self.stack.thumbnail = Some(Rendering {
+                    steps: Behind::new(self.stack.gfx.gl(), self.stack.gfx.caps(), &session.player),
+                    run: up,
+                    sound,
+                    media_by: Instant::now() + thumbnails::MEDIA_WAIT,
+                    session,
+                });
             }
             Err(error) => {
                 log::info!("thumbnail: {name} does not load: {error}");
@@ -7659,40 +7971,25 @@ impl Running {
         self.thumbnail_next = prerender::next_step(Instant::now(), Instant::now());
     }
 
-    /// Writes the last frame `session` drew as its scene's thumbnail, as
-    /// "Use frame as picture" does (D222), unless the Editor holds unsaved
-    /// edits to it.
-    fn save_thumbnail(&mut self, session: &Session) {
-        let (dir, name) = (session.dir.clone(), session.name.clone());
-        if self
-            .editor_doc
-            .as_ref()
-            .is_some_and(|doc| doc.dir == dir && doc.is_dirty())
-        {
+    /// Takes the last frame `session` drew as its scene's thumbnail, as "Use
+    /// frame as picture" does (D222), unless the Editor holds unsaved edits
+    /// to it.
+    fn shoot_thumbnail(&mut self, session: &Session) {
+        let name = &session.name;
+        if self.has_unsaved_edits(&session.dir) {
             log::info!("thumbnail: {name} has unsaved edits in the Editor; not written");
             return;
         }
-        let [w, h] = session.player.render_size();
-        let pixels = session.player.read_output();
-        match snapshot::save(&dir, [w.max(0) as u32, h.max(0) as u32], pixels) {
-            Ok(path) => {
-                log::info!("thumbnail: {} rendered for {name}", path.display());
-                self.ui_state.thumbs.forget(&path);
-                // The Import pane's results show it too (D712).
-                for item in &mut self.import_state.results {
-                    if item
-                        .dir()
-                        .is_some_and(|item_dir| same_folder(item_dir, &dir))
-                    {
-                        item.thumbnail = Some(path.clone());
-                    }
-                }
-                self.refresh_tags(&dir);
-                if self.editor_doc.as_ref().is_some_and(|doc| doc.dir == dir) {
-                    self.reopen_editor(&dir, &name);
-                }
-            }
-            Err(why) => log::warn!("thumbnail: {name} could not be written: {why}"),
+        match session.player.start_reading_output() {
+            Ok(read) => self.stack.shots.push(snapshot::Shot {
+                subject: snapshot::Subject {
+                    dir: session.dir.clone(),
+                    name: name.clone(),
+                    by_hand: false,
+                },
+                read,
+            }),
+            Err(why) => log::warn!("thumbnail: {name} could not be read back: {why}"),
         }
     }
 
@@ -10756,16 +11053,36 @@ impl Running {
             self.preview_clock = now;
             return;
         }
+        let live = self.live_frame();
+        let (gl, caps) = (self.stack.gfx.gl(), self.stack.gfx.caps());
         let Some(session) = self.stack.preview.as_mut() else {
+            self.stack.preview_steps = None;
             return;
         };
+        let steps = match self.stack.preview_steps.take() {
+            Some((id, steps)) if id == session.id() => steps,
+            Some(_) | None => Behind::new(gl, caps, &session.player),
+        };
+        let (_, steps) = self.stack.preview_steps.insert((session.id(), steps));
+        // A literal pass draws at its full size however small the preview
+        // is, so this too waits for the GPU and takes what the show leaves
+        // (D1177). A preview that is too dear moves in fewer frames.
+        if !steps.ready(now, live) {
+            return;
+        }
         let dt = now
             .duration_since(self.preview_clock)
             .as_secs_f32()
             .min(0.1);
-        self.preview_clock = now;
-        let mouse = strobe_gfx::Mouse::default();
-        session.advance(dt, &mut self.audio, mouse, self.local_date.now());
+        if !session.player.mid_frame() {
+            self.preview_clock = now;
+        }
+        let perf = &self.stack.perf;
+        let budget = behind::step_budget(live.is_some(), perf.budget_ms(), perf.gpu_ms());
+        let (audio, date) = (&mut self.audio, self.local_date.now());
+        steps.step(budget, live, |pacer| {
+            session.advance_slices(dt, audio, strobe_gfx::Mouse::default(), date, pacer);
+        });
     }
 }
 
@@ -12238,6 +12555,17 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn a_restart_names_the_scene_that_was_made_ready_and_spares_the_one_playing() {
+        let text = restarted_text(&["earlier".to_string(), "street".to_string()]);
+        assert!(
+            text.contains("while street was being made ready")
+                && text.contains("the scene that was playing is not"),
+            "the last one named is the one it froze on: {text}"
+        );
+        assert!(!restarted_text(&[]).contains("skipped"), "nobody to name");
     }
 
     #[test]

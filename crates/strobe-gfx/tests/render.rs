@@ -17,8 +17,10 @@
 
 use anyhow::{Result, anyhow};
 use std::path::PathBuf;
+use std::time::Duration;
 use strobe_gfx::gl::trace::Event;
 use strobe_gfx::gl::{Bindings, prime};
+use strobe_gfx::slices::{Budget, Cost, Pacer, SliceTimer};
 use strobe_gfx::{
     Api, AudioTextures, Caps, FrameInputs, GpuTimer, Headless, Mouse, Options, ScenePlayer,
 };
@@ -1720,6 +1722,23 @@ fn finishing_a_scene_decodes_no_picture_on_the_render_thread() -> Result<()> {
         assert!(
             player.take_asset_problems().is_empty(),
             "{api:?}: the picture loaded on the worker all the same"
+        );
+        // Built in steps with the pictures looked after before each, as a
+        // host behind a show does: not decoded again here once the player
+        // has them (D1177).
+        let mut pending = ScenePlayer::begin(gl, &caps, &scene, [32, 18], Options::default(), &[])?;
+        let started = std::time::Instant::now();
+        while !pending.ready(gl)
+            || !pending.stage_pictures(gl, 1 << 20)
+            || !pending.advance(gl, &caps, Some(Duration::ZERO))?
+        {
+            anyhow::ensure!(started.elapsed().as_secs() < 60, "{api:?}: never built");
+        }
+        pending.finish(gl, &caps)?;
+        assert_eq!(
+            strobe_gfx::assets::decodes_on_this_thread(),
+            before,
+            "{api:?}: nor in steps"
         );
     }
     Ok(())
@@ -4106,6 +4125,160 @@ fn a_build_the_driver_never_finishes_is_overdue_and_the_next_one_is_not() -> Res
                 assert!(began.elapsed() >= limit, "{api:?}: not before its time");
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_frame_drawn_in_slices_is_the_frame_drawn_whole() -> Result<()> {
+    // D1177: a thumbnail behind a show is drawn a slice of a pass at a time.
+    // Feedback, a mip chain, derivatives and a data pass all have to come
+    // out the same, whatever the slices and whatever is drawn in between.
+    let json = r#"{ "PASSES": [
+        {"TARGET": "acc", "WIDTH": 200, "HEIGHT": 120, "FLOAT": true, "DOUBLE_BUFFER": true},
+        {"TARGET": "small", "WIDTH": 100, "HEIGHT": 60, "FILTER": "mipmap"},
+        {"TARGET": "data", "WIDTH": 3, "HEIGHT": 1, "FLOAT": true}
+    ] }"#;
+    let shader = "vec4 renderMain() {\n\
+                      if (PASSINDEX == 0) {\n\
+                          vec3 c = vec3(_uv, fract(sin(dot(_xy, vec2(12.9, 78.2))) * 43758.5));\n\
+                          return vec4(mix(c, texture(acc, _uv * 0.9 + 0.05).rgb, 0.7), 1.0);\n\
+                      }\n\
+                      if (PASSINDEX == 1) { return vec4(texture(acc, _uv).rgb + fwidth(_uv.x * 9.0), 1.0); }\n\
+                      if (PASSINDEX == 2) { return vec4(TIME); }\n\
+                      return vec4(textureLod(small, _uv, 3.0).rgb * 0.5\n\
+                                  + texture(acc, _uv).rgb * 0.5 + texture(data, vec2(0.5)).rgb, 1.0);\n\
+                  }\n";
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder(json, shader)?;
+        let controls = ControlBank::new(Vec::new())?;
+        let audio = vec![0.0; SCALARS.len()];
+        let new = || ScenePlayer::new(gl, &caps, &scene, [64, 36], Options::default());
+        let (mut whole, mut sliced, mut other) = (new()?, new()?, new()?);
+        let mut pacer = Pacer::new(sliced.pass_count());
+        // A thousandth of a millisecond at 1 ns a pixel: about 1000 pixels a
+        // step, 40 steps a frame.
+        let budget = Budget {
+            gpu: Duration::from_micros(1),
+            probe: 500,
+            first: 700,
+            share_probes: true,
+        };
+        for frame in 0..4 {
+            render_one(&mut whole, &controls, frame, false);
+            let before = sliced.read_output();
+            let inputs = FrameInputs {
+                time: frame as f32 / 60.0,
+                frame,
+                mouse: Mouse::default(),
+                audio: &audio,
+                controls: &controls,
+                transitions: &[],
+            };
+            let mut steps = 1;
+            loop {
+                pacer.begin(budget);
+                let queries = gl.state_queries();
+                let done = sliced.render_slices(&inputs, &mut pacer);
+                assert_eq!(
+                    gl.state_queries(),
+                    queries,
+                    "{api:?}: asks the driver nothing"
+                );
+                assert!(
+                    !gl.scissor_enabled(),
+                    "{api:?}: the scissor test is off again"
+                );
+                pacer.took(Cost::Measured(Duration::from_micros(1)));
+                if done {
+                    break;
+                }
+                assert!(sliced.mid_frame(), "{api:?}: half way");
+                assert_eq!(
+                    sliced.read_output(),
+                    before,
+                    "{api:?}: it shows the last whole frame meanwhile"
+                );
+                // The show draws between two steps.
+                render_one(&mut other, &controls, steps, false);
+                steps += 1;
+                anyhow::ensure!(steps < 10_000, "{api:?}: frame {frame} never ends");
+            }
+            assert!(steps > 10, "{api:?}: in {steps} steps");
+            assert_eq!(
+                sliced.read_output(),
+                whole.read_output(),
+                "{api:?}: frame {frame} is bit for bit the whole one"
+            );
+        }
+        // A whole frame drops a half-drawn one.
+        pacer.begin(budget);
+        let inputs = FrameInputs {
+            time: 0.0,
+            frame: 4,
+            mouse: Mouse::default(),
+            audio: &audio,
+            controls: &controls,
+            transitions: &[],
+        };
+        assert!(!sliced.render_slices(&inputs, &mut pacer), "{api:?}: begun");
+        sliced.restart()?;
+        assert!(!sliced.mid_frame(), "{api:?}: new targets start over");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_step_is_timed_and_a_picture_read_without_waiting_for_the_gpu() -> Result<()> {
+    // D1177: what a step cost comes back from a poll, and a picture taken
+    // for the library is the one `read_output` waits for.
+    for api in BOTH {
+        let Some(headless) = context(api)? else {
+            continue;
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let scene = folder("{}", "vec4 renderMain() { return vec4(_uv, 0.25, 1.0); }")?;
+        let controls = ControlBank::new(Vec::new())?;
+        let mut player = ScenePlayer::new(gl, &caps, &scene, [32, 18], Options::default())?;
+        let mut timer = SliceTimer::new(gl, &caps);
+        assert!(
+            timer.poll(std::time::Instant::now()).is_none(),
+            "nothing yet"
+        );
+        for frame in 0..3 {
+            timer.begin();
+            render_one(&mut player, &controls, frame, false);
+            timer.end(std::time::Instant::now());
+            assert!(timer.waiting(), "{api:?}: until it is looked at");
+            let began = std::time::Instant::now();
+            while timer.poll(std::time::Instant::now()).is_none() {
+                anyhow::ensure!(began.elapsed().as_secs() < 20, "{api:?}: never done");
+                std::thread::yield_now();
+            }
+            assert!(!timer.waiting(), "{api:?}: done");
+        }
+        let read = player
+            .start_reading_output()
+            .map_err(|why| anyhow::anyhow!("{why}"))?;
+        let began = std::time::Instant::now();
+        let pixels = loop {
+            if let Some(pixels) = read.poll() {
+                break pixels.map_err(|why| anyhow::anyhow!("{why}"))?;
+            }
+            anyhow::ensure!(began.elapsed().as_secs() < 20, "{api:?}: never read");
+            std::thread::yield_now();
+        };
+        assert_eq!(
+            strobe_gfx::readback::upright(&pixels, 32),
+            player.read_output(),
+            "{api:?}: the same picture"
+        );
     }
     Ok(())
 }

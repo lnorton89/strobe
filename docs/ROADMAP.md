@@ -45,9 +45,6 @@ which backend proved a claim.
 
 ### In flight
 
-- **In test on the T480, not merged (2026-12-22).** A display that is already off
-  holds the output to about 20 fps (#392, backlog R-23): #401 wakes it. It is
-  decided by a run on the T480, which it has not had.
 - **Fixes from a review of every part (#377 to #410, D1141 to D1174,
   2026-12-21 to 2026-12-22).** A show: an edit or a lost context no longer
   changes blackout, hold, the staged scene or the cue; another playlist opens
@@ -74,8 +71,8 @@ which backend proved a claim.
 - **A show wakes a display that is off (D1167).** Windows composes at a third
   to a half of the refresh rate while the display is off, which the
   keep-awake request does not change. A windowed playlist, and a show run
-  from a phone or another computer, now hold the request too. Left: the steps
-  in DEBUGGING.md ("A display that is off") on the T480.
+  from a phone or another computer, now hold the request too. Verified on the T480
+  (R-23): woken 2.5 s after it was found off, then 60.0 fps.
 - **The rest of the UI items (D968 to D971).** Ctrl+Z undoes the controls
   (the ring of five, a preset or fav recall, and with none left the scene a
   hand load replaced); the active preset shows a dot and a Revert button
@@ -144,6 +141,13 @@ which backend proved a claim.
   M-04's overlay, M-06's sender list, G-07's Apple provider. The rest waits on
   a machine, a device or a person; the backlog's execution queue lists them.
 - **Library prepared behind a show, and a reset while preparing (2026-12-20, D1115 to D1123, #348 to #354, #358).** G-15: a scene prepared behind a playing scene is finished in steps (D1117), allocates its mip chains with zero levels (D1118), and is built with one-texel targets and finals that are made at full size when it is shown (D1119, D1121); its files, folder stamp and presets are read on a worker (D1122). On the T480 the worst gap behind a show with the library cold went 229.9 to 81.0 to 63.3 ms (warm 59.5 and 44.8; BENCHMARKS.md, `hardware/T480.md`). The two cold gaps of about 50 ms that were left are closed by #354 (D1123): a scene's source text is built once and on the read worker, its programs are looked up in the cache a few a frame, and the link helper hands back the binary it wrote; the worst gap is now 37.4 ms cold and 33.1 ms warm, with none over 100 ms, at the price of about 6 s more to prepare the library cold (51.5 s against 45.5 s; `hardware/T480.md`). Since D1131 a prepared scene's binaries are read on the read worker, and G-15 is Built: a T480 thumbnail-pass log is owed. R-22: a loss blames a scene only when one could have caused it, with several nobody is blamed and scenes are prepared one at a time (D1115, D1116), and a scene set aside after a lost context is said to be, not to have failed to compile or hung the GPU (D1120); driven on the RX 580 and the T480.
+- **The thumbnail pass no longer freezes the show (2026-12-22, D1177).** G-15: on
+  the T480 it froze the output for up to 35 s and reset the driver, because
+  steps were sized by a clock that does not see the GPU. Work behind a show
+  now waits until the GPU is done with the last step and is drawn in slices, the
+  browser's preview too. The T480 confirms it: no reset, and one or two gaps of
+  about 50 ms in a native pass. A thumbnail is made to a fixed piece of sound, so it no
+  longer depends on the moment.
 - **A GPU that stops without a word (2026-12-21, D1170).** R-07: with the output
   window hidden, a real hang on the T480's native driver left the show dead for
   good: no frame ran, and only a frame's end read the reset status. The event

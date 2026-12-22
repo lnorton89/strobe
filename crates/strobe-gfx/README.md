@@ -81,6 +81,8 @@ is a non-blocking timer-query read (D64).
 | `Options` | `specialise_passes` (default true) and `float_precision`. |
 | `FrameInputs`, `Mouse`, `AudioTextures` | The per-frame values the player is handed. |
 | `GpuTimer` | A four-slot ring of `GL_TIME_ELAPSED` queries read without ever waiting. |
+| `slices` (`Pacer`, `Budget`, `SliceTimer`), `ScenePlayer::render_slices` | A frame drawn in slices behind a playing scene, bit for bit the whole one: how many pixels the next step may shade, learnt from the GPU time the last ones took, and the poll that says when they are done (D1177). |
+| `readback::PictureRead`, `ScenePlayer::start_reading_output` | One finished frame read back without waiting, for a picture of the scene (D1177). |
 | `adaptive::AdaptiveScale` | Pure controller: GPU milliseconds in, render scale out. |
 | `gl::debug` | `enable_debug_output(&mut Gl, DebugLevel)` routes `KHR_debug` messages to the `log` target `gl_driver`. |
 | `vr` (`Surround`, `Eye`, `Placement`, `Shape`, `Mode`, `surface_uv`, `asks_for_rays`) | What each eye of a headset sees (D760, D761): `Surround::draw` is one full-screen pass per eye that casts the eye's rays onto a cylindrical screen, a tilted fisheye dome or a mirrored sphere; `Surround::present` copies an eye that rendered itself. `Eye::screen_camera` is the forward camera a VR scene sees on a screen; `asks_for_rays` says whether a scene calls `strobe_VrOrigin`/`strobe_VrDir`. `surface_uv` is the surface mapping on the CPU, for tests. Always built; it talks to no headset. |

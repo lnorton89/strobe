@@ -150,9 +150,13 @@ until you change it, it follows Windows' *Show animations in Windows*.
 - **Pictures for scenes without one.** The camera button beside the
   Library's refresh renders a thumbnail for every scene that has none:
   it plays each one for three seconds at a small size and keeps the last
-  frame (D547). Its tooltip shows the progress, the output keeps
-  drawing, and it waits while a playlist is loaded. A dull frame can be
-  replaced with *Use frame as picture*.
+  frame (D547), to a fixed piece of music of Strobe's own and not to what
+  you play (D1177). Its tooltip shows the progress, the output keeps
+  drawing, and it waits while a playlist is loaded. While a scene plays
+  the pass takes only the time the show leaves, so it is slower then. A
+  scene far too heavy for the graphics card gets no picture and Strobe
+  says so (D1177). A dull frame can be replaced with *Use frame as
+  picture*.
 - **Synesthesia's scenes.** If Synesthesia is installed on this computer,
   Library also lists its scenes after your own, each marked *Synesthesia*:
   - the scenes it ships (in `release` and `default` under

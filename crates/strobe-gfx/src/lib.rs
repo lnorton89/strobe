@@ -46,6 +46,7 @@ pub mod readback;
 pub mod share;
 mod silence;
 pub mod skip;
+pub mod slices;
 pub mod testcard;
 pub mod timing;
 pub mod vr;

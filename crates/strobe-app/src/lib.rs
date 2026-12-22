@@ -11,6 +11,8 @@
 //!
 //! - [`app`]: the winit application and frame loop.
 //! - [`perf`]: GPU timing and adaptive resolution.
+//! - [`behind`]: drawing a thumbnail or a preview without holding up the
+//!   show (D1177).
 //! - [`script`], [`mouse`]: a scene's `script.js` at run time, and the
 //!   pointer uniforms it and the shaders read.
 //! - [`audio`]: live capture or synthetic audio, and its settings.
@@ -63,6 +65,7 @@
 pub mod app;
 pub mod audio;
 pub mod awake;
+pub mod behind;
 pub mod brand;
 pub mod cli;
 pub mod color;
