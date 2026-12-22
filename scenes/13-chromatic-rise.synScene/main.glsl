@@ -1,4 +1,4 @@
-// Chromatic Rise: original Strobe interpretation of the owner's
+// Chromatic Rise: original Strobe interpretation of a
 // TouchDesigner video, https://youtu.be/w0JcYtmRr0U
 //
 // Pass 0 ("clock", one texel) integrates the speed controls, so moving a

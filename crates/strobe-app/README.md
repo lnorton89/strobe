@@ -300,7 +300,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   scale) no longer reproduces under adaptive resolution, nor at a forced
   scale of 1.0 (Task 8). Context recovery (D66) is verified under Xvfb and
   on real WGL with injected losses: native rebuild, ANGLE fail-over and
-  give-up (T480 Task 8). A real driver reset has been seen and is recovered (backlog R-07): on the RX 580 both backends, with a native restart of the frozen show (#301, D983, D984); on the T480's UHD 620 no event 4101 is logged, native recovers in place after about 10 s and ANGLE rebuilds in about 550 ms, and a playlist's hand-on to the next cue was not observed there (backlog R-07).
+  give-up (T480 Task 8). A real driver reset has been seen and is recovered (backlog R-07): on the RX 580 both backends, with a native restart of the frozen show (#301, D983, D984); on the T480's UHD 620 no event 4101 is logged and ANGLE rebuilds, but on native GL a hang in the playing scene with the output hidden stops the show with no error; the fix (#403) is not merged (backlog R-07).
 - Playlists are built (stage 2, D150-D158), verified on llvmpipe and on the
   T480 (the transition demo, Task 14; media per cue, Task 26). Audio-event
   advance is built (drops and breakdowns, D226; song changes, D237) and so
@@ -347,3 +347,5 @@ IDs given here; a gap with no ID is by design, with its decision named.
   including Mesa's D3D12 driver on an RX 580, but not yet on a real Linux
   GPU (backlog R-08); macOS is not built yet (no CGL provider, D55; backlog
   G-07).
+- A display that is already off holds the output to about 20 fps on the T480;
+  the fix (#401) is not merged (backlog R-23).

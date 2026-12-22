@@ -212,7 +212,7 @@ IDs given here; a gap with no ID is by design, with its decision named.
   `09-sdf-cathedral` at full render scale. Adaptive resolution avoids it and
   context recovery (D66) is built. T480 Task 8 ran it on real WGL with
   injected losses: a native rebuild, the ANGLE fail-over and the give-up.
-  A real driver reset has now been seen: the RX 580 recovers on both backends and restarts a frozen native show (D983, D984); the T480 recovers in place on native and rebuilds on ANGLE, and a playlist hand-on there was not observed (backlog R-07). The cause of the first T480 failure was never confirmed.
+  A real driver reset has now been seen: the RX 580 recovers on both backends and restarts a frozen native show (D983, D984); the T480 rebuilds on ANGLE, but on native GL a hang in the playing scene with the output hidden stops the show with no error, and the fix (#403) is not merged (backlog R-07). The cause of the first T480 failure was never confirmed.
 - Cube maps load (D185) and `syn_Media` shows a still or an image sequence
   (D186), verified on llvmpipe in both dialects and, for media per cue and
   by hand, on the T480 (Tasks 26 and 27). A webcam shows through `live`

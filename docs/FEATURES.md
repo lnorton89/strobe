@@ -111,13 +111,6 @@ worker process, so the show keeps playing.
 How this compares with Synesthesia, with a source for each claim and where Synesthesia is
 ahead, is in the [README](../README.md#strobe-and-synesthesia).
 
----|---|---|
-| Scene format | SSF | SSF, read as-is; Strobe's extensions are extra keys Synesthesia ignores |
-| Shadertoy | Ported by hand | Imported from the page, multipass, live audio |
-| Playlists | Each item carries its own settings | Inherited settings, a tag-based generator, beat-locked lengths, a wall-clock anchor |
-| Broken GL driver | Does not start | Falls back to ANGLE |
-| A `while(true){}` in a script | Hangs | Interrupted; the scene keeps rendering |
-
 ---
 
 ## Scene library
