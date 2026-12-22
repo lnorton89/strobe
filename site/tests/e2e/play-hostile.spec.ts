@@ -60,25 +60,48 @@ test("a shared scene's script has no network: nothing leaves the page", async ({
   expect(sent, "no request reached the site's API").toEqual([]);
 });
 
-/** A script that posts to the page itself, as a hostile shared scene's can. */
+/**
+ * A script cannot post to the page (W-11), but it can change what the host
+ * writes: here by answering for the next object that is turned into JSON.
+ */
+const instead = (value: string) => `
+  function lie() { Object.prototype.toJSON = function () { delete Object.prototype.toJSON; return ${value}; }; }`;
+const LATER = "function update() { if (FRAMECOUNT > 5) lie(); }";
 const POSTS = {
-  "text that is not text": `
-    function update() { if (FRAMECOUNT > 5) self.postMessage({ type: "frame", uniforms: [], writes: [], console: [{ level: "log", text: { nested: 1 } }] }); }`,
+  "text that is not text": `${instead('{ type: "frame", uniforms: [], writes: [], console: [{ level: "log", text: { nested: 1 } }] }')} ${LATER}`,
   "lines and an error of its own shape": `
-    self.postMessage({ type: "loaded", uniforms: [["ok", 1]], console: [{ level: "log", text: { nested: 1 } }], error: { nested: 1 } });
-    function update() {}`,
-  "things that are no message at all": `
-    function update() { if (FRAMECOUNT <= 5) return; self.postMessage(null); self.postMessage({ type: "frame" }); self.postMessage({ type: "frame", uniforms: "x", writes: 7, console: {} }); }`,
-  "writes the engine never expects": `
-    function update() { if (FRAMECOUNT > 5) self.postMessage({ type: "frame", uniforms: [NaN], console: [], writes: [{ op: "set", name: {}, values: "x" }, null, { op: "format", name: "a" }] }); }`,
-  "a flood": `
-    function update() { while (FRAMECOUNT > 5) self.postMessage({ type: "frame", uniforms: [], writes: [], console: [{ level: "log", text: "flood" }] }); }`,
+    ${instead('{ type: "loaded", uniforms: [["ok", 1]], console: [{ level: "log", text: { nested: 1 } }], error: { nested: 1 } }')}
+    lie(); function update() {}`,
+  "a thing that is no message at all": `${instead('{ type: "frame", uniforms: "x", writes: 7, console: {} }')} ${LATER}`,
+  "writes the engine never expects": `${instead('{ type: "frame", uniforms: [null], console: [], writes: [{ op: "set", name: {}, values: "x" }, null] }')} ${LATER}`,
+  "a message of 30 MB": `${instead('"x".repeat(3e7)')} ${LATER}`,
 };
+
+/** Keeps what the browser hands the page from the worker that is too long. */
+async function watchWorker(page: Page) {
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { seen: string[] }).seen = seen;
+    const Real = window.Worker;
+    window.Worker = class extends Real {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener("message", (event) => {
+          const { data } = event as MessageEvent<unknown>;
+          if (typeof data !== "string" || data.length > 2_000_000) seen.push("a message");
+        });
+        this.addEventListener("error", () => seen.push("an error"));
+      }
+    };
+  });
+}
+const tooLong = (page: Page) => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
 
 for (const [what, script] of Object.entries(POSTS)) {
   test(`a script that posts ${what} is stopped, and the page and picture go on`, async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(String(error)));
+    await watchWorker(page);
     await seed(page, { "main.glsl": BARS, "script.js": script });
     await page.goto("/play/");
     await expect(page.getByText(/the script is stopped/)).toBeVisible({ timeout: 30_000 });
@@ -87,8 +110,35 @@ for (const [what, script] of Object.entries(POSTS)) {
     await page.locator("#play-title").fill("mine now");
     await expect(page.locator("#play-title")).toHaveValue("mine now");
     expect(errors, "nothing was thrown").toEqual([]);
+    expect(await tooLong(page), "nothing but short text came from the worker").toEqual([]);
   });
 }
+
+test("a script has no message of its own to send, and its errors stay in the worker", async ({ page }) => {
+  await watchWorker(page);
+  await seed(page, {
+    "main.glsl": BARS,
+    "script.js": `
+      var found = [];
+      for (var at = globalThis; at; at = Object.getPrototypeOf(at)) {
+        ["postMessage", "addEventListener", "onerror"].forEach(function (name) { if (at[name] != null) found.push(name); });
+      }
+      console.log("found=[" + found.join() + "]");
+      var big = "x".repeat(2e7);
+      try { self.onerror = function () { throw new Error(big); }; } catch (e) {}
+      setTimeout(function () { throw new Error(big); }, 0);
+      setTimeout(function () { reportError(new Error(big)); }, 0);
+      self.dispatchEvent(new MessageEvent("message", { data: { type: "load", source: "", controls: [], scalars: [] } }));
+      var told = false;
+      function update() { if (FRAMECOUNT >= 60 && !told) { told = true; console.log("still here"); } }
+    `,
+  });
+  await page.goto("/play/");
+  await expect(page.getByText("found=[]")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/an error outside setup\(\) and update\(\)/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("still here")).toBeVisible({ timeout: 30_000 });
+  expect(await tooLong(page)).toEqual([]);
+});
 
 test("a script that never returns is stopped and the page stays usable", async ({ page }) => {
   await seed(page, { "main.glsl": BARS, "script.js": "while (true) {}" });
