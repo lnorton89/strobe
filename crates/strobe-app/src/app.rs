@@ -11004,6 +11004,8 @@ impl Running {
         }
         let stack = &mut self.stack;
         if !self.share.active() {
+            // A sender switched off while it opened is let go of here.
+            self.share.discard_arrivals();
             return;
         }
         // With nothing playing, both senders go out black at the post

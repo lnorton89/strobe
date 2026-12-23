@@ -7,7 +7,7 @@
 //
 // Dependencies: strobe-output (the senders, Output and its policy),
 //               strobe-gfx (the share stage, the texture);
-//               crate::{prefs, senders}; log
+//               crate::{prefs, senders, worker}; log
 // ============================================================================
 
 //! Sharing the picture (D570, D571, D573, D1075 to D1079; backlog M-06).
@@ -45,9 +45,14 @@
 //! go nowhere for it while it is down: no other sender and never the show
 //! is touched (D1078). Each frame, the senders that are on and down are
 //! opened again on a backoff of one second doubling to thirty (D570, backlog
-//! M-09), on the render thread, where Spout needs the context current. Only
-//! the change of state is said: the failure once, "back" once, and a try
-//! that fails again is silent.
+//! M-09). Only the change of state is said: the failure once, "back" once,
+//! and a try that fails again is silent.
+//!
+//! Spout is opened on the render thread, where it needs the context current.
+//! An NDI sender is opened, and closed, on the senders' thread ([`Door`]):
+//! how long the runtime and the network take is not a frame's to wait for.
+//! Its row says "Opening" until it arrives, and one that is no longer asked
+//! for when it does is closed there too (D1214, backlog M-14).
 //!
 //! The GPU side ([`GpuShare`]: the stages and the Spout senders, both bound
 //! to the GL context) lives in the app's context stack and goes with it; a
@@ -56,6 +61,8 @@
 
 use crate::prefs::SharingPref;
 use crate::senders::{SenderKind, SenderLine, SenderPref, SenderSource};
+use crate::worker::{Handle, Worker};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use strobe_audio::capture::{AudioTap, MAX_CHANNELS, MAX_CHUNK_FRAMES};
 use strobe_gfx::caps::Caps;
@@ -217,6 +224,11 @@ struct Slot {
     refused: bool,
     /// Whether its output is sending, as of this frame.
     live: bool,
+    /// NDI: its sender is being opened off the frame, and is not here yet
+    /// (D1214).
+    opening: bool,
+    /// The open under way is a try at bringing a failed sender back.
+    retry: bool,
     backoff: Backoff,
     /// What went wrong with it, said once; empty while all is well.
     note: String,
@@ -239,6 +251,8 @@ impl Slot {
             ndi: None,
             refused: false,
             live: false,
+            opening: false,
+            retry: false,
             backoff: Backoff::new(),
             note: String::new(),
             next_pack: None,
@@ -409,10 +423,180 @@ fn open_real(ask: &Ask) -> Result<Box<dyn Sink>, Problem> {
     }
 }
 
+/// How an NDI sender is opened off the frame: the runtime in the app, a fake
+/// in a test.
+type NdiOpen = Arc<dyn Fn(&Ask) -> Result<Box<dyn Sink>, Problem> + Send + Sync>;
+
+/// Opens `ask` on the NDI runtime.
+fn open_ndi(ask: &Ask) -> Result<Box<dyn Sink>, Problem> {
+    NdiSender::open(&NdiOptions {
+        name: ask.name.clone(),
+        groups: ask.groups.clone(),
+        fps: ask.fps,
+    })
+    .map(|s| Box::new(s) as Box<dyn Sink>)
+}
+
+/// An NDI sender that was opened off the frame, or why it was not.
+struct Opened {
+    ask: Ask,
+    result: Result<Box<dyn Sink>, Problem>,
+}
+
+/// What the senders' thread hands back: an [`Opened`], or nothing for a
+/// sender it closed.
+type DoorWork = Option<Opened>;
+
+/// Whether two asks are one stream to a receiver, as [`Ask::same_stream`].
+fn one_stream(a: &Ask, b: &Ask) -> bool {
+    a.kind == b.kind && a.name == b.name && a.groups == b.groups
+}
+
+/// An NDI sender whose closing is left to the senders' thread: letting go
+/// of it, on purpose or after a failure, costs the frame a channel send,
+/// whatever the runtime does to say goodbye (D1214).
+struct Parted {
+    sink: Option<Box<dyn Sink>>,
+    closer: Handle<DoorWork>,
+}
+
+impl Parted {
+    fn part(&mut self) {
+        if let Some(sink) = self.sink.take() {
+            self.closer.submit(move || {
+                drop(sink);
+                None
+            });
+        }
+    }
+}
+
+impl Sink for Parted {
+    fn send(&mut self, pixels: Pixels<'_>) -> Result<(), Problem> {
+        match self.sink.as_mut() {
+            Some(sink) => sink.send(pixels),
+            None => Err(Problem::new("the sender is closed")),
+        }
+    }
+
+    fn send_texture(&mut self, texture: SharedTexture) -> Result<(), Problem> {
+        match self.sink.as_mut() {
+            Some(sink) => sink.send_texture(texture),
+            None => Err(Problem::new("the sender is closed")),
+        }
+    }
+
+    fn receivers(&self) -> Option<u32> {
+        self.sink.as_ref().and_then(|sink| sink.receivers())
+    }
+
+    fn set_rate(&mut self, fps: u32) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink.set_rate(fps);
+        }
+    }
+
+    fn send_audio(&mut self, chunk: AudioChunk<'_>) -> Result<(), Problem> {
+        match self.sink.as_mut() {
+            Some(sink) => sink.send_audio(chunk),
+            None => Err(Problem::new("the sender is closed")),
+        }
+    }
+
+    fn close(&mut self) {
+        self.part();
+    }
+}
+
+impl Drop for Parted {
+    fn drop(&mut self) {
+        self.part();
+    }
+}
+
+/// Where NDI senders are opened and closed: one thread, in the order asked,
+/// so a sender closed and one opened under its name do not meet (D1214).
+struct Door {
+    open: NdiOpen,
+    /// Started when the first sender is asked for.
+    worker: Option<Worker<DoorWork>>,
+    /// The opens under way.
+    asked: Vec<Ask>,
+}
+
+impl Door {
+    fn new(open: NdiOpen) -> Self {
+        Self {
+            open,
+            worker: None,
+            asked: Vec::new(),
+        }
+    }
+
+    /// Asks for `ask`'s sender, unless one of that stream is already being
+    /// opened: a sender switched off and on again while it opens takes the
+    /// one on its way, and no second one is opened to fight it for the name.
+    fn ask(&mut self, ask: &Ask) {
+        if self
+            .asked
+            .iter()
+            .any(|under_way| one_stream(under_way, ask))
+        {
+            return;
+        }
+        self.asked.push(ask.clone());
+        let worker = self
+            .worker
+            .get_or_insert_with(|| Worker::new("ndi-senders"));
+        let (open, closer, ask) = (Arc::clone(&self.open), worker.handle(), ask.clone());
+        worker.submit(move || {
+            let result = open(&ask).map(|sink| {
+                Box::new(Parted {
+                    sink: Some(sink),
+                    closer,
+                }) as Box<dyn Sink>
+            });
+            Some(Opened { ask, result })
+        });
+    }
+
+    /// A sender that has been opened (or refused), oldest first. Never
+    /// waits.
+    fn take(&mut self) -> Option<Opened> {
+        let worker = self.worker.as_ref()?;
+        loop {
+            // `None` is a sender closed: nothing to hand on.
+            let Some(opened) = worker.poll()? else {
+                continue;
+            };
+            if let Some(at) = self
+                .asked
+                .iter()
+                .position(|under_way| one_stream(under_way, &opened.ask))
+            {
+                self.asked.swap_remove(at);
+            }
+            return Some(opened);
+        }
+    }
+
+    /// Waits, for `limit` at most, until every sender asked for is open and
+    /// every one let go of is closed. Returns whether they all are.
+    fn settle_within(&self, limit: Duration) -> bool {
+        self.worker
+            .as_ref()
+            .is_none_or(|worker| worker.handle().settle_within(limit))
+    }
+}
+
 /// The senders' state that outlives a context, and what Settings shows.
 pub(crate) struct Sharing {
     /// The senders that are on, in the list's order.
     slots: Vec<Slot>,
+    /// Where NDI senders are opened and closed off the frame; `None` opens
+    /// them where they are asked for (a screenshot's run, and tests of the
+    /// rest).
+    door: Option<Door>,
     /// The context changed: the Spout senders are opened again.
     stale: bool,
     size: Option<[i32; 2]>,
@@ -445,11 +629,38 @@ pub(crate) struct Sharing {
     late_said: (u64, Option<Instant>),
 }
 
+impl Drop for Sharing {
+    /// Quitting: the NDI senders are let go of, and their thread is given a
+    /// moment to close them, so a receiver is told and does not time out.
+    /// A runtime that takes longer than that is left to the exit.
+    fn drop(&mut self) {
+        const GOODBYE: Duration = Duration::from_secs(2);
+        self.slots.clear();
+        if let Some(door) = self.door.as_mut() {
+            while door.take().is_some() {}
+            if !door.settle_within(GOODBYE) {
+                log::info!("sharing: the NDI senders were still closing at exit");
+            }
+        }
+    }
+}
+
 impl Sharing {
     /// A run with nothing shared yet.
     pub(crate) fn new() -> Self {
+        Self::with_door(Some(Door::new(Arc::new(open_ndi))))
+    }
+
+    /// [`Self::new`], with NDI senders opened where they are asked for.
+    #[cfg(test)]
+    fn inline() -> Self {
+        Self::with_door(None)
+    }
+
+    fn with_door(door: Option<Door>) -> Self {
         Self {
             slots: Vec::new(),
+            door,
             stale: false,
             size: None,
             stage_note: String::new(),
@@ -495,6 +706,8 @@ impl Sharing {
     /// receiver, so Settings shows the list as it would be (a screenshot's
     /// run, D1100) and nothing reaches the network or another program.
     pub(crate) fn apply_idle(&mut self, live: &SharingPref, gpu: &mut GpuShare) -> bool {
+        // Nothing is opened for real, so nothing needs the senders' thread.
+        self.door = None;
         self.apply_with(live, gpu, &mut |_ask: &Ask| {
             Ok(Box::new(Idle) as Box<dyn Sink>)
         })
@@ -610,6 +823,11 @@ impl Sharing {
             if let Some((_, why)) = refused.iter().find(|(id, _)| *id == sender.id) {
                 slot.refused = true;
                 why.clone_into(&mut slot.note);
+            } else if let (SenderKind::Ndi, Some(door)) = (slot.ask.kind, self.door.as_mut()) {
+                // The NDI runtime's time is not the frame's: the sender is
+                // opened off it and arrives when it is ready (D1214).
+                door.ask(&slot.ask);
+                slot.opening = true;
             } else {
                 match open(&slot.ask) {
                     Ok(sink) => {
@@ -649,8 +867,18 @@ impl Sharing {
     /// Returns whether a note changed.
     fn revive(&mut self, gpu: &mut GpuShare, now: Instant, open: Opener<'_>) -> bool {
         let mut changed = false;
-        for slot in &mut self.slots {
-            if slot.refused {
+        let Self { slots, door, .. } = self;
+        for slot in slots {
+            if slot.refused || slot.opening {
+                continue;
+            }
+            if let (SenderKind::Ndi, Some(door)) = (slot.ask.kind, door.as_mut()) {
+                // Asked for off the frame; `arrivals` says how it went.
+                if down(slot.ndi.as_ref()) && slot.backoff.due(now) {
+                    door.ask(&slot.ask);
+                    slot.opening = true;
+                    slot.retry = true;
+                }
                 continue;
             }
             let output = match slot.ask.kind {
@@ -688,6 +916,82 @@ impl Sharing {
         changed
     }
 
+    /// Takes in the NDI senders that were opened off the frame since the
+    /// last call, each into the slot that still asks for its stream. One
+    /// nobody asks for any more (switched off, renamed or removed while it
+    /// opened) is let go of, which closes it off the frame too. Returns
+    /// whether a line changed (D1214).
+    fn arrivals(&mut self, now: Instant) -> bool {
+        let Some(door) = self.door.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        while let Some(Opened { ask, result }) = door.take() {
+            let Some(slot) = self
+                .slots
+                .iter_mut()
+                .find(|slot| slot.opening && one_stream(&slot.ask, &ask))
+            else {
+                continue;
+            };
+            slot.opening = false;
+            let retry = std::mem::take(&mut slot.retry);
+            match result {
+                Ok(mut sink) => {
+                    if slot.ask.fps != ask.fps {
+                        sink.set_rate(slot.ask.fps);
+                    }
+                    match slot.ndi.as_mut() {
+                        Some(output) => {
+                            output.reopen(sink);
+                        }
+                        None => slot.ndi = Some(Output::open(slot.ask.name.clone(), sink)),
+                    }
+                    if retry {
+                        log::info!("sharing: `{}` is back", slot.ask.name);
+                    } else {
+                        log::info!("{}", opened_line(&slot.ask));
+                    }
+                    slot.backoff.recovered();
+                    slot.note.clear();
+                    // Counted from the new sender.
+                    slot.size = None;
+                    slot.receivers = None;
+                    slot.counted = 0;
+                    slot.counted_from = None;
+                    changed = true;
+                }
+                Err(problem) => {
+                    if retry {
+                        log::debug!(
+                            "sharing: `{}` is still down ({problem}); trying again in {} s",
+                            slot.ask.name,
+                            (slot.backoff.wait() * 2)
+                                .min(strobe_output::backoff::CEILING)
+                                .as_secs()
+                        );
+                        slot.backoff.missed(now);
+                    }
+                    // A try that fails again is silent: the first reason stays.
+                    if slot.note.is_empty() {
+                        slot.note = problem.to_string();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// Lets go of every NDI sender that finished opening after its slot was
+    /// gone. For the frames on which nothing is shared, which never reach
+    /// [`Self::frame`].
+    pub(crate) fn discard_arrivals(&mut self) {
+        if let Some(door) = self.door.as_mut() {
+            while door.take().is_some() {}
+        }
+    }
+
     /// Hands this frame's pictures to every open sender: the show's (black
     /// when `pictures.black`) to the senders of the full output and the clean
     /// one (black only when `pictures.clean_black`) to the senders of the
@@ -702,10 +1006,12 @@ impl Sharing {
         now: Instant,
     ) -> bool {
         if !self.active() {
+            self.discard_arrivals();
             self.watched = [false; 2];
             return false;
         }
-        let mut changed = self.revive(gpu, now, &mut open_real);
+        let mut changed = self.arrivals(now);
+        changed |= self.revive(gpu, now, &mut open_real);
         let poll = self.polled.is_none_or(|at| now.duration_since(at) >= POLL);
         if poll {
             self.polled = Some(now);
@@ -1097,6 +1403,9 @@ impl Sharing {
 
 /// The status line for a sender that is up.
 fn status_of(slot: &Slot, deaf: Option<&str>) -> String {
+    if slot.opening && slot.ndi.is_none() {
+        return "Opening".to_owned();
+    }
     if !slot.live {
         return String::new();
     }
@@ -1253,8 +1562,9 @@ fn revive(
     if !backoff.due(now) {
         return false;
     }
-    // The try is made on the render thread (Spout needs the context), so one
-    // that held a frame up is said, with how long (D1209).
+    // A Spout sender's try is made on the render thread (it needs the
+    // context), so one that held a frame up is said, with how long (D1209).
+    // NDI's are made on the senders' thread (D1214).
     const SLOW: Duration = Duration::from_millis(20);
     let began = Instant::now();
     let opened = open();
@@ -1412,7 +1722,7 @@ mod tests {
 
     #[test]
     fn nothing_is_opened_or_said_while_the_list_is_empty() {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let live = SharingPref::default();
         assert!(
@@ -1434,7 +1744,7 @@ mod tests {
     fn a_sender_off_in_the_list_is_not_opened() {
         let mut live = list(&[(SenderKind::Spout, SenderSource::Show, "Main", 0)]);
         live.senders[0].enabled = false;
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         assert!(
             apply(&mut sharing, &mut gpu, &live).is_empty(),
@@ -1445,7 +1755,7 @@ mod tests {
 
     #[test]
     fn a_change_opens_and_closes_only_the_senders_it_touches() -> Result<()> {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let mut live = list(&[
             (SenderKind::Spout, SenderSource::Show, "Main", 0),
@@ -1482,7 +1792,7 @@ mod tests {
 
     #[test]
     fn a_second_sender_of_a_name_is_refused_and_the_first_is_not() {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let live = list(&[
             (SenderKind::Spout, SenderSource::Show, "Strobe", 0),
@@ -1512,7 +1822,7 @@ mod tests {
     fn a_refused_sender_opens_when_its_twin_is_turned_off_renamed_or_removed() -> Result<()> {
         for kind in [SenderKind::Spout, SenderKind::Ndi] {
             for change in ["off", "rename", "remove"] {
-                let mut sharing = Sharing::new();
+                let mut sharing = Sharing::inline();
                 let mut gpu = GpuShare::default();
                 let mut live = list(&[
                     (kind, SenderSource::Show, "Twin", 0),
@@ -1568,7 +1878,7 @@ mod tests {
     /// connected through the show (D1075).
     #[test]
     fn a_new_picture_or_cap_is_applied_in_place_and_a_new_name_reopens() -> Result<()> {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let opens = Arc::new(AtomicUsize::new(0));
         let told = Arc::new(AtomicUsize::new(0));
@@ -1616,7 +1926,7 @@ mod tests {
 
     #[test]
     fn a_sender_that_will_not_open_says_so_and_the_others_run() {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let live = list(&[
             (SenderKind::Ndi, SenderSource::Show, "A", 0),
@@ -1634,7 +1944,7 @@ mod tests {
 
     #[test]
     fn a_sender_that_fails_while_sending_is_down_alone() -> Result<()> {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let live = list(&[
             (SenderKind::Ndi, SenderSource::Show, "Good", 0),
@@ -1851,7 +2161,7 @@ mod tests {
 
     #[test]
     fn a_size_is_a_change_without_a_sender() {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let mut live = SharingPref::default();
         apply(&mut sharing, &mut gpu, &live);
@@ -1865,7 +2175,7 @@ mod tests {
 
     #[test]
     fn a_new_size_clears_the_last_sizes_failure() {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let mut live = list(&[(SenderKind::Spout, SenderSource::Show, "Main", 0)]);
         apply(&mut sharing, &mut gpu, &live);
@@ -1890,7 +2200,7 @@ mod tests {
 
     #[test]
     fn a_context_change_opens_the_spout_senders_again_and_not_ndi() {
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let live = list(&[
             (SenderKind::Spout, SenderSource::Show, "Main", 0),
@@ -2207,7 +2517,7 @@ mod tests {
         for (sender, (_, sound)) in live.senders.iter_mut().zip(senders) {
             sender.sound = *sound;
         }
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let record = Arc::clone(&heard);
         sharing.apply_with(&live, &mut gpu, &mut move |_ask: &Ask| {
@@ -2382,7 +2692,7 @@ mod tests {
     fn the_sound_switch_is_applied_in_place_and_does_not_reopen_the_stream() -> Result<()> {
         let sent = Arc::new(AtomicUsize::new(0));
         let mut live = list(&[(SenderKind::Ndi, SenderSource::Show, "Net", 0)]);
-        let mut sharing = Sharing::new();
+        let mut sharing = Sharing::inline();
         let mut gpu = GpuShare::default();
         let mut opened = Vec::new();
         sharing.apply_with(&live, &mut gpu, &mut opener(&mut opened, &sent, &[]));
@@ -2497,7 +2807,7 @@ mod tests {
                 (SenderKind::Ndi, SenderSource::Show, "Stage", 0),
                 (SenderKind::Spout, SenderSource::Show, "Tex", 0),
             ]);
-            let mut sharing = Sharing::new();
+            let mut sharing = Sharing::inline();
             let mut gpu = GpuShare::default();
             sharing.apply_with(&live, &mut gpu, &mut open);
             let mut now = Instant::now();
@@ -2588,7 +2898,7 @@ mod tests {
                     (SenderKind::Ndi, SenderSource::Show, "Slow", 15),
                     (SenderKind::Ndi, SenderSource::Clean, "Clean", 15),
                 ]);
-                let mut sharing = Sharing::new();
+                let mut sharing = Sharing::inline();
                 let mut gpu = GpuShare::default();
                 sharing.apply_with(&live, &mut gpu, &mut open);
                 if beside {
@@ -2720,7 +3030,7 @@ mod tests {
                     (SenderKind::Ndi, SenderSource::Show, "Stage", 60),
                     (SenderKind::Spout, SenderSource::Show, "Tex", 0),
                 ]);
-                let mut sharing = Sharing::new();
+                let mut sharing = Sharing::inline();
                 let mut gpu = GpuShare::default();
                 sharing.apply_with(&live, &mut gpu, &mut open);
                 let mut now = Instant::now();
@@ -2785,6 +3095,323 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    /// What the fake NDI runtime saw, for the tests of the senders' thread.
+    #[derive(Default)]
+    struct Seen {
+        /// The names opened, in order.
+        opened: std::sync::Mutex<Vec<String>>,
+        /// The names closed, and whether that was on the thread that let go.
+        closed: std::sync::Mutex<Vec<(String, std::thread::ThreadId)>>,
+        /// The first UYVY pair of each frame sent.
+        frames: std::sync::Mutex<Vec<Vec<u8>>>,
+    }
+
+    fn held<T>(lock: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        lock.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A sender of the fake runtime.
+    struct Told {
+        name: String,
+        seen: Arc<Seen>,
+    }
+
+    impl Sink for Told {
+        fn send(&mut self, pixels: Pixels<'_>) -> Result<(), Problem> {
+            held(&self.seen.frames).push(pixels.data.get(..4).unwrap_or_default().to_vec());
+            Ok(())
+        }
+    }
+
+    impl Drop for Told {
+        fn drop(&mut self) {
+            held(&self.seen.closed).push((self.name.clone(), std::thread::current().id()));
+        }
+    }
+
+    /// A [`Sharing`] whose NDI runtime is a fake that takes as long to open
+    /// a sender as the test likes: each open waits for one `()` on the
+    /// channel returned, and fails for a name that starts with `bad`.
+    fn slow_runtime() -> (Sharing, std::sync::mpsc::Sender<()>, Arc<Seen>) {
+        let seen = Arc::new(Seen::default());
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let on_thread = Arc::clone(&seen);
+        let open: NdiOpen = Arc::new(move |ask: &Ask| {
+            let _ = held(&gate).recv();
+            if ask.name.starts_with("bad") {
+                return Err(Problem::new(format!("{} would not start", ask.name)));
+            }
+            held(&on_thread.opened).push(ask.name.clone());
+            Ok(Box::new(Told {
+                name: ask.name.clone(),
+                seen: Arc::clone(&on_thread),
+            }) as Box<dyn Sink>)
+        });
+        (Sharing::with_door(Some(Door::new(open))), release, seen)
+    }
+
+    /// Waits for the senders' thread to have done all it was asked.
+    fn settled(sharing: &Sharing) -> Result<()> {
+        let done = sharing
+            .door
+            .as_ref()
+            .is_some_and(|door| door.settle_within(Duration::from_secs(20)));
+        if done {
+            Ok(())
+        } else {
+            Err(anyhow!("the senders' thread did not finish"))
+        }
+    }
+
+    fn no_spout(_: &Ask) -> Result<Box<dyn Sink>, Problem> {
+        Err(Problem::new("no Spout in this test"))
+    }
+
+    fn ndi_of(sharing: &Sharing, at: usize) -> Option<Status> {
+        sharing
+            .slots
+            .get(at)
+            .and_then(|slot| slot.ndi.as_ref())
+            .map(Output::status)
+    }
+
+    /// The NDI runtime's time is not the frame's: asking for a sender comes
+    /// straight back, the row says it is opening, and the sender is taken in
+    /// on the frame after it is ready (M-14, D1214).
+    #[test]
+    fn an_ndi_sender_opens_off_the_frame_and_arrives_when_it_is_ready() -> Result<()> {
+        let (mut sharing, release, seen) = slow_runtime();
+        let mut gpu = GpuShare::default();
+        let live = list(&[(SenderKind::Ndi, SenderSource::Show, "Stage", 0)]);
+        let began = Instant::now();
+        assert!(
+            sharing.apply_with(&live, &mut gpu, &mut no_spout),
+            "the list changed"
+        );
+        let now = Instant::now();
+        assert!(!sharing.arrivals(now), "nothing has arrived");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "the frame did not wait for a runtime that has not answered"
+        );
+        assert_eq!(
+            sharing.lines().first().map(|line| line.status.as_str()),
+            Some("Opening"),
+            "the row says what is going on"
+        );
+        assert_eq!(ndi_of(&sharing, 0), None, "no sender yet");
+        // A frame that asks again while it opens asks for nothing new.
+        assert!(!sharing.revive(&mut gpu, now + Duration::from_secs(60), &mut no_spout));
+
+        release.send(()).map_err(|e| anyhow!("{e}"))?;
+        settled(&sharing)?;
+        assert!(
+            sharing.arrivals(now),
+            "the sender arrives, and the row changes"
+        );
+        assert_eq!(ndi_of(&sharing, 0), Some(Status::Live), "and is live");
+        assert_eq!(*held(&seen.opened), ["Stage"], "opened once");
+        Ok(())
+    }
+
+    /// A sender switched off, or renamed, while it opens is never taken in:
+    /// it is closed, off the frame, and the one asked for under the new name
+    /// is the one that sends.
+    #[test]
+    fn a_sender_switched_off_or_renamed_while_it_opens_is_closed_and_not_used() -> Result<()> {
+        let here = std::thread::current().id();
+        // Switched off.
+        let (mut sharing, release, seen) = slow_runtime();
+        let mut gpu = GpuShare::default();
+        let mut live = list(&[(SenderKind::Ndi, SenderSource::Show, "Stage", 0)]);
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        live.senders[0].enabled = false;
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        release.send(()).map_err(|e| anyhow!("{e}"))?;
+        settled(&sharing)?;
+        sharing.discard_arrivals();
+        settled(&sharing)?;
+        assert!(sharing.slots.is_empty(), "nothing is on");
+        let closed = held(&seen.closed).clone();
+        assert_eq!(closed.len(), 1, "the sender that arrived late was closed");
+        assert!(
+            closed
+                .iter()
+                .all(|(name, thread)| name == "Stage" && *thread != here),
+            "by the senders' thread, not by the frame: {closed:?}"
+        );
+
+        // Renamed.
+        let (mut sharing, release, seen) = slow_runtime();
+        let mut live = list(&[(SenderKind::Ndi, SenderSource::Show, "Stage", 0)]);
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        live.senders[0].name = "Booth".to_owned();
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        for _ in 0..2 {
+            release.send(()).map_err(|e| anyhow!("{e}"))?;
+        }
+        settled(&sharing)?;
+        let now = Instant::now();
+        sharing.arrivals(now);
+        settled(&sharing)?;
+        assert_eq!(
+            ndi_of(&sharing, 0),
+            Some(Status::Live),
+            "the renamed sender is on"
+        );
+        assert_eq!(*held(&seen.opened), ["Stage", "Booth"], "both were opened");
+        let closed = held(&seen.closed).clone();
+        assert!(
+            matches!(closed.as_slice(), [(name, thread)] if name == "Stage" && *thread != here),
+            "and only the old name's was closed, off the frame: {closed:?}"
+        );
+        // Quitting lets go of the one that is live, off the frame too.
+        drop(sharing);
+        let closed = held(&seen.closed).clone();
+        assert!(
+            matches!(closed.as_slice(), [_, (name, thread)] if name == "Booth" && *thread != here),
+            "closed at the end: {closed:?}"
+        );
+        Ok(())
+    }
+
+    /// Switched off and on again while it opens: the sender on its way is
+    /// the one used. A second one opened under the same name would be
+    /// refused by the runtime, or fight the first.
+    #[test]
+    fn a_sender_asked_for_again_while_it_opens_takes_the_one_on_its_way() -> Result<()> {
+        let (mut sharing, release, seen) = slow_runtime();
+        let mut gpu = GpuShare::default();
+        let mut live = list(&[(SenderKind::Ndi, SenderSource::Show, "Stage", 0)]);
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        for enabled in [false, true] {
+            live.senders[0].enabled = enabled;
+            sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        }
+        // Were a second open under way, this would let only one of them go.
+        release.send(()).map_err(|e| anyhow!("{e}"))?;
+        settled(&sharing)?;
+        assert!(sharing.arrivals(Instant::now()), "it arrives");
+        assert_eq!(ndi_of(&sharing, 0), Some(Status::Live), "and is used");
+        assert_eq!(*held(&seen.opened), ["Stage"], "opened once");
+        assert!(held(&seen.closed).is_empty(), "and nothing was closed");
+        Ok(())
+    }
+
+    /// A sender the runtime refuses says why in its row, and is asked for
+    /// again on the backoff, off the frame as the first time.
+    #[test]
+    fn a_sender_the_runtime_refuses_says_so_and_is_tried_again_off_the_frame() -> Result<()> {
+        let (mut sharing, release, seen) = slow_runtime();
+        let mut gpu = GpuShare::default();
+        let mut live = list(&[(SenderKind::Ndi, SenderSource::Show, "bad name", 0)]);
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        release.send(()).map_err(|e| anyhow!("{e}"))?;
+        settled(&sharing)?;
+        let start = Instant::now();
+        assert!(sharing.arrivals(start), "the refusal arrives");
+        sharing.refresh();
+        assert_eq!(
+            sharing.lines().first().map(|line| line.note.as_str()),
+            Some("bad name would not start"),
+            "and is the row's note"
+        );
+        // The backoff: nothing at once, a try a second later, which fails
+        // without a word, and waits twice as long.
+        assert!(
+            !sharing.revive(&mut gpu, start, &mut no_spout),
+            "the wait starts"
+        );
+        let later = start + Duration::from_secs(2);
+        sharing.revive(&mut gpu, later, &mut no_spout);
+        assert!(
+            sharing.slots.first().is_some_and(|slot| slot.opening),
+            "a try is under way"
+        );
+        release.send(()).map_err(|e| anyhow!("{e}"))?;
+        settled(&sharing)?;
+        assert!(!sharing.arrivals(later), "a second refusal is silent");
+        assert_eq!(
+            sharing.slots.first().map(|slot| slot.backoff.wait()),
+            Some(strobe_output::backoff::FIRST * 2),
+            "and the next try is further off"
+        );
+        // Renamed to one the runtime takes: opened, and the note is gone.
+        live.senders[0].name = "Stage".to_owned();
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        release.send(()).map_err(|e| anyhow!("{e}"))?;
+        settled(&sharing)?;
+        assert!(sharing.arrivals(later), "it arrives");
+        sharing.refresh();
+        assert_eq!(
+            sharing.lines().first().map(|line| line.note.as_str()),
+            Some(""),
+            "no note is left"
+        );
+        assert_eq!(*held(&seen.opened), ["Stage"], "the one that could open");
+        Ok(())
+    }
+
+    /// The show goes dark while a sender is still opening: when it arrives,
+    /// the first picture it sends is black, never one from before (D1180).
+    #[test]
+    fn a_sender_that_arrives_during_a_blackout_sends_black_from_its_first_frame() -> Result<()> {
+        use strobe_gfx::gl::{Format, Sampling};
+        let headless = match strobe_gfx::Headless::new(strobe_gfx::Api::DesktopCore33) {
+            Ok(headless) => headless,
+            Err(error) if std::env::var_os("STROBE_REQUIRE_HEADLESS_GL").is_none() => {
+                strobe_gfx::skip::note(format_args!("no headless context ({error})"));
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow!("headless context required: {error}")),
+        };
+        let gl = headless.gl();
+        let caps = Caps::from_info(gl.info());
+        let red = [255_u8, 0, 0, 255].repeat(4);
+        let picture = gl
+            .texture_2d(2, 2, Format::Rgba8, Sampling::LINEAR_CLAMP, Some(&red))
+            .map_err(|e| anyhow!("{e}"))?;
+        let (mut sharing, release, seen) = slow_runtime();
+        let mut gpu = GpuShare::default();
+        let live = list(&[(SenderKind::Ndi, SenderSource::Show, "Stage", 0)]);
+        sharing.apply_with(&live, &mut gpu, &mut no_spout);
+        let mut now = Instant::now();
+        let mut run = |sharing: &mut Sharing, gpu: &mut GpuShare, black: bool| {
+            for _ in 0..40 {
+                now += Duration::from_millis(20);
+                let pictures = Pictures {
+                    show: &picture,
+                    clean: &picture,
+                    black,
+                    clean_black: black,
+                };
+                sharing.frame(gpu, gl, &caps, pictures, now);
+                gl.finish();
+            }
+        };
+        // In colour while it opens: frames go on, and nothing is sent.
+        run(&mut sharing, &mut gpu, false);
+        assert!(
+            held(&seen.frames).is_empty(),
+            "there is no sender to send to"
+        );
+        // Dark, and then it arrives.
+        run(&mut sharing, &mut gpu, true);
+        release.send(()).map_err(|e| anyhow!("{e}"))?;
+        settled(&sharing)?;
+        run(&mut sharing, &mut gpu, true);
+        let sent = held(&seen.frames).clone();
+        assert!(!sent.is_empty(), "the sender sends once it is here");
+        assert!(
+            sent.iter().all(|pair| pair == &[128, 16, 128, 16]),
+            "only black: {:?}",
+            sent.get(..3)
+        );
         Ok(())
     }
 }
