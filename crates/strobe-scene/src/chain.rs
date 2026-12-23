@@ -11,9 +11,9 @@
 //!
 //! A GLSL compiler turns `a + b + c + ...` into a tree as deep as the chain
 //! is long, and walks it by recursion. Mesa's does: one statement of 6,000
-//! terms ends the process with a segmentation fault, 20,000 with all of a
-//! 4 GB machine's memory, 40,000 with a stack overflow. There is no error to
-//! show and nothing to catch. Deep nesting is another matter: past ten
+//! terms takes it ten seconds, 8,000 all of a 4 GB machine's memory, and
+//! 40,000 overflow its stack. The process is gone, with no error to show
+//! and nothing to catch. Deep nesting is another matter: past ten
 //! thousand open parentheses, calls or `?:` Mesa's parser says "memory
 //! exhausted" and the scene fails like any other, so only the chain needs a
 //! limit of ours.
@@ -40,8 +40,9 @@
 use crate::assemble::source;
 
 /// The most binary operations one statement may chain where the limit
-/// [`applies`]. Mesa 25.0.7 compiles 4,000 in 2.5 s and dies at 6,000
-/// (D1215); the longest statement in the scene library has 33.
+/// [`applies`]. Mesa 25.0.7 compiles 5,000 in 3 s and 6,000 in 10 s, and
+/// is killed for memory at 8,000 (D1215); the longest statement in the
+/// scene library has 33.
 pub const MAX_CHAIN: usize = 2_000;
 
 /// Whether the limit is enforced on this platform: on Linux, where the

@@ -217,7 +217,7 @@ which backend proved a claim.
   (C-17). No NDI runtime can hold one either: senders are opened and closed on a thread of
   their own, the row says "Opening", and one switched off or renamed meanwhile is closed
   unused (M-14). On Linux a statement that chains more than 2,000 operations is a load error
-  with its line, where Mesa's compiler used to end the process from 6,000 (R-24). And a
+  with its line, where Mesa's compiler used to be killed for memory from 8,000 (R-24). And a
   mistyped command line no longer logs that it was a fullscreen launch: the log says the true
   reason there is no box, and a person at a shell gets the box (D1216).
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
