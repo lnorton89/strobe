@@ -18,6 +18,12 @@
 //! A directive that does not parse is skipped and reported in
 //! [`Filter::problems`], which the logger writes into the log's first
 //! lines; a typo in an environment variable must never stop a show.
+//!
+//! One thing no directive can ask for: `trace` from the HTTP client
+//! ([`NEVER_AT_TRACE`]). Its trace lines are the request as it was sent, key
+//! and all, and the session file is what a person attaches to a bug report
+//! (D1197). Those targets stop at `debug`, and [`Filter::held_back`] says so
+//! in the log's first lines when the filter asked for more.
 
 use log::LevelFilter;
 use std::str::FromStr;
@@ -51,6 +57,14 @@ pub const QUIET_BY_DEFAULT: &[&str] = &[
     "glutin_winit",
     "arboard",
 ];
+
+/// Targets whose `trace` records are never logged, whatever `STROBE_LOG`
+/// says (D1197): the HTTP client under the Shadertoy import and the forge.
+/// At `debug` ureq hides an address's path and query and every header that
+/// could be a credential. At `trace` it prints the address whole, and
+/// `ureq-proto` prints every byte sent and received as rows of hex and text:
+/// a provider's key header, the `?key=` of a Shadertoy request, a picture.
+pub const NEVER_AT_TRACE: &[&str] = &["ureq", "ureq_proto"];
 
 /// A parsed filter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,14 +141,40 @@ impl Filter {
             .fold(self.default, std::cmp::max)
     }
 
-    /// Whether a record at `level` from `target` passes.
+    /// Whether a record at `level` from `target` passes. A `trace` record
+    /// from one of [`NEVER_AT_TRACE`] never does. ureq asks this very
+    /// question (`log_enabled!`) before it prints an address whole at
+    /// `debug`, so the answer hides that too.
     pub fn enabled(&self, target: &str, level: log::Level) -> bool {
-        let limit = self
-            .directives
+        level <= self.asked(target) && !(level > log::Level::Debug && never_at_trace(target))
+    }
+
+    /// The level the directives ask of `target`, before [`NEVER_AT_TRACE`].
+    fn asked(&self, target: &str) -> LevelFilter {
+        self.directives
             .iter()
             .find(|(prefix, _)| matches_prefix(target, prefix))
-            .map_or(self.default, |(_, limit)| *limit);
-        level <= limit
+            .map_or(self.default, |(_, limit)| *limit)
+    }
+
+    /// What to tell the person when the filter asks for `trace` from a
+    /// target in [`NEVER_AT_TRACE`], by its default or by a directive on the
+    /// target or on anything below it; `None` when it does not.
+    pub fn held_back(&self) -> Option<String> {
+        let asked = NEVER_AT_TRACE
+            .iter()
+            .any(|target| self.asked(target) > LevelFilter::Debug)
+            || self
+                .directives
+                .iter()
+                .any(|(prefix, level)| *level > LevelFilter::Debug && never_at_trace(prefix));
+        asked.then(|| {
+            format!(
+                "{} stay at debug: at trace the HTTP client prints each request as it was \
+                 sent, API keys included",
+                NEVER_AT_TRACE.join(" and ")
+            )
+        })
     }
 
     /// Directives that could not be parsed.
@@ -157,6 +197,13 @@ fn matches_prefix(target: &str, prefix: &str) -> bool {
     target
         .strip_prefix(prefix)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+}
+
+/// Whether `target` is one of [`NEVER_AT_TRACE`] or sits below one.
+fn never_at_trace(target: &str) -> bool {
+    NEVER_AT_TRACE
+        .iter()
+        .any(|held| matches_prefix(target, held))
 }
 
 #[cfg(test)]
@@ -270,6 +317,55 @@ mod tests {
             filter,
             "the described filter still round-trips"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn no_filter_gets_trace_out_of_the_http_client() -> Result<()> {
+        // ureq's trace lines are the request as sent: the key header, and an
+        // address with its `?key=` (D1197).
+        for spec in [
+            "trace",
+            "ureq=trace,ureq_proto=trace",
+            "ureq-proto=trace,ureq::util=trace,ureq_proto::util=trace",
+            "info,ureq_proto::util=TRACE",
+        ] {
+            let filter = Filter::parse(spec, LevelFilter::Info).quiet_third_parties();
+            for target in [
+                "ureq",
+                "ureq::util",
+                "ureq::run",
+                "ureq_proto",
+                "ureq_proto::util",
+                "ureq_proto::client::amended",
+            ] {
+                assert!(
+                    !filter.enabled(target, Level::Trace),
+                    "`{spec}` lets {target} log at trace"
+                );
+            }
+            assert!(
+                filter.held_back().is_some(),
+                "`{spec}` asked for it, so the log says it was held back"
+            );
+        }
+        let loud = Filter::parse("trace", LevelFilter::Info);
+        assert!(
+            loud.enabled("ureq::run", Level::Debug) && loud.enabled("ureq_proto", Level::Debug),
+            "debug, which ureq redacts itself, is still there"
+        );
+        assert!(
+            loud.enabled("strobe_shadertoy::acquire", Level::Trace)
+                && loud.enabled("ureq_extra", Level::Trace),
+            "nothing else is held back"
+        );
+        for spec in ["", "debug", "ureq=debug", "strobe_gfx=trace"] {
+            assert_eq!(
+                Filter::parse(spec, LevelFilter::Info).held_back(),
+                None,
+                "`{spec}` asks nothing that is refused"
+            );
+        }
         Ok(())
     }
 

@@ -41,17 +41,36 @@ beforeAll(async () => {
   });
   const script = bundled.outputFiles[0]?.text ?? "";
   mf = new Miniflare({
-    modules: true,
-    script,
-    compatibilityDate: "2026-08-01",
-    r2Buckets: ["SCENES", "MODELS"],
-    ratelimits: { SHARE_LIMIT: { namespace_id: "1001", simple: { limit: 3, period: 60 } } },
-    serviceBindings: {
-      ASSETS: async (request: Request) =>
-        new URL(request.url).pathname === "/play/"
-          ? new Response(PLAY, { headers: { "Content-Type": "text/html; charset=utf-8" } })
-          : new Response("missing", { status: 404 }),
+    workers: [
+      {
+        name: "strobe",
+        modules: true,
+        script,
+        compatibilityDate: "2026-08-01",
+        r2Buckets: ["SCENES", "MODELS"],
+        ratelimits: {
+          SHARE_LIMIT: { namespace_id: "1001", simple: { limit: 3, period: 60 } },
+          READ_LIMIT: { namespace_id: "1002", simple: { limit: 2, period: 60 } },
         },
+        // The free reading's model, as a Worker of its own that answers anything.
+        wrappedBindings: { AI: "ai-stub" },
+        serviceBindings: {
+          ASSETS: async (request: Request) =>
+            new URL(request.url).pathname === "/play/"
+              ? new Response(PLAY, { headers: { "Content-Type": "text/html; charset=utf-8" } })
+              : new Response("missing", { status: 404 }),
+        },
+      },
+      {
+        name: "ai-stub",
+        modules: true,
+        script: [
+          "export default function () {",
+          "  return { run: async () => ({ response: '{}' }) };",
+          "}",
+        ].join("\n"),
+      },
+    ],
   });
   await mf.ready;
 }, 60_000);
@@ -60,12 +79,25 @@ afterAll(async () => {
   await mf?.dispose();
 });
 
-function post(body: unknown, ip: string): Promise<Response> {
-  return mf.dispatchFetch(`${ORIGIN}/api/share`, {
+function post(body: unknown, ip: string, headers: Record<string, string> = {}, path = "/api/share"): Promise<Response> {
+  return mf.dispatchFetch(`${ORIGIN}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+    headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip, ...headers },
     body: JSON.stringify(body),
   }) as unknown as Promise<Response>;
+}
+
+type TestBucket = {
+  list(): Promise<{ objects: { key: string }[] }>;
+  delete(key: string): Promise<void>;
+};
+
+async function scenes(): Promise<TestBucket> {
+  return (await mf.getR2Bucket("SCENES")) as unknown as TestBucket;
+}
+
+async function stored(): Promise<string[]> {
+  return (await (await scenes()).list()).objects.map((object) => object.key).sort();
 }
 
 describe("the Worker's routes in workerd", () => {
@@ -122,6 +154,67 @@ describe("the Worker's routes in workerd", () => {
     expect(codes.slice(0, 3), "the first three go through").toEqual([201, 201, 201]);
     expect(codes.slice(3), "the rest wait").toEqual([429, 429]);
     expect((await post({ ...SCENE, title: "other" }, "198.51.100.10")).status).toBe(201);
+  });
+
+  it("refuses a share another site's page sends, without counting or storing it (D1198)", async () => {
+    const before = await stored();
+    const visitor = "198.51.100.20";
+    const refused: number[] = [];
+    // More than the limit of three, so a counted refusal would show below.
+    for (let i = 0; i < 5; i += 1) {
+      const answer = await post({ ...SCENE, title: `theirs ${i}`, card: CARD }, visitor, {
+        Origin: "https://elsewhere.example",
+      });
+      refused.push(answer.status);
+      expect(await answer.json(), "and says why").toMatchObject({ error: expect.stringContaining("another site") });
+    }
+    expect(refused, "every cross-site share is refused").toEqual([403, 403, 403, 403, 403]);
+    const marked = await post({ ...SCENE, title: "theirs" }, visitor, { "Sec-Fetch-Site": "cross-site" });
+    expect(marked.status, "one the browser marks cross-site, with no Origin").toBe(403);
+    const opaque = await post({ ...SCENE, title: "theirs" }, visitor, { Origin: "null" });
+    expect(opaque.status, "an opaque origin is not the site's").toBe(403);
+    expect(await stored(), "nothing was stored").toEqual(before);
+
+    const own = await post({ ...SCENE, title: "mine 1" }, visitor, { Origin: ORIGIN, "Sec-Fetch-Site": "same-origin" });
+    expect(own.status, "the site's own page shares as before").toBe(201);
+    const bare = await post({ ...SCENE, title: "mine 2" }, visitor);
+    expect(bare.status, "a command line sends no Origin and shares as before (D527)").toBe(201);
+    const third = await post({ ...SCENE, title: "mine 3" }, visitor, { Origin: ORIGIN });
+    expect(third.status, "the refusals spent none of the visitor's three").toBe(201);
+    expect((await post({ ...SCENE, title: "mine 4" }, visitor)).status, "which are now spent").toBe(429);
+  });
+
+  it("refuses a reading another site's page asks for, without counting it (D1198)", async () => {
+    const picture = { jpegBase64: CARD };
+    const visitor = "198.51.100.21";
+    // As many as the limit of two, so a counted refusal would show below.
+    const theirs = await post(picture, visitor, { Origin: "https://elsewhere.example" }, "/api/read-image");
+    expect(theirs.status).toBe(403);
+    expect(theirs.headers.get("Cache-Control"), "a refusal is not kept").toBe("no-store");
+    const marked = await post(picture, visitor, { "Sec-Fetch-Site": "cross-site" }, "/api/read-image");
+    expect(marked.status).toBe(403);
+
+    const own = await post(picture, visitor, { Origin: ORIGIN }, "/api/read-image");
+    expect(own.status, "the site's own page is read for").toBe(200);
+    const bare = await post(picture, visitor, {}, "/api/read-image");
+    expect(bare.status, "and so is a request with no Origin; the refusals spent neither").toBe(200);
+    expect((await post(picture, visitor, {}, "/api/read-image")).status, "which are now spent").toBe(429);
+  });
+
+  it("stops serving a removed scene's picture, whichever object the operator deleted (D1198)", async () => {
+    const shared = await post({ ...SCENE, title: "reported", card: CARD }, "198.51.100.22");
+    const { id } = (await shared.json()) as { id: string };
+    expect((await mf.dispatchFetch(`${ORIGIN}/api/card/${id}.jpg`)).status, "served while the scene stands").toBe(200);
+
+    // The removal site/README.md documented first: the scene's object alone.
+    await (await scenes()).delete(`scenes/${id}.json`);
+    expect(await stored(), "its card is still in the bucket").toContain(`cards/${id}.jpg`);
+    expect((await mf.dispatchFetch(`${ORIGIN}/api/scene/${id}`)).status).toBe(404);
+    const picture = await mf.dispatchFetch(`${ORIGIN}/api/card/${id}.jpg`);
+    expect(picture.status, "the picture goes with the scene").toBe(404);
+    expect(picture.headers.get("Cache-Control"), "and its absence is not kept").toBe("no-store");
+    const page = await mf.dispatchFetch(`${ORIGIN}/s/${id}`);
+    expect(await page.text(), "the link's page names no picture of it").toBe(PLAY);
   });
 
   it("answers a wrong method and an unknown scene plainly", async () => {

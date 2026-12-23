@@ -1,5 +1,6 @@
-# Cloudflare Pages' response headers: the same rules as netlify.toml, which
-# Pages does not read. See netlify.toml for why each one is there.
+# Cloudflare's response headers: the same rules as netlify.toml, which
+# Cloudflare does not read. tests/unit/netlify-config.test.ts fails when the
+# two files differ, so a header added here is added there.
 
 /_next/static/*
   Cache-Control: public, max-age=31536000, immutable

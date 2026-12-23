@@ -14,9 +14,17 @@ The six-digit code of D251 and the version-1 `pair` message are still
 parsed, so an old page gets a clear refusal, but the app never opens
 pairing any more.
 
+**An older Strobe picked from the list.** v0.6.0 and earlier do not know
+`hold_on`, `hold_off` or a tap's `at_ms`. When such a host answers one with
+"not understood", the page sends `toggle_hold` or a bare tap again and from
+then on, and keeps its tabs.
+
 **Discovery (D468).** A host with the remote on answers a broadcast query
 on UDP 47813 with its name, port and whether it takes desktop controllers;
-another Strobe lists who answered ([`discovery`](src/discovery.rs)).
+another Strobe lists who answered ([`discovery`](src/discovery.rs)). A listed host
+keeps its address while it is heard from: an answer with its id from another
+address is ignored. A machine answering first, or under the same name, is
+not stopped: discovery is for a trusted network (D252).
 
 The crate holds the protocol, the bridge to the app thread, pairing and
 paired clients, discovery, and the listener. The listener is **opt-in**: nothing binds

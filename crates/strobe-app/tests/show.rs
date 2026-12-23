@@ -2845,6 +2845,41 @@ fn an_anchored_show_that_slept_is_back_on_schedule_and_another_carries_on() -> R
     Ok(())
 }
 
+/// The clock stood still while an edit's new scene compiled, seconds on a
+/// driver that is left to settle, so each edit put an anchored show that much
+/// further behind for the night (D1184).
+#[test]
+fn an_edit_that_takes_seconds_to_compile_does_not_put_the_show_behind() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    for held in [false, true] {
+        let mut rig = Rig::new(&headless)?;
+        let (library, mut show) = playing("edit-behind", &mut rig, &["red", "red"])?;
+        if held {
+            show.command(Command::Hold);
+        }
+        rig.frame(&mut show);
+        let before = show.clock().elapsed();
+        show.replace_playlist(with_cue(&show, "green"), &library.library);
+        // What the app does each frame meanwhile: the scene plays on.
+        for _ in 0..40 {
+            show.note_gap(0.05);
+            let _ = show.frame(&mut rig.env(), DT, 0.05);
+        }
+        rig.load(&mut show)?;
+        rig.frame(&mut show);
+        let went = show.clock().elapsed() - before;
+        if held {
+            assert!(went < 0.2, "a held cue stands: {went}");
+        } else {
+            assert!((1.9..2.3).contains(&went), "two seconds went by: {went}");
+        }
+        show.finish();
+    }
+    Ok(())
+}
+
 /// An hour on two scenes from 22:00 every day, played once.
 fn nightly() -> Playlist {
     let mut playlist = Playlist::new("nightly");

@@ -800,6 +800,11 @@ body[data-ready="false"] .tabs { visibility: hidden; }
   var previewRevision = -1;
   var blackout = false;
   var legacy = false;
+  // A Strobe from before hold_on, hold_off and a tap's own time (v0.6.0 and
+  // earlier) refuses them: it is then sent toggle_hold and a bare tap.
+  // `lastCommand` is the one command that may have to be sent again.
+  var plain = false;
+  var lastCommand = null;
   var tab = "show";
   var pickerOpen = false;
   var perfOn = false;
@@ -954,6 +959,11 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     return true;
   }
 
+  // What a Strobe from before hold_on and hold_off calls the same press.
+  // The Hold button asks for the state it does not show, so a toggle is the
+  // same order.
+  function plainCommand(name) { return name === "hold_on" || name === "hold_off" ? "toggle_hold" : name; }
+
   function answered(id) {
     var timer = pendingAnswers.get(id);
     if (timer !== undefined) { window.clearTimeout(timer); pendingAnswers.delete(id); }
@@ -1078,6 +1088,8 @@ body[data-ready="false"] .tabs { visibility: hidden; }
         liveRevision = -1;
         previewRevision = -1;
         legacy = false;
+        plain = false;
+        lastCommand = null;
         document.body.setAttribute("data-legacy", "false");
         var token = tokens.get();
         if (token) {
@@ -1104,6 +1116,7 @@ body[data-ready="false"] .tabs { visibility: hidden; }
       case "thumb": renderThumb(message); break;
       case "command_result":
         if (message.request_id) { answered(message.request_id); }
+        if (lastCommand && lastCommand.id === message.request_id) { lastCommand = null; }
         if (message.accepted) { result("Done", false); } else { result("Not done: " + (message.reason || "refused"), true); }
         break;
       case "error": error(message.code, message.message || ""); break;
@@ -1133,6 +1146,16 @@ body[data-ready="false"] .tabs { visibility: hidden; }
         connection("Remote switched off", "off");
         break;
       case "invalid_request":
+        if (text === NOT_UNDERSTOOD && live && !plain && lastCommand && Date.now() - lastCommand.at < ANSWER_MS) {
+          // An older Strobe did not know that command: say it the old way,
+          // now and from here on, and keep every tab it does understand.
+          var again = lastCommand;
+          lastCommand = null;
+          plain = true;
+          answered(again.id);
+          request({ type: "command", command: plainCommand(again.name) });
+          break;
+        }
         if (text === NOT_UNDERSTOOD && legacy) { break; }
         if (text === NOT_UNDERSTOOD && live && !legacy) {
           // A Strobe from before D763: version 1's controls only.
@@ -1818,12 +1841,16 @@ body[data-ready="false"] .tabs { visibility: hidden; }
     if (command && !command.disabled) {
       var name = command.getAttribute("data-command");
       if (command.hasAttribute("data-confirm") && !confirmed(command, command.getAttribute("data-confirm"))) { return; }
-      var body = { type: "command", command: name };
+      var body = { type: "command", command: plain ? plainCommand(name) : name };
       // A tap of tempo carries the phone's own time of the touch, so the
       // host takes the gap between taps from here and not from when Wi-Fi
       // delivered them (L-18). event.timeStamp is on performance.now()'s clock.
-      if (name === "tap_tempo" && isFinite(event.timeStamp) && event.timeStamp >= 0) { body.at_ms = event.timeStamp; }
-      if (request(body)) { buzz(); }
+      if (!plain && name === "tap_tempo" && isFinite(event.timeStamp) && event.timeStamp >= 0) { body.at_ms = event.timeStamp; }
+      var newer = !plain && (body.command !== plainCommand(name) || body.at_ms !== undefined);
+      if (request(body)) {
+        buzz();
+        lastCommand = newer ? { name: name, id: body.request_id, at: Date.now() } : null;
+      }
       return;
     }
     var pick = t.closest("button[data-pick]");

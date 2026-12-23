@@ -142,13 +142,14 @@ impl RunUp {
 
 /// Whether the next scene may be loaded now. A load on a driver that links
 /// on the calling thread holds the output for its whole compile, so it waits
-/// until the output shows nothing: no scene playing or the window hidden. A
+/// until no `picture` is live: no scene playing, or its output hidden or
+/// minimised and not going out over Spout or NDI (D1184). A
 /// driver that compiles in the background is handed the scene and polled
 /// (`Session::begin`), which never stalls, so it may load any time
 /// (`unthrottled`, also true while a link helper is working, and when
 /// `prerender::gate_lifted`; G-15, D1095, see `prerender::may_step`).
-pub fn may_load(unthrottled: bool, output_visible: bool, scene_playing: bool) -> bool {
-    unthrottled || !output_visible || !scene_playing
+pub fn may_load(unthrottled: bool, picture: bool) -> bool {
+    unthrottled || !picture
 }
 
 /// The run-up of a scene that was just loaded: every frame drawn for one
@@ -583,19 +584,12 @@ mod tests {
 
     #[test]
     fn a_blocking_load_waits_for_an_idle_output() -> anyhow::Result<()> {
+        assert!(may_load(true, true), "a background compile never stalls");
         assert!(
-            may_load(true, true, true),
-            "a background compile never stalls"
+            !may_load(false, true),
+            "a picture that is live waits, on the output or going out from a hidden one"
         );
-        assert!(
-            !may_load(false, true, true),
-            "a visible, playing output waits"
-        );
-        assert!(
-            may_load(false, false, true),
-            "a hidden output may be stalled"
-        );
-        assert!(may_load(false, true, false), "so may one showing nothing");
+        assert!(may_load(false, false), "one nobody has may be stalled");
         Ok(())
     }
 
