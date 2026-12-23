@@ -465,21 +465,19 @@ struct Custom {
 /// What is said when `playlist` ends; `again` is when it starts the next day.
 pub(crate) fn ended_text(playlist: &str, again: Option<&str>) -> String {
     match again {
-        Some(at) => {
-            format!(
-                "\"{playlist}\" has ended. The last scene stays up until it starts again at {at}."
-            )
-        }
+        Some(at) => format!(
+            "\"{playlist}\" has ended. It starts again at {at}; the last scene stays up until then."
+        ),
         None => format!("\"{playlist}\" has ended. The last scene stays up."),
     }
 }
 
-/// What is said when a show is opened after its time.
+/// What is said when a show is opened after its time. A small window shows one
+/// line of a notice, so the time comes within it.
 pub(crate) fn finished_text(again: Option<&str>) -> String {
-    let over = "The schedule says this show already finished today.";
     match again {
-        Some(at) => format!("{over} It starts again at {at}."),
-        None => over.to_string(),
+        Some(at) => format!("Over for today. The show starts again at {at}."),
+        None => "The schedule says this show already finished today.".to_string(),
     }
 }
 
