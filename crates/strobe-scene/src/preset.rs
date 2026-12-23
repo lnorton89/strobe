@@ -205,13 +205,28 @@ pub struct Preset {
 
 /// One control's saved reaction. One that does not read is kept as it was
 /// written, so an odd entry costs that control's reaction and not the preset.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(from = "serde_json::Value")]
 pub enum SavedReaction {
     /// A reaction.
     Known(Reaction),
     /// Anything else: a hand edit, or a newer Strobe's.
     Other(serde_json::Value),
+}
+
+impl From<serde_json::Value> for SavedReaction {
+    fn from(raw: serde_json::Value) -> Self {
+        Reaction::deserialize(&raw).map_or(Self::Other(raw), Self::Known)
+    }
+}
+
+impl Serialize for SavedReaction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Known(reaction) => reaction.serialize(serializer),
+            Self::Other(raw) => raw.serialize(serializer),
+        }
+    }
 }
 
 impl Preset {

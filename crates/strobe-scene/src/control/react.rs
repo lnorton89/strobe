@@ -233,15 +233,13 @@ pub enum Rate {
 }
 
 /// What moves a control.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "on", rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Source {
     /// A part of the sound.
     Band {
         /// Which part.
         band: Band,
         /// Its hits or how loud it is.
-        #[serde(default)]
         follow: Follow,
     },
     /// Something that happens in the music.
@@ -252,13 +250,11 @@ pub enum Source {
     /// A steady movement of its own.
     Lfo {
         /// Its shape.
-        #[serde(default)]
         shape: Shape,
         /// How fast it turns over.
         rate: Rate,
         /// Whether it swings to both sides of the control's own value
         /// instead of away from it and back.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         both: bool,
     },
 }
@@ -293,23 +289,121 @@ impl Axes {
 
 /// What moves one control, and how far.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Written", into = "Written")]
 pub struct Reaction {
     /// What moves it.
-    #[serde(flatten)]
     pub source: Source,
     /// Seconds to rise, `0..=`[`MAX_ATTACK`].
-    #[serde(default)]
     pub attack: f32,
     /// Seconds to fall back, `0..=`[`MAX_RELEASE`].
-    #[serde(default)]
     pub release: f32,
     /// How far it goes at most, as a share of the control's range,
     /// `-1..=1`; below zero it goes down. For a bang a band presses, how
     /// little sound is enough.
     pub amount: f32,
     /// Which directions of an xy pad react; nothing on any other control.
-    #[serde(default, skip_serializing_if = "Axes::is_both")]
     pub axes: Axes,
+}
+
+/// Which [`Source`] a [`Written`] reaction has.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum On {
+    Band,
+    Event,
+    Lfo,
+}
+
+/// A [`Reaction`] as files hold it: one flat table, whatever its source.
+///
+/// Written out by hand because serde's own `flatten` and `tag` generate far
+/// more code for the same text, and every visitor to the website's sandbox
+/// downloads this (D1222).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct Written {
+    on: On,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    band: Option<Band>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow: Option<Follow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event: Option<Event>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<Shape>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate: Option<Rate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    both: bool,
+    #[serde(default)]
+    attack: f32,
+    #[serde(default)]
+    release: f32,
+    amount: f32,
+    #[serde(default, skip_serializing_if = "Axes::is_both")]
+    axes: Axes,
+}
+
+impl From<Reaction> for Written {
+    fn from(reaction: Reaction) -> Self {
+        let mut written = Self {
+            on: On::Band,
+            band: None,
+            follow: None,
+            event: None,
+            shape: None,
+            rate: None,
+            both: false,
+            attack: reaction.attack,
+            release: reaction.release,
+            amount: reaction.amount,
+            axes: reaction.axes,
+        };
+        match reaction.source {
+            Source::Band { band, follow } => {
+                written.band = Some(band);
+                written.follow = Some(follow);
+            }
+            Source::Event { event } => {
+                written.on = On::Event;
+                written.event = Some(event);
+            }
+            Source::Lfo { shape, rate, both } => {
+                written.on = On::Lfo;
+                written.shape = Some(shape);
+                written.rate = Some(rate);
+                written.both = both;
+            }
+        }
+        written
+    }
+}
+
+impl TryFrom<Written> for Reaction {
+    type Error = &'static str;
+
+    fn try_from(written: Written) -> Result<Self, Self::Error> {
+        let source = match written.on {
+            On::Band => Source::Band {
+                band: written.band.ok_or("a reaction on a band names no band")?,
+                follow: written.follow.unwrap_or_default(),
+            },
+            On::Event => Source::Event {
+                event: written.event.ok_or("a reaction on an event names none")?,
+            },
+            On::Lfo => Source::Lfo {
+                shape: written.shape.unwrap_or_default(),
+                rate: written.rate.ok_or("a reaction on an LFO has no rate")?,
+                both: written.both,
+            },
+        };
+        Ok(Self {
+            source,
+            attack: written.attack,
+            release: written.release,
+            amount: written.amount,
+            axes: written.axes,
+        })
+    }
 }
 
 impl Source {
