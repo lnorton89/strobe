@@ -309,8 +309,10 @@ pub enum Action {
     SetCustomTitleBar(bool),
     /// Dismiss the scene-failure banner.
     DismissFailure,
-    /// Dismiss the notice banner.
+    /// Dismiss the notice banner: a no, if it offers something.
     DismissNotice,
+    /// Take the notice banner down because its offer was taken.
+    CloseNotice,
     /// The warnings counted in the title bar were seen (U-24).
     AckWarnings,
     /// Apply these OSC settings (and save them).

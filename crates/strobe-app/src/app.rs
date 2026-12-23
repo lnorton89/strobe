@@ -9560,6 +9560,7 @@ impl Running {
                     self.decline_carry_over();
                     self.notice = None;
                 }
+                Action::CloseNotice => self.notice = None,
                 Action::CarryOver => {
                     if self.carry.copy() {
                         self.say(Tone::Info, "Copying your scenes and presets.");
