@@ -133,7 +133,7 @@ impl Report {
             ));
         }
         text.push_str(
-            " A shipped scene you edited there is not copied; it is still in that folder.",
+            " If you edited a scene that came with Strobe, your edit is still in that folder.",
         );
         text
     }
@@ -686,6 +686,12 @@ mod tests {
         assert!(
             said.contains("Copied 3 files") && said.contains("1 file already here was left"),
             "the notice says what was copied and what was skipped: {said}"
+        );
+        assert!(
+            said.ends_with(
+                "If you edited a scene that came with Strobe, your edit is still in that folder."
+            ),
+            "it does not claim an edit it has not looked for: {said}"
         );
         // A second press copies nothing more.
         let again = copy(&found, &new);
