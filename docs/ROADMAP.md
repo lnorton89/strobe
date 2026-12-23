@@ -211,6 +211,15 @@ which backend proved a claim.
   on the RX 580 (its own driver and ANGLE's three backends compile it; only Mesa falls over,
   R-24). Measured and left: a preset save is 2.7 ms on an NVMe SSD (C-17). Not measurable
   here: how long the NDI runtime takes to open a sender (M-14).
+- **The three faults that review left in the backlog, fixed (2026-12-22, D1213 to D1216).** No
+  disk can hold a frame for a preset: a save, delete or rename shows at once and its file is
+  written by a writer thread, in order, before any reload or the quit, with a failure reported
+  (C-17). No NDI runtime can hold one either: senders are opened and closed on a thread of
+  their own, the row says "Opening", and one switched off or renamed meanwhile is closed
+  unused (M-14). On Linux a statement that chains more than 2,000 operations is a load error
+  with its line, where Mesa's compiler used to end the process from 6,000 (R-24). And a
+  mistyped command line no longer logs that it was a fullscreen launch: the log says the true
+  reason there is no box, and a person at a shell gets the box (D1216).
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
   files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
   loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is
