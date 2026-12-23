@@ -176,7 +176,7 @@ which backend proved a claim.
   show behind. Driven on the RX 580 before and after. The T480 then found that a freeze with a
   scene in the preview skipped the live scene: #432 brings the live one back and leaves the preview
   closed, and a scene given up on ANGLE no longer holds the show. The T480 confirms both
-  (c27b291a, `hardware/T480.md`); up to 0.3 s is left on ANGLE at a load (G-15).
+  (c27b291a, `hardware/T480.md`); the 0.3 s it left on ANGLE at a load is closed by #434.
 - **The T480 before v0.7.0 (2026-12-22, 67b4886b).** Ninety minutes over our 29 scenes at 2560x1440
   held 57.5 to 57.8 fps with every cue within 0.03 s and no error; a first start on an empty folder and one on
   v0.6.0's files were clean (`hardware/T480.md`).
@@ -199,8 +199,13 @@ which backend proved a claim.
   its anchor; the audio delay is as long as set; a device that fails as soon as it opens is
   said to, and a lost one is named; a tapped tempo is not a new song (D1201).
   show behind. Closing a playlist that compiles no longer stops the show there either, a feed or a headset
-  counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after. On the T480 a
-  playlist replaced while it compiles still leaves two gaps on ANGLE, 177 and 109 ms (G-15); the rest is owed there.
+  counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after. The rest is
+  owed on the T480.
+- **New scenes behind a show, and a freeze with several (2026-12-23, D1210, D1211, #434).** G-15, R-25: a
+  scene new to ANGLE is left alone long enough before its first draw, scenes somebody asks for are read on a
+  worker, and a freeze with several scenes at the graphics card costs none of them its cue. The T480 confirms it on a busy
+  computer: no gap over 100 ms on ANGLE or native, worst 63.1 ms (`hardware/T480.md`). A playlist of ten new
+  scenes takes 26.9 s to its first cue there, with the show running on.
 - **The release review's suspicions about what draws, each settled (2026-12-22, D1207 to D1209).**
   A Shadertoy re-import no longer takes a folder a person named for the earlier import, so a
   hand-made copy is never offered for replacing or replaced. `#include` opens again on a volume

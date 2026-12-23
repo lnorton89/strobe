@@ -1402,10 +1402,14 @@ here.
   aside the second time and the live one played on. A simulated freeze that ends in a restart failed at
   67b4886b and passes at c27b291a (#432): the live scene back, no preview
   (`hardware/T480.md`).
-- [ ] On the T480, ANGLE-D3D11 with `STROBE_NEW_SHADERS=1`, no gap over 100 ms while
-  scenes are gone past quickly (D1183). At c27b291a by preview there is none over
-  50 ms (worst 41.0). By load one of 300 ms is left, and a playlist replaced
-  while it compiles leaves two, 177 and 109 ms (G-15).
+- [x] On the T480, ANGLE-D3D11 with `STROBE_NEW_SHADERS=1`, no gap over 100 ms while
+  scenes are gone past quickly (D1183). At c27b291a by preview there was none over
+  50 ms (worst 41.0), but one of 300 ms by load, and two, 177 and 109 ms, with a playlist.
+  With #434 (D1210, D1211, f2d61dc1, 2026-12-23) none is over 100 ms: ten loads worst 63.1 ms,
+  a playlist of ten opened behind a scene 44.6 ms, also with a slow disk, on a busy computer
+  (`hardware/T480.md`).
+- [x] A freeze with several scenes at the graphics card (R-25, D1210, 00b8ac95,
+  2026-12-23): on the T480 none is skipped, no cue is lost and the live scene comes back.
 - [x] Ninety minutes over our 29 scenes, native, fullscreen at 2560x1440 (67b4886b,
   2026-12-22): on the T480 57.5 to 57.8 fps, 270 cue starts within 0.03 s, no error
   and no steady climb in memory (`hardware/T480.md`).
