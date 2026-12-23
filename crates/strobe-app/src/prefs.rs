@@ -1177,7 +1177,7 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
 
 /// Removes the temporary files a Strobe that was killed in the middle of a
 /// save left beside `path` (`ui.toml.<pid>.tmp`), on the writer's thread at
-/// start-up. Only ones older than [`STALE_AFTER`] go: a younger one may be
+/// start-up. Only ones older than ten minutes go: a younger one may be
 /// another Strobe's save, a few milliseconds from its rename.
 fn remove_stale_temporaries(path: &Path) {
     /// How old a temporary file is before nobody can still be writing it.
