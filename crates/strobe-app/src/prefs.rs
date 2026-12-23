@@ -1088,6 +1088,7 @@ impl Saver {
         let spawned = std::thread::Builder::new()
             .name("strobe-prefs".to_string())
             .spawn(move || {
+                remove_stale_temporaries(&path);
                 // Several queued saves collapse into the newest.
                 while let Ok(mut text) = rx.recv() {
                     while let Ok(newer) = rx.try_recv() {
@@ -1172,6 +1173,45 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&temporary);
         format!("replacing {}: {e}", path.display())
     })
+}
+
+/// Removes the temporary files a Strobe that was killed in the middle of a
+/// save left beside `path` (`ui.toml.<pid>.tmp`), on the writer's thread at
+/// start-up. Only ones older than [`STALE_AFTER`] go: a younger one may be
+/// another Strobe's save, a few milliseconds from its rename.
+fn remove_stale_temporaries(path: &Path) {
+    /// How old a temporary file is before nobody can still be writing it.
+    const STALE_AFTER: Duration = Duration::from_secs(600);
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        let Some(pid) = file
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+        else {
+            continue;
+        };
+        let stale = pid.parse::<u32>().is_ok()
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.elapsed().ok())
+                .is_some_and(|age| age >= STALE_AFTER);
+        if stale && std::fs::remove_file(entry.path()).is_ok() {
+            log::info!(
+                "removed {}, left by a save that never finished",
+                entry.path().display()
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1777,5 +1817,33 @@ width = 0.0
         }
         assert!(writes >= 3, "a long drag must still be saved: {writes}");
         assert!(writes <= 5, "but not on every frame: {writes}");
+    }
+
+    #[test]
+    fn a_save_that_never_finished_is_cleared_away_and_a_fresh_one_is_left() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-prefs-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(FILE);
+        let old = dir.join(format!("{FILE}.4242.tmp"));
+        let fresh = dir.join(format!("{FILE}.4343.tmp"));
+        let other = dir.join(format!("{FILE}.bak"));
+        for file in [&old, &fresh, &other] {
+            std::fs::write(file, "x")?;
+        }
+        let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)?
+            .set_modified(an_hour_ago)?;
+        remove_stale_temporaries(&path);
+        let left = (old.exists(), fresh.exists(), other.exists());
+        std::fs::remove_dir_all(&dir)?;
+        assert_eq!(
+            left,
+            (false, true, true),
+            "the old temporary file goes; a fresh one and the backup stay"
+        );
+        Ok(())
     }
 }
