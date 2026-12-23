@@ -778,7 +778,7 @@ const MAP_HINT: &str = "Move a fader or press a pad next to bind it to this cont
 
 /// What a row's menu needs to know about its control's reaction.
 #[derive(Clone, Copy)]
-struct Reacts {
+pub(super) struct Reacts {
     index: usize,
     /// What it reacts to now.
     now: Option<Reaction>,
@@ -787,7 +787,7 @@ struct Reacts {
 }
 
 impl Reacts {
-    fn of(bank: &ControlBank, index: usize) -> Self {
+    pub(super) fn of(bank: &ControlBank, index: usize) -> Self {
         Self {
             index,
             now: bank.reaction(index).copied(),
@@ -797,7 +797,7 @@ impl Reacts {
 
     /// The row's mark: what it reacts to, then how many mappings drive it
     /// too, or the mappings alone.
-    fn mark(&self, marks: &[Mark]) -> Option<String> {
+    pub(super) fn mark(&self, marks: &[Mark]) -> Option<String> {
         let Some(reaction) = &self.now else {
             return mark_text(marks);
         };
@@ -808,8 +808,8 @@ impl Reacts {
         })
     }
 
-    /// The menu's lines (D1224).
-    fn items(&self, ui: &mut Ui, response: &Response, extras: &mut Extras<'_>) {
+    /// The menu's lines (D1224), for a row or a macro card.
+    pub(super) fn items(&self, ui: &mut Ui, response: &Response, react: &mut Option<Ask>) {
         let words = if self.now.is_some() {
             "Change what it reacts to"
         } else {
@@ -824,14 +824,14 @@ impl Reacts {
             )
         };
         if item.clicked() {
-            extras.react = Some(Ask::Open {
+            *react = Some(Ask::Open {
                 index: self.index,
                 by_key: widgets::menu_by_key(response),
             });
             ui.close();
         }
         if self.now.is_some() && widgets::menu_item(ui, None, "Stop reacting", true).clicked() {
-            extras.react = Some(Ask::Stop(self.index));
+            *react = Some(Ask::Stop(self.index));
             ui.close();
         }
     }
@@ -917,7 +917,7 @@ fn pin_menu(
         return;
     };
     widgets::context_menu_over(response, response.interact_rect, |ui| {
-        reacts.items(ui, response, pins);
+        reacts.items(ui, response, &mut pins.react);
         pin_items(ui, def, pins);
     });
 }
@@ -1074,7 +1074,7 @@ fn row_menu(
             ui.close();
         }
         if let Some(pins) = pins.as_deref_mut() {
-            reacts.items(ui, response, pins);
+            reacts.items(ui, response, &mut pins.react);
             pin_items(ui, def, pins);
         }
     });

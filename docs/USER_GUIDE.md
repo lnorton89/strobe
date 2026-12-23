@@ -256,7 +256,8 @@ until you change it, it follows Windows' *Show animations in Windows*.
 
 ### Making a control react
 
-Right-click any control and choose **React to the music**. It starts moving
+Right-click any control, on its row or on its card along the bottom, and
+choose **React to the music**. It starts moving
 with the bass at once, and its settings open under the row:
 
 - **React to**: a *Band* of the sound (all of it, bass, mid, mid-high, high),

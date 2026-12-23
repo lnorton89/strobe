@@ -341,15 +341,10 @@ pub fn show(
             // The folder's full path, so two libraries' folders of one name
             // keep their own (D820); its name where the path is not UTF-8,
             // and the title for a scene from outside the library.
-            let scene_key = model
-                .staged_controls
-                .as_ref()
-                .map(|staged| staged.index)
-                .or(model.playing)
-                .and_then(|i| model.library.entries.get(i))
-                .map_or(model.scene_title, |e| {
-                    e.dir.to_str().unwrap_or(e.name.as_str())
-                });
+            let scene_key = match model.staged_controls.as_ref() {
+                Some(staged) => scene_key(model, Some(staged.index)),
+                None => live_scene_key(model),
+            };
             let ui_state = &mut *model.ui;
             let meta = model.meta.as_deref_mut();
             if staged_on {
@@ -442,6 +437,19 @@ pub fn show(
             actions.push(Action::PinMacro { name, meta, pin });
         }
     }
+}
+
+/// The key the live scene's Undo and folded groups are kept under.
+pub fn live_scene_key<'a>(model: &Model<'a>) -> &'a str {
+    scene_key(model, model.playing)
+}
+
+fn scene_key<'a>(model: &Model<'a>, index: Option<usize>) -> &'a str {
+    index
+        .and_then(|i| model.library.entries.get(i))
+        .map_or(model.scene_title, |e| {
+            e.dir.to_str().unwrap_or(e.name.as_str())
+        })
 }
 
 /// Arms learn for the control a row's menu chose: the scene's, else the
@@ -1367,6 +1375,12 @@ fn scene_section(
         section
     };
     card(ui, theme, |ui| {
+        if asked_for(state, pins)
+            && let Some(open) = pins.editing
+            && section.indices().any(|index| index == open)
+        {
+            state.set_collapsed(&section.collapse_key, false);
+        }
         let collapsed = state.is_collapsed(&section.collapse_key);
         match group_header(
             ui,
@@ -1402,6 +1416,12 @@ fn scene_section(
             );
         }
     });
+}
+
+/// Whether the editor `pins` have open was just asked for and is not drawn
+/// yet: asked for on a macro card, its row may be in a folded group (D1225).
+fn asked_for(state: &super::state::UiState, pins: &controls::Extras<'_>) -> bool {
+    pins.editing.is_some() && state.reacting.is_some_and(|editing| editing.is_fresh())
 }
 
 /// A section's card (D820): a filled surface a step above the panel
@@ -1619,6 +1639,9 @@ fn meta_section(
     // The collapse key keeps its old name, so a layout saved before the
     // section was renamed keeps it folded or open.
     const NAME: &str = "Output (meta)";
+    if asked_for(state, pins) {
+        state.set_collapsed(NAME, false);
+    }
     let collapsed = state.is_collapsed(NAME);
     ui.add_space(SPACE_SM);
     ui.horizontal(|ui| {

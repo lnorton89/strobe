@@ -729,9 +729,22 @@ pub fn context_menu_over(response: &Response, area: Rect, add: impl FnOnce(&mut 
     menu_on(response, area, on, add);
 }
 
+/// The widest a menu is, in points: M3's. Its lines take all the width they
+/// are offered, which was 600 and covered the controls being set (D1225).
+const MENU_WIDTH: f32 = 280.0;
+
+/// `add` in a menu no wider than [`MENU_WIDTH`].
+fn narrow(add: impl FnOnce(&mut Ui)) -> impl FnOnce(&mut Ui) {
+    |ui| {
+        ui.set_max_width(MENU_WIDTH);
+        add(ui);
+    }
+}
+
 /// The menu of `response`, whose keyboard stops are in `area`; `on` says a
 /// right click was on one of them.
 fn menu_on(response: &Response, area: Rect, on: bool, add: impl FnOnce(&mut Ui)) {
+    let add = narrow(add);
     let ctx = &response.ctx;
     let id = egui::Popup::default_response_id(response);
     // Where the keyboard was when a key opened the menu, to give it back.
@@ -811,7 +824,7 @@ pub fn menu_by_key(response: &Response) -> bool {
 /// show: the one the button toggles it and those it is open (D800).
 pub fn button_menu(button: &Response, add: impl FnOnce(&mut Ui)) {
     if button.clicked() || popup_open(button) {
-        egui::Popup::menu(button).show(add);
+        egui::Popup::menu(button).show(narrow(add));
     }
 }
 

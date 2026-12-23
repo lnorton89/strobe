@@ -54,7 +54,8 @@ pub struct Editing {
     /// at the same index is not it.
     bank: usize,
     index: usize,
-    /// Opened this frame or not drawn yet: it scrolls into sight.
+    /// Opened this frame or not drawn yet: it scrolls into sight, and a
+    /// folded group it is in opens.
     fresh: bool,
     /// Its first choice takes the keyboard when it is drawn.
     by_key: bool,
@@ -67,6 +68,11 @@ impl Editing {
         let bank = bank?;
         (editing.bank == identity(bank) && bank.reaction(editing.index).is_some())
             .then_some(editing.index)
+    }
+
+    /// Whether it waits to be drawn for the first time.
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
     }
 }
 

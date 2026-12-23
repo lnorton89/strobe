@@ -7525,6 +7525,97 @@ fn a_right_click_makes_a_control_react_and_one_click_takes_it_off() -> Result<()
 }
 
 #[test]
+fn a_menu_is_no_wider_than_its_words_need() -> Result<()> {
+    // It was 600 points and lay across the controls (D1225).
+    let mut window = Drive::new();
+    window.right_click("Speed")?;
+    let drawn = window.drawn()?;
+    let tree = drawn
+        .tree
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no tree"))?;
+    let widths: Vec<f64> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::accesskit::Role::MenuItem)
+        .filter_map(|(_, node)| node.bounds().map(|bounds| bounds.width()))
+        .collect();
+    assert!(widths.len() >= 3, "the menu's lines: {widths:?}");
+    assert!(widths.iter().all(|width| *width <= 280.0), "{widths:?}");
+    Ok(())
+}
+
+/// The middle of the bottom card called `line`, a little under its name,
+/// where its bar is.
+fn on_card(window: &Drive, line: &str) -> Result<egui::Pos2> {
+    texts(&window.drawn()?)
+        .into_iter()
+        .find(|(_, text, rect)| text == line && rect.top() > 850.0)
+        .map(|(_, _, rect)| rect.center() + egui::vec2(0.0, 24.0))
+        .ok_or_else(|| anyhow::anyhow!("no card reads {line:?}"))
+}
+
+#[test]
+fn a_right_click_on_a_bottom_card_makes_its_control_react_too() -> Result<()> {
+    // Found by hand (D1225): the largest sliders in the window, pinned or
+    // not, had no such line in their menu.
+    for mapped in [false, true] {
+        let mut window = Drive::new();
+        window.scenario.mapped = mapped;
+        window.scenario.panes = &[Pane::Inspector, Pane::Browser];
+        assert_eq!(window.drawn()?.main, Some(Pane::Browser), "in the library");
+        let card = on_card(&window, "Speed")?;
+        window.then(right_click_at(card));
+        assert!(window.has("Reset to the default")?, "the card's menu");
+        assert_eq!(window.has("Unpin")?, mapped, "a macro's lines with a macro");
+        window.click("React to the music")?;
+        let drawn = window.drawn()?;
+        let names: Vec<&str> = drawn.reactions.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["speed"], "mapped {mapped}: the card's control");
+        assert_eq!(drawn.main, Some(Pane::Controls), "its settings are there");
+        assert!(window.has("Attack")?, "and open under the row");
+        let card = on_card(&window, "Speed")?;
+        window.then(right_click_at(card));
+        window.click("Stop reacting")?;
+        assert!(window.drawn()?.reactions.is_empty(), "stopped from there");
+        window.click("All controls")?;
+        window.click("Undo")?;
+        assert_eq!(window.drawn()?.reactions.len(), 1, "and Undo has it");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_card_opens_the_folded_group_its_controls_settings_are_in() -> Result<()> {
+    let mut window = Drive::new();
+    let row = |window: &Drive| -> Result<Option<egui::Pos2>> {
+        Ok(texts(&window.drawn()?)
+            .into_iter()
+            .find(|(_, text, rect)| text == "Speed" && rect.bottom() < 850.0)
+            .map(|(_, _, rect)| rect.center()))
+    };
+    let at = row(&window)?.ok_or_else(|| anyhow::anyhow!("no Speed row"))?;
+    // The group's title is the nearest line above its first row.
+    let header = texts(&window.drawn()?)
+        .into_iter()
+        .filter(|(_, _, rect)| rect.bottom() < at.y - 8.0 && (rect.left() - at.x).abs() < 120.0)
+        .max_by(|(_, _, a), (_, _, b)| a.bottom().total_cmp(&b.bottom()))
+        .map(|(_, _, rect)| rect.center())
+        .ok_or_else(|| anyhow::anyhow!("no title over Speed"))?;
+    window.then(click_at(header));
+    assert!(row(&window)?.is_none(), "the group is folded");
+    let card = on_card(&window, "Speed")?;
+    window.then(right_click_at(card));
+    window.click("React to the music")?;
+    assert!(row(&window)?.is_some(), "it opened again");
+    assert!(window.has("Attack")?, "with the settings in it");
+    // Folding it while they are open is the operator's say.
+    window.then(click_at(header));
+    assert!(row(&window)?.is_none(), "it folds, and stays so");
+    Ok(())
+}
+
+#[test]
 fn every_kind_of_control_can_be_told_to_react_from_its_row() -> Result<()> {
     for (line, name) in [
         ("Warp", "warp"),
@@ -7686,5 +7777,13 @@ fn the_reaction_pictures_when_asked() -> Result<()> {
             &dir.join(format!("react-editor-{line}.png")),
         )?;
     }
+    let mut window = Drive::new();
+    let card = on_card(&window, "Speed")?;
+    window.then(right_click_at(card));
+    shoot(
+        &mut window.drawn()?,
+        Drive::SIZE,
+        &dir.join("react-menu-card.png"),
+    )?;
     Ok(())
 }
