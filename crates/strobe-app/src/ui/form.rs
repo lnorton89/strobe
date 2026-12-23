@@ -586,8 +586,16 @@ pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool, name: &str) -> Respon
 
 /// A single-line text field `width` wide: outlined, with room inside, and
 /// a placeholder fainter than any value so an empty field never reads as a
-/// filled one (UI review S3).
-pub fn field(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str, width: f32) -> Response {
+/// filled one (UI review S3). `name` is what a screen reader calls it: the
+/// placeholder is an example or an instruction, and is no name.
+pub fn field(
+    ui: &mut Ui,
+    theme: &Palette,
+    name: &str,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+) -> Response {
     /// How much of its strength an empty, unfocused field is drawn at: the
     /// M3 placeholder is as bright as a label, so an example path read as a
     /// chosen value beside a disabled Open or Add button.
@@ -610,6 +618,7 @@ pub fn field(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str, width:
         ),
     );
     ui.set_opacity(before);
+    widgets::name_text_box(ui, edit_id, name);
     response
 }
 

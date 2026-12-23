@@ -176,6 +176,7 @@ fn open_row(
             let edit = form::field(
                 ui,
                 theme,
+                "Playlist file",
                 &mut model.playlist.ui.path,
                 "Path to a .toml playlist",
                 width,
@@ -544,7 +545,7 @@ fn cue_card(
             } else {
                 hint(Field::Duration, "3m, 32 bars")
             };
-            let length = form::field(ui, theme, &mut draft.length, placeholder, 120.0);
+            let length = form::field(ui, theme, "Length", &mut draft.length, placeholder, 120.0);
             let enter = length.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if set || enter {
                 let text = draft.length.trim();
@@ -607,7 +608,14 @@ fn cue_card(
                     Err(why) => problem = Some(why),
                 }
             }
-            form::field(ui, theme, &mut draft.transition_length, "4s", 70.0);
+            form::field(
+                ui,
+                theme,
+                "Transition length",
+                &mut draft.transition_length,
+                "4s",
+                70.0,
+            );
             // A list, not four buttons in a row: the row widened the
             // card past the pane and cut off Set (U-09).
             let options = TransitionChoice::ALL.map(|choice| (Some(choice), choice.label()));
@@ -654,7 +662,7 @@ fn cue_card(
                 }
             }
             let placeholder = hint(Field::Preset, "the scene's own start");
-            form::field(ui, theme, &mut draft.preset, placeholder, 160.0);
+            form::field(ui, theme, "Preset", &mut draft.preset, placeholder, 160.0);
         });
         let media_row = Row::new("Media")
             .description(&media_line)
@@ -680,7 +688,7 @@ fn cue_card(
                 }
             }
             let placeholder = hint(Field::Media, "the scene's own");
-            form::field(ui, theme, &mut draft.media, placeholder, 160.0);
+            form::field(ui, theme, "Media", &mut draft.media, placeholder, 160.0);
         });
         // The cue's note, as the playlist file wrote it (P-15). It belongs
         // to this cue only, so a multi-selection shows none.
@@ -725,6 +733,7 @@ fn cue_card(
                 form::field(
                     ui,
                     theme,
+                    "Shader to import",
                     &mut draft.shadertoy,
                     "Shadertoy URL or id",
                     width,
@@ -1105,7 +1114,7 @@ fn generate_form(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &
         for (title, text, description, hint) in fields {
             rows.row(Row::new(title).description(description), |ui| {
                 let width = ui.available_size_before_wrap().x;
-                changed |= form::field(ui, theme, text, hint, width).changed();
+                changed |= form::field(ui, theme, title, text, hint, width).changed();
             });
         }
         rows.wide_row(
@@ -1130,8 +1139,15 @@ fn generate_form(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &
             rows.row(
                 Row::new("Transition length").description("How long each transition takes."),
                 |ui| {
-                    changed |=
-                        form::field(ui, theme, &mut form.transition_length, "0:04", 80.0).changed();
+                    changed |= form::field(
+                        ui,
+                        theme,
+                        "Transition length",
+                        &mut form.transition_length,
+                        "0:04",
+                        80.0,
+                    )
+                    .changed();
                 },
             );
         }

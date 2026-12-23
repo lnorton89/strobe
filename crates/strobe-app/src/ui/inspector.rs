@@ -524,6 +524,7 @@ fn media_row(
         let field = form::field(
             ui,
             theme,
+            "Media path",
             text,
             "A picture, or a folder of pictures",
             (ui.available_width() - 120.0).max(80.0),
@@ -921,7 +922,7 @@ fn review(
                     .on_hover_text("How much the picture moves with it, against the strongest");
                 if edit.keep {
                     // Renamable while kept (D246); checked when applied.
-                    form::field(ui, theme, &mut edit.name, "", 130.0)
+                    form::field(ui, theme, "Control name", &mut edit.name, "", 130.0)
                     .on_hover_text(format!(
                         "The control's name in the copy (proposed: {}). Letters, digits and _.",
                         kept.name
@@ -1156,6 +1157,7 @@ fn groups(
             let field = form::field(
                 ui,
                 theme,
+                "Filter controls",
                 &mut state.control_filter,
                 "Filter controls",
                 width,
