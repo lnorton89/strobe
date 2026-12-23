@@ -253,6 +253,7 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Internal
 
+- the release notes' cover counts people and leaves bots out ([`d9432b3`](https://github.com/lnorton89/strobe/commit/d9432b36302fde12697c42708f9f543e62d15853))
 - version 0.7.0 ([`8a087f1`](https://github.com/lnorton89/strobe/commit/8a087f1949dadfd41bf4b57e6df49f472be95e0a))
 - a job GitHub never gave a runner is run again, macOS runs only for what it covers, and PSScriptAnalyzer's download is retried (D1162) (#387) ([`2b79f71`](https://github.com/lnorton89/strobe/commit/2b79f719a7352cc7ce6e7dda40590d033add6a46))
 - a pull request that can break the site or a compiled-in document runs the job that says so, and a resumed release replaces the hashes in its notes (D1148) (#379) ([`7276446`](https://github.com/lnorton89/strobe/commit/727644615d6bd583c942e1ab2af4d74f2dd26088))
