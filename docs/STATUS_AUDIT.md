@@ -1397,6 +1397,10 @@ here.
   2026-12-22): on the RX 580, a receiver on the same PC got the output's size at 58
   to 59 frames a second for 92 s, every sampled picture different
   (`hardware/AMD.md`). A receiver on another computer was not tried.
+- [ ] On the T480 (D1182, D1183): a real hang in the browser's preview, twice, with
+  the live scene playing on and never set aside; and on ANGLE-D3D11 with
+  `STROBE_NEW_SHADERS=1`, no gap over 100 ms while scenes are gone past quickly, by
+  load and by preview. Injected losses and the same requests pass on the RX 580.
 - [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
   native, output hidden and shown, the first loss names both scenes and sets
   nobody aside, the second sets aside the one that hangs, and its healthy

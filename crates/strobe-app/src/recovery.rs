@@ -1097,6 +1097,12 @@ impl Preparing {
         self.under_way.iter().any(|(j, s)| *j == job && s == scene)
     }
 
+    /// Whether `job` has a preparation under way.
+    #[must_use]
+    pub fn works_on(&self, job: Job) -> bool {
+        self.under_way.iter().any(|(j, _)| *j == job)
+    }
+
     /// Whether any preparation is under way or still a suspect: the next one
     /// waits for this to clear when preparing goes one scene at a time.
     #[must_use]
@@ -1258,9 +1264,19 @@ impl Preparing {
 
     /// The suspect's name when it differs from what the session context
     /// last got, so the context is written when it changes and not every
-    /// frame: `Some(None)` clears it.
-    pub fn publish(&mut self, frame: u64, now: Instant) -> Option<Option<String>> {
-        let current = self.suspect(frame, now).map(|(_, scene)| scene);
+    /// frame: `Some(None)` clears it. With no suspect it is `previewed`, a scene
+    /// the preview has only begun to draw: a loop that freezes then stands on
+    /// it sooner than on the scene playing (D1182).
+    pub fn publish(
+        &mut self,
+        frame: u64,
+        now: Instant,
+        previewed: Option<&str>,
+    ) -> Option<Option<String>> {
+        let current = self
+            .suspect(frame, now)
+            .map(|(_, scene)| scene)
+            .or(previewed);
         if current == self.published.as_deref() {
             return None;
         }
@@ -2148,21 +2164,83 @@ mod tests {
     }
 
     #[test]
+    fn a_loss_while_a_preview_is_drawn_never_sets_the_live_scene_aside() {
+        let mut culprits = Culprits::default();
+        // Twice the same preview hangs, and the live scene plays on between.
+        assert_eq!(
+            culprits.lost_on_air(&output(&[("live", 40.0), ("previewed", 0.2)]), None),
+            OnAirBlame::Several(vec!["live".to_string(), "previewed".to_string()]),
+            "it could be either"
+        );
+        plays_through(&mut culprits, "live", 60.0);
+        assert_eq!(
+            culprits.lost_on_air(&output(&[("live", 61.0), ("previewed", 0.2)]), None),
+            OnAirBlame::SetAside("previewed".to_string()),
+            "the one that never got past it"
+        );
+        assert!(!culprits.quarantined("live"), "the live scene plays on");
+    }
+
+    #[test]
+    fn a_job_that_gives_way_to_the_show_is_no_suspect_and_holds_nothing_up() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Thumbnail, "slow");
+        assert!(preparing.works_on(Job::Thumbnail), "under way");
+        assert!(
+            preparing.busy_besides(Job::Playlist),
+            "a playlist prepared one scene at a time waits for it"
+        );
+        preparing.end_job(Job::Thumbnail, 10, base);
+        assert!(
+            !preparing.busy_besides(Job::Playlist) && !preparing.works_on(Job::Thumbnail),
+            "not once it has given way"
+        );
+        assert_eq!(
+            preparing.suspects(10 + IN_FLIGHT_FRAMES + 1, base).len(),
+            0,
+            "nor is it blamed for what the show meets later"
+        );
+        preparing.begin(Job::Thumbnail, "slow");
+        assert!(preparing.works_on(Job::Thumbnail), "it goes on after");
+    }
+
+    #[test]
+    fn a_freeze_while_a_preview_is_new_names_it_and_not_the_live_scene() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        assert_eq!(
+            preparing.publish(0, base, Some("previewed")),
+            Some(Some("previewed".to_string())),
+            "what the watchdog's restart will skip"
+        );
+        assert_eq!(preparing.publish(1, base, Some("previewed")), None, "once");
+        preparing.begin(Job::Load, "loading");
+        assert_eq!(
+            preparing.publish(2, base, Some("previewed")),
+            Some(Some("loading".to_string())),
+            "a scene being prepared comes first"
+        );
+        preparing.clear();
+        assert_eq!(preparing.publish(3, base, None), Some(None), "neither");
+    }
+
+    #[test]
     fn the_context_fact_is_written_on_change_only() {
         let base = Instant::now();
         let mut preparing = Preparing::default();
-        assert_eq!(preparing.publish(0, base), None, "nothing, nothing");
+        assert_eq!(preparing.publish(0, base, None), None, "nothing, nothing");
         preparing.begin(Job::Prerender, "glow");
         assert_eq!(
-            preparing.publish(0, base),
+            preparing.publish(0, base, None),
             Some(Some("glow".to_string())),
             "set"
         );
-        assert_eq!(preparing.publish(1, base), None, "unchanged");
+        assert_eq!(preparing.publish(1, base, None), None, "unchanged");
         preparing.end(Job::Prerender, "glow", 1, base);
-        assert_eq!(preparing.publish(2, base), None, "still in flight");
+        assert_eq!(preparing.publish(2, base, None), None, "still in flight");
         assert_eq!(
-            preparing.publish(1 + IN_FLIGHT_FRAMES + 1, base),
+            preparing.publish(1 + IN_FLIGHT_FRAMES + 1, base, None),
             Some(None),
             "cleared once the work is surely done"
         );
