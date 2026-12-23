@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_BRANCH, REPO_URL } from "@/lib/site";
@@ -100,6 +101,11 @@ export function stripLeadingHeading(markdown: string): string {
 export async function readRepoDoc(name: RepoDocName): Promise<string> {
   const raw = await readFile(path.join(REPO_ROOT, name), "utf8");
   return rewriteRepoLinks(stripLeadingHeading(raw), name);
+}
+
+/** Whether the repository has a decision by this number (`D1219`). */
+export function hasDecision(id: string): boolean {
+  return /^D\d+$/.test(id) && existsSync(path.join(REPO_ROOT, "docs/decisions", `${id}.md`));
 }
 
 /**

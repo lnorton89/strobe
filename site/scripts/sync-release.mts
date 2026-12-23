@@ -70,10 +70,31 @@ function scenesAt(tag: string): string[] | undefined {
   }
 }
 
+/**
+ * The decisions the release was built with, by number (`D1219`): what the
+ * roadmap page's list names when it promises no scene (D1226). Undefined
+ * without the tag, as for the scenes, which has warned already.
+ */
+function decisionsAt(tag: string): string[] | undefined {
+  try {
+    const listing = execFileSync(
+      "git",
+      ["ls-tree", "--name-only", "--full-tree", `refs/tags/${tag}`, "docs/decisions/"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    );
+    return listing
+      .split(/\r?\n/)
+      .flatMap((line) => /^docs\/decisions\/(D\d+)\.md$/.exec(line)?.[1] ?? []);
+  } catch {
+    return undefined;
+  }
+}
+
 const scenes = found && scenesAt(found.payload.tag_name);
+const decisions = found && decisionsAt(found.payload.tag_name);
 
 mkdirSync(path.dirname(RELEASE_FILE), { recursive: true });
-writeFileSync(RELEASE_FILE, `${JSON.stringify(found ? { ...found, scenes } : { source: "none" }, null, 2)}\n`);
+writeFileSync(RELEASE_FILE, `${JSON.stringify(found ? { ...found, scenes, decisions } : { source: "none" }, null, 2)}\n`);
 console.log(
   found
     ? `sync-release: ${found.payload.tag_name}, from ${found.source}`

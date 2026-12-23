@@ -29,16 +29,23 @@ export function buildRelease(): Release {
 }
 
 /**
- * The release this build compared the checkout with, and the scenes in it.
- * Undefined when the build could not tell (no tag in the checkout).
+ * The release this build compared the checkout with, the scenes in it and the
+ * decisions it was built with. Undefined when the build could not tell (no tag
+ * in the checkout).
  */
-export function releasedScenes(): { tag: string; slugs: ReadonlySet<string> } | undefined {
+export function releasedScenes():
+  | { tag: string; slugs: ReadonlySet<string>; decisions: ReadonlySet<string> }
+  | undefined {
   const { tag } = buildRelease();
   if (!tag) return undefined;
   try {
-    const { scenes } = JSON.parse(readFileSync(RELEASE_FILE, "utf8")) as { scenes?: unknown };
-    if (!Array.isArray(scenes)) return undefined;
-    return { tag, slugs: new Set(scenes.filter((slug) => typeof slug === "string")) };
+    const { scenes, decisions } = JSON.parse(readFileSync(RELEASE_FILE, "utf8")) as {
+      scenes?: unknown;
+      decisions?: unknown;
+    };
+    if (!Array.isArray(scenes) || !Array.isArray(decisions)) return undefined;
+    const names = (from: unknown[]) => new Set(from.filter((name) => typeof name === "string"));
+    return { tag, slugs: names(scenes), decisions: names(decisions) };
   } catch {
     return undefined;
   }

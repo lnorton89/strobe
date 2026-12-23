@@ -260,9 +260,10 @@ In this order:
 7. Once master has something the release does not, write the website's "In
    the next release" list: the headings under `<!-- @next-release -->` in
    `site/src/app/roadmap/content.md`, by hand, and under
-   `<!-- @next-release-until -->` the folder name of a scene they promise.
+   `<!-- @next-release-until -->` the folder name of a scene they promise, or
+   the number of a decision behind them (`D1219`) when there is no new scene.
    The site built for this release leaves the old list out by itself, since
-   the release ships the scene it names (D1196).
+   the release ships what it names (D1196, D1226).
 
    **If the run goes red with nothing wrong.** The release workflow runs
    all of CI on the tagged commit (`CI on the tagged commit`), the macOS job

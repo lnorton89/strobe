@@ -17,7 +17,7 @@ import { nextListTag } from "@/lib/release";
 import { releasedScenes } from "@/lib/release-build";
 import { readScenes } from "@/lib/scenes";
 import { readPageContent } from "@/lib/page-content";
-import { linkRepoFile, readRepoDoc, splitRoadmap } from "@/lib/repo-docs";
+import { hasDecision, linkRepoFile, readRepoDoc, splitRoadmap } from "@/lib/repo-docs";
 
 export const metadata: Metadata = pageMetadata("/roadmap/", {
   title: "Roadmap",
@@ -45,14 +45,17 @@ export default async function RoadmapPage() {
   const next = content.items("next-release");
   /*
    * The list is written by hand, so it says which release it is ahead of by
-   * naming a scene it promises: once a release ships that scene, a build
+   * naming a scene it promises, or the decision behind a feature with no
+   * scene (D1226): once a release ships that, a build
    * leaves the list out instead of calling the download's own features
-   * "not in the download yet" (D1196). A name that is no scene would keep
+   * "not in the download yet" (D1196). A name that is neither would keep
    * the list up for good, so it fails the build.
    */
   const until = content.block("next-release-until").trim();
-  if (!(await readScenes()).some((scene) => scene.slug === until)) {
-    throw new Error(`roadmap/content.md: @next-release-until names ${until}, which is not a scene in scenes/`);
+  if (!hasDecision(until) && !(await readScenes()).some((scene) => scene.slug === until)) {
+    throw new Error(
+      `roadmap/content.md: @next-release-until names ${until}, which is neither a scene in scenes/ nor a decision`,
+    );
   }
   const ahead = nextListTag(until, releasedScenes());
 
