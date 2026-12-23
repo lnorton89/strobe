@@ -384,7 +384,7 @@ pub fn bar(
                 .margin(egui::Margin::symmetric(4, 0))
                 .desired_width(field.width()),
         );
-        super::widgets::name_text_box(ui, edit.id, spec.label);
+        super::widgets::name_control(ui, edit.id, spec.label);
         if edit.lost_focus() {
             let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
             if !cancelled

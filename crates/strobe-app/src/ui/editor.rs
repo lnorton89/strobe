@@ -311,7 +311,7 @@ pub fn show(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mut V
                 .lock_focus(true)
                 .layouter(&mut layouter)
                 .show(ui);
-            widgets::name_text_box(ui, output.response.id, &tab.file);
+            widgets::name_control(ui, output.response.id, &tab.file);
             if output.response.changed() && tab.file == editor::SCENE_JSON {
                 // The refusal was about the text before this edit.
                 *invalid = None;

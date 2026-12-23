@@ -911,8 +911,10 @@ fn review(
             // Wrapped: a row is wider than a pane at its narrowest, and an
             // unwrapped one pushed the dock under the toolbar (U-09).
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui_material3::MaterialCheckbox::new(&mut edit.keep, ""))
+                let keep = ui
+                    .add(egui_material3::MaterialCheckbox::new(&mut edit.keep, ""))
                     .on_hover_text("Keep this control; untick to leave the number as it was");
+                widgets::name_control(ui, keep.id, format_args!("Keep {}", kept.name));
                 // The bar in a fixed column, so a long colour range never
                 // runs under it.
                 let fraction = kept.score.unwrap_or(0.0) / strongest;
@@ -1033,25 +1035,29 @@ fn range_fields(ui: &mut Ui, kept: &Kept, edit: &mut Review) {
     let default = kept.default.first().copied().unwrap_or(0.0);
     let span = (edit.max - edit.min).abs().max(0.01);
     let speed = span / 200.0;
-    ui.add(
-        egui_material3::MaterialNumberField::outlined(&mut edit.min)
-            .id_salt("range_min")
-            .step(f64::from(speed))
-            .range(f32::MIN..=default)
-            .decimals(3)
-            .width(84.0),
-    )
-    .on_hover_text("The lowest the control goes");
+    let field = ui
+        .add(
+            egui_material3::MaterialNumberField::outlined(&mut edit.min)
+                .id_salt("range_min")
+                .step(f64::from(speed))
+                .range(f32::MIN..=default)
+                .decimals(3)
+                .width(84.0),
+        )
+        .on_hover_text("The lowest the control goes");
+    widgets::name_control(ui, field.id, "Range from");
     ui.label("–");
-    ui.add(
-        egui_material3::MaterialNumberField::outlined(&mut edit.max)
-            .id_salt("range_max")
-            .step(f64::from(speed))
-            .range(default..=f32::MAX)
-            .decimals(3)
-            .width(84.0),
-    )
-    .on_hover_text("The highest the control goes");
+    let field = ui
+        .add(
+            egui_material3::MaterialNumberField::outlined(&mut edit.max)
+                .id_salt("range_max")
+                .step(f64::from(speed))
+                .range(default..=f32::MAX)
+                .decimals(3)
+                .width(84.0),
+        )
+        .on_hover_text("The highest the control goes");
+    widgets::name_control(ui, field.id, "Range to");
 }
 
 /// `0.5 (0–2)` for a slider, `(0.8, 0.3, 0.1)` for a colour.

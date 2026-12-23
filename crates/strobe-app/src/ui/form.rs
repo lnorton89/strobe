@@ -591,7 +591,7 @@ pub fn toggle(ui: &mut Ui, theme: &Palette, on: &mut bool, name: &str) -> Respon
 pub fn field(
     ui: &mut Ui,
     theme: &Palette,
-    name: &str,
+    name: impl std::fmt::Display,
     text: &mut String,
     hint: &str,
     width: f32,
@@ -618,7 +618,7 @@ pub fn field(
         ),
     );
     ui.set_opacity(before);
-    widgets::name_text_box(ui, edit_id, name);
+    widgets::name_control(ui, edit_id, name);
     response
 }
 

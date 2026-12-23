@@ -1112,9 +1112,9 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
                 low = 0.0;
                 high = 1.0;
             }
-            percent(ui, "macro-range-high", &mut high);
+            percent(ui, "Range to", "macro-range-high", &mut high);
             ui.label(egui::RichText::new("to").color(theme::rgb(theme.text_muted)));
-            percent(ui, "macro-range-low", &mut low);
+            percent(ui, "Range from", "macro-range-low", &mut low);
         },
     );
     let range = Some([low, high]);
@@ -1126,7 +1126,7 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
              the picture smoothly. 0 follows at once.",
         ),
         |ui| {
-            ui.add(
+            let field = ui.add(
                 MaterialNumberField::new(&mut glide)
                     .id_salt("macro-glide")
                     .range(0.0..=strobe_io::macros::MAX_GLIDE)
@@ -1135,6 +1135,7 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
                     .suffix("s")
                     .width(NUMBER_FIELD),
             );
+            widgets::name_control(ui, field.id, "Glide seconds");
         },
     );
     let glide = (glide > 0.0).then_some(glide);
@@ -1196,8 +1197,8 @@ fn macro_options(group: &mut form::Group<'_>, theme: &Palette, remote: &mut Remo
 
 /// A fraction edited as a percentage: the field holds whole percent and
 /// the fraction is written back only when the number changed.
-fn percent(ui: &mut Ui, id: &str, value: &mut f32) {
-    ui.add(
+fn percent(ui: &mut Ui, name: &str, id: &str, value: &mut f32) {
+    let field = ui.add(
         MaterialNumberField::new(value)
             .id_salt(id)
             .range(0.0..=1.0)
@@ -1208,12 +1209,13 @@ fn percent(ui: &mut Ui, id: &str, value: &mut f32) {
             .suffix("%")
             .width(NUMBER_FIELD),
     );
+    widgets::name_control(ui, field.id, name);
 }
 
 /// A two-decimal number between `low` and `high`, for a mapping's range
 /// ends and press threshold.
-fn fraction(ui: &mut Ui, id: &str, value: &mut f32, low: f32, high: f32) {
-    ui.add(
+fn fraction(ui: &mut Ui, name: &str, id: &str, value: &mut f32, (low, high): (f32, f32)) {
+    let field = ui.add(
         MaterialNumberField::new(value)
             .id_salt(id)
             .range(low..=high)
@@ -1221,6 +1223,7 @@ fn fraction(ui: &mut Ui, id: &str, value: &mut f32, low: f32, high: f32) {
             .decimals(2)
             .width(NUMBER_FIELD),
     );
+    widgets::name_control(ui, field.id, name);
 }
 
 // ------------------------------------------------------------ mappings
@@ -1429,9 +1432,21 @@ fn mapping_options(
         ),
         |ui| {
             // Right to left: the high end, "to", the low end.
-            fraction(ui, "mapping-range-high", &mut mapping.range[1], 0.0, 1.0);
+            fraction(
+                ui,
+                "Range to",
+                "mapping-range-high",
+                &mut mapping.range[1],
+                (0.0, 1.0),
+            );
             ui.label(egui::RichText::new("to").color(theme::rgb(theme.text_muted)));
-            fraction(ui, "mapping-range-low", &mut mapping.range[0], 0.0, 1.0);
+            fraction(
+                ui,
+                "Range from",
+                "mapping-range-low",
+                &mut mapping.range[0],
+                (0.0, 1.0),
+            );
         },
     );
     group.toggle(
@@ -1498,7 +1513,13 @@ fn mapping_options(
             "Where a fader counts as pressed when it drives a button, a command or a toggle.",
         ),
         |ui| {
-            fraction(ui, "mapping-threshold", &mut mapping.threshold, 0.05, 0.95);
+            fraction(
+                ui,
+                "Press at",
+                "mapping-threshold",
+                &mut mapping.threshold,
+                (0.05, 0.95),
+            );
         },
     );
     if matches!(mapping.source, Source::MidiCc { .. }) {
@@ -1525,7 +1546,13 @@ fn mapping_options(
                 Row::new("Click size")
                     .description("How much of the control's reach one click moves it."),
                 |ui| {
-                    fraction(ui, "mapping-step", &mut mapping.step, 0.01, 0.25);
+                    fraction(
+                        ui,
+                        "Click size",
+                        "mapping-step",
+                        &mut mapping.step,
+                        (0.01, 0.25),
+                    );
                 },
             );
         } else {
