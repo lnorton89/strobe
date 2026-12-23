@@ -2880,6 +2880,51 @@ fn an_edit_that_takes_seconds_to_compile_does_not_put_the_show_behind() -> Resul
     Ok(())
 }
 
+#[test]
+fn a_loop_playing_far_from_its_anchor_plays_on_after_a_sleep() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    let library = TempLibrary::new("slept-loop")?;
+    // A loop from 22:00, left running: by 11:00 the next anchor is nearer
+    // than the last, and a start at that hour would wait for it (D430).
+    let mut playlist = Playlist::new("lobby");
+    playlist.anchor = strobe_playlist::WallClockAnchor::from_hm(22, 0);
+    playlist.loop_mode = strobe_playlist::LoopMode::Loop;
+    let mut section = Section::new("all");
+    for scene in ["red", "green"] {
+        section
+            .cues
+            .push(cue_of(scene, 900.0, TransitionSpec::cut()));
+    }
+    playlist.sections.push(section);
+    let mut show = Show::new(None, playlist, &library.library, None, None);
+    rig.seconds_of_day = 22.0 * HOUR;
+    rig.load(&mut show)?;
+    assert_eq!(rig.at(&mut show, 10.0, 22.0), Some(0), "it plays");
+    assert_eq!(rig.at(&mut show, 11.0, 11.0), Some(0), "the morning after");
+    // The machine sleeps for ten minutes.
+    let before = show.clock().elapsed();
+    rig.seconds_of_day += 600.0;
+    show.note_gap(600.0);
+    for _ in 0..120 {
+        rig.frame(&mut show);
+    }
+    assert_eq!(
+        show.waiting_for_anchor(),
+        None,
+        "a show that is playing is not made to wait eleven hours"
+    );
+    assert!(
+        show.clock().elapsed() > before + 1.5,
+        "its cue goes on counting: {before} then {}",
+        show.clock().elapsed()
+    );
+    show.finish();
+    Ok(())
+}
+
 /// An hour on two scenes from 22:00 every day, played once.
 fn nightly() -> Playlist {
     let mut playlist = Playlist::new("nightly");

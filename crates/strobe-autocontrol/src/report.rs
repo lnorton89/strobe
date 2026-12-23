@@ -214,6 +214,21 @@ impl Report {
         kept.into_iter().map(|(_, k)| k).collect()
     }
 
+    /// Why nothing was measured, for whoever tells the operator: the reason
+    /// recorded, or that the scene's own renders disagree (D875). `None` when
+    /// the candidates were measured. A scene set aside as unstable is not one
+    /// whose literals were "measured, and none moved the picture" (D995).
+    pub fn why_not_measured(&self) -> Option<String> {
+        if self.unstable {
+            return Some(format!(
+                "the scene's picture differs from one render of the same moment to the next \
+                 (by {:.1}%), so a change could not be told from the scene's own",
+                self.noise * 100.0
+            ));
+        }
+        self.not_measured.clone()
+    }
+
     /// The suggested audio pairings, one line each.
     pub fn suggestion_lines(&self) -> Vec<String> {
         self.suggestions
@@ -421,6 +436,44 @@ mod tests {
     fn scores_round_to_five_decimals() {
         assert_eq!(round5(0.123_456_7), 0.123_46, "rounded");
         assert_eq!(round5(0.0), 0.0, "zero");
+    }
+
+    #[test]
+    fn a_scene_set_aside_as_unstable_is_said_not_to_be_measured() {
+        let mut report = Report {
+            scene: "Static".to_string(),
+            dialect: String::new(),
+            options: ReportOptions {
+                keep: 0,
+                max_scored: 0,
+                score: ScoreOptions::default(),
+                bind_audio: false,
+            },
+            fidelity: None,
+            noise: 0.0,
+            unstable: false,
+            not_measured: None,
+            candidates: Vec::new(),
+            kept: Vec::new(),
+            suggestions: Vec::new(),
+        };
+        assert_eq!(report.why_not_measured(), None, "measured");
+        report.not_measured = Some("the scene draws black".to_string());
+        assert_eq!(
+            report.why_not_measured().as_deref(),
+            Some("the scene draws black"),
+            "the reason recorded"
+        );
+        report.not_measured = None;
+        report.unstable = true;
+        report.noise = 0.25;
+        assert!(
+            report
+                .why_not_measured()
+                .is_some_and(|why| why.contains("25.0%")),
+            "an unstable scene was not measured either: {:?}",
+            report.why_not_measured()
+        );
     }
 
     #[test]

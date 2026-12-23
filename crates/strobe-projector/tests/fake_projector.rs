@@ -446,6 +446,39 @@ fn a_transition_that_never_ends_still_fails_at_the_wait_timeout() -> Result<()> 
 }
 
 #[test]
+fn a_command_waiting_out_a_cool_down_is_not_sent_once_it_is_taken_back() -> Result<()> {
+    let fake = FakePjLink::start()?;
+    // Cooling for a second; On was pressed on the page, and the page is
+    // switched off while the command waits.
+    fake.with(|s| {
+        s.power = '2';
+        s.busy_until = Instant::now() + Duration::from_millis(1000);
+    });
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let taken_back = Arc::clone(&cancel);
+    let switch = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        taken_back.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let result = fake
+        .unit(PASSWORD)
+        .with_timing(FAST)
+        .with_cancel(cancel)
+        .set_power(true, false);
+    switch
+        .join()
+        .map_err(|_| anyhow::anyhow!("the switch thread failed"))?;
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(result.is_err(), "it says it was not sent: {result:?}");
+    assert_eq!(
+        fake.with(|s| s.power_commands),
+        0,
+        "no power command after the page was switched off"
+    );
+    Ok(())
+}
+
+#[test]
 fn ntcontrol_busy_answers_are_waited_out() -> Result<()> {
     let closed = closed_port()?;
     let nt_fake = FakeNtControl::start("panasonic")?;
@@ -633,6 +666,7 @@ fn the_web_api_switches_and_reports() -> Result<()> {
             status_budget: Duration::from_millis(300),
             ..FAST
         },
+        closed: Arc::default(),
     });
     let server = Server::start(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), shared)?;
     let address = server.local_addr();

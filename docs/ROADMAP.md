@@ -152,6 +152,24 @@ which backend proved a claim.
   ANGLE going past scenes to the one wanted stopped the show for 0.8 s at each; a scene asked for with
   the control window minimised was compiled on the frame thread; and an edit no longer puts an anchored
   show behind. Driven on the RX 580 before and after; the T480 is owed.
+- **Release review of running a show (2026-12-22, D1191 to D1193).** Read for v0.7.0:
+  the playlist clock and its edits, controllers, the projector page. A fader mapped to the
+  staged deck picks the mix up instead of throwing the staged scene onto the output; a MIDI
+  device switched off drops its pick-ups, and the first value sent to a replugged one is no
+  longer lost (D1191). An edit to the live cue no longer sends the show to a twin of it
+  further down the set (D1192). An unreadable `projectors.json` is kept before a switch writes
+  a new one, a session that is over does not count as a wrong password, and the phone page
+  names the five-minute wait the power sequence keeps (D1193). Nothing here was tried on a
+  hardware controller or a projector.
+- **Release review of running a show, second round (2026-12-22, D1199 to D1201).** What the
+  first round left, and the audio, the scene cache, macros and OSC feedback read. The projector
+  page takes nothing from the moment it is switched off, and a power command waiting out a
+  cool-down is not sent after it (D1199). MIDI feedback opens a new port when its device left
+  and came back, a feedback host name is sent to over IPv4, and a name that was not found is
+  looked up again every 30 s (D1200). An autosave no longer lands after a Save; a playing show
+  whose schedule has no place for now carries on after a sleep instead of standing still until
+  its anchor; the audio delay is as long as set; a device that fails as soon as it opens is
+  said to, and a lost one is named; a tapped tempo is not a new song (D1201).
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
   files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
   loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is

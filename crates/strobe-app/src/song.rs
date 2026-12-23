@@ -37,6 +37,8 @@ pub struct SongWatch {
     source: Option<Source>,
     /// The operator said a new song started.
     asked: bool,
+    /// The tempo taps the detector has been told of ([`AudioInput::taps`]).
+    taps: u32,
 }
 
 impl Default for SongWatch {
@@ -53,6 +55,7 @@ impl SongWatch {
             reader: BeatReader::new(),
             source: None,
             asked: false,
+            taps: 0,
         }
     }
 
@@ -70,6 +73,10 @@ impl SongWatch {
         if self.source != Some(source) {
             self.source = Some(source);
             self.detector.reset();
+        }
+        if self.taps != audio.taps() {
+            self.taps = audio.taps();
+            self.detector.tempo_was_set();
         }
         let heard = match source {
             // Live frames ignore the time: they are the analyser's latest.
@@ -108,6 +115,9 @@ mod tests {
         }
         watch.ask();
         assert!(watch.step(0.1, &mut audio), "asked for, so heard");
+        audio.tap();
+        assert!(!watch.step(0.1, &mut audio), "a tap is no new song");
+        assert_eq!(watch.taps, audio.taps(), "and the detector was told of it");
         assert!(!watch.step(0.1, &mut audio), "once");
     }
 }

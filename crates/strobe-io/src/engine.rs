@@ -146,6 +146,9 @@ pub struct Engine {
     conflict: Option<Conflict>,
     /// Each macro key's button state (D228), by macro id.
     keys: Vec<(u32, Runtime)>,
+    /// Where the staged deck's fader is, as the app last said and as this
+    /// engine has moved it since ([`Self::set_deck`], D1191).
+    deck: Option<f32>,
 }
 
 impl Default for Engine {
@@ -157,11 +160,23 @@ impl Default for Engine {
             learn: None,
             conflict: None,
             keys: Vec::new(),
+            deck: None,
         }
     }
 }
 
 impl Engine {
+    /// Tells the engine where the staged deck's fader is, 0 live to 1
+    /// staged, before the frame's messages are handled: a hardware fader
+    /// mapped to it with pickup is ignored until it reaches that position,
+    /// as one mapped to a control is (D1191). The mix goes back to 0 at every
+    /// Take while the fader stays at the top, and the next scene staged
+    /// would otherwise be thrown onto the output by the fader's first
+    /// message. `None`, the start, follows the fader at once.
+    pub fn set_deck(&mut self, mix: Option<f32>) {
+        self.deck = mix;
+    }
+
     // ------------------------------------------------------------- learn
 
     /// Arms learn for a new mapping to `target`. The next usable message
@@ -444,7 +459,15 @@ impl Engine {
             button: ButtonMode::Momentary,
             ..Cfg::default()
         };
-        match drive(&cfg, runtime, &flat, Signal::Button(down), banks, out) {
+        match drive(
+            &cfg,
+            runtime,
+            &flat,
+            Signal::Button(down),
+            banks,
+            &mut self.deck,
+            out,
+        ) {
             Drive::Applied => Outcome::Applied(1),
             Drive::Waiting | Drive::Idle => Outcome::Applied(0),
             Drive::Unavailable(why) => Outcome::Unavailable(why),
@@ -535,7 +558,15 @@ impl Engine {
             matched = true;
             let cfg = mapping.cfg();
             let result = match flatten(&mapping.target, &self.macros) {
-                Ok(flat) => drive(&cfg, &mut mapping.runtime, &flat, signal, banks, out),
+                Ok(flat) => drive(
+                    &cfg,
+                    &mut mapping.runtime,
+                    &flat,
+                    signal,
+                    banks,
+                    &mut self.deck,
+                    out,
+                ),
                 Err(resolution) => Drive::Unavailable(resolution.reason),
             };
             match result {
@@ -572,6 +603,7 @@ impl Engine {
                     &flat,
                     signal,
                     banks,
+                    &mut self.deck,
                     out,
                 ),
                 Err(resolution) => Drive::Unavailable(resolution.reason),
@@ -611,6 +643,7 @@ fn drive(
     flat: &Flat<'_>,
     signal: Signal,
     banks: &mut Banks<'_>,
+    deck: &mut Option<f32>,
     out: &mut Vec<Output>,
 ) -> Drive {
     match flat.target {
@@ -638,7 +671,7 @@ fn drive(
         Target::FavSlot { slot } => fire(cfg, runtime, signal, out, || Output::FavSlot(*slot)),
         Target::Preset { name } => fire(cfg, runtime, signal, out, || Output::Preset(name.clone())),
         Target::Macro { .. } => Drive::Unavailable("a macro cannot point at a macro".to_string()),
-        Target::Deck => drive_deck(cfg, flat.range, signal, out),
+        Target::Deck => drive_deck(cfg, runtime, flat.range, signal, deck, out),
         Target::Action(action) => {
             fire(cfg, runtime, signal, out, || Output::Action(action.clone()))
         }
@@ -648,20 +681,39 @@ fn drive(
 /// The deck fader's position as a fraction of `u16::MAX`: an analog or struck
 /// signal is the position (shaped by the mapping's range and curve), a button
 /// is an end; an encoder's step has no position to move from and is left
-/// alone.
-fn drive_deck(cfg: &Cfg, range: Option<[f32; 2]>, signal: Signal, out: &mut Vec<Output>) -> Drive {
-    let position = match signal {
-        Signal::Analog(value) | Signal::Struck(value) => value,
-        Signal::Button(down) => {
-            if down {
-                1.0
-            } else {
-                0.0
-            }
-        }
+/// alone. A fader with pickup waits until it reaches where the deck is, when
+/// the app has said where that is (D1191); a key or a button is an end asked
+/// for, and goes there.
+fn drive_deck(
+    cfg: &Cfg,
+    runtime: &mut Runtime,
+    range: Option<[f32; 2]>,
+    signal: Signal,
+    deck: &mut Option<f32>,
+    out: &mut Vec<Output>,
+) -> Drive {
+    let (position, continuous) = match signal {
+        Signal::Analog(value) => (value, true),
+        Signal::Struck(value) => (value, false),
+        Signal::Button(down) => (if down { 1.0 } else { 0.0 }, false),
         Signal::Delta(_) => return Drive::Idle,
     };
     let shaped = cfg.shape(position, range).clamp(0.0, 1.0);
+    if continuous
+        && cfg.takeover == Takeover::Pickup
+        && let Some(current) = *deck
+        && runtime
+            .pickup
+            .filter(cfg.takeover, shaped, current.clamp(0.0, 1.0))
+            .is_none()
+    {
+        return Drive::Waiting;
+    }
+    // The app carries the position out after the frame's messages; the ones
+    // still to come in this frame are measured against it.
+    if deck.is_some() {
+        *deck = Some(shaped);
+    }
     out.push(Output::DeckMix(
         (shaped * f32::from(u16::MAX)).round() as u16
     ));
@@ -1646,6 +1698,46 @@ mod tests {
             ],
             "each message is a position, ends included"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_fader_with_pickup_does_not_move_the_deck_until_it_reaches_it() -> Result<()> {
+        let mut rig = Rig::new()?;
+        rig.map(21, Target::Deck);
+        // A scene is staged and the mix is at the live end; the fader rests
+        // at the top, where the last Take left it.
+        rig.engine.set_deck(Some(0.0));
+        let outcome = rig.cc(21, 126);
+        assert!(
+            rig.out.is_empty(),
+            "a fader at the top does not put the staged scene on the output: {:?}",
+            rig.out
+        );
+        assert!(
+            matches!(outcome, Outcome::Waiting),
+            "it waits for pickup: {outcome:?}"
+        );
+        rig.cc(21, 127);
+        assert!(rig.out.is_empty(), "nor take it: {:?}", rig.out);
+        // Brought down to the live end it has the deck, and several
+        // messages in one frame, before the app has moved the mix, all count.
+        rig.cc(21, 60);
+        rig.cc(21, 0);
+        rig.cc(21, 30);
+        rig.cc(21, 90);
+        let last = (f32::from(90_u8) / 127.0 * f32::from(u16::MAX)).round() as u16;
+        assert_eq!(rig.out.len(), 3, "picked up at the bottom: {:?}", rig.out);
+        assert_eq!(rig.out.last(), Some(&Output::DeckMix(last)), "and followed");
+        // A Take put the mix back at 0 with the fader still up.
+        rig.out.clear();
+        rig.engine.set_deck(Some(0.0));
+        rig.cc(21, 88);
+        assert!(rig.out.is_empty(), "dropped again: {:?}", rig.out);
+        // Jump is still a jump, and so is a button.
+        rig.engine.mappings[0].takeover = Takeover::Jump;
+        rig.cc(21, 127);
+        assert_eq!(rig.out, vec![Output::DeckMix(u16::MAX)], "jump follows");
         Ok(())
     }
 

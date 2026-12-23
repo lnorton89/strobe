@@ -9560,6 +9560,9 @@ impl Running {
                 None => (None, None),
             };
             let mut banks = Banks { scene, meta };
+            // A fader mapped to the staged deck picks it up from where the
+            // mix is (D1191).
+            self.remote.engine.set_deck(Some(self.deck.mix()));
             self.remote.drain(&mut banks, now, &mut outputs);
         }
         if !outputs.is_empty() {

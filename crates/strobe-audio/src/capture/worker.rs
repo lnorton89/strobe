@@ -76,6 +76,12 @@ const STABLE_AFTER: Duration = Duration::from_secs(5);
 /// The first pause after a stream fails quickly; it doubles each time.
 const FIRST_BACKOFF: Duration = Duration::from_millis(100);
 
+/// This many streams in a row that each failed within [`STABLE_AFTER`] of
+/// opening, and the device is said not to work: until then it read as live
+/// through every pause between two tries, with nothing heard and nothing
+/// said (D1201).
+const QUICK_LIMIT: u32 = 3;
+
 /// How often the count of survived stream glitches is logged.
 const GLITCH_REPORT: Duration = Duration::from_secs(60);
 
@@ -174,6 +180,9 @@ pub(crate) fn run(
     // soon after opening (for the reopen backoff).
     let mut opened_at = Instant::now();
     let mut quick_failures: u32 = 0;
+    // Whether the device is being said not to work ([`QUICK_LIMIT`]), until
+    // a stream of it lasts.
+    let mut doubted = false;
     // Survived glitches since the last report.
     let mut glitches: u64 = 0;
     let mut glitch_report = Instant::now() + GLITCH_REPORT;
@@ -196,6 +205,8 @@ pub(crate) fn run(
             next_retry = now;
             // Another device starts with a clean record.
             watchdog = Watchdog::new(now);
+            quick_failures = 0;
+            doubted = false;
         }
         if live
             .as_ref()
@@ -211,8 +222,32 @@ pub(crate) fn run(
                     delay.as_millis()
                 );
             }
+            if quick_failures >= QUICK_LIMIT && !doubted {
+                doubted = true;
+                let name = live.as_ref().map_or("", |active| active.name.as_str());
+                let text = format!("`{name}` fails as soon as it is opened");
+                log::warn!("{text}; still trying it");
+                shared
+                    .status
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .last_error = Some(text);
+                shared.set_state(CaptureState::SilentFallback);
+            }
             live = None;
             next_retry = now + delay;
+        }
+        if doubted && live.is_some() && now.saturating_duration_since(opened_at) >= STABLE_AFTER {
+            doubted = false;
+            if !watchdog.stalled() {
+                log::info!("the audio device is staying open again");
+                shared
+                    .status
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .last_error = None;
+                shared.set_state(CaptureState::Running);
+            }
         }
         if let Some(active) = live.as_ref() {
             glitches += active.glitches.swap(0, Ordering::Relaxed);
@@ -265,13 +300,20 @@ pub(crate) fn run(
                             shared.status.lock().unwrap_or_else(PoisonError::into_inner);
                         status.device = Some(opened.name.clone());
                         status.sample_rate = Some(opened.sample_rate);
-                        status.last_error = waiting.then(|| {
-                            format!("waiting for `{}` to deliver audio again", opened.name)
-                        });
+                        status.last_error = if waiting {
+                            Some(format!(
+                                "waiting for `{}` to deliver audio again",
+                                opened.name
+                            ))
+                        } else if doubted {
+                            Some(format!("`{}` fails as soon as it is opened", opened.name))
+                        } else {
+                            None
+                        };
                     }
                     live = Some(opened);
                     opened_at = now;
-                    shared.set_state(if waiting {
+                    shared.set_state(if waiting || doubted {
                         CaptureState::SilentFallback
                     } else {
                         CaptureState::Running

@@ -192,7 +192,7 @@ fn run_worker(args: &WorkerArgs) -> Result<Summary, String> {
         fidelity: report.fidelity,
         kept: report.kept_controls(),
         suggestions: report.suggestion_lines(),
-        not_measured: report.not_measured.clone(),
+        not_measured: report.why_not_measured(),
     })
 }
 

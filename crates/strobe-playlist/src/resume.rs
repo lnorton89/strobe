@@ -285,6 +285,28 @@ impl ResumePoint {
         if unchanged {
             return self;
         }
+        // An edit to the cue itself moves nothing: every section has as many
+        // cues as it had, and one cue fewer is what the live one was. Its
+        // twin elsewhere (the same scene with the same settings, twice in a
+        // set) is then another cue and not this one moved, and following it
+        // would jump the show there and skip what lies between (D1192).
+        let twins = |playlist: &Playlist| {
+            playlist
+                .sections
+                .iter()
+                .flat_map(|section| &section.cues)
+                .filter(|cue| *cue == live)
+                .count()
+        };
+        let same_shape = old.sections.len() == new.sections.len()
+            && old
+                .sections
+                .iter()
+                .zip(&new.sections)
+                .all(|(before, after)| before.cues.len() == after.cues.len());
+        if same_shape && twins(new) < twins(old) {
+            return self;
+        }
         let nearest = new
             .sections
             .iter()
@@ -526,6 +548,45 @@ mod tests {
             assert_eq!(place(followed), expected, "{edit}");
             assert_eq!(followed.offset, live.offset, "{edit}: the offset is kept");
         }
+    }
+
+    #[test]
+    fn an_edit_to_the_live_cue_does_not_send_the_show_to_its_twin() {
+        // The same scene twice in a set, with the same settings.
+        let old = playlist_of(&[("s", &["a", "b", "a", "c"])]);
+        let mut edited = old.clone();
+        if let Some(cue) = edited
+            .sections
+            .first_mut()
+            .and_then(|section| section.cues.first_mut())
+        {
+            cue.preset = Some("full".into());
+        }
+        assert_eq!(
+            place(at(0, 0).follow(&old, &edited)),
+            (0, 0),
+            "the live cue was given a preset: the show stays on it"
+        );
+        let rescened = playlist_of(&[("s", &["x", "b", "a", "c"])]);
+        assert_eq!(
+            place(at(0, 0).follow(&old, &rescened)),
+            (0, 0),
+            "or another scene"
+        );
+        // What still follows a twin: the cue moved, by a delete above it.
+        let twice = playlist_of(&[("s", &["a", "a", "b"])]);
+        let first_gone = playlist_of(&[("s", &["a", "b"])]);
+        assert_eq!(
+            place(at(0, 1).follow(&twice, &first_gone)),
+            (0, 0),
+            "the first of two deleted: the second, which was live, is now first"
+        );
+        let inserted = playlist_of(&[("s", &["x", "a", "b", "a", "c"])]);
+        assert_eq!(
+            place(at(0, 0).follow(&old, &inserted)),
+            (0, 1),
+            "a cue inserted above: the nearer of the two"
+        );
     }
 
     #[test]

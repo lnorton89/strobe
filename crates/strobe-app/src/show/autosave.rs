@@ -69,13 +69,10 @@ impl Timer {
 /// Writes `playlist`'s autosave beside `source` on a thread of its own,
 /// logging a failure. The handle is for a test; the app lets it go.
 pub fn write(playlist: Playlist, source: PathBuf) -> Option<JoinHandle<()>> {
+    let asked = asked_now(&source);
     let spawned = std::thread::Builder::new()
         .name("strobe-autosave".to_string())
-        .spawn(move || {
-            if let Err(error) = strobe_playlist::file::write_autosave(&playlist, &source) {
-                log::warn!("could not write the playlist's autosave: {error}");
-            }
-        });
+        .spawn(move || write_if_still_wanted(&playlist, &source, asked));
     match spawned {
         Ok(handle) => Some(handle),
         Err(error) => {
@@ -97,8 +94,48 @@ pub fn keep(show: &super::Show, dirty: bool) {
     }
 }
 
-/// Removes the autosave beside `source`. A small file, so no thread.
+/// How many times each playlist's autosave was cleared, and the lock a copy
+/// is written and cleared under. A copy asked for before a Save and written
+/// after it would be newer than the saved file, and the next start would
+/// offer to recover edits that are in the file already (D1201). One entry a
+/// playlist file opened in this run.
+static CLEARED: std::sync::Mutex<std::collections::BTreeMap<PathBuf, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The count of `source`'s clears as a copy is asked for.
+fn asked_now(source: &Path) -> u64 {
+    CLEARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(source)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Writes the copy unless the autosave was cleared since it was asked for
+/// (`asked`): what it holds was saved, or thrown away, in the meantime.
+fn write_if_still_wanted(playlist: &Playlist, source: &Path, asked: u64) {
+    let cleared = CLEARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cleared.get(source).copied().unwrap_or(0) != asked {
+        log::debug!("the playlist was saved while its autosave waited; no copy is written");
+        return;
+    }
+    if let Err(error) = strobe_playlist::file::write_autosave(playlist, source) {
+        log::warn!("could not write the playlist's autosave: {error}");
+    }
+}
+
+/// Removes the autosave beside `source`. A small file, so no thread; a copy
+/// being written at this moment is waited for, and one not yet begun is not
+/// written.
 pub fn clear(source: &Path) {
+    let mut cleared = CLEARED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let count = cleared.entry(source.to_path_buf()).or_insert(0);
+    *count = count.wrapping_add(1);
     if let Err(error) = strobe_playlist::file::clear_autosave(source) {
         log::warn!("could not remove the playlist's autosave: {error}");
     }
@@ -127,6 +164,28 @@ mod tests {
             "30 s after the first edit, then not again for the same revision, \
              then 30 s later for the second: {due:?}"
         );
+    }
+
+    #[test]
+    fn a_copy_asked_for_before_a_save_is_not_written_after_it() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("strobe-autolate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let source = dir.join("show.toml");
+        let playlist = Playlist::new("show");
+        // The copy is due and its thread is started, but has not run yet
+        // when Save writes the file and clears the autosave.
+        let asked = asked_now(&source);
+        strobe_playlist::file::save(&playlist, &source)?;
+        clear(&source);
+        write_if_still_wanted(&playlist, &source, asked);
+        let left = strobe_playlist::file::autosave_path(&source).exists();
+        // A copy asked for after the Save, for a new edit, is written.
+        write_if_still_wanted(&playlist, &source, asked_now(&source));
+        let later = strobe_playlist::file::autosave_path(&source).exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left, "nothing is left to be offered back as unsaved");
+        assert!(later, "the next edit's copy is written as before");
+        Ok(())
     }
 
     #[test]

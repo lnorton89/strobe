@@ -213,6 +213,7 @@ fn run(cli: &Cli, config_path: &std::path::Path) -> Result<bool, Failure> {
                 config,
                 audit,
                 timing: Timing::default(),
+                closed: Arc::default(),
             });
             Service::start(shared).run_forever();
             Ok(true)
