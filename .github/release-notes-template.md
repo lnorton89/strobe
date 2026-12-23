@@ -32,7 +32,7 @@ laptops."). Not a list. -->
 
 | **{{pull_requests}}** | **{{commits}}** | **{{decisions_count}}** | **{{contributors_count}}** |
 |---|---|---|---|
-| pull requests merged | commits | new decisions ({{decisions_range}}) | contributors |
+| pull requests merged | commits | new decisions ({{decisions_range}}) | {{contributors_word}} |
 
 {{date}}, since {{previous}}: [every commit]({{compare_url}}).
 Tested on: {{WRITE}}
