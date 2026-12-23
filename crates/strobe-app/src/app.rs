@@ -4000,6 +4000,23 @@ impl Running {
     }
 
     /// What a close request needs to know about the windows (D298).
+    /// The question a close of the control window raises instead of
+    /// quitting: only with unsaved work, and only the first time (D1204).
+    fn close_question(&self) -> Option<crate::ui::guard::Ask> {
+        use crate::ui::guard::{Ask, Pending, unsaved_on_close};
+        let asked = matches!(
+            self.ui_state.asking,
+            Some(Ask {
+                pending: Pending::Quit,
+                ..
+            })
+        );
+        let editor = self.editor_doc.as_ref().is_some_and(editor::Doc::is_dirty);
+        close_asks(asked, self.rebuild.is_some())
+            .then(|| unsaved_on_close(self.playlist_ui.dirty, editor))
+            .flatten()
+    }
+
     fn close_facts(&self, on_output: bool) -> CloseFacts {
         let output = self.stack.output.window();
         let control = self.stack.control.window();
@@ -4130,6 +4147,16 @@ impl Running {
                     log::info!(
                         "output window closed with the control window out of reach ({facts:?}): quitting"
                     );
+                } else if let Some(ask) = self.close_question() {
+                    // Alt+F4, the taskbar or the system's title bar: the
+                    // same question Strobe's own close button asks (D1204).
+                    log::info!("the control window was closed with unsaved work: asking first");
+                    self.ui_state.asking = Some(ask);
+                    let control = self.stack.control.window();
+                    control.set_minimized(false);
+                    control.focus_window();
+                    control.request_redraw();
+                    return;
                 }
                 event_loop.exit();
             }
@@ -11966,6 +11993,14 @@ fn closing_quits(facts: CloseFacts) -> bool {
         || facts.output_fills_control_monitor
 }
 
+/// Whether a close of the control window may ask before it quits (D1204):
+/// not when the question is already up, which makes a second close the
+/// answer, and not while the windows are being rebuilt, when nothing could
+/// show it.
+fn close_asks(already_asked: bool, rebuilding: bool) -> bool {
+    !already_asked && !rebuilding
+}
+
 /// The chord a key press in the output window stands for, with the
 /// modifiers held (D351): `command` is Ctrl, or Cmd on macOS, as egui has
 /// it in the control window.
@@ -12677,6 +12712,31 @@ mod tests {
             !import_loads_scene(false, true),
             "a live scene is not replaced"
         );
+    }
+
+    #[test]
+    fn a_system_close_with_unsaved_work_asks_once_and_a_second_close_quits() {
+        use crate::ui::guard::{Pending, unsaved_on_close};
+        assert!(
+            unsaved_on_close(false, false).is_none(),
+            "nothing unsaved: closing quits, as a venue's taskkill needs"
+        );
+        for (playlist, editor, word) in [
+            (true, false, "playlist"),
+            (false, true, "Editor"),
+            (true, true, "Editor"),
+        ] {
+            let ask = unsaved_on_close(playlist, editor);
+            assert!(
+                ask.as_ref().is_some_and(
+                    |ask| ask.pending == Pending::Quit && ask.question.body.contains(word)
+                ),
+                "unsaved work asks and says what would be lost: {ask:?}"
+            );
+        }
+        assert!(close_asks(false, false), "the first close asks");
+        assert!(!close_asks(true, false), "the second is the answer");
+        assert!(!close_asks(false, true), "nothing can ask mid-rebuild");
     }
 
     #[test]
