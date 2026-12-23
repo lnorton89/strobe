@@ -931,3 +931,11 @@ one before by a mean of 1.7 to 76 of 255; the smallest are a slow scene, which g
 restore. Strobe's own lines: 59.2 fps, 0 missed, worst gap 21.1 ms in the minute
 inside it. Not covered: a receiver on another computer. No firewall rule allows
 these builds in from the network, and one PC does not need it.
+
+## NDI and a preset after they left the frame (2026-12-23, ab76a54d, D1213, D1214)
+
+Radeon RX 580, a `release-fast` build of master with #435, the output at 960x540, a real NDI
+runtime and a receiver on the same PC. For 36 s it got 56 to 59 frames a second, and the
+picture had changed in every sample. Quitting with the sender on took 0.17 s. A preset saved
+with its button, and a quit right after it, left the file on the disk. A receiver on another
+computer was not tried.
