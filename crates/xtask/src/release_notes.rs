@@ -140,7 +140,7 @@ struct Facts {
     commits: Vec<Commit>,
     /// Added decisions' numbers, in the range.
     decisions: Vec<u32>,
-    /// Author names with their commit counts, most first.
+    /// The people who wrote it, with their commit counts, most first.
     contributors: Vec<(String, usize)>,
     /// The changelog's section for the release.
     changelog: String,
@@ -212,11 +212,18 @@ fn gather(tag: &str) -> Result<Facts> {
         date: changelog::utc_date(std::time::SystemTime::now()),
         commits: changelog::commits(&range)?,
         decisions: decision_numbers(&added),
-        contributors: parse_shortlog(&shortlog),
+        contributors: people(parse_shortlog(&shortlog)),
         changelog: section,
         previous,
         repo,
     })
+}
+
+/// Contributors without the bots: GitHub ends an app's name in `[bot]`, and
+/// a dependency bump is not somebody's contribution.
+fn people(mut authors: Vec<(String, usize)>) -> Vec<(String, usize)> {
+    authors.retain(|(name, _)| !name.ends_with("[bot]"));
+    authors
 }
 
 /// The numbers of the decision files in a `git diff --name-only` listing.
@@ -412,7 +419,8 @@ fn render_draft(template: &str, facts: &Facts) -> Result<String> {
         .iter()
         .filter(|c| pr_number(&c.summary).is_some())
         .count();
-    let slots: [(&str, String); 10] = [
+    let contributors = facts.contributors.len();
+    let slots: [(&str, String); 11] = [
         ("tag", facts.tag.clone()),
         (
             "previous",
@@ -428,7 +436,16 @@ fn render_draft(template: &str, facts: &Facts) -> Result<String> {
         ("commits", facts.commits.len().to_string()),
         ("decisions_count", facts.decisions.len().to_string()),
         ("decisions_range", decisions_range(&facts.decisions)),
-        ("contributors_count", facts.contributors.len().to_string()),
+        ("contributors_count", contributors.to_string()),
+        (
+            "contributors_word",
+            if contributors == 1 {
+                "contributor"
+            } else {
+                "contributors"
+            }
+            .to_owned(),
+        ),
     ];
     let mut unknown: Vec<String> = Vec::new();
     let filled = outside_comments(template, |chunk| {
@@ -881,6 +898,27 @@ mod tests {
             [("Lawrence".to_owned(), 90), ("Someone Else".to_owned(), 2)],
             "count then tab then name"
         );
+    }
+
+    #[test]
+    fn a_bot_is_no_contributor_and_one_person_is_singular() -> Result<()> {
+        let mut facts = facts();
+        facts.contributors = people(parse_shortlog(
+            "    90\tLawrence\n     8\tdependabot[bot]\n",
+        ));
+        assert_eq!(
+            facts.contributors,
+            [("Lawrence".to_owned(), 90)],
+            "the bot is left out"
+        );
+        let one = render_draft(TEMPLATE, &facts)?;
+        assert!(one.contains("| **1** |"), "one is counted: {one}");
+        assert!(one.contains("| contributor |"), "one is singular: {one}");
+
+        facts.contributors.push(("Someone Else".to_owned(), 2));
+        let two = render_draft(TEMPLATE, &facts)?;
+        assert!(two.contains("| contributors |"), "two are plural: {two}");
+        Ok(())
     }
 
     #[test]

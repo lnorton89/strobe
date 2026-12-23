@@ -26,3 +26,10 @@ f97eaa826ebccf519817821be0c54ebdaa545f5b feat: Shadertoy imports go to user-scen
 # #108's decision moved from D561 to D563 before it merged: #107 had
 # taken D561 for the review workflows, and the scene forge D562.
 b572418a3660082c4f0f88137a6f45d3e00ec32e feat: a short dropdown shows its options side by side, and a mapped control says so on its row (D563)
+
+# Release notes name the hardware, not the machine's own name.
+141c881298f8b983ab38436fc7713afb5c6a02c3 feat: a hint when a focused control keeps a cue key, the package step checks the exe's icon, and Synesthesia's 88 installed scenes listed on the RX 580 desktop (U-13, R-06, I-05) (#295)
+3ed08e4366486fa36ecabd9899c8f56c0c9b48b9 docs: backlog, audit and roadmap brought in line with #287 to #309 and the T480 and RX 580 evidence, with 20 finished items closed (#313)
+435ff9281d10e92912b3d742c9baf16c470e19c0 docs: VR has run on the owner's Vive Pro, T480 ran Synesthesia's 88 scenes, a default-device switch was seen on the RX 580 desktop, WSL2 Linux on the RX 580 (#290)
+3db6fbdebc31396e00d9f21bcda578468c36e3f1 docs: v0.6.0's release candidate passes on the RX 580 desktop, context loss included (#212)
+dbfaa4b1286bd0df11573dffc8cd465817e7859d build: ANGLE built from source by CI's workflow, pinned by hash and checked on the RX 580 under all three ANGLE backends (D972) (#283)

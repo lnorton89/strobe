@@ -1397,10 +1397,20 @@ here.
   2026-12-22): on the RX 580, a receiver on the same PC got the output's size at 58
   to 59 frames a second for 92 s, every sampled picture different
   (`hardware/AMD.md`). A receiver on another computer was not tried.
-- [ ] On the T480 (D1182, D1183): a real hang in the browser's preview, twice, with
-  the live scene playing on and never set aside; and on ANGLE-D3D11 with
-  `STROBE_NEW_SHADERS=1`, no gap over 100 ms while scenes are gone past quickly, by
-  load and by preview. Injected losses and the same requests pass on the RX 580.
+- [x] A real hang in the browser's preview, twice (D1182, 67b4886b and c27b291a,
+  2026-12-22): on the T480 it recovered in 0.3 to 0.4 s, the previewed scene was set
+  aside the second time and the live one played on. A simulated freeze that ends in a restart failed at
+  67b4886b and passes at c27b291a (#432): the live scene back, no preview
+  (`hardware/T480.md`).
+- [ ] On the T480, ANGLE-D3D11 with `STROBE_NEW_SHADERS=1`, no gap over 100 ms while
+  scenes are gone past quickly (D1183). At c27b291a by preview there is none over
+  50 ms (worst 41.0). By load one of 300 ms is left, and a playlist replaced
+  while it compiles leaves two, 177 and 109 ms (G-15).
+- [x] Ninety minutes over our 29 scenes, native, fullscreen at 2560x1440 (67b4886b,
+  2026-12-22): on the T480 57.5 to 57.8 fps, 270 cue starts within 0.03 s, no error
+  and no steady climb in memory (`hardware/T480.md`).
+- [x] v0.6.0's own files opened on a real machine (D1185, 67b4886b, 2026-12-22): on the
+  T480 everything was kept, the last scene reopened and both Spout senders were live.
 - [x] A real hang in a crossfade (R-07, D1175, 3a1faef1, 2026-12-22): on the T480,
   native, output hidden and shown, the first loss names both scenes and sets
   nobody aside, the second sets aside the one that hangs, and its healthy

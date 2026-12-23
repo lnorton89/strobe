@@ -173,7 +173,13 @@ which backend proved a claim.
   the output black; a playlist opened while a thumbnail was half made could wait for it for ever; on
   ANGLE going past scenes to the one wanted stopped the show for 0.8 s at each; a scene asked for with
   the control window minimised was compiled on the frame thread; and an edit no longer puts an anchored
-  show behind. Driven on the RX 580 before and after; the T480 is owed.
+  show behind. Driven on the RX 580 before and after. The T480 then found that a freeze with a
+  scene in the preview skipped the live scene: #432 brings the live one back and leaves the preview
+  closed, and a scene given up on ANGLE no longer holds the show. The T480 confirms both
+  (c27b291a, `hardware/T480.md`); up to 0.3 s is left on ANGLE at a load (G-15).
+- **The T480 before v0.7.0 (2026-12-22, 67b4886b).** Ninety minutes over our 29 scenes at 2560x1440
+  held 57.5 to 57.8 fps with every cue within 0.03 s and no error; a first start on an empty folder and one on
+  v0.6.0's files were clean (`hardware/T480.md`).
 - **Release review of running a show (2026-12-22, D1191 to D1193).** Read for v0.7.0:
   the playlist clock and its edits, controllers, the projector page. A fader mapped to the
   staged deck picks the mix up instead of throwing the staged scene onto the output; a MIDI
@@ -193,7 +199,8 @@ which backend proved a claim.
   its anchor; the audio delay is as long as set; a device that fails as soon as it opens is
   said to, and a lost one is named; a tapped tempo is not a new song (D1201).
   show behind. Closing a playlist that compiles no longer stops the show there either, a feed or a headset
-  counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after; the T480 is owed.
+  counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after. On the T480 a
+  playlist replaced while it compiles still leaves two gaps on ANGLE, 177 and 109 ms (G-15); the rest is owed there.
 - **The release review's suspicions about what draws, each settled (2026-12-22, D1207 to D1209).**
   A Shadertoy re-import no longer takes a folder a person named for the earlier import, so a
   hand-made copy is never offered for replacing or replaced. `#include` opens again on a volume
