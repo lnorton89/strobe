@@ -171,14 +171,18 @@ pub fn banners(ui: &mut Ui, model: &mut Model<'_>, theme: &Palette, actions: &mu
             if let Some(offer) = notice.offer
                 && widgets::button(ui, theme, None, offer.label).clicked()
             {
-                // Dismissed first, so a notice the offer itself raises
-                // (the copy's result) stays up.
-                actions.push(Action::DismissNotice);
-                actions.push(offer.action.clone());
+                actions.extend(offer_taken(offer.action));
             }
         });
         ui.add_space(SPACE_XS);
     }
+}
+
+/// What pressing a notice's offer does. The notice is closed first, so one the
+/// offer itself raises (the copy's result) stays up; closed, and not dismissed,
+/// which is a no to the offer (D1202).
+fn offer_taken(action: &Action) -> [Action; 2] {
+    [Action::CloseNotice, action.clone()]
 }
 
 /// The largest rectangle of `aspect` (width over height) inside `bounds`.
@@ -550,6 +554,17 @@ fn centred_status(ui: &mut Ui, theme: &Palette, area: Rect, icon: Icon, title: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taking_a_notices_offer_does_not_dismiss_it_first() {
+        // Dismissing the offer to copy from an older version is a no, so
+        // pressing its button copied nothing (D1202).
+        assert_eq!(
+            offer_taken(&Action::CarryOver),
+            [Action::CloseNotice, Action::CarryOver],
+            "closed, then done"
+        );
+    }
 
     #[test]
     fn a_wide_frame_in_a_tall_panel_fills_the_width() {
