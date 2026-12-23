@@ -58,6 +58,9 @@ v0.7.0 was tagged but never published: its last test found a fault. Its changes 
 
 ### Fixed
 
+- a scene somebody asks for is read on a worker, so a busy disk no longer drops frames of the show (G-15, D1211) ([`2c75bda`](https://github.com/lnorton89/strobe/commit/2c75bdad26206cac76edb58019a4ed1a4e251ced))
+- after a crash the scene that was clicked is the one passed over, not the one before it (R-11, D1210) ([`7d89b7e`](https://github.com/lnorton89/strobe/commit/7d89b7e7b69b900a5b4715c00a47b5a062907183))
+- a freeze with several scenes at the graphics card costs none of them its cue and its report says what happens, and on ANGLE a new scene is left alone long enough before it is shown (R-25, G-15, D1210) ([`36b60d5`](https://github.com/lnorton89/strobe/commit/36b60d51cedce08c5363ce961b14a90672225bf0))
 - a mistyped command line logs the true reason no box was shown, and a person at a shell gets the box (D1216) ([`1eb8817`](https://github.com/lnorton89/strobe/commit/1eb8817987797d9a7422902748808d5609d5c483))
 - on Linux a shader statement too long for Mesa's compiler is a load error with its line, where it used to end Strobe (R-24, D1215) ([`bdae848`](https://github.com/lnorton89/strobe/commit/bdae848280142e4cbea8c3268344b7229d31fe0f))
 - an NDI sender is opened and closed off the frame, so a slow network or runtime cannot stall the picture (M-14, D1214) ([`bdd205f`](https://github.com/lnorton89/strobe/commit/bdd205ff324b69d3fba3e5d63b5e789f2b54c6aa))
@@ -211,6 +214,7 @@ v0.7.0 was tagged but never published: its last test found a fault. Its changes 
 
 ### Documentation
 
+- NDI and a preset checked for real on the RX 580 after they left the frame (M-14, D1213, D1214) ([`0d9e918`](https://github.com/lnorton89/strobe/commit/0d9e918e6f122f205dae8bcaf0ec3de3be78411d))
 - press what is new in the packaged program before a release is published, and what to do with a rejected draft ([`e79f73e`](https://github.com/lnorton89/strobe/commit/e79f73ef77fa546f33c2dab7ec7485fcf1a20a72))
 - Mesa's numbers for a long statement, measured again without a memory cap (D1215) ([`8e54f42`](https://github.com/lnorton89/strobe/commit/8e54f4233d045995d84d8e3cbdbc080103aa99fe))
 - C-17, M-14 and R-24 are done, with what proves each ([`8b3ec0e`](https://github.com/lnorton89/strobe/commit/8b3ec0e09b71e6fb64e573861a88c25ecdef981d))
