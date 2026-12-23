@@ -2991,6 +2991,86 @@ fn a_cue_put_on_by_hand_is_not_cut_away_when_the_anchor_comes() -> Result<()> {
     Ok(())
 }
 
+/// `playlist` with the length of its second cue changed.
+fn mended(playlist: &Playlist, seconds: f64) -> Playlist {
+    let mut edited = playlist.clone();
+    if let Some(cue) = edited.sections[0].cues.get_mut(1) {
+        cue.settings.duration = Some(DurationSpec::Seconds(seconds));
+    }
+    edited
+}
+
+#[test]
+fn an_edit_after_a_show_was_ended_by_hand_does_not_bring_it_back_that_day() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = TempLibrary::new("daily-edit")?;
+    for lost in [false, true] {
+        let mut rig = Rig::new(&headless)?;
+        let mut show = Show::new(None, nightly(), &library.library, None, None);
+        rig.seconds_of_day = 22.0 * HOUR;
+        rig.load(&mut show)?;
+        rig.at(&mut show, 10.0, 22.0);
+        show.command(Command::JumpTo(1));
+        show.command(Command::Next);
+        if lost {
+            // The context went after it ended, and the edit comes later.
+            rig.at(&mut show, 10.0, 22.05);
+            let run = show.daily_run();
+            let (source, playlist, point) = show.reload_spec();
+            drop(show);
+            rig.active = None;
+            show = Show::new(source, playlist, &library.library, point, None);
+            show.carry_on();
+            show.follow_run(run);
+            rig.load(&mut show)?;
+            rig.at(&mut show, 10.0, 22.05);
+        }
+        // Twice: the second edit finds a show the first has left ended.
+        for seconds in [1700.0, 1600.0] {
+            show.replace_playlist(mended(&nightly(), seconds), &library.library);
+            rig.load(&mut show)?;
+            assert_eq!(rig.at(&mut show, 10.0, 22.1), None, "lost {lost}: over");
+            assert!(show.ended(), "lost {lost}: it stays ended");
+        }
+        assert_eq!(rig.at(&mut show, 11.0, 22.0), Some(0), "the next night");
+        // Asking for another start time is asking for the schedule.
+        show.command(Command::JumpTo(1));
+        show.command(Command::Next);
+        rig.at(&mut show, 11.0, 22.1);
+        let mut moved = nightly();
+        moved.anchor = strobe_playlist::WallClockAnchor::from_hm(22, 3);
+        show.replace_playlist(moved, &library.library);
+        rig.load(&mut show)?;
+        assert_eq!(rig.at(&mut show, 11.0, 22.1), Some(0), "a new anchor");
+        show.finish();
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edit_after_an_anchored_show_ended_by_itself_follows_the_schedule() -> Result<()> {
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let library = TempLibrary::new("daily-extend")?;
+    let mut rig = Rig::new(&headless)?;
+    let mut show = Show::new(None, nightly(), &library.library, None, None);
+    rig.seconds_of_day = 22.9 * HOUR;
+    rig.load(&mut show)?;
+    assert_eq!(rig.at(&mut show, 10.0, 22.9), Some(1), "in cue 2");
+    // Shortened to nothing: its timer ends it, before its hour is over.
+    show.command(Command::Extend(-1800.0));
+    assert_eq!(rig.at(&mut show, 10.0, 22.9), None, "it played out");
+    // A longer last cue is wanted on tonight, and the schedule says it is on.
+    show.replace_playlist(mended(&nightly(), 3600.0), &library.library);
+    rig.load(&mut show)?;
+    assert_eq!(rig.at(&mut show, 10.0, 22.9), Some(1), "back in cue 2");
+    show.finish();
+    Ok(())
+}
+
 #[test]
 fn an_ended_show_that_lost_its_context_over_a_sleep_takes_the_new_days_run() -> Result<()> {
     let Some(headless) = context(Api::DesktopCore33)? else {
