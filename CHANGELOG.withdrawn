@@ -1,0 +1,5 @@
+# Versions that were tagged and never published (D1217), one per line:
+# `vX.Y.Z <why>`. The tag stays where it is; the next release's changelog
+# section and notes reach back past it to the release before.
+
+v0.7.0 its last test found a fault

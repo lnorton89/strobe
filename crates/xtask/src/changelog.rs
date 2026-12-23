@@ -71,6 +71,10 @@
 //!   Each release is computed as `<previous>..<tag>`, so a tag left
 //!   pointing at an amended-away commit makes every range from there on
 //!   wrong. See [`orphan_report`] for the symptom and the fix.
+//! - **A withdrawn tag is not a release.** A tag whose release was rejected
+//!   before anyone could download it stays where it is, because tags are
+//!   never moved, and is listed in `CHANGELOG.withdrawn`. The next release
+//!   then reaches back past it, and says so (D1217).
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use std::collections::BTreeMap;
@@ -132,7 +136,17 @@ pub(crate) struct Release {
     date: String,
     /// The tag this release is compared against, if any.
     previous: Option<String>,
+    /// Tags between the two that were never published, oldest first.
+    withdrawn: Vec<Withdrawn>,
     commits: Vec<Commit>,
+}
+
+/// A version that was tagged and never published (D1217).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Withdrawn {
+    tag: String,
+    /// Why, as the end of a sentence.
+    reason: String,
 }
 
 /// Entry point for `cargo xtask changelog [--check | --release <version>]`.
@@ -292,6 +306,9 @@ pub(crate) fn releases() -> Result<Vec<Release>> {
         }
     }
 
+    let withdrawn = withdrawn()?;
+    tags.retain(|(tag, _)| !withdrawn.iter().any(|w| w.tag == *tag));
+
     // Oldest first, so each tag knows the one it follows.
     tags.sort_by_key(|(_, version)| *version);
 
@@ -309,6 +326,7 @@ pub(crate) fn releases() -> Result<Vec<Release>> {
         releases.push(Release {
             version: tag.trim_start_matches('v').to_string(),
             date: tag_date(tag)?,
+            withdrawn: withdrawn_between(&withdrawn, previous.as_deref(), tag),
             previous,
             commits: commits(&range)?,
             tag: tag.clone(),
@@ -318,6 +336,56 @@ pub(crate) fn releases() -> Result<Vec<Release>> {
     // Newest first, which is the order a changelog is read in.
     releases.reverse();
     Ok(releases)
+}
+
+/// The file of tags that were never published, at the workspace root.
+const WITHDRAWN: &str = "CHANGELOG.withdrawn";
+
+/// The versions that were tagged and never published: one per line,
+/// `vX.Y.Z <why>`; `#` starts a comment.
+fn withdrawn() -> Result<Vec<Withdrawn>> {
+    if !Path::new(WITHDRAWN).exists() {
+        return Ok(Vec::new());
+    }
+    let text =
+        fs::read_to_string(WITHDRAWN).with_context(|| format!("could not read {WITHDRAWN}"))?;
+    parse_withdrawn(&text)
+}
+
+/// [`withdrawn`]'s parser, oldest version first.
+fn parse_withdrawn(text: &str) -> Result<Vec<Withdrawn>> {
+    let mut out = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match line.split_once(' ') {
+            Some((tag, reason)) if tag.starts_with('v') && parse_version(tag).is_some() => {
+                out.push(Withdrawn {
+                    tag: tag.to_owned(),
+                    reason: reason.trim().to_owned(),
+                });
+            }
+            _ => bail!("{WITHDRAWN}:{}: expected `vX.Y.Z <why>`", number + 1),
+        }
+    }
+    out.sort_by_key(|w| parse_version(&w.tag));
+    Ok(out)
+}
+
+/// The withdrawn versions a release takes in: newer than `previous`, older
+/// than `tag`.
+fn withdrawn_between(all: &[Withdrawn], previous: Option<&str>, tag: &str) -> Vec<Withdrawn> {
+    let from = previous.and_then(parse_version);
+    let to = parse_version(tag);
+    all.iter()
+        .filter(|w| {
+            let version = parse_version(&w.tag);
+            version > from && version < to
+        })
+        .cloned()
+        .collect()
 }
 
 /// Every ref a tag is reachable from.
@@ -490,6 +558,16 @@ fn pending_release(version: &str, releases: &[Release], manifest: &str) -> Resul
     {
         bail!("{tag} is not newer than the latest tag, {}", latest.tag);
     }
+    let withdrawn = withdrawn()?;
+    if let Some(burnt) = withdrawn
+        .iter()
+        .find(|w| parse_version(&w.tag).is_some_and(|version| parsed <= version))
+    {
+        bail!(
+            "{tag} is not newer than {}, which {WITHDRAWN} says was tagged and never published",
+            burnt.tag
+        );
+    }
     // The version bump commits first (see CONTRIBUTING.md), so a
     // mismatch here means the release is being cut against the wrong
     // tree — with the bump forgotten, or under the wrong number.
@@ -508,6 +586,7 @@ fn pending_release(version: &str, releases: &[Release], manifest: &str) -> Resul
         None => "HEAD".to_string(),
     };
     Ok(Release {
+        withdrawn: withdrawn_between(&withdrawn, releases.first().map(|r| r.tag.as_str()), &tag),
         version: wanted.to_string(),
         date: utc_date(std::time::SystemTime::now()),
         previous: releases.first().map(|r| r.tag.clone()),
@@ -716,6 +795,12 @@ fn render(releases: &[Release], unreleased: &[Commit], repo: &str) -> String {
 
     for release in releases {
         out.push_str(&format!("\n## [{}] - {}\n", release.version, release.date));
+        for w in &release.withdrawn {
+            out.push_str(&format!(
+                "\n{} was tagged but never published: {}. Its changes are listed here.\n",
+                w.tag, w.reason
+            ));
+        }
         if release.commits.is_empty() {
             out.push_str("\nNo commits recorded against this tag.\n");
         } else {
@@ -1036,6 +1121,7 @@ version = \"not this one\"
             version: "0.1.0".to_owned(),
             date: "2026-01-01".to_owned(),
             previous: None,
+            withdrawn: Vec::new(),
             commits: vec![commit_of("feat(app): a window")],
         };
         let text = render(&[release], &[], "https://example.com/r");
@@ -1053,6 +1139,51 @@ version = \"not this one\"
             ),
             "an entry carries its scope and commit link, got:\n{text}"
         );
+    }
+
+    #[test]
+    fn a_withdrawn_tag_is_taken_in_by_the_release_after_it_and_said() -> Result<()> {
+        let all =
+            parse_withdrawn("# why\n\nv0.7.0 its last test found a fault\nv0.4.0 a bad zip\n")?;
+        assert_eq!(
+            all.iter().map(|w| w.tag.as_str()).collect::<Vec<_>>(),
+            ["v0.4.0", "v0.7.0"],
+            "oldest first, comments skipped"
+        );
+        let taken = withdrawn_between(&all, Some("v0.6.0"), "v0.7.1");
+        assert_eq!(taken.len(), 1, "only what lies between the two: {taken:?}");
+        assert!(
+            withdrawn_between(&all, Some("v0.7.1"), "v0.8.0").is_empty(),
+            "the release after that has nothing to say"
+        );
+        let release = Release {
+            tag: "v0.7.1".to_owned(),
+            version: "0.7.1".to_owned(),
+            date: "2026-12-23".to_owned(),
+            previous: Some("v0.6.0".to_owned()),
+            withdrawn: taken,
+            commits: vec![commit_of("feat: a window")],
+        };
+        let text = render(&[release], &[], "https://example.com/r");
+        assert!(
+            text.contains(
+                "v0.7.0 was tagged but never published: its last test found a fault. \
+                 Its changes are listed here."
+            ),
+            "the section says it: {text}"
+        );
+        assert!(
+            text.contains("[0.7.1]: https://example.com/r/compare/v0.6.0...v0.7.1"),
+            "the link spans both: {text}"
+        );
+        assert!(
+            !text.contains("## [0.7.0]"),
+            "no section of its own: {text}"
+        );
+        for bad in ["v0.7.0", "0.7.0 why", "v0.7 why"] {
+            assert!(parse_withdrawn(bad).is_err(), "`{bad}` is refused");
+        }
+        Ok(())
     }
 
     #[test]

@@ -244,7 +244,15 @@ In this order:
 6. Wait for the release workflow to stage the draft, run the
    release-candidate harness on the draft's own archives yourself (below;
    the workflow does not run it), and then approve the `publish` job on
-   the run's page on GitHub. If the harness fails, reject it or leave it:
+   the run's page on GitHub. **Before you approve, press what is new.** Unpack
+   the draft's zip and use each button and dialog this release added, in the
+   packaged program, on a machine set up as its user's would be (an older
+   version's folder beside it, that version's settings). Check what each one
+   did, on the disk or on the output, and not only that the window went away.
+   A script can press them: with a screen reader's interface on (D999), UI
+   Automation finds every control by its name. The harness does not do this, and tests
+   of the parts did not find that v0.7.0's **Copy them here** copied nothing
+   (D1202). If either fails, reject the job or leave it:
    the release stays a draft. Publishing the release also runs
    `.github/workflows/deploy-site.yml`, which rebuilds the website so it
    names the new release, and deploys it once the `site` environment holds
@@ -269,6 +277,12 @@ In this order:
    because `publish` cannot have run while `stage` was skipped. Do not
    re-run *all* jobs, and do not move or re-push the tag. If anything that
    did run failed, that is a real failure: fix it and cut the next patch.
+
+   **If the draft is rejected.** The tag stays where it is and its number is
+   spent. Add it to `CHANGELOG.withdrawn` with the reason, rename its notes to the
+   next version's file, say near the top of them that it was never published,
+   and start again at step 1. The next version's changelog and
+   notes then reach back to the last release people could download (D1217).
 
 For the first tag, [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md)
 sequences this order around the checks the workflow has never exercised,

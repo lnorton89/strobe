@@ -13,7 +13,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 Nothing yet — the latest release is the tip of `master`.
 
-## [0.7.0] - 2026-12-23
+## [0.7.1] - 2026-12-23
+
+v0.7.0 was tagged but never published: its last test found a fault. Its changes are listed here.
 
 ### Added
 
@@ -56,13 +58,23 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Fixed
 
+- a screen reader now names every number field and tells several senders apart, and the log says when a launch opens a scene other than the last one (D1218) (#437) ([`e128b35`](https://github.com/lnorton89/strobe/commit/e128b350a542b0ef36614cddbc1dbe5747944c4d))
+- a screen reader now says what each text box is for, such as "Preset name", where it read an unnamed edit box (D1218) (#436) ([`1f1c011`](https://github.com/lnorton89/strobe/commit/1f1c011ceba03db67d4b71334938915b75e65849))
+- a scene somebody asks for is read on a worker, so a busy disk no longer drops frames of the show (G-15, D1211) ([`2c75bda`](https://github.com/lnorton89/strobe/commit/2c75bdad26206cac76edb58019a4ed1a4e251ced))
+- after a crash the scene that was clicked is the one passed over, not the one before it (R-11, D1210) ([`7d89b7e`](https://github.com/lnorton89/strobe/commit/7d89b7e7b69b900a5b4715c00a47b5a062907183))
+- a freeze with several scenes at the graphics card costs none of them its cue and its report says what happens, and on ANGLE a new scene is left alone long enough before it is shown (R-25, G-15, D1210) ([`36b60d5`](https://github.com/lnorton89/strobe/commit/36b60d51cedce08c5363ce961b14a90672225bf0))
+- a mistyped command line logs the true reason no box was shown, and a person at a shell gets the box (D1216) ([`1eb8817`](https://github.com/lnorton89/strobe/commit/1eb8817987797d9a7422902748808d5609d5c483))
+- on Linux a shader statement too long for Mesa's compiler is a load error with its line, where it used to end Strobe (R-24, D1215) ([`bdae848`](https://github.com/lnorton89/strobe/commit/bdae848280142e4cbea8c3268344b7229d31fe0f))
+- an NDI sender is opened and closed off the frame, so a slow network or runtime cannot stall the picture (M-14, D1214) ([`bdd205f`](https://github.com/lnorton89/strobe/commit/bdd205ff324b69d3fba3e5d63b5e789f2b54c6aa))
+- saving, deleting or renaming a preset no longer waits for the disk during a show (C-17, D1213) ([`cd37c5a`](https://github.com/lnorton89/strobe/commit/cd37c5aa0240a6478c707af053fc1403ca9e25ac))
+- the button that copies your scenes and presets from an older version's folder copies them; it had counted as a no (D1202) ([`d94d127`](https://github.com/lnorton89/strobe/commit/d94d127bae623860da1197c2706f40ee0bb92d01))
 - a clean install no longer asks whether the drive of its own user-scenes folder is connected ([`144d6a2`](https://github.com/lnorton89/strobe/commit/144d6a2a6b16cf5bda7cbdadb489a0acf99d8b35))
 - letting go of a scene passed over on ANGLE no longer holds the show for its untaken programs (G-15, D1183) ([`3e69e7e`](https://github.com/lnorton89/strobe/commit/3e69e7e1c6e683b89b0c727eab8aeefc2e415855))
 - a freeze with a preview open is not put down to the scene playing, and the Strobe that takes over opens the show and not the preview (R-07, D1182) ([`fdb82be`](https://github.com/lnorton89/strobe/commit/fdb82bedcd6f73a677592c8de95a6e68caf4787e))
 - the log says when the GPU was late with NDI pictures and when reopening a sender held a frame up (D1209) ([`a117c5d`](https://github.com/lnorton89/strobe/commit/a117c5db1d85f33c5333c74aecfc10b61a29f4d3))
 - a scene's #include opens again on a RAM disk or network drive that cannot resolve a path (D1208) ([`266d9b6`](https://github.com/lnorton89/strobe/commit/266d9b6f65f50f276e7f2010b873fd6ba39a6301))
 - importing a Shadertoy shader again never takes or replaces a scene you named yourself; it is imported beside it (D1207) ([`33b5b53`](https://github.com/lnorton89/strobe/commit/33b5b53dd390515b53762ac7e4b4ea1f6e36dc65))
-- a blackout reaches Spout and NDI whatever fails, and a show ended by hand stays ended after an edit (D1179, D1180) ([`2048a30`](https://github.com/lnorton89/strobe/commit/2048a30d455571e7720204cfff449fac03567e5c))
+- a blackout reaches Spout and NDI whatever fails, and a show ended by hand stays ended after an edit (D1179, D1180) (#424) ([`2048a30`](https://github.com/lnorton89/strobe/commit/2048a30d455571e7720204cfff449fac03567e5c))
 - closing a playlist that compiles no longer stops the show on ANGLE, work behind a feed or a headset leaves the show its GPU time, and a scene being loaded when the graphics card stops is asked for again (G-15, R-07, D1205) ([`dadab17`](https://github.com/lnorton89/strobe/commit/dadab17c55b419fc38daa7c241827050c176748a))
 - a scene that hangs in the preview no longer blacks out the show, a playlist never waits for a half-made thumbnail, and changing your mind about a scene no longer stops the output (R-07, G-15, D1182 to D1184) (#423) ([`67b4886`](https://github.com/lnorton89/strobe/commit/67b4886bdd1173ed5762b63c45a4786132c650c8))
 - Alt+F4 and the taskbar's Close ask before unsaved Editor files or playlist edits are lost (R-20, D1204) ([`ce563c1`](https://github.com/lnorton89/strobe/commit/ce563c1a5d5d649de7cbc8cbcdb621d94463d471))
@@ -70,7 +82,7 @@ Nothing yet — the latest release is the tip of `master`.
 - a save that was killed half way no longer leaves a temporary file beside ui.toml for good (D1203) ([`55e244b`](https://github.com/lnorton89/strobe/commit/55e244b90c6e23f1542f1c125514969ca0709a54))
 - a settings file saved as UTF-16 is read, and one in another encoding says to save it as UTF-8 (D1203) ([`75a1f8e`](https://github.com/lnorton89/strobe/commit/75a1f8e8dbbc2d181194979e5025a832af63d85d))
 - the audio input chosen in Settings is opened again at the next start, where every start went back to the default input (D1203) ([`28ce4a8`](https://github.com/lnorton89/strobe/commit/28ce4a8231680cc96d1287a9e6be3175efd8cd1d))
-- no log setting can write an API key, cross-site posts to the site's Worker are refused, and seven smaller findings of the release review (D1194, D1197, D1198) ([`59131db`](https://github.com/lnorton89/strobe/commit/59131db08b6b87638337b557b018361f06c6c087))
+- no log setting can write an API key, cross-site posts to the site's Worker are refused, and seven smaller findings of the release review (D1194, D1197, D1198) (#425) ([`59131db`](https://github.com/lnorton89/strobe/commit/59131db08b6b87638337b557b018361f06c6c087))
 - OSC feedback to a host name goes out over IPv4, and a name that was not found is looked up again every 30 s (D1200) ([`9511ae9`](https://github.com/lnorton89/strobe/commit/9511ae96b21dbacd865ef133e716b070497775e1))
 - an audio device that fails as soon as it opens is said to, and no longer reads as live with nothing heard (D1201) ([`59af121`](https://github.com/lnorton89/strobe/commit/59af12122031576bad7e7f70f72976d5698d7ba7))
 - the audio delay is as long as set on a playlist, a tapped tempo no longer ends a cue that waits for a new song, and a lost input is named in its report (D1201) ([`20212ac`](https://github.com/lnorton89/strobe/commit/20212acd0437ea54658d8c98b8299e6580b69b10))
@@ -204,6 +216,11 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Documentation
 
+- the T480 confirms new scenes behind a show and freezes with several scenes, and R-25 is done (G-15, R-25, D1210, D1211) ([`ec930c0`](https://github.com/lnorton89/strobe/commit/ec930c0f99946a6a5a7ed52ac4afc202fbd4ae70))
+- NDI and a preset checked for real on the RX 580 after they left the frame (M-14, D1213, D1214) ([`0d9e918`](https://github.com/lnorton89/strobe/commit/0d9e918e6f122f205dae8bcaf0ec3de3be78411d))
+- press what is new in the packaged program before a release is published, and what to do with a rejected draft ([`e79f73e`](https://github.com/lnorton89/strobe/commit/e79f73ef77fa546f33c2dab7ec7485fcf1a20a72))
+- Mesa's numbers for a long statement, measured again without a memory cap (D1215) ([`8e54f42`](https://github.com/lnorton89/strobe/commit/8e54f4233d045995d84d8e3cbdbc080103aa99fe))
+- C-17, M-14 and R-24 are done, with what proves each ([`8b3ec0e`](https://github.com/lnorton89/strobe/commit/8b3ec0e09b71e6fb64e573861a88c25ecdef981d))
 - the T480's runs before v0.7.0: ninety minutes, a freeze with a preview open, and three gaps left on ANGLE (R-07, G-15, R-25) ([`b7f8698`](https://github.com/lnorton89/strobe/commit/b7f86989763511625995d301badd4d63537bb1c6))
 - the README names v0.7.0 ([`eb3b59c`](https://github.com/lnorton89/strobe/commit/eb3b59cbeee291951c79e73f5fc48bd73f5add52))
 - five changelog subjects name the hardware and not the machine ([`fce7e4f`](https://github.com/lnorton89/strobe/commit/fce7e4f410c1f1735c14cda0defa3991a75e7899))
@@ -257,6 +274,9 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Internal
 
+- the release notes count pull requests merged with a merge commit, each number once ([`d9b451e`](https://github.com/lnorton89/strobe/commit/d9b451ef25202ec5678b053215f65360959af1e5))
+- version 0.7.1 ([`9cb24b7`](https://github.com/lnorton89/strobe/commit/9cb24b7ba2b93df07e9982d806f01213cd814f5c))
+- a version that was tagged and never published is taken in by the next one's changelog and notes (D1217) ([`b52ce45`](https://github.com/lnorton89/strobe/commit/b52ce45bbca89b21bdc7fa5c8c9facdde1f4f2a5))
 - the release notes' cover counts people and leaves bots out ([`d9432b3`](https://github.com/lnorton89/strobe/commit/d9432b36302fde12697c42708f9f543e62d15853))
 - version 0.7.0 ([`8a087f1`](https://github.com/lnorton89/strobe/commit/8a087f1949dadfd41bf4b57e6df49f472be95e0a))
 - a job GitHub never gave a runner is run again, macOS runs only for what it covers, and PSScriptAnalyzer's download is retried (D1162) (#387) ([`2b79f71`](https://github.com/lnorton89/strobe/commit/2b79f719a7352cc7ce6e7dda40590d033add6a46))
@@ -1355,8 +1375,8 @@ Nothing yet — the latest release is the tip of `master`.
 - snapshot after usage-limit interruption ([`2bc621b`](https://github.com/lnorton89/strobe/commit/2bc621bcc4eb79d6aa86421cf371a9921c91caf1))
 - snapshot after usage-limit interruption ([`58e9dd9`](https://github.com/lnorton89/strobe/commit/58e9dd96d29e4bb4f2951e553da57788399022b9))
 
-[Unreleased]: https://github.com/lnorton89/strobe/compare/v0.7.0...HEAD
-[0.7.0]: https://github.com/lnorton89/strobe/compare/v0.6.0...v0.7.0
+[Unreleased]: https://github.com/lnorton89/strobe/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/lnorton89/strobe/compare/v0.6.0...v0.7.1
 [0.6.0]: https://github.com/lnorton89/strobe/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/lnorton89/strobe/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/lnorton89/strobe/compare/v0.4.0...v0.5.0

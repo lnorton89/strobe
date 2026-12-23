@@ -138,6 +138,8 @@ struct Facts {
     date: String,
     repo: String,
     commits: Vec<Commit>,
+    /// How many pull requests were merged in the range.
+    pull_requests: usize,
     /// Added decisions' numbers, in the range.
     decisions: Vec<u32>,
     /// The people who wrote it, with their commit counts, most first.
@@ -169,11 +171,7 @@ fn draft(tag: &str, force: bool) -> Result<()> {
          comment at the top, then run `cargo xtask release-notes --check`.",
         path.display(),
         facts.commits.len(),
-        facts
-            .commits
-            .iter()
-            .filter(|c| pr_number(&c.summary).is_some())
-            .count()
+        facts.pull_requests
     );
     Ok(())
 }
@@ -207,10 +205,13 @@ fn gather(tag: &str) -> Result<Facts> {
     ])
     .unwrap_or_default();
     let shortlog = git(&["shortlog", "-sn", "--no-merges", &range])?;
+    let merges = git(&["log", "--merges", "--format=%s", &range])?;
+    let commits = changelog::commits(&range)?;
     Ok(Facts {
         tag: tag.to_owned(),
         date: changelog::utc_date(std::time::SystemTime::now()),
-        commits: changelog::commits(&range)?,
+        pull_requests: merged_pull_requests(&commits, &merges),
+        commits,
         decisions: decision_numbers(&added),
         contributors: people(parse_shortlog(&shortlog)),
         changelog: section,
@@ -248,6 +249,23 @@ fn parse_shortlog(text: &str) -> Vec<(String, usize)> {
             Some((name.trim().to_owned(), count.trim().parse().ok()?))
         })
         .collect()
+}
+
+/// How many pull requests a range merged: a squash names its number in the
+/// commit's subject and a merge commit in its own, which the changelog does
+/// not list. A number both name is one pull request.
+fn merged_pull_requests(commits: &[Commit], merges: &str) -> usize {
+    let squashed = commits.iter().filter_map(|c| pr_number(&c.summary));
+    let merged = merges
+        .lines()
+        .filter_map(|subject| github_merge_number(subject).or_else(|| pr_number(subject)));
+    squashed.chain(merged).collect::<BTreeSet<u64>>().len()
+}
+
+/// The number in GitHub's own merge subject, `Merge pull request #12 from x`.
+fn github_merge_number(subject: &str) -> Option<u64> {
+    let rest = subject.strip_prefix("Merge pull request #")?;
+    rest.split(' ').next()?.parse().ok()
 }
 
 /// The pull request a squash-merged subject names, from its trailing
@@ -414,11 +432,6 @@ fn render_draft(template: &str, facts: &Facts) -> Result<String> {
         Some(prev) => format!("{}/compare/{prev}...{}", facts.repo, facts.tag),
         None => format!("{}/commits/{}", facts.repo, facts.tag),
     };
-    let prs = facts
-        .commits
-        .iter()
-        .filter(|c| pr_number(&c.summary).is_some())
-        .count();
     let contributors = facts.contributors.len();
     let slots: [(&str, String); 11] = [
         ("tag", facts.tag.clone()),
@@ -432,7 +445,7 @@ fn render_draft(template: &str, facts: &Facts) -> Result<String> {
         ("date", facts.date.clone()),
         ("repo_slug", repo_slug.to_owned()),
         ("compare_url", compare_url),
-        ("pull_requests", prs.to_string()),
+        ("pull_requests", facts.pull_requests.to_string()),
         ("commits", facts.commits.len().to_string()),
         ("decisions_count", facts.decisions.len().to_string()),
         ("decisions_range", decisions_range(&facts.decisions)),
@@ -675,6 +688,7 @@ mod tests {
                 commit("a crash fix --> in a comment (R-11) (#253)", "Fixed"),
                 commit("no pull request number here", "Fixed"),
             ],
+            pull_requests: 2,
             decisions: vec![859, 860, 995],
             contributors: vec![("Lawrence".to_owned(), 3)],
             changelog: "### Added\n\n- a thing ([abc1234](x))".to_owned(),
@@ -866,6 +880,24 @@ mod tests {
             "a number inside the subject stays"
         );
         assert_eq!(pr_number("empty (#)"), None, "no digits");
+    }
+
+    #[test]
+    fn a_pull_request_merged_with_a_merge_commit_counts_and_each_counts_once() {
+        let commits = [
+            commit("a second deck (#282)", "Added"),
+            commit("a part of a merged branch", "Fixed"),
+            commit("another part, named already (#430)", "Fixed"),
+        ];
+        let merges = "Merge the release review's fixes (#430)\n\
+                      Merge pull request #211 from lnorton89/release/v0.6.0\n\
+                      Merge remote-tracking branch 'origin/master' into fix/x\n";
+        assert_eq!(
+            merged_pull_requests(&commits, merges),
+            3,
+            "282, 430 once and 211; a branch brought up to date is none"
+        );
+        assert_eq!(merged_pull_requests(&[], ""), 0, "nothing merged");
     }
 
     #[test]
