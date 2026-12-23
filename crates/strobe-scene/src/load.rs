@@ -89,13 +89,26 @@ impl SceneFolder {
             .into_iter()
             .map(|text| crate::include::expand(text, dir, &search))
             .collect();
-        Ok(Self {
+        Self {
             dir: dir.to_path_buf(),
             def,
             shader,
             pass_shaders,
             script,
-        })
+        }
+        .checked()
+    }
+
+    /// The scene, unless a statement of its code is too long to hand to a
+    /// compiler (D1215).
+    fn checked(self) -> Result<Self, SceneError> {
+        let passes = self.pass_shaders.len().max(1);
+        match (0..passes).find_map(|index| {
+            SceneError::long_expression(self.file_for(index), self.shader_for(index))
+        }) {
+            Some(error) => Err(error),
+            None => Ok(self),
+        }
     }
 
     /// A scene from its files' text, with no folder behind it: the browser
@@ -125,13 +138,14 @@ impl SceneFolder {
             .into_iter()
             .map(|text| crate::include::expand_files(text, &file))
             .collect();
-        Ok(Self {
+        Self {
             dir,
             def,
             shader,
             pass_shaders,
             script: read("script.js"),
-        })
+        }
+        .checked()
     }
 }
 
@@ -331,6 +345,52 @@ fn walk(entries: fs::ReadDir, depth: usize, state: &mut Walk) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One statement longer than Mesa's compiler survives is a load error
+    /// naming its file and line where Mesa is the compiler, and loads as it
+    /// always did elsewhere (R-24, D1215).
+    #[test]
+    fn a_statement_too_long_for_the_compiler_is_refused_by_line_where_it_matters() {
+        let terms = " + 1.0".repeat(crate::chain::MAX_CHAIN + 1);
+        let long = format!("float v = 0.0{terms};");
+        let main = format!("// a scene\nvec4 renderMain() {{\n  {long}\n  return vec4(v);\n}}\n");
+        let own =
+            SceneFolder::from_files("long", |name| (name == "main.glsl").then(|| main.clone()));
+        // In a pass's own file, and in a file it includes.
+        let passes = SceneFolder::from_files("long", |name| match name {
+            "main.glsl" => Some("vec4 renderMain() { return vec4(1.0); }\n".to_string()),
+            "scene.json" => Some(
+                r#"{"PASSES": [{"TARGET": "a"}], "PASS_SOURCES": ["a.glsl", "b.glsl"]}"#
+                    .to_string(),
+            ),
+            "a.glsl" => Some("vec4 renderMain() { return vec4(0.5); }\n".to_string()),
+            "b.glsl" => Some(
+                "#include \"big.glsl\"\nvec4 renderMain() { return vec4(big()); }\n".to_string(),
+            ),
+            "big.glsl" => Some(format!("float big() {{\n{long}\nreturn v; }}\n")),
+            _ => None,
+        });
+        let said = |loaded: Result<SceneFolder, SceneError>| loaded.err().map(|e| e.to_string());
+        if crate::chain::applies() {
+            let limit = crate::chain::MAX_CHAIN;
+            assert_eq!(
+                said(own),
+                Some(format!(
+                    "main.glsl line 3: one expression chains {} operations, more than the {limit} this platform's shader compiler survives; split it into several statements",
+                    limit + 2
+                )),
+                "the scene's own file and line"
+            );
+            assert!(
+                said(passes)
+                    .is_some_and(|said| said.starts_with("a file b.glsl includes, line 2:")),
+                "the pass's file, and that it is an include's line"
+            );
+        } else {
+            assert_eq!(said(own), None, "this platform's drivers compile it");
+            assert_eq!(said(passes), None, "in a pass too");
+        }
+    }
 
     #[test]
     fn a_scene_from_files_reads_like_a_folder() -> anyhow::Result<()> {
