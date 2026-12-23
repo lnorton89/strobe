@@ -394,6 +394,8 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(running) = self.running.take() {
             running.shutdown();
         }
+        // A preset saved a moment before quitting is on the disk (D1213).
+        crate::preset_writer::settle();
     }
 }
 
@@ -3858,6 +3860,7 @@ impl Running {
         self.step_thumbnails();
         self.store_pictures();
         self.poll_generate();
+        self.take_preset_outcomes();
         if now >= self.next_output {
             // A minimised output gets no `RedrawRequested` and has nothing
             // to swap to: its frames run from here as if it were hidden, so
@@ -10120,22 +10123,67 @@ impl Running {
         let Some(session) = self.stack.session.as_mut() else {
             return;
         };
+        // The session has it from here on; its file is written off the
+        // frame, and how that went is said when it is known (D1213).
         let captured = session.capture_preset(name);
         let baseline = control_undo::Snapshot::take(&session.name, &session.controls);
-        match strobe_scene::preset::save(&session.dir, &captured) {
-            Ok(path) => {
-                self.ui_state.preset_baseline = Some((name.to_string(), baseline));
-                log::info!("preset \"{name}\" of {scene} saved to {}", path.display());
-                self.say(Tone::Info, format!("Preset \"{name}\" saved for {scene}."));
-            }
-            Err(error) => {
-                failure::report(
-                    Failure::new(Subsystem::Io, "save preset")
-                        .asset(name)
-                        .message(error.to_string())
-                        .action("the preset is kept in memory until the scene is reloaded"),
-                );
-                self.say(Tone::Error, format!("Preset not saved: {error}"));
+        self.ui_state.preset_baseline = Some((name.to_string(), baseline));
+        crate::preset_writer::save(dir, scene, captured);
+    }
+
+    /// Says how the preset files asked for turned out: a save that worked,
+    /// and anything that did not (D1213).
+    fn take_preset_outcomes(&mut self) {
+        use crate::preset_writer::Done;
+        while let Some(done) = crate::preset_writer::poll() {
+            match done {
+                Done::Saved {
+                    scene,
+                    name,
+                    outcome: Ok(path),
+                } => {
+                    log::info!("preset \"{name}\" of {scene} saved to {}", path.display());
+                    self.say(Tone::Info, format!("Preset \"{name}\" saved for {scene}."));
+                }
+                Done::Saved {
+                    name,
+                    outcome: Err(error),
+                    ..
+                } => {
+                    failure::report(
+                        Failure::new(Subsystem::Io, "save preset")
+                            .asset(&name)
+                            .message(error.clone())
+                            .action("the preset is kept in memory until the scene is reloaded"),
+                    );
+                    self.say(Tone::Error, format!("Preset not saved: {error}"));
+                }
+                Done::Deleted {
+                    name,
+                    outcome: Ok(()),
+                } => log::info!("preset \"{name}\" deleted"),
+                Done::Deleted {
+                    name,
+                    outcome: Err(error),
+                } => self.say(
+                    Tone::Error,
+                    format!(
+                        "Preset \"{name}\" is gone from the list, but its file was not deleted: {error}. It is back when the scene is loaded again."
+                    ),
+                ),
+                Done::Renamed {
+                    outcome: Ok(()), ..
+                } => {}
+                Done::Renamed {
+                    from,
+                    to,
+                    outcome: Err(error),
+                } => self.say(
+                    Tone::Error,
+                    format!(
+                        "Preset \"{from}\" is called \"{to}\" here, but its file was not renamed: {error}. It has its old name when the scene is loaded again."
+                    ),
+                ),
             }
         }
     }
@@ -10275,15 +10323,22 @@ impl Running {
         let Some(session) = self.stack.session.as_mut() else {
             return;
         };
-        match strobe_scene::preset::delete(&session.dir, name) {
-            Ok(()) => {
-                session.forget_preset(name);
-                log::info!("preset \"{name}\" deleted");
-            }
-            Err(error) => {
-                self.say(Tone::Error, format!("Preset not deleted: {error}"));
-            }
+        // What the file's delete would refuse is refused here, from the
+        // names in memory; the file itself goes off the frame (D1213).
+        use strobe_scene::preset::{PresetError, find_name, valid_name};
+        let refused = if !valid_name(name) {
+            Some(PresetError::BadName(name.to_string()))
+        } else if find_name(&session.preset_names, name).is_none() {
+            Some(PresetError::Missing(name.to_string()))
+        } else {
+            None
+        };
+        if let Some(error) = refused {
+            self.say(Tone::Error, format!("Preset not deleted: {error}"));
+            return;
         }
+        session.forget_preset(name);
+        crate::preset_writer::delete(dir, name.to_string());
     }
 
     /// Renames a preset of the playing scene, and the fav slots that recall
@@ -10299,9 +10354,13 @@ impl Running {
         let Some(session) = self.stack.session.as_mut() else {
             return;
         };
-        match strobe_scene::preset::rename(&session.dir, from, to) {
+        // Checked against the names in memory, renamed there at once, and
+        // the file follows off the frame (D1213).
+        let to = to.trim();
+        match strobe_scene::preset::check_rename(&session.preset_names, from, to) {
             Ok(_) => {
                 session.rename_preset(from, to);
+                crate::preset_writer::rename(dir, from.to_string(), to.to_string());
                 let followed = self.remote.favs.rename_preset(&session.name, from, to);
                 log::info!("preset \"{from}\" renamed to \"{to}\" ({followed} fav slot(s) follow)");
                 self.say(
