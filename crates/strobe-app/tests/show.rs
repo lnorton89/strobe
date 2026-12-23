@@ -3366,6 +3366,7 @@ fn a_playlist_opened_behind_a_picture_never_waits_for_a_slow_disk() -> Result<()
     };
     let mut rig = Rig::new(&headless)?;
     if !rig.gl.links_off_thread() {
+        strobe_gfx::skip::note(format_args!("this context links on the calling thread"));
         return Ok(());
     }
     let library = TempLibrary::new("slow-disk-show")?;
@@ -3421,6 +3422,7 @@ fn a_scene_asked_for_is_read_on_a_worker_and_an_edit_meanwhile_is_seen() -> Resu
     };
     let gl = headless.gl();
     if !gl.links_off_thread() {
+        strobe_gfx::skip::note(format_args!("this context links on the calling thread"));
         return Ok(());
     }
     let caps = Caps::from_info(gl.info());

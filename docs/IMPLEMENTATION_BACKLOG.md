@@ -219,7 +219,7 @@
 - **Acceptance:** on the T480, with the display off before the show starts, the display comes on and `perf:` reads the panel's rate; the log says which of the two events woke it. Met on the T480 on 2026-12-22: woken 2.5 s after it was found off, windowed and fullscreen, then 60.0 fps.
 
 ### R-24 Mesa's shader compiler overflows its stack on one enormous expression
-- **Status:** Open; Linux only. Found by the v0.7.0 release review (#422, 2026-12-22).
+- **Status:** Done (D1215, 2026-12-22). On Linux a statement that chains more than 2,000 operations is a load error naming its file and line. Measured on Mesa 25.0.7 (WSL, 4 GB): a chain of 5,000 compiles in 3 s and 6,000 in 10 s, 8,000 takes all of the machine's memory and is killed, and 40,000 and up overflow the stack; with the build from D1215 a scene of 2,500, 6,000 or 400,000 terms is a load error in under two seconds and the scene library loads; nesting past ten thousand deep is already a compile error ("memory exhausted"). The longest statement in 158 real shaders chains 33. Windows is left alone: its drivers compile four million terms. Tests: `chain::tests`, `load::tests::a_statement_too_long_for_the_compiler_is_refused_by_line_where_it_matters`.
 - **Priority and effort:** P3, S.
 - **Evidence:** a scene whose `main.glsl` is one expression of 400,000 `+ 1.0` terms ends `strobe-bench` with `fatal runtime error: stack overflow` (exit 134) inside Mesa 25.0.7's GLSL compiler (llvmpipe, WSL Debian), in desktop GLSL and GLSL ES. Strobe's own passes over the same text run on a 2 MiB thread. On the RX 580 desktop (Windows, driver 26.5.2) the same scene compiles in 1.7 s on the native driver and in about 1 s on ANGLE's Direct3D 11, OpenGL and Vulkan backends, and one of 4,000,000 terms compiles in 15 s and 11 s: no crash on the shipping platform.
 - **Work:** on Linux, find the number of terms Mesa survives, and refuse a statement past a limit well under it at load, naming the line, with a count that a table of constants does not reach (an initializer list is not nested).
@@ -593,7 +593,7 @@
 - **Acceptance:** a render test in the style of `a_literal_pass_larger_than_the_texture_limit_is_a_load_error_naming_it` for two huge float passes and for 100 passes.
 
 ### C-17 A preset save waits for the disk on the frame thread
-- **Status:** Open; measured on an NVMe SSD only, where it costs nothing a show sees.
+- **Status:** Done (D1213, 2026-12-22). A save, delete or rename changes the session's memory at once and hands the file work to one writer thread, in order; folder reads of presets and the quit wait for it; a failure comes back on the next frame and is reported. Not timed on a spinning disk: the frame no longer waits for any disk. Tests: `worker::tests`, `preset_writer::tests`.
 - **Priority and effort:** P3, S.
 - **Evidence:** `strobe-scene/src/preset.rs` `save` copies the old file to `.bak`, writes a `.tmp`, `sync_all`s it and renames it (D912, D968), and `strobe-app/src/app.rs` `save_preset` calls it from the frame loop. On the RX 580 desktop's NVMe SSD 200 such saves took 2.7 ms each at the median and 4.1 ms at worst (0.5 ms without the sync): a sixth to a quarter of a 60 Hz frame. A spinning disk, where a sync is a seek or more, was not measured.
 - **Work:** time it on a laptop with a spinning disk. If a save is over a frame there, hand the write to a writer thread as `prefs` does for settings, and report a failure from it.
@@ -1073,7 +1073,7 @@
 - **Acceptance:** met by `a_capped_senders_next_frame_after_a_blackout_is_black` (15 fps on 60 Hz).
 
 ### M-14 A sender that is down is opened again on the render thread
-- **Status:** Open; not measured. The log now says when a try took 20 ms or longer (D1209).
+- **Status:** Done (D1214, 2026-12-22). NDI senders are opened and closed on a thread of their own and taken in when ready; Spout stays on the render thread. Proven with a fake runtime whose opens wait for the test (`output.rs`: opening off the frame, switched off, renamed or asked for again while it opens, a refusal and its retries, a blackout meanwhile, closing off the frame). No real NDI runtime was timed: it needs a firewall rule, and the frame no longer waits for it whatever it takes. Left: one show's log on the ThinkPad T480 with a sender held down, to see no "held the frame" line for NDI.
 - **Priority and effort:** P2, M.
 - **Evidence:** `strobe-app/src/output.rs` `revive` calls `NdiSender::open` (the NDI runtime's `send_create`) from `Sharing::frame`, every 30 s at most while a sender is down (D570, D1078). Spout must be opened there, with the context current; NDI need not be. How long `send_create` takes with a slow network or discovery server is the runtime's, and could not be timed on the RX 580 desktop: a test program that opens an NDI sender needs a firewall rule.
 - **Work:** time `NdiSender::open` and its drop with a real runtime, the network up, down and with an unreachable discovery server (the program is 30 lines; run it from a path the firewall already allows). If any is over a few milliseconds, open NDI senders on a worker thread and hand the sink over when it is ready.

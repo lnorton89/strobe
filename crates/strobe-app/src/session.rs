@@ -263,7 +263,12 @@ impl SceneRead {
         let t0 = std::time::Instant::now();
         crate::prerender::slow_disk(dir);
         let scene = SceneFolder::load(dir)?;
-        let presets = presets.then(|| preset::load_all(dir));
+        let presets = presets.then(|| {
+            // A preset saved a moment ago may still be on its way to the
+            // folder (D1213). This thread can wait for it.
+            crate::preset_writer::settle();
+            preset::load_all(dir)
+        });
         let read_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let fragments = prepare.as_ref().and_then(|prepare| {
             ScenePlayer::prepare_fragments(&scene, prepare.dialect, &Options::default())
@@ -690,7 +695,10 @@ impl Session {
             });
         session.send_script_uniforms();
         let uniforms_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let (presets, problems) = read_presets.unwrap_or_else(|| preset::load_all(dir));
+        let (presets, problems) = read_presets.unwrap_or_else(|| {
+            crate::preset_writer::settle();
+            preset::load_all(dir)
+        });
         for problem in problems {
             log::warn!("{name}: preset: {problem}");
         }

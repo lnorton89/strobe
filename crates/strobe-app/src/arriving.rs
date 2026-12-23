@@ -34,7 +34,7 @@ type Read = Option<Result<SceneRead, LoadError>>;
 
 #[derive(Debug)]
 enum Stage {
-    Reading(Reading<Read>),
+    Reading(Box<Reading<Read>>),
     /// The parked copy is good.
     Parked,
     Building(Box<PendingSession>),
@@ -99,7 +99,7 @@ impl Arriving {
             start,
             asked: Instant::now(),
             stamp: None,
-            stage: Stage::Reading(reading),
+            stage: Stage::Reading(Box::new(reading)),
             again: None,
             begun: false,
         }

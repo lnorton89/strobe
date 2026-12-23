@@ -48,7 +48,8 @@ pub fn scene_load(name: &str, dir: &Path, error: &LoadError, keeps_playing: bool
                 | SceneError::Arity { .. }
                 | SceneError::Dropdown(_)
                 | SceneError::PassSize { .. }
-                | SceneError::PassOption { .. } => "validate",
+                | SceneError::PassOption { .. }
+                | SceneError::LongExpression { .. } => "validate",
             };
             Failure::new(Subsystem::Io, phase)
                 .scene(name)

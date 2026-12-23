@@ -115,6 +115,23 @@ pub enum SceneError {
     /// The folder has no `main.glsl`.
     #[error("{0} has no main.glsl")]
     MissingShader(PathBuf),
+
+    /// One statement chains more operations than a driver's compiler is
+    /// trusted with (D1215).
+    #[error(
+        "{file} line {line}: one expression chains {operations} operations, more than the {limit} this platform's shader compiler survives; split it into several statements"
+    )]
+    LongExpression {
+        /// The pass's file (`main.glsl` unless the scene has `PASS_SOURCES`),
+        /// or "a file X includes" when the line is in one of those.
+        file: String,
+        /// The line the statement starts on.
+        line: u32,
+        /// How many operations it chains.
+        operations: usize,
+        /// The most allowed.
+        limit: usize,
+    },
 }
 
 impl SceneError {
@@ -127,6 +144,24 @@ impl SceneError {
     /// does not own (D93).
     pub fn invalid(message: impl std::fmt::Display) -> Self {
         Self::Json(<serde_json::Error as serde::de::Error>::custom(message))
+    }
+
+    /// `text`, the code of `file` with its includes expanded, has a statement
+    /// too long to hand to this platform's compiler (`chain::applies`).
+    pub fn long_expression(file: &str, text: &str) -> Option<Self> {
+        if !crate::chain::applies() {
+            return None;
+        }
+        crate::chain::too_long(text).map(|chain| Self::LongExpression {
+            file: if chain.included {
+                format!("a file {file} includes,")
+            } else {
+                file.to_string()
+            },
+            line: chain.line,
+            operations: chain.operations,
+            limit: crate::chain::MAX_CHAIN,
+        })
     }
 
     /// A file the scene names that is not in its folder.
