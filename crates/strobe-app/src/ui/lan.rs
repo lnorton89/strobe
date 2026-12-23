@@ -515,6 +515,7 @@ pub fn control(
             let address = form::field(
                 ui,
                 theme,
+                HOST,
                 &mut panel.controller.address,
                 "e.g. 192.168.1.20",
                 FIELD,
@@ -545,6 +546,7 @@ pub fn control(
                     form::field(
                         ui,
                         theme,
+                        "Trust file",
                         &mut panel.controller.trust_path,
                         "Trust file, e.g. C:\\Users\\you\\venue.trust",
                         width,
@@ -571,10 +573,10 @@ pub fn network(ui: &mut Ui, theme: &Palette, panel: &mut LanPanel<'_>) {
             );
         }
         group.row(row, |ui| {
-            form::field(ui, theme, panel.address, "LAN address", FIELD);
+            form::field(ui, theme, "Address", panel.address, "LAN address", FIELD);
         });
         group.row(Row::new("Port").enabled(!running), |ui| {
-            form::field(ui, theme, panel.port, "47812", FIELD);
+            form::field(ui, theme, "Port", panel.port, "47812", FIELD);
         });
     });
 }

@@ -1306,7 +1306,7 @@ struct Drawn {
 #[derive(Debug)]
 struct Stop {
     /// Its name in the AccessKit tree (its label, the labels of what
-    /// labels it, or a text field's placeholder); `None` when it has none.
+    /// labels it, or its value); `None` when it has none.
     name: Option<String>,
     /// Its AccessKit role.
     role: Option<egui::Role>,
@@ -4371,8 +4371,8 @@ fn ringed(shapes: &[egui::epaint::ClippedShape], rect: Rect) -> bool {
 }
 
 /// What the AccessKit `tree` calls the widget `id`, and its role: its own
-/// label, else the labels of the nodes that label it, else (a text field)
-/// its placeholder, which is what a screen reader reads for an empty field.
+/// label, else the labels of the nodes that label it, else its value. A
+/// text field's placeholder is not a name: UI Automation leaves Name empty.
 fn accessible_name(
     tree: &egui::accesskit::TreeUpdate,
     id: egui::Id,
@@ -4402,8 +4402,48 @@ fn accessible_name(
     };
     let name = named(found.label())
         .or_else(by)
-        .or_else(|| named(found.placeholder()));
+        .or_else(|| named(found.value()));
     (name, Some(found.role()))
+}
+
+/// Every text box in every scenario has a name of its own. A value does not
+/// count here: a filled box would pass with nothing to say what it is for.
+#[test]
+fn every_text_box_has_a_name() -> Result<()> {
+    use egui::Role;
+    let mut failures = std::collections::BTreeSet::new();
+    let mut boxes = 0;
+    for scenario in scenarios() {
+        let name = scenario.name;
+        let drawn = draw_events_with(scenario, (1440.0, 1600.0), vec![Vec::new(); 3], true)?;
+        let Some(tree) = &drawn.tree else {
+            anyhow::bail!("{name}: no AccessKit tree");
+        };
+        for (_, node) in &tree.nodes {
+            if !matches!(
+                node.role(),
+                Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+            ) {
+                continue;
+            }
+            boxes += 1;
+            let labelled = node.label().is_some_and(|l| !l.trim().is_empty());
+            if !labelled && node.labelled_by().is_empty() {
+                failures.insert(format!(
+                    "placeholder {:?}, value {:?} (first seen: {name})",
+                    node.placeholder(),
+                    node.value()
+                ));
+            }
+        }
+    }
+    assert!(boxes > 0, "the sweep met no text box");
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures.into_iter().collect::<Vec<_>>().join("\n")
+    );
+    Ok(())
 }
 
 /// One view of each workspace, for the keyboard-only pass (U-10).

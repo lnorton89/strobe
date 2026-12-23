@@ -639,6 +639,7 @@ fn search_field(ui: &mut Ui, theme: &Palette, query: &mut String) {
         .width(width)
         .show(ui)
         .response;
+    widgets::name_text_box(ui, response.id, "Search settings");
     let _response = widgets::in_view(response);
 }
 
@@ -1169,7 +1170,14 @@ fn sender_block(
                 egui::RichText::new(sender.kind.label()).color(theme::rgb(theme.text_muted)),
             ),
         );
-        let field = form::field(ui, theme, draft, "Strobe", SENDER_FIELD_WIDTH);
+        let field = form::field(
+            ui,
+            theme,
+            "Sender name",
+            draft,
+            "Strobe",
+            SENDER_FIELD_WIDTH,
+        );
         if form::escaped(ui, &field) {
             draft.clone_from(&sender.name);
         } else if field.lost_focus() && commit(draft, &sender.name) {
@@ -1282,11 +1290,12 @@ fn sender_block(
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(NDI_GROUPS);
-                let field = form::field(ui, theme, groups, "Public", SENDER_FIELD_WIDTH)
-                    .on_hover_text(
-                        "Comma-separated; only receivers in a group see the stream. Empty \
+                let field =
+                    form::field(ui, theme, NDI_GROUPS, groups, "Public", SENDER_FIELD_WIDTH)
+                        .on_hover_text(
+                            "Comma-separated; only receivers in a group see the stream. Empty \
                          sends to everyone.",
-                    );
+                        );
                 if form::escaped(ui, &field) {
                     groups.clone_from(&sender.ndi_groups);
                 } else if field.lost_focus() && groups.trim() != sender.ndi_groups {
@@ -1831,7 +1840,14 @@ fn scene_folders(
                 actions.push(Action::Browse(crate::picker::Purpose::SceneFolder));
             }
             let width = ui.available_size_before_wrap().x;
-            let field = form::field(ui, theme, &mut state.draft, "Folder path", width);
+            let field = form::field(
+                ui,
+                theme,
+                "Folder path",
+                &mut state.draft,
+                "Folder path",
+                width,
+            );
             let entered =
                 field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             if ready && (add.clicked() || entered) {
@@ -1890,7 +1906,14 @@ fn drop_folder(
                     actions.push(Action::Browse(crate::picker::Purpose::DropFolder));
                 }
                 let width = ui.available_size_before_wrap().x;
-                let field = form::field(ui, theme, &mut state.draft, "D:\\Downloads", width);
+                let field = form::field(
+                    ui,
+                    theme,
+                    "Drop folder",
+                    &mut state.draft,
+                    "D:\\Downloads",
+                    width,
+                );
                 let entered =
                     field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if ready && (apply.clicked() || entered) {
@@ -1929,6 +1952,7 @@ fn layouts(ui: &mut Ui, theme: &Palette, state: &mut super::state::UiState) {
                 form::field(
                     ui,
                     theme,
+                    "Layout name",
                     &mut state.layout_name,
                     "Prep, Show, Debug...",
                     width,

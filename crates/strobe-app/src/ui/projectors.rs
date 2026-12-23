@@ -269,14 +269,15 @@ fn web(ui: &mut Ui, theme: &Palette, panel: &ProjectorPanel<'_>, actions: &mut V
 }
 
 /// A password field: dots, unless the field is being edited.
-fn secret(ui: &mut Ui, theme: &Palette, text: &mut String, hint: &str) {
+fn secret(ui: &mut Ui, theme: &Palette, name: &str, text: &mut String, hint: &str) {
     let _ = theme; // Colours reach the widget through the M3 theme (D710).
-    ui.add(
+    let field = ui.add(
         egui_material3::MaterialInput::outlined(text)
             .password(true)
             .placeholder(hint)
             .width(FIELD),
     );
+    widgets::name_text_box(ui, field.id, name);
 }
 
 fn connections(
@@ -342,7 +343,7 @@ fn connections(
                  The port is the page's.",
             ),
             |ui| {
-                form::field(ui, theme, &mut form.port, "8780", 56.0);
+                form::field(ui, theme, "Port", &mut form.port, "8780", 56.0);
                 let segments: [Segment<'_>; 3] = [
                     (Icon::Star, "Auto", "Tailscale when it is up, else Wi-Fi"),
                     (Icon::Mapping, "Tailscale", "Only the tailnet address"),
@@ -369,7 +370,13 @@ fn connections(
             password_row = password_row.note(&warnings, theme.warning);
         }
         group.row(password_row, |ui| {
-            secret(ui, theme, &mut form.password, "none: the page stays shut");
+            secret(
+                ui,
+                theme,
+                "Password",
+                &mut form.password,
+                "none: the page stays shut",
+            );
         });
         let saved = if dirty {
             "Unsaved changes. Save checks every projector first."
@@ -396,26 +403,55 @@ fn edit_unit(ui: &mut Ui, theme: &Palette, unit: &mut crate::projectors::DraftUn
         inset.row(
             Row::new("Name").description("What the page and this list call it."),
             |ui| {
-                form::field(ui, theme, &mut projector.name, "Panasonic PT-DZ6700", FIELD);
+                form::field(
+                    ui,
+                    theme,
+                    "Projector name",
+                    &mut projector.name,
+                    "Panasonic PT-DZ6700",
+                    FIELD,
+                );
             },
         );
         inset.row(
             Row::new("Key")
                 .description("Letters, digits or _: the web API's and pj's name for it."),
             |ui| {
-                form::field(ui, theme, &mut unit.key, "panasonic", FIELD);
+                form::field(
+                    ui,
+                    theme,
+                    "Projector key",
+                    &mut unit.key,
+                    "panasonic",
+                    FIELD,
+                );
             },
         );
         inset.row(
             Row::new("Address").description("Its IP on the projector network."),
             |ui| {
-                form::field(ui, theme, &mut projector.ip, "192.168.50.10", FIELD);
+                form::field(
+                    ui,
+                    theme,
+                    "Projector address",
+                    &mut projector.ip,
+                    "192.168.50.10",
+                    FIELD,
+                );
             },
         );
         inset.row(
             Row::new("PJLink password")
                 .description("Empty for none. Some units ask for one even with it shown off."),
-            |ui| secret(ui, theme, &mut projector.pjlink_password, "none"),
+            |ui| {
+                secret(
+                    ui,
+                    theme,
+                    "PJLink password",
+                    &mut projector.pjlink_password,
+                    "none",
+                );
+            },
         );
         let mut fallback = projector.ntcontrol_fallback();
         let row = Row::new("NTCONTROL fallback").description(
@@ -431,10 +467,23 @@ fn edit_unit(ui: &mut Ui, theme: &Palette, unit: &mut crate::projectors::DraftUn
         }
         if fallback {
             inset.row(Row::new("Web user"), |ui| {
-                form::field(ui, theme, &mut projector.ntcontrol_user, "admin1", FIELD);
+                form::field(
+                    ui,
+                    theme,
+                    "Web user",
+                    &mut projector.ntcontrol_user,
+                    "admin1",
+                    FIELD,
+                );
             });
             inset.row(Row::new("Web password"), |ui| {
-                secret(ui, theme, &mut projector.ntcontrol_password, "none");
+                secret(
+                    ui,
+                    theme,
+                    "Web password",
+                    &mut projector.ntcontrol_password,
+                    "none",
+                );
             });
         }
     });
