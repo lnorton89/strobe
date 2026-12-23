@@ -4806,6 +4806,7 @@ impl Running {
                         &pending,
                     );
                 }
+                self.run_marker.coming(Some(&entry.name));
                 self.loading = Some(Loading {
                     index,
                     stamp,
@@ -4874,6 +4875,7 @@ impl Running {
         let Some((index, entry)) = pending_entry(&self.library.entries, index, pending.dir())
         else {
             // The scene has left the library.
+            self.run_marker.coming(None);
             self.prep_end_job(Job::Load);
             return;
         };
@@ -5237,6 +5239,7 @@ impl Running {
             // Not by its row: a rescan may have given that to another (D1182).
             let name = loading.pending.name().to_string();
             self.give_up_building(loading.pending);
+            self.run_marker.coming(None);
             self.prep_end(Job::Load, &name);
         }
     }
@@ -5272,6 +5275,8 @@ impl Running {
         session.choose_media(self.media_override.as_deref());
         // It is drawn from the next frame on.
         self.undrawn.drawn(&entry.dir);
+        // Whichever way it came, a death from here on is its (R-11).
+        self.run_marker.loading(&entry.name);
         // The operator's output settings carry over (D207).
         if let Some(old) = self.stack.session.as_ref() {
             let taken = session.meta.carry_unchanged_from(&old.meta);
@@ -5380,6 +5385,7 @@ impl Running {
         entry: &crate::library::Entry,
         error: &session::LoadError,
     ) {
+        self.run_marker.coming(None);
         self.pending_preset = None;
         self.pending_restore = None;
         failure::report(failures::scene_load(

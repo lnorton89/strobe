@@ -92,6 +92,7 @@ pub struct RunMarker {
     scene: Option<String>,
     cue: Option<(usize, String)>,
     preview: Option<String>,
+    coming: Option<String>,
     /// The lock file, held locked while this run owns the marker.
     _lock: Option<std::fs::File>,
 }
@@ -106,6 +107,7 @@ impl RunMarker {
             scene: None,
             cue: None,
             preview: None,
+            coming: None,
             _lock: None,
         }
     }
@@ -137,6 +139,7 @@ impl RunMarker {
             scene: None,
             cue: None,
             preview: None,
+            coming: None,
             _lock: lock,
         };
         marker.write();
@@ -146,7 +149,17 @@ impl RunMarker {
     /// Notes that scene `name` is loading, and so may be what kills this run.
     pub fn loading(&mut self, name: &str) {
         (self.scene, self.cue) = (Some(name.to_string()), None);
+        self.coming = None;
         self.write();
+    }
+
+    /// Notes the scene the driver is building behind the one playing, or that
+    /// it is given up: a death meanwhile may be either's (D1210).
+    pub fn coming(&mut self, name: Option<&str>) {
+        if self.coming.as_deref() != name {
+            self.coming = name.map(str::to_string);
+            self.write();
+        }
     }
 
     /// Notes the scene the preview is drawing, or that it draws none.
@@ -186,7 +199,7 @@ impl RunMarker {
             self.streak,
             self.scene.as_deref().unwrap_or("")
         );
-        if let Some(name) = &self.preview {
+        for name in self.preview.iter().chain(&self.coming) {
             text.push_str(&format!("beside={name}\n"));
         }
         if let Some((number, name)) = &self.cue {
@@ -377,6 +390,27 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir)?;
         Ok(Scratch(dir))
+    }
+
+    #[test]
+    fn a_death_while_another_scene_is_built_names_both() -> Result<()> {
+        let dir = scratch("coming")?;
+        let (mut marker, _) = RunMarker::open(&dir);
+        marker.loading("trails");
+        marker.coming(Some("rain"));
+        drop(marker);
+        let (mut marker, next) = RunMarker::open(&dir);
+        assert_eq!(next.beside, ["rain"], "the one that was coming");
+        assert!(!next.died_on("trails"), "either may have done it");
+        marker.coming(Some("rain"));
+        marker.loading("rain");
+        drop(marker);
+        let (_marker, next) = RunMarker::open(&dir);
+        assert!(
+            next.beside.is_empty() && next.died_on("rain"),
+            "once it plays it is the one"
+        );
+        Ok(())
     }
 
     #[test]
