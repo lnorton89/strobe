@@ -88,6 +88,9 @@ pub(crate) struct GpuShare {
     stage_failed: bool,
     /// Black for Spout when no stage can draw it, made before a stage is.
     dark: Option<Texture>,
+    /// It was made or refused: a driver that refuses it is asked once, and it
+    /// is said once.
+    dark_tried: bool,
     spouts: Vec<SpoutHeld>,
 }
 
@@ -794,7 +797,8 @@ impl Sharing {
             return false;
         }
         let mut changed = false;
-        if wanted.texture && gpu.dark.is_none() && !gpu.stage_failed {
+        if wanted.texture && !gpu.dark_tried {
+            gpu.dark_tried = true;
             match dark_texture(gl) {
                 Ok(dark) => gpu.dark = Some(dark),
                 Err(error) => log::warn!("no black to share if the stage fails: {error}"),
