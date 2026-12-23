@@ -1634,25 +1634,10 @@ fn start_scene_skipped(name: &str, set_aside: bool) -> String {
     }
 }
 
-/// What a Strobe that replaces one the graphics card froze says when the
-/// scene that played had nothing to do with it (D1177): `skipped` are the
-/// scenes to avoid, the last of them the one it froze on. A scene that was
-/// `previewed` then may have done it, and nothing proves it (D1182).
-fn restarted_text(skipped: &[String], previewed: Option<&str>) -> String {
-    if let Some(name) = previewed {
-        return format!(
-            "The graphics card stopped with {name} in the preview, and Strobe started again. \
-             {name} may have caused it, so the preview is not opened again; the scene that was \
-             playing goes on."
-        );
-    }
-    match skipped.last() {
-        Some(name) => format!(
-            "The graphics card stopped while {name} was being made ready, and Strobe started \
-             again. {name} is skipped for this run; the scene that was playing is not."
-        ),
-        None => "The graphics card stopped, and Strobe started again.".to_string(),
-    }
+/// What a Strobe that replaces one the graphics card froze says: `told` are the
+/// words of the report the frozen one left ([`strobe_diag::restart::judge`]).
+fn restarted_text(told: &str) -> String {
+    format!("The graphics card stopped, and Strobe started again: {told}.")
 }
 
 impl Running {
@@ -1821,9 +1806,8 @@ impl Running {
         // the command line asked for behind the show; what was in the preview
         // then may have been the cause (D1182).
         let after_a_death = replaces || previous.streak > 0;
-        let previewed = previous.preview.clone();
-        if let Some(name) = previewed.as_deref() {
-            strobe_diag::restart::suspect_preview(name);
+        for name in &previous.beside {
+            strobe_diag::restart::note_unproven(name);
         }
         let dark = strobe_diag::restart::was_dark().unwrap_or(cli.blackout);
         let spared = replaces
@@ -2151,8 +2135,8 @@ impl Running {
         let name = chosen
             .and_then(|index| running.library.entries.get(index))
             .map(|entry| entry.name.clone());
-        if spared {
-            let text = restarted_text(&strobe_diag::restart::quarantined(), previewed.as_deref());
+        if let Some(told) = strobe_diag::restart::told() {
+            let text = restarted_text(&told);
             log::warn!("{text}");
             running.say(Tone::Warning, text);
         } else if previous.streak > 0 && cli.scene.is_none() && cli.screenshot.is_none() {
@@ -2196,10 +2180,12 @@ impl Running {
             }
             (None, None) => String::new(),
         };
-        let text = if let Some(name) = previous.preview.as_ref().filter(|_| !previous.gives_up()) {
+        let text = if !previous.beside.is_empty() && !previous.gives_up() {
             format!(
-                "Strobe stopped unexpectedly last time{died}, with {name} in the preview. {name} \
-                 may have caused it, so the preview is not opened again."
+                "Strobe stopped unexpectedly last time{died}, with {} in the preview or being made \
+                 ready. Any of them may have caused it, so none is skipped, and the preview is \
+                 not opened again.",
+                previous.beside.join(" and ")
             )
         } else if previous.gives_up() {
             format!(
@@ -2985,6 +2971,11 @@ impl Running {
         match self.preparing.publish(self.output_frames, now) {
             Some(Some(name)) => context::set(context::PREPARING, name),
             Some(None) => context::remove(context::PREPARING),
+            None => {}
+        }
+        match self.preparing.publish_too(self.output_frames, now) {
+            Some("") => context::remove(context::PREPARING_TOO),
+            Some(names) => context::set(context::PREPARING_TOO, names),
             None => {}
         }
         // The scene in the preview, or mixed from it into the output, for as
@@ -4761,6 +4752,13 @@ impl Running {
         // A parked copy its folder has moved on from (its picture was made
         // since, or it was edited) is a whole load, not a parked scene's.
         let parked = self.stack.prerendered.is_fresh(&entry.dir, stamp);
+        if parked && self.picture_is_live() && self.undrawn.settling(&entry.dir, Instant::now()) {
+            // Prepared a moment ago, and the driver is not done with it: it
+            // stays asked for, unless something else was meanwhile, and the
+            // scene there is plays on (D1210).
+            self.pending_load.get_or_insert(entry.dir);
+            return;
+        }
         if parked || !self.stack.gfx.gl().links_off_thread() {
             self.load(index);
             return;
@@ -4833,11 +4831,11 @@ impl Running {
             return;
         }
         let gl = self.stack.gfx.gl();
-        if !self
-            .loading
-            .as_mut()
-            .is_some_and(|loading| loading.pending.ready_to_draw(gl, self.stack.gfx.caps()))
-        {
+        if !self.loading.as_mut().is_some_and(|loading| {
+            loading
+                .pending
+                .ready_to_draw(gl, self.stack.gfx.caps(), strobe_gfx::Settle::Asked)
+        }) {
             // Asked for, so it is waited for; but the library behind it is not
             // kept waiting as well (D1164).
             if let Some(loading) = self.loading.as_mut()
@@ -5850,11 +5848,12 @@ impl Running {
 
     /// The scene in `dir` waits for its first draw as `first` says.
     fn hold_first_draw(&mut self, dir: &Path, first: FirstTime) {
+        let now = Instant::now();
         let at = match first {
-            FirstTime::Settled(settle) => Instant::now().checked_add(settle),
+            FirstTime::Settled(settle) => now.checked_add(settle),
             FirstTime::Now | FirstTime::Quiet => None,
         };
-        self.undrawn.hold(dir, at);
+        self.undrawn.hold(dir, now, at);
     }
 
     /// Makes the first draws that waited, one a turn: those that have settled
@@ -6157,7 +6156,7 @@ impl Running {
         let Some(PreviewLoading { pending, .. }) = self.stack.preview_loading.as_mut() else {
             return;
         };
-        if !blocking && !pending.ready_to_draw(gl, caps) {
+        if !blocking && !pending.ready_to_draw(gl, caps, strobe_gfx::Settle::Asked) {
             return;
         }
         let built = if pending.stage_pictures(gl) {
@@ -7065,11 +7064,12 @@ impl Running {
         }
         let step = self.run_show(|show, env| {
             show.set_serial(serial);
+            let settling = show.settling_names();
             let step = show.compile_step(env);
             let in_flight = show.in_flight_names();
-            (step, in_flight, show.take_unwanted(false))
+            (step, in_flight, show.take_unwanted(false), settling)
         });
-        let Some((step, in_flight, unwanted)) = step else {
+        let Some((step, in_flight, unwanted, settling)) = step else {
             return;
         };
         for pending in unwanted {
@@ -7083,7 +7083,11 @@ impl Running {
             }
         }
         let seen = match &step {
-            Step::Finished(done) => self.preparing.is_under_way(Job::Playlist, &done.scene),
+            // Seen when it began, and not under way since it settles.
+            Step::Finished(done) => {
+                settling.contains(&done.scene)
+                    || self.preparing.is_under_way(Job::Playlist, &done.scene)
+            }
             Step::Waiting | Step::Done => false,
         };
         let names: Vec<&str> = in_flight.iter().map(String::as_str).collect();
@@ -13068,7 +13072,7 @@ mod tests {
             scene: Some(scene.to_string()),
             streak,
             cue: None,
-            preview: None,
+            beside: Vec::new(),
         };
         let pick = |last, previous: &Previous| {
             launch_scene(
@@ -13356,23 +13360,13 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_names_the_scene_that_was_made_ready_and_spares_the_one_playing() {
-        let text = restarted_text(&["earlier".to_string(), "street".to_string()], None);
-        assert!(
-            text.contains("while street was being made ready")
-                && text.contains("the scene that was playing is not"),
-            "the last one named is the one it froze on: {text}"
-        );
-        assert!(
-            !restarted_text(&[], None).contains("skipped"),
-            "nobody to name"
-        );
-        let text = restarted_text(&["earlier".to_string()], Some("street"));
-        assert!(
-            text.contains("with street in the preview")
-                && text.contains("street may have caused it")
-                && !text.contains("earlier"),
-            "nothing proves it was the one in the preview: {text}"
+    fn a_restart_says_what_the_report_said() {
+        let text = restarted_text("a on the output and b in the preview, so none is skipped");
+        assert_eq!(
+            text,
+            "The graphics card stopped, and Strobe started again: a on the output and b in the \
+             preview, so none is skipped.",
+            "the report's words and no others"
         );
     }
 

@@ -66,7 +66,7 @@ use std::path::{Path, PathBuf};
 use strobe_audio::events::{Event, EventDetector};
 use strobe_diag::failure::{self, Failure, Subsystem};
 use strobe_gfx::gl::Gl;
-use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse};
+use strobe_gfx::{Blend, Caps, Compositor, MediaRequest, Mouse, Settle};
 use strobe_playlist::{
     AudioEventKind, BeatInfo, ClockConfig, ClockEvent, ClockState, Command, LoopMode, Placement,
     Playlist, PlaylistClock, ResolvedCue, ResumePoint, SceneRef, SkipReason, Timeline,
@@ -1013,11 +1013,46 @@ impl Show {
         }
     }
 
+    /// The scenes the driver has built for this show and that wait for their
+    /// first draw: nothing of them is at the GPU meanwhile.
+    pub fn settling_names(&self) -> Vec<String> {
+        self.in_flight
+            .iter()
+            .filter(|flight| flight.pending.build_time().is_some())
+            .map(|flight| flight.found.name.clone())
+            .collect()
+    }
+
+    /// How long the scenes of this playlist settle behind a live picture before
+    /// their first draw. A playlist opened behind a scene is in no hurry; one
+    /// whose schedule has begun, or begins in a moment, is, and so is an edit to
+    /// one that plays, whose clock stands meanwhile (D1210).
+    fn settle_for(&self, env: &Env<'_>) -> Settle {
+        /// What the long settle may take from a start that is due.
+        const SOON: f64 = 15.0;
+        let timeline = self.clock.timeline();
+        let due = timeline.anchor().is_some_and(|anchor| {
+            match timeline.place(timeline.elapsed_at(anchor, f64::from(env.date[3]))) {
+                Placement::Waiting {
+                    seconds_until_start,
+                } => seconds_until_start < SOON,
+                Placement::Playing { .. } => true,
+                Placement::Finished { .. } => false,
+            }
+        });
+        if due || self.serial || self.active_scene.is_some() {
+            Settle::Asked
+        } else {
+            Settle::Ahead
+        }
+    }
+
     /// The scenes the driver is compiling for this show now, oldest first
     /// (D1060): what a lost context is blamed on while they are.
     pub fn in_flight_names(&self) -> Vec<String> {
         self.in_flight
             .iter()
+            .filter(|flight| flight.pending.build_time().is_none())
             .map(|flight| flight.found.name.clone())
             .collect()
     }
@@ -1141,7 +1176,15 @@ impl Show {
                 })
                 .map(|f| f.pending),
         );
-        if self.in_flight.len() < self.in_flight_limit()
+        // One that only settles has nothing more to do at the driver, so the
+        // next goes on beside it.
+        let settle = self.settle_for(env);
+        let at_the_driver = self
+            .in_flight
+            .iter()
+            .filter(|f| self.serial || f.pending.build_time().is_none())
+            .count();
+        if at_the_driver < self.in_flight_limit()
             && let Some(step) = self.begin_next(env)
         {
             return Some(step);
@@ -1152,7 +1195,7 @@ impl Show {
         let Some(at) = self
             .in_flight
             .iter_mut()
-            .position(|f| f.pending.ready_to_draw(env.gl, env.caps))
+            .position(|f| f.pending.ready_to_draw(env.gl, env.caps, settle))
         else {
             // One the driver never finishes would keep the show from
             // starting for good: its cues are passed over instead (D1164).

@@ -993,6 +993,7 @@ pub struct Preparing {
     finished: Vec<Finished>,
     /// What the session context says now, so it is written on change only.
     published: Option<String>,
+    published_too: String,
     /// The scene found stuck while its fence was pending and nothing had
     /// been reset yet ([`Self::latch_stuck`]): kept until it is cleared, so
     /// that what the fences read after a reset cannot undo it (D1125).
@@ -1262,6 +1263,22 @@ impl Preparing {
         self.under_way.iter().any(|(_, s)| s == scene)
     }
 
+    /// The suspects beside the one [`Self::publish`] names, when they differ from
+    /// what was last given out. With one suspect or none it allocates nothing.
+    pub fn publish_too(&mut self, frame: u64, now: Instant) -> Option<&str> {
+        let suspects = self.suspects(frame, now);
+        let too = if suspects.len() > 1 {
+            others(&suspects, self.published.as_deref())
+        } else {
+            String::new()
+        };
+        if too == self.published_too {
+            return None;
+        }
+        self.published_too = too;
+        Some(&self.published_too)
+    }
+
     /// The suspect's name when it differs from what the session context
     /// last got, so the context is written when it changes and not every
     /// frame: `Some(None)` clears it.
@@ -1273,6 +1290,17 @@ impl Preparing {
         self.published = current.map(str::to_string);
         Some(self.published.clone())
     }
+}
+
+/// Every suspect but `first`, a line each, for a freeze to name them all.
+#[must_use]
+pub fn others(suspects: &[(Job, &str)], first: Option<&str>) -> String {
+    suspects
+        .iter()
+        .map(|(_, scene)| *scene)
+        .filter(|scene| Some(*scene) != first)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Whom a lost context is blamed on (D1060).
@@ -2226,6 +2254,23 @@ mod tests {
         );
         preparing.begin(Job::Thumbnail, "slow");
         assert!(preparing.works_on(Job::Thumbnail), "it goes on after");
+    }
+
+    #[test]
+    fn every_scene_with_the_driver_is_named_for_a_freeze() {
+        let base = Instant::now();
+        let mut preparing = Preparing::default();
+        preparing.begin(Job::Playlist, "first");
+        preparing.publish(0, base);
+        assert_eq!(preparing.publish_too(0, base), None, "alone");
+        preparing.begin(Job::Playlist, "second");
+        preparing.begin(Job::Playlist, "third");
+        preparing.publish(1, base);
+        assert_eq!(preparing.publish_too(1, base), Some("second\nthird"), "all");
+        assert_eq!(preparing.publish_too(1, base), None, "once");
+        preparing.clear();
+        preparing.publish(2, base);
+        assert_eq!(preparing.publish_too(2, base), Some(""), "and none");
     }
 
     #[test]

@@ -216,16 +216,42 @@ pub fn first_time(first_draw: FirstDraw, new: bool, live: bool, took: Duration) 
     }
 }
 
+/// The longest a scene somebody asks for waits for its first draw, from when
+/// its programs were taken: the most a scene built for them does
+/// (`strobe_gfx::Settle::Asked`).
+pub const ASKED_SETTLE: Duration = Duration::from_secs(2);
+
+/// A scene that waits for its first draw.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    since: Instant,
+    /// When it has settled; `None` waits for a quiet moment.
+    at: Option<Instant>,
+}
+
 /// The scenes prepared in this run with a program that was new to the
 /// machine and that this process has not drawn yet, each with the moment it
 /// has settled, or `None` when it waits for a quiet one (D1178).
 #[derive(Debug, Default)]
-pub struct Undrawn(std::collections::BTreeMap<PathBuf, Option<Instant>>);
+pub struct Undrawn(std::collections::BTreeMap<PathBuf, Held>);
 
 impl Undrawn {
-    /// `dir`'s scene waits for its first draw, until `at` or a quiet moment.
-    pub fn hold(&mut self, dir: &Path, at: Option<Instant>) {
-        self.0.insert(dir.to_path_buf(), at);
+    /// `dir`'s scene waits for its first draw, from `since` until `at` or a
+    /// quiet moment.
+    pub fn hold(&mut self, dir: &Path, since: Instant, at: Option<Instant>) {
+        self.0.insert(dir.to_path_buf(), Held { since, at });
+    }
+
+    /// Whether `dir`'s scene, which somebody asks for at `now`, would be drawn
+    /// while the driver is still at its programs, and is better left a moment
+    /// longer ([`ASKED_SETTLE`]). The T480 held the show for 300 ms for one shown
+    /// 0.2 s into its wait. One that waits for a quiet moment is not: waiting
+    /// does nothing for it (D1210).
+    pub fn settling(&self, dir: &Path, now: Instant) -> bool {
+        self.0.get(dir).is_some_and(|held| {
+            held.at.is_some_and(|at| now < at)
+                && now.saturating_duration_since(held.since) < ASKED_SETTLE
+        })
     }
 
     /// `dir`'s scene is drawn.
@@ -244,7 +270,7 @@ impl Undrawn {
         let dir = self
             .0
             .iter()
-            .find(|(_, at)| !live || at.is_some_and(|at| at <= now))
+            .find(|(_, held)| !live || held.at.is_some_and(|at| at <= now))
             .map(|(dir, _)| dir.clone())?;
         self.0.remove(&dir);
         Some(dir)
@@ -458,8 +484,8 @@ mod tests {
         let later = now + Duration::from_secs(5);
         let (a, b) = (Path::new("a"), Path::new("b"));
         let mut undrawn = Undrawn::default();
-        undrawn.hold(a, None);
-        undrawn.hold(b, Some(later));
+        undrawn.hold(a, now, None);
+        undrawn.hold(b, now, Some(later));
         assert_eq!(undrawn.take_next(now, true), None, "neither yet");
         assert_eq!(
             undrawn.take_next(later, true),
@@ -477,10 +503,31 @@ mod tests {
             Some(a.to_path_buf()),
             "quiet now"
         );
-        undrawn.hold(b, None);
+        undrawn.hold(b, now, None);
         undrawn.drawn(b);
         assert_eq!(undrawn.take_next(now, false), None, "shown meanwhile");
         Ok(())
+    }
+
+    #[test]
+    fn a_scene_asked_for_right_after_it_was_prepared_is_left_a_moment() {
+        let start = Instant::now();
+        let after = |ms: u64| start + Duration::from_millis(ms);
+        let (settles, quiet) = (Path::new("settles"), Path::new("quiet"));
+        let mut undrawn = Undrawn::default();
+        undrawn.hold(settles, start, Some(after(6387)));
+        undrawn.hold(quiet, start, None);
+        assert!(undrawn.settling(settles, after(217)), "the T480's case");
+        assert!(
+            !undrawn.settling(settles, start + ASKED_SETTLE),
+            "somebody waits: no longer than for a scene built for them"
+        );
+        assert!(
+            !undrawn.settling(quiet, after(217)),
+            "waiting does nothing for a driver that finishes it at the draw"
+        );
+        undrawn.drawn(settles);
+        assert!(!undrawn.settling(settles, after(217)), "drawn meanwhile");
     }
 
     #[test]

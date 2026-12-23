@@ -2777,13 +2777,30 @@ impl std::fmt::Debug for PendingPlayer {
     }
 }
 
-/// How long a scene somebody asked for is left to settle after a build of
-/// `took`: a fifth of it, at most two seconds. On ANGLE-D3D11 the driver held a
+/// Who waits for a scene's first draw behind a live picture (D1178, D1210).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settle {
+    /// Somebody asked for the scene: a second or two.
+    Asked,
+    /// Nobody yet, and others can be built meanwhile: as long as the library
+    /// waits, five seconds or as long again as the build took.
+    Ahead,
+}
+
+/// How long a scene is left to settle after a build of `took`. For one that
+/// was asked for a fifth of it, between one second and two. On ANGLE-D3D11 the driver held a
 /// first draw for 3 to 15% of the link's time (T480: 289 ms after 9.1 s, 866 ms
 /// after 6.1 s; RX 580: 240 ms after 3.2 s). The show plays on meanwhile, so a
-/// fifth longer to wait is better than a picture that stops.
-fn asked_settle(took: std::time::Duration) -> std::time::Duration {
-    (took / 5).min(std::time::Duration::from_secs(2))
+/// fifth longer to wait is better than a picture that stops. Not less than a
+/// second: with other scenes at the driver a short build says little of what it
+/// still has to do (T480: 134 ms after 67 ms of waiting for a build of 335 ms).
+fn settle_time(settle: Settle, took: std::time::Duration) -> std::time::Duration {
+    let secs = std::time::Duration::from_secs;
+    match settle {
+        _ if took.is_zero() => took,
+        Settle::Asked => (took / 5).clamp(secs(1), secs(2)),
+        Settle::Ahead => took.max(secs(5)),
+    }
 }
 
 /// When a build began, and when the last of its programs was taken from the
@@ -2810,12 +2827,12 @@ impl Clock {
             .map(|taken| taken.saturating_duration_since(self.begun))
     }
 
-    /// Whether [`asked_settle`] has passed at `now` since the last program was
+    /// Whether [`settle_time`] has passed at `now` since the last program was
     /// taken.
-    fn settled(&self, now: std::time::Instant) -> bool {
+    fn settled(&self, now: std::time::Instant, settle: Settle) -> bool {
         match (self.taken, self.build()) {
             (Some(taken), Some(build)) => {
-                now.saturating_duration_since(taken) >= asked_settle(build)
+                now.saturating_duration_since(taken) >= settle_time(settle, build)
             }
             (None, _) | (_, None) => false,
         }
@@ -2839,10 +2856,10 @@ impl PendingPlayer {
     /// Behind a live picture, on a driver that goes on after the link
     /// ([`crate::gl::FirstDraw::Settles`]), a scene with a program new to it
     /// has its programs taken first, one a call, and is given
-    /// [`asked_settle`] from the last one: its first draw would hold the show
+    /// [`settle_time`] from the last one: its first draw would hold the show
     /// for what the driver still has to do (D1178). A program that turns out
     /// not to link is told by the next [`Self::advance`] or [`Self::finish`].
-    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps) -> bool {
+    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps, settle: Settle) -> bool {
         if !self.ready(gl) {
             return false;
         }
@@ -2857,7 +2874,7 @@ impl PendingPlayer {
             return false;
         }
         match (self.clock, crate::gl::prime::now()) {
-            (Some(clock), Some(now)) => clock.settled(now),
+            (Some(clock), Some(now)) => clock.settled(now, settle),
             (None, _) | (_, None) => true,
         }
     }
@@ -4210,22 +4227,44 @@ mod tests {
         clock.took(at(5), 2);
         clock.took(at(6), 1);
         assert_eq!(clock.build(), None, "one is still with the driver");
-        assert!(!clock.settled(at(600)), "however long ago they were linked");
+        assert!(
+            !clock.settled(at(600), Settle::Asked),
+            "however long ago they were linked"
+        );
         clock.took(at(10), 0);
         assert_eq!(
             clock.build(),
             Some(std::time::Duration::from_secs(10)),
             "all"
         );
-        assert!(!clock.settled(at(11)), "a second after the last");
-        assert!(clock.settled(at(12)), "a fifth of the ten after it");
+        assert!(
+            !clock.settled(at(11), Settle::Asked),
+            "a second after the last"
+        );
+        assert!(
+            clock.settled(at(12), Settle::Asked),
+            "a fifth of the ten after it"
+        );
+        assert!(
+            !clock.settled(at(19), Settle::Ahead) && clock.settled(at(20), Settle::Ahead),
+            "as long again, with nobody waiting"
+        );
         Ok(())
     }
 
     #[test]
-    fn a_scene_asked_for_settles_a_fifth_longer_and_two_seconds_at_most() {
+    fn a_scene_asked_for_settles_a_fifth_longer_and_one_to_two_seconds() {
         let ms = std::time::Duration::from_millis;
-        for (link, held) in [(9077, 289), (6095, 867), (3200, 240)] {
+        let asked_settle = |took| settle_time(Settle::Asked, took);
+        // The last two are what it had to go on after the wait there was
+        // then, 67 and 273 ms (T480, c27b291a).
+        for (link, held) in [
+            (9077, 289),
+            (6095, 867),
+            (3200, 240),
+            (335, 67 + 134),
+            (1367, 273 + 64),
+        ] {
             assert!(
                 asked_settle(ms(link)) > ms(held),
                 "{link} ms of linking held a first draw {held} ms (D1178)"
@@ -4233,6 +4272,11 @@ mod tests {
         }
         assert_eq!(asked_settle(ms(60_000)), ms(2000), "nobody waits long");
         assert_eq!(asked_settle(ms(0)), ms(0), "nothing was built");
+        assert_eq!(
+            settle_time(Settle::Ahead, ms(335)),
+            ms(5000),
+            "a scene built ahead waits as the library's do"
+        );
     }
 
     #[test]

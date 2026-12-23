@@ -327,8 +327,8 @@ impl PendingSession {
     }
 
     /// [`PendingPlayer::ready_to_draw`].
-    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps) -> bool {
-        self.player.ready_to_draw(gl, caps)
+    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps, settle: strobe_gfx::Settle) -> bool {
+        self.player.ready_to_draw(gl, caps, settle)
     }
 
     /// [`PendingPlayer::take_programs`].

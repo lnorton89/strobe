@@ -64,7 +64,8 @@ pub use gl::window::{
 pub use media::MEDIA_TYPE_IMAGE;
 pub use player::{
     AudioTextures, FrameInputs, Handover, Mouse, Options, PICTURE_UPLOAD_BUDGET, PendingPlayer,
-    PlayerError, ScenePlayer, StageEvent, set_picture_decode_delay, set_picture_decode_hook,
+    PlayerError, ScenePlayer, Settle, StageEvent, set_picture_decode_delay,
+    set_picture_decode_hook,
 };
 pub use post::{Post, PostError};
 pub use silence::COMPLETION_LIMIT;
