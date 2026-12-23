@@ -150,6 +150,15 @@ impl<T> Prerender<T> {
         self.parked.contains_key(dir)
     }
 
+    /// Whether the scene parked for `dir` is what its folder holds `now`, so
+    /// [`Self::take`] will hand it out. One that is not costs a whole load,
+    /// which must not be mistaken for a parked scene's (D1183).
+    pub fn is_fresh(&self, dir: &Path, now: Option<Stamp>) -> bool {
+        self.parked
+            .get(dir)
+            .is_some_and(|parked| Some(parked.stamp) == now)
+    }
+
     /// Drops every parked scene and the queue.
     pub fn clear(&mut self) {
         self.queue.clear();
@@ -471,6 +480,28 @@ mod tests {
         undrawn.hold(b, None);
         undrawn.drawn(b);
         assert_eq!(undrawn.take_next(now, false), None, "shown meanwhile");
+        Ok(())
+    }
+
+    #[test]
+    fn a_parked_scene_whose_folder_changed_is_not_taken_for_a_ready_one() -> Result<()> {
+        let scratch = crate::library::fake::Scratch::new("parked-stale")?;
+        std::fs::write(scratch.0.join("main.glsl"), b"one")?;
+        let was = stamp(&scratch.0);
+        let mut parked = Prerender::default();
+        parked.park(
+            scratch.0.clone(),
+            1,
+            was.ok_or_else(|| anyhow::anyhow!("no stamp"))?,
+        );
+        assert!(parked.is_fresh(&scratch.0, was), "as it was read");
+        std::fs::write(scratch.0.join("thumbnail.jpg"), b"picture")?;
+        let now = stamp(&scratch.0);
+        assert!(parked.is_parked(&scratch.0), "it is still parked");
+        assert!(
+            !parked.is_fresh(&scratch.0, now) && !parked.is_fresh(&scratch.0, None),
+            "and its load is a whole one"
+        );
         Ok(())
     }
     use anyhow::Result;

@@ -309,6 +309,36 @@ mod tests {
     }
 
     #[test]
+    fn an_older_strobe_is_sent_the_commands_it_knows() {
+        // v0.6.0 has no hold_on, hold_off or at_ms and answers either with
+        // "not understood". The page picked from a newer Strobe's list must
+        // then say toggle_hold and a bare tap, not fall back to the view
+        // for a host from before the lists.
+        let refused = HTML
+            .find("if (text === NOT_UNDERSTOOD && live && !plain && lastCommand")
+            .unwrap_or(usize::MAX);
+        let legacy = HTML
+            .find("if (text === NOT_UNDERSTOOD && live && !legacy)")
+            .unwrap_or(0);
+        assert!(
+            refused < legacy,
+            "a refused newer command is sent again the old way before the page calls the host legacy"
+        );
+        for needle in [
+            r#"name === "hold_on" || name === "hold_off" ? "toggle_hold" : name"#,
+            r#"command: plain ? plainCommand(name) : name"#,
+            r#"if (!plain && name === "tap_tempo""#,
+            r#"request({ type: "command", command: plainCommand(again.name) })"#,
+            "plain = false;\n        lastCommand = null;",
+        ] {
+            assert!(
+                HTML.replace("\r\n", "\n").contains(needle),
+                "the page has {needle:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_page_meets_the_accessibility_and_layout_brief() {
         for (needle, what) in [
             ("viewport-fit=cover", "safe areas"),

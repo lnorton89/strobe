@@ -10,6 +10,8 @@
  *   POST /api/read-image a small picture in, a reading of it out, nothing kept (D560)
  *   GET  /api/models/... the in-browser CLIP's files, from R2 (D560)
  *
+ * Both POSTs are refused when another site's page sends them (D1198).
+ *
  * wrangler.jsonc runs this script first only for /api/* and /s/*; every
  * other request is a static file served without it.
  */
@@ -17,7 +19,15 @@
 import { readBounded } from "./bounded";
 import { type ModelBucket, serveModelFile } from "./model-store";
 import { type Ai, readImage } from "./read-image";
-import { type Bucket, MAX_BYTES, isSceneId, loadScene, storeSceneOnce, validateScene } from "./scene-store";
+import {
+  type Bucket,
+  MAX_BYTES,
+  hasScene,
+  isSceneId,
+  loadScene,
+  storeSceneOnce,
+  validateScene,
+} from "./scene-store";
 import {
   CARD_BASE64_CHARS,
   type CardBucket,
@@ -44,6 +54,24 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
     status,
     headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff", ...headers },
   });
+}
+
+/**
+ * Whether another site's page sent `request` (D1198). A browser names the
+ * page's origin on every POST and, where it can, marks the request
+ * cross-site; a page of this site names this address, whichever one it is
+ * served at (the deployed one, a preview's, a desk's `wrangler dev`). A
+ * command line names nothing and is let through (D527): it spends only its
+ * own sender's limit, where a page would spend its visitor's.
+ */
+function fromAnotherSite(request: Request, url: URL): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin !== null && origin !== url.origin) return true;
+  return request.headers.get("Sec-Fetch-Site") === "cross-site";
+}
+
+function refuseAnotherSite(): Response {
+  return json({ error: "another site's page cannot post here" }, 403, { "Cache-Control": "no-store" });
 }
 
 async function share(request: Request, env: Env): Promise<Response> {
@@ -84,8 +112,10 @@ async function share(request: Request, env: Env): Promise<Response> {
 }
 
 async function card(id: string, env: Env): Promise<Response> {
-  const bytes = isSceneId(id) ? await loadCard(env.SCENES, id) : undefined;
-  if (bytes === undefined) return json({ error: "no such card" }, 404);
+  // A card is its scene's: once the scene is removed its picture is not
+  // served either, whether or not the card's own object went with it (D1198).
+  const bytes = (await hasScene(env.SCENES, id)) ? await loadCard(env.SCENES, id) : undefined;
+  if (bytes === undefined) return json({ error: "no such card" }, 404, { "Cache-Control": "no-store" });
   return new Response(bytes, {
     headers: {
       "Content-Type": "image/jpeg",
@@ -141,10 +171,12 @@ const worker = {
     const path = url.pathname;
     if (path === "/api/share") {
       if (request.method !== "POST") return json({ error: "POST a scene" }, 405, { Allow: "POST" });
+      if (fromAnotherSite(request, url)) return refuseAnotherSite();
       return share(request, env);
     }
     if (path === "/api/read-image") {
       if (request.method !== "POST") return json({ error: "POST a picture" }, 405, { Allow: "POST" });
+      if (fromAnotherSite(request, url)) return refuseAnotherSite();
       return readImage(request, env);
     }
     const modelFile = /^\/api\/models\/(.+)$/.exec(path);

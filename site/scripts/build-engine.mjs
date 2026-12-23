@@ -20,6 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
+import os from "node:os";
 import path from "node:path";
 
 const SITE = process.cwd();
@@ -65,6 +66,22 @@ if (version && !installed.endsWith(version)) {
   );
 }
 
+/*
+ * A panic's message names the source file it came from, and for a dependency
+ * or the standard library that is a full path on the machine that built it:
+ * under the builder's home folder, so the module every visitor downloads
+ * would carry the account name of whoever deployed (D1198). rustc is told to
+ * write the home folder as `~` and the checkout as `strobe`, in the wasm
+ * target's flags only, added to whatever .cargo/config.toml sets. The check
+ * after the build fails if either is still in the module, as it would be with
+ * RUSTFLAGS set in the environment, which replaces these.
+ */
+const PRIVATE_PATHS = [
+  [os.homedir(), "~"],
+  [REPO, "strobe"],
+];
+const remap = PRIVATE_PATHS.map(([from, to]) => JSON.stringify(`--remap-path-prefix=${from}=${to}`));
+
 run("cargo", [
   "build",
   "--locked",
@@ -74,11 +91,24 @@ run("cargo", [
   "wasm32-unknown-unknown",
   "--profile",
   PROFILE,
+  "--config",
+  `target.wasm32-unknown-unknown.rustflags=[${remap.join(", ")}]`,
 ]);
 if (!existsSync(WASM)) fail(`${path.relative(REPO, WASM)} was not built`);
 
 mkdirSync(OUT, { recursive: true });
 run("wasm-bindgen", ["--target", "web", "--no-typescript", "--out-dir", OUT, WASM]);
+
+for (const name of ["strobe_web_bg.wasm", "strobe_web.js"]) {
+  const built = readFileSync(path.join(OUT, name)).toString("latin1").toLowerCase();
+  for (const [from] of PRIVATE_PATHS) {
+    // Either separator: rustc joins a Windows prefix to a `/` path as it is.
+    const found = [from, from.replaceAll("\\", "/")].some((spelling) => built.includes(spelling.toLowerCase()));
+    if (found) {
+      fail(`${name} holds this machine's path ${from}; unset RUSTFLAGS so the build can leave it out`);
+    }
+  }
+}
 
 /*
  * The size of what a visitor downloads (W-10). `wasm-opt -Oz` shrinks the

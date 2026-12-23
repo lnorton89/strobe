@@ -132,23 +132,44 @@ carry the whole scene.
 
 Share stores the scene as one JSON file in the R2 bucket `strobe-scenes`,
 named by its content's hash (`scenes/<id>.json`), and links to `/s/<id>`.
-Nothing is ever changed in place. To take down a shared scene someone
-reported, delete its object; the link then says there is no such scene:
+Nothing is ever changed in place. Share also sends a frame of the scene,
+which the link shows where it is pasted (D565); it is stored beside the scene
+as `cards/<id>.jpg`.
+
+To take down a shared scene someone reported, delete both objects, the scene
+and its picture:
 
 ```bash
 npx wrangler@4.156.0 r2 object delete strobe-scenes/scenes/<id>.json --remote
-```
-
-Share also sends a frame of the scene, which the link shows where it is
-pasted (D565). It is stored beside the scene as `cards/<id>.jpg`; delete it
-with the scene:
-
-```bash
 npx wrangler@4.156.0 r2 object delete strobe-scenes/cards/<id>.jpg --remote
 ```
 
-(Run it with the same credentials as the deploy, for example by setting
-`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in that shell only.)
+(Run them with the same credentials as the deploy, for example by setting
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in that shell only. The
+second answers with an error for a scene that was shared without a picture.)
+
+What that does and does not undo (D1198):
+
+- The link then says there is no such scene, and `/api/card/<id>.jpg`
+  answers 404 as soon as the scene's object is gone, even before the card's
+  is: the Worker serves no picture for a scene it does not have. Delete the
+  card all the same. A card left behind would be shown again if anyone shared
+  the very same scene later, since a scene keeps the first card it gets.
+- Both were served as unchanging for a year, so a browser that already
+  opened the link keeps its copy until its cache lets go of it, and a chat or
+  social service that drew the link's preview keeps the picture it fetched
+  for as long as that service does. Deleting stops every new visitor and
+  every new preview; it cannot reach into those copies.
+
+Only a page of the site itself, or a program that is not a browser, can post
+to `/api/share` and `/api/read-image`: the Worker refuses a POST that
+another site's page sends (D1198), so no page elsewhere can spend a visitor's
+share limit or the free reading's allowance. A command line still works, as
+it sends no `Origin`:
+
+```bash
+curl -X POST --data @scene.json https://strobe.lnorton89.workers.dev/api/share
+```
 
 ## Credits
 

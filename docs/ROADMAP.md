@@ -160,6 +160,12 @@ which backend proved a claim.
   the driver's by up to 3 steps in 255 (measured on an RX 580, whose own levels round down). Of
   45 scenes of an installed Synesthesia library that draw without their scripts, 39 are
   identical to v0.6.0 and the 6 that differ all read such a picture small.
+- **The show-safety work of the week, looked at together (2026-12-22, D1182 to D1184).** R-07,
+  G-15: a scene that hangs in the preview is set aside and not the live one, which used to leave
+  the output black; a playlist opened while a thumbnail was half made could wait for it for ever; on
+  ANGLE going past scenes to the one wanted stopped the show for 0.8 s at each; a scene asked for with
+  the control window minimised was compiled on the frame thread; and an edit no longer puts an anchored
+  show behind. Driven on the RX 580 before and after; the T480 is owed.
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
   files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
   loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is

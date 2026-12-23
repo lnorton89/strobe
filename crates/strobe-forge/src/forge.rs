@@ -90,12 +90,51 @@ pub(crate) struct Outcome {
 /// `None` when no answer could even be parsed.
 type Attempt = Option<(Candidate, Verdict)>;
 
-/// Writes a candidate's two files into `dir`.
+/// Writes a candidate's two files into `dir`, each whole or not at all
+/// (D1194): both are written beside their place first, then moved into it.
+/// A run that is stopped, or a disk that fills, leaves the scene that was
+/// there, not the first half of a shader; and whoever has the old files open
+/// (the app, which watches scene folders) reads the old ones to the end.
 fn write_candidate(dir: &Path, candidate: &Candidate) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    std::fs::write(dir.join("main.glsl"), &candidate.glsl)?;
-    std::fs::write(dir.join("scene.json"), &candidate.json)?;
-    Ok(())
+    let files = [
+        ("scene.json", candidate.json.as_bytes()),
+        ("main.glsl", candidate.glsl.as_bytes()),
+    ];
+    let staged = files.map(|(name, _)| dir.join(format!(".{name}.{}.tmp", std::process::id())));
+    let result = files
+        .iter()
+        .zip(&staged)
+        .try_for_each(|((name, bytes), staged)| {
+            write_synced(staged, bytes)
+                .with_context(|| format!("writing {name} in {}", dir.display()))
+        })
+        .and_then(|()| {
+            // Both are on the disk before either takes its place.
+            files
+                .iter()
+                .zip(&staged)
+                .try_for_each(|((name, _), staged)| {
+                    std::fs::rename(staged, dir.join(name))
+                        .with_context(|| format!("putting {name} in {}", dir.display()))
+                })
+        });
+    if result.is_err() {
+        for staged in &staged {
+            // Already moved into place, or never made.
+            let _ = std::fs::remove_file(staged);
+        }
+    }
+    result
+}
+
+/// Writes `bytes` to a new file at `path` and waits for the disk to have
+/// them, so the rename that follows never names an empty file after a crash.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Marks an error from the checker (a lost GL context, a full disk): the
@@ -349,10 +388,22 @@ fn run(
             log.push("nothing compiled; stopping".to_owned());
             break;
         };
-        let sheet = match &verdict.sheet {
-            Some(path) => Some(prompt::image_part(&std::fs::read(path)?)?),
-            None => None,
-        };
+        // A sheet that cannot be read or decoded is not sent; the report
+        // still is. It must not end the run before the scene that stands is
+        // written below (D1194).
+        let sheet = verdict.sheet.as_ref().and_then(|path| {
+            std::fs::read(path)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| prompt::image_part(&bytes))
+                .map_err(|error| {
+                    log.push(format!(
+                        "round {round}: the sheet {} could not be sent ({error:#}); the \
+                         critique goes with the report alone",
+                        path.display()
+                    ));
+                })
+                .ok()
+        });
         turn = prompt::critique(&verdict.report, sheet, note.as_deref());
     }
     let written = match &standing {
@@ -729,17 +780,12 @@ mod tests {
 
     #[test]
     fn the_log_is_written_when_the_run_ends_in_an_error() -> Result<()> {
-        // The check passes but its sheet is gone, so reading it for the
-        // critique fails: an I/O error that leaves the loop.
+        // The check itself fails (a lost context, a full disk): the run's
+        // own error, which leaves the loop.
         struct Failing;
         impl Checker for Failing {
-            fn check(&mut self, scene: &Path, _out: &Path) -> Result<Verdict> {
-                Ok(Verdict {
-                    compile_error: None,
-                    passed: true,
-                    report: String::new(),
-                    sheet: Some(scene.join("no-such-sheet.png")),
-                })
+            fn check(&mut self, _scene: &Path, _out: &Path) -> Result<Verdict> {
+                Err(anyhow!("the context is gone"))
             }
         }
         let out = crate::fixture::tempdir("loop-error-log")?;
@@ -806,6 +852,108 @@ mod tests {
             outcome.log
         );
         ensure!(out.join("main.glsl").is_file(), "the scene is written");
+        Ok(())
+    }
+
+    #[test]
+    fn a_sheet_that_cannot_be_read_does_not_lose_the_scene_that_stands() -> Result<()> {
+        /// Passes everything; its sheet is `None` for a missing file, or
+        /// bytes that are no picture.
+        struct BadSheet(Option<&'static [u8]>);
+        impl Checker for BadSheet {
+            fn check(&mut self, _scene: &Path, out: &Path) -> Result<Verdict> {
+                std::fs::create_dir_all(out)?;
+                let sheet = out.join("sheet.png");
+                if let Some(bytes) = self.0 {
+                    std::fs::write(&sheet, bytes)?;
+                }
+                Ok(Verdict {
+                    compile_error: None,
+                    passed: true,
+                    report: "the report".to_owned(),
+                    sheet: Some(sheet),
+                })
+            }
+        }
+        for (name, sheet) in [
+            ("loop-sheet-gone", None),
+            (
+                "loop-sheet-torn",
+                Some(b"\x89PNG\r\n\x1a\ncut short".as_slice()),
+            ),
+        ] {
+            let out = crate::fixture::tempdir(name)?;
+            let mut author = Fake::new(&[fixture::reply(fixture::GLSL), fixture::reply(BLACK)]);
+            let made = make(
+                &mut author,
+                &mut BadSheet(sheet),
+                &skill(),
+                picture(),
+                &out,
+                options(1, 0),
+            );
+            let written = std::fs::read_to_string(out.join("main.glsl")).unwrap_or_default();
+            ensure!(
+                !written.is_empty() && out.join("scene.json").is_file(),
+                "{name}: the scene that was paid for is in --out (the run said {:?})",
+                made.as_ref().map(|o| o.round).map_err(ToString::to_string)
+            );
+            let outcome = made?;
+            ensure!(outcome.passed, "{name}: the run ends well: {outcome:?}");
+            ensure!(
+                outcome.log.iter().any(|l| l.contains("sheet")),
+                "{name}: the log says the sheet was not sent: {:?}",
+                outcome.log
+            );
+            ensure!(
+                author.turns.len() == 2
+                    && author.text(1).contains("the report")
+                    && !author
+                        .turns
+                        .get(1)
+                        .is_some_and(|t| t.iter().any(|p| matches!(p, Part::Image { .. }))),
+                "{name}: the critique still goes, as the report alone: {}",
+                author.text(1)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_scene_is_replaced_whole_so_a_reader_never_sees_half_of_one() -> Result<()> {
+        use std::io::Read as _;
+        let dir = crate::fixture::tempdir("write-whole")?;
+        let old = Candidate {
+            glsl: "// the old shader\n".repeat(400),
+            json: "{ \"TITLE\": \"old\" }".to_owned(),
+        };
+        write_candidate(&dir, &old)?;
+        // Someone has the scene open: the app loading it, or a copy.
+        let mut open_glsl = std::fs::File::open(dir.join("main.glsl"))?;
+        let mut open_json = std::fs::File::open(dir.join("scene.json"))?;
+        let new = Candidate {
+            glsl: "// new\n".to_owned(),
+            json: "{ \"TITLE\": \"new, and a longer file than the old one\" }".to_owned(),
+        };
+        write_candidate(&dir, &new)?;
+        let (mut glsl, mut json) = (String::new(), String::new());
+        open_glsl.read_to_string(&mut glsl)?;
+        open_json.read_to_string(&mut json)?;
+        ensure!(
+            glsl == old.glsl && json == old.json,
+            "the open files changed under their reader: {} and {} bytes, {json:?}",
+            glsl.len(),
+            json.len()
+        );
+        ensure!(
+            std::fs::read_to_string(dir.join("main.glsl"))? == new.glsl
+                && std::fs::read_to_string(dir.join("scene.json"))? == new.json,
+            "the folder holds the new scene"
+        );
+        let names: Vec<String> = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect();
+        ensure!(names.len() == 2, "nothing temporary is left: {names:?}");
         Ok(())
     }
 
