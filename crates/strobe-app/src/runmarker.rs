@@ -63,9 +63,9 @@ pub struct Previous {
     /// The playlist cue that was live when it died, by its number from 1,
     /// and the cue's scene: set while a playlist played, with no `scene`.
     pub cue: Option<(usize, String)>,
-    /// The scene the preview was drawing beside it: it may be the cause as
+    /// The scenes drawn or prepared beside it: any may be the cause as
     /// well, so `scene` is not passed over (D1182).
-    pub preview: Option<String>,
+    pub beside: Vec<String>,
 }
 
 impl Previous {
@@ -79,7 +79,7 @@ impl Previous {
     /// Strobe of a restart chain froze on after a driver reset (R-07, D983).
     #[must_use]
     pub fn died_on(&self, name: &str) -> bool {
-        (self.streak > 0 && self.preview.is_none() && self.scene.as_deref() == Some(name))
+        (self.streak > 0 && self.beside.is_empty() && self.scene.as_deref() == Some(name))
             || strobe_diag::restart::is_quarantined(name)
     }
 }
@@ -92,6 +92,7 @@ pub struct RunMarker {
     scene: Option<String>,
     cue: Option<(usize, String)>,
     preview: Option<String>,
+    coming: Option<String>,
     /// The lock file, held locked while this run owns the marker.
     _lock: Option<std::fs::File>,
 }
@@ -106,6 +107,7 @@ impl RunMarker {
             scene: None,
             cue: None,
             preview: None,
+            coming: None,
             _lock: None,
         }
     }
@@ -130,12 +132,14 @@ impl RunMarker {
             Ok(text) => parse(&text),
             Err(_) => Previous::default(),
         };
+        strobe_diag::context::set(strobe_diag::context::RUN_MARKER, path.display());
         let marker = Self {
             path: Some(path),
             streak: previous.streak,
             scene: None,
             cue: None,
             preview: None,
+            coming: None,
             _lock: lock,
         };
         marker.write();
@@ -145,7 +149,17 @@ impl RunMarker {
     /// Notes that scene `name` is loading, and so may be what kills this run.
     pub fn loading(&mut self, name: &str) {
         (self.scene, self.cue) = (Some(name.to_string()), None);
+        self.coming = None;
         self.write();
+    }
+
+    /// Notes the scene the driver is building behind the one playing, or that
+    /// it is given up: a death meanwhile may be either's (D1210).
+    pub fn coming(&mut self, name: Option<&str>) {
+        if self.coming.as_deref() != name {
+            self.coming = name.map(str::to_string);
+            self.write();
+        }
     }
 
     /// Notes the scene the preview is drawing, or that it draws none.
@@ -185,8 +199,8 @@ impl RunMarker {
             self.streak,
             self.scene.as_deref().unwrap_or("")
         );
-        if let Some(name) = &self.preview {
-            text.push_str(&format!("preview={name}\n"));
+        for name in self.preview.iter().chain(&self.coming) {
+            text.push_str(&format!("beside={name}\n"));
         }
         if let Some((number, name)) = &self.cue {
             // One line: a newline in a scene's name would end it early.
@@ -313,7 +327,7 @@ fn parse(text: &str) -> Previous {
     let mut before = 0_u32;
     let mut scene = None;
     let mut cue = None;
-    let mut preview = None;
+    let mut beside: Vec<String> = Vec::new();
     for line in text.lines() {
         if let Some(value) = line.strip_prefix("streak=") {
             before = value.trim().parse().unwrap_or(0);
@@ -322,8 +336,11 @@ fn parse(text: &str) -> Previous {
             if !value.is_empty() {
                 scene = Some(value.to_string());
             }
-        } else if let Some(value) = line.strip_prefix("preview=") {
-            preview = Some(value.trim().to_string()).filter(|name| !name.is_empty());
+        } else if let Some(value) = line.strip_prefix("beside=") {
+            let name = value.trim().to_string();
+            if !name.is_empty() && !beside.contains(&name) {
+                beside.push(name);
+            }
         } else if let Some(value) = line.strip_prefix("cue=") {
             cue = value.split_once(':').and_then(|(number, name)| {
                 Some((number.trim().parse().ok()?, name.trim().to_string()))
@@ -333,7 +350,7 @@ fn parse(text: &str) -> Previous {
     Previous {
         scene,
         cue,
-        preview,
+        beside,
         streak: before.saturating_add(1),
     }
 }
@@ -376,6 +393,27 @@ mod tests {
     }
 
     #[test]
+    fn a_death_while_another_scene_is_built_names_both() -> Result<()> {
+        let dir = scratch("coming")?;
+        let (mut marker, _) = RunMarker::open(&dir);
+        marker.loading("trails");
+        marker.coming(Some("rain"));
+        drop(marker);
+        let (mut marker, next) = RunMarker::open(&dir);
+        assert_eq!(next.beside, ["rain"], "the one that was coming");
+        assert!(!next.died_on("trails"), "either may have done it");
+        marker.coming(Some("rain"));
+        marker.loading("rain");
+        drop(marker);
+        let (_marker, next) = RunMarker::open(&dir);
+        assert!(
+            next.beside.is_empty() && next.died_on("rain"),
+            "once it plays it is the one"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_death_with_a_preview_open_spares_the_scene_that_played() -> Result<()> {
         let dir = scratch("preview")?;
         let (mut marker, _) = RunMarker::open(&dir);
@@ -383,7 +421,7 @@ mod tests {
         marker.loading("trails");
         drop(marker);
         let (mut marker, next) = RunMarker::open(&dir);
-        assert_eq!(next.preview.as_deref(), Some("hangs"), "named");
+        assert_eq!(next.beside, ["hangs"], "named");
         assert_eq!(next.scene.as_deref(), Some("trails"), "beside the scene");
         assert!(!next.died_on("trails"), "which opens again");
         // The next run opens no preview: a death is the scene's then.
@@ -391,7 +429,7 @@ mod tests {
         drop(marker);
         let (_marker, next) = RunMarker::open(&dir);
         assert!(
-            next.preview.is_none() && next.died_on("trails"),
+            next.beside.is_empty() && next.died_on("trails"),
             "the scene is named with nothing beside it"
         );
         Ok(())

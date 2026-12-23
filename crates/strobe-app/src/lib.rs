@@ -63,6 +63,7 @@
 //!   `strobe-corpus` and `cargo xtask corpus` (D195).
 
 pub mod app;
+pub mod arriving;
 pub mod audio;
 pub mod awake;
 pub mod behind;

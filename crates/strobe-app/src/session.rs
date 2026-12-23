@@ -261,6 +261,7 @@ impl SceneRead {
     /// nothing else: any thread may call it.
     pub fn read(dir: &Path, presets: bool, prepare: Option<Prepare>) -> Result<Self, LoadError> {
         let t0 = std::time::Instant::now();
+        crate::prerender::slow_disk(dir);
         let scene = SceneFolder::load(dir)?;
         let presets = presets.then(|| {
             // A preset saved a moment ago may still be on its way to the
@@ -332,8 +333,8 @@ impl PendingSession {
     }
 
     /// [`PendingPlayer::ready_to_draw`].
-    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps) -> bool {
-        self.player.ready_to_draw(gl, caps)
+    pub fn ready_to_draw(&mut self, gl: &Gl, caps: &Caps, settle: strobe_gfx::Settle) -> bool {
+        self.player.ready_to_draw(gl, caps, settle)
     }
 
     /// [`PendingPlayer::take_programs`].

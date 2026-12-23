@@ -27,6 +27,7 @@
 //! | `never-compiles:text` | The driver never says it has finished a program whose shader holds `text`, as a stuck compiler thread would: with a scene's title in it, that scene is set aside from preparation after two minutes and the ones behind it are still prepared (D1164). A program from the program cache is not compiled, so start with an empty one (`STROBE_NO_PROGRAM_CACHE=1`). |
 //! | `thumbnails@30` | After 30 output frames the thumbnail pass is queued for every scene without a picture, as the library's "Make thumbnails" button does. Fires once. |
 //! | `lose-context-previewing:glow` | The context dies when `glow`, open in the library's preview, has been drawn there, as a scene that hangs in its preview does. The options of `lose-context-playing` apply (D1182). |
+//! | `slow-disk@60` | Every read of a scene's folder, and every look at whether it changed, takes 60 ms longer, as on a busy computer, a spinning disk or a network drive (D1211). |
 //! | `ask@300=load:glow` | After 300 output frames `glow` is asked for as a click on it does. Also `preview:<scene>` (its preview is opened), `playlist:<file>` (a playlist is opened) and `rescan` (the library is listed again). May be given several times; each fires once. With these a request can be put in the middle of any background work without a hand at the machine (D1182). |
 //! | `fail-rebuild:native` | Rebuilding on the native backend fails (every time). |
 //! | `fail-rebuild:angle` | Rebuilding on ANGLE fails (every time). |
@@ -103,6 +104,8 @@ pub struct Faults {
     /// Scenes that lose the context when they are drawn in the preview
     /// (D1182).
     lose_previewing: Vec<PreparingLoss>,
+    /// How much longer each read of a scene folder takes (D1211).
+    slow_disk: Option<std::time::Duration>,
     /// What a person asks for, and at which output frame, not yet asked.
     asked: Vec<(u64, Asked)>,
     /// Scenes whose preparation freezes the frame loop for good.
@@ -194,6 +197,12 @@ impl Faults {
             } else if let Some(scene) = item.strip_prefix("lose-context-previewing:") {
                 faults.lose_previewing.push(preparing_loss(scene, item)?);
                 after_lose = false;
+            } else if let Some(millis) = item.strip_prefix("slow-disk@") {
+                let millis: u64 = millis
+                    .parse()
+                    .map_err(|_| format!("`{item}`: `{millis}` is not a number of ms"))?;
+                faults.slow_disk = Some(std::time::Duration::from_millis(millis));
+                after_lose = false;
             } else if let Some(text) = item.strip_prefix("ask@") {
                 faults.asked.push(asked(text, item)?);
                 after_lose = false;
@@ -245,7 +254,7 @@ impl Faults {
                 faults.lose_at.push(frame_number(item, item)?);
             } else {
                 return Err(format!(
-                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], lose-context-fading:<scene>[=guilty|innocent|unknown|once], lose-context-previewing:<scene>[=guilty|innocent|unknown|once], ask@<frame>=<load:scene|preview:scene|playlist:file|rescan>, freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame>, crash@<frame> or display-off"
+                    "unrecognised item `{item}`; expected lose-context@<frame>[,<frame>...], lose-context-guilty@<frame>, lose-context-preparing:<scene>[=guilty|innocent|once], lose-context-playing:<scene>[=guilty|innocent|unknown|once], lose-context-fading:<scene>[=guilty|innocent|unknown|once], lose-context-previewing:<scene>[=guilty|innocent|unknown|once], slow-disk@<ms>, ask@<frame>=<load:scene|preview:scene|playlist:file|rescan>, freeze-preparing:<scene>, never-compiles:<text>, thumbnails@<frame>, fail-rebuild:<native|angle>, hang@<frame>, freeze@<frame>, stuck-gpu@<frame>[=late<ms>|notimer], silent-loss@<frame>, crash@<frame> or display-off"
                 ));
             }
         }
@@ -262,6 +271,7 @@ impl Faults {
             && self.lose_fading.is_empty()
             && self.lose_previewing.is_empty()
             && self.asked.is_empty()
+            && self.slow_disk.is_none()
             && self.freeze_preparing.is_empty()
             && self.never_compiles.is_none()
             && self.thumbnails_at.is_none()
@@ -343,6 +353,11 @@ impl Faults {
             .find(|loss| loss.scene == name && !(loss.once && loss.fired))?;
         loss.fired = true;
         Some(loss.status)
+    }
+
+    /// How much longer each read of a scene folder is to take (`slow-disk@`).
+    pub fn slow_disk(&self) -> Option<std::time::Duration> {
+        self.slow_disk
     }
 
     /// What a person is to ask for now, with `frames` output frames so far
@@ -477,6 +492,12 @@ impl Faults {
             parts.push(format!(
                 "lose the context when {} is drawn in the preview",
                 loss.scene
+            ));
+        }
+        if let Some(each) = self.slow_disk {
+            parts.push(format!(
+                "each read of a scene folder takes {} ms longer",
+                each.as_millis()
             ));
         }
         for (frame, what) in &self.asked {
@@ -764,7 +785,19 @@ mod tests {
             "with the driver's word"
         );
         assert_eq!(faults.lose_while_previewing("glow"), None, "once");
-        for bad in ["ask@5", "ask@x=rescan", "ask@5=load:", "ask@5=dance:glow"] {
+        let slow = Faults::parse("slow-disk@60").map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            slow.slow_disk(),
+            Some(std::time::Duration::from_millis(60)),
+            "a slow disk"
+        );
+        for bad in [
+            "slow-disk@soon",
+            "ask@5",
+            "ask@x=rescan",
+            "ask@5=load:",
+            "ask@5=dance:glow",
+        ] {
             assert!(Faults::parse(bad).is_err(), "refused: {bad}");
         }
         Ok(())
