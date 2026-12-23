@@ -192,6 +192,8 @@ which backend proved a claim.
   whose schedule has no place for now carries on after a sleep instead of standing still until
   its anchor; the audio delay is as long as set; a device that fails as soon as it opens is
   said to, and a lost one is named; a tapped tempo is not a new song (D1201).
+  show behind. Closing a playlist that compiles no longer stops the show there either, a feed or a headset
+  counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after; the T480 is owed.
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
   files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
   loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is

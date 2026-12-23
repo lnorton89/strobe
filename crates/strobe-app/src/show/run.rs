@@ -503,6 +503,9 @@ pub struct Show {
     /// Scenes the driver is compiling in the background (D859). Empty
     /// where the driver cannot.
     in_flight: Vec<InFlight>,
+    /// Scenes no longer wanted while the driver was at them, for the app to
+    /// let go of ([`Show::take_unwanted`]).
+    unwanted: Vec<PendingSession>,
     /// Scenes are prepared one at a time (D1115).
     serial: bool,
     customs: Vec<Custom>,
@@ -637,6 +640,7 @@ impl Show {
             resolved: Vec::new(),
             cache: SceneCache::new(Vec::new()),
             in_flight: Vec::new(),
+            unwanted: Vec::new(),
             serial: false,
             customs: Vec::new(),
             phase: Phase::Compiling,
@@ -1018,6 +1022,17 @@ impl Show {
             .collect()
     }
 
+    /// What an edit left unwanted while the driver was at it; with `all`, for
+    /// a show that is closed, everything it is at. Deleting one of them may
+    /// wait for the driver, so the app decides when (D1183, D1205).
+    pub fn take_unwanted(&mut self, all: bool) -> Vec<PendingSession> {
+        if all {
+            self.unwanted
+                .extend(self.in_flight.drain(..).map(|f| f.pending));
+        }
+        std::mem::take(&mut self.unwanted)
+    }
+
     /// Ends the precompile for the run (D1113): no more scenes are handed to
     /// the driver, what is in flight is finished, and the show starts with
     /// what it has. A scene not compiled yet is compiled when a cue needs it,
@@ -1117,11 +1132,15 @@ impl Show {
     fn step_in_flight(&mut self, env: &mut Env<'_>) -> Option<Step> {
         // A replaced playlist may no longer want what was handed over.
         let cache = &self.cache;
-        self.in_flight.retain(|f| {
-            cache
-                .slot_of(&f.scene)
-                .is_some_and(|slot| cache.is_pending(slot))
-        });
+        self.unwanted.extend(
+            self.in_flight
+                .extract_if(.., |f| {
+                    !cache
+                        .slot_of(&f.scene)
+                        .is_some_and(|slot| cache.is_pending(slot))
+                })
+                .map(|f| f.pending),
+        );
         if self.in_flight.len() < self.in_flight_limit()
             && let Some(step) = self.begin_next(env)
         {
