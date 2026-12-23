@@ -63,6 +63,13 @@ pub fn step_budget(live: bool, budget_ms: f32, gpu_ms: Option<f32>) -> Budget {
     }
 }
 
+/// Whether there is a picture that a stall would hold: a `scene` plays, and
+/// somebody has it, on an output that is `shown`, over Spout or NDI (`shared`),
+/// or in a `headset`. The one rule for all work behind a show (D1205).
+pub fn picture_is_live(scene: bool, shown: bool, shared: bool, headset: bool) -> bool {
+    scene && (shown || shared || headset)
+}
+
 /// Whether a step may be queued: never while the GPU still has the last one
 /// (`waiting`), and behind a live scene once per output frame, `frame` being
 /// that frame's number (`None` with nothing live) and `last` the one the
@@ -157,6 +164,16 @@ mod tests {
         assert_eq!(live_step(16.6, None), LIVE_STEP / 2, "not known");
         assert_eq!(live_step(f32::NAN, Some(1.0)), LEAST_STEP, "no number");
         assert_eq!(step_budget(false, 16.6, Some(30.0)).gpu, IDLE_STEP, "idle");
+        Ok(())
+    }
+
+    #[test]
+    fn a_feed_or_a_headset_is_a_picture_though_the_output_is_hidden() -> anyhow::Result<()> {
+        assert!(picture_is_live(true, true, false, false), "the output");
+        assert!(picture_is_live(true, false, true, false), "a feed");
+        assert!(picture_is_live(true, false, false, true), "a headset");
+        assert!(!picture_is_live(true, false, false, false), "nobody has it");
+        assert!(!picture_is_live(false, true, true, true), "nothing plays");
         Ok(())
     }
 

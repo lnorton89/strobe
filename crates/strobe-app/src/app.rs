@@ -3137,6 +3137,28 @@ impl Running {
                 Blame::Innocent { .. } | Blame::Several { .. } | Blame::Nobody => Told::Nobody,
             },
         };
+        // A scene somebody asked for that is not up yet is asked for again,
+        // with the preset or the controls it was to get, unless it is the one
+        // the loss is put down to (D1205).
+        let asked = self
+            .pending_load
+            .take()
+            .or_else(|| {
+                self.loading
+                    .as_ref()
+                    .map(|loading| loading.pending.dir().to_path_buf())
+            })
+            .and_then(|dir| {
+                let index = self.library_index_of(&dir)?;
+                Some((dir, self.library.entries.get(index)?.name.clone()))
+            });
+        let asked_with = (self.pending_preset.take(), self.pending_restore.take());
+        let asks_again = asked.as_ref().is_some_and(|(_, name)| {
+            let out = strobe_diag::restart::is_left_out(name)
+                || strobe_diag::restart::is_quarantined(name)
+                || set_aside.as_ref() == Some(name);
+            crate::recovery::ask_again(name, &blame, out)
+        });
         // What was being prepared died with the context.
         self.preparing.clear();
         self.prep_fences.clear();
@@ -3401,6 +3423,17 @@ impl Running {
                 Some(back) => format!(" {back}, the scene before it, is on the output again."),
                 None => " The output is black: pick a scene.".to_string(),
             });
+        }
+        if let Some((dir, name)) = asked {
+            if asks_again {
+                log::info!("{name} was being loaded when the context was lost: asked for again");
+                running.pending_load = Some(dir);
+                (running.pending_preset, running.pending_restore) = asked_with;
+            } else {
+                text.push_str(&format!(
+                    " {name} was being loaded and is not on the output: ask for it again to try it."
+                ));
+            }
         }
         running.told_of_recovery(text);
         log::info!(
@@ -5512,7 +5545,7 @@ impl Running {
         let gl = self.stack.gfx.gl();
         // The build goes on a few milliseconds a frame while a scene plays:
         // a 1080p target or a float one can cost a frame by itself (D1117).
-        let budget = if self.output_shown() && self.stack.session.is_some() {
+        let budget = if self.picture_is_live() {
             behind::LIVE_BUILD
         } else {
             behind::IDLE_STEP
@@ -5653,10 +5686,14 @@ impl Running {
         self.note_prerender_step();
     }
 
-    /// Whether there is a picture that a stall would hold: a scene playing on
-    /// a shown output, or going out over Spout or NDI from a hidden one.
+    /// [`behind::picture_is_live`], now.
     fn picture_is_live(&self) -> bool {
-        self.stack.session.is_some() && (self.output_shown() || self.share.active())
+        behind::picture_is_live(
+            self.stack.session.is_some(),
+            self.output_shown(),
+            self.share.active(),
+            self.vr_paces(),
+        )
     }
 
     /// [`prerender::first_time`] for `pending`, the scene in `dir`, whose
@@ -5975,7 +6012,7 @@ impl Running {
         }
         let gl = self.stack.gfx.gl();
         let caps = self.stack.gfx.caps();
-        let live = self.output_shown() && self.stack.session.is_some();
+        let live = self.picture_is_live();
         let blocking = !gl.links_off_thread();
         let Some(PreviewLoading { pending, .. }) = self.stack.preview_loading.as_mut() else {
             return;
@@ -6676,6 +6713,7 @@ impl Running {
         show.keep_apart(self.culprits.kept_apart());
         let steps = show.progress().total;
         log::info!("playlist \"{name}\" staged behind the one playing: {steps} step(s) to compile");
+        self.drop_incoming();
         self.stack.incoming = Some(Incoming {
             show,
             path: path.to_path_buf(),
@@ -6742,12 +6780,24 @@ impl Running {
         self.cancel_loading();
     }
 
+    /// Lets go of a playlist staged behind the one playing.
+    fn drop_incoming(&mut self) {
+        if let Some(mut incoming) = self.stack.incoming.take() {
+            for pending in incoming.show.take_unwanted(true) {
+                self.give_up_building(pending);
+            }
+        }
+    }
+
     /// Closes the playlist, saving where it was. The live scene keeps
     /// playing.
     fn drop_show(&mut self) {
         // A playlist staged behind it was meant to replace it; it goes too.
-        self.stack.incoming = None;
+        self.drop_incoming();
         if let Some(mut show) = self.stack.show.take() {
+            for pending in show.take_unwanted(true) {
+                self.give_up_building(pending);
+            }
             // Edits made in the last half minute are in no file yet: whatever
             // ends the show, they are offered back with it (D1142).
             show::autosave::keep(&show, self.playlist_ui.dirty);
@@ -6833,11 +6883,14 @@ impl Running {
             show.set_serial(serial);
             let step = show.compile_step(env);
             let in_flight = show.in_flight_names();
-            (step, in_flight)
+            (step, in_flight, show.take_unwanted(false))
         });
-        let Some((step, in_flight)) = step else {
+        let Some((step, in_flight, unwanted)) = step else {
             return;
         };
+        for pending in unwanted {
+            self.give_up_building(pending);
+        }
         // The fault fires once, when a scene begins, not at each frame it
         // is in flight.
         for name in &in_flight {
@@ -8005,10 +8058,10 @@ impl Running {
         self.step_rendering(rendering);
     }
 
-    /// The output frame work behind the show belongs to, while a scene is
-    /// live on a visible output; `None` when there is no show to hold up.
+    /// The output frame work behind the show belongs to, while a picture is
+    /// live; `None` when there is no show to hold up.
     fn live_frame(&self) -> Option<u64> {
-        (self.output_shown() && self.stack.session.is_some()).then_some(self.output_frames)
+        self.picture_is_live().then_some(self.output_frames)
     }
 
     /// One step of a thumbnail's run-up, when the GPU is done with the last
