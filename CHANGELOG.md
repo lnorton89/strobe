@@ -201,6 +201,7 @@ Nothing yet — the latest release is the tip of `master`.
 
 ### Documentation
 
+- the README names v0.7.0 ([`eb3b59c`](https://github.com/lnorton89/strobe/commit/eb3b59cbeee291951c79e73f5fc48bd73f5add52))
 - five changelog subjects name the hardware and not the machine ([`fce7e4f`](https://github.com/lnorton89/strobe/commit/fce7e4f410c1f1735c14cda0defa3991a75e7899))
 - a doc comment no longer links to a constant inside the function it describes, which rustdoc refuses ([`ed0e3d7`](https://github.com/lnorton89/strobe/commit/ed0e3d751e7bd0fbba0f4e57fa259d98437383d4))
 - the release review's suspicions about what draws, each settled; three go to the backlog (R-24, C-17, M-14) ([`12ab629`](https://github.com/lnorton89/strobe/commit/12ab6295afb043b502646afe84bccefd91299459))
