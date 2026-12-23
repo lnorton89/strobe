@@ -1552,6 +1552,7 @@
   - the decisions index stays lexical (D539): a decision is listed under a crate only if it writes that crate's name.
   - v0.5.0's own archives passed `cargo xtask rc` on LIGHTNING behind the approval gate (2026-11-27, `hardware/AMD.md`), as v0.3.0's had (D548); fullscreen, audio replug and a playlist play-through were not part of that run.
   - v0.6.0's own archives passed the same way on LIGHTNING and on the mini PC (2026-12-11), `lose-context@60` included by hand on both; fullscreen, audio replug and a playlist play-through are still a person's checks.
+  - v0.7.1's own archives passed on the RX 580 desktop and on the T480 (2026-12-23), with `lose-context` recovered on the RX 580 and a playlist played through on both, fullscreen for ten minutes on the T480. Audio replug on a release archive is still a person's check.
 - **Work:** fullscreen and audio replug by hand at a show machine; read the Linux `linux-timings` JUnit once a few weeks exist (D1133 would reopen on it); cover the device paths when R-01 and P-04 bring hardware tests.
 - **Acceptance:** the T480's record cites an `evidence.json` whose verdict is `pass` (done, 2026-11-04). A decision records the LTO, nextest and sccache outcomes with their numbers (LTO, sccache and nextest done: D545 kept fat LTO and dropped sccache, D1133 kept nextest on Windows and Linux). The ruleset requires `ci-ok` and nothing else (done, 2026-11-04: after the stack merged, `ci-ok` passed on master at #87's merge (b3c1398) and the master ruleset's eight named checks were replaced by it).
 
