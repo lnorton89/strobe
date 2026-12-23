@@ -241,11 +241,54 @@ fn is_rooted(name: &str) -> bool {
             .any(|part| matches!(part, Component::RootDir | Component::Prefix(_)))
 }
 
+/// How a path's real location is asked for: `fs::canonicalize`, or a test's
+/// stand-in for a volume that cannot answer.
+type Asker<'a> = &'a dyn Fn(&Path) -> std::io::Result<PathBuf>;
+
+/// `path` made absolute with its `.` and `..` folded by name, touching no
+/// file. `None` when a `..` climbs past the root.
+fn by_name(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut folded = PathBuf::new();
+    for component in std::path::absolute(path).ok()?.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                folded.push(component);
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !folded.pop() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(folded)
+}
+
+/// Where `path` really is, symlinks and `..` followed. Some volumes cannot
+/// say (a RAM disk or a network redirector whose driver answers Windows'
+/// final-path question with an error): there the path is folded by name,
+/// which sees no link, and the scene's includes still open (D1208). A path
+/// that is not there is `None` either way.
+fn real_path(path: &Path, ask: Asker<'_>) -> Option<PathBuf> {
+    match ask(path) {
+        Ok(real) => Some(real),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => by_name(path),
+    }
+}
+
 /// Whether the file at `path` is inside one of the folders `roots` (the
 /// scene folder and the search folders), after symlinks and `..` are
 /// resolved, and small enough to include.
 fn inside_a_root(path: &Path, context: &Context<'_>) -> bool {
-    let Ok(real) = fs::canonicalize(path) else {
+    inside_a_root_asking(path, context, &|path| fs::canonicalize(path))
+}
+
+/// [`inside_a_root`], asking `ask` where a path really is.
+fn inside_a_root_asking(path: &Path, context: &Context<'_>, ask: Asker<'_>) -> bool {
+    let Some(real) = real_path(path, ask) else {
         return false;
     };
     if fs::metadata(&real).is_ok_and(|meta| meta.len() > MAX_INCLUDE_BYTES) {
@@ -258,7 +301,7 @@ fn inside_a_root(path: &Path, context: &Context<'_>) -> bool {
     };
     std::iter::once(scene)
         .chain(context.search.iter().map(PathBuf::as_path))
-        .filter_map(|root| fs::canonicalize(root).ok())
+        .filter_map(|root| real_path(root, ask))
         .any(|root| real.starts_with(root))
 }
 
@@ -486,6 +529,40 @@ mod tests {
         let main = "#include \"big.glsl\"\n";
         let out = expand(main.to_string(), &scene.0, &[]);
         assert_eq!(out, main, "over the size cap");
+        Ok(())
+    }
+
+    /// A RAM disk or a network drive whose driver cannot name a file's final
+    /// path: the scene's own includes still open, and one that climbs out is
+    /// still refused (D1208).
+    #[test]
+    fn a_volume_that_cannot_resolve_paths_still_keeps_includes_inside() -> Result<()> {
+        let outer = Scratch::new("unresolvable")?;
+        let scene = outer.0.join("scene");
+        fs::create_dir_all(scene.join("lib"))?;
+        fs::write(scene.join("lib/k.glsl"), "#define K 2.0\n")?;
+        fs::write(outer.0.join("secret.glsl"), "#define S 1.0\n")?;
+        let files = Files::Disk;
+        let context = Context {
+            scene_dir: &scene,
+            search: &[],
+            files: &files,
+            source: source::USER,
+        };
+        let cannot = |_: &Path| Err(std::io::Error::other("Incorrect function. (os error 1)"));
+        assert!(
+            inside_a_root_asking(&scene.join("lib/../lib/k.glsl"), &context, &cannot),
+            "a file of the scene's is inside it"
+        );
+        assert!(
+            !inside_a_root_asking(&scene.join("lib/../../secret.glsl"), &context, &cannot),
+            "a path that climbs out is outside"
+        );
+        let gone = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(
+            !inside_a_root_asking(&scene.join("lib/none.glsl"), &context, &gone),
+            "a file that is not there is not included"
+        );
         Ok(())
     }
 

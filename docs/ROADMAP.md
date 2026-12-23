@@ -194,6 +194,16 @@ which backend proved a claim.
   said to, and a lost one is named; a tapped tempo is not a new song (D1201).
   show behind. Closing a playlist that compiles no longer stops the show there either, a feed or a headset
   counts as a picture everywhere, and a load survives a lost context (D1205). Driven on the RX 580 before and after; the T480 is owed.
+- **The release review's suspicions about what draws, each settled (2026-12-22, D1207 to D1209).**
+  A Shadertoy re-import no longer takes a folder a person named for the earlier import, so a
+  hand-made copy is never offered for replacing or replaced. `#include` opens again on a volume
+  that cannot resolve a path (some RAM disks and network drives), where v0.6.0 opened it. The
+  log says when the GPU was late with NDI pictures and when reopening a sender held a frame.
+  Refuted: a Spout sender that resizes between the connect and the read (Spout checks again
+  before it writes), stale NDI pictures while a receiver stays, and a 400,000-term expression
+  on the RX 580 (its own driver and ANGLE's three backends compile it; only Mesa falls over,
+  R-24). Measured and left: a preset save is 2.7 ms on an NVMe SSD (C-17). Not measurable
+  here: how long the NDI runtime takes to open a sender (M-14).
 - **Upgrading from v0.6.0, checked with v0.6.0's own files (2026-12-22, D1185 to D1187).** The
   files v0.6.0 writes are a fixture (`crates/strobe-app/tests/fixtures/v0.6.0/`) and `upgrade.rs`
   loads each with today's code: no setting, mapping, cue, preset, projector or paired phone is

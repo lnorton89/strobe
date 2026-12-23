@@ -440,6 +440,9 @@ pub(crate) struct Sharing {
     /// Frames of sound lost on the way to a sender since the run began, as
     /// last seen; a rise is said once in the log.
     sound_lost: u64,
+    /// NDI pictures the GPU was too late with, as last said in the log, and
+    /// when that was (D1209).
+    late_said: (u64, Option<Instant>),
 }
 
 impl Sharing {
@@ -459,6 +462,7 @@ impl Sharing {
             sound_in: Vec::new(),
             sound_out: Vec::new(),
             sound_lost: 0,
+            late_said: (0, None),
         }
     }
 
@@ -733,6 +737,13 @@ impl Sharing {
         }
         changed |= self.take_failures(gpu);
         if poll {
+            let late = gpu.stages.iter().flatten().map(ShareStage::dropped).sum();
+            if let Some(more) = late_to_say(late, &mut self.late_said, now) {
+                log::warn!(
+                    "sharing: the GPU was late with {more} NDI pictures, which were not sent; \
+                     the sender's rate in Settings is what went out"
+                );
+            }
             for slot in &mut self.slots {
                 let from = *slot.counted_from.get_or_insert(now);
                 let span = now.duration_since(from).as_secs_f32();
@@ -1209,6 +1220,23 @@ fn down(output: Option<&Output>) -> bool {
     output.is_none_or(|output| output.status() != Status::Live)
 }
 
+/// How many NDI pictures to say were dropped for a late GPU, given the
+/// stages' count `late` and what was `said` and when: the rise, at most once
+/// every ten seconds, so a GPU that stays late is one line now and then and
+/// not two a second. A count that fell is a rebuilt stage's, and starts over.
+fn late_to_say(late: u64, said: &mut (u64, Option<Instant>), now: Instant) -> Option<u64> {
+    const EVERY: Duration = Duration::from_secs(10);
+    if late < said.0 {
+        said.0 = 0;
+    }
+    let more = late - said.0;
+    if more == 0 || said.1.is_some_and(|at| now.duration_since(at) < EVERY) {
+        return None;
+    }
+    *said = (late, Some(now));
+    Some(more)
+}
+
 /// One try at opening a sender that is down, if its backoff says it is time:
 /// `open` makes the new sink, which replaces the failed one in `slot` (or
 /// fills an empty one). A failed try doubles the wait and is not said again;
@@ -1225,7 +1253,19 @@ fn revive(
     if !backoff.due(now) {
         return false;
     }
-    match open() {
+    // The try is made on the render thread (Spout needs the context), so one
+    // that held a frame up is said, with how long (D1209).
+    const SLOW: Duration = Duration::from_millis(20);
+    let began = Instant::now();
+    let opened = open();
+    let took = began.elapsed();
+    if took >= SLOW {
+        log::warn!(
+            "sharing: trying to open `{name}` again held the frame for {} ms",
+            took.as_millis()
+        );
+    }
+    match opened {
         Ok(sink) => {
             match slot.as_mut() {
                 Some(output) => {
@@ -1927,6 +1967,20 @@ mod tests {
             got.abs_diff(60) <= 1,
             "144 Hz with no cap packs about 60, not {got}"
         );
+    }
+
+    #[test]
+    fn late_pictures_are_said_as_a_rise_and_not_more_than_every_ten_seconds() {
+        let start = Instant::now();
+        let mut said = (0, None);
+        assert_eq!(late_to_say(0, &mut said, start), None, "none late, nothing");
+        assert_eq!(late_to_say(3, &mut said, start), Some(3), "the first rise");
+        let soon = start + Duration::from_secs(1);
+        assert_eq!(late_to_say(9, &mut said, soon), None, "not again so soon");
+        let later = start + Duration::from_secs(11);
+        assert_eq!(late_to_say(9, &mut said, later), Some(6), "what came since");
+        let rebuilt = start + Duration::from_secs(30);
+        assert_eq!(late_to_say(2, &mut said, rebuilt), Some(2), "a new stage");
     }
 
     #[test]
