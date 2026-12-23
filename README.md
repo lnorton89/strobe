@@ -5,7 +5,7 @@
 **A fast VJ engine for audio-reactive GLSL scenes, in Rust on native OpenGL. The frame loop never allocates and never queries the driver.**
 
 [![CI](https://github.com/lnorton89/strobe/actions/workflows/ci.yml/badge.svg)](https://github.com/lnorton89/strobe/actions/workflows/ci.yml)
-&nbsp;[Release v0.6.0](https://github.com/lnorton89/strobe/releases/latest)
+&nbsp;[Release v0.7.0](https://github.com/lnorton89/strobe/releases/latest)
 &nbsp;·&nbsp;[MIT + Commons Clause](LICENSE)
 &nbsp;·&nbsp;[Browser sandbox](https://strobe.lnorton89.workers.dev)
 
