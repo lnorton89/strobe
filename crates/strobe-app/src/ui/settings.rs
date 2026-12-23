@@ -639,7 +639,7 @@ fn search_field(ui: &mut Ui, theme: &Palette, query: &mut String) {
         .width(width)
         .show(ui)
         .response;
-    widgets::name_text_box(ui, response.id, "Search settings");
+    widgets::name_control(ui, response.id, "Search settings");
     let _response = widgets::in_view(response);
 }
 
@@ -1136,6 +1136,8 @@ fn sender_block(
     id: u32,
 ) -> Option<SharingEdit> {
     let sender = state.live.get(id)?.clone();
+    // Its place in the list: what tells one sender's controls from another's.
+    let number = 1 + state.live.senders.iter().position(|one| one.id == id)?;
     let mut chosen: Option<SharingEdit> = None;
     let heading = format!("{} sender {}", sender.kind.label(), sender.name.trim());
     let this_run = state.saved.get(id).is_none_or(|saved| *saved != sender);
@@ -1173,7 +1175,7 @@ fn sender_block(
         let field = form::field(
             ui,
             theme,
-            "Sender name",
+            format_args!("Name of sender {number}"),
             draft,
             "Strobe",
             SENDER_FIELD_WIDTH,
@@ -1188,7 +1190,7 @@ fn sender_block(
             .map(|source| (source, source.label()))
             .collect();
         let mut source = sender.source;
-        if widgets::select(
+        let picture = widgets::select(
             ui,
             ("source", id),
             SENDER_PICTURE,
@@ -1200,9 +1202,13 @@ fn sender_block(
             "The full output is what the projector shows, black while blacked out. The \
              clean picture is the scene before the output's look and mirrors, which \
              blackout leaves alone.",
-        )
-        .changed()
-        {
+        );
+        widgets::name_control(
+            ui,
+            picture.id,
+            format_args!("{SENDER_PICTURE} of sender {number}"),
+        );
+        if picture.changed() {
             chosen = Some(SharingEdit::Source(id, source));
         }
         if widgets::icon_button(
@@ -1290,12 +1296,18 @@ fn sender_block(
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(NDI_GROUPS);
-                let field =
-                    form::field(ui, theme, NDI_GROUPS, groups, "Public", SENDER_FIELD_WIDTH)
-                        .on_hover_text(
-                            "Comma-separated; only receivers in a group see the stream. Empty \
+                let field = form::field(
+                    ui,
+                    theme,
+                    format_args!("{NDI_GROUPS} of sender {number}"),
+                    groups,
+                    "Public",
+                    SENDER_FIELD_WIDTH,
+                )
+                .on_hover_text(
+                    "Comma-separated; only receivers in a group see the stream. Empty \
                          sends to everyone.",
-                        );
+                );
                 if form::escaped(ui, &field) {
                     groups.clone_from(&sender.ndi_groups);
                 } else if field.lost_focus() && groups.trim() != sender.ndi_groups {
@@ -1308,7 +1320,7 @@ fn sender_block(
                     .zip(labels.iter().map(String::as_str))
                     .collect();
                 let mut rate = sender.ndi_fps;
-                if widgets::select(
+                let frame_rate = widgets::select(
                     ui,
                     ("ndi-fps", id),
                     NDI_FPS,
@@ -1319,9 +1331,13 @@ fn sender_block(
                 .on_hover_text(
                     "The most frames a second this stream sends: a lower rate halves the \
                      network and the readback.",
-                )
-                .changed()
-                {
+                );
+                widgets::name_control(
+                    ui,
+                    frame_rate.id,
+                    format_args!("{NDI_FPS} of sender {number}"),
+                );
+                if frame_rate.changed() {
                     chosen = Some(SharingEdit::NdiFps(id, rate));
                 }
             });

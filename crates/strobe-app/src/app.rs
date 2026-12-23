@@ -2156,7 +2156,7 @@ impl Running {
                          (D452)"
                     );
                 } else {
-                    log::info!("reopening {name}, the scene of the last session");
+                    log::info!("{}", opening_line(&name, &last));
                 }
                 running.load(index);
             }
@@ -12351,6 +12351,16 @@ enum LaunchPlaylist {
     Failed,
 }
 
+/// What the log says of the scene a launch opens. It is not always the last
+/// session's: one the last run died on is skipped for another.
+fn opening_line(name: &str, last: &str) -> String {
+    if name == last {
+        format!("reopening {name}, the scene of the last session")
+    } else {
+        format!("opening {name} instead of {last}, the scene of the last session")
+    }
+}
+
 /// The library scene to play at launch, if any: the last session's scene,
 /// unless the command line chose a scene, a playlist plays, or this is a
 /// screenshot run. When a named playlist did not load, a venue would
@@ -13179,6 +13189,20 @@ mod tests {
         assert!(
             !output_escape_leaves_fullscreen(true, false),
             "nothing to leave when windowed"
+        );
+    }
+
+    #[test]
+    fn a_scene_opened_in_place_of_the_last_sessions_says_so() {
+        assert_eq!(
+            opening_line("02-tunnel", "02-tunnel"),
+            "reopening 02-tunnel, the scene of the last session",
+            "the last session's scene"
+        );
+        assert_eq!(
+            opening_line("01-aurora-gradient", "05-domain-warp"),
+            "opening 01-aurora-gradient instead of 05-domain-warp, the scene of the last session",
+            "another scene, because the last one was skipped"
         );
     }
 

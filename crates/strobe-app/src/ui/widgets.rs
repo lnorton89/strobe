@@ -193,12 +193,13 @@ pub fn describe_slider(response: &Response, enabled: bool, name: &str, value: f6
     response.widget_info(|| egui::WidgetInfo::slider(enabled, value, name));
 }
 
-/// Names the text box `id` for a screen reader. The library's fields give
-/// UI Automation a placeholder at most, which leaves Name empty. The string
-/// is made only while AccessKit is on.
-pub fn name_text_box(ui: &Ui, id: egui::Id, name: &str) {
+/// Names the input control `id` for a screen reader. The library's text
+/// fields give UI Automation a placeholder at most and its number fields
+/// nothing, which leaves Name empty. The string is made only while AccessKit
+/// is on, so `format_args!` costs nothing otherwise.
+pub fn name_control(ui: &Ui, id: egui::Id, name: impl std::fmt::Display) {
     ui.ctx()
-        .accesskit_node_builder(id, |node| node.set_label(name));
+        .accesskit_node_builder(id, |node| node.set_label(name.to_string()));
 }
 
 /// Names `response` "`what` `card`" for a screen reader, so a library
