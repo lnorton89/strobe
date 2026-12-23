@@ -765,11 +765,11 @@ fn a_scene_asked_for_settles_behind_a_live_picture_and_binaries_load_one_a_call(
     gl.picture_is_live(true);
     let began = std::time::Instant::now();
     let mut pending = begin(false)?;
-    // The driver has all the time it needs to link; the settling is a fifth of
-    // what the build took, so it is a while even here.
+    // The driver has all the time it needs to link; the settling is a second at
+    // least, so it is a while even here.
     std::thread::sleep(std::time::Duration::from_millis(500));
     let mut taken = None;
-    while !pending.ready_to_draw(gl, &caps) {
+    while !pending.ready_to_draw(gl, &caps, strobe_gfx::Settle::Asked) {
         if taken.is_none() && pending.build_time().is_some() {
             taken = Some(std::time::Instant::now());
         }
@@ -785,7 +785,7 @@ fn a_scene_asked_for_settles_behind_a_live_picture_and_binaries_load_one_a_call(
         "taken after that sleep: {build:?}"
     );
     assert!(
-        waited + std::time::Duration::from_millis(50) >= build / 5,
+        waited + std::time::Duration::from_millis(50) >= std::time::Duration::from_secs(1),
         "{waited:?} after a build of {build:?}"
     );
     pending.finish(gl, &caps)?;
@@ -797,7 +797,7 @@ fn a_scene_asked_for_settles_behind_a_live_picture_and_binaries_load_one_a_call(
     assert!(!again.resolve(gl, long)?, "one of the two");
     assert!(again.resolve(gl, long)?, "then the other");
     assert!(
-        !again.made_new() && again.ready_to_draw(gl, &caps),
+        !again.made_new() && again.ready_to_draw(gl, &caps, strobe_gfx::Settle::Asked),
         "nothing to settle"
     );
     Ok(())

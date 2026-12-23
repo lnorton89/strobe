@@ -839,7 +839,7 @@ fn prepare_eyes(gpu: &mut VrGpu, live: &Session, gl: &Gl, caps: &Caps, size: [i3
     if !building
         .players
         .iter_mut()
-        .all(|pending| pending.ready_to_draw(gl, caps))
+        .all(|pending| pending.ready_to_draw(gl, caps, strobe_gfx::Settle::Asked))
     {
         gpu.building = Some(building);
         return;

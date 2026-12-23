@@ -3354,3 +3354,145 @@ fn a_scene_read_for_another_backend_still_loads() -> Result<()> {
     }
     Ok(())
 }
+
+/// A busy computer or a network drive: each read of a scene's folder used to
+/// hold the picture for as long as it took (T480 at 48% CPU, 51 to 70 ms; D1211).
+#[test]
+fn a_playlist_opened_behind_a_picture_never_waits_for_a_slow_disk() -> Result<()> {
+    use std::time::{Duration, Instant};
+    const SLOW: Duration = Duration::from_millis(400);
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let mut rig = Rig::new(&headless)?;
+    if !rig.gl.links_off_thread() {
+        strobe_gfx::skip::note(format_args!("this context links on the calling thread"));
+        return Ok(());
+    }
+    let library = TempLibrary::new("slow-disk-show")?;
+    std::fs::write(
+        library.root.join("wipe.glsl"),
+        "vec4 transition(vec2 uv) { return mix(getFromColor(uv), getToColor(uv), progress); }",
+    )?;
+    let mut playlist = Playlist::new("slow");
+    let mut section = Section::new("all");
+    for scene in ["red", "broken", "green"] {
+        let mut transition = TransitionSpec::crossfade(1.0);
+        transition.kind = strobe_playlist::TransitionKind::Shader("wipe.glsl".into());
+        section.cues.push(cue_of(scene, 30.0, transition));
+    }
+    playlist.sections.push(section);
+    let file = library.root.join("slow.toml");
+    let mut show = Show::new(Some(file), playlist, &library.library, None, None);
+    strobe_app::prerender::make_disk_slow(SLOW, "slow-disk-show");
+    rig.gl.picture_is_live(true);
+    let (began, mut worst) = (Instant::now(), Duration::ZERO);
+    loop {
+        let step = Instant::now();
+        let came = show.compile_step(&mut rig.env());
+        worst = worst.max(step.elapsed());
+        if came == Step::Done {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "it never ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(began.elapsed() >= SLOW, "the disk was slow");
+    assert!(worst < SLOW / 2, "one step held the picture for {worst:?}");
+    assert_eq!(show.phase(), Phase::Ready, "and it starts");
+    assert!(
+        show.cue_failure(1).is_some(),
+        "a broken scene is still found"
+    );
+    assert!(
+        show.cue_failure(2).is_none(),
+        "and a good one after it plays"
+    );
+    show.finish();
+    Ok(())
+}
+
+#[test]
+fn a_scene_asked_for_is_read_on_a_worker_and_an_edit_meanwhile_is_seen() -> Result<()> {
+    use std::time::{Duration, Instant};
+    use strobe_app::arriving::{Arrival, Arriving};
+    const SLOW: Duration = Duration::from_millis(300);
+    let Some(headless) = context(Api::DesktopCore33)? else {
+        return Ok(());
+    };
+    let gl = headless.gl();
+    if !gl.links_off_thread() {
+        strobe_gfx::skip::note(format_args!("this context links on the calling thread"));
+        return Ok(());
+    }
+    let caps = Caps::from_info(gl.info());
+    let library = TempLibrary::new("slow-disk-load")?;
+    let dir = library.root.join("green.synScene");
+    let mut audio = AudioInput::new(false);
+    let parked = strobe_app::prerender::stamp(&dir);
+    strobe_app::prerender::make_disk_slow(SLOW, "slow-disk-load");
+    let ask = |parked| Arriving::ask(gl, &caps, &dir, "green", SIZE, 0.0, parked);
+    let mut until = |scene: &mut Arriving, wanted: Arrival| -> Result<Duration> {
+        let (began, mut worst) = (Instant::now(), Duration::ZERO);
+        loop {
+            let step = Instant::now();
+            let found = scene.poll(gl, &caps, &mut audio, strobe_gfx::Settle::Asked)?;
+            worst = worst.max(step.elapsed());
+            if found == wanted {
+                return Ok(worst);
+            }
+            anyhow::ensure!(
+                began.elapsed() < Duration::from_secs(60),
+                "never {wanted:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    gl.picture_is_live(true);
+    let began = Instant::now();
+    let mut scene = ask(None);
+    assert!(began.elapsed() < SLOW / 2, "asking reads nothing");
+    let worst = until(&mut scene, Arrival::Ready)?;
+    assert!(worst < SLOW / 2, "a poll held the picture for {worst:?}");
+
+    // Asked for again: the same request, until the scene is edited.
+    let settled = |scene: &mut Arriving| {
+        std::thread::sleep(SLOW * 2);
+        scene.is_outdated()
+    };
+    scene.ask_again();
+    assert!(!scene.is_outdated(), "still being looked at");
+    assert!(!settled(&mut scene), "nothing changed");
+    std::fs::write(
+        dir.join("main.glsl"),
+        "vec4 renderMain() { return vec4(0.5); }",
+    )?;
+    scene.ask_again();
+    assert!(settled(&mut scene), "an edit has to be read");
+    let pending = scene.into_pending().ok_or_else(|| anyhow!("not built"))?;
+    pending.finish(gl, &caps)?;
+
+    // The copy that is parked is from before the edit: the scene is read. With
+    // the folder as it was, nothing is.
+    let mut scene = ask(parked);
+    until(&mut scene, Arrival::Ready)?;
+    let mut scene = ask(scene.stamp());
+    until(&mut scene, Arrival::Parked)?;
+    assert!(scene.into_pending().is_none(), "nothing was built");
+
+    // With no picture there is nothing to hold up.
+    gl.picture_is_live(false);
+    let mut scene = ask(None);
+    scene.poll(gl, &caps, &mut audio, strobe_gfx::Settle::Asked)?;
+    assert!(scene.pending().is_some(), "read by the first poll");
+    // A folder that is gone is an error and not a wait.
+    let missing = library.root.join("gone.synScene");
+    let mut gone = Arriving::ask(gl, &caps, &missing, "gone", SIZE, 0.0, None);
+    assert!(
+        gone.poll(gl, &caps, &mut audio, strobe_gfx::Settle::Asked)
+            .is_err(),
+        "it does not load"
+    );
+    Ok(())
+}

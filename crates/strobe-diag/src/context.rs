@@ -44,10 +44,16 @@ pub const SCENE: &str = "scene.name";
 /// absent when none is: a freeze or a reset is blamed on it before the
 /// playing scene (D1060).
 pub const PREPARING: &str = "scene.preparing";
+/// The other scenes being prepared beside [`PREPARING`], a line each: a playlist
+/// has up to three with the driver at once (D1210).
+pub const PREPARING_TOO: &str = "scene.preparing.too";
 /// The scene the library's preview is drawing, or drew in the last seconds,
 /// when it is not the one playing: a freeze may be its doing as well, however
 /// long it has gone well (D1182).
 pub const PREVIEWED: &str = "scene.previewed";
+/// The app's run marker file, for the scenes that were beside the one playing at
+/// a freeze a launcher restarts from (D1210).
+pub const RUN_MARKER: &str = "run.marker";
 /// Set while the output is blacked out, so that a replacement keeps it dark.
 pub const BLACKOUT: &str = "output.blackout";
 /// Output render size, such as `1280x720`.
