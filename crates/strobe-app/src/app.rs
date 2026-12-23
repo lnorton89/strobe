@@ -1278,6 +1278,9 @@ struct Running {
     /// The run marker (R-11): names the scene being loaded, removed at a
     /// clean exit.
     run_marker: crate::runmarker::RunMarker,
+    /// An older version's folder beside this one with the operator's own
+    /// scenes and presets in it, and the copy when asked (D1202).
+    carry: crate::carryover::CarryOver,
     /// Times the shown output's swaps (R-21).
     swap_pacer: crate::pacing::SwapPacer,
     /// Scenes blamed for a lost GL context (R-11).
@@ -1578,6 +1581,14 @@ struct Notice {
 /// How long a notice stays up on its own.
 const NOTICE_SECONDS: u64 = 12;
 
+/// The button on the offer to copy from an older version's folder (D1202).
+const CARRY_OVER_LABEL: &str = "Copy them here";
+
+/// Whether `notice` is that offer.
+fn offers_carry_over(notice: &Notice) -> bool {
+    matches!(notice.offer, Some((_, Action::CarryOver)))
+}
+
 /// The mixer whose target holds this frame's composited picture: the deck's
 /// when its fader is over a running playlist (U-33, D975), else the
 /// transition compositor. A macro, not a method, so the borrow is of those
@@ -1761,9 +1772,15 @@ impl Running {
         let mut audio = AudioInput::new(cli.audio == AudioArg::Auto)
             .with_ambient(cli.audio == AudioArg::Ambient)
             .with_controller(cli.control.is_some());
+        audio.restore_device(&ui_state.audio);
         audio.apply_pref(&ui_state.audio);
         let health = vec![Health::Unknown; library.entries.len()];
         // A screenshot or a bench run is not the operator's session.
+        let carry = if cli.screenshot.is_some() {
+            crate::carryover::CarryOver::off()
+        } else {
+            crate::carryover::CarryOver::start(&ui_state.carry_over_offered)
+        };
         let (run_marker, mut previous) = if cli.screenshot.is_some() {
             (
                 crate::runmarker::RunMarker::off(),
@@ -1811,6 +1828,7 @@ impl Running {
             media_override: cli.media.clone(),
             post_failed: false,
             run_marker,
+            carry,
             swap_pacer: crate::pacing::SwapPacer::default(),
             culprits: crate::recovery::Culprits::default(),
             preparing: Preparing::default(),
@@ -4042,6 +4060,23 @@ impl Running {
     }
 
     /// What a close request needs to know about the windows (D298).
+    /// The question a close of the control window raises instead of
+    /// quitting: only with unsaved work, and only the first time (D1204).
+    fn close_question(&self) -> Option<crate::ui::guard::Ask> {
+        use crate::ui::guard::{Ask, Pending, unsaved_on_close};
+        let asked = matches!(
+            self.ui_state.asking,
+            Some(Ask {
+                pending: Pending::Quit,
+                ..
+            })
+        );
+        let editor = self.editor_doc.as_ref().is_some_and(editor::Doc::is_dirty);
+        close_asks(asked, self.rebuild.is_some())
+            .then(|| unsaved_on_close(self.playlist_ui.dirty, editor))
+            .flatten()
+    }
+
     fn close_facts(&self, on_output: bool) -> CloseFacts {
         let output = self.stack.output.window();
         let control = self.stack.control.window();
@@ -4172,6 +4207,16 @@ impl Running {
                     log::info!(
                         "output window closed with the control window out of reach ({facts:?}): quitting"
                     );
+                } else if let Some(ask) = self.close_question() {
+                    // Alt+F4, the taskbar or the system's title bar: the
+                    // same question Strobe's own close button asks (D1204).
+                    log::info!("the control window was closed with unsaved work: asking first");
+                    self.ui_state.asking = Some(ask);
+                    let control = self.stack.control.window();
+                    control.set_minimized(false);
+                    control.focus_window();
+                    control.request_redraw();
+                    return;
                 }
                 event_loop.exit();
             }
@@ -6463,6 +6508,49 @@ impl Running {
             since: Instant::now(),
             offer: None,
         });
+    }
+
+    /// Hears from the look for an older version's folder and from the copy
+    /// (D1202). The offer is one notice with one button; it waits while
+    /// another notice is up and comes back after it.
+    fn poll_carry_over(&mut self) {
+        match self.carry.poll() {
+            Some(crate::carryover::Event::Found(found)) => {
+                log::info!(
+                    "an older version's folder has own scenes or presets: {}",
+                    found.from.display()
+                );
+            }
+            Some(crate::carryover::Event::Copied(found, report)) => {
+                let tone = if report.failed > 0 {
+                    Tone::Warning
+                } else {
+                    Tone::Info
+                };
+                self.say(tone, report.summary(&found));
+                self.rescan_library();
+            }
+            None => {}
+        }
+        if self.notice.is_none()
+            && let Some(found) = self.carry.found()
+        {
+            self.notice = Some(Notice {
+                tone: Tone::Info,
+                text: found.offer(),
+                since: Instant::now(),
+                offer: Some((CARRY_OVER_LABEL, Action::CarryOver)),
+            });
+        }
+    }
+
+    /// Dismissing the offer is a no: that folder is not offered again.
+    fn decline_carry_over(&mut self) {
+        if self.notice.as_ref().is_some_and(offers_carry_over)
+            && let Some(found) = self.carry.decline()
+        {
+            self.ui_state.carry_over_offered = found.from.display().to_string();
+        }
     }
 
     /// Whether `dir` is a scene folder of Synesthesia's, which Strobe never
@@ -9300,7 +9388,15 @@ impl Running {
                     );
                 }
                 Action::DismissFailure => self.load_failure = None,
-                Action::DismissNotice => self.notice = None,
+                Action::DismissNotice => {
+                    self.decline_carry_over();
+                    self.notice = None;
+                }
+                Action::CarryOver => {
+                    if self.carry.copy() {
+                        self.say(Tone::Info, "Copying your scenes and presets.");
+                    }
+                }
                 Action::AckWarnings => self.warnings.acknowledge(),
                 Action::SetRenderScale(scale) => {
                     let from = self.render_scale;
@@ -9358,6 +9454,7 @@ impl Running {
                 }
                 Action::ClearConsole => self.console.clear(),
                 Action::SelectAudioInput(choice) => {
+                    self.ui_state.audio.device = crate::audio::choice_key(&choice);
                     self.audio.select_device(choice);
                     // The new device has its own channels and delay.
                     self.audio.apply_pref(&self.ui_state.audio);
@@ -11047,13 +11144,13 @@ impl Running {
         self.keep_awake(fullscreen, now);
         self.pointer
             .follow(self.stack.output.window(), fullscreen, Instant::now());
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|n| now.duration_since(n.since).as_secs() >= NOTICE_SECONDS)
-        {
+        // The offer to copy from an older version stays until it is answered.
+        if self.notice.as_ref().is_some_and(|n| {
+            now.duration_since(n.since).as_secs() >= NOTICE_SECONDS && !offers_carry_over(n)
+        }) {
             self.notice = None;
         }
+        self.poll_carry_over();
         // A load asked for last frame is shown as "preparing" in this one
         // and runs after it is painted, because it blocks.
         let loading = self
@@ -12033,6 +12130,14 @@ fn closing_quits(facts: CloseFacts) -> bool {
         || facts.output_fills_control_monitor
 }
 
+/// Whether a close of the control window may ask before it quits (D1204):
+/// not when the question is already up, which makes a second close the
+/// answer, and not while the windows are being rebuilt, when nothing could
+/// show it.
+fn close_asks(already_asked: bool, rebuilding: bool) -> bool {
+    !already_asked && !rebuilding
+}
+
 /// The chord a key press in the output window stands for, with the
 /// modifiers held (D351): `command` is Ctrl, or Cmd on macOS, as egui has
 /// it in the control window.
@@ -12744,6 +12849,31 @@ mod tests {
             !import_loads_scene(false, true),
             "a live scene is not replaced"
         );
+    }
+
+    #[test]
+    fn a_system_close_with_unsaved_work_asks_once_and_a_second_close_quits() {
+        use crate::ui::guard::{Pending, unsaved_on_close};
+        assert!(
+            unsaved_on_close(false, false).is_none(),
+            "nothing unsaved: closing quits, as a venue's taskkill needs"
+        );
+        for (playlist, editor, word) in [
+            (true, false, "playlist"),
+            (false, true, "Editor"),
+            (true, true, "Editor"),
+        ] {
+            let ask = unsaved_on_close(playlist, editor);
+            assert!(
+                ask.as_ref().is_some_and(
+                    |ask| ask.pending == Pending::Quit && ask.question.body.contains(word)
+                ),
+                "unsaved work asks and says what would be lost: {ask:?}"
+            );
+        }
+        assert!(close_asks(false, false), "the first close asks");
+        assert!(!close_asks(true, false), "the second is the answer");
+        assert!(!close_asks(false, true), "nothing can ask mid-rebuild");
     }
 
     #[test]

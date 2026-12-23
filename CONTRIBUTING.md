@@ -256,6 +256,20 @@ In this order:
    The site built for this release leaves the old list out by itself, since
    the release ships the scene it names (D1196).
 
+   **If the run goes red with nothing wrong.** The release workflow runs
+   all of CI on the tagged commit (`CI on the tagged commit`), the macOS job
+   included, and GitHub sometimes cancels a macOS job after 15 minutes
+   because it had no runner to give (D1162). That job then shows
+   *cancelled* with no step run, `ci-ok` fails, and `Stage the draft` is
+   skipped, so the draft has no archives. `ci-rerun.yml` does not watch
+   this workflow. Open the run and press **Re-run failed jobs**: only the
+   jobs that failed and the ones that waited for them run again, the
+   draft and the Windows build are kept as they are, and `publish` still
+   waits for your approval. Nothing is published twice,
+   because `publish` cannot have run while `stage` was skipped. Do not
+   re-run *all* jobs, and do not move or re-push the tag. If anything that
+   did run failed, that is a real failure: fix it and cut the next patch.
+
 For the first tag, [`docs/RELEASE_PLAN.md`](docs/RELEASE_PLAN.md)
 sequences this order around the checks the workflow has never exercised,
 including a dry run on a throwaway tag before the real one exists.

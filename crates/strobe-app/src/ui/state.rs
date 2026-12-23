@@ -525,6 +525,9 @@ pub struct UiState {
     pub custom_title_bar: bool,
     /// A hand load over a playlist asks first (U-16, D968).
     pub hand_load_asks: bool,
+    /// The older version's folder last offered for copying and not taken
+    /// (D1202).
+    pub carry_over_offered: String,
     /// The diagnostics console shows only warnings and errors. Not saved:
     /// an operator who left it on would miss the info lines next time.
     pub console_problems_only: bool,
@@ -648,6 +651,9 @@ pub struct UiState {
     /// The preference keys this build did not know, written back as read
     /// (D780).
     unknown_prefs: toml::Table,
+    /// Panes in the file that this build does not have, written back as
+    /// they were (D1203).
+    unknown_panes: std::collections::BTreeMap<String, crate::prefs::PanePref>,
     /// The format version the file read at start-up had. A newer Strobe's is
     /// written back as it was, so that Strobe does not migrate its own
     /// settings a second time after a rollback (D1185).
@@ -741,6 +747,7 @@ impl UiState {
             collapsed_groups: prefs.collapsed_groups.clone(),
             custom_title_bar: prefs.custom_title_bar,
             hand_load_asks: prefs.hand_load_asks,
+            carry_over_offered: prefs.carry_over_offered.clone(),
             console_problems_only: false,
             swallowed_key: None,
             swallowed_for: None,
@@ -779,6 +786,12 @@ impl UiState {
             },
             remote: prefs.remote.clone(),
             unknown_prefs: prefs.unknown.clone(),
+            unknown_panes: prefs
+                .panes
+                .iter()
+                .filter(|(key, _)| Pane::from_key(key).is_none())
+                .map(|(key, pane)| (key.clone(), pane.clone()))
+                .collect(),
             prefs_version: prefs.version,
             layout_name: String::new(),
             settings: super::settings::SettingsUi::default(),
@@ -845,6 +858,9 @@ impl UiState {
             blackout_seconds: self.blackout_seconds,
         };
         prefs.hand_load_asks = self.hand_load_asks;
+        prefs
+            .carry_over_offered
+            .clone_from(&self.carry_over_offered);
         prefs.layouts.clone_from(&self.layouts);
         prefs.scene_folders = crate::prefs::SceneFoldersPref {
             folders: self.scene_folders.folders.clone(),
@@ -867,6 +883,12 @@ impl UiState {
         prefs.audio.clone_from(&self.audio);
         prefs.remote.clone_from(&self.remote);
         prefs.unknown.clone_from(&self.unknown_prefs);
+        for (key, pane) in &self.unknown_panes {
+            prefs
+                .panes
+                .entry(key.clone())
+                .or_insert_with(|| pane.clone());
+        }
         // `from_parts` stamps this build's version; a newer file keeps its own.
         prefs.version = prefs.version.max(self.prefs_version);
         prefs
@@ -1086,6 +1108,7 @@ impl UiState {
         self.theme_id.hash(&mut hasher);
         self.custom_title_bar.hash(&mut hasher);
         self.hand_load_asks.hash(&mut hasher);
+        self.carry_over_offered.hash(&mut hasher);
         self.reduced_motion.hash(&mut hasher);
         self.density.key().hash(&mut hasher);
         self.interface_size.hash(&mut hasher);
@@ -1103,6 +1126,7 @@ impl UiState {
         self.sharing.saved.hash(&mut hasher);
         self.vr.saved.hash_into(&mut hasher);
         self.audio.tempo_source.hash(&mut hasher);
+        self.audio.device.hash(&mut hasher);
         self.audio.tempo_reading.hash(&mut hasher);
         for (device, pref) in &self.audio.devices {
             device.hash(&mut hasher);
@@ -1763,7 +1787,7 @@ mod tests {
         // What a later Strobe left before the operator went back to this one.
         std::fs::write(
             &file,
-            "version = 9\ntheme = \"graphite\"\nhologram = 3\n[fades]\nmanual = \"crossfade\"\n",
+            "version = 9\ntheme = \"graphite\"\nhologram = 3\n[fades]\nmanual = \"crossfade\"\n[panes.holodeck]\nopen = true\nwidth = 321.0\n",
         )?;
         let mut state = UiState::load_from(file.clone());
         let start = Instant::now();
@@ -1787,6 +1811,16 @@ mod tests {
         assert!(
             written.contains("crossfade"),
             "and the settings it does know: {written}"
+        );
+        let holodeck = table
+            .get("panes")
+            .and_then(|panes| panes.get("holodeck"))
+            .and_then(|pane| pane.get("width"))
+            .and_then(toml::Value::as_float);
+        assert_eq!(
+            holodeck,
+            Some(321.0),
+            "and a pane this build does not have: {written}"
         );
         Ok(())
     }

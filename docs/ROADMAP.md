@@ -160,6 +160,14 @@ which backend proved a claim.
   the driver's by up to 3 steps in 255 (measured on an RX 580, whose own levels round down). Of
   45 scenes of an installed Synesthesia library that draw without their scripts, 39 are
   identical to v0.6.0 and the 6 that differ all read such a picture small.
+- **An update offers to bring your scenes along, and smaller losses closed (2026-12-22, D1202 to
+  D1204).** A new version started beside an older version's folder shows one notice with one
+  button and copies `user-scenes` and the presets on shipped scenes: copy only, nothing replaced,
+  links not followed, off the frame thread (`carryover`). The audio input chosen in Settings is
+  opened again at the next start. `ui.toml` and `show-control.json` saved as UTF-16 are read. A
+  close by Alt+F4, the taskbar or the system's title bar asks before unsaved Editor files or
+  playlist edits are lost. CONTRIBUTING says what to press when a release run is red only for a
+  macOS job that got no runner.
 - **The show-safety work of the week, looked at together (2026-12-22, D1182 to D1184).** R-07,
   G-15: a scene that hangs in the preview is set aside and not the live one, which used to leave
   the output black; a playlist opened while a thumbnail was half made could wait for it for ever; on
