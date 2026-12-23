@@ -509,6 +509,9 @@ pub struct Show {
     /// The frame loop stood still long enough that an anchored show has to
     /// look at the wall clock again (D1165).
     missed: bool,
+    /// How long the scene has been left standing while an edit compiled: the
+    /// clock is given it when it runs again (D1184).
+    compiling_for: f64,
     /// The day of the daily run an anchored show is playing, while it follows
     /// its schedule (`Timeline::last_run`). `None` once someone moves it by
     /// hand (D1179).
@@ -623,6 +626,7 @@ impl Show {
             resume_in: resume,
             carried: None,
             missed: false,
+            compiling_for: 0.0,
             run: None,
             ended_run: None,
             failed_at: HashMap::new(),
@@ -1642,12 +1646,14 @@ impl Show {
         let [whole, bass] = frame.energy;
         // Before the anchor starts a cue whose length may be in bars.
         self.clock.hear(&beat);
+        let mut compiled_for = std::mem::take(&mut self.compiling_for);
         if self.catch_up(env) {
             wall = 0.0;
+            compiled_for = 0.0;
         }
         if !self.pace_anchor(env) {
             self.start_again(env);
-            self.clock.tick(f64::from(wall), &beat);
+            self.clock.tick(f64::from(wall) + compiled_for, &beat);
             self.hear(wall, whole, bass);
         }
 
@@ -1703,7 +1709,14 @@ impl Show {
     /// Hears how long the last frame took in real time, playing or not: one
     /// longer than [`MISSED_AFTER`] is time the show did not see. A context
     /// is often lost over a sleep, so this is heard while it reloads too.
+    ///
+    /// Nor does the clock run while an edit's new scenes compile, with the live
+    /// one still on the output: seconds each on a driver that is given time
+    /// to finish them (D1178). They are the cue's all the same (D1184).
     pub fn note_gap(&mut self, wall_dt: f32) {
+        if self.phase == Phase::Compiling && self.active_scene.is_some() && wall_dt > 0.0 {
+            self.compiling_for += f64::from(wall_dt.min(MAX_WALL_STEP));
+        }
         if wall_dt >= MISSED_AFTER && self.clock.timeline().anchor().is_some() {
             log::info!("playlist: {wall_dt:.0} s went by without a frame");
             self.missed = true;

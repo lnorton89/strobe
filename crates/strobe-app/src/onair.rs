@@ -217,7 +217,7 @@ pub fn recovered_text(told: &Told, seconds: f64, playlist: bool) -> String {
              aside for the rest of this run{passed_over}."
         ),
         Told::Several(scenes) => format!(
-            "The graphics card stopped with {} on the output, and Strobe recovered in \
+            "The graphics card stopped with {} on the screen, and Strobe recovered in \
              {seconds:.1} s. It is not clear yet which of them caused it; if it happens again, \
              the one that did is set aside.",
             scenes.join(" and ")
@@ -303,7 +303,7 @@ mod tests {
             true,
         );
         assert!(
-            several.contains("stopped with Seven and Eight on the output"),
+            several.contains("stopped with Seven and Eight on the screen"),
             "a fade: {several}"
         );
         for told in [
